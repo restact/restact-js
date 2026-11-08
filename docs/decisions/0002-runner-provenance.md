@@ -62,12 +62,13 @@ A jco bump changes the generated glue that ships, even though the runner bytes s
 gitignored, the PR diff shows only `package.json` and the lockfile. Inside the `weekly-tooling` group (ADR 0001) it
 would arrive in one PR with unrelated bumps and nobody would see that shipped code changed.
 
-jco gets its own Dependabot PR, outside `weekly-tooling`, as restactd does for its runner dependencies. The npm
-entry excludes `@bytecodealliance/jco` from the group and keeps the npm cooldown for it. The reviewer of a jco PR
-runs the transpile on the base and on the PR head and reads the `gen/` diff. The core module hashes in
-`gen/integrity.json` should not change, because jco takes those modules from the pinned component; if one does, jco
-now alters the runner's bytes and the PR stops until we know why. If Dependabot rejects `exclude-patterns` on a
-group member, jco goes into `ignore` and is bumped by hand under the same review.
+Dependabot ignores `@bytecodealliance/jco`, and jco is bumped by hand in its own PR. restactd gives its runner
+dependencies separate Dependabot entries by directory, but the npm workspace here has one directory, and
+`exclude-patterns` on a multi-ecosystem group member is undocumented; a key the parser rejects stops every
+ecosystem. The jco PR's author runs the transpile on the base and on the head and puts the `gen/` diff in the PR.
+The core module hashes in `gen/integrity.json` should not change, because jco takes those modules from the pinned
+component; if one does, jco now alters the runner's bytes and the PR stops until we know why. jco releases are
+watched by hand; Dependabot gives no notice of them.
 
 ## Alternatives considered
 

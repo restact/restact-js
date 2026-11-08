@@ -1,0 +1,43 @@
+# Contributing
+
+Bug reports, fixes, examples and documentation changes are welcome.
+
+## Set up
+
+The toolchain is pinned in `mise.toml` (Node and pnpm). With [mise](https://mise.jdx.dev/) installed, `mise install` fetches both. Then, from the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm typecheck
+pnpm build
+pnpm test
+```
+
+Run all five before you ask for review.
+
+## Pull requests
+
+- Open an issue before a large change, and describe the problem before the solution.
+- Keep a pull request to one concern, with its tests and docs. Name the issue it touches (`Closes #N` or `Part of #N`).
+- A change to the public API or configuration updates the package README and `docs/` in the same pull request.
+- A change to the wire format or a registry is a pull request to the specification repository ([stackumi/restact](https://github.com/stackumi/restact)) first.
+- Report security problems privately, as [SECURITY.md](SECURITY.md) describes, not in an issue.
+
+By contributing you agree to the project's [code of conduct](CODE_OF_CONDUCT.md).
+
+## Code
+
+- TypeScript runs in strict mode. Do not use `any` without a one-line reason.
+- `node:` imports and the Node globals (`process`, `Buffer`, `require`, `__dirname`, `__filename`, `global`) are allowed only under `src/node/`, `scripts/` and `test/`. Biome enforces this.
+- Do not add a runtime dependency without discussing it in an issue first.
+
+## Comments
+
+Say why, in a line or two, where the code can't show it. Leave out history ("previously", "before this change") and internal stage, round or review-finding labels. Keep the reason a security check exists, shortened, never dropped.
+
+## Licence and sign-off
+
+restact-js is licensed under the [Apache License, Version 2.0](LICENSE), and a contribution is licensed under the same terms (section 5 of the licence).
+
+Every commit must carry a `Signed-off-by:` line with your name and email, certifying the [Developer Certificate of Origin 1.1](https://developercertificate.org/): that you wrote the change, or otherwise have the right to submit it under the project's licence. `git commit -s` adds the line. To sign off the commits already on your branch, run `git rebase --signoff $(git merge-base HEAD upstream/main)` (where `upstream` is this repository) and force-push the branch.

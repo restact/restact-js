@@ -1,0 +1,11 @@
+node_modules/
+dist/
+packages/*/gen/
+coverage/
+*.tsbuildinfo
+*.log
+.DS_Store
+.claude/settings.local.json
+.claude/HANDOFF*.md
+.claude/plan-*.md
+.claude/draft-*.md

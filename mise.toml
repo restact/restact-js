@@ -1,0 +1,5 @@
+# Source of truth for the local toolchain.
+# Node runs on the oldest supported major (`engines` >=22.18); see ADR 0001.
+[tools]
+node = "22.23.4"
+pnpm = "12.15.0"

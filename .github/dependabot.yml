@@ -1,0 +1,37 @@
+# Every ecosystem sets a cooldown so a version must be published for a few days before
+# Dependabot proposes it. Security updates for known advisories are still raised promptly.
+# Both ecosystems share one weekly PR (`weekly-tooling`). A member entry takes its schedule
+# from the group, needs `patterns`, and keeps its own `cooldown`. A key the parser rejects
+# stops every ecosystem, so check the "Dependabot" tab under Insights > Dependency graph
+# after editing this file.
+version: 2
+multi-ecosystem-groups:
+  weekly-tooling:
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    commit-message:
+      prefix: "chore(deps)"
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    multi-ecosystem-group: "weekly-tooling"
+    patterns: ["*"]
+    cooldown:
+      default-days: 3
+      semver-patch-days: 3
+      semver-minor-days: 5
+      semver-major-days: 7
+    # Held at the Node 22 major to match `engines`.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  # The github-actions ecosystem accepts only `default-days`; a semver-*-days key
+  # stops every ecosystem.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    multi-ecosystem-group: "weekly-tooling"
+    patterns: ["*"]
+    cooldown:
+      default-days: 3

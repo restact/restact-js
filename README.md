@@ -1,0 +1,25 @@
+# restact-js
+
+The [REST:ACT](https://github.com/stackumi/restact) core profile in TypeScript, as npm packages. The first package is `@restact/runner`, which will run the pinned `js_runner.wasm` verb runner from Node.
+
+## Status
+
+Private and pre-release. Nothing is published on npm, and `@restact/runner` is a stub with no public API yet.
+
+## Develop
+
+The toolchain is pinned in `mise.toml` (Node 22.23.4, pnpm 12.15.0). From the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm typecheck
+pnpm build
+pnpm test
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+## Licence
+
+[Apache-2.0](LICENSE).

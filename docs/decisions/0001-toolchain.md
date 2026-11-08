@@ -1,0 +1,98 @@
+# 0001. Toolchain and CI
+
+Status: Accepted, 2026-11-08, approved by Chris.
+
+## Context
+
+restact-js runs untrusted verbs (QuickJS compiled to wasm, restactd's `js_runner.wasm`) for untrusted callers,
+on Node, Deno, Bun and Cloudflare `workerd`. Two toolchain choices sit on that boundary. The WASI host the guest
+links against decides what ambient authority a verb sees, and the draft gives it none (§capabilities). Every
+build and development dependency is supply chain for code that enforces caller authority. The packages are
+`private: true` and not on npm, so this record covers building, testing and CI. Publishing is out of scope.
+
+## Decision
+
+Node:
+
+- `engines` is `>=22.18`, the first 22.x that strips TypeScript types without a flag, so Node runs our `.ts`
+  directly in tests and scripts.
+- `mise.toml` pins Node 22.23.4. Local development runs on the oldest supported major, so an API newer than the
+  floor fails on a developer's machine first.
+- CI runs the test step under Node 22 and again under Node 24. That is not one check run twice: wasm
+  compilation, worker `terminate()` and JSPI are engine behaviour that differs between majors, and the pool's
+  deadline depends on them. Both runs are steps in one job, not a matrix, because hosted jobs bill by the
+  rounded-up minute each and two sub-minute jobs would cost double for the same coverage.
+
+Packages, build and tests:
+
+- pnpm 12.15.0, restactd's version, with `minimumReleaseAge: 4320` (3 days in minutes). It matches Dependabot's
+  cooldown and also covers versions that arrive through a manual `pnpm add` or a transitive range.
+- typescript 7.0.2 with `strict`, `erasableSyntaxOnly`, `verbatimModuleSyntax` and
+  `rewriteRelativeImportExtensions`. The middle two keep every source file runnable under Node's type
+  stripping; the last lets source import `./x.ts` while `tsc` emits JS importing `./x.js`, plus `.d.ts`.
+- node:test, built into Node, so tests add no dependency. Tests do not use `mock.timers`: the deadline tests
+  (a wasm loop stopped at the deadline, a hung async import whose worker is replaced, and a late in-process
+  result) need a real clock, and a faked clock would only show the fake works.
+- @biomejs/biome 2.6.5 for lint and format, one binary with no plugin tree. Its `noRestrictedImports` rule
+  confines `node:` imports to `src/node/`, `scripts/` and `test/`. The default entry of `@restact/runner` stays
+  loadable on Deno, Bun, workerd and browsers, and a stray import fails lint rather than a workerd deploy. A
+  `noRestrictedGlobals` rule confines `process`, `Buffer`, `require`, `__dirname`, `__filename` and `global` the
+  same way, and `useNodejsImportProtocol` rejects bare `fs`-style imports.
+- @types/node 22.19.0, a development dependency held at the Node 22 major to match `engines`; Dependabot ignores
+  its major bumps.
+- @bytecodealliance/jco 1.40.0 as a build-only devDependency. It transpiles `js_runner.wasm` at build and
+  `prepack`; the output ships in `gen/` and jco never reaches a user's install. ADR 0002 covers how that output
+  is pinned and checked.
+- Our own deny-by-default WASI stubs, not `@bytecodealliance/preview2-shim`. The shim's Node build passes
+  `process.env`, `argv` and `cwd` to the guest and starts a worker thread for stdio, and Deno and Bun resolve
+  that build. The stubs give an empty environment and no preopens, drop stdout, send stderr to `onLog`, and seed
+  `insecure-seed` from `crypto.getRandomValues`, so QuickJS hash seeds differ per instance and a verb cannot
+  predict them to flood object-key hashes. ADR 0003 covers the runtime side.
+
+A verb under these stubs sees no environment, files, arguments or working directory, only the imports the
+embedder wired for its caller. A compromised dependency release waits out the 3-day window before it can install.
+
+## CI runners
+
+CI runs on GitHub-hosted `ubuntu-latest` (Chris, 2026-11-08). arc-light is the org's shared 1-CPU set, and
+restactd keeps jobs that run wasm verbs off it; the real-time deadline tests here would be the first to flake.
+
+Moving to arc-light is one PR. The `runs-on` change is one line, and the same PR adds restactd's private-repo
+guard step, the first step of each job, which fails closed when a self-hosted runner picks up a job in a
+repository those runners do not serve. There is no `vars.CI_RUNNER` toggle: a repository variable can be changed
+in settings with no PR, which would move jobs to a self-hosted runner without the guard.
+
+## Dependabot
+
+`.github/dependabot.yml` covers two ecosystems with restactd's cooldowns. npm uses `default-days: 3`,
+`semver-patch-days: 3`, `semver-minor-days: 5` and `semver-major-days: 7`. github-actions uses `default-days: 3`
+only, since that ecosystem rejects the semver keys and a rejected key stops every ecosystem in the file. Both join
+restactd's `weekly-tooling` multi-ecosystem group (weekly, Monday), so low-risk bumps arrive as one PR and one CI
+run. Actions are pinned by commit SHA with the version in a comment.
+
+## Alternatives considered
+
+- preview2-shim: it hands the guest ambient authority and starts a thread, as above.
+- Vitest or Jest: a dependency tree for what node:test already does.
+- ESLint, typescript-eslint and Prettier: more packages, and typescript-eslint does not support TS 7 yet.
+- A Node 20 floor: no unflagged type stripping, and Node 20 reached end of life on 2026-04-30.
+- A CI matrix over Node versions: twice the billed minutes for the same two runs.
+- arc-light now: one shared CPU under real-time deadline tests.
+
+## Consequences
+
+- Differences between Node 22 and 24 in wasm, workers or JSPI show up in CI, not in a user's report.
+- We own the WASI surface. A jco or WASI interface bump can need stub changes the shim would have carried, and
+  the WASI stub tests are the check.
+- Lint has no type-aware rules such as floating-promise detection; `strict` and review cover that gap.
+- A version under 3 days old does not resolve, a security fix included. An urgent fix goes in through a
+  `minimumReleaseAgeExclude` entry in the same PR, with the reason in the PR description.
+
+Revisit when:
+
+- Node 22 reaches end of life on 2027-04-30: the floor and `mise.toml` move to 24, and the next even major becomes
+  the second CI step.
+- typescript-eslint supports TS 7: weigh its type-aware rules against Biome alone.
+- JSPI ships unflagged in the floor major, which changes what the in-process driver can run.
+- The first package is published: release tooling and npm provenance get their own record.
+- CI moves to arc-light: the PR above, and the real-time tests are rechecked under one shared CPU.

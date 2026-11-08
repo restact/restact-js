@@ -105,6 +105,7 @@ export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
   stderr.flush = stderr.blockingFlush = () => {
     if (pending && !discarding) emit(pending);
     pending = "";
+    discarding = false;
     flush();
   };
   const stdout = new OutputStream(() => {});

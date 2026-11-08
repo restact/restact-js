@@ -18,8 +18,9 @@ no fuel and no store limiter, and Node stops a running wasm loop only by termina
 | In process, `@restact/runner`     | Node, Deno, Bun, workerd, browsers | the runner's tick cap          | no, until JSPI |
 
 Both give `{validate, invoke, close}`. The in-process driver has no `node:` imports and cannot preempt wasm. It
-checks the deadline at each `rest-act:plugin` import call, in the WASI clock stubs and after return, and a late result becomes `timeout`; an import that
-returns a promise gives `host-error`. The clock check matters because a loop that only reads the clock costs
+checks the deadline at each `rest-act:plugin` import call, in the WASI clock stubs and after return, and a late
+result becomes `timeout`; an import that returns a promise gives `host-error`. These checks land with
+`createRunner`; the loading code alone has none. The clock check matters because a loop that only reads the clock costs
 host time the tick cap does not count: measured at about 4.6 microseconds per call, it could otherwise run 50 to
 100 times the cap. On workerd the platform CPU limit can end the request first, with no `408`.
 The pool compiles the modules once and posts them to worker threads; at the deadline it terminates the worker,

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -90,3 +91,58 @@ test("refuses a component whose sha256 misses vendor/js_runner.json, writing not
   );
   assert.equal(readFileSync(join(out, "sentinel.txt"), "utf8"), "keep");
 });
+
+// A refused --out must leave a sentinel in place. Each case runs against a temp tree only; the real
+// package dir is never the target (a script that fails to refuse would delete it).
+function refusal(r: ReturnType<typeof spawnSync>, sentinel: string) {
+  assert.notEqual(r.status, 0, "a dangerous --out must be refused");
+  assert.ok(String(r.stderr).trim().length > 0, "the refusal must say why on stderr");
+  assert.ok(existsSync(sentinel), "nothing may be deleted");
+}
+const real = join(PKG, "vendor");
+const go = (cwd: string, ...args: string[]) =>
+  spawnSync(process.execPath, [TRANSPILE, "--vendor", real, ...args], { cwd, encoding: "utf8" });
+
+test("--out equal to the cwd is refused, nothing deleted", (t) => {
+  const dir = tmp(t, "cwd-");
+  writeFileSync(join(dir, "sentinel.txt"), "keep");
+  refusal(go(dir, "--out", "."), join(dir, "sentinel.txt"));
+});
+
+test("--out that is an ancestor of the cwd is refused, nothing deleted", (t) => {
+  const top = tmp(t, "anc-");
+  const cwd = join(top, "a", "b");
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(top, "sentinel.txt"), "keep");
+  refusal(go(cwd, "--out", top), join(top, "sentinel.txt"));
+  refusal(go(cwd, "--out", join(cwd, "..", "..")), join(top, "sentinel.txt"));
+});
+
+test("--out equal to the package dir is refused, nothing deleted", (t) => {
+  const pkg = tmp(t, "pkg-");
+  mkdirSync(join(pkg, "scripts"));
+  cpSync(TRANSPILE, join(pkg, "scripts", "transpile.ts")); // PKG derives from the script's location
+  writeFileSync(join(pkg, "sentinel.txt"), "keep");
+  const r = spawnSync(
+    process.execPath,
+    [join(pkg, "scripts", "transpile.ts"), "--vendor", real, "--out", pkg],
+    { cwd: tmpdir(), encoding: "utf8" },
+  );
+  refusal(r, join(pkg, "sentinel.txt"));
+});
+
+test("a jco that cannot be spawned is reported on stderr with the cause (--jco <path>)", (t) => {
+  const out = tmp(t, "gen-");
+  const missing = join(out, "no-such-jco");
+  const r = run2(out, missing);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /ENOENT/);
+  assert.ok(r.stderr.includes(missing), "the message names the path it tried");
+});
+
+function run2(out: string, jco: string) {
+  return spawnSync(process.execPath, [TRANSPILE, "--out", out, "--jco", jco], {
+    cwd: PKG,
+    encoding: "utf8",
+  });
+}

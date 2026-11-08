@@ -15,6 +15,7 @@ import {
   MAX_INPUT_BYTES,
   MAX_SOURCE_BYTES,
 } from "../src/frame.ts";
+import * as root from "../src/index.ts";
 import { enc } from "./helpers.ts";
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
@@ -79,4 +80,27 @@ test("input over 12 MiB is refused with payload-too-large; exactly 12 MiB is fra
     encodeFrame(FRAME_RUN, enc("x"), new Uint8Array(MAX_INPUT_BYTES)).length,
     8 + MAX_INPUT_BYTES,
   );
+});
+
+test("PayloadTooLargeError is exported from the package root and the oversize error is one", () => {
+  const Err = (root as unknown as { PayloadTooLargeError?: new (m: string) => Error })
+    .PayloadTooLargeError;
+  assert.equal(typeof Err, "function");
+  assert.equal(new (Err as new (m: string) => Error)("x").name, "PayloadTooLargeError");
+  for (const call of [
+    () => encodeFrame(FRAME_RUN, new Uint8Array(MAX_SOURCE_BYTES + 1)),
+    () => encodeFrame(FRAME_RUN, enc("x"), new Uint8Array(MAX_INPUT_BYTES + 1)),
+  ]) {
+    assert.throws(
+      call,
+      (e) => e instanceof (Err as never) && (e as Error).name === "PayloadTooLargeError",
+    );
+  }
+});
+
+test("a mode other than FRAME_RUN or FRAME_VALIDATE is a TypeError", () => {
+  // 0x101 would silently wrap to FRAME_RUN in the byte array.
+  for (const mode of [0, 3, 0xff, 0x101, -1, 1.5, Number.NaN]) {
+    assert.throws(() => encodeFrame(mode, enc("x")), TypeError, String(mode));
+  }
 });

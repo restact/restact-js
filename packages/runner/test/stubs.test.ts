@@ -11,6 +11,8 @@ function stubs() {
   return { s: createWasiStubs({ onLog: (e) => logs.push(e) }), logs };
 }
 const stderr = (s: ReturnType<typeof createWasiStubs>) => iface(s, "wasi:cli/stderr").getStderr();
+// end() is the driver's "invocation finished" signal; cast so a missing method is a failed assertion, not a type error.
+const end = (s: ReturnType<typeof createWasiStubs>) => (s as unknown as { end?(): void }).end?.();
 
 test("the guest sees an empty environment and no preopens", () => {
   const { s } = stubs();
@@ -46,13 +48,41 @@ test("the methods the glue calls all work: checkWrite, write, blockingFlush, sub
   assert.equal(logs[0]?.stream, "stderr");
 });
 
-test("blockingFlush emits a trailing partial line", () => {
+test("a flush does not end a line: Rust eprintln's several writes make one entry", () => {
+  const { s, logs } = stubs();
+  const e = stderr(s);
+  for (const part of ["value=", "42", "\n"]) e.blockingWriteAndFlush(enc(part));
+  assert.deepEqual(logs, [{ stream: "stderr", line: '"value=42"', truncated: false }]);
+});
+
+test("end() emits a trailing partial line once; flush alone never does", () => {
   const { s, logs } = stubs();
   const e = stderr(s);
   e.write(enc("tail"));
-  assert.equal(logs.length, 0);
   e.blockingFlush();
+  e.flush();
+  assert.equal(logs.length, 0);
+  end(s);
   assert.deepEqual(logs, [{ stream: "stderr", line: '"tail"', truncated: false }]);
+  end(s);
+  assert.equal(logs.length, 1, "a second end() must emit nothing");
+});
+
+test("end() applies the truncation rule to the partial line", () => {
+  const { s, logs } = stubs();
+  // 2500 raw bytes pass the raw-length guard but escape to 5000, so the cut happens at end().
+  stderr(s).write(enc('"'.repeat(2500)));
+  end(s);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0]?.truncated, true);
+  assert.ok(enc(logs[0]?.line as string).length <= 4096);
+});
+
+test("end() with nothing pending emits nothing", () => {
+  const { s, logs } = stubs();
+  stderr(s).write(enc("whole\n"));
+  end(s);
+  assert.equal(logs.length, 1);
 });
 
 test("a line is cut to at most 4096 UTF-8 bytes at a code-point boundary, never inside an escape", () => {
@@ -117,16 +147,42 @@ test("a newline-free stream is emitted once, truncated, and the rest is discarde
   assert.deepEqual(logs.map((l) => l.line).slice(1), ['"next"']);
 });
 
-test("a flush ends the discard of an over-long line, so the next line is logged", () => {
+test("a flush does not end the discard of an over-long line", () => {
   const { s, logs } = stubs();
   const e = stderr(s);
-  e.write(enc("y".repeat(5000))); // no newline: emitted truncated, rest discarded
+  e.write(enc("y".repeat(5000))); // emitted truncated, rest discarded up to a newline
   e.blockingFlush();
+  e.write(enc("abc\n"));
+  assert.equal(logs.length, 1, "abc is still the tail of the over-long line");
+});
+
+test("end() ends the discard of an over-long line", () => {
+  const { s, logs } = stubs();
+  const e = stderr(s);
+  e.write(enc("y".repeat(5000)));
+  end(s);
   e.write(enc("abc\n"));
   assert.deepEqual(
     logs.map((l) => l.line),
     [logs[0]?.line, '"abc"'],
   );
+});
+
+test("the over-long guard counts UTF-8 bytes: 4000 CJK characters (12 KB) are cut", () => {
+  const { s, logs } = stubs();
+  stderr(s).write(enc("\u4e2d".repeat(4000)));
+  assert.equal(logs.length, 1, "emitted once, before any newline");
+  assert.equal(logs[0]?.truncated, true);
+  assert.ok(enc(logs[0]?.line as string).length <= 4096);
+});
+
+test("end() decodes a line cut inside a multibyte sequence instead of dropping it", () => {
+  const { s, logs } = stubs();
+  stderr(s).write(Uint8Array.from([0x61, 0x62, 0xe2, 0x82])); // "ab" + first 2 bytes of U+20AC
+  end(s);
+  assert.equal(logs.length, 1);
+  const text = JSON.parse(logs[0]?.line as string) as string;
+  assert.ok(text.startsWith("ab") && text.includes("\ufffd"), text);
 });
 
 test("insecure-seed differs between instances (a constant seed lets a verb flood QuickJS's object-key hashes)", () => {

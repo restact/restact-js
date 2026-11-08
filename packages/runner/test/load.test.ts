@@ -114,3 +114,28 @@ test("{modules}: a missing or extra name is refused before instantiate", async (
   await assert.rejects(loadRunner({ modules: missing }), RunnerIntegrityError);
   await assert.rejects(loadRunner({ modules: extra }), RunnerIntegrityError);
 });
+
+test("supplied bytes are copied before hashing: a buffer mutated after the hash still loads", async () => {
+  const { gen } = cores();
+  const served: Uint8Array[] = [];
+  const bytes = async (name: string) => {
+    const b = new Uint8Array(readFileSync(join(gen, name)));
+    served.push(b);
+    return b;
+  };
+  // Mutate the served buffers at the instant the loader calls compile, i.e. after the hash was checked.
+  const real = WebAssembly.compile;
+  let mutations = 0;
+  WebAssembly.compile = (...a: Parameters<typeof real>) => {
+    for (const b of served) b.fill(0);
+    mutations++;
+    return real(...a);
+  };
+  try {
+    const runner = await loadRunner({ bytes });
+    assert.ok(mutations > 0, "the compile spy did not fire");
+    await runner.instantiate();
+  } finally {
+    WebAssembly.compile = real;
+  }
+});

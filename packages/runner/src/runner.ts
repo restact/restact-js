@@ -209,20 +209,12 @@ export function createRunner(
   };
   return {
     validate,
-    invoke: async (source, input, o) => {
-      const r = await run(
+    invoke: (source, input, o) =>
+      run(
         () => encodeFrame(FRAME_RUN, utf8.encode(source), input),
         o.imports,
         performance.now() + o.deadlineMs,
-      );
-      // The runner reports a parse failure on the run path as script-error; validate says syntax-error,
-      // and a source that parses keeps its script-error.
-      if (!r.ok && r.error.code === "script-error") {
-        const v = await validate(source);
-        if (!v.ok && v.error.code === "syntax-error") return v;
-      }
-      return r;
-    },
+      ),
     close: async () => {
       closed = true;
       spare = undefined;

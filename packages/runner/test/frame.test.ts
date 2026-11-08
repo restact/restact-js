@@ -1,0 +1,85 @@
+// CONTRACT for the implementer: module `src/frame.ts` exports
+//   FRAME_RUN = 0x01, FRAME_VALIDATE = 0x02,
+//   MAX_SOURCE_BYTES = 256 * 1024, MAX_INPUT_BYTES = 12 * 1024 * 1024,
+//   encodeFrame(mode: number, script: Uint8Array, input?: Uint8Array): Uint8Array
+// encodeFrame throws an Error whose `.code === "payload-too-large"` when the source exceeds
+// MAX_SOURCE_BYTES or the input exceeds MAX_INPUT_BYTES, before allocating the frame.
+//
+// Golden vectors are copied from stackumi/restactd at 58c2d805bbeb16e470cacda174ca5a66a8857b4b:
+//   host/src/wasm_exec/frame.rs, test `frame_pins_wire_format_and_roundtrips`
+//   examples/js-runner/src/lib.rs, tests `parse_frame_roundtrips_run_and_validate`
+//   and `parse_frame_fails_closed_on_bad_input` (the 7-byte header floor).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  encodeFrame,
+  FRAME_RUN,
+  FRAME_VALIDATE,
+  MAX_INPUT_BYTES,
+  MAX_SOURCE_BYTES,
+} from "../src/frame.ts";
+import { enc } from "./helpers.ts";
+
+const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+
+test("mode bytes and caps are the pinned numbers", () => {
+  assert.equal(FRAME_RUN, 0x01);
+  assert.equal(FRAME_VALIDATE, 0x02);
+  assert.equal(MAX_SOURCE_BYTES, 262_144);
+  assert.equal(MAX_INPUT_BYTES, 12 * 1024 * 1024);
+});
+
+test("run frame matches restactd's bytes (frame_pins_wire_format_and_roundtrips)", () => {
+  const script = enc("export function invoke(i){return i}"); // 35 bytes = 0x23
+  const f = encodeFrame(FRAME_RUN, script, enc("hello"));
+  assert.equal(
+    hex(f),
+    // "RA", mode 01, u32le 0x23, script, input
+    `524101230000${hex(script)}${hex(enc("hello"))}`,
+  );
+});
+
+test("validate frame carries no input and mode 0x02", () => {
+  const script = enc("export function invoke(i){return i}");
+  const v = encodeFrame(FRAME_VALIDATE, script);
+  assert.equal(v[2], 0x02);
+  assert.equal(hex(v), `524102230000${hex(script)}`);
+  assert.equal(hex(encodeFrame(FRAME_VALIDATE, script, new Uint8Array())), hex(v));
+});
+
+test("lib.rs vectors: code/in, empty script and input", () => {
+  assert.equal(hex(encodeFrame(FRAME_RUN, enc("code"), enc("in"))), "52410104000000636f6465696e");
+  assert.equal(
+    hex(encodeFrame(FRAME_VALIDATE, enc("code"), new Uint8Array())),
+    "52410204000000636f6465",
+  );
+  assert.equal(hex(encodeFrame(FRAME_RUN, new Uint8Array(), new Uint8Array())), "52410100000000");
+});
+
+test("script length is u32 little-endian, not a single byte", () => {
+  const f = encodeFrame(FRAME_RUN, new Uint8Array(0x0102), new Uint8Array());
+  assert.deepEqual([...f.subarray(3, 7)], [0x02, 0x01, 0x00, 0x00]);
+  assert.equal(f.length, 7 + 0x0102);
+});
+
+test("source over 256 KiB is refused with payload-too-large; exactly 256 KiB is framed", () => {
+  assert.throws(
+    () => encodeFrame(FRAME_RUN, new Uint8Array(MAX_SOURCE_BYTES + 1), new Uint8Array()),
+    (e: { code?: string }) => e.code === "payload-too-large",
+  );
+  assert.equal(
+    encodeFrame(FRAME_RUN, new Uint8Array(MAX_SOURCE_BYTES), new Uint8Array()).length,
+    7 + MAX_SOURCE_BYTES,
+  );
+});
+
+test("input over 12 MiB is refused with payload-too-large; exactly 12 MiB is framed", () => {
+  assert.throws(
+    () => encodeFrame(FRAME_RUN, enc("x"), new Uint8Array(MAX_INPUT_BYTES + 1)),
+    (e: { code?: string }) => e.code === "payload-too-large",
+  );
+  assert.equal(
+    encodeFrame(FRAME_RUN, enc("x"), new Uint8Array(MAX_INPUT_BYTES)).length,
+    8 + MAX_INPUT_BYTES,
+  );
+});

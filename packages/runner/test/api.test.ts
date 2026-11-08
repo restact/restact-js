@@ -65,12 +65,14 @@ test("validate: a syntax error is syntax-error with line and column", async () =
   assert.equal(e.minted, false);
 });
 
-test("invoke: a syntax error is syntax-error with line and column", async () => {
+// Only validate mode yields syntax-error; the run path reports the runner's own script-error
+// (`at eval_script:2:11`) and codes the runner returns pass through unchanged, so not minted.
+test("invoke: unparseable source is script-error with line and column", async () => {
   const r = await makeRunner();
   const e = fail(
     await r.invoke("function invoke(i){\n  return +;\n}", bytes(""), { deadlineMs: D }),
   );
-  assert.equal(e.code, "syntax-error");
+  assert.equal(e.code, "script-error");
   assert.match(e.message, /\b2:\d+|line 2\b/i);
   assert.equal(e.minted, false);
 });

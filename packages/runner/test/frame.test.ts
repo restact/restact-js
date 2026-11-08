@@ -1,9 +1,6 @@
-// CONTRACT for the implementer: module `src/frame.ts` exports
-//   FRAME_RUN = 0x01, FRAME_VALIDATE = 0x02,
-//   MAX_SOURCE_BYTES = 256 * 1024, MAX_INPUT_BYTES = 12 * 1024 * 1024,
-//   encodeFrame(mode: number, script: Uint8Array, input?: Uint8Array): Uint8Array
-// encodeFrame throws an Error whose `.code === "payload-too-large"` when the source exceeds
-// MAX_SOURCE_BYTES or the input exceeds MAX_INPUT_BYTES, before allocating the frame.
+// Frame encoder (`src/frame.ts`): `encodeFrame(mode, script, input?)` builds `RA`, mode, u32le script
+// length, script, input; FRAME_RUN 0x01, FRAME_VALIDATE 0x02; a source over MAX_SOURCE_BYTES (256 KiB)
+// or an input over MAX_INPUT_BYTES (12 MiB) throws an error with `.code === "payload-too-large"`.
 //
 // Golden vectors are copied from stackumi/restactd at 58c2d805bbeb16e470cacda174ca5a66a8857b4b:
 //   host/src/wasm_exec/frame.rs, test `frame_pins_wire_format_and_roundtrips`

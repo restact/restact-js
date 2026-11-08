@@ -1,9 +1,6 @@
-// CONTRACT: `src/stubs.ts` (no node: imports) exports
-//   type LogEntry = { stream: "log" | "stderr"; level?: string; line: string; truncated: boolean }
-//   createWasiStubs(opts?: { onLog?: (e: LogEntry) => void }): Record<string, Record<string, Function>>
-// The result is the import object handed to jco's instantiate, keyed by the specifiers jco emits
-// (`wasi:cli/environment@0.2.x`, ...); one call per instance, so the 64-line log budget is per instance.
-// Function names are jco's camelCase lowering of the WASI 0.2 interfaces.
+// WASI stubs (`src/stubs.ts`): `createWasiStubs({onLog?})` returns the import object handed to jco's
+// instantiate, keyed by `wasi:...` interface names (a version suffix is ignored here). One call per
+// instance, so the 64-line log budget is per instance. Function names are jco's camelCase lowering.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createWasiStubs, type LogEntry } from "../src/stubs.ts";
@@ -15,11 +12,9 @@ function stubs() {
 }
 const stderr = (s: ReturnType<typeof createWasiStubs>) => iface(s, "wasi:cli/stderr").getStderr();
 
-test("the guest sees an empty environment, no arguments, no cwd, no preopens", () => {
+test("the guest sees an empty environment and no preopens", () => {
   const { s } = stubs();
   assert.deepEqual(iface(s, "wasi:cli/environment").getEnvironment(), []);
-  assert.deepEqual(iface(s, "wasi:cli/environment").getArguments(), []);
-  assert.equal(iface(s, "wasi:cli/environment").initialCwd(), undefined);
   assert.deepEqual(iface(s, "wasi:filesystem/preopens").getDirectories(), []);
 });
 
@@ -39,50 +34,88 @@ test("stderr reaches onLog marked as stderr, one entry per line, JSON-escaped", 
   ]);
 });
 
-test("the non-blocking write path logs too", () => {
+test("the methods the glue calls all work: checkWrite, write, blockingFlush, subscribe, block", () => {
   const { s, logs } = stubs();
   const e = stderr(s);
-  assert.ok((e.checkWrite() as bigint) > 0n);
+  assert.ok(e.checkWrite() > 0n);
   e.write(enc("x\n"));
-  e.flush?.();
+  e.flush();
+  e.blockingFlush();
+  e.subscribe().block();
   assert.equal(logs.length, 1);
   assert.equal(logs[0]?.stream, "stderr");
+});
+
+test("blockingFlush emits a trailing partial line", () => {
+  const { s, logs } = stubs();
+  const e = stderr(s);
+  e.write(enc("tail"));
+  assert.equal(logs.length, 0);
+  e.blockingFlush();
+  assert.deepEqual(logs, [{ stream: "stderr", line: '"tail"', truncated: false }]);
 });
 
 test("a line is cut to at most 4096 UTF-8 bytes at a code-point boundary, never inside an escape", () => {
   const dec = new TextDecoder("utf-8", { fatal: true });
   for (const unit of ["x", "\u{1F600}", '"']) {
     const { s, logs } = stubs();
-    stderr(s).blockingWriteAndFlush(enc(`${unit.repeat(5000)}\n`));
+    const original = unit.repeat(5000);
+    stderr(s).blockingWriteAndFlush(enc(`${original}\n`));
     const entry = logs[0];
     assert.ok(entry);
     const { line, truncated } = entry;
     assert.equal(truncated, true, unit);
     const bytes = enc(line);
     assert.ok(bytes.length <= 4096, `${unit}: ${bytes.length} bytes`);
+    // Nearly all of the cap is used: a cut far below it would lose log content for nothing.
+    assert.ok(bytes.length > 4096 - 12, `${unit}: only ${bytes.length} bytes`);
     dec.decode(bytes); // throws on a split code point
-    assert.ok(!line.includes("�"));
-    assert.equal((line.match(/\\+$/)?.[0].length ?? 0) % 2, 0, "ends inside an escape");
+    // A cut inside an escape would not parse; the parsed text must be a prefix of the original.
+    assert.ok(original.startsWith(JSON.parse(line) as string), unit);
   }
 });
 
 test("stderr shares a 64-line budget per instance", () => {
   const { s, logs } = stubs();
-  stderr(s).blockingWriteAndFlush(enc(`${"l\n".repeat(100)}`));
+  stderr(s).blockingWriteAndFlush(enc("l\n".repeat(100)));
   assert.equal(logs.length, 64);
 });
 
-test("insecure-seed differs between instances (a constant seed lets a verb flood QuickJS's object-key hashes)", () => {
-  const a = iface(stubs().s, "wasi:random/insecure-seed").insecureSeed() as [bigint, bigint];
-  const b = iface(stubs().s, "wasi:random/insecure-seed").insecureSeed() as [bigint, bigint];
-  assert.equal(typeof a[0], "bigint");
-  assert.notDeepEqual(a, b);
+// Storage is bounded, shown by time rather than by peeking at private state: an implementation that
+// keeps and re-scans everything written is quadratic in the bytes written, so 1000 x 64 KiB takes
+// several seconds, while a bounded one takes milliseconds. The bound is generous to survive slow CI.
+const BOUND_MS = 2000;
+const WRITES = 1000; // 64 MiB written; quadratic code measured at 0.3 s for 200 writes, 30 s for 2000
+const chunk = enc("x".repeat(64 * 1024));
+
+test("after the 64-line budget further writes are not stored", () => {
+  const { s, logs } = stubs();
+  const e = stderr(s);
+  e.write(enc("l\n".repeat(64)));
+  const t = performance.now();
+  for (let i = 0; i < WRITES; i++) e.write(chunk);
+  e.blockingFlush();
+  assert.ok(performance.now() - t < BOUND_MS, `took ${performance.now() - t} ms`);
+  assert.equal(logs.length, 64);
 });
 
-test("random bytes have the requested length", () => {
-  const r = iface(stubs().s, "wasi:random/random");
-  assert.equal((r.getRandomBytes(16n) as Uint8Array).length, 16);
-  assert.equal(typeof r.getRandomU64(), "bigint");
+test("a newline-free stream is emitted once, truncated, and the rest is discarded until the next newline", () => {
+  const { s, logs } = stubs();
+  const e = stderr(s);
+  const t = performance.now();
+  for (let i = 0; i < WRITES; i++) e.write(chunk);
+  assert.ok(performance.now() - t < BOUND_MS, `took ${performance.now() - t} ms`);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0]?.truncated, true);
+  e.write(enc("\nnext\n"));
+  assert.deepEqual(logs.map((l) => l.line).slice(1), ['"next"']);
+});
+
+test("insecure-seed differs between instances (a constant seed lets a verb flood QuickJS's object-key hashes)", () => {
+  const a = iface(stubs().s, "wasi:random/insecure-seed").insecureSeed();
+  const b = iface(stubs().s, "wasi:random/insecure-seed").insecureSeed();
+  assert.equal(typeof a[0], "bigint");
+  assert.notDeepEqual(a, b);
 });
 
 test("clocks work", () => {
@@ -91,7 +124,7 @@ test("clocks work", () => {
   const t1 = m.now() as bigint;
   const t2 = m.now() as bigint;
   assert.ok(t2 >= t1);
-  assert.ok((m.resolution() as bigint) > 0n);
+  m.subscribeDuration(1_000n).block();
   const w = iface(s, "wasi:clocks/wall-clock").now() as { seconds: bigint; nanoseconds: number };
   assert.ok(Math.abs(Number(w.seconds) * 1000 - Date.now()) < 5000);
 });

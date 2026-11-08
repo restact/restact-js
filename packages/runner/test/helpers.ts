@@ -7,15 +7,16 @@ export const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const GEN = join(PKG, "gen");
 export const TRANSPILE = join(PKG, "scripts", "transpile.ts");
 
-// Tests need the jco output; the build step makes it. Run it on demand so a bare
-// `pnpm test` works, and fail loudly (not skip) when the build step is missing or broken.
+// Builds gen/ when it is absent so one test file can run alone; the test script owns keeping it fresh.
+let built = false;
 export function ensureGen(): string {
-  if (!existsSync(join(GEN, "integrity.json"))) {
+  if (!built && !existsSync(join(GEN, "js_runner.js"))) {
     const r = spawnSync(process.execPath, [TRANSPILE], { cwd: PKG, encoding: "utf8" });
     if (r.status !== 0) {
       throw new Error(`scripts/transpile.ts failed (exit ${r.status}): ${r.stderr}`);
     }
   }
+  built = true;
   return GEN;
 }
 
@@ -25,26 +26,26 @@ export function codeOf(e: unknown): { code: string; message: string } {
   return { code: (p as { code: string }).code, message: (p as { message: string }).message };
 }
 
+export interface Pollable {
+  block(): unknown;
+}
 export interface Stream {
   blockingWriteAndFlush(b: Uint8Array): unknown;
   checkWrite(): bigint;
   write(b: Uint8Array): unknown;
-  flush?(): unknown;
+  flush(): unknown;
+  blockingFlush(): unknown;
+  subscribe(): Pollable;
 }
-// The union of the WASI functions the stub tests call; a function a stub lacks is a TypeError at the
-// call, which is the right red.
+// The WASI functions the stub tests call; one that a stub lacks is a TypeError at the call.
 export interface Wasi {
   getEnvironment(): unknown;
-  getArguments(): unknown;
-  initialCwd(): unknown;
   getDirectories(): unknown;
   getStdout(): Stream;
   getStderr(): Stream;
   insecureSeed(): [bigint, bigint];
-  getRandomBytes(n: bigint): Uint8Array;
-  getRandomU64(): bigint;
   now(): unknown;
-  resolution(): bigint;
+  subscribeDuration(ns: bigint): Pollable;
 }
 
 // Find an import by interface name regardless of the @0.2.x suffix jco bakes in.

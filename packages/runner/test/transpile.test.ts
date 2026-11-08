@@ -1,15 +1,21 @@
-// CONTRACT: `node scripts/transpile.ts [--vendor <dir>] [--out <dir>]` (defaults: ./vendor, ./gen).
-// It reads <vendor>/js_runner.json and js_runner.wasm, exits non-zero with "sha256" in stderr when the
-// bytes miss the pin (before running jco, writing nothing to <out>), and otherwise runs
-// `jco transpile --instantiation async` into <out> and writes <out>/integrity.json:
-// a flat {"<core module file name>": "<sha256 hex>"} covering every core `*.wasm` jco emitted.
+// Transpile step: `node scripts/transpile.ts [--vendor <dir>] [--out <dir>]` (defaults ./vendor, ./gen)
+// refuses bytes that miss vendor/js_runner.json (stderr names sha256, nothing written), otherwise runs jco
+// into <out>, clears whatever was there, and writes <out>/integrity.js: `export default {<core .wasm>: <sha256>}`.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { PKG, TRANSPILE } from "./helpers.ts";
 
 function run(vendor: string, out: string) {
@@ -19,14 +25,24 @@ function run(vendor: string, out: string) {
   });
 }
 
-test("transpiles the pinned bytes and records each core module's sha256", () => {
-  const out = mkdtempSync(join(tmpdir(), "gen-"));
+function tmp(t: TestContext, prefix: string) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+// A data: URL import works whatever package.json says about the temp dir's module type.
+async function readIntegrity(out: string): Promise<Record<string, string>> {
+  const src = readFileSync(join(out, "integrity.js"), "utf8");
+  const m = await import(`data:text/javascript,${encodeURIComponent(src)}`);
+  return m.default as Record<string, string>;
+}
+
+test("transpiles the pinned bytes and records each core module's sha256", async (t) => {
+  const out = tmp(t, "gen-");
   const r = run(join(PKG, "vendor"), out);
   assert.equal(r.status, 0, r.stderr);
-  const integrity = JSON.parse(readFileSync(join(out, "integrity.json"), "utf8")) as Record<
-    string,
-    string
-  >;
+  const integrity = await readIntegrity(out);
   const cores = readdirSync(out)
     .filter((f) => f.endsWith(".wasm"))
     .sort();
@@ -43,14 +59,25 @@ test("transpiles the pinned bytes and records each core module's sha256", () => 
   assert.ok(existsSync(join(out, "js_runner.js")));
 });
 
-test("refuses a component whose sha256 misses vendor/js_runner.json, writing nothing", () => {
-  const vendor = mkdtempSync(join(tmpdir(), "vendor-"));
+test("stale files in the out dir are cleared and absent from the integrity map", async (t) => {
+  const out = tmp(t, "gen-");
+  writeFileSync(join(out, "junk.core.wasm"), "not wasm");
+  writeFileSync(join(out, "junk.txt"), "stale");
+  const r = run(join(PKG, "vendor"), out);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!existsSync(join(out, "junk.core.wasm")), "stale .wasm survived");
+  assert.ok(!existsSync(join(out, "junk.txt")), "stale file survived");
+  assert.ok(!("junk.core.wasm" in (await readIntegrity(out))));
+});
+
+test("refuses a component whose sha256 misses vendor/js_runner.json, writing nothing", (t) => {
+  const vendor = tmp(t, "vendor-");
   cpSync(join(PKG, "vendor"), vendor, { recursive: true }); // a copy: never touch the real pin
   const wasm = join(vendor, "js_runner.wasm");
   const bytes = readFileSync(wasm);
   bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 0xff;
   writeFileSync(wasm, bytes);
-  const out = mkdtempSync(join(tmpdir(), "gen-"));
+  const out = tmp(t, "gen-");
   const r = run(vendor, out);
   assert.notEqual(r.status, 0, "tampered component must not transpile");
   assert.match(r.stderr, /sha256/i);

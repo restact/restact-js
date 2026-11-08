@@ -70,6 +70,9 @@ test("a line is cut to at most 4096 UTF-8 bytes at a code-point boundary, never 
     // Nearly all of the cap is used: a cut far below it would lose log content for nothing.
     assert.ok(bytes.length > 4096 - 12, `${unit}: only ${bytes.length} bytes`);
     dec.decode(bytes); // throws on a split code point
+    // TextEncoder swaps a lone surrogate for U+FFFD, so the decode above cannot catch one; this does.
+    // Cast: the repo lib predates ES2024 typings, the Node runtime has it.
+    assert.ok((JSON.parse(line) as string & { isWellFormed(): boolean }).isWellFormed(), unit);
     // A cut inside an escape would not parse; the parsed text must be a prefix of the original.
     assert.ok(original.startsWith(JSON.parse(line) as string), unit);
   }
@@ -107,8 +110,23 @@ test("a newline-free stream is emitted once, truncated, and the rest is discarde
   assert.ok(performance.now() - t < BOUND_MS, `took ${performance.now() - t} ms`);
   assert.equal(logs.length, 1);
   assert.equal(logs[0]?.truncated, true);
+  const first = logs[0]?.line as string;
+  assert.equal(typeof JSON.parse(first), "string");
+  assert.ok(enc(first).length <= 4096, `${enc(first).length} bytes`);
   e.write(enc("\nnext\n"));
   assert.deepEqual(logs.map((l) => l.line).slice(1), ['"next"']);
+});
+
+test("a flush ends the discard of an over-long line, so the next line is logged", () => {
+  const { s, logs } = stubs();
+  const e = stderr(s);
+  e.write(enc("y".repeat(5000))); // no newline: emitted truncated, rest discarded
+  e.blockingFlush();
+  e.write(enc("abc\n"));
+  assert.deepEqual(
+    logs.map((l) => l.line),
+    [logs[0]?.line, '"abc"'],
+  );
 });
 
 test("insecure-seed differs between instances (a constant seed lets a verb flood QuickJS's object-key hashes)", () => {

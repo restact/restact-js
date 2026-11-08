@@ -51,6 +51,7 @@ test("a core module whose bytes miss the shipped hashes is refused with RunnerIn
   assert.equal(result.status, "rejected");
   const e = (result as PromiseRejectedResult).reason;
   assert.ok(e instanceof RunnerIntegrityError);
+  assert.equal(e.name, "RunnerIntegrityError");
   assert.match(e.message, new RegExp(victim.replace(/\./g, "\\.")));
   assert.ok(requested.includes(victim), "the tampered fetch must have been exercised");
   assert.equal(calls, 0, "refused bytes must not reach WebAssembly.compile");

@@ -121,8 +121,9 @@ test("src/index.ts reaches the runner and no node: module", () => {
     reads.filter((r) => !allowed.has(r)),
     [],
   );
-  assert.ok(
-    reads.some((r) => allowed.has(r)),
-    "the allowlisted read is gone; drop it from the allowlist",
+  assert.equal(
+    reads.filter((r) => allowed.has(r)).length,
+    1,
+    "expected exactly one allowlisted JCO_DEBUG read; if it is gone, drop it from the allowlist",
   );
 });

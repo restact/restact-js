@@ -78,8 +78,15 @@ test("refuses a component whose sha256 misses vendor/js_runner.json, writing not
   bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 0xff;
   writeFileSync(wasm, bytes);
   const out = tmp(t, "gen-");
+  // The sentinel survives only if gen/ is cleared after the pin check passes, not before.
+  writeFileSync(join(out, "sentinel.txt"), "keep");
   const r = run(vendor, out);
   assert.notEqual(r.status, 0, "tampered component must not transpile");
   assert.match(r.stderr, /sha256/i);
-  assert.deepEqual(readdirSync(out), [], "nothing may be emitted for refused bytes");
+  assert.deepEqual(
+    readdirSync(out),
+    ["sentinel.txt"],
+    "a refusal must emit nothing and clear nothing",
+  );
+  assert.equal(readFileSync(join(out, "sentinel.txt"), "utf8"), "keep");
 });

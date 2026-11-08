@@ -12,10 +12,10 @@ no fuel and no store limiter, and Node stops a running wasm loop only by termina
 
 ## Drivers
 
-| Driver | Runtimes | CPU bound | Async imports |
-|---|---|---|---|
-| Node pool, `@restact/runner/node` | Node 22 and 24, tested in CI | the deadline, by `terminate()` | yes, bridge |
-| In process, `@restact/runner` | Node, Deno, Bun, workerd, browsers | the runner's tick cap | no, until JSPI |
+| Driver                            | Runtimes                           | CPU bound                      | Async imports  |
+| --------------------------------- | ---------------------------------- | ------------------------------ | -------------- |
+| Node pool, `@restact/runner/node` | Node 22 and 24, tested in CI       | the deadline, by `terminate()` | yes, bridge    |
+| In process, `@restact/runner`     | Node, Deno, Bun, workerd, browsers | the runner's tick cap          | no, until JSPI |
 
 Both give `{validate, invoke, close}`. The in-process driver has no `node:` imports and cannot preempt wasm. It
 checks the deadline at each import call and after return, and a late result becomes `timeout`; an import that

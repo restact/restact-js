@@ -32,7 +32,8 @@ The pass mark, compiled modules to a callable instance, is a median of 5 ms or l
 measured about 9 ms for one instantiation under preview2-shim, so the test on our stubs decides. Above the mark,
 each worker and the in-process driver keep one spare instance made ahead, used once and replaced. A spare has never
 run a verb, so it holds no state; it costs one instance's memory per worker. The bench on our stubs measured a
-median of 4.2 to 5 ms and a p99 of 7 to 13 ms, under the mark, so no spare is kept yet.
+median of 4.2 to 5.1 ms and a p99 of 7 to 14 ms on an Apple Silicon laptop. The median sits on the mark, so
+`createRunner` and the pool keep the spare.
 
 The bridge lets a worker call imports that are async on the main thread. The worker posts the import name and
 arguments on a `MessagePort` and blocks in `Atomics.wait`; the main thread runs the import, posts the reply and

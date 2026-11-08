@@ -1,0 +1,10 @@
+{
+  "repo": "stackumi/restactd",
+  "commit": "58c2d805bbeb16e470cacda174ca5a66a8857b4b",
+  "workflowRun": "https://github.com/stackumi/restactd/actions/runs/42523296530",
+  "artifact": "runners",
+  "file": "js_runner.wasm",
+  "sha256": "927b480d8707e1d98ddaee0be559323c93f1a2ce1fc3ce51e419a937930e7564",
+  "retrieved": "2026-11-08",
+  "evidence": "https://github.com/stackumi/restact-js/issues/2#issuecomment-6727675717"
+}

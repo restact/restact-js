@@ -1,5 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "noEmit": true },
-  "include": ["src", "test"]
+  // Tests index arrays and records freely; src stays under the base flag via tsconfig.build.json.
+  "compilerOptions": { "noEmit": true, "noUncheckedIndexedAccess": false },
+  "include": ["src", "test", "scripts"]
 }

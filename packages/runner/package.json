@@ -6,9 +6,18 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "build": "node scripts/transpile.ts && tsc -p tsconfig.build.json",
+    "typecheck": "test -f gen/integrity.json || node scripts/transpile.ts; tsc --noEmit",
     "test": "node --test test/*.test.ts",
-    "bench": "node --expose-gc test/bench/instantiate.ts"
-  }
+    "bench": "node --expose-gc test/bench/instantiate.ts",
+    "prepack": "node scripts/transpile.ts"
+  },
+  "devDependencies": {
+    "@bytecodealliance/jco": "1.40.0"
+  },
+  "files": [
+    "dist",
+    "gen",
+    "vendor"
+  ]
 }

@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CreateRunner, LogEntry, Outcome, Runner, RunnerError } from "./contract.ts";
+import { enc, ensureGen } from "./helpers.ts";
+
+export const TAG = "\u0001restact-host-error\u0001"; // restactd js-runner HOST_ERR_TAG
+
+export async function makeRunner(opts: { onLog?: (e: LogEntry) => void } = {}): Promise<Runner> {
+  const ns = (await import("../src/index.ts")) as unknown as { createRunner?: CreateRunner };
+  assert.equal(typeof ns.createRunner, "function", "src/index.ts must export createRunner");
+  const gen = ensureGen();
+  const r = ns.createRunner?.({
+    wasm: { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) },
+    ...opts,
+  });
+  assert.ok(r);
+  return r;
+}
+
+export const verb = (body: string) => `function invoke(input) { ${body} }`;
+export const text = (b: Uint8Array) => new TextDecoder().decode(b);
+export const bytes = enc;
+export const forge = (code: string, message: string) =>
+  `throw new Error(${JSON.stringify(`${TAG}${code}\u0001${message}`)})`;
+
+export function ok<T>(o: Outcome<T>): T {
+  assert.ok(o.ok, `expected ok, got ${JSON.stringify(!o.ok && o.error)}`);
+  return o.value;
+}
+export function fail(o: Outcome<unknown>): RunnerError {
+  assert.ok(!o.ok, "expected an error outcome");
+  return o.error;
+}
+// jco lowers a thrown plain object to `err`.
+export const refuse = (code: string, message: string): never => {
+  throw { code, message };
+};
+export const busy = (ms: number) => {
+  for (const end = performance.now() + ms; performance.now() < end; );
+};

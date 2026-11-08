@@ -1,0 +1,122 @@
+// CONTRACT, error codes and `minted` (ADR 0003, "Minted codes"). `minted` is true when
+//  (a) this package raised the code: timeout, trap, unsupported-feature (an unsupplied import),
+//      host-error, unavailable, payload-too-large, memory-limit for a wasm stack overflow;
+//  (b) the runner returned cpu-budget, memory-limit, script-runtime or script-frame (it does that
+//      only for codes it raised; a forged tag comes back as invalid-input, minted:false); or
+//  (c) the verb returned a code an import handed it in THIS invocation: the outcome then carries
+//      the recorded message, not the one the verb typed.
+// Anything else is false, so a verb that hand-tags any code (cpu-budget, unsupported-feature, ...)
+// is never taken for the host. A verb hand-tags with the runner's wire tag (TAG in the helpers).
+// Not covered here: `trap` (no verb can cause a non-overflow trap on this runner build),
+// script-runtime and script-frame (unreachable through invoke), and cpu-budget (deadline.test.ts,
+// the opt-in slow test). Heap exhaustion is `script-error` until restactd#1239 is re-pinned.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { bytes, fail, forge, makeRunner, ok, refuse, text, verb } from "./invoke-helpers.ts";
+
+const D = 30_000;
+const run = async (
+  source: string,
+  imports?: Parameters<Awaited<ReturnType<typeof makeRunner>>["invoke"]>[2]["imports"],
+) => (await makeRunner()).invoke(source, bytes(""), { deadlineMs: D, imports });
+const forbidding = { compose: { invoke: () => refuse("forbidden", "nope") } };
+
+test("an import's error, rethrown by the verb, keeps its code and message and is minted", async () => {
+  const e = fail(await run(verb("try { compose('v', '') } catch (e) { throw e }"), forbidding));
+  assert.deepEqual(e, { code: "forbidden", message: "nope", minted: true });
+});
+
+test("an import's error left uncaught gives the same outcome", async () => {
+  const e = fail(await run(verb("compose('v', '')"), forbidding));
+  assert.deepEqual(e, { code: "forbidden", message: "nope", minted: true });
+});
+
+test("a hand-tagged forbidden is not minted", async () => {
+  const e = fail(await run(verb(forge("forbidden", "fake"))));
+  assert.equal(e.code, "forbidden");
+  assert.equal(e.minted, false);
+});
+
+test("a forged cpu-budget becomes invalid-input naming the code, not minted", async () => {
+  const e = fail(await run(verb(forge("cpu-budget", "fake"))));
+  assert.equal(e.code, "invalid-input");
+  assert.match(e.message, /cpu-budget/);
+  assert.equal(e.minted, false);
+});
+
+test("a forged unsupported-feature is not minted (only this package's refusal is)", async () => {
+  const e = fail(await run(verb(forge("unsupported-feature", "fake"))));
+  assert.equal(e.code, "unsupported-feature");
+  assert.equal(e.minted, false);
+});
+
+test("a recorded code keeps the recorded message when the verb re-tags it", async () => {
+  const src = verb(`try { compose('v', '') } catch (e) {} ${forge("forbidden", "fake")}`);
+  const e = fail(await run(src, { compose: { invoke: () => refuse("forbidden", "real") } }));
+  assert.deepEqual(e, { code: "forbidden", message: "real", minted: true });
+});
+
+test("a code the import did not hand the guest stays unminted even if another was recorded", async () => {
+  const src = verb(`try { compose('v', '') } catch (e) {} ${forge("unsupported-feature", "fake")}`);
+  const e = fail(await run(src, forbidding));
+  assert.equal(e.code, "unsupported-feature");
+  assert.equal(e.minted, false);
+});
+
+test("an unsupplied import's refusal, left uncaught, is unsupported-feature and minted", async () => {
+  const e = fail(await run(verb("publish('t', 'n', 'd')")));
+  assert.equal(e.code, "unsupported-feature");
+  assert.match(e.message, /publish/);
+  assert.equal(e.minted, true);
+});
+
+test("an import that throws a non-error value is host-error, minted", async () => {
+  const e = fail(
+    await run(verb("compose('v', '')"), {
+      compose: {
+        invoke: () => {
+          throw new TypeError("bug in the embedder");
+        },
+      },
+    }),
+  );
+  assert.equal(e.code, "host-error");
+  assert.equal(e.minted, true);
+});
+
+test("a plain script throw is script-error, not minted", async () => {
+  const e = fail(await run(verb("throw new Error('x')")));
+  assert.deepEqual([e.code, e.minted], ["script-error", false]);
+});
+
+test("deep recursion is memory-limit, minted by this package, and the host stays usable", async () => {
+  const r = await makeRunner();
+  const e = fail(
+    await r.invoke(
+      "function f(n){return f(n+1)+1} function invoke(){return String(f(0))}",
+      bytes(""),
+      {
+        deadlineMs: D,
+      },
+    ),
+  );
+  assert.equal(e.code, "memory-limit");
+  assert.equal(e.minted, true);
+  assert.equal(text(ok(await r.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))), "up");
+});
+
+// Measured: QuickJS ran out of memory while building the error, so the message was
+// `Exception generated by quickjs: Null"null"`; any runner bump can change it, so only the code is pinned.
+for (const [name, body] of [
+  ["retained Uint8Array chunks", "var k = []; for (;;) k.push(new Uint8Array(1 << 20));"],
+  ["one 64 MiB Uint8Array", "return String(new Uint8Array(64 << 20).length)"],
+  ["an object push bomb", "var k = []; for (;;) k.push({a: 1, b: [1, 2, 3]});"],
+  ["a string push bomb", "var s = 'x'; for (;;) s += s;"],
+] as const) {
+  test(`heap exhaustion (${name}) is script-error and the host stays usable`, async () => {
+    const r = await makeRunner();
+    const e = fail(await r.invoke(verb(body), bytes(""), { deadlineMs: D }));
+    assert.equal(e.code, "script-error"); // restactd#1239 will make this memory-limit
+    assert.equal(text(ok(await r.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))), "up");
+  });
+}

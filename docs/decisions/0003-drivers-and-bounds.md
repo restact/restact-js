@@ -18,8 +18,10 @@ no fuel and no store limiter, and Node stops a running wasm loop only by termina
 | In process, `@restact/runner`     | Node, Deno, Bun, workerd, browsers | the runner's tick cap          | no, until JSPI |
 
 Both give `{validate, invoke, close}`. The in-process driver has no `node:` imports and cannot preempt wasm. It
-checks the deadline at each import call and after return, and a late result becomes `timeout`; an import that
-returns a promise gives `host-error`. On workerd the platform CPU limit can end the request first, with no `408`.
+checks the deadline at each `rest-act:plugin` import call, in the WASI clock stubs and after return, and a late result becomes `timeout`; an import that
+returns a promise gives `host-error`. The clock check matters because a loop that only reads the clock costs
+host time the tick cap does not count: measured at about 4.6 microseconds per call, it could otherwise run 50 to
+100 times the cap. On workerd the platform CPU limit can end the request first, with no `408`.
 The pool compiles the modules once and posts them to worker threads; at the deadline it terminates the worker,
 starts a replacement and resolves `timeout`. Only its deadline stops a pure loop, so untrusted verbs belong on it.
 
@@ -29,7 +31,8 @@ The pass mark, compiled modules to a callable instance, is a median of 5 ms or l
 200 calls on Node 22, with RSS flat over 1,000; 20 ms is 1% of restactd's 2000 ms CI verb deadline. The dry run
 measured about 9 ms for one instantiation under preview2-shim, so the test on our stubs decides. Above the mark,
 each worker and the in-process driver keep one spare instance made ahead, used once and replaced. A spare has never
-run a verb, so it holds no state; it costs one instance's memory per worker.
+run a verb, so it holds no state; it costs one instance's memory per worker. The bench on our stubs measured a
+median of 4.2 to 5 ms and a p99 of 7 to 13 ms, under the mark, so no spare is kept yet.
 
 The bridge lets a worker call imports that are async on the main thread. The worker posts the import name and
 arguments on a `MessagePort` and blocks in `Atomics.wait`; the main thread runs the import, posts the reply and
@@ -111,3 +114,8 @@ child never outlives its parent's deadline. The worst either gets is lost availa
 - Heap exhaustion reports `script-error` until restactd#1239 is fixed and re-pinned.
 - Revisit when restactd#899 or #1239 lands (re-pin), stackumi/restact#98 merges, the runner supports JSPI, or a
   Dynamic Workers driver gives workerd a deadline that preempts.
+
+## payload-too-large
+
+`payload-too-large` is restactd's code and is not in the draft's error table. It stays internal to the runner
+until it is mapped to a draft code or registered, before the core puts it on the wire.

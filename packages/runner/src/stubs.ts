@@ -67,21 +67,43 @@ class TerminalOutput {}
 export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
   let lines = 0;
   let pending = "";
+  let discarding = false;
   const decoder = new TextDecoder();
-  const emit = (text: string) => {
+  const emit = (text: string, cut = false) => {
     if (lines++ >= MAX_LINES) return;
-    opts.onLog?.({ stream: "stderr", ...escapeAndCut(text) });
+    const e = escapeAndCut(text);
+    opts.onLog?.({ stream: "stderr", line: e.line, truncated: e.truncated || cut });
+  };
+  // Storage stays bounded: nothing is decoded once the line budget is spent, an over-long line is emitted
+  // once and the rest of it dropped up to the next newline.
+  const feed = (text: string) => {
+    while (text) {
+      const nl = text.indexOf("\n");
+      if (discarding) {
+        if (nl < 0) return;
+        discarding = false;
+      } else if (nl < 0) {
+        pending += text;
+        if (pending.length > MAX_LINE_BYTES) {
+          emit(pending, true);
+          pending = "";
+          discarding = true;
+        }
+        return;
+      } else {
+        emit(pending + text.slice(0, nl));
+        pending = "";
+      }
+      text = text.slice(nl + 1);
+    }
   };
   const stderr = new OutputStream((bytes) => {
-    pending += decoder.decode(bytes, { stream: true });
-    const parts = pending.split("\n");
-    pending = parts.pop() ?? "";
-    for (const p of parts) emit(p);
+    if (lines < MAX_LINES) feed(decoder.decode(bytes, { stream: true }));
   });
   // A trailing unterminated line is only logged on flush.
   const flush = stderr.flush.bind(stderr);
   stderr.flush = stderr.blockingFlush = () => {
-    if (pending) emit(pending);
+    if (pending && !discarding) emit(pending);
     pending = "";
     flush();
   };
@@ -94,8 +116,6 @@ export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
   return {
     "wasi:cli/environment": {
       getEnvironment: () => [],
-      getArguments: () => [],
-      initialCwd: () => undefined,
     },
     "wasi:cli/exit": { exit: unsupported("exit") },
     "wasi:cli/stderr": { getStderr: () => stderr },
@@ -108,7 +128,6 @@ export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
     "wasi:cli/terminal-stdout": { getTerminalStdout: () => undefined },
     "wasi:clocks/monotonic-clock": {
       now: () => BigInt(Math.round(performance.now() * 1e6)),
-      resolution: () => 1000n,
       // Always ready: a verb cannot sleep; the deadline, not a timer, bounds its time.
       subscribeDuration: () => new Pollable(),
     },
@@ -126,10 +145,6 @@ export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
     "wasi:random/insecure-seed": {
       // A constant seed would make QuickJS hash seeds predictable and let a verb flood object-key hashes.
       insecureSeed: () => [...crypto.getRandomValues(new BigUint64Array(2))] as [bigint, bigint],
-    },
-    "wasi:random/random": {
-      getRandomBytes: (n: bigint) => crypto.getRandomValues(new Uint8Array(Number(n))),
-      getRandomU64: () => crypto.getRandomValues(new BigUint64Array(1))[0],
     },
   } satisfies Record<string, Record<string, unknown>>;
 }

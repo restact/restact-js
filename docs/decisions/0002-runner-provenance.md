@@ -33,19 +33,20 @@ the comment is the record of where they came from.
 The bytes are checked twice:
 
 - At transpile. `scripts/transpile.ts`, which also runs on `prepack`, hashes `vendor/js_runner.wasm` and refuses
-  to run jco when the hash differs from `js_runner.json`. It then writes each core module's sha256 to
-  `gen/integrity.json`.
+  to run jco when the hash differs from `js_runner.json`. It then clears `gen/` and writes each core module's
+  sha256, and the component's, to `gen/integrity.js`, a module the loader imports. The expected hashes therefore
+  ship with the glue and never come through the byte source; `bytes(name)` serves `.wasm` files only.
 - At load, in one of two forms. With bytes (`{bytes(name)}`, by default fetched next to the module through
-  `import.meta.url`), each core module is hashed with `crypto.subtle` and compared with `gen/integrity.json`
+  `import.meta.url`), each core module is hashed with `crypto.subtle` and compared with `gen/integrity.js`
   before it is compiled; a mismatch throws `RunnerIntegrityError` and nothing is instantiated. This form works on
   Node, Deno, Bun and browsers. With precompiled modules (`{modules}`), which workerd needs because it does not
   compile wasm from bytes at run time, a `WebAssembly.Module` exposes no bytes to hash. Load checks that the
-  module names match `gen/integrity.json`, and the byte check is the one transpile ran on the files the deployer
+  module names are exactly those in `gen/integrity.js` and throws `RunnerIntegrityError` otherwise, and the byte check is the one transpile ran on the files the deployer
   bundled from `gen/`.
 
 The load check catches bytes that came from somewhere other than this package: a bundler or CDN serving a stale or
 different file, or an embedder's `bytes()` returning the wrong module. It does not protect an installed package
-from someone who can rewrite it, since they can rewrite `gen/integrity.json` too.
+from someone who can rewrite it, since they can rewrite `gen/integrity.js` too.
 
 restact-js never rebuilds the runner from source and never patches its bytes: no wasm-opt, no `jco --optimize`, no
 rewritten memory maximum. A runner fix goes to restactd and arrives here as a re-pin. Patched bytes are bytes
@@ -66,7 +67,7 @@ Dependabot ignores `@bytecodealliance/jco`, and jco is bumped by hand in its own
 dependencies separate Dependabot entries by directory, but the npm workspace here has one directory, and
 `exclude-patterns` on a multi-ecosystem group member is undocumented; a key the parser rejects stops every
 ecosystem. The jco PR's author runs the transpile on the base and on the head and puts the `gen/` diff in the PR.
-The core module hashes in `gen/integrity.json` should not change, because jco takes those modules from the pinned
+The core module hashes in `gen/integrity.js` should not change, because jco takes those modules from the pinned
 component; if one does, jco now alters the runner's bytes and the PR stops until we know why. jco releases are
 watched by hand; Dependabot gives no notice of them.
 
@@ -96,3 +97,10 @@ Revisit when:
 - restactd#485 ships: re-pin to the release asset and point the evidence at it.
 - restactd#899 lands: re-pin, and ADR 0003's CPU bound changes.
 - The first package is published: npm provenance joins this chain in the release record ADR 0001 names.
+
+## JCO_DEBUG
+
+jco's glue reads `globalThis?.process?.env?.JCO_DEBUG` and, when it is set, logs through `console.debug`, which
+bypasses the caps `onLog` applies to line length and count. We leave the generated glue as it is. `JCO_DEBUG` must
+stay unset in production. Deno embedders need `--allow-env=JCO_DEBUG`, or the read prompts or throws. The entry
+test allowlists this one read of a Node global and fails on any other.

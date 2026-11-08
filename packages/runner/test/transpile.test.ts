@@ -48,7 +48,7 @@ test("refuses a component whose sha256 misses vendor/js_runner.json, writing not
   cpSync(join(PKG, "vendor"), vendor, { recursive: true }); // a copy: never touch the real pin
   const wasm = join(vendor, "js_runner.wasm");
   const bytes = readFileSync(wasm);
-  bytes[bytes.length - 1] ^= 0xff;
+  bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 0xff;
   writeFileSync(wasm, bytes);
   const out = mkdtempSync(join(tmpdir(), "gen-"));
   const r = run(vendor, out);

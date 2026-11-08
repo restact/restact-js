@@ -25,11 +25,33 @@ export function codeOf(e: unknown): { code: string; message: string } {
   return { code: (p as { code: string }).code, message: (p as { message: string }).message };
 }
 
+export interface Stream {
+  blockingWriteAndFlush(b: Uint8Array): unknown;
+  checkWrite(): bigint;
+  write(b: Uint8Array): unknown;
+  flush?(): unknown;
+}
+// The union of the WASI functions the stub tests call; a function a stub lacks is a TypeError at the
+// call, which is the right red.
+export interface Wasi {
+  getEnvironment(): unknown;
+  getArguments(): unknown;
+  initialCwd(): unknown;
+  getDirectories(): unknown;
+  getStdout(): Stream;
+  getStderr(): Stream;
+  insecureSeed(): [bigint, bigint];
+  getRandomBytes(n: bigint): Uint8Array;
+  getRandomU64(): bigint;
+  now(): unknown;
+  resolution(): bigint;
+}
+
 // Find an import by interface name regardless of the @0.2.x suffix jco bakes in.
-export function iface(stubs: Record<string, Record<string, unknown>>, name: string) {
+export function iface(stubs: Record<string, unknown>, name: string): Wasi {
   const key = Object.keys(stubs).find((k) => k === name || k.startsWith(`${name}@`));
   if (!key) throw new Error(`stubs provide no ${name}@*; have ${Object.keys(stubs).join(", ")}`);
-  return stubs[key] as Record<string, (...a: unknown[]) => unknown>;
+  return stubs[key] as Wasi;
 }
 
 export const enc = (s: string) => new TextEncoder().encode(s);

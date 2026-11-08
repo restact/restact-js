@@ -17,8 +17,8 @@ for (let i = 0; i < 200; i++) {
   times.push(performance.now() - t);
 }
 times.sort((a, b) => a - b);
-const median = times[100];
-const p99 = times[Math.ceil(0.99 * times.length) - 1];
+const median = times[100] ?? Number.NaN;
+const p99 = times[Math.ceil(0.99 * times.length) - 1] ?? Number.NaN;
 
 const gc = (globalThis as { gc?: () => void }).gc;
 if (!gc) throw new Error("run with --expose-gc");

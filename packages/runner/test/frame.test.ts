@@ -35,7 +35,7 @@ test("run frame matches restactd's bytes (frame_pins_wire_format_and_roundtrips)
   assert.equal(
     hex(f),
     // "RA", mode 01, u32le 0x23, script, input
-    `524101230000${hex(script)}${hex(enc("hello"))}`,
+    `52410123000000${hex(script)}${hex(enc("hello"))}`,
   );
 });
 
@@ -43,7 +43,7 @@ test("validate frame carries no input and mode 0x02", () => {
   const script = enc("export function invoke(i){return i}");
   const v = encodeFrame(FRAME_VALIDATE, script);
   assert.equal(v[2], 0x02);
-  assert.equal(hex(v), `524102230000${hex(script)}`);
+  assert.equal(hex(v), `52410223000000${hex(script)}`);
   assert.equal(hex(encodeFrame(FRAME_VALIDATE, script, new Uint8Array())), hex(v));
 });
 

@@ -13,8 +13,7 @@ function stubs() {
   const logs: LogEntry[] = [];
   return { s: createWasiStubs({ onLog: (e) => logs.push(e) }), logs };
 }
-const stderr = (s: ReturnType<typeof createWasiStubs>) =>
-  iface(s, "wasi:cli/stderr").getStderr() as Record<string, (...a: unknown[]) => unknown>;
+const stderr = (s: ReturnType<typeof createWasiStubs>) => iface(s, "wasi:cli/stderr").getStderr();
 
 test("the guest sees an empty environment, no arguments, no cwd, no preopens", () => {
   const { s } = stubs();
@@ -26,10 +25,7 @@ test("the guest sees an empty environment, no arguments, no cwd, no preopens", (
 
 test("stdout is dropped", () => {
   const { s, logs } = stubs();
-  const out = iface(s, "wasi:cli/stdout").getStdout() as Record<
-    string,
-    (...a: unknown[]) => unknown
-  >;
+  const out = iface(s, "wasi:cli/stdout").getStdout();
   out.blockingWriteAndFlush(enc("secret\n"));
   assert.equal(logs.length, 0);
 });
@@ -50,7 +46,7 @@ test("the non-blocking write path logs too", () => {
   e.write(enc("x\n"));
   e.flush?.();
   assert.equal(logs.length, 1);
-  assert.equal(logs[0].stream, "stderr");
+  assert.equal(logs[0]?.stream, "stderr");
 });
 
 test("a line is cut to at most 4096 UTF-8 bytes at a code-point boundary, never inside an escape", () => {
@@ -58,7 +54,9 @@ test("a line is cut to at most 4096 UTF-8 bytes at a code-point boundary, never 
   for (const unit of ["x", "\u{1F600}", '"']) {
     const { s, logs } = stubs();
     stderr(s).blockingWriteAndFlush(enc(`${unit.repeat(5000)}\n`));
-    const { line, truncated } = logs[0];
+    const entry = logs[0];
+    assert.ok(entry);
+    const { line, truncated } = entry;
     assert.equal(truncated, true, unit);
     const bytes = enc(line);
     assert.ok(bytes.length <= 4096, `${unit}: ${bytes.length} bytes`);

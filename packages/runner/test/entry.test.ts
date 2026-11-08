@@ -8,13 +8,50 @@ import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { ensureGen, PKG } from "./helpers.ts";
 
-const SPEC = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\bexport\s+\*\s+from\s*)["']([^"']+)["']/g;
+// Walk the source skipping comments and string/template literals; a string counts as a specifier only
+// when the code before it ends in `from`, `import` or `import(`. A regex over the text would also match
+// words inside error-message strings (jco's glue says "instance import 'path'").
+export function specifiers(src: string): string[] {
+  const out: string[] = [];
+  let before = "";
+  for (let i = 0; i < src.length; ) {
+    const c = src[i] as string;
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+    } else if (c === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end < 0 ? src.length : end + 2;
+    } else if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < src.length && src[j] !== c) j += src[j] === "\\" ? 2 : 1;
+      if (c !== "`" && /(?:\bfrom|\bimport\s*\(?)\s*$/.test(before)) out.push(src.slice(i + 1, j));
+      before = "";
+      i = j + 1;
+    } else {
+      before = (before + c).slice(-12);
+      i++;
+    }
+  }
+  return out;
+}
+
+test("the scanner finds real specifiers and ignores words inside strings", () => {
+  const fixture = `
+    import a from "node:fs";
+    import 'path';
+    export * from "./x.js";
+    const m = await import('node:os');
+    const msg = "unexpectedly undefined instance import 'path' from foo";
+    // import 'fs'
+  `;
+  assert.deepEqual(specifiers(fixture), ["node:fs", "path", "./x.js", "node:os"]);
+});
 
 function graph(entry: string) {
   const seen = new Map<string, string[]>();
   const walk = (file: string) => {
     if (seen.has(file)) return;
-    const specs = [...readFileSync(file, "utf8").matchAll(SPEC)].map((m) => m[1]);
+    const specs = specifiers(readFileSync(file, "utf8"));
     seen.set(file, specs);
     for (const s of specs) if (s.startsWith(".")) walk(resolve(dirname(file), s));
   };

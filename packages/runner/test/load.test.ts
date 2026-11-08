@@ -17,11 +17,12 @@ test("a core module whose bytes miss gen/integrity.json is refused with RunnerIn
   const gen = ensureGen();
   const cores = readdirSync(gen).filter((f) => f.endsWith(".wasm"));
   const victim = cores[0];
+  assert.ok(victim, "gen has no core modules");
   const requested: string[] = [];
   const bytes = async (name: string) => {
     requested.push(name);
     const b = new Uint8Array(readFileSync(join(gen, name)));
-    if (name === victim) b[b.length - 1] ^= 0xff;
+    if (name === victim) b[b.length - 1] = (b[b.length - 1] ?? 0) ^ 0xff;
     return b;
   };
   await assert.rejects(loadRunner({ bytes }), (e) => {

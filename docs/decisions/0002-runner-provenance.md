@@ -1,0 +1,110 @@
+# 0002. Runner provenance and integrity
+
+Status: Accepted, 2026-11-08, approved by Chris.
+
+## Context
+
+restact-js does not build the JavaScript runner. It hosts restactd's `js_runner.wasm`, a component holding QuickJS
+and restactd's runner glue, and that component is the sandbox every untrusted verb runs in (§languages,
+§security). Which bytes run decides what a verb can do: restactd's forged-code gate (its ADR-0147) and its opcode
+interrupt (restactd#818) live inside them. restactd had no release or tag when this package started; its first
+release is restactd#485. The `runners` artifact from its `release.yml` is kept for one day in a private repository.
+
+jco (ADR 0001) transpiles the component into core modules and JavaScript glue in `packages/runner/gen/`, which is
+gitignored and ships in the package. The tarball holds `dist`, `gen` and `vendor/js_runner.json`, not the vendored
+wasm, which is build input only. That glue binds the runner's imports to the host, so it sits on the same
+boundary as the runner bytes.
+
+## Decision
+
+The pin floor is restactd `cbc0b19` (2026-11-05), where the forged-code gate landed (`MINTED` and `RUNNER_CODES` in
+`examples/js-runner/src/lib.rs`). Earlier commits, `cd9fd17` where #818 merged among them, let a verb return a
+runner-reserved code such as `cpu-budget` that this package would report as the runner's own. Every vendored runner
+descends from `cbc0b19`. If a pinned runner fails the heap guard test (ADR 0003), the floor moves to the restactd
+commit that fixes it.
+
+The current pin is the `runners` artifact of restactd `release.yml` dry run 42523296530 on `main` at `58c2d80`.
+`packages/runner/vendor/js_runner.wasm` has sha256
+`927b480d8707e1d98ddaee0be559323c93f1a2ce1fc3ce51e419a937930e7564`, which matches the run's `SHA256SUMS`.
+`vendor/js_runner.json` records the repository, full commit, run URL, artifact, file, sha256, retrieval date and
+an evidence link. The artifact and run log expire, so the evidence is
+a comment on #2 (issuecomment-6727675717) holding the run's `SHA256SUMS` lines. The committed bytes are the pin;
+the comment is the record of where they came from.
+
+The bytes are checked twice:
+
+- At transpile. `scripts/transpile.ts`, which also runs on `prepack`, hashes `vendor/js_runner.wasm` and refuses
+  to run jco when the hash differs from `js_runner.json`. It then clears `gen/` and writes each core module's
+  sha256, the component's and the jco version's, to `gen/integrity.js`, a module the loader imports.
+  `scripts/ensure-gen.ts`, which runs before typecheck and test, rebuilds `gen/` when the component hash or jco
+  version differs or a listed file is missing. The expected hashes therefore ship with the glue and never come
+  through the byte source; `bytes(name)` serves `.wasm` files only.
+- At load, in one of two forms. With bytes (`{bytes(name)}`, by default fetched next to the module through
+  `import.meta.url`), each core module is hashed with `crypto.subtle` and compared with `gen/integrity.js`
+  before it is compiled, on a fresh copy of the bytes; a mismatch throws `RunnerIntegrityError` and nothing is
+  instantiated. This form works on
+  Node, Deno, Bun and browsers. With precompiled modules (`{modules}`), which workerd needs because it does not
+  compile wasm from bytes at run time, a `WebAssembly.Module` exposes no bytes to hash. Load checks that the
+  module names are exactly those in `gen/integrity.js` and throws `RunnerIntegrityError` otherwise, and the byte
+  check is the one transpile ran on the files the deployer bundled from `gen/`.
+
+The load check catches bytes that came from somewhere other than this package: a bundler or CDN serving a stale or
+different file, or an embedder's `bytes()` returning the wrong module. It does not protect an installed package
+from someone who can rewrite it, since they can rewrite `gen/integrity.js` too.
+
+restact-js never rebuilds the runner from source and never patches its bytes: no wasm-opt, no `jco --optimize`, no
+rewritten memory maximum. A runner fix goes to restactd and arrives here as a re-pin. Patched bytes are bytes
+restactd never built or tested, and the pin would no longer say where they came from. That is why the missing
+linear-memory maximum is restactd#1238 and not a transpile step here.
+
+A re-pin is one PR that replaces both vendor files, names a commit at or after the floor, and records new evidence;
+the full test suite, the heap guard included, runs on the new bytes. Re-pins are planned at restactd#485, when the
+evidence becomes a release asset that does not expire, and at restactd#899, the tight CPU bound ADR 0003 waits on.
+
+## jco bumps
+
+A jco bump changes the generated glue that ships, even though the runner bytes stay the same. Because `gen/` is
+gitignored, the PR diff shows only `package.json` and the lockfile. Inside the `weekly-tooling` group (ADR 0001) it
+would arrive in one PR with unrelated bumps and nobody would see that shipped code changed.
+
+Dependabot ignores `@bytecodealliance/jco`, and jco is bumped by hand in its own PR. restactd gives its runner
+dependencies separate Dependabot entries by directory, but the npm workspace here has one directory, and
+`exclude-patterns` on a multi-ecosystem group member is undocumented; a key the parser rejects stops every
+ecosystem. The jco PR's author runs the transpile on the base and on the head and puts the `gen/` diff in the PR.
+The core module hashes in `gen/integrity.js` should not change, because jco takes those modules from the pinned
+component; if one does, jco now alters the runner's bytes and the PR stops until we know why. jco releases are
+watched by hand; Dependabot gives no notice of them.
+
+## Alternatives considered
+
+- Wait for restactd#485: blocks #2 on a release that has no date.
+- Build the runner from restactd source in CI: needs restactd's Rust toolchain and access to a private repository,
+  and produces bytes nobody else tested.
+- Fetch the artifact at install or build: it expires after a day and sits in a private repository.
+- Check only at transpile: misses a substituted or stale module at load.
+- Patch the memory maximum into the core module at transpile: runs bytes restactd never built.
+- Commit `gen/`: every jco PR would show the generated diff to everyone, which is stronger review than a local
+  diff. It lost because each bump adds about 1 MB of generated output to history and CI would need a check that
+  the committed `gen/` matches a fresh transpile. A separate PR with a reviewer-run diff gets most of the benefit.
+- Keep jco in `weekly-tooling`: a change to shipped code hidden among tooling bumps.
+
+## Consequences
+
+- Anyone can hash the committed runner against the comment on #2. That comment can be edited, though GitHub keeps
+  its edit history; a release asset after restactd#485 is the stronger record.
+- A runner bug cannot be hotfixed here. It waits on restactd and a re-pin.
+- On workerd the load check is by name only, and the deployer's bundle is trusted as the rest of their code is.
+- Every jco bump costs its own PR and a manual `gen/` diff.
+
+Revisit when:
+
+- restactd#485 ships: re-pin to the release asset and point the evidence at it.
+- restactd#899 lands: re-pin, and ADR 0003's CPU bound changes.
+- The first package is published: npm provenance joins this chain in the release record ADR 0001 names.
+
+## JCO_DEBUG
+
+jco's glue reads `globalThis?.process?.env?.JCO_DEBUG` and, when it is set, logs through `console.debug`, which
+bypasses the caps `onLog` applies to line length and count. We leave the generated glue as it is. `JCO_DEBUG` must
+stay unset in production. Deno embedders need `--allow-env=JCO_DEBUG`, or the read prompts or throws. The entry
+test allowlists this one read of a Node global and fails on any other.

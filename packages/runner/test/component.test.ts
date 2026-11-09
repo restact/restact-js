@@ -1,0 +1,67 @@
+// The component instantiates in process with our own WASI stubs, `validate` works, and the QuickJS heap
+// cap holds. Drives the raw jco export with frames. A script defines a global `function invoke(input)`;
+// a returned string is the output bytes.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { encodeFrame, FRAME_RUN, FRAME_VALIDATE } from "../src/frame.ts";
+import { loadRunner } from "../src/load.ts";
+import { codeOf, enc, ensureGen } from "./helpers.ts";
+
+async function instance() {
+  const gen = ensureGen();
+  const runner = await loadRunner({
+    bytes: async (name) => new Uint8Array(readFileSync(join(gen, name))),
+  });
+  return runner.instantiate();
+}
+
+test("run frame round-trips through the instantiated component", async () => {
+  const inst = await instance();
+  const out = inst.invoke(
+    encodeFrame(FRAME_RUN, enc("function invoke(i){return i+'!'}"), enc("hi")),
+  );
+  assert.equal(new TextDecoder().decode(out), "hi!");
+});
+
+test("validate: a valid source gives ok (empty payload)", async () => {
+  const inst = await instance();
+  const out = inst.invoke(encodeFrame(FRAME_VALIDATE, enc("function invoke(i){return i}")));
+  assert.equal(out.length, 0);
+});
+
+test("validate: a syntax error gives syntax-error with line and column in the message", async () => {
+  const inst = await instance();
+  let caught: unknown;
+  try {
+    inst.invoke(encodeFrame(FRAME_VALIDATE, enc("function invoke(i){\n  return +;\n}")));
+  } catch (e) {
+    caught = e;
+  }
+  assert.ok(caught, "validate must reject a syntax error");
+  const { code, message } = codeOf(caught);
+  assert.equal(code, "syntax-error");
+  // The line is 2; the exact message shape is unmeasured, so accept "2:N" or "line 2".
+  assert.match(message, /\b2:\d+|line 2\b/i);
+});
+
+// The cap counts every QuickJS allocation, typed arrays included; measured: the throw comes at 23 MiB.
+// Below 20 means something other than the cap stopped the bomb. Past 24 MiB the cap no longer bounds
+// memory under jco, so report it rather than widen the band.
+test("heap guard: retained 1 MiB Uint8Arrays throw out of memory between 20 and 24 MiB", async () => {
+  const inst = await instance();
+  const bomb = `function invoke(){
+    var keep = [], n = 0, err = "none";
+    try { for (; n < 64; n++) keep.push(new Uint8Array(1 << 20)); } catch (e) { keep = null; err = String(e && e.message || e); }
+    return n + "|" + err;
+  }`;
+  const out = new TextDecoder().decode(inst.invoke(encodeFrame(FRAME_RUN, enc(bomb))));
+  const [count, err = ""] = out.split("|");
+  const n = Number(count);
+  assert.match(err, /out of memory/i);
+  assert.ok(
+    n >= 20 && n <= 24,
+    `heap cap tripped after ${n} MiB retained; expected 20..24 (measured 23)`,
+  );
+});

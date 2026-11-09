@@ -6,8 +6,18 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
-  }
+    "build": "node scripts/transpile.ts && tsc -p tsconfig.build.json",
+    "typecheck": "node scripts/ensure-gen.ts && tsc --noEmit",
+    "test": "node scripts/ensure-gen.ts && node --test test/*.test.ts",
+    "bench": "node --expose-gc test/bench/instantiate.ts",
+    "prepack": "pnpm run build"
+  },
+  "devDependencies": {
+    "@bytecodealliance/jco": "1.40.0"
+  },
+  "files": [
+    "dist",
+    "gen",
+    "vendor/js_runner.json"
+  ]
 }

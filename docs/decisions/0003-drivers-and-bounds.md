@@ -1,0 +1,127 @@
+# 0003. Runner drivers and bounds
+
+Status: Accepted, 2026-11-08, approved by Chris.
+
+## Context
+
+The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
+composition tree with bounded depth and fan-out (§composition rules 3 and 4), and no state that survives between
+invocations (§consistency-txn). Verbs and callers are untrusted: the verb controls its code, import arguments and
+returned codes; the caller controls the input and the request rate. jco runs the runner on the host's engine with
+no fuel and no store limiter, and Node stops a running wasm loop only by terminating its worker thread.
+
+## Drivers
+
+| Driver                            | Runtimes                           | CPU bound                      | Async imports  |
+| --------------------------------- | ---------------------------------- | ------------------------------ | -------------- |
+| Node pool, `@restact/runner/node` | Node 22 and 24, tested in CI       | the deadline, by `terminate()` | yes, bridge    |
+| In process, `@restact/runner`     | Node, Deno, Bun, workerd, browsers | the runner's tick cap          | no, until JSPI |
+
+Both give `{validate, invoke, close}`. The in-process driver has no `node:` imports and cannot preempt wasm. It
+checks the deadline at each `rest-act:plugin` import call, in the WASI clock stubs and after return, and a late
+result becomes `timeout`; an import that returns a promise gives `host-error`. These checks land with
+`createRunner`; the loading code alone has none. The clock check matters because a loop that only reads the clock costs
+host time the tick cap does not count: measured at about 4.6 microseconds per call, it could otherwise run 50 to
+100 times the cap. On workerd the platform CPU limit can end the request first, with no `408`.
+The pool compiles the modules once and posts them to worker threads; at the deadline it terminates the worker,
+starts a replacement and resolves `timeout`. Only its deadline stops a pure loop, so untrusted verbs belong on it.
+
+A trailing partial stderr line is emitted when the driver calls `end()` on the WASI stubs after the invocation, not
+on flush: Rust's `eprintln` flushes between its writes. `createRunner` makes that call; the loading code
+alone does not expose `end()`.
+
+Every invocation gets a fresh component instance. Verbs are stateless; the runner's `MINTED` set is per instance,
+so reuse would let a later verb pass off a code minted for an earlier one; and a trap leaves an instance unusable.
+The pass mark, compiled modules to a callable instance, is a median of 5 ms or less and a p99 of 20 ms or less over
+200 calls on Node 22, with RSS flat over 1,000; 20 ms is 1% of restactd's 2000 ms CI verb deadline. The dry run
+measured about 9 ms for one instantiation under preview2-shim, so the test on our stubs decides. Above the mark,
+each worker and the in-process driver keep one spare instance made ahead, used once and replaced. A spare has never
+run a verb, so it holds no state; it costs one instance's memory per worker. The bench on our stubs measured a
+median of 4.2 to 5.1 ms and a p99 of 7 to 14 ms on an Apple Silicon laptop. The median sits on the mark, so
+`createRunner` and the pool keep the spare.
+
+The bridge lets a worker call imports that are async on the main thread. The worker posts the import name and
+arguments on a `MessagePort` and blocks in `Atomics.wait`; the main thread runs the import, posts the reply and
+notifies; the worker reads it with `receiveMessageOnPort`. Only names in the invocation's allowlist are dispatched,
+and arguments and results are structured-cloned data, never functions or handles. A hung import leaves the worker
+waiting until the deadline terminates it, and a later reply is dropped. The main thread stays free while verbs run.
+
+## Composition and deadlines
+
+A parent's worker blocks in the bridge while its child runs, and children run one at a time, so a tree holds at
+most depth + 1 workers however wide it is: 9 under restactd's depth 8 and fan-out 16, which the core enforces with
+`508` (rule 4). Blocked workers do not count against `size`, and `maxWorkers` defaults to at least 9 so one deepest
+tree always fits. Past `maxWorkers` or `maxQueue` a call gets `unavailable`. A queued child waits under its tree's
+deadline, so a pool full of blocked parents ends in timeouts, not a hang. Memory peaks at `maxWorkers` times the
+24 MiB heap plus per-worker overhead (isolate, jco glue, memory outside the heap, the spare), measured by the pool
+tests with a 12 MiB input.
+
+A tree has one deadline; a sub-invocation never gets a fresh budget (rule 3). A child gets the smaller of its own
+wall limit and the time left on the tree deadline, and after the tree deadline it is refused `timeout` unstarted,
+as restactd's `TreeDeadline` does (`host/src/wasm_exec.rs`). The core computes it; the runner never extends one.
+restact-js has no compute meter to share across a tree, so rule 3 rests on an argument. On the pool a tree runs one
+invocation at a time and the deadline preempts, so its compute is bounded by the tree deadline on one core. In
+process the deadline does not preempt: each invocation running when it passes can go on to its own tick cap, so the
+overrun is up to depth + 1 tick caps (new children are refused), not depth times fan-out. stackumi/restact#98
+proposes spec text accepting a per-invocation cap for a sequential server with a preemptive deadline. Until it
+merges, the package README states the gap, the in-process one especially.
+
+The tick cap is the runner's interrupt from restactd#818: 4 million ticks of 250,000 or more fuel units each,
+about 1e12, above restactd's own 100G fuel ceiling. Under jco, `while(true){}` reached `cpu-budget` after 210.3 s
+(dry run 42523296530, Node 22.21.1, Apple Silicon). Native array builtins never poll it (restactd#906), so one long
+builtin call runs past it. restactd#899 asks for a tight cap; the runner is re-pinned when it lands (ADR 0002).
+
+## Memory
+
+The QuickJS heap is capped at 24 MiB, and under jco the cap counts typed-array data: retained 1 MiB `Uint8Array`
+chunks fail at 23 MiB. The heap guard test expects the throw between 20 and 24 MiB; a runner past 24 MiB is a stop
+reported to Chris, not a test to fix. Exhaustion surfaces as `script-error`, not `memory-limit` (§limits: `507`);
+restactd#1239 asks the runner to report `memory-limit`. A wasm stack overflow traps, and this package reports it as
+`memory-limit`, as restactd maps `Trap::StackOverflow`. The core module declares no linear-memory maximum and
+Node's `resourceLimits` cap V8's heap, not wasm memory, so memory outside the heap is bounded only by the size caps
+(source 256 KiB, input 12 MiB). restactd#1238 asks for a declared maximum and a recheck of restactd's record that
+the cap misses typed arrays.
+
+## Failure and shutdown
+
+A wasm trap discards the instance and keeps the worker; the outcome is `trap`, or `memory-limit` for a stack
+overflow. A V8-level worker crash (an `error` or `exit` this package did not cause) gives `host-error` and a
+replacement worker. Neither is retried: an action may already have written through its imports, and a verb that
+crashes a worker would get a second try. Each crash costs a worker start, bounded by the embedder's quotas
+(§security). `close()` refuses every later call with `unavailable`, composed children and queued calls included,
+since the runner knows no trees. In-flight calls finish or reach their deadline, then the workers are terminated.
+
+## Minted codes
+
+WIT `invocation-error` is `{code, message}` with no minted bit, so this package sets `minted`. It is `true` when
+this package raised the code (`timeout`, `trap`, `memory-limit` for a stack overflow, `unsupported-feature`,
+`host-error`, `unavailable`, `payload-too-large`); when the runner returned `cpu-budget`, `memory-limit`,
+`script-runtime` or `script-frame`, which from `cbc0b19` it does only for codes it raised, turning a verb's forged
+tag into `invalid-input`; or when the verb returned a code an import handed it in this invocation, carrying the
+import's recorded message. Otherwise it is `false`; for `syntax-error` and `script-error`, outside restactd's
+reserved codes, it does not matter. The core keeps the record across a tree (#5); ADR 0004 covers the rest.
+
+## Threat model
+
+A verb can burn CPU until the deadline (in process, the tick cap), fill 24 MiB of heap, recurse into a trap, crash
+a worker, and call the imports wired for its caller with data it chose. Its forged codes carry `minted: false`, its
+hash seeds are random, and nothing survives into the next call. The caller's input is capped before framing, and a
+child never outlives its parent's deadline. The worst either gets is lost availability, never authority.
+
+## Alternatives considered
+
+- Reusing instances: faster, but breaks per-instance `MINTED` and statelessness.
+- A pool on every runtime: workerd has no threads to terminate, and the pool is untested on Deno and Bun.
+- Retrying after a crash: repeats side effects and gives a hostile verb another attempt.
+
+## Consequences
+
+- Off Node only the coarse tick cap bounds a pure loop, and in process rule 3 can overrun by depth + 1 tick caps.
+- Heap exhaustion reports `script-error` until restactd#1239 is fixed and re-pinned.
+- Revisit when restactd#899 or #1239 lands (re-pin), stackumi/restact#98 merges, the runner supports JSPI, or a
+  Dynamic Workers driver gives workerd a deadline that preempts.
+
+## payload-too-large
+
+`payload-too-large` is restactd's code and is not in the draft's error table. It stays internal to the runner
+until it is mapped to a draft code or registered, before the core puts it on the wire.

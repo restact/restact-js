@@ -119,7 +119,8 @@ test("supplied bytes are copied before hashing: a buffer mutated after the hash 
   const { gen } = cores();
   const served: Uint8Array[] = [];
   const bytes = async (name: string) => {
-    const b = new Uint8Array(readFileSync(join(gen, name)));
+    // A Node Buffer, as an fs-backed source returns: its slice() is a view, not a copy.
+    const b = readFileSync(join(gen, name));
     served.push(b);
     return b;
   };

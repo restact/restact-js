@@ -67,9 +67,10 @@ const pluginStandIns: PluginImports = Object.fromEntries(
   ]),
 );
 
-export async function loadRunner(
+// Hash-checks (or name-checks) and compiles the core modules; the pool does this once and posts them to workers.
+export async function compileModules(
   source: RunnerSource = { bytes: fetchBytes },
-): Promise<RunnerComponent> {
+): Promise<Record<string, WebAssembly.Module>> {
   const names = Object.keys(integrity).sort();
   let modules: Record<string, WebAssembly.Module>;
   if ("modules" in source) {
@@ -99,6 +100,21 @@ export async function loadRunner(
       ),
     );
   }
+  return modules;
+}
+
+// Tampered bytes never improve on retry, so that is permanent (host-error); anything else is a 503.
+// Only the class name, never the text: a source's error must not inject into the response.
+export function loadFailure(e: unknown): { code: string; message: string } {
+  const name: unknown = e instanceof Error ? e.name : undefined;
+  const n = typeof name === "string" && /^\w{1,64}$/.test(name) ? name : "Error";
+  return e instanceof RunnerIntegrityError
+    ? { code: "host-error", message: `the runner failed its integrity check (${n})` }
+    : { code: "unavailable", message: `the runner could not be built (${n})` };
+}
+
+export async function loadRunner(source?: RunnerSource): Promise<RunnerComponent> {
+  const modules = await compileModules(source);
   return {
     instantiate: async (opts) => {
       const stubs = createWasiStubs(opts);

@@ -1,0 +1,35 @@
+// Types and the loader for the Node pool tests.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createPool } from "../src/node/index.ts";
+import type { LogEntry, Outcome, RunnerSource } from "./contract.ts";
+import { ensureGen } from "./helpers.ts";
+
+// Same as Runner, except import functions may be async (the bridge awaits them on the main thread).
+export type PoolImports = Record<string, Record<string, unknown> | undefined>;
+export type Pool = {
+  validate(source: string): Promise<Outcome<void>>;
+  invoke(
+    source: string,
+    input: Uint8Array,
+    opts: { deadlineMs: number; imports?: PoolImports },
+  ): Promise<Outcome<Uint8Array>>;
+  close(): Promise<void>;
+};
+export type PoolOpts = {
+  size?: number;
+  maxWorkers?: number;
+  maxQueue?: number;
+  onLog?: (e: LogEntry) => void;
+  wasm?: RunnerSource;
+  // Internal seam, not in the public PoolOptions: the first worker exits on its first call.
+  __crashFirstWorker?: boolean;
+};
+
+export async function makePool(opts: PoolOpts = {}): Promise<Pool> {
+  const gen = ensureGen();
+  return createPool({
+    wasm: { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) },
+    ...opts,
+  }) as Pool;
+}

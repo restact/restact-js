@@ -1,0 +1,346 @@
+// The Node worker pool (ADR 0003): modules compiled once on the main thread, one in-process driver per worker
+// thread, imports run on the main thread through a blocking bridge, and the deadline enforced by terminate().
+import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
+import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
+import { compileModules, loadFailure, pluginFunctions, type RunnerSource } from "../load.ts";
+import { failed, type Imports, isRefusal, isU8, type Outcome, type Runner } from "../runner.ts";
+import type { LogEntry } from "../stubs.ts";
+import { nodeSource } from "./source.ts";
+
+export type PoolOptions = {
+  size?: number;
+  maxWorkers?: number;
+  maxQueue?: number;
+  onLog?: (e: LogEntry) => void;
+  wasm?: RunnerSource;
+};
+// Imports may be async here: they run on the main thread.
+export type PoolImports = {
+  [K in keyof Imports]?: Record<string, unknown>;
+};
+export type Pool = {
+  validate: Runner["validate"];
+  invoke(
+    source: string,
+    input: Uint8Array,
+    opts: { deadlineMs: number; imports?: PoolImports },
+  ): Promise<Outcome<Uint8Array>>;
+  close(): Promise<void>;
+};
+
+type Job = {
+  kind: "run" | "validate";
+  source: string;
+  input?: Uint8Array;
+  imports?: PoolImports;
+  deadlineAt: number;
+  settle(o: Outcome<Uint8Array>): void;
+  done: boolean;
+  logFailed: boolean; // onLog threw: nothing more reaches the embedder, the call ends host-error
+  rec?: Rec;
+};
+type Rec = { w: Worker; port: NodePort; flag: Int32Array; blocked: boolean; job?: Job };
+type WorkerMsg =
+  | { t: "bridge"; iface: string; fn: string; args: unknown[] }
+  | { t: "done"; outcome: Outcome<Uint8Array> }
+  | { t: "log"; e: LogEntry };
+
+const VALIDATE_MS = 10_000;
+const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
+const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js"; // src/ under type stripping, dist/ when built
+const utf8 = new TextEncoder();
+const workerUrl = new URL(`./worker${ext}`, import.meta.url);
+
+export function createPool(opts: PoolOptions = {}): Pool {
+  const size = Math.max(1, opts.size ?? 2);
+  const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1); // depth 8 + 1: one deepest tree fits
+  const maxQueue = Math.max(0, opts.maxQueue ?? 64);
+  const recs = new Set<Rec>();
+  const queue: Job[] = [];
+  const inflight = new Set<Promise<unknown>>();
+  let closed = false;
+  let modulesReady: Record<string, WebAssembly.Module> | undefined;
+  let closing: Promise<void> | undefined;
+  let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
+  // Internal test seam, deliberately not in PoolOptions: the first worker exits on its first call.
+  let crashNext = (opts as { __crashFirstWorker?: unknown }).__crashFirstWorker === true;
+
+  const load = () => {
+    const m = modules ?? compileModules(opts.wasm ?? nodeSource);
+    modules = m;
+    m.catch(() => {
+      if (modules === m) modules = undefined; // a failed load is retried, not cached
+    });
+    return m;
+  };
+
+  const kill = (rec: Rec): Promise<number> => {
+    recs.delete(rec); // first, so the exit event our own terminate() causes is ignored
+    rec.port.close();
+    return rec.w.terminate();
+  };
+
+  const spawn = (mods: Record<string, WebAssembly.Module>): Rec => {
+    const ch = new MessageChannel();
+    const sab = new SharedArrayBuffer(4);
+    const w = new Worker(workerUrl, {
+      workerData: {
+        modules: mods,
+        sab,
+        port: ch.port2,
+        crash: crashNext,
+        log: opts.onLog !== undefined,
+      },
+      transferList: [ch.port2],
+    });
+    crashNext = false;
+    const rec: Rec = { w, port: ch.port1, flag: new Int32Array(sab), blocked: false };
+    recs.add(rec);
+    w.on("message", (m: WorkerMsg) => onMessage(rec, m));
+    const lost = () => {
+      if (!recs.has(rec)) return;
+      kill(rec);
+      // A crash this package did not cause: host-error, never retried (an action may have written already).
+      rec.job?.settle(failed("host-error", "the worker failed during the call"));
+      pump(); // spawns on demand, so a worker that cannot start does not respawn in a loop
+    };
+    w.on("error", lost);
+    w.on("exit", lost);
+    w.on("messageerror", lost); // an unreadable message: the call cannot finish, so replace the worker
+    rec.port.on("messageerror", lost);
+    return rec;
+  };
+
+  // Replacements for killed workers keep `size` warm.
+  const warm = () => {
+    if (closed || recs.size >= size) return;
+    void load().then(
+      (m) => {
+        try {
+          while (!closed && recs.size < size) spawn(m);
+        } catch {
+          // the next call reports a worker that cannot start
+        }
+      },
+      () => {},
+    );
+  };
+
+  const pump = () => {
+    // Workers blocked in the bridge do not count: their child needs a worker to finish.
+    let active = [...recs].filter((r) => r.job && !r.blocked).length;
+    while (queue.length > 0 && active < size) {
+      let rec = [...recs].find((r) => !r.job);
+      if (!rec) {
+        if (recs.size >= maxWorkers || !modulesReady) break;
+        try {
+          rec = spawn(modulesReady);
+        } catch {
+          // new Worker threw (resource limits): settle this job, never crash the process
+          (queue.shift() as Job).settle(failed("host-error", "the pool could not start a worker"));
+          continue;
+        }
+      }
+      const job = queue.shift() as Job;
+      rec.job = job;
+      job.rec = rec;
+      active++;
+      try {
+        rec.w.postMessage({
+          kind: job.kind,
+          source: job.source,
+          input: job.input,
+          ms: Math.max(0, job.deadlineAt - performance.now()),
+        });
+      } catch {
+        // not cloneable: the caller's input was not data
+        rec.job = undefined;
+        active--;
+        job.settle(failed("host-error", "the request could not be sent to a worker"));
+      }
+    }
+  };
+
+  const reply = (rec: Rec, r: unknown) => {
+    try {
+      rec.port.postMessage(r);
+    } catch {
+      rec.port.postMessage({ k: "host" }); // not cloneable
+    }
+    Atomics.store(rec.flag, 0, 1);
+    Atomics.notify(rec.flag, 0);
+  };
+
+  const current = (rec: Rec, job: Job) => recs.has(rec) && rec.job === job && !job.done;
+
+  const onMessage = (rec: Rec, m: WorkerMsg) => {
+    // A worker we killed (deadline) may still have messages queued; nothing it says reaches the embedder.
+    if (!recs.has(rec)) return;
+    if (m.t === "log") {
+      try {
+        const r: unknown = opts.onLog?.(m.e);
+        if (r && typeof (r as PromiseLike<unknown>).then === "function")
+          (r as PromiseLike<unknown>).then(undefined, () => {}); // an async sink's rejection must not crash Node
+      } catch {
+        if (rec.job) rec.job.logFailed = true; // fail closed, as createRunner does
+      }
+    } else if (m.t === "done") {
+      const job = rec.job;
+      rec.job = undefined;
+      rec.blocked = false;
+      job?.settle(job.logFailed ? failed("host-error", "onLog failed in the host") : m.outcome);
+      if (recs.size > size && queue.length === 0) void kill(rec); // surplus from a deep tree
+      pump();
+    } else if (rec.job) {
+      const job = rec.job;
+      rec.blocked = true;
+      pump(); // the child this import starts may need a worker
+      bridge(rec, job, m).catch(() => {
+        if (!current(rec, job)) return;
+        rec.blocked = false;
+        reply(rec, { k: "host" });
+      });
+    }
+  };
+
+  const bridge = async (rec: Rec, job: Job, m: { iface: string; fn: string; args: unknown[] }) => {
+    let r: unknown = { k: "host" };
+    const left = job.deadlineAt - performance.now();
+    // Past the deadline or after a log failure nothing may reach the embedder; the worker records the host failure.
+    if (!job.done && !job.logFailed && left > 0) {
+      try {
+        // Allowlist: only WIT names are ever looked up on the embedder's object, and only when the guest calls them.
+        const names: readonly string[] | undefined = Object.hasOwn(pluginFunctions, m.iface)
+          ? (pluginFunctions as Record<string, readonly string[]>)[m.iface]
+          : undefined;
+        const target = names?.includes(m.fn)
+          ? job.imports?.[m.iface as keyof PoolImports]
+          : undefined;
+        const f = target?.[m.fn];
+        if (typeof f !== "function") {
+          r = { k: "unsupported" };
+        } else {
+          // compose gets the tree's time left, as in process; the guest's own extra arguments are not passed on.
+          const args =
+            m.iface === "compose" ? [...m.args.slice(0, 2), { remainingMs: left }] : m.args;
+          const v: unknown = await f.apply(target, args);
+          // Only the view's own bytes cross, never its parent buffer.
+          r = { k: "ok", v: isU8(v) ? v.slice() : v };
+        }
+      } catch (e) {
+        try {
+          r = isRefusal(e) ? { k: "refuse", code: e.code, message: e.message } : { k: "host" }; // never the host's own text
+        } catch {
+          r = { k: "host" };
+        }
+      }
+    }
+    // The call ended (deadline) while the import ran: the worker is gone, there is no one to reply to.
+    if (!current(rec, job)) return;
+    rec.blocked = false;
+    reply(rec, r);
+  };
+
+  const submit = (
+    kind: Job["kind"],
+    source: string,
+    input: Uint8Array | undefined,
+    imports: PoolImports | undefined,
+    ms: number,
+  ): Promise<Outcome<Uint8Array>> => {
+    if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
+    // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
+    const n = input?.byteLength; // read once
+    if (n !== undefined && n > MAX_INPUT_BYTES)
+      return Promise.resolve(failed("payload-too-large", "input exceeds the input cap"));
+    if (
+      typeof source === "string" &&
+      (source.length > MAX_SOURCE_BYTES ||
+        (source.length * 3 > MAX_SOURCE_BYTES && utf8.encode(source).length > MAX_SOURCE_BYTES))
+    )
+      return Promise.resolve(failed("payload-too-large", "script exceeds the source cap"));
+    const p = new Promise<Outcome<Uint8Array>>((resolve) => {
+      const job: Job = {
+        kind,
+        source,
+        input: input?.slice(), // the view's own bytes, not its parent buffer
+        imports,
+        deadlineAt: performance.now() + ms,
+        done: false,
+        logFailed: false,
+        settle: (o) => {
+          if (job.done) return;
+          job.done = true;
+          clearTimeout(timer);
+          // A result handled after the deadline is a timeout, not a late success.
+          resolve(performance.now() > job.deadlineAt ? failed("timeout", "deadline exceeded") : o);
+        },
+      };
+      // Wall-clock, on the main thread: preempts a loop and a hung import alike.
+      const timer = setTimeout(
+        () => {
+          const i = queue.indexOf(job);
+          if (i >= 0) queue.splice(i, 1);
+          job.settle(failed("timeout", "deadline exceeded"));
+          if (job.rec && job.rec.job === job) {
+            void kill(job.rec);
+            warm();
+            pump();
+          }
+        },
+        Math.min(ms, MAX_TIMER_MS),
+      );
+      load().then(
+        (mods) => {
+          modulesReady = mods;
+          if (job.done) return;
+          if (closed) return job.settle(failed("unavailable", "the pool is closed")); // closed during the cold load
+          queue.push(job);
+          pump();
+          // Still waiting with the queue over its bound: refuse this one, whatever the worker count.
+          const i = queue.indexOf(job);
+          if (queue.length > maxQueue && i >= 0) {
+            queue.splice(i, 1);
+            job.settle(failed("unavailable", "the pool is at capacity"));
+          }
+        },
+        (e) => {
+          const f = loadFailure(e);
+          job.settle(failed(f.code, f.message));
+        },
+      );
+    });
+    inflight.add(p);
+    void p.finally(() => inflight.delete(p));
+    return p;
+  };
+
+  return {
+    validate: async (source) => {
+      const r = await submit("validate", source, undefined, undefined, VALIDATE_MS);
+      return r.ok ? { ok: true, value: undefined } : r;
+    },
+    invoke: async (source, input, o) => {
+      try {
+        const ms = o?.deadlineMs; // read once
+        const imports = o?.imports;
+        if (!isU8(input) || typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
+          return failed(
+            "host-error",
+            "invoke needs a Uint8Array input and a finite deadlineMs >= 0",
+          );
+        }
+        return await submit("run", source, input, imports, ms);
+      } catch {
+        return failed("host-error", "the host failed during the call");
+      }
+    },
+    close: () =>
+      (closing ??= (async () => {
+        closed = true;
+        for (const j of queue.splice(0)) j.settle(failed("unavailable", "the pool is closed"));
+        await Promise.allSettled([...inflight]); // each ends at its own deadline
+        await Promise.allSettled([...recs].map(kill));
+      })()),
+  };
+}

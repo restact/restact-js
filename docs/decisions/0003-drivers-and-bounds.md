@@ -59,6 +59,8 @@ tests with a 12 MiB input.
 A tree has one deadline; a sub-invocation never gets a fresh budget (rule 3). A child gets the smaller of its own
 wall limit and the time left on the tree deadline, and after the tree deadline it is refused `timeout` unstarted,
 as restactd's `TreeDeadline` does (`host/src/wasm_exec.rs`). The core computes it; the runner never extends one.
+The deadline counts from the `invoke()` call, so instantiation, and on a runner's first call the fetch, hash and
+compile, count against it.
 restact-js has no compute meter to share across a tree, so rule 3 rests on an argument. On the pool a tree runs one
 invocation at a time and the deadline preempts, so its compute is bounded by the tree deadline on one core. In
 process the deadline does not preempt: each invocation running when it passes can go on to its own tick cap, so the

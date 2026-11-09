@@ -167,7 +167,10 @@ export function createWasiStubs(
     "wasi:io/poll": { Pollable, poll: (list: unknown[]) => Uint32Array.from(list.keys()) },
     "wasi:io/streams": { InputStream, OutputStream },
     "rest-act:plugin/host": {
-      log: (level: string, message: string) => emit(message, false, level),
+      log: (level: string, message: string) => {
+        tick(); // a `for(;;) log()` loop spends host time the tick cap does not count
+        emit(message, false, level);
+      },
     },
     "wasi:random/insecure-seed": {
       // A constant seed would make QuickJS hash seeds predictable and let a verb flood object-key hashes.

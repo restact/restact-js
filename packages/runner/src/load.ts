@@ -15,7 +15,7 @@ export type RunnerComponent = {
     onLog?: (e: LogEntry) => void;
     deadline?: () => void;
     plugin?: PluginImports;
-  }): Promise<Root>;
+  }): Promise<Root & { end(): void }>; // end(): the invocation is over; flushes a trailing partial stderr line
 };
 
 const hex = (b: ArrayBuffer) =>
@@ -100,16 +100,17 @@ export async function loadRunner(
     );
   }
   return {
-    instantiate: (opts) =>
-      Promise.resolve(
-        instantiate(
-          (name) => {
-            const m = modules[name];
-            if (!m) throw new Error(`missing core module ${name}`);
-            return m;
-          },
-          { ...createWasiStubs(opts), ...(opts?.plugin ?? pluginStandIns) } as never, // jco's ImportObject keys carry @version suffixes it does not read
-        ),
-      ),
+    instantiate: async (opts) => {
+      const stubs = createWasiStubs(opts);
+      const root = await instantiate(
+        (name) => {
+          const m = modules[name];
+          if (!m) throw new Error(`missing core module ${name}`);
+          return m;
+        },
+        { ...stubs, ...(opts?.plugin ?? pluginStandIns) } as never, // jco's ImportObject keys carry @version suffixes it does not read
+      );
+      return Object.assign(root, { end: stubs.end });
+    },
   };
 }

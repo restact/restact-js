@@ -33,7 +33,7 @@ the comment is the record of where they came from.
 
 The bytes are checked twice:
 
-- At transpile. `scripts/transpile.ts`, which also runs on `prepack`, hashes `vendor/js_runner.wasm` and refuses
+- At transpile. `scripts/transpile.ts` (run by `build`; `prepack` runs `ensure-gen`, which transpiles only when `gen/` is stale) hashes `vendor/js_runner.wasm` and refuses
   to run jco when the hash differs from `js_runner.json`. It then clears `gen/` and writes each core module's
   sha256, the component's and the jco version's, to `gen/integrity.js`, a module the loader imports.
   `scripts/ensure-gen.ts`, which runs before typecheck and test, rebuilds `gen/` when the component hash or jco

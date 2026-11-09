@@ -131,6 +131,20 @@ test("--out equal to the package dir is refused, nothing deleted", (t) => {
   refusal(r, join(pkg, "sentinel.txt"));
 });
 
+// The vendor copy sits inside its own temp dir, so even a script that fails to refuse deletes only that dir.
+test("--out equal to or containing the vendor dir is refused, the pin untouched", (t) => {
+  const base = tmp(t, "vend-");
+  const vendor = join(base, "vendor");
+  cpSync(join(PKG, "vendor"), vendor, { recursive: true });
+  for (const out of [vendor, base]) {
+    const r = spawnSync(process.execPath, [TRANSPILE, "--vendor", vendor, "--out", out], {
+      cwd: PKG,
+      encoding: "utf8",
+    });
+    refusal(r, join(vendor, "js_runner.wasm"));
+  }
+});
+
 test("a jco that cannot be spawned is reported on stderr with the cause (--jco <path>)", (t) => {
   const out = tmp(t, "gen-");
   const missing = join(out, "no-such-jco");

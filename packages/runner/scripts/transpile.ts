@@ -13,8 +13,8 @@ const { values } = parseArgs({
 });
 const vendor = resolve(values.vendor ?? join(pkg, "vendor"));
 const out = resolve(values.out ?? join(pkg, "gen"));
-// out is deleted below, so it must not be the cwd, the package or anything containing them.
-for (const keep of [process.cwd(), pkg]) {
+// out is deleted below, so it must not be the cwd, the package, the vendor dir or anything containing them.
+for (const keep of [process.cwd(), pkg, vendor]) {
   // Real paths: cwd() is resolved, so a symlinked --out (macOS /var) would otherwise slip past.
   let real = out;
   try {

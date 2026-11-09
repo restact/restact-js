@@ -24,12 +24,11 @@ test("the packed tarball installs and runs validate + invoke by package name", {
   const listing = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" })
     .split("\n")
     .filter(Boolean);
-  assert.ok(!listing.includes("package/vendor/js_runner.wasm"), "tarball ships the component twice");
-  for (const want of [
-    "vendor/js_runner.json",
-    "gen/js_runner.js",
-    "gen/integrity.js",
-  ]) {
+  assert.ok(
+    !listing.includes("package/vendor/js_runner.wasm"),
+    "tarball ships the component twice",
+  );
+  for (const want of ["vendor/js_runner.json", "gen/js_runner.js", "gen/integrity.js"]) {
     assert.ok(listing.includes(`package/${want}`), `tarball lacks ${want}`);
   }
   assert.ok(

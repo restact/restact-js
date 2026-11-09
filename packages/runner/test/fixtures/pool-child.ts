@@ -129,11 +129,10 @@ if (scenario === "tooLarge") {
   // A detached input (its buffer transferred away): host-error, and the process must survive.
   const input = new Uint8Array(8);
   structuredClone(input.buffer, { transfer: [input.buffer] });
-  const p = await makePool();
-  const o = await p.invoke(verb("return input"), input, { deadlineMs: 20_000 });
+  const o = await pool.invoke(verb("return input"), input, { deadlineMs: 20_000 });
   await new Promise((res) => setTimeout(res, 100)); // let a stray rejection surface
   console.log(JSON.stringify({ code: o.ok ? "ok" : o.error.code }));
-  await p.close();
+  await pool.close();
 } else if (scenario === "viewIn") {
   // A 10-byte view of a 100 MiB Buffer: only the view's bytes may be cloned to the worker. A Buffer, because
   // Buffer.prototype.slice is a view, not a copy.

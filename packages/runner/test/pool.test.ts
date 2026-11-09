@@ -618,6 +618,10 @@ test("pool: a compose.invoke result that is a small view of a large buffer is re
   );
 });
 
+test("pool: a detached input is host-error and does not crash the process", () => {
+  assert.equal(child("detached").code, "host-error");
+});
+
 test("pool: a worker message that cannot be deserialized ends the call host-error promptly", () => {
   const out = child("msgError");
   assert.equal(out.emitted, true, "messageerror was never emitted; the test proved nothing");

@@ -5,9 +5,9 @@
 // Options (all optional):
 //   size        warm workers; workers blocked in the bridge do not count against it.
 //   maxWorkers  hard cap on live workers; DEFAULT at least 9 (depth 8 + 1), so one deepest tree fits.
-//   maxQueue    calls allowed to wait for a worker; past maxWorkers or maxQueue, a call resolves
-//               {code:'unavailable', minted:true} immediately. Queued means no worker is free, so it
-//               holds at the default size and maxWorkers too, not only when maxWorkers is reached.
+//   maxQueue    calls allowed to wait for a worker. A call that finds no free worker queues; with
+//               maxQueue calls already waiting it resolves {code:'unavailable', minted:true} immediately.
+//               That holds at the default size and maxWorkers too, not only when maxWorkers is reached.
 //   onLog, wasm as for createRunner.
 // Differences from the in-process driver:
 //   - Imports may be ASYNC (return a Promise): the bridge awaits them on the main thread. They run on the
@@ -15,6 +15,10 @@
 //   - A pure loop is stopped at deadlineMs by terminate(); the worker is replaced, outcome timeout (minted).
 //     A hung import (a promise that never settles) ends the same way. The main thread is never blocked.
 //   - A V8-level worker crash is host-error plus a replacement, never retried.
+//   - A payload over the caps (input 12 MiB, source 256 KiB) is payload-too-large (minted) before any worker
+//     is spawned or sent anything: the pool does not copy it across the boundary first.
+//   - A worker that cannot start, or a `new Worker` that throws, never respawns without limit or crashes the
+//     process; a throwing constructor resolves host-error (minted).
 //   - close(): later calls (and queued ones) are unavailable; in-flight calls finish or hit their deadline;
 //     then all workers are terminated so the process can exit.
 import assert from "node:assert/strict";
@@ -276,7 +280,7 @@ test("pool: compose.invoke nested to depth 8 completes on the default pool; rema
 });
 
 // 5. Capacity.
-test("pool: past maxWorkers and maxQueue a call is unavailable at once", async () => {
+test("pool: a call that finds no free worker with maxQueue already waiting is unavailable at once", async () => {
   await withPool({ size: 1, maxWorkers: 1, maxQueue: 1 }, async (p) => {
     const hang = { compose: { invoke: () => new Promise<Uint8Array>(() => {}) } };
     const busy = p.invoke(verb("return compose('v', '')"), bytes(""), {
@@ -477,11 +481,31 @@ test("pool: with maxQueue 1 and every worker busy, one call queues and the rest 
   });
 });
 
-// A worker that fails at startup must not respawn without limit. Nothing here can make a worker fail at
-// startup: the crash hook fires on the first call, and a bad worker path needs a production option.
-test("pool: a worker that fails at startup does not respawn without limit", {
-  skip: "no deterministic trigger without a test-only worker path option in src/node",
-}, () => {});
+// Worker.prototype is patched in the child (fixtures/pool-child.ts) to count spawns and posts.
+test("pool: an oversized input or source is payload-too-large without spawning or posting to a worker", () => {
+  const out = child("tooLarge");
+  for (const k of ["input", "invokeSource", "validateSource"]) {
+    assert.equal(out[k].code, "payload-too-large", `${k}: ${JSON.stringify(out[k])}`);
+    assert.equal(out[k].minted, true, k);
+    assert.equal(out[k].spawned, 0, `${k}: a worker was spawned for a refused payload`);
+    assert.equal(out[k].posted, 0, `${k}: a refused payload was posted to a worker`);
+  }
+});
+
+test("pool: a worker that fails at startup does not respawn without limit", () => {
+  const out = child("startFail");
+  assert.equal(out.code, "host-error");
+  assert.ok(out.first >= 1, "the patched Worker was never constructed; the test proved nothing");
+  assert.ok(out.first <= 3, `${out.first} spawns for one call`);
+  assert.equal(out.after, out.first, "workers kept respawning with no calls in flight");
+});
+
+test("pool: a new Worker that throws is host-error and does not crash the process", () => {
+  const out = child("ctorThrow");
+  assert.ok(out.spawned >= 1, "the patched Worker was never constructed; the test proved nothing");
+  assert.equal(out.code, "host-error");
+  assert.equal(out.minted, true);
+});
 
 test("pool: a deadlineMs of 2**31 is not an instant timeout", async () => {
   await withPool({}, async (p) => {

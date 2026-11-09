@@ -1,6 +1,7 @@
 // The Node worker pool (ADR 0003): modules compiled once on the main thread, one in-process driver per worker
 // thread, imports run on the main thread through a blocking bridge, and the deadline enforced by terminate().
 import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
+import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
 import { compileModules, loadFailure, pluginFunctions, type RunnerSource } from "../load.ts";
 import { failed, type Imports, type Outcome, type Runner } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
@@ -47,6 +48,7 @@ type WorkerMsg =
 const VALIDATE_MS = 10_000;
 const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
 const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js"; // src/ under type stripping, dist/ when built
+const utf8 = new TextEncoder();
 const workerUrl = new URL(`./worker${ext}`, import.meta.url);
 
 export function createPool(opts: PoolOptions = {}): Pool {
@@ -112,7 +114,11 @@ export function createPool(opts: PoolOptions = {}): Pool {
     if (closed || recs.size >= size) return;
     void load().then(
       (m) => {
-        while (!closed && recs.size < size) spawn(m);
+        try {
+          while (!closed && recs.size < size) spawn(m);
+        } catch {
+          // the next call reports a worker that cannot start
+        }
       },
       () => {},
     );
@@ -125,7 +131,13 @@ export function createPool(opts: PoolOptions = {}): Pool {
       let rec = [...recs].find((r) => !r.job);
       if (!rec) {
         if (recs.size >= maxWorkers || !modulesReady) break;
-        rec = spawn(modulesReady);
+        try {
+          rec = spawn(modulesReady);
+        } catch {
+          // new Worker threw (resource limits): settle this job, never crash the process
+          (queue.shift() as Job).settle(failed("host-error", "the pool could not start a worker"));
+          continue;
+        }
       }
       const job = queue.shift() as Job;
       rec.job = job;
@@ -237,6 +249,18 @@ export function createPool(opts: PoolOptions = {}): Pool {
     ms: number,
   ): Promise<Outcome<Uint8Array>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
+    // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
+    if (
+      (input?.byteLength as unknown) !== undefined &&
+      (input?.byteLength as number) > MAX_INPUT_BYTES
+    )
+      return Promise.resolve(failed("payload-too-large", "input exceeds the input cap"));
+    if (
+      typeof source === "string" &&
+      (source.length > MAX_SOURCE_BYTES ||
+        (source.length * 3 > MAX_SOURCE_BYTES && utf8.encode(source).length > MAX_SOURCE_BYTES))
+    )
+      return Promise.resolve(failed("payload-too-large", "script exceeds the source cap"));
     const p = new Promise<Outcome<Uint8Array>>((resolve) => {
       const job: Job = {
         kind,

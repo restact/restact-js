@@ -56,7 +56,7 @@ waiting until the deadline terminates it, and a later reply is dropped. The main
 A parent's worker blocks in the bridge while its child runs, and children run one at a time, so a tree holds at
 most depth + 1 workers however wide it is: 9 under restactd's depth 8 and fan-out 16, which the core enforces with
 `508` (rule 4). Blocked workers do not count against `size`, and `maxWorkers` defaults to at least 9 so one deepest
-tree always fits. Past `maxWorkers` or `maxQueue` a call gets `unavailable`. A queued child waits under its tree's
+tree always fits. A call that finds no free worker queues; with `maxQueue` already waiting it resolves `unavailable`. A queued child waits under its tree's
 deadline, so a pool full of blocked parents ends in timeouts, not a hang. Memory peaks at `maxWorkers` times the
 24 MiB heap plus per-worker overhead (isolate, jco glue, memory outside the heap, the spare), sized with a 12 MiB input.
 
@@ -106,11 +106,11 @@ since the runner knows no trees. In-flight calls finish or reach their deadline,
 the core's default fetch cannot read `file:` URLs on Node. We picked the wrapper over a `nodeBytes` helper so a Node
 user changes one import, not every call. A worker is the in-process driver (`createRunner` on the posted modules)
 with the embedder's imports replaced by the bridge, so the `Call`, outcome and `minted` rules are the same code.
-`onLog` runs on the main thread from a posted message; a throwing `onLog` fails the call closed with `host-error`, as in `createRunner`: later imports are refused and
-the call ends `host-error` (a late one, `timeout`). `validate` on the pool has a fixed 10 s limit.
-Measured once by hand, not by a test, on Node 22, arm64 macOS: one added worker (instance plus spare) costs about
-12 to 14 MiB of RSS. A test-only
-env var, `RESTACT_POOL_TEST_CRASH=1`, read once by `createPool`, makes its first worker exit on its first call.
+`onLog` runs on the main thread from a posted message; a throwing `onLog` fails the call closed with `host-error`, as
+in `createRunner`: later imports are refused and the call ends `host-error` (a late one, `timeout`). `validate` on
+the pool has a fixed 10 s limit. A deadline over about 24.8 days ends at the timer clamp. Measured once by hand,
+not by a test, on Node 22, arm64 macOS: one added worker (instance plus spare) costs about 12 to 14 MiB of RSS. A
+test-only env var, `RESTACT_POOL_TEST_CRASH=1`, read once by `createPool`, makes its first worker exit on its first call.
 
 ## Minted codes
 

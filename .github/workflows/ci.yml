@@ -17,6 +17,10 @@ concurrency:
 permissions:
   contents: read
 
+# No cache of any kind, enforced by GitHub rather than by each step's settings: a later run must never read a
+# cache a pull request could have written.
+cache-mode: none
+
 jobs:
   ci:
     # Moving to arc-light: see docs/decisions/0001-toolchain.md (CI runners).

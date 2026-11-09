@@ -4,7 +4,16 @@ import { bytes, verb } from "../invoke-helpers.ts";
 import { makePool } from "../pool-helpers.ts";
 
 const scenario = process.argv[2];
-const pool = await makePool();
+// An async onLog that rejects: an embedder's sink bug that must not take the process down.
+const pool = await makePool(
+  scenario === "asyncOnLog"
+    ? {
+        onLog: async () => {
+          throw new Error("sink rejected");
+        },
+      }
+    : {},
+);
 const quick = () => pool.invoke(verb("return 'up'"), bytes(""), { deadlineMs: 20_000 });
 await quick(); // warm: a cold first call spends its deadline on the build
 await new Promise((r) => setTimeout(r, 1000));
@@ -47,6 +56,41 @@ if (scenario === "loop") {
     }),
   );
   // No process.exit: live workers or handles would keep the event loop, and the parent's timeout fails.
+} else if (scenario === "asyncOnLog") {
+  const o = await pool.invoke(verb("console.log('hi'); return 'x'"), bytes(""), {
+    deadlineMs: 20_000,
+  });
+  await new Promise((r) => setTimeout(r, 300)); // a rejection surfaces on a later tick
+  console.log(JSON.stringify({ code: o.ok ? "ok" : o.error.code }));
+  await pool.close();
+} else if (scenario === "getter" || scenario === "proxy" || scenario === "proxyTarget") {
+  // Embedder objects whose property access throws: a host-error, never a crash of this process.
+  const boom = () => {
+    throw new Error("embedder bug");
+  };
+  const imports =
+    scenario === "getter"
+      ? {
+          get object(): Record<string, unknown> {
+            return boom();
+          },
+        }
+      : scenario === "proxy"
+        ? (new Proxy({}, { get: boom, has: boom, ownKeys: boom }) as never)
+        : { object: new Proxy({}, { get: boom, has: boom, ownKeys: boom }) };
+  const o = await pool.invoke(verb("obj.get('k'); return 'x'"), bytes(""), {
+    deadlineMs: 20_000,
+    imports,
+  });
+  const next = await quick();
+  console.log(
+    JSON.stringify({
+      code: o.ok ? "ok" : o.error.code,
+      minted: !o.ok && o.error.minted,
+      nextOk: next.ok,
+    }),
+  );
+  await pool.close();
 } else {
   throw new Error(`unknown scenario ${scenario}`);
 }

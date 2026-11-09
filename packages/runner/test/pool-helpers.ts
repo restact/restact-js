@@ -1,8 +1,7 @@
-// Types and the loader for the Node pool tests. The tests reach the real module through a cast so a
-// missing export fails each test at runtime with a clear message, not `pnpm typecheck`.
-import assert from "node:assert/strict";
+// Types and the loader for the Node pool tests.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createPool } from "../src/node/index.ts";
 import type { LogEntry, Outcome, RunnerSource } from "./contract.ts";
 import { ensureGen } from "./helpers.ts";
 
@@ -26,17 +25,9 @@ export type PoolOpts = {
 };
 
 export async function makePool(opts: PoolOpts = {}): Promise<Pool> {
-  // A variable specifier keeps `pnpm typecheck` green while src/node does not exist yet.
-  const path = "../src/node/index.ts";
-  const ns = (await import(path)) as {
-    createPool?: (o?: PoolOpts) => Pool;
-  };
-  assert.equal(typeof ns.createPool, "function", "src/node/index.ts must export createPool");
   const gen = ensureGen();
-  const p = ns.createPool?.({
+  return createPool({
     wasm: { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) },
     ...opts,
-  });
-  assert.ok(p);
-  return p;
+  }) as Pool;
 }

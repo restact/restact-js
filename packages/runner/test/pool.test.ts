@@ -5,22 +5,23 @@
 // Options (all optional):
 //   size        warm workers; workers blocked in the bridge do not count against it.
 //   maxWorkers  hard cap on live workers; DEFAULT at least 9 (depth 8 + 1), so one deepest tree fits.
-//   maxQueue    calls allowed to wait for a worker; past maxWorkers busy and maxQueue full, a call resolves
-//               {code:'unavailable', minted:true} immediately.
+//   maxQueue    calls allowed to wait for a worker; past maxWorkers or maxQueue, a call resolves
+//               {code:'unavailable', minted:true} immediately. Queued means no worker is free, so it
+//               holds at the default size and maxWorkers too, not only when maxWorkers is reached.
 //   onLog, wasm as for createRunner.
 // Differences from the in-process driver:
 //   - Imports may be ASYNC (return a Promise): the bridge awaits them on the main thread. They run on the
 //     main thread, and only WIT function names the guest actually calls are dispatched.
 //   - A pure loop is stopped at deadlineMs by terminate(); the worker is replaced, outcome timeout (minted).
 //     A hung import (a promise that never settles) ends the same way. The main thread is never blocked.
-//   - A V8-level worker crash is host-error plus a replacement, never retried (test skipped: no hook).
+//   - A V8-level worker crash is host-error plus a replacement, never retried.
 //   - close(): later calls (and queued ones) are unavailable; in-flight calls finish or hit their deadline;
 //     then all workers are terminated so the process can exit.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { bytes, fail, forge, ok, text, verb } from "./invoke-helpers.ts";
+import { busy, bytes, fail, forge, ok, refuse, text, verb } from "./invoke-helpers.ts";
 import { makePool, type Pool } from "./pool-helpers.ts";
 
 const D = 30_000;
@@ -141,6 +142,48 @@ test("pool: a pure loop is killed at the deadline, the main thread keeps ticking
   assert.ok(out.maxGap < 250, `the main thread stalled ${out.maxGap} ms`);
   assert.equal(out.nextOk, true, "the worker was not replaced");
 });
+
+// A throwing onLog must reach the call as host-error, as in createRunner.
+test("pool: a throwing onLog is host-error (minted) and later imports are refused", async () => {
+  await withPool(
+    {
+      onLog: () => {
+        throw new Error("sink bug");
+      },
+    },
+    async (p) => {
+      let published = 0;
+      const e = fail(
+        await p.invoke(
+          verb("console.log('hi'); publish('t', 'n', 'd'); return 'done'"),
+          bytes(""),
+          {
+            deadlineMs: D,
+            imports: { event: { publish: () => void published++ } },
+          },
+        ),
+      );
+      assert.equal(e.code, "host-error");
+      assert.equal(e.minted, true);
+      assert.equal(published, 0, "after a log failure nothing may reach the embedder");
+    },
+  );
+});
+
+// An embedder bug in an async onLog or in an imports getter/Proxy, in a child: a crash is the failure.
+test("pool: an async onLog that rejects does not crash the process", () => {
+  const out = child("asyncOnLog");
+  assert.equal(out.code, "ok");
+});
+
+for (const s of ["getter", "proxy", "proxyTarget"]) {
+  test(`pool: an imports ${s} that throws is host-error and does not crash the process`, () => {
+    const out = child(s);
+    assert.equal(out.code, "host-error");
+    assert.equal(out.minted, true);
+    assert.equal(out.nextOk, true);
+  });
+}
 
 // 3. Async imports.
 test("pool: an async import that resolves inside the deadline works", async () => {
@@ -272,8 +315,8 @@ test("pool: after close() validate and invoke resolve unavailable, minted, and n
 });
 
 // 7. A V8-level worker crash is host-error plus a replacement, no retry. No verb or import can crash a
-// worker (imports run on the main thread; the QuickJS heap cap hits before V8's), so this needs a
-// test-only hook in src/node that does not exist yet.
+// worker (imports run on the main thread; the QuickJS heap cap hits before V8's), so this uses the
+// test-only RESTACT_POOL_TEST_CRASH hook in src/node/pool.ts.
 test("pool: a worker crash is host-error, the worker is replaced and the call is not retried", async () => {
   process.env.RESTACT_POOL_TEST_CRASH = "1"; // read once by createPool; the first worker exits on its first call
   const p = await makePool({ size: 1 });
@@ -325,5 +368,181 @@ test("pool: only WIT names the guest calls are dispatched; extra embedder keys a
     );
     assert.equal(text(ok(o)), "undefinedundefinedundefined:alice");
     assert.equal(touched, 0, "a key outside the WIT allowlist was read or called");
+  });
+});
+
+// Nothing reaches the embedder after the deadline, even when its event loop was busy past it so the
+// guest's request is only read after the deadline passed. 1 s lets spare workers build.
+const settle = () => new Promise((r) => setTimeout(r, 1000));
+const guestSpin = "var t=Date.now(); while(Date.now()-t<50){} ";
+
+test("pool: an import requested before the deadline but read after it is never called; the call is timeout", async () => {
+  await withPool({ size: 1 }, async (p) => {
+    ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
+    await settle();
+    let called = 0;
+    const t0 = performance.now();
+    const pending = p.invoke(
+      verb(`${guestSpin}obj.set('k', {tag:'text', val:'v'}); return 'x'`),
+      bytes(""),
+      {
+        deadlineMs: 300,
+        imports: { object: { set: () => void called++ } },
+      },
+    );
+    setTimeout(() => busy(400), 30); // runs inside the timers phase, so the request waits in the queue
+    const e = fail(await pending);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(performance.now() - t0 > 400, "the spin did not run; the test proved nothing");
+    assert.equal(e.code, "timeout");
+    assert.equal(called, 0, "object.set reached the embedder after the deadline");
+  });
+});
+
+test("pool: compose is not called after the tree deadline, and never with more time than is left", async () => {
+  await withPool({ size: 1 }, async (p) => {
+    ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
+    await settle();
+    const seen: string[] = [];
+    const t0 = performance.now();
+    const pending = p.invoke(verb(`${guestSpin}return compose('v', '')`), bytes(""), {
+      deadlineMs: 300,
+      imports: {
+        compose: {
+          invoke: (_v: string, _i: Uint8Array, c: { remainingMs: number }) => {
+            const now = performance.now();
+            // 20 ms of slack for the clock read order
+            if (c.remainingMs > t0 + 300 - now + 20) {
+              seen.push(`remainingMs ${Math.round(c.remainingMs)} at ${Math.round(now - t0)} ms`);
+            }
+            seen.push("called");
+            return bytes("");
+          },
+        },
+      },
+    });
+    setTimeout(() => busy(400), 30);
+    const e = fail(await pending);
+    assert.equal(e.code, "timeout");
+    assert.deepEqual(seen, [], "compose ran after the tree deadline");
+  });
+});
+
+// A done handled only after the deadline passed is a timeout, not a late success. onLog runs in the poll
+// phase and spins past the deadline, so the worker's done message is read before the deadline timer.
+test("pool: a call whose result is read after its deadline is timeout", async () => {
+  let spun = false;
+  await withPool(
+    {
+      size: 1,
+      onLog: () => {
+        if (spun) return;
+        spun = true;
+        busy(450);
+      },
+    },
+    async (p) => {
+      ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
+      await settle();
+      const e = fail(
+        await p.invoke(verb("console.log('x'); return 'x'"), bytes(""), { deadlineMs: 300 }),
+      );
+      assert.ok(spun, "onLog did not fire; the test proved nothing");
+      assert.equal(e.code, "timeout");
+    },
+  );
+});
+
+// maxQueue counts calls waiting for a worker, at the default size and maxWorkers too.
+test("pool: with maxQueue 1 and every worker busy, one call queues and the rest are unavailable at once", async () => {
+  await withPool({ maxQueue: 1 }, async (p) => {
+    ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
+    await settle();
+    const loops = [0, 1].map(() => p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 1500 }));
+    await new Promise((r) => setTimeout(r, 200));
+    const t0 = performance.now();
+    const more = Array.from({ length: 6 }, () =>
+      p.invoke(verb("return 'q'"), bytes(""), { deadlineMs: 20_000 }).then((o) => ({
+        code: o.ok ? "ok" : o.error.code,
+        at: performance.now() - t0,
+      })),
+    );
+    await new Promise((r) => setTimeout(r, 400)); // the refused ones are already settled by now
+    const res = await Promise.all(more);
+    const unavailable = res.filter((r) => r.code === "unavailable");
+    assert.equal(res.filter((r) => r.code === "ok").length, 1, JSON.stringify(res));
+    assert.equal(unavailable.length, 5, JSON.stringify(res));
+    for (const r of unavailable) assert.ok(r.at < 800, `unavailable took ${r.at} ms`);
+    for (const l of loops) assert.equal(fail(await l).code, "timeout");
+  });
+});
+
+// A worker that fails at startup must not respawn without limit. Nothing here can make a worker fail at
+// startup: the crash hook fires on the first call, and a bad worker path needs a production option.
+test("pool: a worker that fails at startup does not respawn without limit", {
+  skip: "no deterministic trigger without a test-only worker path option in src/node",
+}, () => {});
+
+test("pool: a deadlineMs of 2**31 is not an instant timeout", async () => {
+  await withPool({}, async (p) => {
+    const o = await p.invoke(verb("return 'up'"), bytes(""), { deadlineMs: 2 ** 31 });
+    assert.equal(text(ok(o)), "up");
+  });
+});
+
+test("pool: invoke never rejects, a throwing deadlineMs getter is host-error", async () => {
+  await withPool({}, async (p) => {
+    const opts = {
+      get deadlineMs(): number {
+        throw new Error("embedder bug");
+      },
+    };
+    const e = fail(await p.invoke(verb("return 1"), bytes(""), opts));
+    assert.equal(e.code, "host-error");
+    assert.equal(e.minted, true);
+  });
+});
+
+// Rules that already hold in createRunner, pinned for the pool.
+test("pool: a rethrown refusal is minted, the same code with another message is not", async () => {
+  await withPool({}, async (p) => {
+    const imports = { compose: { invoke: () => refuse("forbidden", "nope") } };
+    const a = fail(
+      await p.invoke(verb("try { compose('v', '') } catch (e) { throw e }"), bytes(""), {
+        deadlineMs: D,
+        imports,
+      }),
+    );
+    assert.deepEqual(a, { code: "forbidden", message: "nope", minted: true });
+    const b = fail(
+      await p.invoke(
+        verb(`try { compose('v', '') } catch (e) {} ${forge("forbidden", "fake")}`),
+        bytes(""),
+        { deadlineMs: D, imports },
+      ),
+    );
+    assert.deepEqual(b, { code: "forbidden", message: "fake", minted: false });
+  });
+});
+
+test("pool: a bad deadline is host-error", async () => {
+  await withPool({}, async (p) => {
+    for (const ms of [-1, Number.NaN, Number.POSITIVE_INFINITY, "5" as unknown as number]) {
+      const e = fail(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: ms }));
+      assert.equal(e.code, "host-error", String(ms));
+    }
+  });
+});
+
+test("pool: an import result that cannot be cloned is host-error", async () => {
+  await withPool({}, async (p) => {
+    const e = fail(
+      await p.invoke(verb("return caller.subject()"), bytes(""), {
+        deadlineMs: D,
+        imports: { identity: { subject: () => () => {} } },
+      }),
+    );
+    assert.equal(e.code, "host-error");
+    assert.equal(e.minted, true);
   });
 });

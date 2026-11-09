@@ -61,15 +61,23 @@ test("the packed tarball installs and runs validate + invoke by package name", {
     `import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRunner } from "@restact/runner";
+import { createPool } from "@restact/runner/node";
 const gen = join(import.meta.dirname, "node_modules/@restact/runner/gen");
 const r = createRunner({ wasm: { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) } });
 const src = "function invoke(input) { return input.toUpperCase() }";
 const v = await r.validate(src);
 const o = await r.invoke(src, new TextEncoder().encode("hi"), { deadlineMs: 10000 });
 await r.close();
-console.log(JSON.stringify({ v, text: o.ok ? new TextDecoder().decode(o.value) : o }));
+const pool = createPool({ wasm: { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) } });
+const po = await pool.invoke(src, new TextEncoder().encode("hi"), { deadlineMs: 20000 });
+await pool.close();
+console.log(JSON.stringify({ v, text: o.ok ? new TextDecoder().decode(o.value) : o, pool: po.ok ? new TextDecoder().decode(po.value) : po }));
 `,
   );
   const res = execFileSync(process.execPath, ["run.mjs"], { cwd: proj, encoding: "utf8" });
-  assert.deepEqual(JSON.parse(res.trim().split("\n").pop() ?? ""), { v: { ok: true }, text: "HI" });
+  assert.deepEqual(JSON.parse(res.trim().split("\n").pop() ?? ""), {
+    v: { ok: true },
+    text: "HI",
+    pool: "HI",
+  });
 });

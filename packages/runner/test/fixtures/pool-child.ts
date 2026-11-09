@@ -1,14 +1,24 @@
 // Runs one pool scenario in a child process and prints a JSON result. A regression (an unkilled loop, a
 // worker that keeps the process alive) must fail the parent's timeout, not hang the test runner.
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { bytes, verb } from "../invoke-helpers.ts";
+import { bytes, ok, verb } from "../invoke-helpers.ts";
 
 const scenario = process.argv[2];
 
 // Scenarios that replace worker_threads.Worker. This must happen before src/node is imported, so the pool
 // sees the patched class; syncBuiltinESMExports makes the ESM named export follow the CJS object.
-const PATCHED = ["tooLarge", "startFail", "ctorThrow"];
-const stats = { spawned: 0, posted: 0 };
+const PATCHED = [
+  "tooLarge",
+  "startFail",
+  "ctorThrow",
+  "closeCold",
+  "viewIn",
+  "viewOut",
+  "msgError",
+  "badInput",
+  "warmThrow",
+];
+const stats = { spawned: 0, posted: 0, inputBytes: -1, replyBytes: -1, emittedAt: 0 };
 if (PATCHED.includes(scenario ?? "")) {
   const wt = createRequire(import.meta.url)(
     "node:worker_threads",
@@ -20,17 +30,35 @@ if (PATCHED.includes(scenario ?? "")) {
       o?: ConstructorParameters<typeof Real>[1],
     ) {
       stats.spawned++;
-      if (scenario === "ctorThrow") throw new Error("Worker constructor failed");
+      if (scenario === "ctorThrow" || (scenario === "warmThrow" && stats.spawned > 1))
+        throw new Error("Worker constructor failed");
       // A worker whose boot code throws: it dies before it can serve a call.
       if (scenario === "startFail") super("throw new Error('boot failed')", { eval: true });
       else super(file, o);
     }
     override postMessage(...a: Parameters<InstanceType<typeof Real>["postMessage"]>) {
       stats.posted++;
+      const m = a[0] as { kind?: string; input?: Uint8Array } | undefined;
+      if (m?.input) stats.inputBytes = m.input.buffer.byteLength; // what the structured clone will copy
+      if (scenario === "msgError" && m?.kind === "run") {
+        // A reply the main thread cannot deserialize surfaces as 'messageerror' on the worker.
+        setTimeout(() => {
+          stats.emittedAt = performance.now();
+          this.emit("messageerror", new Error("cannot deserialize"));
+        }, 200);
+      }
       super.postMessage(...a);
     }
   }
   (wt as { Worker: unknown }).Worker = Patched;
+  // The bridge reply to the worker goes over a MessagePort, not Worker.postMessage.
+  const proto = wt.MessagePort.prototype as { postMessage: (...a: unknown[]) => void };
+  const origPost = proto.postMessage;
+  proto.postMessage = function (this: unknown, ...a: unknown[]) {
+    const r = a[0] as { k?: string; v?: Uint8Array } | undefined;
+    if (r?.k === "ok" && r.v?.buffer) stats.replyBytes = r.v.buffer.byteLength;
+    return origPost.apply(this, a);
+  };
   syncBuiltinESMExports();
 }
 const { makePool } = await import("../pool-helpers.ts");
@@ -77,6 +105,103 @@ if (scenario === "tooLarge") {
     await p.close();
   }
   console.log(JSON.stringify(out));
+} else if (scenario === "closeCold") {
+  // invoke then close() in the same tick on a cold pool: the module load finishes after close.
+  const p = await makePool();
+  let called = false;
+  const inflight = p.invoke(verb("return compose('v', '')"), bytes(""), {
+    deadlineMs: 20_000,
+    imports: {
+      compose: {
+        invoke: () => {
+          called = true;
+          return bytes("x");
+        },
+      },
+    },
+  });
+  const closing = p.close();
+  const o = await inflight;
+  await closing;
+  await new Promise((r) => setTimeout(r, 500));
+  console.log(JSON.stringify({ code: o.ok ? "ok" : o.error.code, called, spawned: stats.spawned }));
+} else if (scenario === "viewIn") {
+  // A 10-byte view of a 100 MiB buffer: only the view's bytes may be cloned to the worker.
+  const big = new Uint8Array(100 * 1024 * 1024);
+  const view = big.subarray(0, 10);
+  view.set(bytes("abcdefghij"));
+  const p = await makePool();
+  const o = await p.invoke(verb("return input"), view, { deadlineMs: 20_000 });
+  console.log(
+    JSON.stringify({
+      code: o.ok ? "ok" : o.error.code,
+      value: o.ok ? new TextDecoder().decode(o.value) : undefined,
+      inputBytes: stats.inputBytes,
+    }),
+  );
+  await p.close();
+} else if (scenario === "viewOut") {
+  // compose.invoke returns a 10-byte view of a 100 MiB buffer: the reply carries only those bytes.
+  const big = new Uint8Array(100 * 1024 * 1024);
+  big.set(bytes("abcdefghij"));
+  const p = await makePool();
+  const o = await p.invoke(verb("return compose('v', '')"), bytes(""), {
+    deadlineMs: 20_000,
+    imports: { compose: { invoke: () => big.subarray(0, 10) } },
+  });
+  console.log(
+    JSON.stringify({
+      code: o.ok ? "ok" : o.error.code,
+      value: o.ok ? new TextDecoder().decode(o.value) : undefined,
+      replyBytes: stats.replyBytes,
+    }),
+  );
+  await p.close();
+} else if (scenario === "msgError") {
+  const p = await makePool();
+  const o = await p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 8000 });
+  console.log(
+    JSON.stringify({
+      code: o.ok ? "ok" : o.error.code,
+      emitted: stats.emittedAt > 0,
+      afterEmitMs: performance.now() - stats.emittedAt,
+    }),
+  );
+  await p.close();
+} else if (scenario === "badInput") {
+  // Not a Uint8Array: host-error as createRunner gives, before any spawn or post.
+  const out: Record<string, unknown> = {};
+  const inputs: [string, unknown][] = [
+    ["arrayBuffer13MiB", new ArrayBuffer(13 * 1024 * 1024)],
+    ["plainArray", [1, 2, 3]],
+  ];
+  for (const [name, input] of inputs) {
+    const p = await makePool();
+    const before = { ...stats };
+    const o = await p.invoke(verb("return 1"), input as Uint8Array, { deadlineMs: 20_000 });
+    out[name] = {
+      code: o.ok ? "ok" : o.error.code,
+      spawned: stats.spawned - before.spawned,
+      posted: stats.posted - before.posted,
+    };
+    await p.close();
+  }
+  console.log(JSON.stringify(out));
+} else if (scenario === "warmThrow") {
+  // The replacement spawned after a deadline kill throws: nothing escapes, later calls fail cleanly.
+  const p = await makePool();
+  ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: 20_000 })); // worker 1, built
+  const loop = await p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 500 });
+  await new Promise((r) => setTimeout(r, 500));
+  const next = await p.invoke(verb("return 1"), bytes(""), { deadlineMs: 5000 });
+  console.log(
+    JSON.stringify({
+      loop: loop.ok ? "ok" : loop.error.code,
+      next: next.ok ? "ok" : next.error.code,
+      spawned: stats.spawned,
+    }),
+  );
+  await p.close();
 } else if (scenario === "startFail") {
   // Workers that die at boot: the call fails once and nothing keeps respawning them afterwards.
   const p = await makePool();

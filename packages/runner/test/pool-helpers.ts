@@ -22,6 +22,8 @@ export type PoolOpts = {
   maxQueue?: number;
   onLog?: (e: LogEntry) => void;
   wasm?: RunnerSource;
+  // Internal seam, not in the public PoolOptions: the first worker exits on its first call.
+  __crashFirstWorker?: boolean;
 };
 
 export async function makePool(opts: PoolOpts = {}): Promise<Pool> {

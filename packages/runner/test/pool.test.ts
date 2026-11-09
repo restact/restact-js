@@ -20,7 +20,14 @@
 //   - A worker that cannot start, or a `new Worker` that throws, never respawns without limit or crashes the
 //     process; a throwing constructor resolves host-error (minted).
 //   - close(): later calls (and queued ones) are unavailable; in-flight calls finish or hit their deadline;
-//     then all workers are terminated so the process can exit.
+//     then all workers are terminated so the process can exit. A close() that lands during the cold module
+//     load wins: the pending call is unavailable, its verb never runs, and no worker is spawned afterwards.
+//   - Only a Uint8Array view's own bytes cross the boundary, in both directions (a 10-byte view of a 100 MiB
+//     buffer clones 10 bytes); a message the worker sends that cannot be deserialized ends the call
+//     host-error at once. A non-Uint8Array input (ArrayBuffer of any size, plain array) is host-error with no
+//     spawn or post, as createRunner. A source of exactly 256 KiB and an input of exactly 12 MiB are accepted.
+//   - Test seam: createPool takes an internal, untyped option `__crashFirstWorker: true` that makes the first
+//     worker exit on its first call. The environment (RESTACT_POOL_TEST_CRASH) is never consulted.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
@@ -320,11 +327,9 @@ test("pool: after close() validate and invoke resolve unavailable, minted, and n
 
 // 7. A V8-level worker crash is host-error plus a replacement, no retry. No verb or import can crash a
 // worker (imports run on the main thread; the QuickJS heap cap hits before V8's), so this uses the
-// test-only RESTACT_POOL_TEST_CRASH hook in src/node/pool.ts.
+// internal __crashFirstWorker option of createPool (see the header).
 test("pool: a worker crash is host-error, the worker is replaced and the call is not retried", async () => {
-  process.env.RESTACT_POOL_TEST_CRASH = "1"; // read once by createPool; the first worker exits on its first call
-  const p = await makePool({ size: 1 });
-  delete process.env.RESTACT_POOL_TEST_CRASH;
+  const p = await makePool({ size: 1, __crashFirstWorker: true });
   try {
     let calls = 0;
     const e = fail(
@@ -339,6 +344,21 @@ test("pool: a worker crash is host-error, the worker is replaced and the call is
     assert.equal(text(ok(await p.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))), "up");
   } finally {
     await p.close();
+  }
+});
+
+// The crash hook must not be reachable from the environment of a production process.
+test("pool: RESTACT_POOL_TEST_CRASH in the environment has no effect", async () => {
+  process.env.RESTACT_POOL_TEST_CRASH = "1";
+  try {
+    await withPool({ size: 1 }, async (p) => {
+      assert.equal(
+        text(ok(await p.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))),
+        "up",
+      );
+    });
+  } finally {
+    delete process.env.RESTACT_POOL_TEST_CRASH;
   }
 });
 
@@ -481,7 +501,7 @@ test("pool: with maxQueue 1 and every worker busy, one call queues and the rest 
   });
 });
 
-// Worker.prototype is patched in the child (fixtures/pool-child.ts) to count spawns and posts.
+// The Worker export is replaced by a counting subclass in the child (fixtures/pool-child.ts).
 test("pool: an oversized input or source is payload-too-large without spawning or posting to a worker", () => {
   const out = child("tooLarge");
   for (const k of ["input", "invokeSource", "validateSource"]) {
@@ -569,4 +589,66 @@ test("pool: an import result that cannot be cloned is host-error", async () => {
     assert.equal(e.code, "host-error");
     assert.equal(e.minted, true);
   });
+});
+
+test("pool: close() during the cold load refuses the call, runs no verb and spawns no worker", () => {
+  const out = child("closeCold");
+  assert.equal(out.code, "unavailable");
+  assert.equal(out.called, false, "the verb ran after close()");
+  assert.equal(out.spawned, 0, "a worker was spawned after close()");
+});
+
+test("pool: only the view's bytes are posted to the worker for a small view of a large buffer", () => {
+  const out = child("viewIn");
+  assert.equal(out.value, "abcdefghij");
+  assert.ok(out.inputBytes >= 0, "no input was posted; the test proved nothing");
+  assert.ok(
+    out.inputBytes <= 64 * 1024,
+    `posted a ${out.inputBytes}-byte buffer for a 10-byte view`,
+  );
+});
+
+test("pool: a compose.invoke result that is a small view of a large buffer is replied as just those bytes", () => {
+  const out = child("viewOut");
+  assert.equal(out.value, "abcdefghij");
+  assert.ok(out.replyBytes >= 0, "no reply was posted; the test proved nothing");
+  assert.ok(
+    out.replyBytes <= 64 * 1024,
+    `replied with a ${out.replyBytes}-byte buffer for 10 bytes`,
+  );
+});
+
+test("pool: a worker message that cannot be deserialized ends the call host-error promptly", () => {
+  const out = child("msgError");
+  assert.equal(out.emitted, true, "messageerror was never emitted; the test proved nothing");
+  assert.equal(out.code, "host-error");
+  assert.ok(out.afterEmitMs < 3000, `settled ${out.afterEmitMs} ms after the messageerror`);
+});
+
+test("pool: an ArrayBuffer or plain array input is host-error with no spawn or post", () => {
+  const out = child("badInput");
+  for (const k of ["arrayBuffer13MiB", "plainArray"]) {
+    assert.equal(out[k].code, "host-error", `${k}: ${JSON.stringify(out[k])}`);
+    assert.equal(out[k].spawned, 0, `${k}: a worker was spawned`);
+    assert.equal(out[k].posted, 0, `${k}: the input was posted to a worker`);
+  }
+});
+
+// Boundaries: the caps are inclusive.
+test("pool: a source of exactly 256 KiB and an input of exactly 12 MiB are accepted", async () => {
+  await withPool({}, async (p) => {
+    const head = "function invoke(i) { return i.length } //";
+    const src = head + " ".repeat(256 * 1024 - head.length);
+    assert.equal(src.length, 256 * 1024);
+    ok(await p.validate(src));
+    const input = new Uint8Array(12 * 1024 * 1024).fill(0x61);
+    assert.equal(text(ok(await p.invoke(src, input, { deadlineMs: D }))), String(input.length));
+  });
+});
+
+test("pool: a replacement worker that cannot be constructed after a deadline kill does not crash the process", () => {
+  const out = child("warmThrow");
+  assert.ok(out.spawned >= 2, "the replacement was never attempted; the test proved nothing");
+  assert.equal(out.loop, "timeout");
+  assert.equal(out.next, "host-error");
 });

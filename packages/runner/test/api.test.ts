@@ -12,6 +12,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../src/frame.ts";
+// RunnerComponent is a loading detail (src/load.ts); the root must not re-export it. A type-only export
+// has no runtime trace, so this is enforced by `tsc`: the directive is an error while the export exists.
+// @ts-expect-error not exported from the root
+export type NotExported = import("../src/index.ts").RunnerComponent;
+
 import { bytes, fail, forge, makeRunner, ok, refuse, text, verb } from "./invoke-helpers.ts";
 
 const D = 30_000;
@@ -99,7 +104,9 @@ test("oversized source and input are payload-too-large (minted) before running",
   ok(await r.invoke(verb("return 'k'"), new Uint8Array(MAX_INPUT_BYTES), { deadlineMs: D }));
 });
 
-test("fresh instance per call: global state does not carry to the next invoke", async () => {
+// Not proof of a fresh instance: the runner builds a new QuickJS context per call even on a reused
+// instance. The forged cpu-budget test below is the one that proves a fresh instance.
+test("a verb's global assignment does not leak into the next invoke", async () => {
   const r = await makeRunner();
   const v = verb("globalThis.n = (globalThis.n || 0) + 1; return String(globalThis.n)");
   assert.equal(text(ok(await r.invoke(v, bytes(""), { deadlineMs: D }))), "1");
@@ -121,6 +128,32 @@ test("fresh instance per call: a runner code minted in one call cannot be forged
   const forged = fail(await r.invoke(verb(forge("cpu-budget", "M")), bytes(""), { deadlineMs: D }));
   assert.equal(forged.code, "invalid-input");
   assert.equal(forged.minted, false);
+});
+
+// A string longer than the cap in characters is over it in bytes too, so it needs no encoding.
+test("a source far over the cap is refused without being UTF-8 encoded first", async () => {
+  const r = await makeRunner();
+  const seen: number[] = [];
+  const real = TextEncoder.prototype.encode;
+  TextEncoder.prototype.encode = function (s?: string) {
+    seen.push(s?.length ?? 0);
+    return real.call(this, s);
+  };
+  try {
+    ok(await r.invoke(verb("return 'k'"), bytes(""), { deadlineMs: D })); // proves the spy fires
+    assert.ok(seen.length > 0, "encode spy must see the small source");
+    seen.length = 0;
+    const e = fail(
+      await r.invoke(`//${"x".repeat(8 * 1024 * 1024)}`, bytes(""), { deadlineMs: D }),
+    );
+    assert.equal(e.code, "payload-too-large");
+    assert.ok(
+      seen.every((n) => n <= MAX_SOURCE_BYTES),
+      `an over-cap source was encoded (lengths ${seen})`,
+    );
+  } finally {
+    TextEncoder.prototype.encode = real;
+  }
 });
 
 test("close(): later invoke and validate are refused with unavailable; close is idempotent", async () => {

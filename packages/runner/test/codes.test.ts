@@ -70,7 +70,7 @@ test("an unsupplied import's refusal, left uncaught, is unsupported-feature and 
   assert.equal(e.minted, true);
 });
 
-test("an import that throws a non-error value is host-error, minted", async () => {
+test("an import that throws a TypeError is host-error, minted", async () => {
   const e = fail(
     await run(verb("compose('v', '')"), {
       compose: {
@@ -83,6 +83,26 @@ test("an import that throws a non-error value is host-error, minted", async () =
   assert.equal(e.code, "host-error");
   assert.equal(e.minted, true);
 });
+
+for (const [name, thrown] of [
+  ["a string", "boom"],
+  ["null", null],
+  ["a number", 7],
+] as const) {
+  test(`an import that throws ${name} is host-error, minted`, async () => {
+    const e = fail(
+      await run(verb("compose('v', '')"), {
+        compose: {
+          invoke: () => {
+            throw thrown;
+          },
+        },
+      }),
+    );
+    assert.equal(e.code, "host-error");
+    assert.equal(e.minted, true);
+  });
+}
 
 test("a plain script throw is script-error, not minted", async () => {
   const e = fail(await run(verb("throw new Error('x')")));

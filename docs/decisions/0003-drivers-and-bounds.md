@@ -27,7 +27,8 @@ The pool compiles the modules once and posts them to worker threads; at the dead
 starts a replacement and resolves `timeout`. Only its deadline stops a pure loop, so untrusted verbs belong on it.
 
 A trailing partial stderr line is emitted when the driver calls `end()` on the WASI stubs after the invocation, not
-on flush: Rust's `eprintln` flushes between its writes.
+on flush: Rust's `eprintln` flushes between its writes. `createRunner` makes that call; the loading code
+alone does not expose `end()`.
 
 Every invocation gets a fresh component instance. Verbs are stateless; the runner's `MINTED` set is per instance,
 so reuse would let a later verb pass off a code minted for an earlier one; and a trap leaves an instance unusable.

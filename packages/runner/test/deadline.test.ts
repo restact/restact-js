@@ -10,11 +10,12 @@
 // made after the tree deadline is refused `timeout` without running the callback.
 // Unbounded loops (a clock-only loop, a host.log loop) are in loops.test.ts, in a child process, since an
 // unfixed one blocks the test runner. A failure the host records, or an error the verb throws, after the
-// deadline has passed is `timeout` too. A missing, NaN or negative `deadlineMs` fails closed:
-// `invalid-input` (minted), before the verb runs.
+// deadline has passed is `timeout` too, a host failure included (draft limits, composition rule 3). A
+// missing, NaN or negative `deadlineMs` is an embedder bug and fails closed: `host-error` (minted),
+// before the verb runs. compose.invoke never sees remainingMs <= 0.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { busy, bytes, fail, makeRunner, ok, text, verb } from "./invoke-helpers.ts";
+import { busy, bytes, fail, makeRunner, ok, text, verb, warm } from "./invoke-helpers.ts";
 
 // QuickJS in wasm under jco does not read a clock here, so this is a bounded, clock-free burn that
 // takes far longer than the 5 ms deadlines below.
@@ -84,7 +85,7 @@ for (const [name, deadlineMs] of [
   ["NaN", Number.NaN],
   ["negative", -1],
 ] as const) {
-  test(`a ${name} deadlineMs fails closed with invalid-input (minted) and the verb never runs`, async () => {
+  test(`a ${name} deadlineMs fails closed with host-error (minted) and the verb never runs`, async () => {
     const r = await makeRunner();
     let called = 0;
     const e = fail(
@@ -93,7 +94,7 @@ for (const [name, deadlineMs] of [
         imports: { event: { publish: () => void called++ } },
       }),
     );
-    assert.equal(e.code, "invalid-input");
+    assert.equal(e.code, "host-error");
     assert.equal(e.minted, true);
     assert.equal(called, 0);
   });
@@ -187,5 +188,185 @@ test("slow: while(true){} ends in cpu-budget from the runner's interrupt", {
   const e = fail(await r.invoke(verb("while (true) {}"), bytes(""), { deadlineMs: 20 * 60_000 }));
   console.log(`cpu-budget after ${((performance.now() - t0) / 1000).toFixed(1)} s`);
   assert.equal(e.code, "cpu-budget");
+  assert.equal(e.minted, true);
+});
+
+// A host failure recorded after the deadline is timeout, not host-error (draft limits, composition rule 3).
+// The runner is warmed so the 50 ms deadline is spent in the import, not in building the instance.
+const LATE = 120;
+const lateCases: [string, (ran: () => void) => Record<string, unknown>][] = [
+  [
+    "an import that runs long and then throws an Error",
+    (ran) => ({
+      event: {
+        publish: () => {
+          ran();
+          busy(LATE);
+          throw new Error("late failure");
+        },
+      },
+    }),
+  ],
+  [
+    "an import that runs long and then returns a Promise",
+    (ran) => ({
+      event: {
+        publish: (() => {
+          ran();
+          busy(LATE);
+          return Promise.resolve();
+        }) as unknown as () => void,
+      },
+    }),
+  ],
+];
+for (const [name, imports] of lateCases) {
+  test(`${name} is timeout, not host-error`, async () => {
+    const r = await makeRunner();
+    await warm(r);
+    let ran = 0;
+    const e = fail(
+      await r.invoke(verb("publish('t', 'n', 'd')"), bytes(""), {
+        deadlineMs: 50,
+        imports: imports(() => void ran++),
+      }),
+    );
+    assert.equal(ran, 1, "the slow import must have run");
+    assert.equal(e.code, "timeout");
+    assert.equal(e.minted, true);
+  });
+}
+
+test("an onLog that runs long and then throws is timeout, not host-error", async () => {
+  let ran = 0;
+  const r = await makeRunner({
+    onLog: () => {
+      ran++;
+      busy(LATE);
+      throw new Error("late failure");
+    },
+  });
+  await warm(r);
+  const before = ran;
+  const e = fail(await r.invoke(verb("log('x'); return 'done'"), bytes(""), { deadlineMs: 50 }));
+  assert.equal(ran, before + 1, "onLog must have run");
+  assert.equal(e.code, "timeout");
+  assert.equal(e.minted, true);
+});
+
+test("control: a host failure inside the deadline stays host-error", async () => {
+  const r = await makeRunner();
+  await warm(r);
+  const e = fail(
+    await r.invoke(verb("publish('t', 'n', 'd')"), bytes(""), {
+      deadlineMs: 20_000,
+      imports: {
+        event: {
+          publish: () => {
+            throw new Error("quick failure");
+          },
+        },
+      },
+    }),
+  );
+  assert.equal(e.code, "host-error");
+});
+
+// A frozen clock makes the edge exact: the import ends with the time spent to the very tick, so a
+// remainingMs of 0 would reach the callback unless the call is refused first.
+test("compose is never called with remainingMs <= 0; the call is refused timeout", async () => {
+  const r = await makeRunner();
+  await warm(r);
+  const real = performance.now.bind(performance);
+  const start = real();
+  let now = start;
+  let spent = 0;
+  const seen: number[] = [];
+  performance.now = () => now;
+  try {
+    const e = fail(
+      await r.invoke(verb("publish('t', 'n', 'd'); compose('c', '')"), bytes(""), {
+        deadlineMs: 100,
+        imports: {
+          event: {
+            publish: () => {
+              spent++;
+              now = start + 100; // exactly the deadline
+            },
+          },
+          compose: {
+            invoke: (_v, _i, call) => {
+              seen.push(call.remainingMs);
+              return bytes("");
+            },
+          },
+        },
+      }),
+    );
+    assert.equal(spent, 1, "the clock-advancing import must have run");
+    assert.deepEqual(seen, [], `compose ran with remainingMs ${seen}`);
+    assert.equal(e.code, "timeout");
+    assert.equal(e.minted, true);
+  } finally {
+    performance.now = real;
+  }
+});
+
+// invoke is total: an embedder bug in its arguments is a resolved host-error, never a throw or rejection.
+test("invoke with opts undefined resolves host-error", async () => {
+  const r = await makeRunner();
+  let p: Promise<unknown> | undefined;
+  assert.doesNotThrow(() => {
+    p = (r.invoke as (...a: unknown[]) => Promise<unknown>)(verb("return 1"), bytes(""), undefined);
+  });
+  const e = fail((await p) as Parameters<typeof fail>[0]);
+  assert.equal(e.code, "host-error");
+  assert.equal(e.minted, true);
+});
+
+for (const [name, input] of [
+  ["null", null],
+  ["a string", "text"],
+  ["a plain array", [1, 2]],
+] as const) {
+  test(`an input that is ${name} resolves host-error and the verb never runs`, async () => {
+    const r = await makeRunner();
+    let called = 0;
+    let p: Promise<unknown> | undefined;
+    assert.doesNotThrow(() => {
+      p = (r.invoke as (...a: unknown[]) => Promise<unknown>)(
+        verb("publish('t', 'n', 'd')"),
+        input,
+        {
+          deadlineMs: 20_000,
+          imports: { event: { publish: () => void called++ } },
+        },
+      );
+    });
+    const e = fail((await p) as Parameters<typeof fail>[0]);
+    assert.equal(e.code, "host-error");
+    assert.equal(e.minted, true);
+    assert.equal(called, 0);
+  });
+}
+
+// deadlineMs is read once; a getter that changes its answer must not lose the deadline.
+test("a deadlineMs getter that returns NaN after the first read still gets its deadline", async () => {
+  const r = await makeRunner();
+  await warm(r);
+  let reads = 0;
+  const opts = {
+    get deadlineMs() {
+      return reads++ === 0 ? 100 : Number.NaN;
+    },
+    imports: {
+      event: {
+        publish: () => busy(300),
+      },
+    },
+  };
+  const e = fail(await r.invoke(verb("publish('t', 'n', 'd'); return 'x'"), bytes(""), opts));
+  assert.ok(reads > 0);
+  assert.equal(e.code, "timeout");
   assert.equal(e.minted, true);
 });

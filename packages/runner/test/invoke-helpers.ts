@@ -39,3 +39,9 @@ export const refuse = (code: string, message: string): never => {
 export const busy = (ms: number) => {
   for (const end = performance.now() + ms; performance.now() < end; );
 };
+// A cold first call spends its deadline building the instance, which would turn a host failure into a
+// timeout for the wrong reason; warm the runner and give its spare time to build.
+export async function warm(r: Runner) {
+  ok(await r.invoke(verb("return 1"), bytes(""), { deadlineMs: 20_000 }));
+  await new Promise((res) => setTimeout(res, 1000));
+}

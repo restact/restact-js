@@ -2,11 +2,17 @@
 // compile against. The tests reach the real module through a cast (invoke-helpers.ts), so a missing
 // export fails each test at runtime with a clear message instead of breaking `pnpm typecheck`.
 // Two pinned behaviours the types cannot show:
-//  - `opts.deadlineMs` must be a finite number >= 0. A missing, NaN or negative value resolves
-//    `{ok:false, error:{code:'invalid-input', minted:true}}` before the verb runs (fail closed).
+//  - `opts.deadlineMs` must be a finite number >= 0, read once. A missing, NaN or negative value is an
+//    embedder bug, not malformed request input: it resolves `{ok:false, error:{code:'host-error',
+//    minted:true}}` before the verb runs (fail closed). So does a missing `opts` or an `input` that is
+//    not a Uint8Array. invoke never throws synchronously and never rejects.
+//  - A host failure (import or onLog throw, Promise result) recorded after the deadline is `timeout`.
+//  - `compose.invoke` is never called with `remainingMs` <= 0; the call is refused `timeout` instead.
 //  - invoke and validate never reject. If the runner cannot be built (its bytes source rejects, or
 //    making an instance fails), that call resolves `{code:'unavailable', minted:true}`, and one such
-//    failure does not poison later calls: the next ones load again and succeed.
+//    failure does not poison later calls: the next ones load again and succeed. The message names the
+//    cause's class (`RunnerIntegrityError`, `TypeError`, ...). A RunnerIntegrityError is permanent, so it
+//    resolves `host-error` (minted) instead: `unavailable` (503) invites retries.
 import type { RunnerSource } from "../src/load.ts";
 import type { LogEntry } from "../src/stubs.ts";
 

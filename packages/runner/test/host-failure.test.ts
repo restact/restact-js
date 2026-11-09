@@ -95,6 +95,20 @@ for (const [name, err] of [
   });
 }
 
+test("an async onLog that rejects leaves no unhandled rejection", async () => {
+  const seen: unknown[] = [];
+  const spy = (e: unknown) => seen.push(e);
+  process.on("unhandledRejection", spy);
+  try {
+    const r = await makeRunner({ onLog: async () => Promise.reject(new Error(SECRET)) });
+    ok(await r.invoke(verb("log('x'); return 'done'"), bytes(""), { deadlineMs: D }));
+    await new Promise((res) => setTimeout(res, 50)); // let any rejection surface
+    assert.deepEqual(seen, []);
+  } finally {
+    process.off("unhandledRejection", spy);
+  }
+});
+
 test("an identity import returning the wrong type is host-error, not a trap", async () => {
   const r = await makeRunner();
   const e = fail(

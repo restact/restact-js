@@ -245,7 +245,10 @@ export function createRunner(
         onLog &&
         ((e) => {
           try {
-            onLog(e);
+            // An async onLog's rejection must not go unhandled (Node exits on one by default).
+            const r: unknown = onLog(e);
+            if (r && typeof (r as PromiseLike<unknown>).then === "function")
+              (r as PromiseLike<unknown>).then(undefined, () => {});
           } catch {
             slot.call?.fail("host-error", "onLog failed in the host");
           }

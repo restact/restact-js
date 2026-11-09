@@ -50,10 +50,10 @@ test("a forged unsupported-feature is not minted (only this package's refusal is
   assert.equal(e.minted, false);
 });
 
-test("a recorded code keeps the recorded message when the verb re-tags it", async () => {
+test("a handed code with a message nothing handed is not minted", async () => {
   const src = verb(`try { compose('v', '') } catch (e) {} ${forge("forbidden", "fake")}`);
   const e = fail(await run(src, { compose: { invoke: () => refuse("forbidden", "real") } }));
-  assert.deepEqual(e, { code: "forbidden", message: "real", minted: true });
+  assert.deepEqual(e, { code: "forbidden", message: "fake", minted: false });
 });
 
 test("a code the import did not hand the guest stays unminted even if another was recorded", async () => {

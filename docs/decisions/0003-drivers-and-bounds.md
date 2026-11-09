@@ -104,9 +104,9 @@ WIT `invocation-error` is `{code, message}` with no minted bit, so this package 
 this package raised the code (`timeout`, `trap`, `memory-limit` for a stack overflow, `unsupported-feature`,
 `host-error`, `unavailable`, `payload-too-large`); when the runner returned `cpu-budget`, `memory-limit`,
 `script-runtime` or `script-frame`, which from `cbc0b19` it does only for codes it raised, turning a verb's forged
-tag into `invalid-input`; or when the verb returned a code an import handed it in this invocation, carrying the
-import's recorded message. Otherwise it is `false`; for `syntax-error` and `script-error`, outside restactd's
-reserved codes, it does not matter. The core keeps the record across a tree (#5); ADR 0004 covers the rest.
+tag into `invalid-input`; or when the verb returned a code and message that an import handed it in this
+invocation, unchanged; the same code with another message is not minted. Otherwise it is `false`; for
+`syntax-error` and `script-error`, outside restactd's reserved codes, it does not matter. The core keeps the record across a tree (#5); ADR 0004 covers the rest.
 
 ## Threat model
 

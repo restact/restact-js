@@ -11,6 +11,7 @@ import {
   PayloadTooLargeError,
 } from "./frame.ts";
 import {
+  loadFailure,
   loadRunner,
   type PluginImports,
   pluginFunctions,
@@ -202,7 +203,7 @@ class Call {
 type Slot = { call?: Call };
 type Spare = { inst: Awaited<ReturnType<RunnerComponent["instantiate"]>>; slot: Slot };
 
-const failed = (code: string, message: string): { ok: false; error: RunnerError } => ({
+export const failed = (code: string, message: string): { ok: false; error: RunnerError } => ({
   ok: false,
   error: { code, message, minted: true },
 });
@@ -295,13 +296,8 @@ export function createRunner(
       spareInst = await take();
     } catch (e) {
       if (closed) return failed("unavailable", "the runner is closed");
-      // Only the class name, never the text: a source's error must not inject into the response.
-      const name: unknown = e instanceof Error ? e.name : undefined;
-      const n = typeof name === "string" && /^\w{1,64}$/.test(name) ? name : "Error";
-      // Tampered bytes never improve on retry, so that is permanent (host-error), not a 503.
-      return e instanceof RunnerIntegrityError
-        ? failed("host-error", `the runner failed its integrity check (${n})`)
-        : failed("unavailable", `the runner could not be built (${n})`);
+      const f = loadFailure(e);
+      return failed(f.code, f.message);
     }
     if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
     const { inst, slot } = spareInst;

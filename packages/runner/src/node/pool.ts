@@ -2,7 +2,7 @@
 // thread, imports run on the main thread through a blocking bridge, and the deadline enforced by terminate().
 import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
 import { compileModules, loadFailure, pluginFunctions, type RunnerSource } from "../load.ts";
-import type { Imports, Outcome, Runner, RunnerError } from "../runner.ts";
+import { failed, type Imports, type Outcome, type Runner } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import { nodeSource } from "./source.ts";
 
@@ -34,6 +34,8 @@ type Job = {
   imports?: PoolImports;
   deadlineAt: number;
   settle(o: Outcome<Uint8Array>): void;
+  done: boolean;
+  logFailed: boolean; // onLog threw: nothing more reaches the embedder, the call ends host-error
   rec?: Rec;
 };
 type Rec = { w: Worker; port: NodePort; flag: Int32Array; blocked: boolean; job?: Job };
@@ -42,11 +44,8 @@ type WorkerMsg =
   | { t: "done"; outcome: Outcome<Uint8Array> }
   | { t: "log"; e: LogEntry };
 
-const failed = (code: string, message: string): { ok: false; error: RunnerError } => ({
-  ok: false,
-  error: { code, message, minted: true },
-});
 const VALIDATE_MS = 10_000;
+const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
 const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js"; // src/ under type stripping, dist/ when built
 const workerUrl = new URL(`./worker${ext}`, import.meta.url);
 
@@ -73,10 +72,10 @@ export function createPool(opts: PoolOptions = {}): Pool {
     return m;
   };
 
-  const kill = (rec: Rec) => {
+  const kill = (rec: Rec): Promise<number> => {
     recs.delete(rec); // first, so the exit event our own terminate() causes is ignored
     rec.port.close();
-    void rec.w.terminate();
+    return rec.w.terminate();
   };
 
   const spawn = (mods: Record<string, WebAssembly.Module>): Rec => {
@@ -101,8 +100,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       kill(rec);
       // A crash this package did not cause: host-error, never retried (an action may have written already).
       rec.job?.settle(failed("host-error", "the worker failed during the call"));
-      warm();
-      pump();
+      pump(); // spawns on demand, so a worker that cannot start does not respawn in a loop
     };
     w.on("error", lost);
     w.on("exit", lost);
@@ -138,7 +136,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           kind: job.kind,
           source: job.source,
           input: job.input,
-          ms: job.deadlineAt - performance.now(),
+          ms: Math.max(0, job.deadlineAt - performance.now()),
         });
       } catch {
         // not cloneable: the caller's input was not data
@@ -159,53 +157,74 @@ export function createPool(opts: PoolOptions = {}): Pool {
     Atomics.notify(rec.flag, 0);
   };
 
+  const current = (rec: Rec, job: Job) => recs.has(rec) && rec.job === job && !job.done;
+
   const onMessage = (rec: Rec, m: WorkerMsg) => {
+    // A worker we killed (deadline) may still have messages queued; nothing it says reaches the embedder.
+    if (!recs.has(rec)) return;
     if (m.t === "log") {
       try {
-        opts.onLog?.(m.e);
+        const r: unknown = opts.onLog?.(m.e);
+        if (r && typeof (r as PromiseLike<unknown>).then === "function")
+          (r as PromiseLike<unknown>).then(undefined, () => {}); // an async sink's rejection must not crash Node
       } catch {
-        // an embedder's logging bug must not reach the call
+        if (rec.job) rec.job.logFailed = true; // fail closed, as createRunner does
       }
     } else if (m.t === "done") {
       const job = rec.job;
       rec.job = undefined;
       rec.blocked = false;
-      job?.settle(m.outcome);
-      if (recs.size > size && queue.length === 0) kill(rec); // surplus from a deep tree
+      job?.settle(job.logFailed ? failed("host-error", "onLog failed in the host") : m.outcome);
+      if (recs.size > size && queue.length === 0) void kill(rec); // surplus from a deep tree
       pump();
     } else if (rec.job) {
+      const job = rec.job;
       rec.blocked = true;
       pump(); // the child this import starts may need a worker
-      void bridge(rec, rec.job, m);
+      bridge(rec, job, m).catch(() => {
+        if (!current(rec, job)) return;
+        rec.blocked = false;
+        reply(rec, { k: "host" });
+      });
     }
   };
 
   const bridge = async (rec: Rec, job: Job, m: { iface: string; fn: string; args: unknown[] }) => {
-    // Allowlist: only WIT names are ever looked up on the embedder's object, and only when the guest calls them.
-    const names: readonly string[] | undefined = Object.hasOwn(pluginFunctions, m.iface)
-      ? (pluginFunctions as Record<string, readonly string[]>)[m.iface]
-      : undefined;
-    let r: unknown;
-    if (!names?.includes(m.fn)) {
-      r = { k: "unsupported" };
-    } else {
-      const target = job.imports?.[m.iface as keyof PoolImports];
-      const f = target?.[m.fn];
-      if (typeof f !== "function") {
-        r = { k: "unsupported" };
-      } else {
+    let r: unknown = { k: "host" };
+    const left = job.deadlineAt - performance.now();
+    // Past the deadline or after a log failure nothing may reach the embedder; the worker records the host failure.
+    if (!job.done && !job.logFailed && left > 0) {
+      try {
+        // Allowlist: only WIT names are ever looked up on the embedder's object, and only when the guest calls them.
+        const names: readonly string[] | undefined = Object.hasOwn(pluginFunctions, m.iface)
+          ? (pluginFunctions as Record<string, readonly string[]>)[m.iface]
+          : undefined;
+        const target = names?.includes(m.fn)
+          ? job.imports?.[m.iface as keyof PoolImports]
+          : undefined;
+        const f = target?.[m.fn];
+        if (typeof f !== "function") {
+          r = { k: "unsupported" };
+        } else {
+          // compose gets the tree's time left, as in process; the guest's own extra arguments are not passed on.
+          const args =
+            m.iface === "compose" ? [...m.args.slice(0, 2), { remainingMs: left }] : m.args;
+          r = { k: "ok", v: await f.apply(target, args) };
+        }
+      } catch (e) {
         try {
-          r = { k: "ok", v: await f.apply(target, m.args) };
-        } catch (e) {
           const x = e as { code?: unknown; message?: unknown } | null;
           r =
             typeof x?.code === "string" && typeof x.message === "string" && !(e instanceof Error)
               ? { k: "refuse", code: x.code, message: x.message }
               : { k: "host" }; // never the host's own text
+        } catch {
+          r = { k: "host" };
         }
       }
     }
-    if (rec.job !== job) return; // the call ended (deadline) while the import ran; the reply is dropped
+    // The call ended (deadline) while the import ran: the worker is gone, there is no one to reply to.
+    if (!current(rec, job)) return;
     rec.blocked = false;
     reply(rec, r);
   };
@@ -219,41 +238,48 @@ export function createPool(opts: PoolOptions = {}): Pool {
   ): Promise<Outcome<Uint8Array>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
     const p = new Promise<Outcome<Uint8Array>>((resolve) => {
-      let done = false;
       const job: Job = {
         kind,
         source,
         input,
         imports,
         deadlineAt: performance.now() + ms,
+        done: false,
+        logFailed: false,
         settle: (o) => {
-          if (done) return;
-          done = true;
+          if (job.done) return;
+          job.done = true;
           clearTimeout(timer);
-          resolve(o);
+          // A result handled after the deadline is a timeout, not a late success.
+          resolve(performance.now() > job.deadlineAt ? failed("timeout", "deadline exceeded") : o);
         },
       };
       // Wall-clock, on the main thread: preempts a loop and a hung import alike.
-      const timer = setTimeout(() => {
-        const i = queue.indexOf(job);
-        if (i >= 0) queue.splice(i, 1);
-        job.settle(failed("timeout", "deadline exceeded"));
-        if (job.rec && job.rec.job === job) {
-          kill(job.rec);
-          warm();
-          pump();
-        }
-      }, ms);
+      const timer = setTimeout(
+        () => {
+          const i = queue.indexOf(job);
+          if (i >= 0) queue.splice(i, 1);
+          job.settle(failed("timeout", "deadline exceeded"));
+          if (job.rec && job.rec.job === job) {
+            void kill(job.rec);
+            warm();
+            pump();
+          }
+        },
+        Math.min(ms, MAX_TIMER_MS),
+      );
       load().then(
         (mods) => {
           modulesReady = mods;
-          if (done) return;
-          const idle = [...recs].some((r) => !r.job);
-          if (!idle && recs.size >= maxWorkers && queue.length >= maxQueue) {
-            return job.settle(failed("unavailable", "the pool is at capacity"));
-          }
+          if (job.done) return;
           queue.push(job);
           pump();
+          // Still waiting with the queue over its bound: refuse this one, whatever the worker count.
+          const i = queue.indexOf(job);
+          if (queue.length > maxQueue && i >= 0) {
+            queue.splice(i, 1);
+            job.settle(failed("unavailable", "the pool is at capacity"));
+          }
         },
         (e) => {
           const f = loadFailure(e);
@@ -272,19 +298,26 @@ export function createPool(opts: PoolOptions = {}): Pool {
       return r.ok ? { ok: true, value: undefined } : r;
     },
     invoke: async (source, input, o) => {
-      const ms = o?.deadlineMs; // read once
-      const imports = o?.imports;
-      if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
-        return failed("host-error", "invoke needs a Uint8Array input and a finite deadlineMs >= 0");
+      try {
+        const ms = o?.deadlineMs; // read once
+        const imports = o?.imports;
+        if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
+          return failed(
+            "host-error",
+            "invoke needs a Uint8Array input and a finite deadlineMs >= 0",
+          );
+        }
+        return await submit("run", source, input, imports, ms);
+      } catch {
+        return failed("host-error", "the host failed during the call");
       }
-      return submit("run", source, input, imports, ms);
     },
     close: () =>
       (closing ??= (async () => {
         closed = true;
         for (const j of queue.splice(0)) j.settle(failed("unavailable", "the pool is closed"));
         await Promise.allSettled([...inflight]); // each ends at its own deadline
-        for (const r of [...recs]) kill(r);
+        await Promise.allSettled([...recs].map(kill));
       })()),
   };
 }

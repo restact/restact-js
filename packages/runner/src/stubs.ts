@@ -67,6 +67,7 @@ class TerminalOutput {}
 export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
   let lines = 0;
   let pending = "";
+  let pendingBytes = 0;
   let discarding = false;
   const decoder = new TextDecoder();
   const emit = (text: string, cut = false) => {
@@ -84,15 +85,18 @@ export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
         discarding = false;
       } else if (nl < 0) {
         pending += text;
-        if (pending.length > MAX_LINE_BYTES) {
+        pendingBytes += utf8.encode(text).length;
+        if (pendingBytes > MAX_LINE_BYTES) {
           emit(pending, true);
           pending = "";
+          pendingBytes = 0;
           discarding = true;
         }
         return;
       } else {
         emit(pending + text.slice(0, nl));
         pending = "";
+        pendingBytes = 0;
       }
       text = text.slice(nl + 1);
     }
@@ -100,21 +104,23 @@ export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
   const stderr = new OutputStream((bytes) => {
     if (lines < MAX_LINES) feed(decoder.decode(bytes, { stream: true }));
   });
-  // A trailing unterminated line is only logged on flush.
-  const flush = stderr.flush.bind(stderr);
-  stderr.flush = stderr.blockingFlush = () => {
-    if (pending && !discarding) emit(pending);
-    pending = "";
-    discarding = false;
-    flush();
-  };
   const stdout = new OutputStream(() => {});
   const stdin = new InputStream();
   const unsupported = (what: string) => () => {
     throw new Error(`${what} is not available to a verb`);
   };
 
-  return {
+  // The driver's "invocation finished" signal: a flush is not a line end (Rust's eprintln flushes between
+  // writes), so a trailing partial line and an incomplete multibyte tail are emitted here, once.
+  const end = () => {
+    if (lines < MAX_LINES) feed(decoder.decode());
+    if (pending && !discarding) emit(pending);
+    pending = "";
+    pendingBytes = 0;
+    discarding = false;
+  };
+
+  const imports = {
     "wasi:cli/environment": {
       getEnvironment: () => [],
     },
@@ -148,4 +154,5 @@ export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
       insecureSeed: () => [...crypto.getRandomValues(new BigUint64Array(2))] as [bigint, bigint],
     },
   } satisfies Record<string, Record<string, unknown>>;
+  return { ...imports, end };
 }

@@ -2,15 +2,30 @@
 // first and writes nothing on a mismatch: the runner is vendored bytes, never rebuilt or patched here.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
-const { values } = parseArgs({ options: { vendor: { type: "string" }, out: { type: "string" } } });
+const { values } = parseArgs({
+  options: { vendor: { type: "string" }, out: { type: "string" }, jco: { type: "string" } },
+});
 const vendor = resolve(values.vendor ?? join(pkg, "vendor"));
 const out = resolve(values.out ?? join(pkg, "gen"));
+// out is deleted below, so it must not be the cwd, the package or anything containing them.
+for (const keep of [process.cwd(), pkg]) {
+  // Real paths: cwd() is resolved, so a symlinked --out (macOS /var) would otherwise slip past.
+  let real = out;
+  try {
+    real = realpathSync(out);
+  } catch {} // not created yet, so nothing there to delete
+  const rel = relative(real, realpathSync(keep));
+  if (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) {
+    console.error(`refusing --out ${out}: it contains ${keep}`);
+    process.exit(1);
+  }
+}
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
 const wasmPath = join(vendor, "js_runner.wasm");
@@ -25,7 +40,7 @@ if (actual !== pin.sha256) {
 // from an earlier build must not survive into the integrity map.
 rmSync(out, { recursive: true, force: true });
 
-const jco = join(pkg, "node_modules", ".bin", "jco");
+const jco = resolve(values.jco ?? join(pkg, "node_modules", ".bin", "jco"));
 const r = spawnSync(
   jco,
   [
@@ -41,6 +56,11 @@ const r = spawnSync(
   ],
   { stdio: ["ignore", "inherit", "inherit"] },
 );
+if (r.error) {
+  const code = (r.error as NodeJS.ErrnoException).code ?? r.error.message;
+  console.error(`cannot run jco at ${jco}: ${code}`);
+  process.exit(1);
+}
 if (r.status !== 0) process.exit(r.status ?? 1);
 
 const integrity: Record<string, string> = {};
@@ -50,12 +70,17 @@ for (const f of readdirSync(out)
   integrity[f] = sha256(readFileSync(join(out, f)));
 }
 // Shipped as JS, imported by the loader, so the expected hashes travel with the glue and never through
-// the byte source. `component` lets the pre-build step spot a gen/ built from different bytes.
+// the byte source. `component` and `jco` let the pre-build step spot a gen/ built from other bytes or another jco.
+const jcoVersion = (
+  JSON.parse(
+    readFileSync(join(pkg, "node_modules", "@bytecodealliance", "jco", "package.json"), "utf8"),
+  ) as { version: string }
+).version;
 writeFileSync(
   join(out, "integrity.js"),
-  `export const component = ${JSON.stringify(actual)};\nexport default ${JSON.stringify(integrity, null, 2)};\n`,
+  `export const component = ${JSON.stringify(actual)};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(integrity, null, 2)};\n`,
 );
 writeFileSync(
   join(out, "integrity.d.ts"),
-  "export const component: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\n",
+  "export const component: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\n",
 );

@@ -79,7 +79,8 @@ export async function loadRunner(
     const { bytes } = source;
     const entries = await Promise.all(
       names.map(async (name) => {
-        const b = await bytes(name);
+        // Copy first: a source that keeps its buffer could swap the bytes between the hash and the compile.
+        const b = (await bytes(name)).slice();
         // Hash before compile: refused bytes never reach the WebAssembly compiler.
         const got = hex(await crypto.subtle.digest("SHA-256", b as BufferSource));
         if (got !== integrity[name]) {

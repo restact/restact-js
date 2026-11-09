@@ -11,7 +11,8 @@ interrupt (restactd#818) live inside them. restactd had no release or tag when t
 release is restactd#485. The `runners` artifact from its `release.yml` is kept for one day in a private repository.
 
 jco (ADR 0001) transpiles the component into core modules and JavaScript glue in `packages/runner/gen/`, which is
-gitignored and ships in the package. That glue binds the runner's imports to the host, so it sits on the same
+gitignored and ships in the package. The tarball holds `dist`, `gen` and `vendor/js_runner.json`, not the vendored
+wasm, which is build input only. That glue binds the runner's imports to the host, so it sits on the same
 boundary as the runner bytes.
 
 ## Decision
@@ -34,7 +35,7 @@ The bytes are checked twice:
 
 - At transpile. `scripts/transpile.ts`, which also runs on `prepack`, hashes `vendor/js_runner.wasm` and refuses
   to run jco when the hash differs from `js_runner.json`. It then clears `gen/` and writes each core module's
-  sha256, and the component's, to `gen/integrity.js`, a module the loader imports. The expected hashes therefore
+  sha256, the component's and the jco version's, to `gen/integrity.js`, a module the loader imports. `scripts/ensure-gen.ts`, which runs before typecheck and test, rebuilds `gen/` when the component hash or jco version differs or a listed module is missing. The expected hashes therefore
   ship with the glue and never come through the byte source; `bytes(name)` serves `.wasm` files only.
 - At load, in one of two forms. With bytes (`{bytes(name)}`, by default fetched next to the module through
   `import.meta.url`), each core module is hashed with `crypto.subtle` and compared with `gen/integrity.js`

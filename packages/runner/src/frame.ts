@@ -5,6 +5,7 @@ export const MAX_SOURCE_BYTES = 256 * 1024;
 export const MAX_INPUT_BYTES = 12 * 1024 * 1024;
 
 export class PayloadTooLargeError extends Error {
+  override name = "PayloadTooLargeError";
   readonly code = "payload-too-large";
 }
 
@@ -13,6 +14,8 @@ export function encodeFrame(
   script: Uint8Array,
   input = new Uint8Array(),
 ): Uint8Array {
+  if (mode !== FRAME_RUN && mode !== FRAME_VALIDATE)
+    throw new TypeError(`unknown frame mode ${mode}`);
   // Checked before allocating so an oversized body costs nothing.
   if (script.length > MAX_SOURCE_BYTES)
     throw new PayloadTooLargeError("script exceeds the source cap");

@@ -26,6 +26,9 @@ host time the tick cap does not count: measured at about 4.6 microseconds per ca
 The pool compiles the modules once and posts them to worker threads; at the deadline it terminates the worker,
 starts a replacement and resolves `timeout`. Only its deadline stops a pure loop, so untrusted verbs belong on it.
 
+A trailing partial stderr line is emitted when the driver calls `end()` on the WASI stubs after the invocation, not
+on flush: Rust's `eprintln` flushes between its writes.
+
 Every invocation gets a fresh component instance. Verbs are stateless; the runner's `MINTED` set is per instance,
 so reuse would let a later verb pass off a code minted for an earlier one; and a trap leaves an instance unusable.
 The pass mark, compiled modules to a callable instance, is a median of 5 ms or less and a p99 of 20 ms or less over

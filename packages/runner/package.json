@@ -10,7 +10,7 @@
     "typecheck": "node scripts/ensure-gen.ts && tsc --noEmit",
     "test": "node scripts/ensure-gen.ts && node --test test/*.test.ts",
     "bench": "node --expose-gc test/bench/instantiate.ts",
-    "prepack": "pnpm run build"
+    "prepack": "node scripts/ensure-gen.ts && tsc -p tsconfig.build.json"
   },
   "devDependencies": {
     "@bytecodealliance/jco": "1.40.0"

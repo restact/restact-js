@@ -33,12 +33,14 @@ the comment is the record of where they came from.
 
 The bytes are checked twice:
 
-- At transpile. `scripts/transpile.ts`, which also runs on `prepack`, hashes `vendor/js_runner.wasm` and refuses
-  to run jco when the hash differs from `js_runner.json`. It then clears `gen/` and writes each core module's
-  sha256, the component's and the jco version's, to `gen/integrity.js`, a module the loader imports.
-  `scripts/ensure-gen.ts`, which runs before typecheck and test, rebuilds `gen/` when the component hash or jco
-  version differs or a listed file is missing. The expected hashes therefore ship with the glue and never come
-  through the byte source; `bytes(name)` serves `.wasm` files only.
+- At transpile. `scripts/transpile.ts` (run by `build`; `prepack` runs `ensure-gen`, which transpiles only
+  when `gen/` is stale) hashes `vendor/js_runner.wasm` and refuses to run jco when the hash differs from
+  `js_runner.json`. It then clears `gen/` and writes each core module's sha256, the component's, the glue's
+  (`gen/js_runner.js`) and the jco version's, to `gen/integrity.js`, a module the loader imports.
+  `scripts/ensure-gen.ts`, which runs before typecheck and test, rebuilds `gen/` when the component hash, the
+  glue hash or the jco version differs (a hand-edited glue among them) or a listed file is missing. The expected
+  hashes therefore ship with the glue and never come through the byte source; `bytes(name)` serves `.wasm` files
+  only.
 - At load, in one of two forms. With bytes (`{bytes(name)}`, by default fetched next to the module through
   `import.meta.url`), each core module is hashed with `crypto.subtle` and compared with `gen/integrity.js`
   before it is compiled, on a fresh copy of the bytes; a mismatch throws `RunnerIntegrityError` and nothing is

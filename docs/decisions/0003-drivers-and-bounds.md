@@ -26,6 +26,11 @@ host time the tick cap does not count: measured at about 4.6 microseconds per ca
 The pool compiles the modules once and posts them to worker threads; at the deadline it terminates the worker,
 starts a replacement and resolves `timeout`. Only its deadline stops a pure loop, so untrusted verbs belong on it.
 
+A host failure the driver records (an import or `onLog` throw, a promise result) wins over whatever
+the verb catches or returns, and later imports are refused. A failure recorded after the deadline gives
+`timeout`; one recorded inside it stays `host-error`. A `deadlineMs` that is missing, NaN or negative, like a
+missing `opts` or a non-`Uint8Array` input, is an embedder bug and resolves `host-error` before the verb runs.
+
 A trailing partial stderr line is emitted when the driver calls `end()` on the WASI stubs after the invocation, not
 on flush: Rust's `eprintln` flushes between its writes. `createRunner` makes that call; the loading code
 alone does not expose `end()`.
@@ -59,6 +64,8 @@ tests with a 12 MiB input.
 A tree has one deadline; a sub-invocation never gets a fresh budget (rule 3). A child gets the smaller of its own
 wall limit and the time left on the tree deadline, and after the tree deadline it is refused `timeout` unstarted,
 as restactd's `TreeDeadline` does (`host/src/wasm_exec.rs`). The core computes it; the runner never extends one.
+The deadline counts from the `invoke()` call, so instantiation, and on a runner's first call the fetch, hash and
+compile, count against it.
 restact-js has no compute meter to share across a tree, so rule 3 rests on an argument. On the pool a tree runs one
 invocation at a time and the deadline preempts, so its compute is bounded by the tree deadline on one core. In
 process the deadline does not preempt: each invocation running when it passes can go on to its own tick cap, so the
@@ -82,6 +89,9 @@ Node's `resourceLimits` cap V8's heap, not wasm memory, so memory outside the he
 (source 256 KiB, input 12 MiB). restactd#1238 asks for a declared maximum and a recheck of restactd's record that
 the cap misses typed arrays.
 
+On workerd, `performance.now()` and `Date.now()` are frozen during synchronous execution, so the in-process
+deadline does not fire there; the platform CPU limit is the bound (tracked in #11).
+
 ## Failure and shutdown
 
 A wasm trap discards the instance and keeps the worker; the outcome is `trap`, or `memory-limit` for a stack
@@ -97,9 +107,9 @@ WIT `invocation-error` is `{code, message}` with no minted bit, so this package 
 this package raised the code (`timeout`, `trap`, `memory-limit` for a stack overflow, `unsupported-feature`,
 `host-error`, `unavailable`, `payload-too-large`); when the runner returned `cpu-budget`, `memory-limit`,
 `script-runtime` or `script-frame`, which from `cbc0b19` it does only for codes it raised, turning a verb's forged
-tag into `invalid-input`; or when the verb returned a code an import handed it in this invocation, carrying the
-import's recorded message. Otherwise it is `false`; for `syntax-error` and `script-error`, outside restactd's
-reserved codes, it does not matter. The core keeps the record across a tree (#5); ADR 0004 covers the rest.
+tag into `invalid-input`; or when the verb returned a code and message that an import handed it in this
+invocation, unchanged; the same code with another message is not minted. Otherwise it is `false`; for
+`syntax-error` and `script-error`, outside restactd's reserved codes, it does not matter. The core keeps the record across a tree (#5); ADR 0004 covers the rest.
 
 ## Threat model
 

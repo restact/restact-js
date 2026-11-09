@@ -40,8 +40,8 @@ Packages, build and tests:
   same way, and `useNodejsImportProtocol` rejects bare `fs`-style imports.
 - @types/node 22.19.0, a development dependency held at the Node 22 major to match `engines`; Dependabot ignores
   its major bumps.
-- @bytecodealliance/jco 1.40.0 as a build-only devDependency. It transpiles `js_runner.wasm` at build and
-  `prepack`; the output ships in `gen/` and jco never reaches a user's install. ADR 0002 covers how that output
+- @bytecodealliance/jco 1.40.0 as a build-only devDependency. It transpiles `js_runner.wasm` at build, and `prepack`
+  transpiles only when `gen/` is stale; the output ships in `gen/` and jco never reaches a user's install. ADR 0002 covers how that output
   is pinned and checked.
 - Our own deny-by-default WASI stubs, not `@bytecodealliance/preview2-shim`. The shim's Node build passes
   `process.env`, `argv` and `cwd` to the guest and starts a worker thread for stdio, and Deno and Bun resolve

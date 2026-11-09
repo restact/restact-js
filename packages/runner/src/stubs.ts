@@ -64,16 +64,26 @@ class Descriptor {}
 class TerminalInput {}
 class TerminalOutput {}
 
-export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
+// `deadline` throws when the invocation's time is spent; it runs in the clock stubs because a verb that only
+// reads the clock costs host time the runner's tick cap does not count.
+export function createWasiStubs(
+  opts: { onLog?: (e: LogEntry) => void; deadline?: () => void } = {},
+) {
+  const tick = () => opts.deadline?.();
   let lines = 0;
   let pending = "";
   let pendingBytes = 0;
   let discarding = false;
   const decoder = new TextDecoder();
-  const emit = (text: string, cut = false) => {
+  // host.log and stderr share one budget per instance, so a verb cannot log past it by choosing a channel.
+  const emit = (text: string, cut = false, level?: string) => {
     if (lines++ >= MAX_LINES) return;
     const e = escapeAndCut(text);
-    opts.onLog?.({ stream: "stderr", line: e.line, truncated: e.truncated || cut });
+    opts.onLog?.(
+      level === undefined
+        ? { stream: "stderr", line: e.line, truncated: e.truncated || cut }
+        : { stream: "log", level, line: e.line, truncated: e.truncated },
+    );
   };
   // Storage stays bounded: nothing is decoded once the line budget is spent, an over-long line is emitted
   // once and the rest of it dropped up to the next newline.
@@ -101,10 +111,12 @@ export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
       text = text.slice(nl + 1);
     }
   };
+  // One deadline check per write: a `for(;;) write()` loop spends host time the tick cap does not count.
   const stderr = new OutputStream((bytes) => {
+    tick();
     if (lines < MAX_LINES) feed(decoder.decode(bytes, { stream: true }));
   });
-  const stdout = new OutputStream(() => {});
+  const stdout = new OutputStream(tick);
   const stdin = new InputStream();
   const unsupported = (what: string) => () => {
     throw new Error(`${what} is not available to a verb`);
@@ -134,12 +146,19 @@ export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
     "wasi:cli/terminal-stdin": { getTerminalStdin: () => undefined },
     "wasi:cli/terminal-stdout": { getTerminalStdout: () => undefined },
     "wasi:clocks/monotonic-clock": {
-      now: () => BigInt(Math.round(performance.now() * 1e6)),
+      now: () => {
+        tick();
+        return BigInt(Math.round(performance.now() * 1e6));
+      },
       // Always ready: a verb cannot sleep; the deadline, not a timer, bounds its time.
-      subscribeDuration: () => new Pollable(),
+      subscribeDuration: () => {
+        tick();
+        return new Pollable();
+      },
     },
     "wasi:clocks/wall-clock": {
       now: () => {
+        tick();
         const ms = Date.now();
         return { seconds: BigInt(Math.floor(ms / 1000)), nanoseconds: (ms % 1000) * 1e6 };
       },
@@ -149,6 +168,12 @@ export function createWasiStubs(opts: { onLog?: (e: LogEntry) => void } = {}) {
     "wasi:io/error": { Error: WasiError },
     "wasi:io/poll": { Pollable, poll: (list: unknown[]) => Uint32Array.from(list.keys()) },
     "wasi:io/streams": { InputStream, OutputStream },
+    "rest-act:plugin/host": {
+      log: (level: string, message: string) => {
+        tick(); // a `for(;;) log()` loop spends host time the tick cap does not count
+        emit(message, false, level);
+      },
+    },
     "wasi:random/insecure-seed": {
       // A constant seed would make QuickJS hash seeds predictable and let a verb flood object-key hashes.
       insecureSeed: () => [...crypto.getRandomValues(new BigUint64Array(2))] as [bigint, bigint],

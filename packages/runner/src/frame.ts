@@ -12,8 +12,8 @@ export class PayloadTooLargeError extends Error {
 export function encodeFrame(
   mode: number,
   script: Uint8Array,
-  input = new Uint8Array(),
-): Uint8Array {
+  input: Uint8Array = new Uint8Array(),
+): Uint8Array<ArrayBuffer> {
   if (mode !== FRAME_RUN && mode !== FRAME_VALIDATE)
     throw new TypeError(`unknown frame mode ${mode}`);
   // Checked before allocating so an oversized body costs nothing.

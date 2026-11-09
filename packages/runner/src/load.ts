@@ -11,7 +11,11 @@ export type RunnerSource =
   | { modules: Record<string, WebAssembly.Module> };
 
 export type RunnerComponent = {
-  instantiate(opts?: { onLog?: (e: LogEntry) => void }): Promise<Root>;
+  instantiate(opts?: {
+    onLog?: (e: LogEntry) => void;
+    deadline?: () => void;
+    plugin?: PluginImports;
+  }): Promise<Root & { end(): void }>; // end(): the invocation is over; flushes a trailing partial stderr line
 };
 
 const hex = (b: ArrayBuffer) =>
@@ -25,29 +29,13 @@ const fetchBytes = async (name: string) => {
   return new Uint8Array(await res.arrayBuffer());
 };
 
-// Until the embedder supplies the rest-act:plugin imports, every call is refused. jco lowers a thrown plain
-// object to `err` only for functions whose WIT type has a result (compose.invoke, event.publish,
-// llm.complete, object.set/setAt/setAtIf/remove/removeAt); in the other 17 the throw aborts the invocation.
-const refuse = (fn: string) => () => {
-  throw { code: "unsupported-feature", message: `${fn} is not supplied` };
-};
-const standIn = (...fns: string[]) => Object.fromEntries(fns.map((f) => [f, refuse(f)]));
-const pluginStandIns = {
-  "rest-act:plugin/compose": standIn("invoke"),
-  "rest-act:plugin/event": standIn("publish"),
-  "rest-act:plugin/host": standIn("log"),
-  "rest-act:plugin/identity": standIn(
-    "actor",
-    "claim",
-    "groups",
-    "invoker",
-    "isAnonymous",
-    "roles",
-    "scopes",
-    "subject",
-  ),
-  "rest-act:plugin/llm": standIn("complete"),
-  "rest-act:plugin/object": standIn(
+// The rest-act:plugin functions a verb can reach; host.log is the runner's own (src/stubs.ts), never supplied.
+export const pluginFunctions = {
+  compose: ["invoke"],
+  event: ["publish"],
+  identity: ["actor", "claim", "groups", "invoker", "isAnonymous", "roles", "scopes", "subject"],
+  llm: ["complete"],
+  object: [
     "get",
     "getAt",
     "getBytes",
@@ -61,8 +49,23 @@ const pluginStandIns = {
     "setAtIf",
     "shape",
     "shapeAt",
-  ),
+  ],
+} as const;
+
+export type PluginImports = Record<string, Record<string, (...args: never[]) => unknown>>;
+
+// Until the embedder supplies the rest-act:plugin imports, every call is refused. jco lowers a thrown plain
+// object to `err` only for functions whose WIT type has a result (compose.invoke, event.publish,
+// llm.complete, object.set/setAt/setAtIf/remove/removeAt); in the others the throw aborts the invocation.
+const refuse = (fn: string) => () => {
+  throw { code: "unsupported-feature", message: `${fn} is not supplied` };
 };
+const pluginStandIns: PluginImports = Object.fromEntries(
+  Object.entries(pluginFunctions).map(([iface, fns]) => [
+    `rest-act:plugin/${iface}`,
+    Object.fromEntries(fns.map((f) => [f, refuse(f)])),
+  ]),
+);
 
 export async function loadRunner(
   source: RunnerSource = { bytes: fetchBytes },
@@ -97,16 +100,17 @@ export async function loadRunner(
     );
   }
   return {
-    instantiate: (opts) =>
-      Promise.resolve(
-        instantiate(
-          (name) => {
-            const m = modules[name];
-            if (!m) throw new Error(`missing core module ${name}`);
-            return m;
-          },
-          { ...createWasiStubs(opts), ...pluginStandIns } as never, // jco's ImportObject keys carry @version suffixes it does not read
-        ),
-      ),
+    instantiate: async (opts) => {
+      const stubs = createWasiStubs(opts);
+      const root = await instantiate(
+        (name) => {
+          const m = modules[name];
+          if (!m) throw new Error(`missing core module ${name}`);
+          return m;
+        },
+        { ...stubs, ...(opts?.plugin ?? pluginStandIns) } as never, // jco's ImportObject keys carry @version suffixes it does not read
+      );
+      return Object.assign(root, { end: stubs.end });
+    },
   };
 }

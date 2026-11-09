@@ -107,7 +107,6 @@ export function createPool(opts: PoolOptions = {}): Pool {
     w.on("error", lost);
     w.on("exit", lost);
     w.on("messageerror", lost); // an unreadable message: the call cannot finish, so replace the worker
-    rec.port.on("messageerror", lost);
     return rec;
   };
 
@@ -225,7 +224,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
             m.iface === "compose" ? [...m.args.slice(0, 2), { remainingMs: left }] : m.args;
           const v: unknown = await f.apply(target, args);
           // Only the view's own bytes cross, never its parent buffer.
-          r = { k: "ok", v: isU8(v) ? v.slice() : v };
+          r = { k: "ok", v: isU8(v) ? new Uint8Array(v) : v }; // a copy: Buffer.slice() is a view
         }
       } catch (e) {
         try {
@@ -259,11 +258,14 @@ export function createPool(opts: PoolOptions = {}): Pool {
         (source.length * 3 > MAX_SOURCE_BYTES && utf8.encode(source).length > MAX_SOURCE_BYTES))
     )
       return Promise.resolve(failed("payload-too-large", "script exceeds the source cap"));
+    // A copy of the view's own bytes (Buffer.slice() would share the parent buffer). Taken before the promise,
+    // so a detached input throws into the caller's try and resolves host-error.
+    const copy = input === undefined ? undefined : new Uint8Array(input);
     const p = new Promise<Outcome<Uint8Array>>((resolve) => {
       const job: Job = {
         kind,
         source,
-        input: input?.slice(), // the view's own bytes, not its parent buffer
+        input: copy,
         imports,
         deadlineAt: performance.now() + ms,
         done: false,
@@ -311,7 +313,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       );
     });
     inflight.add(p);
-    void p.finally(() => inflight.delete(p));
+    void p.finally(() => inflight.delete(p)).catch(() => {});
     return p;
   };
 

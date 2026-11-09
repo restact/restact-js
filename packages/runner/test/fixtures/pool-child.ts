@@ -125,9 +125,18 @@ if (scenario === "tooLarge") {
   await closing;
   await new Promise((r) => setTimeout(r, 500));
   console.log(JSON.stringify({ code: o.ok ? "ok" : o.error.code, called, spawned: stats.spawned }));
+} else if (scenario === "detached") {
+  // A detached input (its buffer transferred away): host-error, and the process must survive.
+  const input = new Uint8Array(8);
+  structuredClone(input.buffer, { transfer: [input.buffer] });
+  const o = await pool.invoke(verb("return input"), input, { deadlineMs: 20_000 });
+  await new Promise((res) => setTimeout(res, 100)); // let a stray rejection surface
+  console.log(JSON.stringify({ code: o.ok ? "ok" : o.error.code }));
+  await pool.close();
 } else if (scenario === "viewIn") {
-  // A 10-byte view of a 100 MiB buffer: only the view's bytes may be cloned to the worker.
-  const big = new Uint8Array(100 * 1024 * 1024);
+  // A 10-byte view of a 100 MiB Buffer: only the view's bytes may be cloned to the worker. A Buffer, because
+  // Buffer.prototype.slice is a view, not a copy.
+  const big = Buffer.alloc(100 * 1024 * 1024);
   const view = big.subarray(0, 10);
   view.set(bytes("abcdefghij"));
   const p = await makePool();
@@ -141,8 +150,8 @@ if (scenario === "tooLarge") {
   );
   await p.close();
 } else if (scenario === "viewOut") {
-  // compose.invoke returns a 10-byte view of a 100 MiB buffer: the reply carries only those bytes.
-  const big = new Uint8Array(100 * 1024 * 1024);
+  // compose.invoke returns a 10-byte view of a 100 MiB Buffer: the reply carries only those bytes.
+  const big = Buffer.alloc(100 * 1024 * 1024);
   big.set(bytes("abcdefghij"));
   const p = await makePool();
   const o = await p.invoke(verb("return compose('v', '')"), bytes(""), {

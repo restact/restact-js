@@ -111,10 +111,12 @@ export function createWasiStubs(
       text = text.slice(nl + 1);
     }
   };
+  // One deadline check per write: a `for(;;) write()` loop spends host time the tick cap does not count.
   const stderr = new OutputStream((bytes) => {
+    tick();
     if (lines < MAX_LINES) feed(decoder.decode(bytes, { stream: true }));
   });
-  const stdout = new OutputStream(() => {});
+  const stdout = new OutputStream(tick);
   const stdin = new InputStream();
   const unsupported = (what: string) => () => {
     throw new Error(`${what} is not available to a verb`);

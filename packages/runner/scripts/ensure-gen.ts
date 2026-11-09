@@ -1,6 +1,7 @@
 // Pre-step for typecheck and test: build gen/ when it is missing, was built from other bytes than
 // vendor/js_runner.json pins or by another jco, or lacks a file the loader needs.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,11 @@ const fresh = (() => {
     return (
       field("component") === pin &&
       field("jco") === jco &&
+      // A hand-edited glue must not survive into a pack.
+      field("glue") ===
+        createHash("sha256")
+          .update(readFileSync(join(pkg, "gen", "js_runner.js")))
+          .digest("hex") &&
       [...cores, "js_runner.js", "js_runner.d.ts", "integrity.d.ts"].every((f) =>
         existsSync(join(pkg, "gen", f)),
       )

@@ -94,11 +94,15 @@ const isOverflow = (e: unknown) =>
   e.constructor === overflow.constructor &&
   e.message === overflow.message;
 
+// A Uint8Array from another realm fails `instanceof`, so match the tag.
+const isU8 = (x: unknown): x is Uint8Array =>
+  ArrayBuffer.isView(x) && Object.prototype.toString.call(x) === "[object Uint8Array]";
+
 // The state of one invocation, shared with the instance's import and clock stubs through its slot.
 class Call {
   failure?: Failure; // host-detected: wins over whatever the verb returns or catches
   private failedAt = 0;
-  handed = new Map<string, string>(); // codes handed to the guest this call, with the message
+  handed = new Set<string>(); // each (code, message) pair handed to the guest this call
   private imports: Record<string, Record<string, unknown> | undefined>;
   private deadlineAt: number;
   constructor(imports: Record<string, Record<string, unknown> | undefined>, deadlineAt: number) {
@@ -119,7 +123,7 @@ class Call {
   }
 
   private hand(code: string, message: string) {
-    this.handed.set(code, message);
+    this.handed.add(JSON.stringify([code, message]));
     return new PluginAbort(code, message);
   }
 
@@ -147,18 +151,16 @@ class Call {
       }
       return this.fail("host-error", `${iface}.${fn} failed in the host`);
     }
-    if (
-      result instanceof Promise ||
-      typeof (result as { then?: unknown } | null)?.then === "function"
-    ) {
+    if (typeof (result as { then?: unknown } | null)?.then === "function") {
       Promise.resolve(result).catch(() => {}); // no unhandled rejection from a result we refuse
       this.fail(
         "host-error",
         `${iface}.${fn} returned a promise; in-process imports are synchronous`,
       );
     }
-    if (iface === "compose" && !(result instanceof Uint8Array)) {
-      this.fail("host-error", "compose.invoke did not return a Uint8Array");
+    if (iface === "compose") {
+      if (!isU8(result)) this.fail("host-error", "compose.invoke did not return a Uint8Array");
+      result = new Uint8Array(result); // a local copy: the embedder's buffer may be foreign or reused
     }
     this.check();
     return RESULT_TYPED.has(`${iface}.${fn}`) ? { tag: "ok", val: result } : result;
@@ -168,13 +170,11 @@ class Call {
   outcome(e: unknown): RunnerError {
     // A host failure that lands after the deadline is a timeout; one inside it stays itself.
     if (this.failure) {
-      return this.failedAt > this.deadlineAt
-        ? { code: "timeout", message: "deadline exceeded", minted: true }
-        : { ...this.failure, minted: true };
+      return this.failedAt > this.deadlineAt ? timedOut() : { ...this.failure, minted: true };
     }
     // An error the verb throws, or a failure the instance reports, after the deadline is a timeout.
     if (performance.now() > this.deadlineAt) {
-      return { code: "timeout", message: "deadline exceeded", minted: true };
+      return timedOut();
     }
     if (e instanceof PluginAbort) return { ...e.payload, minted: true };
     // Host callbacks (imports, onLog) are caught at their boundary and recorded as failures, so a RangeError
@@ -185,9 +185,9 @@ class Call {
     }
     const p = e instanceof Error && "payload" in e ? (e.payload as Failure) : undefined;
     if (p && typeof p.code === "string") {
-      const recorded = this.handed.get(p.code);
-      if (recorded !== undefined) return { code: p.code, message: recorded, minted: true };
-      return { code: p.code, message: p.message, minted: RUNNER_CODES.has(p.code) };
+      // Minted only when this exact pair was handed to the guest; a made-up message is the verb's own.
+      const handed = this.handed.has(JSON.stringify([p.code, p.message]));
+      return { code: p.code, message: p.message, minted: handed || RUNNER_CODES.has(p.code) };
     }
     if (e instanceof WebAssembly.RuntimeError) {
       return { code: "trap", message: e.message, minted: true };
@@ -204,6 +204,8 @@ const failed = (code: string, message: string): { ok: false; error: RunnerError 
   error: { code, message, minted: true },
 });
 
+const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error;
+
 export function createRunner(
   opts: { wasm?: RunnerSource; onLog?: (e: LogEntry) => void } = {},
 ): Runner {
@@ -217,9 +219,11 @@ export function createRunner(
     try {
       await comp;
     } catch (e) {
-      if (component === comp) component = undefined; // a failed load is retried, not cached
+      // Tampered bytes never improve on retry, so that failure stays cached; any other is retried.
+      if (component === comp && !(e instanceof RunnerIntegrityError)) component = undefined;
       throw e;
     }
+    if (closed) throw new Error("the runner is closed"); // a build finishing after close() is dropped
     const slot: Slot = {};
     const plugin: PluginImports = {};
     for (const [iface, fns] of Object.entries(pluginFunctions)) {
@@ -283,6 +287,7 @@ export function createRunner(
     try {
       spareInst = await take();
     } catch (e) {
+      if (closed) return failed("unavailable", "the runner is closed");
       // Only the class name, never the text: a source's error must not inject into the response.
       const name: unknown = e instanceof Error ? e.name : undefined;
       const n = typeof name === "string" && /^\w{1,64}$/.test(name) ? name : "Error";
@@ -291,19 +296,26 @@ export function createRunner(
         ? failed("host-error", `the runner failed its integrity check (${n})`)
         : failed("unavailable", `the runner could not be built (${n})`);
     }
+    if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
     const { inst, slot } = spareInst;
     const call = new Call(imports ?? {}, deadlineAt);
     slot.call = call;
     try {
-      const value = inst.invoke(bytes);
-      if (call.failure) return { ok: false, error: call.outcome(undefined) }; // the verb may have swallowed it
-      call.check();
-      return { ok: true, value };
-    } catch (e) {
-      return { ok: false, error: call.outcome(e) };
+      let result: Outcome<Uint8Array>;
+      try {
+        const value = inst.invoke(bytes);
+        if (!call.failure) call.check();
+        result = { ok: true, value };
+      } catch (e) {
+        result = { ok: false, error: call.outcome(e) };
+      }
+      try {
+        inst.end(); // flushes a trailing partial stderr line; a throwing onLog is recorded on the call
+      } catch {}
+      // A recorded failure wins, even one the verb swallowed or one end() just recorded.
+      return call.failure ? { ok: false, error: call.outcome(undefined) } : result;
     } finally {
       slot.call = undefined;
-      inst.end(); // emits a trailing partial stderr line; after the slot clears, so a throwing onLog cannot fail it
     }
   };
 
@@ -329,7 +341,7 @@ export function createRunner(
         const deadlineMs = o?.deadlineMs; // read once: a getter must not change between check and use
         const imports = o?.imports;
         if (
-          !(input instanceof Uint8Array) ||
+          !isU8(input) ||
           typeof deadlineMs !== "number" ||
           !Number.isFinite(deadlineMs) ||
           deadlineMs < 0
@@ -340,7 +352,7 @@ export function createRunner(
           );
         }
         return await run(
-          () => encodeFrame(FRAME_RUN, encodeSource(source), input),
+          () => encodeFrame(FRAME_RUN, encodeSource(source), new Uint8Array(input)),
           imports,
           performance.now() + deadlineMs,
         );

@@ -6,6 +6,7 @@ import {
   encodeFrame,
   FRAME_RUN,
   FRAME_VALIDATE,
+  MAX_INPUT_BYTES,
   MAX_SOURCE_BYTES,
   PayloadTooLargeError,
 } from "./frame.ts";
@@ -145,6 +146,8 @@ class Call {
       result = f.apply(target, args);
     } catch (e) {
       if (e instanceof PluginAbort) throw e;
+      // A guest that recursed until a callback ran out of stack is the guest's overflow, not the host's bug.
+      if (isOverflow(e)) return this.fail("memory-limit", "call stack exhausted");
       const r = e as Partial<Failure> | null;
       if (typeof r?.code === "string" && typeof r.message === "string" && !(e instanceof Error)) {
         throw this.hand(r.code, r.message);
@@ -249,8 +252,9 @@ export function createRunner(
             const r: unknown = onLog(e);
             if (r && typeof (r as PromiseLike<unknown>).then === "function")
               (r as PromiseLike<unknown>).then(undefined, () => {});
-          } catch {
-            slot.call?.fail("host-error", "onLog failed in the host");
+          } catch (err) {
+            if (isOverflow(err)) slot.call?.fail("memory-limit", "call stack exhausted");
+            else slot.call?.fail("host-error", "onLog failed in the host");
           }
         }),
       deadline: () => slot.call?.check(),
@@ -329,7 +333,9 @@ export function createRunner(
       throw new PayloadTooLargeError("script exceeds the source cap");
     return utf8.encode(source);
   };
+  const badSource = failed("host-error", "the script source must be a string");
   const validate: Runner["validate"] = async (source) => {
+    if (typeof source !== "string") return badSource;
     const r = await run(
       () => encodeFrame(FRAME_VALIDATE, encodeSource(source)),
       undefined,
@@ -341,6 +347,7 @@ export function createRunner(
     validate,
     invoke: async (source, input, o) => {
       try {
+        if (typeof source !== "string") return badSource;
         const deadlineMs = o?.deadlineMs; // read once: a getter must not change between check and use
         const imports = o?.imports;
         if (
@@ -355,7 +362,12 @@ export function createRunner(
           );
         }
         return await run(
-          () => encodeFrame(FRAME_RUN, encodeSource(source), new Uint8Array(input)),
+          () => {
+            // byteLength works across realms; checked first so an oversized input is never copied.
+            if (input.byteLength > MAX_INPUT_BYTES)
+              throw new PayloadTooLargeError("input exceeds the input cap");
+            return encodeFrame(FRAME_RUN, encodeSource(source), new Uint8Array(input));
+          },
           imports,
           performance.now() + deadlineMs,
         );

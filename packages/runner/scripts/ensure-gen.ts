@@ -20,7 +20,9 @@ const fresh = (() => {
     return (
       field("component") === pin &&
       field("jco") === jco &&
-      [...cores, "js_runner.js"].every((f) => existsSync(join(pkg, "gen", f)))
+      [...cores, "js_runner.js", "js_runner.d.ts", "integrity.d.ts"].every((f) =>
+        existsSync(join(pkg, "gen", f)),
+      )
     );
   } catch {
     return false;

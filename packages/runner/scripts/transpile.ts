@@ -40,6 +40,7 @@ if (actual !== pin.sha256) {
 // from an earlier build must not survive into the integrity map.
 rmSync(out, { recursive: true, force: true });
 
+// --jco exists to test the spawn-failure report; the recorded version is always the installed jco's.
 const jco = resolve(values.jco ?? join(pkg, "node_modules", ".bin", "jco"));
 const r = spawnSync(
   jco,

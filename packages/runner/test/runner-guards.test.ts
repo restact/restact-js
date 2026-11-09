@@ -1,4 +1,5 @@
-// CONTRACT, findings of the code review of createRunner (PR #10). Each test fails until its fix lands.
+// CONTRACT: createRunner's close() during a build, per-write stream deadlines, cached integrity failures,
+// ensure-gen's glue check, Uint8Arrays from another realm, and minting by exact handed pair.
 // Not covered: an onLog that throws while end() flushes a trailing partial stderr line. No verb can write
 // stderr (a verb's log goes through host.log, and a script error prints nothing), so it is unreachable
 // through the public API; pinning it needs a production seam, which is not this task's to add.
@@ -22,7 +23,7 @@ import { runInNewContext } from "node:vm";
 import { createWasiStubs } from "../src/stubs.ts";
 import type { CreateRunner, Imports } from "./contract.ts";
 import { enc, ensureGen, iface, PKG } from "./helpers.ts";
-import { bytes, fail, forge, makeRunner, ok, refuse, text, verb } from "./invoke-helpers.ts";
+import { bytes, fail, forge, makeRunner, ok, refuse, text, verb, warm } from "./invoke-helpers.ts";
 
 const D = 30_000;
 const create = async () =>
@@ -30,7 +31,7 @@ const create = async () =>
 const read = (n: string) => new Uint8Array(readFileSync(join(ensureGen(), n)));
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
-// 1. close() during a cold build
+// close() during a cold build
 test("close() during a cold build resolves the invoke unavailable and the verb never runs", async () => {
   let published = 0;
   const r = (await create())({
@@ -51,6 +52,20 @@ test("close() during a cold build resolves the invoke unavailable and the verb n
   assert.equal(e.minted, true);
   await sleep(500);
   assert.equal(published, 0, "a verb must not run on a runner closed mid-build");
+});
+
+test("close() while a warm runner builds the call's instance: the verb never runs", async () => {
+  let published = 0;
+  const r = await makeRunner();
+  await warm(r);
+  const p = r.invoke(verb("publish('t', 'n', 'd'); return 'ran'"), bytes(""), {
+    deadlineMs: D,
+    imports: { event: { publish: () => void published++ } },
+  });
+  await r.close();
+  const e = fail(await p);
+  assert.equal(e.code, "unavailable");
+  assert.equal(published, 0);
 });
 
 test("builds in flight at close() do not go on to instantiate", async () => {
@@ -95,7 +110,7 @@ test("builds in flight at close() do not go on to instantiate", async () => {
   );
 });
 
-// 2. stdout and stderr writes check the deadline
+// stdout and stderr writes check the deadline
 for (const [name, get] of [
   ["stderr", (s: ReturnType<typeof createWasiStubs>) => iface(s, "wasi:cli/stderr").getStderr()],
   ["stdout", (s: ReturnType<typeof createWasiStubs>) => iface(s, "wasi:cli/stdout").getStdout()],
@@ -145,7 +160,7 @@ test("a tampered source is loaded once; later invokes do not call bytes() again"
   assert.equal(calls, after, "a permanent integrity failure must not be re-fetched");
 });
 
-// 4. ensure-gen notices a hand-edited glue
+// ensure-gen notices a hand-edited glue
 test("integrity.js records the sha256 of gen/js_runner.js as `glue`", () => {
   const src = readFileSync(join(PKG, "gen", "integrity.js"), "utf8");
   const want = createHash("sha256")
@@ -172,7 +187,7 @@ test("a hand-edited gen/js_runner.js is rebuilt by ensure-gen", (t) => {
   assert.equal(readFileSync(join(gen, "js_runner.js"), "utf8"), before);
 });
 
-// 6. a Uint8Array from another realm
+// a Uint8Array from another realm
 test("an input Uint8Array from another realm round-trips", async () => {
   const foreign = runInNewContext("new Uint8Array([104,105])") as Uint8Array;
   assert.ok(!(foreign instanceof Uint8Array), "the fixture must be foreign");
@@ -193,7 +208,7 @@ test("a compose.invoke result from another realm is accepted", async () => {
   assert.equal(text(ok(o)), "hi");
 });
 
-// 7. a rethrown earlier import error keeps its own message
+// a rethrown earlier import error keeps its own message
 const two: Imports = {
   object: { set: () => refuse("forbidden", "field a") },
   compose: { invoke: () => refuse("forbidden", "verb b") },

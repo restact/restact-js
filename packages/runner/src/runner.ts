@@ -14,6 +14,7 @@ import {
   type PluginImports,
   pluginFunctions,
   type RunnerComponent,
+  RunnerIntegrityError,
   type RunnerSource,
 } from "./load.ts";
 import type { LogEntry } from "./stubs.ts";
@@ -77,9 +78,25 @@ const RESULT_TYPED = new Set([
   "object.removeAt",
 ]);
 
+// This engine's own stack-overflow error, caught once: V8, JSC and SpiderMonkey word and type it differently,
+// so a guest overflow is recognised by matching this, not by a message regex.
+let overflow: unknown;
+try {
+  const f = (): unknown => f();
+  f();
+} catch (e) {
+  overflow = e;
+}
+const isOverflow = (e: unknown) =>
+  e instanceof Error &&
+  overflow instanceof Error &&
+  e.constructor === overflow.constructor &&
+  e.message === overflow.message;
+
 // The state of one invocation, shared with the instance's import and clock stubs through its slot.
 class Call {
   failure?: Failure; // host-detected: wins over whatever the verb returns or catches
+  private failedAt = 0;
   handed = new Map<string, string>(); // codes handed to the guest this call, with the message
   private imports: Record<string, Record<string, unknown> | undefined>;
   private deadlineAt: number;
@@ -93,7 +110,10 @@ class Call {
   }
 
   fail(code: string, message: string): never {
-    this.failure ??= { code, message };
+    if (!this.failure) {
+      this.failure = { code, message };
+      this.failedAt = performance.now();
+    }
     throw this.hand(code, message);
   }
 
@@ -112,8 +132,11 @@ class Call {
       throw this.hand("unsupported-feature", `${iface}.${fn} is not supplied`);
     let result: unknown;
     try {
-      if (iface === "compose")
-        args = [...args, { remainingMs: this.deadlineAt - performance.now() }];
+      if (iface === "compose") {
+        const remainingMs = this.deadlineAt - performance.now();
+        if (remainingMs <= 0) this.fail("timeout", "deadline exceeded");
+        args = [...args, { remainingMs }];
+      }
       result = f.apply(target, args);
     } catch (e) {
       if (e instanceof PluginAbort) throw e;
@@ -142,16 +165,21 @@ class Call {
 
   // Maps whatever the instance threw to the structured error.
   outcome(e: unknown): RunnerError {
-    if (this.failure) return { ...this.failure, minted: true };
+    // A host failure that lands after the deadline is a timeout; one inside it stays itself.
+    if (this.failure) {
+      return this.failedAt > this.deadlineAt
+        ? { code: "timeout", message: "deadline exceeded", minted: true }
+        : { ...this.failure, minted: true };
+    }
     // An error the verb throws, or a failure the instance reports, after the deadline is a timeout.
     if (performance.now() > this.deadlineAt) {
       return { code: "timeout", message: "deadline exceeded", minted: true };
     }
     if (e instanceof PluginAbort) return { ...e.payload, minted: true };
     // Host callbacks (imports, onLog) are caught at their boundary and recorded as failures, so a RangeError
-    // reaching here came from wasm. Only V8's stack-overflow message is the guest running out of stack;
-    // any other (an allocation failure while lowering an import's result) is the host's.
-    if (e instanceof RangeError && /call stack/i.test(e.message)) {
+    // reaching here came from wasm. Only this engine's stack-overflow error is the guest running out of
+    // stack; any other (an allocation failure while lowering an import's result) is the host's.
+    if (isOverflow(e)) {
       return { code: "memory-limit", message: "call stack exhausted", minted: true };
     }
     const p = e instanceof Error && "payload" in e ? (e.payload as Failure) : undefined;
@@ -195,7 +223,14 @@ export function createRunner(
     const plugin: PluginImports = {};
     for (const [iface, fns] of Object.entries(pluginFunctions)) {
       plugin[`rest-act:plugin/${iface}`] = Object.fromEntries(
-        fns.map((fn) => [fn, (...args: unknown[]) => slot.call?.dispatch(iface, fn, args)]),
+        fns.map((fn) => [
+          fn,
+          (...args: unknown[]) => {
+            // Fail closed: an import with no invocation attached must not look like success.
+            if (!slot.call) throw new PluginAbort("unavailable", "no invocation is attached");
+            return slot.call.dispatch(iface, fn, args);
+          },
+        ]),
       );
     }
     const { onLog } = opts;
@@ -241,13 +276,18 @@ export function createRunner(
       bytes = frame();
     } catch (e) {
       if (e instanceof PayloadTooLargeError) return failed("payload-too-large", e.message);
-      throw e;
+      return failed("host-error", "the request could not be framed");
     }
     let spareInst: Spare;
     try {
       spareInst = await take();
-    } catch {
-      return failed("unavailable", "the runner could not be built");
+    } catch (e) {
+      // Only the class name, never the text: a source's error must not inject into the response.
+      const n = e instanceof Error && /^\w{1,64}$/.test(e.name) ? e.name : "Error";
+      // Tampered bytes never improve on retry, so that is permanent (host-error), not a 503.
+      return e instanceof RunnerIntegrityError
+        ? failed("host-error", `the runner failed its integrity check (${n})`)
+        : failed("unavailable", `the runner could not be built (${n})`);
     }
     const { inst, slot } = spareInst;
     const call = new Call(imports ?? {}, deadlineAt);
@@ -282,14 +322,30 @@ export function createRunner(
   };
   return {
     validate,
-    invoke: (source, input, o) =>
-      Number.isFinite(o.deadlineMs) && o.deadlineMs >= 0
-        ? run(
-            () => encodeFrame(FRAME_RUN, encodeSource(source), input),
-            o.imports,
-            performance.now() + o.deadlineMs,
-          )
-        : Promise.resolve(failed("invalid-input", "deadlineMs must be a finite number >= 0")),
+    invoke: async (source, input, o) => {
+      try {
+        const deadlineMs = o?.deadlineMs; // read once: a getter must not change between check and use
+        const imports = o?.imports;
+        if (
+          !(input instanceof Uint8Array) ||
+          typeof deadlineMs !== "number" ||
+          !Number.isFinite(deadlineMs) ||
+          deadlineMs < 0
+        ) {
+          return failed(
+            "host-error",
+            "invoke needs a Uint8Array input and a finite deadlineMs >= 0",
+          );
+        }
+        return await run(
+          () => encodeFrame(FRAME_RUN, encodeSource(source), input),
+          imports,
+          performance.now() + deadlineMs,
+        );
+      } catch {
+        return failed("host-error", "the host failed during the call");
+      }
+    },
     close: async () => {
       closed = true;
       spare = undefined;

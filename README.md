@@ -1,6 +1,6 @@
 # restact-js
 
-The [REST:ACT](https://github.com/stackumi/restact) core profile in TypeScript, as npm packages. The first package is `@restact/runner`, which loads the pinned `js_runner.wasm` verb runner and validates verb source. Invoking verbs and the Node worker pool are in progress.
+The [REST:ACT](https://github.com/stackumi/restact) core profile in TypeScript, as npm packages. The first package is `@restact/runner`, which loads the pinned `js_runner.wasm` verb runner, validates verb source and invokes verbs in process. The Node worker pool is in progress.
 
 ## Status
 

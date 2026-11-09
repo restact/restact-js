@@ -254,7 +254,7 @@ export function createRunner(
               (r as PromiseLike<unknown>).then(undefined, () => {});
           } catch (err) {
             if (isOverflow(err)) slot.call?.fail("memory-limit", "call stack exhausted");
-            slot.call?.fail("host-error", "onLog failed in the host");
+            else slot.call?.fail("host-error", "onLog failed in the host");
           }
         }),
       deadline: () => slot.call?.check(),

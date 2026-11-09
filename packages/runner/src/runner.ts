@@ -97,8 +97,14 @@ const isOverflow = (e: unknown) =>
   e.message === overflow.message;
 
 // A Uint8Array from another realm fails `instanceof`, so match the tag.
-const isU8 = (x: unknown): x is Uint8Array =>
+export const isU8 = (x: unknown): x is Uint8Array =>
   ArrayBuffer.isView(x) && Object.prototype.toString.call(x) === "[object Uint8Array]";
+
+// A refusal is a plain {code, message} object; an Error (or anything else) is a host failure.
+export const isRefusal = (e: unknown): e is Failure => {
+  const r = e as Partial<Failure> | null;
+  return typeof r?.code === "string" && typeof r.message === "string" && !(e instanceof Error);
+};
 
 // The state of one invocation, shared with the instance's import and clock stubs through its slot.
 class Call {
@@ -149,10 +155,7 @@ class Call {
       if (e instanceof PluginAbort) throw e;
       // A guest that recursed until a callback ran out of stack is the guest's overflow, not the host's bug.
       if (isOverflow(e)) return this.fail("memory-limit", "call stack exhausted");
-      const r = e as Partial<Failure> | null;
-      if (typeof r?.code === "string" && typeof r.message === "string" && !(e instanceof Error)) {
-        throw this.hand(r.code, r.message);
-      }
+      if (isRefusal(e)) throw this.hand(e.code, e.message);
       return this.fail("host-error", `${iface}.${fn} failed in the host`);
     }
     if (typeof (result as { then?: unknown } | null)?.then === "function") {

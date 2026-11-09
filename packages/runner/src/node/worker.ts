@@ -8,7 +8,7 @@ import {
 } from "node:worker_threads";
 import { pluginFunctions } from "../load.ts";
 import type { Imports } from "../runner.ts";
-import { createRunner } from "../runner.ts";
+import { createRunner, failed } from "../runner.ts";
 
 const { modules, sab, port, crash, log } = workerData as {
   modules: Record<string, WebAssembly.Module>;
@@ -55,7 +55,7 @@ const runner = createRunner({
 });
 
 port0.on("message", async (m: { kind: string; source: string; input: Uint8Array; ms: number }) => {
-  if (crash) process.exit(7); // test-only hook, see pool.ts
+  if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
   let outcome: unknown;
   try {
     outcome =
@@ -63,10 +63,7 @@ port0.on("message", async (m: { kind: string; source: string; input: Uint8Array;
         ? await runner.invoke(m.source, m.input, { deadlineMs: m.ms, imports })
         : await runner.validate(m.source);
   } catch {
-    outcome = {
-      ok: false,
-      error: { code: "host-error", message: "the worker failed", minted: true },
-    };
+    outcome = failed("host-error", "the worker failed");
   }
   port0.postMessage({ t: "done", outcome });
 });

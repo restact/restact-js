@@ -3,7 +3,7 @@
 import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
 import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
 import { compileModules, loadFailure, pluginFunctions, type RunnerSource } from "../load.ts";
-import { failed, type Imports, type Outcome, type Runner } from "../runner.ts";
+import { failed, type Imports, isRefusal, isU8, type Outcome, type Runner } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import { nodeSource } from "./source.ts";
 
@@ -62,8 +62,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
   let closing: Promise<void> | undefined;
   let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
-  // Test-only: the first worker exits on its first call, to exercise crash handling without a verb.
-  let crashNext = process.env.RESTACT_POOL_TEST_CRASH === "1";
+  // Internal test seam, deliberately not in PoolOptions: the first worker exits on its first call.
+  let crashNext = (opts as { __crashFirstWorker?: unknown }).__crashFirstWorker === true;
 
   const load = () => {
     const m = modules ?? compileModules(opts.wasm ?? nodeSource);
@@ -106,6 +106,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
     };
     w.on("error", lost);
     w.on("exit", lost);
+    w.on("messageerror", lost); // an unreadable message: the call cannot finish, so replace the worker
+    rec.port.on("messageerror", lost);
     return rec;
   };
 
@@ -221,15 +223,13 @@ export function createPool(opts: PoolOptions = {}): Pool {
           // compose gets the tree's time left, as in process; the guest's own extra arguments are not passed on.
           const args =
             m.iface === "compose" ? [...m.args.slice(0, 2), { remainingMs: left }] : m.args;
-          r = { k: "ok", v: await f.apply(target, args) };
+          const v: unknown = await f.apply(target, args);
+          // Only the view's own bytes cross, never its parent buffer.
+          r = { k: "ok", v: isU8(v) ? v.slice() : v };
         }
       } catch (e) {
         try {
-          const x = e as { code?: unknown; message?: unknown } | null;
-          r =
-            typeof x?.code === "string" && typeof x.message === "string" && !(e instanceof Error)
-              ? { k: "refuse", code: x.code, message: x.message }
-              : { k: "host" }; // never the host's own text
+          r = isRefusal(e) ? { k: "refuse", code: e.code, message: e.message } : { k: "host" }; // never the host's own text
         } catch {
           r = { k: "host" };
         }
@@ -250,10 +250,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
   ): Promise<Outcome<Uint8Array>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
     // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
-    if (
-      (input?.byteLength as unknown) !== undefined &&
-      (input?.byteLength as number) > MAX_INPUT_BYTES
-    )
+    const n = input?.byteLength; // read once
+    if (n !== undefined && n > MAX_INPUT_BYTES)
       return Promise.resolve(failed("payload-too-large", "input exceeds the input cap"));
     if (
       typeof source === "string" &&
@@ -265,7 +263,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       const job: Job = {
         kind,
         source,
-        input,
+        input: input?.slice(), // the view's own bytes, not its parent buffer
         imports,
         deadlineAt: performance.now() + ms,
         done: false,
@@ -296,6 +294,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         (mods) => {
           modulesReady = mods;
           if (job.done) return;
+          if (closed) return job.settle(failed("unavailable", "the pool is closed")); // closed during the cold load
           queue.push(job);
           pump();
           // Still waiting with the queue over its bound: refuse this one, whatever the worker count.
@@ -325,7 +324,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       try {
         const ms = o?.deadlineMs; // read once
         const imports = o?.imports;
-        if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
+        if (!isU8(input) || typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
           return failed(
             "host-error",
             "invoke needs a Uint8Array input and a finite deadlineMs >= 0",

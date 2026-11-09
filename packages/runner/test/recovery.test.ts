@@ -80,6 +80,7 @@ test("an unavailable build failure names the cause's class", async () => {
   const e = fail(await r.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
   assert.equal(e.code, "unavailable");
   assert.match(e.message, /TypeError/);
+  assert.doesNotMatch(e.message, /secret-source-detail/);
 });
 
 // Tampered bytes never get better on retry: host-error (permanent), not unavailable (503, retry).

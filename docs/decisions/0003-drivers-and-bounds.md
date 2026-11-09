@@ -26,8 +26,9 @@ host time the tick cap does not count: measured at about 4.6 microseconds per ca
 The pool compiles the modules once and posts them to worker threads; at the deadline it terminates the worker,
 starts a replacement and resolves `timeout`. Only its deadline stops a pure loop, so untrusted verbs belong on it.
 
-A host failure the driver records (an import or `onLog` throw, a promise result, a late failure) wins over whatever
-the verb catches or returns, and later imports are refused. A `deadlineMs` that is missing, NaN or negative, like a
+A host failure the driver records (an import or `onLog` throw, a promise result) wins over whatever
+the verb catches or returns, and later imports are refused. A failure recorded after the deadline gives
+`timeout`; one recorded inside it stays `host-error`. A `deadlineMs` that is missing, NaN or negative, like a
 missing `opts` or a non-`Uint8Array` input, is an embedder bug and resolves `host-error` before the verb runs.
 
 A trailing partial stderr line is emitted when the driver calls `end()` on the WASI stubs after the invocation, not

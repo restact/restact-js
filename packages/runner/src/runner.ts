@@ -82,7 +82,8 @@ const RESULT_TYPED = new Set([
 // so a guest overflow is recognised by matching this, not by a message regex.
 let overflow: unknown;
 try {
-  const f = (): unknown => f();
+  // Not a tail call: JSC runs proper tail calls in module code without growing the stack, so `() => f()` never ends.
+  const f = (): number => 1 + f();
   f();
 } catch (e) {
   overflow = e;
@@ -283,7 +284,8 @@ export function createRunner(
       spareInst = await take();
     } catch (e) {
       // Only the class name, never the text: a source's error must not inject into the response.
-      const n = e instanceof Error && /^\w{1,64}$/.test(e.name) ? e.name : "Error";
+      const name: unknown = e instanceof Error ? e.name : undefined;
+      const n = typeof name === "string" && /^\w{1,64}$/.test(name) ? name : "Error";
       // Tampered bytes never improve on retry, so that is permanent (host-error), not a 503.
       return e instanceof RunnerIntegrityError
         ? failed("host-error", `the runner failed its integrity check (${n})`)

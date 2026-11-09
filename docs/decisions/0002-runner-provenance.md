@@ -37,8 +37,9 @@ The bytes are checked twice:
   when `gen/` is stale) hashes `vendor/js_runner.wasm` and refuses to run jco when the hash differs from
   `js_runner.json`. It then clears `gen/` and writes each core module's sha256, the component's, the glue's
   (`gen/js_runner.js`) and the jco version's, to `gen/integrity.js`, a module the loader imports.
-  `scripts/ensure-gen.ts`, which runs before typecheck and test, rebuilds `gen/` when the component hash, the
-  glue hash or the jco version differs (a hand-edited glue among them) or a listed file is missing. The expected
+  `scripts/ensure-gen.ts`, which runs before typecheck, test and pack, first refuses a vendored wasm that fails its
+  pin, then rebuilds `gen/` when the component hash, the glue hash, a core module's hash or the jco version
+  differs (a hand-edited glue among them) or a listed file is missing. The expected
   hashes therefore ship with the glue and never come through the byte source; `bytes(name)` serves `.wasm` files
   only.
 - At load, in one of two forms. With bytes (`{bytes(name)}`, by default fetched next to the module through

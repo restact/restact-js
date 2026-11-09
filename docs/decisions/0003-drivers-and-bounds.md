@@ -17,10 +17,10 @@ no fuel and no store limiter, and Node stops a running wasm loop only by termina
 | Node pool, `@restact/runner/node` | Node 22 and 24, tested in CI       | the deadline, by `terminate()` | yes, bridge    |
 | In process, `@restact/runner`     | Node, Deno, Bun, workerd, browsers | the runner's tick cap          | no, until JSPI |
 
-Both give `{validate, invoke, close}`. The in-process driver has no `node:` imports and cannot preempt wasm. It
+Both give `{validate, invoke, close}`. The package README holds the full runtime matrix, Deno, Bun, workerd and
+browsers included. The in-process driver has no `node:` imports and cannot preempt wasm. It
 checks the deadline at each `rest-act:plugin` import call, in the WASI clock stubs and after return, and a late
-result becomes `timeout`; an import that returns a promise gives `host-error`. These checks land with
-`createRunner`; the loading code alone has none. The clock check matters because a loop that only reads the clock costs
+result becomes `timeout`; an import that returns a promise gives `host-error`. The clock check matters because a loop that only reads the clock costs
 host time the tick cap does not count: measured at about 4.6 microseconds per call, it could otherwise run 50 to
 100 times the cap. On workerd the platform CPU limit can end the request first, with no `408`.
 The pool compiles the modules once and posts them to worker threads; at the deadline it terminates the worker,
@@ -31,9 +31,8 @@ the verb catches or returns, and later imports are refused. A failure recorded a
 `timeout`; one recorded inside it stays `host-error`. A `deadlineMs` that is missing, NaN or negative, like a
 missing `opts` or a non-`Uint8Array` input, is an embedder bug and resolves `host-error` before the verb runs.
 
-A trailing partial stderr line is emitted when the driver calls `end()` on the WASI stubs after the invocation, not
-on flush: Rust's `eprintln` flushes between its writes. `createRunner` makes that call; the loading code
-alone does not expose `end()`.
+A trailing partial stderr line is emitted when `createRunner` calls `end()` on the WASI stubs after the invocation,
+not on flush: Rust's `eprintln` flushes between its writes.
 
 Every invocation gets a fresh component instance. Verbs are stateless; the runner's `MINTED` set is per instance,
 so reuse would let a later verb pass off a code minted for an earlier one; and a trap leaves an instance unusable.
@@ -71,7 +70,7 @@ invocation at a time and the deadline preempts, so its compute is bounded by the
 process the deadline does not preempt: each invocation running when it passes can go on to its own tick cap, so the
 overrun is up to depth + 1 tick caps (new children are refused), not depth times fan-out. stackumi/restact#98
 proposes spec text accepting a per-invocation cap for a sequential server with a preemptive deadline. Until it
-merges, the package README states the gap, the in-process one especially.
+merges, the [package README](../../packages/runner/README.md) states the gap, the in-process one especially.
 
 The tick cap is the runner's interrupt from restactd#818: 4 million ticks of 250,000 or more fuel units each,
 about 1e12, above restactd's own 100G fuel ceiling. Under jco, `while(true){}` reached `cpu-budget` after 210.3 s
@@ -95,8 +94,8 @@ deadline does not fire there; the platform CPU limit is the bound (tracked in #1
 ## Failure and shutdown
 
 A wasm trap discards the instance and keeps the worker; the outcome is `trap`, or `memory-limit` for a stack
-overflow. A V8-level worker crash (an `error` or `exit` this package did not cause) gives `host-error` and a
-replacement worker. Neither is retried: an action may already have written through its imports, and a verb that
+overflow. A V8-level worker crash (an `error`, `exit` or `messageerror` this package did not cause) gives `host-error` and
+a replacement worker. Neither is retried: an action may already have written through its imports, and a verb that
 crashes a worker would get a second try. Each crash costs a worker start, bounded by the embedder's quotas
 (§security). `close()` refuses every later call with `unavailable`, composed children and queued calls included,
 since the runner knows no trees. In-flight calls finish or reach their own deadlines, so a long deadline delays
@@ -123,7 +122,7 @@ this package raised the code (`timeout`, `trap`, `memory-limit` for a stack over
 `script-runtime` or `script-frame`, which from `cbc0b19` it does only for codes it raised, turning a verb's forged
 tag into `invalid-input`; or when the verb returned a code and message that an import handed it in this
 invocation, unchanged; the same code with another message is not minted. Otherwise it is `false`; for
-`syntax-error` and `script-error`, outside restactd's reserved codes, it does not matter. The core keeps the record across a tree (#5); ADR 0004 covers the rest.
+`syntax-error` and `script-error`, outside restactd's reserved codes, it does not matter. The core keeps the record across a tree (#5).
 
 ## Threat model
 
@@ -147,5 +146,6 @@ child never outlives its parent's deadline. The worst either gets is lost availa
 
 ## payload-too-large
 
-`payload-too-large` is restactd's code and is not in the draft's error table. It stays internal to the runner
-until it is mapped to a draft code or registered, before the core puts it on the wire.
+Both drivers return `payload-too-large` (minted) for a source over 256 KiB or an input over 12 MiB, before any load,
+queue or spawn. It is restactd's code and is not in the draft's error table, so the core must map it to a draft
+code or register it before it puts one on the wire.

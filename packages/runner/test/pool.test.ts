@@ -274,9 +274,26 @@ test("pool: after close() validate and invoke resolve unavailable, minted, and n
 // 7. A V8-level worker crash is host-error plus a replacement, no retry. No verb or import can crash a
 // worker (imports run on the main thread; the QuickJS heap cap hits before V8's), so this needs a
 // test-only hook in src/node that does not exist yet.
-test("pool: a worker crash is host-error, the worker is replaced and the call is not retried", {
-  skip: "needs a test-only crash hook in the worker; expose one and un-skip",
-}, () => {});
+test("pool: a worker crash is host-error, the worker is replaced and the call is not retried", async () => {
+  process.env.RESTACT_POOL_TEST_CRASH = "1"; // read once by createPool; the first worker exits on its first call
+  const p = await makePool({ size: 1 });
+  delete process.env.RESTACT_POOL_TEST_CRASH;
+  try {
+    let calls = 0;
+    const e = fail(
+      await p.invoke(verb("return 'never'"), bytes(""), {
+        deadlineMs: D,
+        imports: { identity: { subject: () => void calls++ } },
+      }),
+    );
+    assert.equal(e.code, "host-error");
+    assert.equal(e.minted, true);
+    assert.equal(calls, 0);
+    assert.equal(text(ok(await p.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))), "up");
+  } finally {
+    await p.close();
+  }
+});
 
 // 8. Allowlist.
 test("pool: only WIT names the guest calls are dispatched; extra embedder keys are never touched", async () => {

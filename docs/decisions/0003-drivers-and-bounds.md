@@ -98,6 +98,16 @@ crashes a worker would get a second try. Each crash costs a worker start, bounde
 (§security). `close()` refuses every later call with `unavailable`, composed children and queued calls included,
 since the runner knows no trees. In-flight calls finish or reach their deadline, then the workers are terminated.
 
+## Node entry
+
+`@restact/runner/node` exports `createPool` and a `createRunner` wrapper whose default source reads `gen/` over fs;
+the core's default fetch cannot read `file:` URLs on Node. We picked the wrapper over a `nodeBytes` helper so a Node
+user changes one import, not every call. A worker is the in-process driver (`createRunner` on the posted modules)
+with the embedder's imports replaced by the bridge, so the `Call`, outcome and `minted` rules are the same code.
+`onLog` runs on the main thread from a posted message; a throwing `onLog` is ignored, not a recorded host failure.
+Measured on Node 22, arm64 macOS: one added worker (instance plus spare) costs about 12 to 14 MiB of RSS. A test-only
+env var, `RESTACT_POOL_TEST_CRASH=1`, read once by `createPool`, makes its first worker exit on its first call.
+
 ## Minted codes
 
 WIT `invocation-error` is `{code, message}` with no minted bit, so this package sets `minted`. It is `true` when

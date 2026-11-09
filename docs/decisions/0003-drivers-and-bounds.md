@@ -89,6 +89,9 @@ Node's `resourceLimits` cap V8's heap, not wasm memory, so memory outside the he
 (source 256 KiB, input 12 MiB). restactd#1238 asks for a declared maximum and a recheck of restactd's record that
 the cap misses typed arrays.
 
+On workerd, `performance.now()` and `Date.now()` are frozen during synchronous execution, so the in-process
+deadline does not fire there; the platform CPU limit is the bound (tracked in #11).
+
 ## Failure and shutdown
 
 A wasm trap discards the instance and keeps the worker; the outcome is `trap`, or `memory-limit` for a stack

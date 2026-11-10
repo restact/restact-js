@@ -34,12 +34,24 @@ under both rules. The adapters come after the core and hold no protocol logic.
 The seam is `core.fetch(request, host)`: a Fetch `Request` in, a `Response` out. Hono passes `c.req.raw` and
 its context. Express builds a `Request` and passes `req`:
 
-- The URL is `req.protocol`, `://`, the `Host` field Node received (`req.headers.host`, never
-  `X-Forwarded-Host`), then `req.originalUrl`. `@hono/node-server` builds `c.req.raw.url` from the same field,
-  so the `Host` and cross-site checks (ADR 0006) see one authority on both frameworks. A request without
-  `Host` is refused `400` (`invalid-input`).
+- The URL. An absolute-form request-target (`req.originalUrl` beginning `http://` or `https://`) is the URL
+  itself, since RFC 9112 §3.2.2 requires an origin server to accept that form and to take the host from the
+  target; one that does not parse is refused `400` (`invalid-input`). Otherwise the URL is the scheme, `://`,
+  the `Host` field Node received (`req.headers.host`, never `X-Forwarded-Host`), then `req.originalUrl`. The
+  scheme is `https` when `req.socket.encrypted` is true and `http` otherwise, never `req.protocol`, which
+  under `trust proxy` follows `X-Forwarded-Proto`. This is how `@hono/node-server` builds `c.req.raw.url`
+  (`newRequest` in `dist/index.mjs`, verified at 2.1.6), so the `Host` and cross-site checks (ADR 0006) see
+  one URL on both frameworks.
 - The header fields come from `req.rawHeaders`, so a repeated field reaches the core joined with `, ` as Fetch
   joins it. Node's `req.headers` keeps only the first of two `Authorization` fields.
+
+Both adapters refuse with `400` (`invalid-input`) a request with more than one `Host` field line or with a
+`Host` value that is not one `uri-host [ ":" port ]`, whichever form the target takes, as RFC 9112 §3.2
+requires; Express also refuses one without `Host`. Express checks `req.rawHeaders`. Hono checks the
+`Request`'s `Host` field, where `@hono/node-server` joins repeated lines with `, ` while its URL takes the
+first. On Node, `@hono/node-server` refuses a missing or unparseable `Host` on an origin-form target itself,
+with an empty `400`, before Hono runs. This is HTTP message validation, done where the URL is built from the
+field, and holds no REST:ACT rule.
 
 The core treats `host` as opaque and hands it only to the principal provider (ADR 0006). Hono, Deno, Bun and
 workerd use these types natively and Node 22 has them as globals, so only Express pays a conversion.
@@ -91,8 +103,9 @@ charset the parser chose, with the same last effect.
 
 A caller controls the path, the header fields, the body and the credential. The base path comes from
 configuration, so no header field steers discovery or the links the server writes. The prefix is removed at a
-segment boundary, so `/restactx` never reaches the core's routes. The authority comes from `Host`, which the
-core checks against the names it is configured with before it uses it (ADR 0006). The core reads the body
+segment boundary, so `/restactx` never reaches the core's routes. The URL comes from the request-target and
+`Host`, never from a forwarding field or `req.protocol`, a repeated or unparseable `Host` is refused, and the
+core checks the host against the names it is configured with before it uses it (ADR 0006). The core reads the body
 bytes the caller sent, so its number and member-name checks run on what was sent, and a body it cannot get
 whole is refused, never read as empty. The path grammar and every refusal that does not depend on stored data
 come before any store call (ADR 0005). The adapters only convert and mount, so a framework difference cannot
@@ -110,8 +123,11 @@ change an authorization decision. A caller gains nothing beyond its own authorit
   cannot tell which happened.
 - Accepting a parsed body and re-serialising it: hides duplicate member names, rounds integers before the
   core can refuse them, and changes the bytes a verb receives.
-- The Express URL's authority from `req.host` or `X-Forwarded-Host`: under `trust proxy` it follows a field
-  the caller may set, and it would differ from what Hono sees for the same request.
+- The Express URL's authority from `req.host` or `X-Forwarded-Host`, or its scheme from `req.protocol`: under
+  `trust proxy` they follow fields the caller may set (`X-Forwarded-Host`, `X-Forwarded-Proto`), and the URL
+  would differ from what Hono sees for the same request.
+- Refusing an absolute-form target: RFC 9112 §3.2.2 requires a server to accept it, and `@hono/node-server`
+  does, so the two frameworks would answer one request differently.
 
 ## Consequences
 

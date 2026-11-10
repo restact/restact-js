@@ -52,13 +52,13 @@ waiting until the deadline terminates it, and a later reply is dropped. The main
 
 ## Composition and deadlines
 
-A parent's worker blocks in the bridge while its child runs, and children run one at a time, so a tree holds at
-most depth + 1 workers however wide it is: 9 under restactd's depth 8 and fan-out 16, which the core enforces
-(rule 4; ADR 0007 gives the statuses). Blocked workers do not count against `size`, and `maxWorkers` defaults to at least 9 so one deepest
-tree always fits. A call that finds no free worker queues; with `maxQueue` already waiting it resolves
-`unavailable`. A queued child waits under its tree's deadline, so a pool full of blocked parents ends in timeouts,
-not a hang. Memory peaks at `maxWorkers` times the 24 MiB heap plus per-worker overhead (isolate, jco glue, memory
-outside the heap, the spare), sized with a 12 MiB input.
+A parent's worker blocks in the bridge while its child runs, and children run one at a time, so a tree holds at most
+depth + 1 workers however wide it is: 9 under restactd's depth 8 and fan-out 16, which the core enforces (rule 4;
+ADR 0007 gives the statuses). Blocked workers do not count against `size`, and `maxWorkers` defaults to at least 9
+so one deepest tree always fits. A call that finds no free worker queues; with `maxQueue` already waiting it
+resolves `unavailable`. A queued child waits under its tree's deadline, so a pool full of blocked parents ends in
+timeouts, not a hang. Memory peaks at `maxWorkers` times the 24 MiB heap plus per-worker overhead (isolate, jco
+glue, memory outside the heap, the spare), sized with a 12 MiB input.
 
 A tree has one deadline; a sub-invocation never gets a fresh budget (rule 3). A child gets the smaller of its own
 wall limit and the time left on the tree deadline, and after the tree deadline it is refused `timeout` unstarted,
@@ -69,9 +69,9 @@ restact-js has no compute meter to share across a tree, so rule 3 rests on an ar
 invocation at a time and the deadline preempts, so its compute is bounded by the tree deadline on one core. In
 process the deadline does not preempt: each invocation running when it passes can go on to its own tick cap, so the
 overrun is up to depth + 1 tick caps (new children are refused), not depth times fan-out. Composition rule 3
-(stackumi/restact 0061c39) accepts a per-invocation cap only from a server that terminates a running invocation at
-the tree deadline: the pool does, the in-process driver cannot, and ADR 0007 records the open ruling. The
-[package README](../../packages/runner/README.md) states the gap, the in-process one especially.
+(stackumi/restact be1b753, §composition) accepts a per-invocation cap only from a server that terminates a running
+invocation at the tree deadline: the pool does, the in-process driver cannot, and ADR 0007 records the open ruling.
+The [package README](../../packages/runner/README.md) states the gap, the in-process one especially.
 
 The tick cap is the runner's interrupt from restactd#818: 4 million ticks of 250,000 or more fuel units each,
 about 1e12, above restactd's own 100G fuel ceiling. Under jco, `while(true){}` reached `cpu-budget` after 210.3 s

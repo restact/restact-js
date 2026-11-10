@@ -31,9 +31,13 @@ The binary:
 
 The harness:
 
-- A test serves `core.fetch` from a `node:http` server at the base `/restact`, with the pool, `memoryStore()`
-  and `bearer()` on an HS256 secret the test generates for the run, with a fixed issuer and audience and
-  `HS256` as the only algorithm.
+- A test serves the core through `@restact/hono` on `@hono/node-server`, mounted at the base `/restact`, with
+  the pool, `memoryStore()` and `bearer()` on an HS256 secret the test generates for the run, with a fixed
+  issuer and audience and `HS256` as the only algorithm. The adapter's URL, `Host` and body handling (ADR
+  0004) is then inside the gate, where a hand-written `node:http` conversion would leave it out.
+- `@hono/node-server` is a devDependency of that test only, never of a published package: MIT, no
+  dependencies of its own, about 228 KB unpacked at 2.1.6, with `hono` as its peer, which `@restact/hono`
+  needs anyway. It runs only on Node, where the test runs.
 - The test mints the tokens the runner reads, each with that issuer and audience: `RESTACT_CONFORMANCE_TOKEN`
   (subject `conformance`), the bearer of the runner's default client;
   `RESTACT_TOKEN_ALICE` and `RESTACT_TOKEN_BOB`; `RESTACT_TOKEN_GROUPS` (subject `gina`, `groups` containing
@@ -62,8 +66,8 @@ Expected reds:
 - The checks that upload a wasm fixture themselves, until #27.
 - `CORE/LIM-01`, which wants `507` while the JavaScript runner reports heap exhaustion as `script-error`
   (restactd#1239, re-pinned under #17).
-- `CORE/LIM-04` and `OPT/COMP-04`, which accept `408` for a verb's timeout while the draft (§limits) and
-  restact-js answer `504`, until restactd#1149 is in the pinned release.
+- `CORE/LIM-04`, which wants `408` for a verb's timeout, and `OPT/COMP-04`, which wants `429` or `408`, while
+  the draft (§limits) and restact-js answer `504`, until restactd#1149 is in the pinned release.
 
 The job lists the expected reds by check id. A red not on the list fails the job, and so does a listed check
 that passes, so the list shrinks as fixes land.
@@ -95,6 +99,7 @@ skipped, and once #27 lands the runner's own fixtures run.
 - The ports can drift from the fixtures they copy, so a check can pass on a port that would fail on the
   fixture.
 - The expected-red list is part of the job and changes in the same PR as the fix that turns a check green.
+- The Express adapter is not under the conformance run; its black-box tests are its gate.
 
 Revisit when:
 

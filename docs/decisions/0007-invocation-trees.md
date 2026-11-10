@@ -76,8 +76,8 @@ root, and at the parent guest for a child. `settle` is one core function, used b
 3. answers an unminted code that only the server attests (every code in the §errors table other than
    `forbidden`, `not-found`, `conflict` and `invalid-input`, and the unregistered codes restact-js uses for its
    own conditions) as a verb's own `invalid-input` is answered, without the header fields that code's
-   condition carries and with a detail naming the code (§errors "Codes only the server attests"). #31 fixes
-   the status.
+   condition carries (`WWW-Authenticate` for `unauthorized`, ADR 0006) and with a detail naming the code
+   (§errors "Codes only the server attests"). #31 fixes the status.
 
 `compose` throws only settled codes. A forged code therefore reaches the parent as `invalid-input`, and the
 runner's set of handed codes marks only settled codes minted.
@@ -128,9 +128,9 @@ caller has no path to it. A verb gains nothing beyond the caller's authority.
 ## Consequences
 
 - One tree gives the same result on both drivers; the tests for #32 run each case on both.
-- In process, a tree can overrun its deadline by up to depth + 1 tick caps (ADR 0003). Composition rule 3, as
-  merged in stackumi/restact 0061c39, allows that per-invocation cap only where the deadline terminates a
-  running invocation (Open, above).
+- In process, a tree can overrun its deadline by up to depth + 1 tick caps (ADR 0003). Composition rule 3
+  (§composition at stackumi/restact be1b753) allows that per-invocation cap only where the deadline terminates
+  a running invocation (Open, above).
 - A server-attested code a verb returns without having been handed it reads as `invalid-input` on restact-js
   and restactd alike; one raised elsewhere in its tree, or handed with another message, keeps its code on
   restactd only.

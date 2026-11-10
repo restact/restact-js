@@ -33,7 +33,7 @@ type MaybePromise<T> = T | Promise<T>;
 interface ObjectStore {
   readonly sync?: true; // every call returns a value, never a promise
   readonly consistency: "eventual" | "conditional";
-  readonly atomicConditional: boolean; // a write's ifVersion check and the write are one step
+  readonly atomicConditional: boolean; // a write's ifVersion check and the write are one step; false: read-only
   getObject(path: string): MaybePromise<Stored | undefined>;
   getAccess?(path: string): MaybePromise<Access | undefined>; // owner, policy and version, no members
   putObject?(
@@ -50,10 +50,14 @@ type Stored = Access & { members: Record<string, Json> };
 
 interface VerbStore {
   readonly sync?: true;
+  readonly atomicConditional: boolean; // as on ObjectStore
   list(verb?: string): MaybePromise<VerbHeader[]>; // pattern, name, declarations, owner, policy, version
   get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
-  put(rec: VerbRecord, ifVersion?: string | null): MaybePromise<string | false>;
-  delete(pattern: string, verb: string): MaybePromise<boolean>;
+  put?(
+    rec: Omit<VerbRecord, "version">,
+    ifVersion: string | null, // null: create-only
+  ): MaybePromise<string | false>;
+  delete?(pattern: string, verb: string, ifVersion: string): MaybePromise<boolean>;
 }
 type VerbRecord = VerbHeader & {
   lang: string;
@@ -72,9 +76,15 @@ interface ArtifactStore {
 Objects:
 
 - The core needs `getObject`, `putObject` and `deleteObject`. A store without the write methods is
-  read-only. The core answers a write to it `405` (`method-not-allowed`) with an `Allow` field, without
-  calling the store, as for a method a bare object does not support (§object-noun), and `OPTIONS` on its
-  paths leaves `PUT` and `DELETE` out of `Allow` (§discovery).
+  read-only, and so is one whose `atomicConditional` is false (below). The core answers a write to a
+  read-only store `405` (`method-not-allowed`) with an `Allow` field, without calling the store, as for a
+  method a bare object does not support (§object-noun), and `OPTIONS` on its paths leaves `PUT` and `DELETE`
+  out of `Allow` (§discovery).
+- `PUT` is a full replace: the stored members become the body's, and a member the body leaves out is
+  removed. §object-noun lets a server choose full replace or a member-wise merge and requires it to document
+  which; the core README states it. The owner and policy are not members, so a `PUT` without `$policy`
+  keeps the stored policy. Because the body is the whole new object, the size check and the `ETag` a `PUT`
+  response carries are computed from the body and need no read.
 - `children` and `query` are in the interface so that stores written now fit the Objects draft's listing and
   query. The core does not call them until it serves those features.
 - `owner` and `policy` are stored beside `members`, never inside them.
@@ -89,23 +99,28 @@ A write or delete on an object runs in this order (§non-reader):
 2. One read of the owner, the policy and the version: `getAccess` when the store has it, else `getObject`. A
    store failure here is `503` (`unavailable`), as ADR 0006 settles for every error in policy evaluation: never
    allow, and never the non-reader answer.
-3. The authority decision: `403` (`forbidden`) to a caller who may read the object, and the answer for an
-   absent object to one who may not.
-4. Only then a precondition (`If-Match`, `If-None-Match`), the size check and the write. The `ETag` needs the
-   members, so after `getAccess` the core reads them with `getObject`, and a version that moved between the
-   two reads is a lost race (step 5).
+3. The authority decision: `403` (`forbidden`) to a caller who may read the object. One who may not gets the
+   answer the same request gets at a path that holds no object (§non-reader). Under full replace that answer
+   depends on the request alone (its method, its preconditions and the size of its body), so nothing stored
+   shapes it.
+4. Only then a precondition (`If-Match`, `If-None-Match`), the size check and the write. A precondition is
+   evaluated against the current `ETag`, which needs the stored members, so on a store with `getAccess` a
+   request that carries one reads them with `getObject` after the decision, and a version that moved between
+   the two reads is a lost race (step 5). The size check reads nothing.
 5. `putObject` and `deleteObject` always pass the version step 2 read: `ifVersion` is that version, or `null`
-   (create-only) when no object was there. A `false` result means the object changed after the decision. The
-   core then starts again from step 2, three attempts in all, and answers `409` (`conflict`) after the third.
-   A request with a precondition fails it on the second read and gets `412`.
+   (create-only) when no object was there. A `false` result means the object changed after the decision, and
+   the request is evaluated again from step 2, authority first and then any precondition. After three
+   attempts the core answers `409` (`conflict`).
 
-Tying every write to the version its authority was decided on is what keeps first-writer-owns (§ownership).
-When alice and bob create one path at once, one `putObject(…, null)` wins, and the other's next attempt is
-decided against the winner's owner and policy instead of overwriting them. On a store whose
-`atomicConditional` is false the check and the write are two steps, so two creates can both succeed and the
-later writer's owner stands. First-writer-owns is best-effort on such a store, short of §ownership's rule that
-no request changes an owner; the README says so. `memoryStore()` checks and writes in one synchronous step on
-one thread, so it declares `atomicConditional: true`.
+Tying every write to the version its authority was decided on is what keeps first-writer-owns (§ownership). When
+alice and bob create one path at once, one `putObject(…, null)` wins, and the other's next attempt is decided
+against the winner's owner and policy instead of overwriting them. That holds only when the check and the write
+are one step; where they are two, both creates can succeed and the later writer's owner replaces the first, which
+§ownership forbids. A writable store must therefore have atomic conditional writes. The core treats an
+`ObjectStore` or `VerbStore` whose `atomicConditional` is false as read-only whatever methods it has, answers its
+writes `405` as above, and says so at construction: `createCore` writes one `console.warn` line naming the store
+and the reason. `memoryStore()` checks and writes in one synchronous step on one thread, so it declares
+`atomicConditional: true`.
 
 A data-plane read uses `getObject` alone, since a reader gets the members.
 
@@ -126,15 +141,36 @@ The verb registry:
   discovery per caller (§discovery "Per-caller listing"). It is never mounted: resolution compares every
   definition on the ancestor chain, which mounts would split, and the replacement rule (§deployment
   "Replacement", §security "Verb seizure") needs one place where a registration is authorized.
+- A registration is a write to the definition at one path pattern and verb name, through `POST /v1/modules`,
+  `PUT …:verb/code`, `PUT …:verb/policy` or `DELETE …:verb/code`, and it runs the same five steps as an
+  object write:
+  1. Every refusal that does not depend on what is stored, before any store call: the route and name
+     grammar, malformed declarations or code, a parameter the core does not support, a read-only
+     VerbStore's `405`, and an anonymous caller's `401` (ADR 0006).
+  2. One `get` of the definition there, for its owner, policy and version. A store failure is `503`.
+  3. The authority decision against what step 2 read. With no definition there, a deploy or `PUT …:verb/code`
+     creates the verb and the deployer becomes its owner, and a `PUT …:verb/policy` or `DELETE …:verb/code` is
+     `404` (`not-found`). With one, the existing verb's policy decides, as §deployment "Replacement" and
+     §verb-properties direct for that interface.
+  4. The write, which keeps the existing owner on a replacement (§ownership).
+  5. `put` passes the version step 2 read, or `null` (create-only) when no definition was there, and
+     `delete` passes that version. A `false` result means the definition changed after the decision, and the
+     registration is evaluated again from step 2. After three attempts the core answers `409` (`conflict`).
+- Without the version, a deploy authorized against an empty route could land after another caller's
+  create there and replace that verb with its own code and owner: the seizure §security "Verb seizure"
+  forbids. A VerbStore without `put` and `delete`, or whose `atomicConditional` is false, is read-only:
+  deploys and verb-property writes are answered `405`.
 
 ETag and version:
 
 - The `ETag` is the core's: a strong tag, the SHA-256 of the RFC 8785 form of the caller-readable members
   (§consistency-txn). Every store gives the same tag for the same data.
 - `version` is the store's opaque compare-and-swap token and never leaves the core. `ifVersion: null` means
-  create-only and a string means "only if still at this version"; every object write passes one (above).
+  create-only and a string means "only if still at this version"; every object write and every registration
+  passes one (above).
 - `consistency` and `atomicConditional` declare what the store guarantees. The core advertises the
-  consistency level and `atomic-conditional` (§consistency-txn) from them and never more.
+  consistency level from `consistency`, and `atomic-conditional` (§consistency-txn) only when the ObjectStore
+  is writable, which requires it; never more.
 
 Synchronous stores:
 
@@ -191,7 +227,11 @@ Uploaded components:
   any store call, so a store never sees a refused path. It reads owner and policy, decides authority, and only
   then checks preconditions and size and writes, so a non-reader's answer does not depend on the members, and
   with `getAccess` its time does not either. Every write is tied to the version its authority was decided on,
-  so a caller racing another's create cannot take ownership on a store with atomic conditional writes.
+  and only a store with atomic conditional writes is written, so a caller racing another's create cannot take
+  ownership.
+- A deployer: every registration is tied to the version its authority was decided on, so one racing another
+  caller's deploy at the same route cannot replace that verb's code or owner without passing the replacement
+  rule against it (§security "Verb seizure").
 - A verb: it reaches a store only through imports the core gates on the caller's policy decision, and
   resolving a child reads the VerbStore and writes nothing.
 - Whoever can write the ArtifactStore, such as another tenant of a shared KV namespace: the hash recorded in
@@ -211,7 +251,15 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - An ETag from the store: tags differ between stores for the same data, and a version made of row ids or
   timestamps would leak them.
 - Writes without the version the decision read: a write that lands after another caller's create would be
-  authorized against an absent object and replace that caller's owner.
+  authorized against an absent object and replace that caller's owner, and a deploy would do the same to a
+  verb.
+- Writes to a store without atomic conditional writes, with first-writer-owns best-effort on it: two
+  concurrent creates could both succeed and the later writer's owner would stand, which §ownership forbids,
+  and on the VerbStore a concurrent deploy could take another's route.
+- Refusing to construct with such a store: a host could not serve data it only reads, such as a catalogue
+  kept in KV.
+- `PUT` as a member-wise merge, as the reference host does: the size of the result and the `ETag` a `PUT`
+  response carries depend on the stored members, so every `PUT` would read them.
 - `getAccess` required of every store: rules out stores that keep an object in one value, such as a KV entry.
 - No `getAccess` at all: every store's non-reader refusals would take longer the larger the object.
 - The artifact inside the VerbRecord: every `list` for resolution and discovery would carry it, and a re-pin
@@ -226,11 +274,15 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 ## Consequences
 
 - Store contract suites (`test/contract/objectStore.ts`, `test/contract/verbStore.ts`: the compare-and-swap
-  race, create-only, the version-tied write, `getAccess` agreeing with `getObject`, read-only refusals) take a
-  factory, so #6's store runs the same files.
+  race on a create and on a replacement, create-only, the version-tied write and registration, `getAccess`
+  agreeing with `getObject`, read-only refusals, a store without atomic conditional writes answered `405`)
+  take a factory, so #6's store runs the same files.
 - A write costs one read before it, two when the store has `getAccess` and the request has a precondition.
+- A store without compare-and-swap, such as Workers KV, is read-only to the core. D1, Durable Object storage
+  and SQL databases have one (a conditional `UPDATE` on the version). The README states both.
 - A Workers deployment on KV or D1 gets no composition until JSPI (#15). The README states the cost.
-- A composite store (#6) can declare no more consistency than its weakest mount provides.
+- A composite store (#6) can declare no more consistency than its weakest mount provides, and atomic
+  conditional writes only when every mount it writes through has them.
 - A wasm verb costs its component in the VerbStore, its artifact in the ArtifactStore, and a copy and a
   SHA-256 of the artifact on every run frame.
 - The check uses WebCrypto, whose `digest` returns a promise. That works on the HTTP path and on the pool,

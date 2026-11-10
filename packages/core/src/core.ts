@@ -191,15 +191,11 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   }
 }
 
-// The path of a request-target, origin-form or absolute-form, with `%2e` read as `.` in either case.
+// Every piece of the target before `?` or `#`, split on `/` and on `\\`, which URL parsing treats as `/` for http(s).
+// No authority is ever `.`, `..` or `%2e`, so the scheme and authority of an absolute-form target need no stripping.
 function hasDotSegment(target: string): boolean {
-  let path = target.split(/[?#]/, 1)[0] ?? "";
-  const abs = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i.exec(path);
-  if (abs) path = path.slice(abs[0].length);
-  return path.split("/").some((seg) => {
-    const s = seg.replace(/%2e/gi, ".");
-    return s === "." || s === "..";
-  });
+  const path = target.split(/[?#]/, 1)[0] ?? "";
+  return path.split(/[/\\]/).some((seg) => /^(?:\.|%2e){1,2}$/i.test(seg));
 }
 
 async function authenticate<H>(

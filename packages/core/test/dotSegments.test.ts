@@ -14,14 +14,14 @@ import {
 // The Request is built the way a server would: WHATWG parsing already normalized the path, so only
 // `target` (the raw request-target) still shows the dot segment.
 const send = (target: string, opts: { host?: string; method?: string; base?: string } = {}) => {
-  const path = target.startsWith("http")
+  const path = /^https?:\/\//i.test(target)
     ? new URL(target).pathname + new URL(target).search
     : target;
   const core = opts.base === undefined ? makeCore() : makeCore({ basePath: opts.base });
   return core.fetch(get(path, opts.host, { method: opts.method ?? "GET" }), {}, target);
 };
 
-describe("dot segments in the request-target (#38)", () => {
+describe("dot segments in the request-target", () => {
   const dots = [
     "..",
     ".",
@@ -92,7 +92,7 @@ describe("dot segments in the request-target (#38)", () => {
     assert.equal(principal.calls, 1);
   });
 
-  for (const s of ["...", ".x", "x.", "%2e%2e%2e", "a.b", "%2f"]) {
+  for (const s of ["...", ".x", "x.", "%2e%2e%2e", "a.b", "%2f", "%252e", "%252e%252e", "..;x"]) {
     it(`${s} is not a dot segment: no 400 from this rule`, async () => {
       const res = await send(`${BASE}/${s}/y`);
       assert.equal(res.status, 404);
@@ -109,6 +109,37 @@ describe("dot segments in the request-target (#38)", () => {
   it("checks the path of an absolute-form target the same way", async () => {
     await assertProblem(await send("http://localhost/restact/%2e%2e/x"), 400, "invalid-input");
     assert.equal((await send(`http://localhost${DISCOVERY}?x=..`)).status, 200);
+  });
+
+  it("treats a backslash as a separator, as URL parsing does for http", async () => {
+    for (const t of [
+      `${BASE}/x\\..\\.well-known/restact`,
+      "/x\\..\\restact/.well-known/restact",
+      `${BASE}/x\\%2e%2e\\.well-known/restact`,
+      "http://localhost/restact/x\\..\\y",
+    ]) {
+      await assertProblem(await send(t), 400, "invalid-input");
+    }
+  });
+
+  it("checks an absolute-form target whatever its scheme's case", async () => {
+    await assertProblem(await send("HTTP://localhost/restact/%2e%2e/x"), 400, "invalid-input");
+  });
+
+  it("finds a dot segment in a target that only looks like an authority", async () => {
+    // "http://localhos" + "t://../restact/..." parses as host localhost with path //../restact/...
+    const core = makeCore();
+    for (const t of [
+      "t://../restact/.well-known/restact",
+      "t://%2e%2e/restact/.well-known/restact",
+    ]) {
+      const res = await core.fetch(get(t, "localhos"), {}, t);
+      await assertProblem(res, 400, "invalid-input");
+    }
+  });
+
+  it("ignores a fragment", async () => {
+    assert.equal((await send(`${DISCOVERY}#/../x`)).status, 200);
   });
 
   it("without a target serves the normalized path (pinned so a change is deliberate)", async () => {

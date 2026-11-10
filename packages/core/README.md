@@ -50,8 +50,9 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 URL parsing removes `.` and `..` segments, `%2e` forms included, so a `Request` cannot show them. Pass the
 request-target as the server received it as the third argument, `core.fetch(request, host, target)`, and the core
 answers `400` (`invalid-input`) to a target whose path has a `.` or `..` segment, literal or percent-encoded, right
-after the Host check. On Node the target is `req.originalUrl` (Express) or the incoming request's `url`. A runtime
-that only hands over a parsed `Request` has no target, and the core serves the normalized path.
+after the Host check. A `\` separates segments as `/` does, since URL parsing treats it so for `http` and `https`. On
+Node the target is `req.originalUrl` (Express) or the incoming request's `url`. A runtime that only hands over a parsed
+`Request` has no target, and the core serves the normalized path.
 
 ## Host allowlist
 

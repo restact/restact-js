@@ -37,7 +37,8 @@ its context. Express builds a `Request` and passes `req`.
 `target` is the request-target as the server received it, before URL parsing. WHATWG URL parsing removes `.` and
 `..` segments, `%2e` forms included, so the `Request` alone cannot show the core a path §grammar refuses. When
 `target` is given, the core refuses with `400` (`invalid-input`) a target whose path has a `.` or `..` segment,
-literal or percent-encoded in either case, right after the Host check and before the base path. On Node both adapters
+literal or percent-encoded in either case, right after the Host check and before the base path. A `\` separates
+segments as `/` does, as URL parsing treats it for `http` and `https`. On Node both adapters
 pass it (`req.originalUrl` on Express, the incoming `url` on `@hono/node-server`). A runtime that only hands the
 application a parsed `Request` (workerd, Deno) has no target to pass; the core then serves the normalized path, which
 is the only path that server ever sees, and stackumi/restact#115 asks the spec to say so.

@@ -309,21 +309,21 @@ describe("bearerProvider refusals (401, never anonymous)", () => {
 describe("bearerProvider through the core", () => {
   it("a verified token is served, and each failure is 401 problem+json with the challenge", async () => {
     const core = makeCore({ principal: bearerProvider(opts) });
-    const ok = await core.fetch(withAuth(`Bearer ${await mint()}`), {});
+    const ok = await core.fetch(withAuth(`Bearer ${await mint()}`), {}, null);
     assert.equal(ok.status, 200);
 
-    const bad = await core.fetch(withAuth("Bearer garbage"), {});
+    const bad = await core.fetch(withAuth("Bearer garbage"), {}, null);
     await assertProblem(bad, 401, "unauthorized");
     assert.equal(bad.headers.get("www-authenticate"), INVALID);
 
-    const basic = await core.fetch(withAuth("Basic x"), {});
+    const basic = await core.fetch(withAuth("Basic x"), {}, null);
     await assertProblem(basic, 401, "unauthorized");
     assert.equal(basic.headers.get("www-authenticate"), "Bearer");
   });
 
   it("no Authorization is served as anonymous", async () => {
     const core = makeCore({ principal: bearerProvider(opts) });
-    assert.equal((await core.fetch(get(DISCOVERY), {})).status, 200);
+    assert.equal((await core.fetch(get(DISCOVERY), {}, null)).status, 200);
   });
 });
 
@@ -425,10 +425,10 @@ describe("bearerProvider key and algorithm fit", () => {
     const jwk = await exportJWK(publicKey);
     const p = await bearerProvider({ ...base, algorithms: ["RS256", "PS256"], key: jwk });
     const core = makeCore({ principal: p });
-    const ps = await core.fetch(withAuth(`Bearer ${await sign("PS256", privateKey)}`), {});
+    const ps = await core.fetch(withAuth(`Bearer ${await sign("PS256", privateKey)}`), {}, null);
     assert.equal(ps.status, 200, "an allowlisted alg must verify, not 503");
     // A different RSA key under RS256 is a bad signature: 401, still never 503.
-    const other = await core.fetch(withAuth(`Bearer ${await sign("RS256", rs)}`), {});
+    const other = await core.fetch(withAuth(`Bearer ${await sign("RS256", rs)}`), {}, null);
     await assertProblem(other, 401, "unauthorized");
   });
 
@@ -439,7 +439,11 @@ describe("bearerProvider key and algorithm fit", () => {
       algorithms: ["RS256", "PS256"],
       key: await exportJWK(publicKey),
     });
-    const res = await makeCore({ principal: p }).fetch(withAuth(`Bearer ${await mint()}`), {});
+    const res = await makeCore({ principal: p }).fetch(
+      withAuth(`Bearer ${await mint()}`),
+      {},
+      null,
+    );
     await assertProblem(res, 401, "unauthorized");
   });
 });
@@ -507,7 +511,7 @@ describe("bearerProvider JWKS", () => {
     let jwk: unknown;
     const { core, jwk: j, token } = await setup((q, r) => json({ keys: [jwk] })(q, r));
     jwk = j;
-    assert.equal((await core.fetch(withAuth(`Bearer ${token}`), {})).status, 200);
+    assert.equal((await core.fetch(withAuth(`Bearer ${token}`), {}, null)).status, 200);
   });
 
   const broken: [string, Handler][] = [
@@ -532,26 +536,42 @@ describe("bearerProvider JWKS", () => {
   for (const [name, h] of broken) {
     it(`${name} is 503 (our fault), never 401`, async () => {
       const { core, token } = await setup(h);
-      await assertProblem(await core.fetch(withAuth(`Bearer ${token}`), {}), 503, "unavailable");
+      await assertProblem(
+        await core.fetch(withAuth(`Bearer ${token}`), {}, null),
+        503,
+        "unavailable",
+      );
     });
   }
 
   it("connection refused is 503", async () => {
     const { core, token } = await setup(null);
-    await assertProblem(await core.fetch(withAuth(`Bearer ${token}`), {}), 503, "unavailable");
+    await assertProblem(
+      await core.fetch(withAuth(`Bearer ${token}`), {}, null),
+      503,
+      "unavailable",
+    );
   });
 
   it("an unknown kid is 401", async () => {
     let jwk: unknown;
     const { core, jwk: j, token } = await setup((q, r) => json({ keys: [jwk] })(q, r), "other");
     jwk = j;
-    await assertProblem(await core.fetch(withAuth(`Bearer ${token}`), {}), 401, "unauthorized");
+    await assertProblem(
+      await core.fetch(withAuth(`Bearer ${token}`), {}, null),
+      401,
+      "unauthorized",
+    );
   });
 
   // SLOW: BearerOptions has no timeout option, so this waits out jose's default 5 s.
   it("a hang past the timeout is 503 (slow, about 5 s)", { timeout: 15_000 }, async () => {
     const { core, token } = await setup(() => {});
-    await assertProblem(await core.fetch(withAuth(`Bearer ${token}`), {}), 503, "unavailable");
+    await assertProblem(
+      await core.fetch(withAuth(`Bearer ${token}`), {}, null),
+      503,
+      "unavailable",
+    );
   });
 });
 

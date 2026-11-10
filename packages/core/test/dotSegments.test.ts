@@ -14,9 +14,8 @@ import {
 // The Request is built the way a server would: WHATWG parsing already normalized the path, so only
 // `target` (the raw request-target) still shows the dot segment.
 const send = (target: string, opts: { host?: string; method?: string; base?: string } = {}) => {
-  const path = /^https?:\/\//i.test(target)
-    ? new URL(target).pathname + new URL(target).search
-    : target;
+  const abs = /^https?:\/\//i.test(target) ? new URL(target) : null;
+  const path = abs ? abs.pathname + abs.search : target;
   const core = opts.base === undefined ? makeCore() : makeCore({ basePath: opts.base });
   return core.fetch(get(path, opts.host, { method: opts.method ?? "GET" }), {}, target);
 };
@@ -138,12 +137,21 @@ describe("dot segments in the request-target", () => {
     }
   });
 
+  it("strips tab, CR and LF before looking, as URL parsing does", async () => {
+    await assertProblem(await send("/x/.\t./restact/.well-known/restact"), 400, "invalid-input");
+  });
+
+  it("answers a target that is neither a string nor null 500, never a rejected fetch", async () => {
+    const res = await makeCore().fetch(get(DISCOVERY), {}, 7 as unknown as string);
+    await assertProblem(res, 500, "internal");
+  });
+
   it("ignores a fragment", async () => {
     assert.equal((await send(`${DISCOVERY}#/../x`)).status, 200);
   });
 
-  it("without a target serves the normalized path (pinned so a change is deliberate)", async () => {
-    const res = await makeCore().fetch(get(`${BASE}/x/../.well-known/restact`), {});
+  it("with a null target serves the normalized path (pinned so a change is deliberate)", async () => {
+    const res = await makeCore().fetch(get(`${BASE}/x/../.well-known/restact`), {}, null);
     assert.equal(res.status, 200);
   });
 

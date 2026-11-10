@@ -84,6 +84,7 @@ export type CoreOptions<H = unknown> = {
   log?: VerbLog;
 };
 export interface Core<H = unknown> {
-  // `target` is the raw request-target before URL parsing (ADR 0004); a parsed Request has lost dot segments.
-  fetch(request: Request, host: H, target?: string): Promise<Response>;
+  // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a
+  // parsed Request. Required, so every caller decides: a parsed Request has lost its dot segments.
+  fetch(request: Request, host: H, target: string | null): Promise<Response>;
 }

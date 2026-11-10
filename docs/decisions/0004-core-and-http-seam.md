@@ -31,16 +31,17 @@ runs only on Node, so a Biome override turns `noRestrictedImports` and `noRestri
 `packages/express/src/**`, as the existing override does for `packages/*/src/node/**`; `@restact/hono` stays
 under both rules. The adapters come after the core and hold no protocol logic.
 
-The seam is `core.fetch(request, host, target?)`: a Fetch `Request` in, a `Response` out. Hono passes `c.req.raw` and
-its context. Express builds a `Request` and passes `req`.
+The seam is `core.fetch(request, host, target)`: a Fetch `Request` in, a `Response` out. Hono passes `c.req.raw` and its
+context. Express builds a `Request` and passes `req`.
 
-`target` is the request-target as the server received it, before URL parsing. WHATWG URL parsing removes `.` and
-`..` segments, `%2e` forms included, so the `Request` alone cannot show the core a path §grammar refuses. When
-`target` is given, the core refuses with `400` (`invalid-input`) a target whose path has a `.` or `..` segment,
-literal or percent-encoded in either case, right after the Host check and before the base path. A `\` separates
-segments as `/` does, as URL parsing treats it for `http` and `https`. On Node both adapters
-pass it (`req.originalUrl` on Express, the incoming `url` on `@hono/node-server`). A runtime that only hands the
-application a parsed `Request` (workerd, Deno) has no target to pass; the core then serves the normalized path, which
+`target` is the request-target as the server received it, before URL parsing, or `null`. It is required, so every caller
+decides; leaving it out cannot silently skip the check. WHATWG URL parsing removes `.` and `..` segments, `%2e` forms
+included, so the `Request` alone cannot show the core a path §grammar refuses. With a target, the core refuses with
+`400` (`invalid-input`) one whose path has a `.` or `..` segment, literal or percent-encoded in either case, right after
+the Host check and before the base path. A `\` separates segments as `/` does, and tab, CR and LF are removed first, as
+URL parsing does for `http` and `https`. A target that is neither a string nor `null` is a `500`. An adapter on Node
+passes the target it has (`req.originalUrl` on Express, the incoming `url` on `@hono/node-server`). A runtime that only
+hands the application a parsed `Request` (workerd, Deno) passes `null`; the core then serves the normalized path, which
 is the only path that server ever sees, and stackumi/restact#115 asks the spec to say so.
 
 The Express `Request`:

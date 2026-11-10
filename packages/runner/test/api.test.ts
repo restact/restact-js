@@ -30,7 +30,7 @@ test("root exports createRunner and not the raw loadRunner", async () => {
 
 test("createRunner returns {validate, invoke, close} synchronously", async () => {
   const r = await makeRunner();
-  assert.deepEqual(Object.keys(r).sort(), ["close", "invoke", "validate"]);
+  assert.deepEqual(Object.keys(r).sort(), ["asyncImports", "close", "invoke", "invokeSync", "validate"]);
   assert.equal(typeof (r as { then?: unknown }).then, "undefined");
 });
 

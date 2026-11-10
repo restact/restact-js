@@ -25,7 +25,7 @@ checks the deadline at each `rest-act:plugin` import call, in the WASI clock stu
 result becomes `timeout`; an import that returns a promise gives `host-error`. The clock check matters because a
 loop that only reads the clock costs host time the tick cap does not count: measured at about 4.6 microseconds per
 call, it could otherwise run 50 to 100 times the cap. On workerd the platform CPU limit can end the request
-first, with no `408`.
+first, with no `504`.
 
 The in-process runner also has `invokeSync`, which returns the `Outcome` directly so a `compose.invoke` import can
 run a child on the same thread. jco's `instantiate` is a generator driven to completion by `runNext`; with a
@@ -68,14 +68,14 @@ waiting until the deadline terminates it, and a later reply is dropped. The main
 
 ## Composition and deadlines
 
-A parent's worker blocks in the bridge while its child runs, and children run one at a time, so a tree holds at
-most depth + 1 workers however wide it is: 9 under restactd's depth 8 and fan-out 16, which the core enforces with
-`508` (rule 4). Blocked workers do not count against `size`, and `maxWorkers` defaults to at least 9 so one deepest
-tree always fits. A call that finds no free worker queues; with `maxQueue` already waiting it resolves
-`unavailable`. A queued child waits under its tree's deadline, so a pool full of blocked parents ends in timeouts,
-not a hang. Memory peaks at `maxWorkers` times the 24 MiB heap plus per-worker overhead (isolate, jco glue, memory
-outside the heap, the spare), sized with a 12 MiB input. That bound is the pool's; the in-process runner's is
-the tree-depth one above.
+A parent's worker blocks in the bridge while its child runs, and children run one at a time, so a tree holds at most
+depth + 1 workers however wide it is: 9 under restactd's depth 8 and fan-out 16, which the core enforces (rule 4;
+ADR 0007 gives the statuses). Blocked workers do not count against `size`, and `maxWorkers` defaults to at least 9
+so one deepest tree always fits. A call that finds no free worker queues; with `maxQueue` already waiting it
+resolves `unavailable`. A queued child waits under its tree's deadline, so a pool full of blocked parents ends in
+timeouts, not a hang. Memory peaks at `maxWorkers` times the 24 MiB heap plus per-worker overhead (isolate, jco
+glue, memory outside the heap, the spare), sized with a 12 MiB input. That bound is the pool's; the in-process
+runner's is the tree-depth one above.
 
 A tree has one deadline; a sub-invocation never gets a fresh budget (rule 3). A child gets the smaller of its own
 wall limit and the time left on the tree deadline, and after the tree deadline it is refused `timeout` unstarted,
@@ -85,9 +85,10 @@ compile, count against it.
 restact-js has no compute meter to share across a tree, so rule 3 rests on an argument. On the pool a tree runs one
 invocation at a time and the deadline preempts, so its compute is bounded by the tree deadline on one core. In
 process the deadline does not preempt: each invocation running when it passes can go on to its own tick cap, so the
-overrun is up to depth + 1 tick caps (new children are refused), not depth times fan-out. stackumi/restact#98
-proposes spec text accepting a per-invocation cap for a sequential server with a preemptive deadline. Until it
-merges, the [package README](../../packages/runner/README.md) states the gap, the in-process one especially.
+overrun is up to depth + 1 tick caps (new children are refused), not depth times fan-out. Composition rule 3
+(stackumi/restact be1b753, §composition) accepts a per-invocation cap only from a server that terminates a running
+invocation at the tree deadline: the pool does, the in-process driver cannot, and ADR 0007 records the open ruling.
+The [package README](../../packages/runner/README.md) states the gap, the in-process one especially.
 
 The tick cap is the runner's interrupt from restactd#818: 4 million ticks of 250,000 or more fuel units each,
 about 1e12, above restactd's own 100G fuel ceiling. Under jco, `while(true){}` reached `cpu-budget` after 210.3 s
@@ -142,7 +143,7 @@ this package raised the code (`timeout`, `trap`, `memory-limit` for a stack over
 tag into `invalid-input`; or when the verb returned a code and message that an import handed it in this
 invocation, unchanged; the same code with another message is not minted. Otherwise it is `false`; for
 `syntax-error` and `script-error`, outside restactd's reserved codes, it does not matter.
-The core keeps the record across a tree (#5).
+Across a tree the core settles codes at each frame's boundary and keeps no record (ADR 0007).
 
 ## Threat model
 
@@ -161,8 +162,8 @@ child never outlives its parent's deadline. The worst either gets is lost availa
 
 - Off Node only the coarse tick cap bounds a pure loop, and in process rule 3 can overrun by depth + 1 tick caps.
 - Heap exhaustion reports `script-error` until restactd#1239 is fixed and re-pinned.
-- Revisit when restactd#899 or #1239 lands (re-pin), stackumi/restact#98 merges, the runner supports JSPI, or a
-  Dynamic Workers driver gives workerd a deadline that preempts.
+- Revisit when restactd#899 or #1239 lands (re-pin), Chris rules on in-process composition (ADR 0007), the
+  runner supports JSPI, or a Dynamic Workers driver gives workerd a deadline that preempts.
 
 ## payload-too-large
 

@@ -157,7 +157,7 @@ tracks smoke tests).
 
 In process, nothing preempts wasm. A verb that calls no import and no clock runs to the runner's tick cap, which
 took about 210 s measured. On workerd `performance.now()` and `Date.now()` are frozen during synchronous code, so
-the in-process deadline does not fire at all, and the platform's CPU limit ends the request with no `408`.
+the in-process deadline does not fire at all, and the platform's CPU limit ends the request with no `504`.
 Untrusted verbs belong on the pool, whose wall-clock deadline preempts a loop and a hung import alike. Across a
 composition tree in process the overrun is up to depth + 1 tick caps (ADR 0003).
 

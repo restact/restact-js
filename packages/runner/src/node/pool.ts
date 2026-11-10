@@ -3,7 +3,15 @@
 import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
 import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
 import { compileModules, loadFailure, pluginFunctions, type RunnerSource } from "../load.ts";
-import { failed, type Imports, isRefusal, isU8, type Outcome, type Runner } from "../runner.ts";
+import {
+  checkCallOptions,
+  failed,
+  type Imports,
+  isRefusal,
+  isU8,
+  type Outcome,
+  type Runner,
+} from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import { nodeSource } from "./source.ts";
 
@@ -333,19 +341,9 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const ms = o?.deadlineMs; // read once
         const imports = o?.imports;
         const onLog = o?.onLog;
-        if (
-          !isU8(input) ||
-          typeof ms !== "number" ||
-          !Number.isFinite(ms) ||
-          ms < 0 ||
-          (onLog !== undefined && typeof onLog !== "function")
-        ) {
-          return failed(
-            "host-error",
-            "invoke needs a Uint8Array input, a finite deadlineMs >= 0 and a function onLog if any",
-          );
-        }
-        return await submit("run", source, input, imports, ms, onLog);
+        const bad = checkCallOptions(input, ms, onLog);
+        if (bad) return bad;
+        return await submit("run", source, input as Uint8Array, imports, ms, onLog);
       } catch {
         return failed("host-error", "the host failed during the call");
       }

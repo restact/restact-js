@@ -113,10 +113,35 @@ export function createWasiStubs(
       text = text.slice(nl + 1);
     }
   };
+  // No sink wants the output: spend the same line budget as feed would (same line ends, same over-long cut)
+  // from the raw bytes, with no decode, split or encode.
+  const count = (bytes: Uint8Array) => {
+    for (let i = 0; i < bytes.length; ) {
+      const nl = bytes.indexOf(10, i);
+      if (discarding) {
+        if (nl < 0) return;
+        discarding = false;
+      } else if (nl < 0) {
+        pendingBytes += bytes.length - i;
+        if (pendingBytes > MAX_LINE_BYTES) {
+          lines++;
+          pendingBytes = 0;
+          discarding = true;
+        }
+        return;
+      } else {
+        lines++;
+        pendingBytes = 0;
+      }
+      i = nl + 1;
+    }
+  };
   // One deadline check per write: a `for(;;) write()` loop spends host time the tick cap does not count.
   const stderr = new OutputStream((bytes) => {
     tick();
-    if (lines < MAX_LINES) feed(decoder.decode(bytes, { stream: true }));
+    if (lines >= MAX_LINES) return;
+    if (opts.wanted?.() === false) count(bytes);
+    else feed(decoder.decode(bytes, { stream: true }));
   });
   const stdout = new OutputStream(tick);
   const stdin = new InputStream();

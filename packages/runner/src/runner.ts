@@ -45,12 +45,13 @@ export type Imports = {
 // `onLog` replaces the runner-level sink for this call only.
 export type CallOptions = { deadlineMs: number; imports?: Imports; onLog?: (e: LogEntry) => void };
 
-// Thrown by invokeSync until the modules have loaded: a synchronous caller cannot wait for them.
+// Thrown by invokeSync until the modules have loaded: a synchronous caller cannot wait for them. The call
+// starts the load, so a retry after the load lands succeeds.
 export class RunnerNotReadyError extends Error {
   override name = "RunnerNotReadyError";
   constructor() {
     super(
-      "the runner has not loaded its modules; await an invoke or validate that loads them first",
+      "the runner has not loaded its modules yet; the load has started, so retry, or await an invoke or validate",
     );
   }
 }
@@ -108,6 +109,19 @@ const isOverflow = (e: unknown) =>
   overflow instanceof Error &&
   e.constructor === overflow.constructor &&
   e.message === overflow.message;
+
+// One argument check for invoke on the runner and the pool; null when the arguments are usable.
+export const checkCallOptions = (input: unknown, deadlineMs: unknown, sink: unknown) =>
+  !isU8(input) ||
+  typeof deadlineMs !== "number" ||
+  !Number.isFinite(deadlineMs) ||
+  deadlineMs < 0 ||
+  (sink !== undefined && typeof sink !== "function")
+    ? failed(
+        "host-error",
+        "invoke needs a Uint8Array input, a finite deadlineMs >= 0 and a function onLog if any",
+      )
+    : null;
 
 // A Uint8Array from another realm fails `instanceof`, so match the tag.
 export const isU8 = (x: unknown): x is Uint8Array =>
@@ -232,6 +246,7 @@ export function createRunner(
 ): Runner {
   let component: Promise<RunnerComponent> | undefined;
   let closed = false;
+  let permanent: unknown; // the cached integrity failure: invokeSync reports it instead of waiting
   let loaded: RunnerComponent | undefined; // set once the modules are compiled: invokeSync needs them
 
   // The spare is built before any call, so its imports read the call it is later given through the slot.
@@ -280,6 +295,7 @@ export function createRunner(
     } catch (e) {
       // Tampered bytes never improve on retry, so that failure stays cached; any other is retried.
       if (component === comp && !(e instanceof RunnerIntegrityError)) component = undefined;
+      else if (e instanceof RunnerIntegrityError) permanent = e;
       throw e;
     }
     if (closed) throw new Error("the runner is closed"); // a build finishing after close() is dropped
@@ -384,28 +400,18 @@ export function createRunner(
     const deadlineMs = o?.deadlineMs;
     const imports = o?.imports;
     const sink = o?.onLog;
-    if (
-      !isU8(input) ||
-      typeof deadlineMs !== "number" ||
-      !Number.isFinite(deadlineMs) ||
-      deadlineMs < 0 ||
-      (sink !== undefined && typeof sink !== "function")
-    ) {
-      return failed(
-        "host-error",
-        "invoke needs a Uint8Array input, a finite deadlineMs >= 0 and a function onLog if any",
-      );
-    }
+    const bad = checkCallOptions(input, deadlineMs, sink);
+    if (bad) return bad;
     return {
       frame: () => {
         // byteLength works across realms; checked first so an oversized input is never copied.
-        if (input.byteLength > MAX_INPUT_BYTES)
+        if ((input as Uint8Array).byteLength > MAX_INPUT_BYTES)
           throw new PayloadTooLargeError("input exceeds the input cap");
-        return encodeFrame(FRAME_RUN, encodeSource(source), new Uint8Array(input));
+        return encodeFrame(FRAME_RUN, encodeSource(source), new Uint8Array(input as Uint8Array));
       },
       imports,
       sink,
-      deadlineAt: performance.now() + deadlineMs,
+      deadlineAt: performance.now() + (deadlineMs as number),
     };
   };
   return {
@@ -424,7 +430,14 @@ export function createRunner(
         const p = prepare(source, input, o);
         if (!("frame" in p)) return p;
         if (closed) return failed("unavailable", "the runner is closed");
-        if (!loaded) throw new RunnerNotReadyError();
+        if (!loaded) {
+          if (permanent) {
+            const f = loadFailure(permanent);
+            return failed(f.code, f.message);
+          }
+          take().catch(() => {}); // starts the load; its failure surfaces on a later call
+          throw new RunnerNotReadyError();
+        }
         const framed = tryFrame(p.frame);
         if (!("bytes" in framed)) return framed;
         const { slot, ...instOpts } = wire();
@@ -432,6 +445,7 @@ export function createRunner(
         try {
           spareInst = { inst: loaded.instantiateSync(instOpts), slot };
         } catch (e) {
+          if (isOverflow(e)) return failed("memory-limit", "call stack exhausted");
           const f = loadFailure(e);
           return failed(f.code, f.message);
         }

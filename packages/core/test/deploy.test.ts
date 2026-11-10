@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ok } from "./dataPlane.helpers.ts";
+import { ok, seed } from "./dataPlane.helpers.ts";
 import {
   deploy,
   entryFor,
@@ -178,7 +178,7 @@ describe("POST /v1/modules: replacement (draft Replacement, Ownership is fixed)"
     assert.equal(member(await entryFor(r, ROUTE, "alice"), "kind"), "function", "re-declared");
   });
 
-  it("by a write-grantee replaces the code but cannot change the owner or the policy", async () => {
+  it("by a write-grantee asking exec is 400 on exec, and the code and policy are unchanged (draft l.979, l.1067-1068)", async () => {
     const r = rig();
     await deploy(r, ROUTE, { as: "alice" });
     await r.call("PUT", `${VERB}/policy`, {
@@ -186,12 +186,25 @@ describe("POST /v1/modules: replacement (draft Replacement, Ownership is fixed)"
       body: { write: ["sub:bob"], execute: ["owner"] },
     });
     const before = await policyOf(r, VERB);
-    // `exec` is a policy declaration; bob lacks manage, so it must not land (draft l.1060-1068)
-    await deploy(r, ROUTE, { as: "bob", src: SRC2, query: "exec=public" });
-    const after = await policyOf(r, VERB);
-    assert.equal(after.owner, "alice");
-    assert.deepEqual(after.execute, before.execute);
-    assert.deepEqual(after.write, before.write);
+    const res = await deploy(r, ROUTE, { as: "bob", src: SRC2, query: "exec=owner" });
+    const body = await assertProblem(res, 400, "invalid-input");
+    const errs = body.errors as { source?: { parameter?: string } }[];
+    assert.ok(
+      errs?.some((e) => e.source?.parameter === "exec"),
+      "names the exec parameter",
+    );
+    assert.deepEqual(await policyOf(r, VERB), before);
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC, "the code stands");
+  });
+
+  it("by a write-grantee without exec replaces the code and keeps the owner and policy", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    await r.call("PUT", `${VERB}/policy`, { as: "alice", body: { write: ["sub:bob"] } });
+    const before = await policyOf(r, VERB);
+    assert.ok(ok(await deploy(r, ROUTE, { as: "bob", src: SRC2 })));
+    assert.deepEqual(await policyOf(r, VERB), before);
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC2);
   });
 
   it("is authorized against the existing verb's write action, as PUT .../code is (caller may read the object: 403)", async () => {
@@ -509,5 +522,90 @@ describe("the stored source", () => {
     const src = "export default () => 'wüf \u{1F415}'";
     await deploy(r, ROUTE, { as: "alice", src });
     assert.equal(dec((await stored(r))[0]?.code as Uint8Array), src);
+  });
+});
+
+describe("POST /v1/modules: reserved names of the right kind (draft l.597-604)", () => {
+  // The kind each accessor name belongs to; the earlier loop pins the wrong kind.
+  for (const [name, kind] of [
+    ["get", "function"],
+    ["list", "function"],
+    ["set", "action"],
+    ["create", "action"],
+    ["update", "action"],
+    ["delete", "action"],
+    ["onCreate", "action"],
+    ["onEnter", "action"],
+  ]) {
+    it(`refuses '${name}' as a ${kind} with 400 invalid-input and deploys nothing`, async () => {
+      const r = rig();
+      await refused(
+        r,
+        await deploy(r, `pets/fido:${name}`, { as: "alice", kind }),
+        400,
+        "invalid-input",
+      );
+      assert.deepEqual(await stored(r), []);
+    });
+    it(`PUT .../code refuses '${name}' too`, async () => {
+      const r = rig();
+      await assertProblem(
+        await putCode(r, `/pets/fido:${name}`, { as: "alice" }),
+        400,
+        "invalid-input",
+      );
+      assert.deepEqual(await stored(r), []);
+    });
+  }
+});
+
+describe("code uploads in another charset are refused as the data plane refuses them (draft l.296-300)", () => {
+  const ct = "text/javascript; charset=latin1";
+  it("POST /modules: 415 invalid-input and nothing deployed", async () => {
+    const r = rig();
+    await assertProblem(await deploy(r, ROUTE, { as: "alice", ct }), 415, "invalid-input");
+    assert.deepEqual(await stored(r), []);
+  });
+  it("PUT .../code: 415 invalid-input and the code stands", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    await assertProblem(
+      await putCode(r, VERB, { as: "alice", ct, src: SRC2 }),
+      415,
+      "invalid-input",
+    );
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
+  });
+  it("utf-8 is accepted", async () => {
+    const r = rig();
+    assert.equal(
+      (await deploy(r, ROUTE, { as: "alice", ct: "text/javascript; charset=utf-8" })).status,
+      201,
+    );
+  });
+});
+
+describe("POST /v1/modules: an oversize code upload is 413 after authority (draft l.893-897)", () => {
+  const big = "x".repeat(200);
+  it("the deployer gets 413 and nothing is stored", async () => {
+    const r = rig({ maxObjectBytes: 64 });
+    await assertProblem(
+      await deploy(r, ROUTE, { as: "alice", src: big }),
+      413,
+      "payload-too-large",
+    );
+    assert.deepEqual(await stored(r), []);
+  });
+  it("a non-reader of the object at the path gets the absent answer, not 413", async () => {
+    const r = rig({ maxObjectBytes: 64 });
+    await seed(r.inner, "/animals/dogs/fido", { owner: "bob", policy: { read: ["owner"] } });
+    await deploy(r, ROUTE, { as: "alice" });
+    const got = await deploy(r, ROUTE, { as: "carol", src: big });
+    assert.equal(got.status, 404);
+  });
+  it("a reader without write gets 403, not 413", async () => {
+    const r = rig({ maxObjectBytes: 64 });
+    await deploy(r, ROUTE, { as: "alice" });
+    await assertProblem(await deploy(r, ROUTE, { as: "bob", src: big }), 403, "forbidden");
   });
 });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { ObjectStore } from "../src/index.ts";
 import { isPrivate, varyHas } from "./dataPlane.helpers.ts";
 import {
   deploy,
@@ -54,6 +55,30 @@ describe("discovery: the service object (draft Discovery)", () => {
     assert.equal(service.consistency, "conditional", "the memory ObjectStore's level, never more");
     assert.equal(typeof service.defaultCapabilities, "object");
     assert.ok(service.objectBinding === undefined || service.objectBinding === "implicit");
+  });
+
+  it('version is "0.1.0", the companion extension version restactd sends (draft l.1796)', async () => {
+    assert.equal((await doc(rig(), "alice")).service.version, "0.1.0");
+  });
+
+  it("advertises typed-values and object-policy while the ObjectStore is writable, and not when it is read-only (draft l.272-274, l.811, l.838)", async () => {
+    const on = (await doc(rig())).service.features as string[];
+    for (const t of ["typed-values", "object-policy"]) assert.ok(on.includes(t), t);
+    const ro = rig({
+      objects: (o: ObjectStore) => ({
+        consistency: o.consistency,
+        atomicConditional: o.atomicConditional,
+        getObject: o.getObject.bind(o),
+      }),
+    });
+    const off = (await doc(ro)).service.features as string[];
+    for (const t of ["typed-values", "object-policy", "data-plane"]) assert.ok(!off.includes(t), t);
+  });
+
+  it("a verb may require typed-values", async () => {
+    const r = rig();
+    const res = await deploy(r, "a:b", { as: "alice", query: "requires=typed-values" });
+    assert.equal(res.status, 201);
   });
 
   it("does not depend on the caller", async () => {

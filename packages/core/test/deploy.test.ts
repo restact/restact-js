@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ok, seed } from "./dataPlane.helpers.ts";
+import { ok, seed, snapshot } from "./dataPlane.helpers.ts";
 import {
   deploy,
   entryFor,
@@ -15,7 +15,7 @@ import {
   stored,
   VERB,
 } from "./deploy.helpers.ts";
-import { assertProblem } from "./helpers.ts";
+import { assertProblem, BASE } from "./helpers.ts";
 
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 
@@ -596,16 +596,66 @@ describe("POST /v1/modules: an oversize code upload is 413 after authority (draf
     );
     assert.deepEqual(await stored(r), []);
   });
-  it("a non-reader of the object at the path gets the absent answer, not 413", async () => {
-    const r = rig({ maxObjectBytes: 64 });
-    await seed(r.inner, "/animals/dogs/fido", { owner: "bob", policy: { read: ["owner"] } });
-    await deploy(r, ROUTE, { as: "alice" });
-    const got = await deploy(r, ROUTE, { as: "carol", src: big });
-    assert.equal(got.status, 404);
+  it("a non-reader of the object gets the answer of the same oversize replacement with no object stored (draft l.890-897)", async () => {
+    const mk = async (withObject: boolean) => {
+      const r = rig({ maxObjectBytes: 64 });
+      await deploy(r, ROUTE, { as: "alice" }); // the verb exists first
+      if (withObject)
+        await seed(r.inner, "/animals/dogs/fido", { owner: "bob", policy: { read: ["owner"] } });
+      return r;
+    };
+    const want = await snapshot(await deploy(await mk(false), ROUTE, { as: "carol", src: big }));
+    assert.notEqual(want.status, 413, "a stranger is refused before size is weighed");
+    assert.deepEqual(
+      await snapshot(await deploy(await mk(true), ROUTE, { as: "carol", src: big })),
+      want,
+    );
   });
   it("a reader without write gets 403, not 413", async () => {
     const r = rig({ maxObjectBytes: 64 });
     await deploy(r, ROUTE, { as: "alice" });
     await assertProblem(await deploy(r, ROUTE, { as: "bob", src: big }), 403, "forbidden");
+  });
+});
+
+// Draft l.969: produces is one media type, so a list or a path of three parts is invalid-input.
+describe("POST /v1/modules: produces is a single type/subtype (draft l.969)", () => {
+  for (const bad of ["a%2Fb%2Fc", "a%2Fb%2C%20c%2Fd"]) {
+    it(`refuses ${decodeURIComponent(bad)} 400 naming produces`, async () => {
+      const r = rig();
+      await refused(
+        r,
+        await deploy(r, ROUTE, { as: "alice", query: `produces=${bad}` }),
+        400,
+        "invalid-input",
+        "produces",
+      );
+    });
+  }
+});
+
+// The data plane refuses a body that is not UTF-8 as 400 invalid-input; code is text, so the same.
+describe("code that is not valid UTF-8 is refused 400 under text/javascript", () => {
+  const raw = (r: ReturnType<typeof rig>, method: string, path: string) =>
+    r.core.fetch(
+      new Request(`http://localhost${BASE}/v1${path}`, {
+        method,
+        headers: { "x-as": "alice", "content-type": JS },
+        body: new Uint8Array([0xff, 0xfe, 0xfd]),
+      }),
+      {},
+      `${BASE}/v1${path}`,
+    );
+  it("POST /modules: 400 and nothing deployed", async () => {
+    const r = rig();
+    const q = `/modules?verb=${encodeURIComponent(ROUTE)}&kind=action`;
+    await assertProblem(await raw(r, "POST", q), 400, "invalid-input");
+    assert.deepEqual(await stored(r), []);
+  });
+  it("PUT .../code: 400 and the code stands", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    await assertProblem(await raw(r, "PUT", `${VERB}/code`), 400, "invalid-input");
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
   });
 });

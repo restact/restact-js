@@ -48,9 +48,9 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 ## Host allowlist
 
 The core answers `403` (`forbidden`) to a request whose host is not in `hosts`, before it checks the base path or
-authenticates. The default is `localhost`, `127.0.0.1` and `[::1]`. Entries are lowercased, then must be a DNS name
-or an IP literal, an IPv6 literal in brackets and compressed, with no port, scheme, path, userinfo or wildcard. The port of the
-request is ignored, and matching is exact: there is no suffix match and no trailing-dot stripping. `hosts: ["*"]`
+authenticates. The default is `localhost`, `127.0.0.1` and `[::1]`. Entries are lowercased, then must be a DNS name or
+an IP literal, an IPv6 literal in brackets and compressed, with no port, scheme, path, userinfo or wildcard. The port of
+the request is ignored, and matching is exact: there is no suffix match and no trailing-dot stripping. `hosts: ["*"]`
 turns the check off, and must stand alone. `createCore` throws on an entry it cannot hold to this form.
 
 ## Cross-site requests
@@ -75,14 +75,14 @@ The provider is asked once per request and its answer never falls back to the an
 `createCore` throws when the provider's `challenge` is not a non-empty string. The principal is copied and frozen
 after validation.
 
-`bearerProvider` verifies a JWT with `jose` and needs the issuer, the audience, an algorithm allowlist (never
-`none`) and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*`
-algorithms, a `CryptoKey` only its own algorithm, and a JWK is imported once for each allowlisted algorithm, so a
-config that cannot verify an algorithm it lists fails at construction. With a JWK `key` the call returns a
-`Promise` of the provider; with a `Uint8Array` or `CryptoKey` it returns the provider. A JWKS timeout, a network
-error, a non-200 response or an invalid key set is `503`; an unknown `kid` is `401`. No `Authorization` field is the anonymous principal.
-Any field it cannot verify is a `401`: another scheme, an empty or malformed token, a repeated field, a failed
-signature, an expired token, or an `aud` that contains `restact-delegated`.
+`bearerProvider` verifies a JWT with `jose` and needs the issuer, the audience, an algorithm allowlist (never `none`)
+and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*` algorithms, a
+`CryptoKey` only its own algorithm, and a JWK is imported once for each allowlisted algorithm, so a config that cannot
+verify an algorithm it lists fails at construction. With a JWK `key` the call returns a `Promise` of the provider; with
+a `Uint8Array` or `CryptoKey` it returns the provider. A JWKS timeout, a network error, a non-200 response or an invalid
+key set is `503`; an unknown `kid` is `401`. No `Authorization` field is the anonymous principal. Any field it cannot
+verify is a `401`: another scheme, an empty or malformed token, a repeated field, a failed signature, an expired token,
+or an `aud` that contains `restact-delegated`.
 
 ## Stores
 

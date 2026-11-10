@@ -70,19 +70,23 @@ The provider is asked once per request and its answer never falls back to the an
 - A valid principal is served.
 - `refuse` is `401` with `WWW-Authenticate`: the refusal's own challenge, or the provider's.
 - A provider that throws or rejects is `503` (`unavailable`), with no detail from the error.
-- A malformed principal, or a `refuse` whose challenge is empty or not a string, is `500` (`internal`).
+- A malformed principal, a `refuse` with an unknown reason, or a `refuse` whose challenge is empty, not a string or
+  not a legal header value, is `500` (`internal`).
 
-`createCore` throws when the provider's `challenge` is not a non-empty string. The principal is copied and frozen
+`createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
+Promise (`await bearerProvider(...)` first). The principal is copied and frozen
 after validation.
 
 `bearerProvider` verifies a JWT with `jose` and needs the issuer, the audience, an algorithm allowlist (never `none`)
-and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*` algorithms, a
-`CryptoKey` only its own algorithm, and a JWK is imported once for each allowlisted algorithm, so a config that cannot
-verify an algorithm it lists fails at construction. With a JWK `key` the call returns a `Promise` of the provider; with
-a `Uint8Array` or `CryptoKey` it returns the provider. A JWKS timeout, a network error, a non-200 response or an invalid
-key set is `503`; an unknown `kid` is `401`. No `Authorization` field is the anonymous principal. Any field it cannot
-verify is a `401`: another scheme, an empty or malformed token, a repeated field, a failed signature, an expired token,
-or an `aud` that contains `restact-delegated`.
+and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*` algorithms and
+must be at least as long as the hash output (RFC 7518 §3.2: 32, 48 or 64 bytes). A `CryptoKey` must be public or secret
+with the `verify` usage and takes only its own algorithm (`Ed25519` and `Ed448` take `EdDSA`). A JWK is imported once
+for each allowlisted algorithm and checked the same way, so a config that cannot verify an algorithm it lists fails at
+construction. With `jwksUrl` or a `Uint8Array` or `CryptoKey` key the call returns the provider; with a JWK `key` it
+returns a `Promise` of it. A JWKS timeout, a network error, a non-200 response or an invalid key set is `503`; an
+unknown `kid` is `401`. No `Authorization` field is the anonymous principal. Any field it cannot verify is a `401`:
+another scheme, an empty or malformed token, a repeated field, a failed signature, an expired token, or an `aud` that
+contains `restact-delegated`.
 
 ## Stores
 

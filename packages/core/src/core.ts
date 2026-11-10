@@ -85,11 +85,10 @@ function isCrossSite(req: Request, url: URL, allowed: ReadonlySet<string>): bool
   return cross && !named;
 }
 
-// Reads every field once into a plain object, so a Proxy or getter cannot answer differently later.
 function validPrincipal(p: unknown): Principal | undefined {
   if (!p || typeof p !== "object") return undefined;
   const { sub, roles, groups, scopes, claims } = p as Record<string, unknown>;
-  // Copy first, then validate the copy: a Proxy or a hole in the source cannot change after the check.
+  // Copy first, then validate the copy: a Proxy, getter or hole in the source cannot answer differently later.
   const take = (v: unknown): string[] | undefined => {
     const c = Array.isArray(v) ? Array.from(v) : undefined;
     return c?.every((x) => typeof x === "string") ? c : undefined;
@@ -105,7 +104,6 @@ function validPrincipal(p: unknown): Principal | undefined {
     if (typeof k !== "string" || typeof v !== "string") return undefined;
     copy.set(k, v);
   }
-  // A copy, so the provider cannot change an identity after the core has validated it.
   return Object.freeze({
     sub,
     roles: Object.freeze(r),
@@ -123,9 +121,21 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
   const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
   const { principal: provider } = opts;
+  if (typeof (provider as { then?: unknown } | undefined)?.then === "function") {
+    throw new TypeError(
+      "createCore: principal is a Promise; await bearerProvider(...) before passing it",
+    );
+  }
   if (typeof provider.challenge !== "string" || provider.challenge === "") {
     throw new TypeError("createCore: the principal provider needs a non-empty challenge");
   }
+  let legal = !/[\0\r\n]/.test(provider.challenge);
+  try {
+    new Headers().set("www-authenticate", provider.challenge);
+  } catch {
+    legal = false;
+  }
+  if (!legal) throw new TypeError("createCore: the provider challenge is not a legal header value");
   // A store that cannot check and write in one step is read-only: first-writer-owns would race.
   for (const [name, store, methods] of [
     ["objects", opts.objects, ["putObject", "deleteObject"]],

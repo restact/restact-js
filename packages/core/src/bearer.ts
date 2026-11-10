@@ -23,6 +23,7 @@ export function bearerProvider(
 export function bearerProvider(
   opts: Omit<BearerOptions, "key"> & { key: JsonWebKey },
 ): Promise<PrincipalProvider>;
+export function bearerProvider(opts: BearerOptions): PrincipalProvider | Promise<PrincipalProvider>;
 export function bearerProvider(
   opts: BearerOptions,
 ): PrincipalProvider | Promise<PrincipalProvider> {
@@ -47,12 +48,11 @@ export function bearerProvider(
     return build(opts, resolver(fitKey(key as CryptoKey | Uint8Array, algorithms)), false);
   }
   return Promise.all(algorithms.map((a) => importJWK(key, a))).then(
-    (ks) =>
-      build(
-        opts,
-        resolver(new Map(algorithms.map((a, i) => [a, ks[i] as CryptoKey | Uint8Array]))),
-        false,
-      ),
+    // importJWK returns raw bytes for kty "oct" whatever alg it gets, so fit is checked on the result.
+    (ks) => {
+      const keys = algorithms.flatMap((a, i) => [...fitKey(ks[i] as CryptoKey | Uint8Array, [a])]);
+      return build(opts, resolver(new Map(keys)), false);
+    },
     (e) => {
       throw new Error(
         "bearerProvider: the JWK cannot be imported for every allowlisted algorithm",
@@ -71,8 +71,18 @@ const resolver =
 // A key that cannot verify an allowlisted algorithm is a configuration fault, found at startup.
 function fitKey(key: CryptoKey | Uint8Array, algorithms: readonly string[]): Keys {
   let ok: (a: string) => boolean;
-  if (key instanceof Uint8Array) ok = (a) => /^HS(256|384|512)$/.test(a);
-  else {
+  if (key instanceof Uint8Array) {
+    // RFC 7518 3.2: an HMAC key is at least as long as the hash output.
+    for (const a of algorithms) {
+      if (/^HS(256|384|512)$/.test(a) && key.length * 8 < Number(a.slice(2))) {
+        throw new Error(`bearerProvider: the key is too short for ${a}`);
+      }
+    }
+    ok = (a) => /^HS(256|384|512)$/.test(a);
+  } else {
+    if ((key.type !== "public" && key.type !== "secret") || !key.usages.includes("verify")) {
+      throw new Error("bearerProvider: the key cannot verify");
+    }
     const al = key.algorithm as { name: string; namedCurve?: string; hash?: { name: string } };
     const bits = al.hash?.name.slice(4);
     const want: string[] =
@@ -84,7 +94,9 @@ function fitKey(key: CryptoKey | Uint8Array, algorithms: readonly string[]): Key
             ? [`PS${bits}`]
             : al.name === "HMAC"
               ? [`HS${bits}`]
-              : ["EdDSA", al.name];
+              : al.name === "Ed25519" || al.name === "Ed448"
+                ? ["EdDSA"]
+                : [];
     ok = (a) => want.includes(a);
   }
   const bad = algorithms.find((a) => !ok(a));

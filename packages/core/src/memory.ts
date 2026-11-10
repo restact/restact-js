@@ -61,13 +61,18 @@ export function memoryStore(): {
         ),
     get: (pattern, name) => {
       const r = recs.get(key(pattern, name));
-      return r && structuredClone(r);
+      // A fresh array: structuredClone would carry a pooled Buffer's whole backing store.
+      return r && { ...structuredClone({ ...r, code: undefined }), code: new Uint8Array(r.code) };
     },
     put: (rec, ifVersion) => {
       const k = key(rec.pattern, rec.name);
       if ((recs.get(k)?.version ?? null) !== ifVersion) return false;
       const version = nextVersion();
-      recs.set(k, { ...structuredClone(rec), version });
+      recs.set(k, {
+        ...structuredClone({ ...rec, code: undefined }),
+        code: new Uint8Array(rec.code),
+        version,
+      });
       return version;
     },
     delete: (pattern, name, ifVersion) => {

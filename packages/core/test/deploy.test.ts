@@ -1,0 +1,512 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { ok } from "./dataPlane.helpers.ts";
+import {
+  deploy,
+  entryFor,
+  JS,
+  member,
+  policyOf,
+  putCode,
+  ROUTE,
+  rig,
+  SRC,
+  SRC2,
+  stored,
+  VERB,
+} from "./deploy.helpers.ts";
+import { assertProblem } from "./helpers.ts";
+
+const dec = (b: Uint8Array) => new TextDecoder().decode(b);
+
+// A refused deploy: the problem, the parameter it names, and an empty registry afterwards.
+async function refused(
+  r: ReturnType<typeof rig>,
+  res: Response,
+  status: number,
+  code: string,
+  param?: string,
+) {
+  const b = await assertProblem(res, status, code);
+  if (param) {
+    assert.match(String(b.detail), new RegExp(param), "the detail names the parameter");
+    const errs = b.errors as { source?: { parameter?: string } }[] | undefined;
+    // draft l.969: the refusal SHOULD carry errors[].source.parameter
+    assert.ok(
+      Array.isArray(errs) && errs.some((e) => e.source?.parameter === param),
+      `errors[].source.parameter names ${param}`,
+    );
+  }
+  assert.deepEqual(await stored(r), [], "nothing was deployed");
+}
+
+describe("POST /v1/modules: creating a verb (draft Verb declaration)", () => {
+  it("creates the verb with 201, the deployer its owner, and the source retained", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, { as: "alice" });
+    assert.equal(res.status, 201);
+    const [rec, ...rest] = await stored(r);
+    assert.equal(rest.length, 0);
+    assert.equal(rec?.owner, "alice");
+    assert.equal(dec(rec?.code as Uint8Array), SRC);
+    assert.equal((await policyOf(r, VERB)).owner, "alice");
+  });
+
+  it("accepts the unbound root verb, a {id} wildcard pattern and a name that merely starts with 'on'", async () => {
+    const r = rig();
+    for (const route of [
+      ":rootping",
+      "pets/{id}:feed",
+      "pets/fido:onboardUser",
+      "pets/fido:once",
+    ]) {
+      const res = await deploy(r, route, { as: "alice" });
+      assert.equal(res.status, 201, route);
+    }
+    assert.equal((await stored(r)).length, 4);
+  });
+
+  it("two creates racing for one route give one owner and one 403 (verb seizure)", async () => {
+    const r = rig();
+    const [a, b] = await Promise.all([
+      deploy(r, ROUTE, { as: "alice", src: SRC }),
+      deploy(r, ROUTE, { as: "bob", src: SRC2 }),
+    ]);
+    const statuses = [a.status, b.status].sort();
+    assert.deepEqual(statuses, [201, 403]);
+    const winner = a.status === 201 ? "alice" : "bob";
+    const [rec] = await stored(r);
+    assert.equal(rec?.owner, winner);
+    assert.equal(dec(rec?.code as Uint8Array), winner === "alice" ? SRC : SRC2);
+  });
+
+  it("answers 409 conflict, and stores nothing, when every compare-and-swap is lost", async () => {
+    const r = rig({ verbs: (v) => ({ ...v, put: () => false }) });
+    await assertProblem(await deploy(r, ROUTE, { as: "alice" }), 409, "conflict");
+    assert.deepEqual(await stored(r), []);
+  });
+
+  it("fails closed with 503 when the registry fails, on the read and on the write", async () => {
+    const boom = () => {
+      throw new Error("backend down");
+    };
+    const onGet = rig({ verbs: (v) => ({ ...v, get: boom }) });
+    await assertProblem(await deploy(onGet, ROUTE, { as: "alice" }), 503, "unavailable");
+    assert.deepEqual(await stored(onGet), []);
+    const onPut = rig({ verbs: (v) => ({ ...v, put: boom }) });
+    await assertProblem(await deploy(onPut, ROUTE, { as: "alice" }), 503, "unavailable");
+  });
+});
+
+describe("POST /v1/modules: who may deploy", () => {
+  it("refuses the anonymous principal 401 on a configured server, before any registry call", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE);
+    await assertProblem(res, 401, "unauthorized");
+    assert.ok(res.headers.get("www-authenticate"), "a 401 carries a challenge");
+    assert.equal(r.verbs.calls.length, 0, "draft l.1380: refused before the registry is touched");
+    assert.deepEqual(await stored(r), []);
+    // the spy works: an authorized deploy reaches the registry
+    assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+    assert.ok(r.verbs.calls.includes("put"));
+  });
+
+  it("lets the anonymous principal deploy, and replace, on a server with no authentication (draft l.1375)", async () => {
+    const r = rig({ configured: false });
+    assert.equal((await deploy(r, ROUTE)).status, 201);
+    assert.ok(ok(await deploy(r, ROUTE, { src: SRC2 })));
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC2);
+  });
+
+  it("refuses another caller's replacement 403 and leaves code and owner alone", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    const res = await deploy(r, ROUTE, { as: "bob", src: "evil" });
+    await assertProblem(res, 403, "forbidden");
+    const [rec] = await stored(r);
+    assert.equal(rec?.owner, "alice");
+    assert.equal(dec(rec?.code as Uint8Array), SRC);
+  });
+
+  it("refuses an anonymous replacement 401 on a configured server", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    await assertProblem(await deploy(r, ROUTE, { src: "evil" }), 401, "unauthorized");
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
+  });
+});
+
+describe("POST /v1/modules: born policy (draft Born policy, simple profile)", () => {
+  it("is read public, execute public, write owner, the owner the deployer", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    const p = await policyOf(r, VERB, null);
+    assert.equal(p.status, 200, "read: public lets anyone read the policy");
+    assert.equal(p.owner, "alice");
+    assert.deepEqual(p.read, ["public"]);
+    assert.deepEqual(p.execute, ["public"]);
+    assert.deepEqual(p.write, ["owner"]);
+  });
+
+  it("exec=owner sets the execute action alone", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice", query: "exec=owner" });
+    const p = await policyOf(r, VERB);
+    assert.deepEqual(p.execute, ["owner"]);
+    assert.deepEqual(p.read, ["public"]);
+    assert.deepEqual(p.write, ["owner"]);
+  });
+});
+
+describe("POST /v1/modules: replacement (draft Replacement, Ownership is fixed)", () => {
+  it("by the owner replaces the code and keeps the owner and the policy", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    await r.call("PUT", `${VERB}/policy`, {
+      as: "alice",
+      body: { read: ["sub:bob"], execute: ["sub:bob"], write: ["owner"] },
+    });
+    const before = await policyOf(r, VERB);
+    assert.deepEqual(before.read, ["sub:bob"], "the policy write took");
+    const res = await deploy(r, ROUTE, { as: "alice", kind: "function", src: SRC2 });
+    assert.ok(ok(res));
+    const after = await policyOf(r, VERB);
+    assert.deepEqual(after, before, "a redeploy never re-opens the verb to the default policy");
+    assert.equal(after.owner, "alice");
+    const [rec] = await stored(r);
+    assert.equal(dec(rec?.code as Uint8Array), SRC2);
+    assert.equal(member(await entryFor(r, ROUTE, "alice"), "kind"), "function", "re-declared");
+  });
+
+  it("by a write-grantee replaces the code but cannot change the owner or the policy", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    await r.call("PUT", `${VERB}/policy`, {
+      as: "alice",
+      body: { write: ["sub:bob"], execute: ["owner"] },
+    });
+    const before = await policyOf(r, VERB);
+    // `exec` is a policy declaration; bob lacks manage, so it must not land (draft l.1060-1068)
+    await deploy(r, ROUTE, { as: "bob", src: SRC2, query: "exec=public" });
+    const after = await policyOf(r, VERB);
+    assert.equal(after.owner, "alice");
+    assert.deepEqual(after.execute, before.execute);
+    assert.deepEqual(after.write, before.write);
+  });
+
+  it("is authorized against the existing verb's write action, as PUT .../code is", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    const viaPut = await putCode(r, VERB, { as: "bob", src: "evil" });
+    const viaPost = await deploy(r, ROUTE, { as: "bob", src: "evil" });
+    assert.equal(viaPut.status, 403);
+    assert.equal(viaPost.status, 403);
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
+  });
+});
+
+describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
+  for (const [name, query] of [
+    ["an unknown name", "frobnicate=1"],
+    ["a wrongly cased known name", "Kind=function"],
+    ["a misspelt known name", "wallms=1000"],
+    ["a name the percent-decoder reveals", "frob%6Eicate=1"],
+    // verb-schemas is optional and not advertised, so its parameters are unrecognized (draft l.1040)
+    ["input_schema, which the core does not implement", "input_schema=%7B%7D"],
+  ] as const) {
+    it(`refuses ${name} 400 invalid-input, names it, and deploys nothing`, async () => {
+      const r = rig();
+      const param = decodeURIComponent(query.split("=")[0] as string);
+      await refused(r, await deploy(r, ROUTE, { as: "alice", query }), 400, "invalid-input", param);
+    });
+  }
+
+  it("a recognized control deploys, so the refusals above are about the parameter", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, {
+      as: "alice",
+      query: "wall_ms=5000&mem_mb=8&exec=public&produces=application%2Fjson&lang=text%2Fjavascript",
+    });
+    assert.equal(res.status, 201);
+  });
+
+  it("refuses fuel 501 unsupported-feature naming it, deploys nothing, and does not 400 it (restact#97)", async () => {
+    const r = rig();
+    // the core sets no per-verb compute limit; draft l.980
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", query: "fuel=1000" }),
+      501,
+      "unsupported-feature",
+      "fuel",
+    );
+  });
+
+  it("a refused fuel on a replacement leaves the existing verb as it was", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    const res = await deploy(r, ROUTE, { as: "alice", src: SRC2, query: "fuel=1000" });
+    await assertProblem(res, 501, "unsupported-feature");
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
+  });
+
+  it("refuses a missing or invalid verb and kind 400, naming the parameter", async () => {
+    const r = rig();
+    const noVerb = await r.call("POST", "/modules?kind=action", {
+      as: "alice",
+      body: SRC,
+      headers: { "content-type": JS },
+    });
+    await refused(r, noVerb, 400, "invalid-input", "verb");
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", kind: "widget" }),
+      400,
+      "invalid-input",
+      "kind",
+    );
+  });
+
+  for (const [param, bad] of [
+    ["wall_ms", "abc"],
+    ["wall_ms", "-1"],
+    ["wall_ms", "0"],
+    ["mem_mb", "abc"],
+    ["mem_mb", "0"],
+  ] as const) {
+    it(`refuses ${param}=${bad} 400 naming the parameter`, async () => {
+      const r = rig();
+      await refused(
+        r,
+        await deploy(r, ROUTE, { as: "alice", query: `${param}=${bad}` }),
+        400,
+        "invalid-input",
+        param,
+      );
+    });
+  }
+
+  it("reflects declared limits in the discovery entry, and advertises no compute limit", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice", query: "wall_ms=5000&mem_mb=8" });
+    const caps = member(await entryFor(r, ROUTE, "alice"), "capabilities") as Record<
+      string,
+      unknown
+    >;
+    assert.equal(caps.maxDurationSeconds, 5);
+    assert.equal(caps.maxMemoryBytes, 8 * 1024 * 1024);
+    // draft l.1137: absent when the server enforces no per-verb compute limit
+    assert.equal("maxComputeUnits" in caps, false);
+  });
+});
+
+describe("POST /v1/modules: requires (draft Required features)", () => {
+  it("reflects an advertised token in the discovery entry and meta, and omits the member when none", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice", query: "requires=code-management" });
+    assert.deepEqual(member(await entryFor(r, ROUTE, "alice"), "requiresFeatures"), [
+      "code-management",
+    ]);
+    const meta = (await (await r.call("GET", `${VERB}/meta`, { as: "alice" })).json()) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(member(meta, "requiresFeatures"), ["code-management"]);
+    await deploy(r, "pets/fido:plain", { as: "alice", query: "requires=" });
+    assert.equal(
+      member(await entryFor(r, "pets/fido:plain", "alice"), "requiresFeatures"),
+      undefined,
+      "an empty value declares none and the member is absent, never []",
+    );
+  });
+
+  for (const bad of ["a,,b", ",a", "a,", ",", "data%20plane", "a%3Bb", "%22a%22"]) {
+    it(`refuses the malformed list ${JSON.stringify(decodeURIComponent(bad))} 400 and deploys nothing`, async () => {
+      const r = rig();
+      // checked before the advertised-token test, so an unknown token inside is still 400
+      await refused(
+        r,
+        await deploy(r, ROUTE, { as: "alice", query: `requires=${bad}` }),
+        400,
+        "invalid-input",
+      );
+    });
+  }
+
+  it("refuses a token the core does not advertise 501 unsupported-feature, naming it", async () => {
+    const r = rig();
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", query: "requires=code-management,x-no-such-feature" }),
+      501,
+      "unsupported-feature",
+    );
+    const b = await (
+      await deploy(r, ROUTE, { as: "alice", query: "requires=x-no-such-feature" })
+    ).json();
+    assert.match(String((b as { detail?: string }).detail), /x-no-such-feature/);
+  });
+
+  it("refuses composition 501 while it is unadvertised (plan §3, until T5)", async () => {
+    const r = rig();
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", query: "requires=composition" }),
+      501,
+      "unsupported-feature",
+    );
+  });
+
+  it("PUT .../code preserves the list and the description, a profile deploy re-declares them", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, {
+      as: "alice",
+      query: "requires=code-management&description=Says%20woof",
+    });
+    assert.ok(ok(await putCode(r, VERB, { as: "alice", src: SRC2 })));
+    const kept = await entryFor(r, ROUTE, "alice");
+    assert.deepEqual(member(kept, "requiresFeatures"), ["code-management"]);
+    assert.equal(member(kept, "description"), "Says woof", "verbatim");
+    assert.ok(ok(await deploy(r, ROUTE, { as: "alice" })));
+    const redeclared = await entryFor(r, ROUTE, "alice");
+    assert.equal(member(redeclared, "requiresFeatures"), undefined);
+    assert.equal(member(redeclared, "description"), undefined);
+  });
+});
+
+describe("POST /v1/modules: the call graph (composition is unadvertised until T5)", () => {
+  // Draft l.289-291 and plan §3: refuse what you cannot satisfy, 501. NOTE ADR 0005/0007 say 400 here.
+  it("refuses a non-empty `calls` 501 unsupported-feature, naming it, and deploys nothing", async () => {
+    const r = rig();
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", query: "calls=pets%2Ffido:speak" }),
+      501,
+      "unsupported-feature",
+      "calls",
+    );
+  });
+
+  it("an empty `calls` declares no graph and deploys", async () => {
+    const r = rig();
+    assert.equal((await deploy(r, ROUTE, { as: "alice", query: "calls=" })).status, 201);
+  });
+});
+
+describe("POST /v1/modules: the route grammar and reserved names (draft l.512-617)", () => {
+  for (const route of [
+    "animals/dogs", // no verb
+    "animals/dogs:", // empty verb
+    "pets/fido:Noise", // not lalpha *(ALPHA/DIGIT)
+    "pets/fido:no-ise",
+    "pets/fido:no_ise",
+    "pets/fido:9lives",
+    "pets/fido:",
+    "@internal/x:noise", // `@` is reserved
+    "pets/@x:noise",
+    "pets/./x:noise",
+    "pets/../x:noise",
+    "pets//x:noise", // an empty segment
+    "pets/{x}:noise", // only the literal {id} is a wildcard
+    "",
+  ]) {
+    it(`refuses the route ${JSON.stringify(route)} 400 invalid-input and deploys nothing`, async () => {
+      const r = rig();
+      await refused(r, await deploy(r, route, { as: "alice" }), 400, "invalid-input");
+    });
+  }
+
+  // "get"/"list" are functions, the other accessor names actions (l.597-604): the wrong kind is refused
+  // whether or not the core implements accessors, so these pin no Objects-draft behaviour.
+  for (const [name, kind] of [
+    ["get", "action"],
+    ["list", "action"],
+    ["set", "function"],
+    ["create", "function"],
+    ["update", "function"],
+    ["delete", "function"],
+    ["onCreate", "function"],
+    ["onChange", "function"],
+    ["onDelete", "function"],
+    ["onEnter", "function"], // any on + uppercase is a lifecycle hook name
+  ]) {
+    it(`refuses the reserved name '${name}' as a ${kind} with 400 invalid-input`, async () => {
+      const r = rig();
+      await refused(
+        r,
+        await deploy(r, `pets/fido:${name}`, { as: "alice", kind }),
+        400,
+        "invalid-input",
+      );
+    });
+  }
+});
+
+describe("source languages and application/wasm (draft Verb code)", () => {
+  it("refuses a language it does not support 415 unsupported-language and deploys nothing", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, { as: "alice", ct: "text/x-python", src: "print(1)" });
+    await assertProblem(res, 415, "unsupported-language");
+    assert.deepEqual(await stored(r), []);
+  });
+
+  it("PUT .../code refuses an unsupported language alike, and the existing code stands", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    const res = await putCode(r, VERB, { as: "alice", ct: "text/x-python", src: "print(1)" });
+    await assertProblem(res, 415, "unsupported-language");
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
+  });
+
+  // READING: until #27 lands the core cannot validate a component, and draft l.296-300 says to refuse what
+  // it cannot satisfy, so application/wasm is 501 unsupported-feature, never accepted unvalidated (a
+  // component is native code once compiled) and never mislabelled as an unsupported source language.
+  // #27 replaces this test with 403 disallowed-import, 400 invalid-component and a real deploy.
+  it("answers application/wasm 501 unsupported-feature until #27, deploying nothing", async () => {
+    const r = rig();
+    const wasm = "\0asm\x0d\0\x01\0";
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", ct: "application/wasm", src: wasm }),
+      501,
+      "unsupported-feature",
+    );
+    await assertProblem(
+      await putCode(r, VERB, { as: "alice", ct: "application/wasm", src: wasm }),
+      501,
+      "unsupported-feature",
+    );
+    assert.deepEqual(await stored(r), []);
+  });
+});
+
+describe("a read-only VerbStore (ADR 0005)", () => {
+  const readOnly = (v: import("../src/index.ts").VerbStore) => ({
+    atomicConditional: true,
+    list: v.list.bind(v),
+    get: v.get.bind(v),
+  });
+
+  it("answers deploy and property writes 405 with Allow, without calling the registry", async () => {
+    const r = rig({ verbs: readOnly });
+    for (const res of [
+      await deploy(r, ROUTE, { as: "alice" }),
+      await putCode(r, VERB, { as: "alice" }),
+      await r.call("PUT", `${VERB}/policy`, { as: "alice", body: { read: "public" } }),
+      await r.call("DELETE", `${VERB}/code`, { as: "alice" }),
+    ]) {
+      await assertProblem(res, 405, "method-not-allowed");
+      assert.ok(res.headers.get("allow"), "405 carries Allow");
+    }
+    assert.equal(r.verbs.calls.length, 0);
+  });
+});
+
+describe("the stored source", () => {
+  it("the replaced code is what the registry holds, byte for byte (non-ASCII included)", async () => {
+    const r = rig();
+    const src = "export default () => 'wüf \u{1F415}'";
+    await deploy(r, ROUTE, { as: "alice", src });
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), src);
+  });
+});

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
-import { etagOf, ok, PATH, rig, seed } from "./dataPlane.helpers.ts";
+import { bodyOf, etagOf, ok, PATH, rig, seed } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
 // ADR 0005's five-step write order, observed through the calls the store receives.
@@ -38,16 +38,16 @@ describe("order of store calls on a write", () => {
   });
 
   it("a 403 or a failed precondition ends before the write, and the size check reads nothing", async () => {
-    const r = rig();
+    const r = rig({ maxObjectBytes: 1024 });
     await seed(r.inner, PATH);
     await r.call("PUT", PATH, { as: "bob", body: { n: 2 } });
     assert.deepEqual(r.spy.calls, ["getAccess"]);
     r.spy.calls.length = 0;
-    const big = `{"s":"${"x".repeat(64 * 1024 * 1024)}"}`;
+    const big = bodyOf(1025);
     await assertProblem(
       await r.call("PUT", PATH, { as: "alice", body: big }),
       413,
-      "payload-too-large",
+      "object-too-large",
     );
     assert.deepEqual(
       r.spy.calls,

@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { etagOf, isPrivate, ok, PATH, rig, seed, snapshot, varyHas } from "./dataPlane.helpers.ts";
+import {
+  bodyOf,
+  etagOf,
+  isPrivate,
+  ok,
+  PATH,
+  rig,
+  seed,
+  snapshot,
+  varyHas,
+} from "./dataPlane.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 
 const members = { name: "Fido", age: 3, tags: ["a", "b"] };
@@ -15,7 +25,8 @@ describe("GET, HEAD", () => {
     assert.deepEqual(await res.json(), members);
     const tag = res.headers.get("etag") ?? "";
     assert.doesNotMatch(tag, /^W\//, "strong");
-    // shortcut: the digest encoding (lowercase hex) is not fixed by the draft; see the report.
+    // lowercase hex SHA-256 of the RFC 8785 form, quoted (orchestrator ruling)
+    assert.match(tag, /^"[0-9a-f]{64}"$/);
     assert.equal(tag, etagOf(members));
   });
 
@@ -70,12 +81,6 @@ describe("GET, HEAD", () => {
 
 describe("caching fields on caller-dependent answers (ADR 0006)", () => {
   const idf = ["authorization", "cookie"];
-  const private_ = async (policy: Record<string, unknown>, who: string) => {
-    const r = rig({ identityFields: idf });
-    await seed(r.inner, PATH, { policy });
-    return r.call("GET", PATH, { as: who });
-  };
-
   for (const m of ["GET", "HEAD"]) {
     it(`${m} of an object only some principals may read is private and varies on the identity fields`, async () => {
       const r = rig({ identityFields: idf });
@@ -87,13 +92,6 @@ describe("caching fields on caller-dependent answers (ADR 0006)", () => {
         assert.ok(varyHas(res, f), `vary: ${res.headers.get("vary")}`);
     });
   }
-
-  it("a deny rule beside public counts as caller-dependent", async () => {
-    const res = await private_({ read: ["public"], deny: { read: ["sub:bob"] } }, "alice");
-    assert.equal(res.status, 200);
-    assert.ok(isPrivate(res));
-    assert.ok(varyHas(res, "authorization"));
-  });
 
   const four04: [string, string, string, unknown?][] = [
     ["GET of an absent path", "GET", "/nope"],
@@ -122,7 +120,7 @@ describe("PUT: create, replace, ownership", () => {
   it("creates with the caller as owner, returns the new ETag, and stores the members", async () => {
     const r = rig();
     const res = await r.call("PUT", PATH, { as: "alice", body: members });
-    assert.ok(ok(res), `status ${res.status}`);
+    assert.equal(res.status, 201);
     assert.equal(res.headers.get("etag"), etagOf(members));
     const got = await r.inner.getObject(PATH);
     assert.equal(got?.owner, "alice");
@@ -158,7 +156,8 @@ describe("PUT: create, replace, ownership", () => {
     });
     const v = await seed(r.inner, PATH, { owner: "alice", policy: { write: ["public"] } });
     const res = await r.call("PUT", PATH, { as: "bob", body: { n: 9 } });
-    assert.ok(ok(res), `status ${res.status}`);
+    assert.equal(res.status, 200, "a replace is 200, not 201");
+    assert.equal(res.headers.get("etag"), etagOf({ n: 9 }));
     assert.deepEqual(seen, [v]);
     const got = await r.inner.getObject(PATH);
     assert.equal(got?.owner, "alice", "first writer owns, whoever writes later");
@@ -230,6 +229,8 @@ describe("$policy and $owner on PUT", () => {
       { read: [42] },
       "public",
       { read: ["readers:a/b"] },
+      { read: ["prop:a=b"] }, // not a matcher of the simple profile
+      { read: ["public"], deny: { read: ["sub:bob"] } }, // deny rules: see policy.test.ts
     ]) {
       const r = rig();
       await assertProblem(
@@ -337,16 +338,29 @@ describe("representation refusals (nothing written, no store call)", () => {
     assert.deepEqual(await (await r.call("GET", PATH)).json(), { s });
   });
 
-  it("a body over the size cap is 413 payload-too-large and nothing is written", async () => {
-    // shortcut: no cap is named in ADR 0003-0006 or the draft; 64 MiB is above any plausible one (see report).
-    const r = rig();
-    const big = `{"s":"${"x".repeat(64 * 1024 * 1024)}"}`;
+  it("object data over the per-object cap is 413 object-too-large and nothing is written", async () => {
+    const r = rig({ maxObjectBytes: 1024 });
     await assertProblem(
-      await r.call("PUT", PATH, { as: "alice", body: big }),
+      await r.call("PUT", PATH, { as: "alice", body: bodyOf(1025) }),
       413,
-      "payload-too-large",
+      "object-too-large",
     );
     assert.ok(!r.spy.calls.includes("putObject"));
+    assert.equal(await r.inner.getObject(PATH), undefined);
+  });
+
+  it("data exactly at the cap is accepted", async () => {
+    const r = rig({ maxObjectBytes: 1024 });
+    assert.equal((await r.call("PUT", PATH, { as: "alice", body: bodyOf(1024) })).status, 201);
+  });
+
+  it("the default cap is 1 MiB", async () => {
+    const r = rig();
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "alice", body: bodyOf(1024 * 1024 + 1) }),
+      413,
+      "object-too-large",
+    );
     assert.equal(await r.inner.getObject(PATH), undefined);
   });
 });
@@ -451,7 +465,9 @@ describe("DELETE", () => {
       }),
     });
     const v = await seed(r.inner, PATH);
-    assert.ok(ok(await r.call("DELETE", PATH, { as: "alice" })));
+    const del = await r.call("DELETE", PATH, { as: "alice" });
+    assert.equal(del.status, 204);
+    assert.equal(await del.text(), "");
     assert.deepEqual(seen, [v]);
     assert.equal(await r.inner.getObject(PATH), undefined);
     await assertProblem(await r.call("GET", PATH, { as: "alice" }), 404, "not-found");
@@ -516,6 +532,10 @@ describe("object path grammar is refused 400 before any store call", () => {
     "/pets/@internal",
     "/@x",
     "/pets/@a/fido",
+    // fail closed: a segment that begins with @ after percent-decoding
+    "/pets/%40x",
+    "/%40x",
+    "/pets/%40a/fido",
     "/pets/%2e",
     "/pets/%2E%2e/x",
     "/pets/.%2E/x",

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isPrivate, PATH, rig, seed, snapshot, varyHas } from "./dataPlane.helpers.ts";
+import { bodyOf, isPrivate, PATH, rig, seed, snapshot, varyHas } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
 // §non-reader: a caller who may not read gets, to the byte, what the same request gets at a path that
@@ -18,16 +18,11 @@ const hidden = [
     members: { big: "x".repeat(50_000), list: [1, 2, 3] },
     policy: { read: ["sub:zed"], write: ["public"], delete: ["public"] },
   },
-  // denied by a deny rule, though an allow matches (deny shape: see policy.test.ts)
+  // a non-public read the caller does not match, with a public write: only read decides the answer
   {
     owner: "alice",
     members: { n: 1 },
-    policy: {
-      read: ["public"],
-      write: ["public"],
-      delete: ["public"],
-      deny: { read: ["sub:bob"] },
-    },
+    policy: { read: ["role:x"], write: ["public"], delete: ["public"] },
   },
 ];
 
@@ -102,11 +97,14 @@ describe("a non-reader's answer equals the absent-path answer", () => {
   });
 
   it("an oversized body gets the absent path's answer, whatever is stored", async () => {
-    const big = `{"s":"${"x".repeat(64 * 1024 * 1024)}"}`;
-    const withObj = rig();
+    const big = bodyOf(1025);
+    const withObj = rig({ maxObjectBytes: 1024 });
     await seed(withObj.inner, PATH, hidden[0] as never);
     const a = await snapshot(await withObj.call("PUT", PATH, { as: "bob", body: big }));
-    const b = await snapshot(await rig().call("PUT", PATH, { as: "bob", body: big }));
+    const b = await snapshot(
+      await rig({ maxObjectBytes: 1024 }).call("PUT", PATH, { as: "bob", body: big }),
+    );
+    assert.equal(a.status, 413);
     assert.deepEqual(a, b);
   });
 

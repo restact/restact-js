@@ -32,6 +32,9 @@ function principalFor(who: string | null): Principal {
   };
 }
 
+// A body of exactly `n` bytes: the 8 bytes of JSON framing plus padding.
+export const bodyOf = (n: number) => `{"s":"${"x".repeat(n - 8)}"}`;
+
 export const PATH = "/pets/fido";
 
 export type CallInit = {
@@ -47,6 +50,7 @@ export function rig(
     objects?: (inner: ObjectStore) => ObjectStore;
     configured?: boolean;
     identityFields?: string[];
+    maxObjectBytes?: number;
   } = {},
 ) {
   const m = memoryStore();
@@ -64,6 +68,8 @@ export function rig(
     verbs,
     artifacts: m.artifacts,
     principal: provider,
+    // spread: the option is new, so it is not an excess-property error before the core declares it
+    ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
   });
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
     const target = `${BASE}/v1${path}`;

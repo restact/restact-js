@@ -88,43 +88,33 @@ describe("policy matchers on read", () => {
   });
 });
 
-describe("deny rules", () => {
-  // shortcut: the stored shape of a deny rule is not fixed by ADR 0005/0006 or the draft (spec question);
-  // this one constant is the only place the tests assume it, `deny` mirroring the allow members.
-  const deny = (d: P) => ({ deny: d });
-
-  it("deny beats an allow that also matches", async () => {
-    const p = { read: ["public"], ...deny({ read: ["role:banned"] }) };
-    assert.equal((await readAs(p, { sub: "x", roles: ["banned"] })).status, 404);
-    assert.equal(
-      (await readAs(p, "bob")).status,
-      200,
-      "a deny that does not match changes nothing",
-    );
-  });
-
-  it("deny beats the owner allow", async () => {
-    const p = { read: ["owner"], ...deny({ read: ["sub:alice"] }) };
-    assert.equal((await readAs(p, "alice")).status, 404);
-  });
-
-  it("a deny on write leaves read alone: the denied caller gets 403, not the non-reader answer", async () => {
-    const r = rig();
-    await seed(r.inner, PATH, {
-      policy: { read: ["public"], write: ["public"], ...deny({ write: ["sub:bob"] }) },
+describe("deny rules are outside the simple profile", () => {
+  // The core does not advertise policy-deny-rules (§authz): a $policy with one is refused, nothing stored.
+  for (const [name, policy] of [
+    ["a deny member", { read: ["public"], deny: { read: ["sub:bob"] } }],
+    ["a deny member that is a list", { read: ["public"], deny: ["sub:bob"] }],
+    ["any other member outside the profile", { read: ["public"], extra: 1 }],
+  ] as [string, P][]) {
+    it(`PUT with ${name} is 400 invalid-input and stores nothing`, async () => {
+      const r = rig();
+      const res = await r.call("PUT", PATH, { as: "alice", body: { n: 1, $policy: policy } });
+      await assertProblem(res, 400, "invalid-input");
+      assert.deepEqual(r.spy.calls, []);
+      assert.equal(await r.inner.getObject(PATH), undefined);
     });
-    const res = await r.call("PUT", PATH, { as: "bob", body: { n: 2 } });
-    await assertProblem(res, 403, "forbidden");
-    assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 });
-  });
+  }
 
-  it("a deny on delete beats a public delete allow", async () => {
+  it("a refused $policy on an existing object leaves the object and its policy as they were", async () => {
     const r = rig();
-    await seed(r.inner, PATH, {
-      policy: { read: ["public"], delete: ["public"], ...deny({ delete: ["sub:bob"] }) },
+    await seed(r.inner, PATH, { policy: { read: ["owner"] } });
+    const res = await r.call("PUT", PATH, {
+      as: "alice",
+      body: { n: 2, $policy: { read: ["public"], deny: { read: ["sub:bob"] } } },
     });
-    await assertProblem(await r.call("DELETE", PATH, { as: "bob" }), 403, "forbidden");
-    assert.ok(await r.inner.getObject(PATH));
+    await assertProblem(res, 400, "invalid-input");
+    const got = await r.inner.getObject(PATH);
+    assert.deepEqual(got?.members, { n: 1 });
+    assert.deepEqual(got?.policy, { read: ["owner"] });
   });
 });
 
@@ -133,7 +123,11 @@ describe("policy errors fail closed with 503", () => {
   const bad: [string, P][] = [
     ["unknown matcher in an allow rule", { read: ["bogus:x"] }],
     ["unknown matcher beside a matching one", { read: ["public", "bogus:x"] }],
-    ["unknown matcher in a deny rule", { read: ["public"], deny: { read: ["bogus:x"] } }],
+    // The whole stored policy is parsed up front, so a bad field fails even an action that does not read it.
+    ["unknown matcher in write, read by GET", { read: ["public"], write: ["bogus:x"] }],
+    ["unknown matcher in delete, read by GET", { read: ["public"], delete: ["bogus:x"] }],
+    // prop: is not a matcher of the simple profile
+    ["prop: matcher", { read: ["prop:a=b"] }],
     ["a non-string matcher", { read: [42] }],
     ["a matcher object", { read: [{ a: 1 }] }],
     ["a read that is not a list or token", { read: { a: 1 } }],

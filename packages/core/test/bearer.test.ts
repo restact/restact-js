@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { generateKeyPair, SignJWT } from "jose";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { after, describe, it } from "node:test";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { bearerProvider } from "../src/bearer.ts";
 import { assertProblem, DISCOVERY, get, makeCore } from "./helpers.ts";
 
@@ -138,6 +140,7 @@ describe("bearerProvider credentials", () => {
       .sign(secret);
     const out = await auth()(withAuth(`Bearer ${t}`));
     assert.ok("principal" in out);
+    assert.equal(out.principal.claims.get("__proto__"), "x");
     assert.equal(out.principal.claims.has("constructor"), true);
     assert.equal(out.principal.claims.has("toString"), false);
   });
@@ -326,5 +329,186 @@ describe("bearerProvider through the core", () => {
   it("no Authorization is served as anonymous", async () => {
     const core = makeCore({ principal: bearerProvider(opts) });
     assert.equal((await core.fetch(get(DISCOVERY), {})).status, 200);
+  });
+});
+
+// A sync throw and a rejected promise are both "a construction error"; the key import may be async.
+const refusesConstruction = (o: object) =>
+  assert.rejects(async () => {
+    await bearerProvider(o as never);
+  });
+const base = { issuer: ISS, audience: AUD } as const;
+const sign = (alg: string, key: CryptoKey | Uint8Array, kid?: string) =>
+  new SignJWT({})
+    .setProtectedHeader(kid ? { alg, kid } : { alg })
+    .setIssuer(ISS)
+    .setAudience(AUD)
+    .setSubject("alice")
+    .setExpirationTime("5m")
+    .sign(key);
+
+describe("bearerProvider key and algorithm fit", () => {
+  it("a byte key with a non-HS algorithm in the allowlist is a construction error", async () => {
+    await refusesConstruction({ ...base, algorithms: ["HS256", "ES256"], key: secret });
+    await refusesConstruction({ ...base, algorithms: ["ES256"], key: secret });
+  });
+
+  it("a CryptoKey with an allowlisted algorithm other than its own is a construction error", async () => {
+    const { publicKey } = await generateKeyPair("ES256");
+    await refusesConstruction({ ...base, algorithms: ["ES256", "ES384"], key: publicKey });
+    await refusesConstruction({ ...base, algorithms: ["RS256"], key: publicKey });
+  });
+
+  it("a JWK that cannot be imported for every allowlisted algorithm is a construction error", async () => {
+    const { publicKey } = await generateKeyPair("RS256");
+    await refusesConstruction({
+      ...base,
+      algorithms: ["RS256", "ES256"],
+      key: await exportJWK(publicKey),
+    });
+  });
+
+  it("key and jwksUrl together are a construction error", async () => {
+    await refusesConstruction({
+      ...base,
+      algorithms: ["HS256"],
+      key: secret,
+      jwksUrl: new URL("http://127.0.0.1:1/jwks"),
+    });
+  });
+
+  it("an RSA JWK with RS256 and PS256 verifies a PS256 token and an RS256 token", async () => {
+    const { publicKey, privateKey } = await generateKeyPair("PS256");
+    const { privateKey: rs } = await generateKeyPair("RS256");
+    const jwk = await exportJWK(publicKey);
+    const p = await bearerProvider({ ...base, algorithms: ["RS256", "PS256"], key: jwk });
+    const core = makeCore({ principal: p });
+    const ps = await core.fetch(withAuth(`Bearer ${await sign("PS256", privateKey)}`), {});
+    assert.equal(ps.status, 200, "an allowlisted alg must verify, not 503");
+    // A different RSA key under RS256 is a bad signature: 401, still never 503.
+    const other = await core.fetch(withAuth(`Bearer ${await sign("RS256", rs)}`), {});
+    await assertProblem(other, 401, "unauthorized");
+  });
+
+  it("an HS256-headed token against an RSA config is 401, not a key confusion and not 503", async () => {
+    const { publicKey } = await generateKeyPair("RS256");
+    const p = await bearerProvider({
+      ...base,
+      algorithms: ["RS256", "PS256"],
+      key: await exportJWK(publicKey),
+    });
+    const res = await makeCore({ principal: p }).fetch(withAuth(`Bearer ${await mint()}`), {});
+    await assertProblem(res, 401, "unauthorized");
+  });
+});
+
+describe("bearerProvider anonymous principal", () => {
+  it("is fresh per call: mutating one result does not reach the next", async () => {
+    const p = bearerProvider(opts);
+    const first = await p.authenticate(get(DISCOVERY), {});
+    assert.ok("principal" in first);
+    // A frozen result may throw on mutation; that is as good as a fresh object.
+    try {
+      (first.principal.roles as string[]).push("admin");
+      (first.principal.claims as Map<string, string>).set("sub", "root");
+    } catch {}
+    const second = await p.authenticate(get(DISCOVERY), {});
+    assert.ok("principal" in second);
+    assert.deepEqual(second.principal.roles, []);
+    assert.equal(second.principal.claims.size, 0);
+  });
+});
+
+describe("bearerProvider JWKS", () => {
+  type Handler = (q: IncomingMessage, r: ServerResponse) => void;
+  const servers: Server[] = [];
+  async function serve(h: Handler) {
+    const s = createServer(h);
+    servers.push(s);
+    await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+    return new URL(`http://127.0.0.1:${(s.address() as AddressInfo).port}/jwks`);
+  }
+  after(() => {
+    for (const s of servers) {
+      s.closeAllConnections();
+      s.close();
+    }
+  });
+
+  async function setup(h: Handler | null, kid = "k1") {
+    const { publicKey, privateKey } = await generateKeyPair("ES256");
+    const jwk = { ...(await exportJWK(publicKey)), kid, alg: "ES256", use: "sig" };
+    const jwksUrl = h
+      ? await serve(h)
+      : await (async () => {
+          // A port nothing listens on: bind, note, release.
+          const s = createServer();
+          await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+          const port = (s.address() as AddressInfo).port;
+          await new Promise((r) => s.close(r));
+          return new URL(`http://127.0.0.1:${port}/jwks`);
+        })();
+    const core = makeCore({
+      principal: bearerProvider({ ...base, algorithms: ["ES256"], jwksUrl }),
+    });
+    const token = await sign("ES256", privateKey, "k1");
+    return { core, jwk, token };
+  }
+  const json =
+    (body: unknown): Handler =>
+    (_q, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(body));
+    };
+
+  it("sanity: a served key set verifies the token", async () => {
+    let jwk: unknown;
+    const { core, jwk: j, token } = await setup((q, r) => json({ keys: [jwk] })(q, r));
+    jwk = j;
+    assert.equal((await core.fetch(withAuth(`Bearer ${token}`), {})).status, 200);
+  });
+
+  const broken: [string, Handler][] = [
+    [
+      "a non-200 response",
+      (_q, r) => {
+        r.statusCode = 500;
+        r.end("{}");
+      },
+    ],
+    [
+      "a 404 response",
+      (_q, r) => {
+        r.statusCode = 404;
+        r.end("{}");
+      },
+    ],
+    ["a non-JSON body", (_q, r) => r.end("<html>not json</html>")],
+    ["a body that is not a key set", json({ nope: true })],
+    ["a key set whose keys is not an array", json({ keys: "x" })],
+  ];
+  for (const [name, h] of broken) {
+    it(`${name} is 503 (our fault), never 401`, async () => {
+      const { core, token } = await setup(h);
+      await assertProblem(await core.fetch(withAuth(`Bearer ${token}`), {}), 503, "unavailable");
+    });
+  }
+
+  it("connection refused is 503", async () => {
+    const { core, token } = await setup(null);
+    await assertProblem(await core.fetch(withAuth(`Bearer ${token}`), {}), 503, "unavailable");
+  });
+
+  it("an unknown kid is 401", async () => {
+    let jwk: unknown;
+    const { core, jwk: j, token } = await setup((q, r) => json({ keys: [jwk] })(q, r), "other");
+    jwk = j;
+    await assertProblem(await core.fetch(withAuth(`Bearer ${token}`), {}), 401, "unauthorized");
+  });
+
+  // SLOW: BearerOptions has no timeout option, so this waits out jose's default 5 s.
+  it("a hang past the timeout is 503 (slow, about 5 s)", { timeout: 15_000 }, async () => {
+    const { core, token } = await setup(() => {});
+    await assertProblem(await core.fetch(withAuth(`Bearer ${token}`), {}), 503, "unavailable");
   });
 });

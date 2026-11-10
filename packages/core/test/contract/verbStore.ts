@@ -128,5 +128,43 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.equal(await s.get("/animals/dogs", "noise"), undefined);
       assert.equal(await s.delete("/animals/dogs", "noise", v2), false);
     });
+
+    it("never reuses a version: a recreated verb differs from every earlier one", async () => {
+      const s = await make();
+      const seen: string[] = [];
+      let v = (await s.put?.(rec(), null)) as string;
+      seen.push(v);
+      for (let i = 0; i < 3; i++) {
+        await s.delete?.("/animals/dogs", "noise", v);
+        v = (await s.put?.(rec({ code: enc(`c${i}`) }), null)) as string;
+        assert.ok(!seen.includes(v), `version ${v} was reused`);
+        seen.push(v);
+      }
+      assert.equal(await s.put?.(rec({ owner: "mallory" }), seen[0] as string), false);
+      assert.equal(await s.delete?.("/animals/dogs", "noise", seen[0] as string), false);
+      assert.equal((await s.get("/animals/dogs", "noise"))?.owner, "alice");
+    });
+
+    it("copies on the way in and out: callers cannot edit a stored record", async () => {
+      const s = await make();
+      // A Node Buffer is the input most likely to be aliased rather than copied.
+      const code = Buffer.from("woof");
+      const declarations = { kind: "function", tags: ["a"] };
+      await s.put?.(rec({ code, declarations }), null);
+      code[0] = 0;
+      declarations.tags.push("evil");
+      const got = await s.get("/animals/dogs", "noise");
+      assert.equal(new TextDecoder().decode(got?.code), "woof");
+      assert.deepEqual(got?.declarations, { kind: "function", tags: ["a"] });
+      if (got) {
+        got.code[1] = 0;
+        (got.declarations.tags as string[]).push("evil");
+      }
+      const again = await s.get("/animals/dogs", "noise");
+      assert.equal(new TextDecoder().decode(again?.code), "woof");
+      assert.deepEqual(again?.declarations, { kind: "function", tags: ["a"] });
+      ((await s.list())[0]?.declarations.tags as string[] | undefined)?.push("evil");
+      assert.deepEqual((await s.get("/animals/dogs", "noise"))?.declarations.tags, ["a"]);
+    });
   });
 }

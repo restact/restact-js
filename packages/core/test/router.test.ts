@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createCore, memoryStore } from "../src/index.ts";
+import { memoryStore } from "../src/index.ts";
 import {
   assertProblem,
   BASE,
@@ -106,6 +106,17 @@ describe("base-path router", () => {
     const a = makeCore({ basePath: "/a" });
     assert.equal((await a.fetch(get("/b/.well-known/restact"), {})).status, 404);
     assert.equal((await a.fetch(get("/a/.well-known/restact"), {})).status, 200);
-    void createCore;
+  });
+
+  it("a base that is percent-encoded or in another case is not the base", async () => {
+    const core = makeCore();
+    for (const path of [
+      "/restact%2f.well-known/restact",
+      "/restact%2F.well-known/restact",
+      "/RESTACT/.well-known/restact",
+      "/Restact/.well-known/restact",
+    ]) {
+      assert.equal((await core.fetch(get(path), {})).status, 404, path);
+    }
   });
 });

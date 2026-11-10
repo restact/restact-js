@@ -124,6 +124,41 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.deepEqual(acc?.policy, obj?.policy);
       assert.equal(acc?.version, obj?.version);
       assert.equal(acc && "members" in acc, false);
+      assert.deepEqual(Object.keys(acc ?? {}).sort(), ["owner", "policy", "version"]);
+    });
+
+    it("never reuses a version: a recreated path differs from every earlier one", async () => {
+      const s = await make();
+      const seen: string[] = [];
+      let v = (await s.putObject?.("/a", body("alice"), null)) as string;
+      seen.push(v);
+      for (let i = 0; i < 3; i++) {
+        await s.deleteObject?.("/a", v);
+        v = (await s.putObject?.("/a", body("alice", i), null)) as string;
+        assert.ok(!seen.includes(v), `version ${v} was reused`);
+        seen.push(v);
+      }
+      assert.equal(await s.putObject?.("/a", body("mallory"), seen[0] as string), false);
+      assert.equal(await s.deleteObject?.("/a", seen[0] as string), false);
+      assert.equal((await s.getObject("/a"))?.owner, "alice");
+    });
+
+    it("copies on the way in and out: callers cannot edit a stored value", async () => {
+      const s = await make();
+      const input = { owner: "alice", policy: { read: ["public"] }, members: { list: [1] } };
+      await s.putObject?.("/a", input, null);
+      input.members.list.push(2);
+      input.policy.read.push("evil");
+      const got = await s.getObject("/a");
+      (got?.members.list as number[] | undefined)?.push(3);
+      (got?.policy?.read as string[] | undefined)?.push("evil");
+      const again = await s.getObject("/a");
+      assert.deepEqual(again?.members, { list: [1] });
+      assert.deepEqual(again?.policy, { read: ["public"] });
+      if (s.getAccess) {
+        ((await s.getAccess("/a"))?.policy?.read as string[] | undefined)?.push("evil");
+        assert.deepEqual((await s.getObject("/a"))?.policy, { read: ["public"] });
+      }
     });
   });
 }

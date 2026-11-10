@@ -100,11 +100,55 @@ describe("principal provider", () => {
 
   it("a refuse with an unknown reason is not served as success", async () => {
     const { res } = await status(() => ({ refuse: "teapot" }));
-    assert.ok(res.status >= 400, `got ${res.status}`);
+    await assertProblem(res, 500, "internal");
   });
 
   it("anonymous is a valid principal", async () => {
     const { res } = await status(() => ok);
     assert.equal(res.status, 200);
   });
+
+  it("a principal whose roles array has holes is 500 internal, not accepted", async () => {
+    const holes = { principal: { ...valid.principal, roles: new Array(2) } };
+    const { res } = await status(() => holes);
+    await assertProblem(res, 500, "internal");
+  });
+
+  // A provider is untrusted code: whatever shape it returns, the caller gets a problem, not a rejection.
+  const hostile: [string, () => unknown][] = [
+    [
+      "a principal field with a throwing getter",
+      () => ({
+        principal: {
+          ...valid.principal,
+          get sub(): string {
+            throw new Error("boom");
+          },
+        },
+      }),
+    ],
+    [
+      "a result whose principal is a throwing getter",
+      () => ({
+        get principal(): never {
+          throw new Error("boom");
+        },
+      }),
+    ],
+    [
+      "a challenge with CRLF",
+      () => ({ refuse: "unauthorized", challenge: "Bearer\r\nSet-Cookie: x=1" }),
+    ],
+    [
+      "a challenge that is not a ByteString",
+      () => ({ refuse: "unauthorized", challenge: "Bearer \u20ac" }),
+    ],
+  ];
+  for (const [name, answer] of hostile) {
+    it(`${name} is 500 problem+json, never a rejected fetch`, async () => {
+      const { res } = await status(answer);
+      await assertProblem(res, 500, "internal");
+      assert.equal(res.headers.get("set-cookie"), null);
+    });
+  }
 });

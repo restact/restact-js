@@ -108,3 +108,28 @@ describe("cross-site check ordering", () => {
     assert.equal(principal.calls, 0);
   });
 });
+
+describe("origins option", () => {
+  const listed = "https://app.example";
+  const core = () => makeCore({ origins: [listed] });
+
+  it("a listed origin passes even with Sec-Fetch-Site: cross-site", async () => {
+    const res = await send(core(), "POST", { origin: listed, "sec-fetch-site": "cross-site" });
+    // 405 is discovery's answer to POST: the request got past the cross-site check.
+    assert.equal(res.status, 405);
+  });
+
+  it("an unlisted origin is refused when the list is non-empty", async () => {
+    const res = await send(core(), "POST", {
+      origin: "https://evil.example",
+      "sec-fetch-site": "cross-site",
+    });
+    await assertProblem(res, 403, "forbidden");
+  });
+
+  for (const bad of ["https://app.example/", "https://APP.example", "", "null"]) {
+    it(`an entry ${JSON.stringify(bad)} is a construction error`, () => {
+      assert.throws(() => makeCore({ origins: [bad] }));
+    });
+  }
+});

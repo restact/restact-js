@@ -40,4 +40,16 @@ describe("memoryStore()", () => {
     await artifacts.put("k", new Uint8Array([1, 2, 3]));
     assert.deepEqual(await artifacts.get("k"), new Uint8Array([1, 2, 3]));
   });
+
+  it("artifacts are copied both ways, including from a Node Buffer", async () => {
+    const { artifacts } = memoryStore();
+    // Buffer.slice is a view, not a copy, so a Buffer is the input that exposes aliasing.
+    const input = Buffer.from([1, 2, 3]);
+    await artifacts.put("k", input);
+    input[0] = 9;
+    const out = await artifacts.get("k");
+    assert.deepEqual([...(out ?? [])], [1, 2, 3], "mutating the input after put");
+    if (out) out[1] = 9;
+    assert.deepEqual([...((await artifacts.get("k")) ?? [])], [1, 2, 3], "mutating a result");
+  });
 });

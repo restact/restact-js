@@ -1,0 +1,89 @@
+# @restact/core
+
+The REST:ACT core profile as a function from a Fetch `Request` to a `Response`. The package imports nothing from
+`node:`, so it loads on Node, Deno, Bun and workerd; the Hono and Express adapters only convert requests and mount
+the core. Private and pre-release. Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the
+seam), [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
+[ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals).
+
+The core is a skeleton so far: it applies the request checks below and answers a placeholder at
+`<base>/.well-known/restact`. Policy, the data plane, deploy, discovery contents and invocation are not built yet.
+
+```ts
+import { createCore, memoryStore } from "@restact/core";
+import { bearerProvider } from "@restact/core/bearer";
+
+const { objects, verbs, artifacts } = memoryStore();
+
+const core = createCore({
+  basePath: "/restact",
+  runner: {}, // the runner from @restact/runner; unused until invocation lands
+  objects,
+  verbs,
+  artifacts,
+  principal: bearerProvider({
+    issuer: "https://issuer.example",
+    audience: "restact",
+    algorithms: ["ES256"],
+    jwksUrl: new URL("https://issuer.example/jwks.json"),
+  }),
+});
+
+const res = await core.fetch(new Request("http://localhost/restact/.well-known/restact"), {});
+console.log(res.status); // 200, as the anonymous principal
+```
+
+The second argument of `core.fetch` is the adapter's host value (Hono's context, Express's `req`). The core passes it
+to the principal provider and reads nothing from it.
+
+## Base path
+
+`basePath` is the path prefix the server is mounted at: empty, or one or more `/segment`s with no trailing `/` and no
+`.` or `..` segment. `createCore` throws on anything else. The prefix comes from this option only, never from a
+request header field such as `X-Forwarded-Prefix`. A request is inside the base only at a segment boundary: under
+`/restact`, `/restact/v1/x` is inside and `/restactx/v1/x` is not. A request outside the base is answered `404`
+(`not-found`) before any principal or store is consulted, and discovery is not answered at the origin's
+`/.well-known/restact` under a prefix.
+
+## Host allowlist
+
+The core answers `403` (`forbidden`) to a request whose host is not in `hosts`, before it checks the base path or
+authenticates. The default is `localhost`, `127.0.0.1` and `[::1]`. An entry is a lowercase DNS name or an IP
+literal, an IPv6 literal in brackets and compressed, with no port, scheme, path, userinfo or wildcard. The port of the
+request is ignored, and matching is exact: there is no suffix match and no trailing-dot stripping. `hosts: ["*"]`
+turns the check off, and must stand alone. `createCore` throws on an entry it cannot hold to this form.
+
+## Cross-site requests
+
+An unsafe request (any method but `GET`, `HEAD`, `OPTIONS` and `TRACE`) that is cross-origin is answered `403`
+(`forbidden`) before the principal provider is asked, whichever provider is configured. A request is cross-origin
+when `Sec-Fetch-Site` is present and is neither `same-origin` nor `none`; without that field, when `Origin` is `null`
+or its scheme, host and port differ from the request URL's. A request with neither field is not cross-origin, and
+an `Authorization` field proves nothing. `origins` lists origins whose requests are allowed through; it is empty by
+default.
+
+## Authentication outcomes
+
+The provider is asked once per request and its answer never falls back to the anonymous principal.
+
+- A valid principal is served.
+- `refuse` is `401` with `WWW-Authenticate`: the refusal's own challenge, or the provider's.
+- A provider that throws or rejects is `503` (`unavailable`), with no detail from the error.
+- A malformed principal, or a `refuse` whose challenge is empty or not a string, is `500` (`internal`).
+
+`createCore` throws when the provider's `challenge` is not a non-empty string. The principal is copied and frozen
+after validation.
+
+`bearerProvider` verifies a JWT with `jose` and needs the issuer, the audience, an algorithm allowlist (never
+`none`) and a `key` or a `jwksUrl`; it throws without them. No `Authorization` field is the anonymous principal.
+Any field it cannot verify is a `401`: another scheme, an empty or malformed token, a repeated field, a failed
+signature, an expired token, or an `aud` that contains `restact-delegated`.
+
+## Stores
+
+`memoryStore()` returns an `objects`, a `verbs` and an `artifacts` store that live in memory, are synchronous and
+write with atomic conditional checks. A store without atomic conditional writes is read-only: if an `ObjectStore` or
+`VerbStore` declares `atomicConditional: false` and still has write methods, `createCore` logs one warning naming
+the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
+read-only by intent and gets no warning. The contract suites in `test/contract/` run against any store a host
+supplies.

@@ -75,6 +75,8 @@ export type CoreOptions<H = unknown> = {
   artifacts?: ArtifactStore;
   principal: PrincipalProvider<H>;
   hosts?: readonly string[];
+  // Origins whose unsafe cross-origin requests are allowed; empty by default.
+  origins?: readonly string[];
   log?: VerbLog;
 };
 export interface Core<H = unknown> {

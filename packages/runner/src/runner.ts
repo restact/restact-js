@@ -435,7 +435,8 @@ export function createRunner(
             const f = loadFailure(permanent);
             return failed(f.code, f.message);
           }
-          take().catch(() => {}); // starts the load; its failure surfaces on a later call
+          spare ??= make(); // starts the load once; the instance becomes the next spare
+          spare.catch(() => {});
           throw new RunnerNotReadyError();
         }
         const framed = tryFrame(p.frame);

@@ -71,17 +71,17 @@ Node's `fetch` cannot read `file:` URLs, so the default source fails there; use 
   `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function. A missing or
   malformed argument resolves `host-error` before the verb runs.
 - `invokeSync(source, input, { deadlineMs, imports?, onLog? })`: `Outcome<Uint8Array>`, on the in-process runner
-  only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on the same
-  thread. Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from
-  `@restact/runner`); retry once the load lands, or await an `invoke` or `validate`. If the load has failed
-  permanently (tampered bytes) it returns the same `host-error` Outcome as `invoke`. Otherwise it returns an `Outcome` as `invoke` does, bad
-  arguments and a closed runner included. It blocks the thread, cannot be preempted, and builds its instance from
-  the compiled modules on each call. The deadline is checked at imports, in the WASI clock stubs, at stderr writes
-  and after return, as in `invoke`. Each nested level keeps its own instance alive on the one thread, so a tree of
-  depth d peaks at about (d + 1) times the 24 MiB heap plus the spare (measured: an 8-deep tree holding 18 MiB
-  per level peaked 172 MiB above base RSS on Node 22). On workerd's 128 MB isolate a deep tree can exceed the
-  limit and end every request on that isolate. Browsers may refuse a synchronous `new WebAssembly.Instance` of a
-  large module on the main thread, which ends `unavailable`; run `invokeSync` there inside a Web Worker.
+  only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on the same thread.
+  Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from `@restact/runner`);
+  retry once the load lands, or await an `invoke` or `validate`. If the load has failed permanently (tampered bytes) it
+  returns the same `host-error` Outcome as `invoke`. Otherwise it returns an `Outcome` as `invoke` does, bad arguments
+  and a closed runner included. It blocks the thread, cannot be preempted, and builds its instance from the compiled
+  modules on each call. The deadline is checked at imports, in the WASI clock stubs, at stderr writes and after return,
+  as in `invoke`. Each nested level keeps its own instance alive on the one thread, so a tree of depth d peaks at about
+  (d + 1) times the 24 MiB heap plus the spare (measured: an 8-deep tree holding 18 MiB per level peaked 172 MiB above
+  base RSS on Node 22). On workerd's 128 MB isolate a deep tree can exceed the limit and end every request on that
+  isolate. Browsers may refuse a synchronous `new WebAssembly.Instance` of a large module on the main thread, which ends
+  `unavailable`; run `invokeSync` there inside a Web Worker.
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.
 - `close()`: refuses later calls with `unavailable`. On the pool it also resolves queued calls and composed

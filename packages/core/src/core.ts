@@ -177,12 +177,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features: [],
   };
   verbsCtx.features = [
-    ...(objectsCtx.writable ? ["data-plane", "atomic-conditional"] : []),
+    ...(objectsCtx.writable
+      ? ["data-plane", "atomic-conditional", "typed-values", "object-policy"]
+      : []),
     ...(verbsCtx.verbsWritable ? ["code-management", "verb-reference-deployment"] : []),
   ];
 
   const service = {
-    version: "00", // the draft revision the document targets
+    version: "0.1.0", // the companion extension version restactd sends (draft l.1796)
     features: verbsCtx.features,
     consistency: opts.objects.consistency,
     // No compute limit: the core sets none per verb. The WASI shim grants no network.

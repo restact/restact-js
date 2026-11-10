@@ -9,8 +9,9 @@ seam), [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 The core applies the request checks below, serves the object data plane, deploy and the discovery document at
 `<base>/.well-known/restact`. Invocation is not built yet.
 
-The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (the draft revision,
-`"00"`), `features` (`data-plane` and `atomic-conditional` while the ObjectStore is writable; `code-management` and
+The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (the version of this service,
+`"0.1.0"`, the companion extension version restactd sends), `features` (`data-plane`, `atomic-conditional`,
+`typed-values` and `object-policy` while the ObjectStore is writable; `code-management` and
 `verb-reference-deployment` while the VerbStore is writable; nothing the core refuses), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, no compute limit). `verbs` lists only the verbs the
 caller may read or execute, or owns. The response is `Cache-Control: private` for an authenticated caller and varies on
@@ -161,23 +162,26 @@ member name, is `400` before anything is stored. `identityFields` of a provider 
 `POST <base>/v1/modules?verb=<route>&kind=action|function` deploys JavaScript source (`Content-Type: text/javascript`)
 at a route such as `animals/dogs/fido:noise` or `pets/{id}:feed`; `201` creates, `200` replaces. The deployer owns a
 new verb, which is born with `read: public`, `execute: public`, `write: owner`. A replacement is authorized against the
-existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`.
+existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`, and
+`exec` from anyone else is `400`.
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
-`description`, `lang`. Any other parameter, `calls` included, is `400`. `fuel` and a `requires` token the core does not
-advertise are `501`. `application/wasm` is `501` until the wasm runner lands; other languages are `415`. Code is capped
-by `maxObjectBytes`.
+`description` (at most 4096 characters), `lang`. Any other parameter, `calls` included, is `400`. `fuel` and a `requires` token the core does not
+advertise are `501`. `application/wasm` is `501` until the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8,
+are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`, `set`, `create`, `update`, `delete`, `on...`)
+is refused for every kind. Code is capped by `maxObjectBytes`.
 
 Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 
 | Property | Methods                | Notes                                                            |
 | -------- | ---------------------- | ---------------------------------------------------------------- |
-| `code`   | `GET`, `PUT`, `DELETE` | `PUT` creates a verb that is not defined; `DELETE` is owner-only |
+| `code`   | `GET`, `PUT`, `DELETE` | `PUT` creates a verb that is not defined (kind `action`, born policy); `DELETE` is owner-only |
 | `policy` | `GET`, `PUT`           | `PUT` is owner-only; omitted actions keep their value            |
 | `meta`   | `GET`                  | the verb's discovery entry and its owner                         |
 
-`GET` is open to whoever the verb's `read` action admits, and to its owner. A write by a caller who may not read the
-object at the verb's path is answered as for a free path (`404`). Invoking a verb is not served yet. A registry
+`GET` is open to whoever the verb's `read` action admits, and to its owner. A refusal to a caller who may not read the
+object at the verb's path is answered as for a free path (`404`); a caller the verb's policy admits proceeds whatever
+their read access. An unparseable stored verb policy is `503`. Invoking a verb is not served yet. A registry
 without `put` and `delete` is read-only: writes are `405` with `Allow`.
 
 ## Stores

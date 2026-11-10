@@ -1,15 +1,17 @@
 import { parseObject } from "./json.ts";
 import {
-  DEFAULT_RULES,
   FAIL,
   isJsonType,
+  MEDIA_TYPE,
   notFound,
   type ObjectsCtx,
   PRIVATE,
   readAccess,
+  readBytes,
   refuseAnon,
   retrying,
   unavailable,
+  utf8Only,
 } from "./objects.ts";
 import type { ObjectRoute } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseVerbWritten } from "./policy.ts";
@@ -25,8 +27,6 @@ export type VerbsCtx = ObjectsCtx & {
 
 type Rec = Omit<VerbRecord, "version">;
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
-// null: the body went over the cap. It is answered after authority, so a non-reader learns nothing from it.
-type Body = Uint8Array | null;
 type Decision = Response | { write: Rec | "delete"; status: number; body?: unknown };
 
 const NAME = /^[a-z][A-Za-z0-9]*$/;
@@ -118,31 +118,11 @@ function languageOf(contentType: string | null): Response | string {
   if (t === "application/wasm") {
     return problem(501, "unsupported-feature", {}, { detail: "application/wasm is not supported" });
   }
-  if (t === "text/javascript" || t === "application/javascript") return "text/javascript";
+  if (t === "text/javascript" || t === "application/javascript") {
+    // Stored as UTF-8, as the data plane's body is, so another charset is refused rather than misread.
+    return utf8Only(contentType) ? "text/javascript" : problem(415, "invalid-input");
+  }
   return problem(415, "unsupported-language");
-}
-
-async function readBytes(req: Request, cap: number): Promise<Body> {
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const reader = req.body?.getReader();
-  while (reader) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > cap) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.byteLength;
-  }
-  return out;
 }
 
 const allowFor = (ctx: VerbsCtx, methods: readonly string[]) =>
@@ -150,9 +130,9 @@ const allowFor = (ctx: VerbsCtx, methods: readonly string[]) =>
     ", ",
   );
 
-// One registration, tied to the version its authority was decided on (ADR 0005). The object's read decision
-// comes first: a caller who may not read the object at the verb's path gets what a free path gives, whatever
-// is registered there.
+// One registration, tied to the version its authority was decided on (ADR 0005). A refusal to a caller who may
+// not read the object at a concrete verb path is answered as a free path is (draft l.866-875); it never refuses
+// a caller the verb's own policy admits.
 function register(
   ctx: VerbsCtx,
   p: Principal,
@@ -161,19 +141,26 @@ function register(
   decide: (cur: VerbRecord | undefined) => Decision,
 ): Promise<Response> {
   return retrying(async () => {
-    const acc = await readAccess(ctx, `/${pattern}`);
-    if (acc === FAIL) return unavailable();
-    const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
-    if (!rules) return unavailable();
-    if (acc && !admits(rules.read, p, acc.owner)) return notFound(ctx);
+    // The root and a `{id}` pattern name no single object.
+    let hidden = false;
+    if (pattern !== "" && !pattern.split("/").includes("{id}")) {
+      const acc = await readAccess(ctx, `/${pattern}`);
+      if (acc === FAIL) return unavailable();
+      if (acc) {
+        const rules = parseStored(acc.policy);
+        if (!rules) return unavailable();
+        hidden = !admits(rules.read, p, acc.owner);
+      }
+    }
     let cur: VerbRecord | undefined;
     try {
       cur = await ctx.verbs.get(pattern, name);
     } catch {
       return unavailable();
     }
+    if (hidden && !cur) return notFound(ctx);
     const d = decide(cur);
-    if (d instanceof Response) return d;
+    if (d instanceof Response) return hidden && d.status === 403 ? notFound(ctx) : d;
     let done: string | boolean | undefined;
     try {
       done =
@@ -240,7 +227,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("exec", "parameter exec must be public or owner");
   }
   const produces = q.get("produces");
-  if (produces !== null && !/^[^\s/]+\/[^\s/]+/.test(produces)) {
+  if (produces !== null && !MEDIA_TYPE.test(produces)) {
     return bad("produces", "parameter produces must be a media type");
   }
   if (produces) decl.produces = produces;
@@ -278,8 +265,10 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       const rules = parseVerbStored(cur.policy);
       if (!rules) return unavailable();
       if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
-      // Only the owner may change the policy; a write-grantee's `exec` is dropped, not refused (§deployment).
-      policy = exec && p.sub === cur.owner ? { ...cur.policy, execute: exec } : cur.policy;
+      // Only the owner may change the policy, so a write-grantee's `exec` is refused (§deployment, §security).
+      if (exec && p.sub !== cur.owner)
+        return bad("exec", "parameter exec is changed by the verb's owner alone");
+      policy = exec ? { ...cur.policy, execute: exec } : cur.policy;
     }
     if (code === null) return problem(413, "payload-too-large");
     const rec: Rec = {
@@ -325,6 +314,7 @@ export async function serveVerb(
   if (prop === "code" && m === "DELETE") {
     return register(ctx, p, r.pattern, r.name, (cur) => {
       if (!cur) return notFound(ctx);
+      if (!parseVerbStored(cur.policy)) return unavailable();
       // A write-grantee that could delete could re-create the route as its owner (§security, verb seizure).
       if (p.sub !== cur.owner) return forbidden(ctx);
       return { write: "delete", status: 204 };
@@ -376,6 +366,7 @@ export async function serveVerb(
   }
   return register(ctx, p, r.pattern, r.name, (cur) => {
     if (!cur) return notFound(ctx);
+    if (!parseVerbStored(cur.policy)) return unavailable();
     // Manage is the owner alone, and ownership is fixed: restating it is allowed, changing it is not.
     if (p.sub !== cur.owner || (owner !== undefined && owner !== cur.owner)) return forbidden(ctx);
     if (raw === null) return problem(413, "payload-too-large");

@@ -159,8 +159,9 @@ describe("an authorized non-reader proceeds (drop-box)", () => {
   it("a non-owner claiming $owner or setting $policy gets the free-path answer, nothing written", async () => {
     const r = rig();
     await seed(r.inner, PATH, { ...dropBox, members: { n: 1 } });
+    const want = await snapshot(await rig().call("GET", PATH, { as: "bob" }));
     for (const body of [{ $owner: "bob", n: 3 }, { $policy: { read: "public" } }]) {
-      await assertProblem(await r.call("PUT", PATH, { as: "bob", body }), 404, "not-found");
+      assert.deepEqual(await snapshot(await r.call("PUT", PATH, { as: "bob", body })), want);
     }
     // Naming someone else is 403 at a free path too, so the answers still match.
     const other = { $owner: "alice", n: 3 };

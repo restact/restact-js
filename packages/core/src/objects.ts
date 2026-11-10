@@ -124,13 +124,29 @@ type PutBody =
   | { tooLarge: true }
   | { tooLarge: false; members: Record<string, Json>; policy?: ObjectPolicy; owners: unknown[] };
 
+// Exactly one media type (token/token with optional parameters), so a comma-joined list never matches.
+const MEDIA_TYPE =
+  /^\s*([!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+)(\s*;\s*[!#$%&'*+.^_`|~0-9a-z-]+=([!#$%&'*+.^_`|~0-9a-z-]+|"([^"\\]|\\.)*"))*\s*$/i;
+
+// The JSON media types of draft §object-noun; this server does not advertise binary-values.
+function isJsonType(header: string | null): boolean {
+  const t = MEDIA_TYPE.exec(header ?? "")?.[1]?.toLowerCase();
+  return t === "application/json" || t === "text/json" || (t?.endsWith("+json") ?? false);
+}
+
 async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
+  const json = isJsonType(req.headers.get("content-type"));
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = req.body?.getReader();
   while (reader) {
     const { done, value } = await reader.read();
     if (done) break;
+    // An unlabeled or non-JSON body is refused as soon as it is known to be non-empty (415 depends on nothing stored).
+    if (!json && value.byteLength > 0) {
+      await reader.cancel();
+      return problem(415, "invalid-input");
+    }
     size += value.byteLength;
     // Oversize is answered after authority and preconditions, so stop reading rather than hold it all.
     if (size > cap) {

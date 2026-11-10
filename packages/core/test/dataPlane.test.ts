@@ -205,9 +205,26 @@ describe("PUT: create, replace, ownership", () => {
     const r = rig({ configured: false });
     assert.ok(ok(await r.call("PUT", PATH, { body: { a: 1 } })));
     assert.equal(
-      (await r.call("PUT", PATH, { body: { a: 2, $policy: { read: "owner" } } })).status,
+      (await r.call("PUT", PATH, { body: { a: 2, $policy: { read: ["owner"] } } })).status,
       200,
     );
+    assert.deepEqual((await r.inner.getObject(PATH))?.policy, { read: ["owner"] });
+  });
+
+  it("an authenticated non-owner may not set $policy on an object with no owner", async () => {
+    const open = rig({ configured: false });
+    await seed(open.inner, PATH, { owner: null });
+    const body = { a: 2, $policy: { read: ["public"] } };
+    await assertProblem(await open.call("PUT", PATH, { as: "bob", body }), 403, "forbidden");
+    assert.equal((await open.inner.getObject(PATH))?.policy, undefined);
+    // configured: bob may not read, so the refusal is the free-path answer
+    const conf = rig();
+    await seed(conf.inner, PATH, { owner: null, policy: { read: ["owner"], write: ["public"] } });
+    await assertProblem(await conf.call("PUT", PATH, { as: "bob", body }), 404, "not-found");
+    assert.deepEqual((await conf.inner.getObject(PATH))?.policy, {
+      read: ["owner"],
+      write: ["public"],
+    });
   });
 
   it("a reader without write authority gets 403 and nothing is written", async () => {

@@ -130,8 +130,13 @@ Only the owner may set `$policy`; the creator at a free path is the owner. A non
 restate the owner: a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is
 `403`.
 
-A caller who may not read an object gets the answer an absent path gets for a refused request, never `403`. A request
-the caller is authorized to make proceeds whether or not it may read: `PUT` needs `write`, `DELETE` needs `delete`.
+A caller who may not read an object gets the answer the same request gets at an absent path. That is usually `404`,
+and `403` only where a free path answers `403` too, such as a `$owner` that names someone else. A request the caller
+is authorized to make proceeds whether or not it may read: `PUT` needs `write`, `DELETE` needs `delete`.
+
+A non-empty `PUT` body needs exactly one `Content-Type`, and it must be `application/json`, `text/json` or a `+json`
+type. Any other type, a list of types, or no `Content-Type` is `415` (`invalid-input`) before any store call. The core
+does not advertise `binary-values`.
 
 Preconditions follow RFC 9110. `GET` and `HEAD` answer `412` to an `If-Match` that does not match. `PUT` at an absent
 path with `If-Match` is `412`; `DELETE` there is `404` whatever it carries. A caller who may not read has no

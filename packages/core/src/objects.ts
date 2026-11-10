@@ -25,7 +25,7 @@ const DEFAULT_RULES = parseStored(undefined) as Rules;
 const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
 const unavailable = () => problem(503, "unavailable");
 
-export function allowFor(ctx: ObjectsCtx): string {
+function allowFor(ctx: ObjectsCtx): string {
   return ctx.writable ? "GET, HEAD, PUT, DELETE, OPTIONS" : "GET, HEAD, OPTIONS";
 }
 
@@ -77,13 +77,22 @@ const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
 const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
 const weak = (t: string) => t.replace(/^W\//, "");
 
-// RFC 9110 13.1.1 and 13.1.2 against the current ETag, or null when nothing is stored.
-function preconditionFails(req: Request, current: string | null): boolean {
+// RFC 9110 13.1.1 and 13.1.2 against the current ETag, or null when nothing is stored. A caller who may
+// not read has no representation to name, so If-Match never matches and an If-None-Match tag never hits; If-None-Match `*` still means "exists".
+function ifMatchFails(req: Request, current: string | null, hidden: boolean): boolean {
   const im = tagsOf(req.headers.get("if-match"));
-  if (im && (current === null || !(im.includes("*") || im.includes(current)))) return true;
-  const inm = tagsOf(req.headers.get("if-none-match"));
-  return !!inm && current !== null && (inm.includes("*") || inm.some((t) => weak(t) === current));
+  return !!im && (hidden || current === null || !(im.includes("*") || im.includes(current)));
 }
+function ifNoneMatchHits(req: Request, current: string | null, hidden: boolean): boolean {
+  const inm = tagsOf(req.headers.get("if-none-match"));
+  return (
+    !!inm &&
+    current !== null &&
+    (inm.includes("*") || (!hidden && inm.some((t) => weak(t) === current)))
+  );
+}
+const preconditionFails = (r: Request, current: string | null, hidden = false) =>
+  ifMatchFails(r, current, hidden) || ifNoneMatchHits(r, current, hidden);
 const hasPrecondition = (r: Request) => r.headers.has("if-match") || r.headers.has("if-none-match");
 
 async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): Promise<Response> {
@@ -98,6 +107,7 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   if (!rules) return unavailable();
   if (!admits(rules.read, p, o.owner)) return notFound(ctx);
   const etag = await etagOf(o.members);
+  if (ifMatchFails(req, etag, false)) return problem(412, "precondition-failed");
   // An answer only some principals get must not be replayed to another from a shared cache.
   const extra = rules.publicRead ? {} : PRIVATE(ctx);
   const inm = tagsOf(req.headers.get("if-none-match"));
@@ -111,7 +121,7 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
 
 type PutBody =
   | { tooLarge: true }
-  | { tooLarge: false; members: Record<string, Json>; policy?: ObjectPolicy; owners: string[] };
+  | { tooLarge: false; members: Record<string, Json>; policy?: ObjectPolicy; owners: unknown[] };
 
 async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
   const chunks: Uint8Array[] = [];
@@ -144,7 +154,7 @@ async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
   const obj = parseObject(text);
   if (!obj) return bad;
   const members: Record<string, Json> = {};
-  const owners: string[] = [];
+  const owners: unknown[] = [];
   let policy: ObjectPolicy | undefined;
   for (const [k, v] of Object.entries(obj)) {
     if (k === "$policy") {
@@ -153,8 +163,8 @@ async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
       policy = w.policy;
       if (w.owner !== undefined) owners.push(w.owner);
     } else if (k === "$owner") {
-      if (typeof v !== "string") return bad; // null or any other form, whoever sends it
-      owners.push(v);
+      if (v === null) return bad;
+      owners.push(v); // a non-string never matches, so it is a 403 once authority is known
     } else if (k.startsWith("$") || k.startsWith("@") || v === null) return bad;
     else
       Object.defineProperty(members, k, {
@@ -201,24 +211,31 @@ async function put(
   const owner = acc ? acc.owner : p.sub;
   const canRead = !acc || admits(rules.read, p, owner);
   const canWrite = !acc || admits(rules.write, p, owner);
-  if (acc && canRead && !canWrite) return problem(403, "forbidden");
-  // A non-reader gets what a free path gives, whatever authority it holds; where that is success, not-found.
-  const asFree = !acc || !canRead;
+  const isOwner = p.sub !== null && p.sub === owner;
   if (!body.tooLarge) {
-    // Ownership is fixed: only the owner may restate it. At a free path the caller is the future owner.
-    const ok = (o: string) => (asFree ? o === p.sub : p.sub === owner && o === owner);
-    if (!body.owners.every(ok)) return problem(403, "forbidden");
+    // Ownership is fixed: only the owner may restate it, and only the owner may set `$policy`. At a free path,
+    // and for a caller who may not read, the answer is the free path's: the caller would be the owner there.
+    const fresh = !acc || !canRead;
+    if (!body.owners.every((o) => (fresh ? o === p.sub : isOwner && o === owner))) {
+      return problem(403, "forbidden");
+    }
+    if (acc && canWrite && body.policy && !isOwner && canRead) return problem(403, "forbidden");
   }
+  if (acc && canRead && !canWrite) return problem(403, "forbidden");
+  // A refused non-reader gets what a free path gives; where that is success, not-found.
+  const asFree = !acc || (!canRead && (!canWrite || (!body.tooLarge && !!body.policy && !isOwner)));
   let tag: string | null = null;
   if (!asFree && hasPrecondition(req)) {
-    const t = await currentTag(ctx, path, acc as Access);
+    const t = canRead ? await currentTag(ctx, path, acc as Access) : "";
     if (t === FAIL) return unavailable();
     if (t === null) return null;
     tag = t;
   }
-  if (preconditionFails(req, tag)) return problem(412, "precondition-failed");
+  if (preconditionFails(req, asFree ? null : tag, !asFree && !canRead)) {
+    return problem(412, "precondition-failed");
+  }
   if (body.tooLarge) return problem(413, "object-too-large");
-  if (!canRead) return notFound(ctx);
+  if (asFree && acc) return notFound(ctx);
   const policy = body.policy ?? acc?.policy;
   const next = { owner, members: body.members, ...(policy ? { policy } : {}) };
   let v: string | false;
@@ -244,19 +261,19 @@ async function del(
   if (acc === FAIL) return unavailable();
   const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
   if (!rules) return unavailable();
-  // A non-reader is answered as for an absent path whatever authority it holds, before anything else.
-  if (!acc || !admits(rules.read, p, acc.owner)) {
-    return preconditionFails(req, null) ? problem(412, "precondition-failed") : notFound(ctx);
-  }
-  if (!admits(rules.delete, p, acc.owner)) return problem(403, "forbidden");
+  // A path with nothing readable and deletable by the caller is answered as an absent one, If-Match ignored.
+  const canRead = !!acc && admits(rules.read, p, acc.owner);
+  if (!acc) return notFound(ctx);
+  if (!admits(rules.delete, p, acc.owner))
+    return canRead ? problem(403, "forbidden") : notFound(ctx);
   let tag: string | null = null;
   if (hasPrecondition(req)) {
-    const t = await currentTag(ctx, path, acc);
+    const t = canRead ? await currentTag(ctx, path, acc) : "";
     if (t === FAIL) return unavailable();
     if (t === null) return null;
     tag = t;
   }
-  if (preconditionFails(req, tag)) return problem(412, "precondition-failed");
+  if (preconditionFails(req, tag, !canRead)) return problem(412, "precondition-failed");
   let done: boolean;
   try {
     done = (await ctx.store.deleteObject?.(path, acc.version)) ?? false;

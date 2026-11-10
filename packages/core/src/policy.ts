@@ -9,6 +9,8 @@ const OWNER: Matcher = (p, o) => p.sub === o;
 const DEFAULTS = { read: ["public"], write: ["owner"], delete: ["owner"] } as const;
 const ACTIONS = ["read", "write", "delete"] as const;
 
+const MEMBERS = new Set<string>(ACTIONS);
+
 const isPlain = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -60,11 +62,12 @@ function list(v: unknown, stored: boolean): Matcher[] | undefined {
 function build(src: Record<string, unknown>, stored: boolean): Rules | undefined {
   const out: Partial<Record<(typeof ACTIONS)[number], Matcher[]>> = {};
   for (const a of ACTIONS) {
-    const l = list(src[a] ?? DEFAULTS[a], stored);
+    // Only an absent member takes its default: a present null or non-profile value is a fault.
+    const l = list(src[a] === undefined ? DEFAULTS[a] : src[a], stored);
     if (!l) return undefined;
     out[a] = l;
   }
-  const read = src.read ?? DEFAULTS.read;
+  const read = src.read === undefined ? DEFAULTS.read : src.read;
   return {
     read: out.read as Matcher[],
     write: out.write as Matcher[],
@@ -74,14 +77,17 @@ function build(src: Record<string, unknown>, stored: boolean): Rules | undefined
 }
 
 // The whole stored policy is parsed up front, so a bad field fails even an action that does not read it.
-// A stored `deny` cannot be enforced here, so it fails closed like any unparseable policy.
+// Any member outside the profile (a `deny` among them) cannot be enforced here, so it fails closed.
+// `inherit` is carried but not evaluated.
 export function parseStored(policy: ObjectPolicy | undefined): Rules | undefined {
   if (policy === undefined) return build({}, true);
-  if (!isPlain(policy) || "deny" in policy) return undefined;
+  if (!isPlain(policy) || Object.keys(policy).some((k) => k !== "inherit" && !MEMBERS.has(k))) {
+    return undefined;
+  }
   return build(policy, true);
 }
 
-// A `$policy` from a client: only the profile's members, every matcher known. `owner` is returned apart.
+// A `$policy` from a client: the profile's members and `inherit`, every matcher known. `owner` is returned apart.
 export function parseWritten(p: unknown): { policy: ObjectPolicy; owner?: string } | undefined {
   if (!isPlain(p)) return undefined;
   const policy: ObjectPolicy = {};
@@ -93,7 +99,8 @@ export function parseWritten(p: unknown): { policy: ObjectPolicy; owner?: string
     } else if ((ACTIONS as readonly string[]).includes(k)) {
       if (!list(v, false)) return undefined;
       policy[k] = v;
-    } else return undefined;
+    } else if (k === "inherit") policy[k] = v;
+    else return undefined;
   }
   return owner === undefined ? { policy } : { policy, owner };
 }

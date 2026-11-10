@@ -113,14 +113,35 @@ Objects are served at `<basePath>/v1/<path>` with `GET`, `HEAD`, `PUT`, `DELETE`
 policy. The creator owns the object, and ownership never changes. The `ETag` is the SHA-256 of the RFC 8785 form of the
 members. `maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
 
-A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty.
+A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
+decodes to `/a/b`, two segments.
 
 Policy is the simple profile: `read`, `write` and `delete`, each a matcher or a list of them (any one admits), set
-through `$policy` on a `PUT`. The defaults are `read: public`, `write: owner`, `delete: owner`. Matchers are `public`,
-`owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and `claim:<k>=<v>` (the claim's RFC 8785 text for a number or
-boolean). There are no deny rules and the core does not advertise `policy-deny-rules`: a `$policy` with a `deny` member,
-an unknown matcher (`prop:` and `readers:` included) or any other member is `400` and nothing is stored. A stored policy
-the core cannot parse is `503`. A caller who may not read an object gets the answer an absent path gets, never `403`.
+through `$policy` on a `PUT`. The defaults are `read: public`, `write: owner`, `delete: owner`; only an absent member
+takes its default. Matchers are `public`, `owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and
+`claim:<k>=<v>` (the claim's RFC 8785 text for a number or boolean). `inherit` is stored and returned as written, and
+ignored when deciding. There are no deny rules and the core does not advertise `policy-deny-rules`: a `$policy` with a
+`deny` member, an unknown matcher (`prop:` and `readers:` included) or any other member is `400` and nothing is stored.
+A stored policy the core cannot parse, with a member outside the profile, a stored `deny`, or a present `null`
+or non-profile value, is `503`.
+
+Only the owner may set `$policy`; the creator at a free path is the owner. A non-owner who may read the object gets
+`403`, one who may not gets the answer a free path gives, and nothing is written. `$owner` and `$policy.owner` may only
+restate the owner: a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is
+`403`.
+
+A caller who may not read an object gets the answer an absent path gets for a refused request, never `403`. A request
+the caller is authorized to make proceeds whether or not it may read: `PUT` needs `write`, `DELETE` needs `delete`.
+
+Preconditions follow RFC 9110. `GET` and `HEAD` answer `412` to an `If-Match` that does not match. `PUT` at an absent
+path with `If-Match` is `412`; `DELETE` there is `404` whatever it carries. A caller who may not read has no
+representation to name, so for it `If-Match` never matches (`412`, nothing written) and an `If-None-Match` tag never
+matches; `If-None-Match: *` is judged against existence. A write that loses the compare-and-swap is re-decided from a
+fresh read up to three times, then answered `409` (`conflict`).
+
+A request body that nests JSON containers deeper than 64 (the top level is 1), or holds a lone surrogate in a string or
+member name, is `400` before anything is stored. `identityFields` of a provider must be legal header field names
+(RFC 9110 tokens); `createCore` throws on any other entry.
 
 ## Stores
 
@@ -130,3 +151,7 @@ write with atomic conditional checks. A store without atomic conditional writes 
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
 read-only by intent and gets no warning. The contract suites in `test/contract/` run against any store a host
 supplies.
+
+`getAccess` is optional. A store without it makes a non-reader's refusal read the whole object, so the refusal takes
+longer the larger the stored object. That timing signal is a known limit; a store that can read owner and policy
+without the members, such as a SQL table with columns for them, should implement it. `memoryStore()` does.

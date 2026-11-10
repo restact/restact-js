@@ -125,6 +125,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     legal = false;
   }
   if (!legal) throw new TypeError("createCore: the provider challenge is not a legal header value");
+  // Each entry becomes a Vary field name, so it must be an RFC 9110 token.
+  for (const f of provider.identityFields) {
+    if (typeof f !== "string" || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(f)) {
+      throw new TypeError("createCore: identityFields entries must be legal header field names");
+    }
+  }
   // A store that cannot check and write in one step is read-only: first-writer-owns would race.
   for (const [name, store, methods] of [
     ["objects", opts.objects, ["putObject", "deleteObject"]],

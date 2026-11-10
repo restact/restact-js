@@ -31,6 +31,23 @@ function hasDuplicateName(t: string): boolean {
   return false;
 }
 
+const MAX_DEPTH = 64;
+const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+// Container nesting beyond MAX_DEPTH, counted without recursion so the check itself cannot overflow the stack.
+function tooDeep(t: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === '"') {
+      for (i++; i < t.length && t[i] !== '"'; i++) if (t[i] === "\\") i++;
+    } else if (c === "{" || c === "[") {
+      if (++depth > MAX_DEPTH) return true;
+    } else if (c === "}" || c === "]") depth--;
+  }
+  return false;
+}
+
 // §representations: finite numbers, integers within +-(2^53-1), an integral double as an integer, -0 as 0.
 function norm(v: unknown): Json {
   if (typeof v === "number") {
@@ -39,16 +56,18 @@ function norm(v: unknown): Json {
     }
     return v === 0 ? 0 : v;
   }
+  if (typeof v === "string" && LONE.test(v)) throw new RangeError("surrogate");
   if (Array.isArray(v)) return v.map(norm);
   if (v && typeof v === "object") {
     // fromEntries defines own properties, so a `__proto__` member cannot reach the prototype.
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, norm(x)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [norm(k) as string, norm(x)]));
   }
   return v;
 }
 
 // The parsed object with numbers checked, or undefined for anything that is not one JSON object.
 export function parseObject(text: string): Record<string, Json> | undefined {
+  if (tooDeep(text)) return undefined;
   try {
     const v: unknown = JSON.parse(text);
     if (v === null || typeof v !== "object" || Array.isArray(v) || hasDuplicateName(text)) {

@@ -173,11 +173,11 @@ is refused for every kind. Code is capped by `maxObjectBytes`.
 
 Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 
-| Property | Methods                | Notes                                                            |
-| -------- | ---------------------- | ---------------------------------------------------------------- |
+| Property | Methods                | Notes                                                                                         |
+| -------- | ---------------------- | --------------------------------------------------------------------------------------------- |
 | `code`   | `GET`, `PUT`, `DELETE` | `PUT` creates a verb that is not defined (kind `action`, born policy); `DELETE` is owner-only |
-| `policy` | `GET`, `PUT`           | `PUT` is owner-only; omitted actions keep their value            |
-| `meta`   | `GET`                  | the verb's discovery entry and its owner                         |
+| `policy` | `GET`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                         |
+| `meta`   | `GET`                  | the verb's discovery entry and its owner                                                      |
 
 `GET` is open to whoever the verb's `read` action admits, and to its owner. A refusal to a caller who may not read the
 object at the verb's path is answered as for a free path (`404`); a caller the verb's policy admits proceeds whatever

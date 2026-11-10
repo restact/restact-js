@@ -6,8 +6,15 @@ the core. Private and pre-release. Design records: [ADR 0004](../../docs/decisio
 seam), [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 [ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals).
 
-The core is a skeleton so far: it applies the request checks below and answers a placeholder at
-`<base>/.well-known/restact`. Policy, the data plane, deploy, discovery contents and invocation are not built yet.
+The core applies the request checks below, serves the object data plane, deploy and the discovery document at
+`<base>/.well-known/restact`. Invocation is not built yet.
+
+The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (the draft revision,
+`"00"`), `features` (`data-plane` and `atomic-conditional` while the ObjectStore is writable; `code-management` and
+`verb-reference-deployment` while the VerbStore is writable; nothing the core refuses), `consistency` (the ObjectStore's
+declared level) and `defaultCapabilities` (`networkAccess: "none"`, no compute limit). `verbs` lists only the verbs the
+caller may read or execute, or owns. The response is `Cache-Control: private` for an authenticated caller and varies on
+`Authorization` and the provider's identity fields.
 
 ```ts
 import { createCore, memoryStore } from "@restact/core";
@@ -163,11 +170,11 @@ by `maxObjectBytes`.
 
 Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 
-| Property | Methods | Notes |
-| -------- | ------- | ----- |
+| Property | Methods                | Notes                                                            |
+| -------- | ---------------------- | ---------------------------------------------------------------- |
 | `code`   | `GET`, `PUT`, `DELETE` | `PUT` creates a verb that is not defined; `DELETE` is owner-only |
-| `policy` | `GET`, `PUT` | `PUT` is owner-only; omitted actions keep their value |
-| `meta`   | `GET` | the verb's discovery entry and its owner |
+| `policy` | `GET`, `PUT`           | `PUT` is owner-only; omitted actions keep their value            |
+| `meta`   | `GET`                  | the verb's discovery entry and its owner                         |
 
 `GET` is open to whoever the verb's `read` action admits, and to its owner. A write by a caller who may not read the
 object at the verb's path is answered as for a free path (`404`). Invoking a verb is not served yet. A registry

@@ -181,6 +181,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(verbsCtx.verbsWritable ? ["code-management", "verb-reference-deployment"] : []),
   ];
 
+  const service = {
+    version: "00", // the draft revision the document targets
+    features: verbsCtx.features,
+    consistency: opts.objects.consistency,
+    // No compute limit: the core sets none per verb. The WASI shim grants no network.
+    defaultCapabilities: { networkAccess: "none" },
+  };
+
   return {
     async fetch(request, host, target) {
       const res = await serve(request, host, target);
@@ -218,12 +226,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       const auth = await authenticate(provider, request, host);
       if (auth instanceof Response) return auth;
 
-      // shortcut: discovery lists the caller's verbs only; the rest of the document lands in #30.
+      // The service object is the same for every caller; only the verbs list is per caller (draft Per-caller listing).
       if (url.pathname === discovery) {
         if (request.method === "GET" || request.method === "HEAD") {
           const verbs = await verbEntries(verbsCtx, auth);
           if (verbs instanceof Response) return verbs;
-          return new Response(JSON.stringify({ verbs }), {
+          return new Response(JSON.stringify({ service, verbs }), {
             headers: { "content-type": "application/json", ...PRIVATE(objectsCtx) },
           });
         }

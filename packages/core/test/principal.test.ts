@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { ANON, assertProblem, DISCOVERY, fakeProvider, get, makeCore } from "./helpers.ts";
+
+const ok = { principal: ANON };
+const valid = {
+  principal: {
+    sub: "alice",
+    roles: ["r"],
+    groups: ["g"],
+    scopes: ["s"],
+    claims: new Map([["sub", "alice"]]),
+  },
+};
+
+async function status(answer: () => unknown) {
+  const p = fakeProvider(answer as never);
+  const res = await makeCore({ principal: p }).fetch(get(DISCOVERY), {});
+  return { res, p };
+}
+
+describe("principal provider", () => {
+  it("is consulted once per request and a valid principal is served", async () => {
+    const p = fakeProvider(() => valid);
+    const res = await makeCore({ principal: p }).fetch(get(DISCOVERY), {});
+    assert.equal(res.status, 200);
+    assert.equal(p.calls, 1);
+  });
+
+  it("is given the host value the adapter passed, and the request", async () => {
+    const seen: unknown[] = [];
+    const p = fakeProvider();
+    const orig = p.authenticate.bind(p);
+    p.authenticate = (req, host) => {
+      seen.push(host);
+      return orig(req, host);
+    };
+    const h = { marker: 1 };
+    await makeCore({ principal: p }).fetch(get(DISCOVERY), h);
+    assert.deepEqual(seen, [h]);
+    assert.equal(seen[0], h);
+  });
+
+  const malformed: [string, unknown][] = [
+    ["empty sub", { ...valid.principal, sub: "" }],
+    ["undefined sub", { ...valid.principal, sub: undefined }],
+    ["numeric sub", { ...valid.principal, sub: 7 }],
+    ["roles a string", { ...valid.principal, roles: "admin" }],
+    ["roles with a non-string", { ...valid.principal, roles: [1] }],
+    ["groups missing", { ...valid.principal, groups: undefined }],
+    ["scopes a string", { ...valid.principal, scopes: "a b" }],
+    ["claims a plain object", { ...valid.principal, claims: { sub: "alice" } }],
+    ["claims with a non-string value", { ...valid.principal, claims: new Map([["n", 1]]) }],
+    ["no principal member", {}],
+    ["null result", null],
+  ];
+  for (const [name, bad] of malformed) {
+    it(`malformed principal (${name}) is 500 internal, never anonymous`, async () => {
+      const { res } = await status(() =>
+        bad && "sub" in (bad as object) ? { principal: bad } : bad,
+      );
+      await assertProblem(res, 500, "internal");
+    });
+  }
+
+  it("a provider that throws is 503 unavailable, never anonymous", async () => {
+    const { res } = await status(() => {
+      throw new Error("db password hunter2");
+    });
+    const body = await assertProblem(res, 503, "unavailable");
+    assert.doesNotMatch(JSON.stringify(body), /hunter2/, "provider internals must not leak");
+  });
+
+  it("a provider that rejects is 503 unavailable", async () => {
+    const { res } = await status(() => Promise.reject(new Error("backend down")));
+    await assertProblem(res, 503, "unavailable");
+  });
+
+  it("refuse is 401 with the refusal's own challenge", async () => {
+    const { res } = await status(() => ({
+      refuse: "unauthorized",
+      challenge: 'Bearer error="invalid_token"',
+    }));
+    await assertProblem(res, 401, "unauthorized");
+    assert.equal(res.headers.get("www-authenticate"), 'Bearer error="invalid_token"');
+  });
+
+  it("refuse without a challenge carries the provider's challenge", async () => {
+    const { res } = await status(() => ({ refuse: "unauthorized" }));
+    await assertProblem(res, 401, "unauthorized");
+    assert.equal(res.headers.get("www-authenticate"), 'Bearer realm="restact"');
+  });
+
+  for (const bad of ["", 5, null]) {
+    it(`a refuse whose challenge is ${JSON.stringify(bad)} is 500, not 401`, async () => {
+      const { res } = await status(() => ({ refuse: "unauthorized", challenge: bad }));
+      await assertProblem(res, 500, "internal");
+    });
+  }
+
+  it("a refuse with an unknown reason is not served as success", async () => {
+    const { res } = await status(() => ({ refuse: "teapot" }));
+    assert.ok(res.status >= 400, `got ${res.status}`);
+  });
+
+  it("anonymous is a valid principal", async () => {
+    const { res } = await status(() => ok);
+    assert.equal(res.status, 200);
+  });
+});

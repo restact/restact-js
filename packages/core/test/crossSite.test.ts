@@ -6,7 +6,7 @@ import { assertProblem, DISCOVERY, fakeProvider, get, makeCore } from "./helpers
 
 const HOST = "localhost:3000";
 const send = (core: ReturnType<typeof makeCore>, method: string, headers: Record<string, string>) =>
-  core.fetch(get(DISCOVERY, HOST, { method, headers }), {});
+  core.fetch(get(DISCOVERY, HOST, { method, headers }), {}, null);
 
 // The check must hold whatever the provider, so every case runs against each of these.
 const providers: [string, () => PrincipalProvider][] = [
@@ -103,6 +103,7 @@ describe("cross-site check ordering", () => {
         headers: { origin: "https://evil.example", authorization: "Bearer bad" },
       }),
       {},
+      null,
     );
     await assertProblem(res, 403, "forbidden");
     assert.equal(principal.calls, 0);

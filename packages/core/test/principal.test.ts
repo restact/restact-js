@@ -15,14 +15,14 @@ const valid = {
 
 async function status(answer: () => unknown) {
   const p = fakeProvider(answer as never);
-  const res = await makeCore({ principal: p }).fetch(get(DISCOVERY), {});
+  const res = await makeCore({ principal: p }).fetch(get(DISCOVERY), {}, null);
   return { res, p };
 }
 
 describe("principal provider", () => {
   it("is consulted once per request and a valid principal is served", async () => {
     const p = fakeProvider(() => valid);
-    const res = await makeCore({ principal: p }).fetch(get(DISCOVERY), {});
+    const res = await makeCore({ principal: p }).fetch(get(DISCOVERY), {}, null);
     assert.equal(res.status, 200);
     assert.equal(p.calls, 1);
   });
@@ -36,7 +36,7 @@ describe("principal provider", () => {
       return orig(req, host);
     };
     const h = { marker: 1 };
-    await makeCore({ principal: p }).fetch(get(DISCOVERY), h);
+    await makeCore({ principal: p }).fetch(get(DISCOVERY), h, null);
     assert.deepEqual(seen, [h]);
     assert.equal(seen[0], h);
   });

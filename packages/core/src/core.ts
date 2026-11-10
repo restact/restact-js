@@ -2,6 +2,7 @@ import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts
 
 const TITLES: Record<string, string> = {
   forbidden: "Forbidden",
+  "invalid-input": "Invalid input",
   "not-found": "Not found",
   unauthorized: "Unauthorized",
   internal: "Internal error",
@@ -153,18 +154,23 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const discovery = `${base}/.well-known/restact`;
 
   return {
-    async fetch(request, host) {
-      const res = await serve(request, host);
+    async fetch(request, host, target) {
+      const res = await serve(request, host, target);
       // A HEAD answer carries the GET answer's status and fields, never a body (RFC 9110 9.3.2).
       return request.method === "HEAD" && res.body ? new Response(null, res) : res;
     },
   };
 
-  async function serve(request: Request, host: H): Promise<Response> {
+  async function serve(request: Request, host: H, target: string | null): Promise<Response> {
     {
       const url = new URL(request.url);
       // Before anything else reads the request: a rebinding page presents a name we do not own.
       if (hosts && !hosts.has(url.hostname)) return problem(403, "forbidden");
+      // URL parsing removed dot segments from request.url; only the raw target still shows them (§grammar).
+      if (target !== null) {
+        if (typeof target !== "string") return problem(500, "internal");
+        if (hasDotSegment(target)) return problem(400, "invalid-input");
+      }
       if (base !== "" && url.pathname !== base && !url.pathname.startsWith(`${base}/`)) {
         return problem(404, "not-found");
       }
@@ -186,6 +192,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       return problem(404, "not-found");
     }
   }
+}
+
+// Every piece of the target before `?` or `#`, split on `/` and on `\`, which URL parsing treats as `/` for http(s).
+// No real authority is `.`, `..` or `%2e`, so the scheme and authority of an absolute-form target need no stripping.
+function hasDotSegment(target: string): boolean {
+  // URL parsing also strips tab, CR and LF anywhere, so `.<TAB>.` is `..` to it.
+  const path = target.replace(/[\t\n\r]/g, "").split(/[?#]/, 1)[0] ?? "";
+  return path.split(/[/\\]/).some((seg) => /^(?:\.|%2e){1,2}$/i.test(seg));
 }
 
 async function authenticate<H>(

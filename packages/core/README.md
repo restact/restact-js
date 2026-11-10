@@ -29,7 +29,11 @@ const core = createCore({
   }),
 });
 
-const res = await core.fetch(new Request("http://localhost/restact/.well-known/restact"), {});
+const res = await core.fetch(
+  new Request("http://localhost/restact/.well-known/restact"),
+  {},
+  "/restact/.well-known/restact",
+);
 console.log(res.status); // 200, as the anonymous principal
 ```
 
@@ -44,6 +48,16 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 `/restact`, `/restact/v1/x` is inside and `/restactx/v1/x` is not. A request outside the base is answered `404`
 (`not-found`) before any principal or store is consulted, and discovery is not answered at the origin's
 `/.well-known/restact` under a prefix.
+
+## Dot segments
+
+URL parsing removes `.` and `..` segments, `%2e` forms included, so a `Request` cannot show them. The third argument of
+`core.fetch(request, host, target)` is the request-target as the server received it, and it is required: pass `null`
+only where the runtime hands over a parsed `Request` and no target. With a target, the core answers `400`
+(`invalid-input`) when its path has a `.` or `..` segment, literal or percent-encoded, right after the Host check. A `\`
+separates segments as `/` does, and tab, CR and LF are removed first, as URL parsing does for `http` and `https`. On
+Node the target is `req.originalUrl` (Express) or the incoming request's `url`. With `null`, the core serves the
+normalized path.
 
 ## Host allowlist
 

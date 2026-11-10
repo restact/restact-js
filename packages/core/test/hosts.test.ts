@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { assertProblem, DISCOVERY, fakeProvider, get, makeCore } from "./helpers.ts";
 
 const status = (core: ReturnType<typeof makeCore>, host: string, path = DISCOVERY) =>
-  core.fetch(get(path, host), {}).then((r) => r.status);
+  core.fetch(get(path, host), {}, null).then((r) => r.status);
 
 describe("Host allowlist", () => {
   it("defaults to the loopback names and ignores the port", async () => {
@@ -23,13 +23,13 @@ describe("Host allowlist", () => {
   it("refuses any other host 403 forbidden, as problem+json, before authenticating", async () => {
     const principal = fakeProvider();
     const core = makeCore({ principal });
-    const res = await core.fetch(get(DISCOVERY, "evil.example"), {});
+    const res = await core.fetch(get(DISCOVERY, "evil.example"), {}, null);
     await assertProblem(res, 403, "forbidden");
     assert.equal(principal.calls, 0);
   });
 
   it("refuses an unrecognised host before the base-path 404 reveals anything", async () => {
-    const res = await makeCore().fetch(get("/nope", "evil.example"), {});
+    const res = await makeCore().fetch(get("/nope", "evil.example"), {}, null);
     await assertProblem(res, 403, "forbidden");
   });
 

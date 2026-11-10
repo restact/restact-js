@@ -42,12 +42,12 @@ describe("basePath grammar", () => {
 
 describe("base-path router", () => {
   it("answers discovery at <base>/.well-known/restact", async () => {
-    const res = await makeCore().fetch(get(DISCOVERY), {});
+    const res = await makeCore().fetch(get(DISCOVERY), {}, null);
     assert.equal(res.status, 200);
   });
 
   it("answers discovery at /.well-known/restact for the empty base", async () => {
-    const res = await makeCore({ basePath: "" }).fetch(get("/.well-known/restact"), {});
+    const res = await makeCore({ basePath: "" }).fetch(get("/.well-known/restact"), {}, null);
     assert.equal(res.status, 200);
   });
 
@@ -67,7 +67,7 @@ describe("base-path router", () => {
       const verbs = spyStore(m.verbs);
       const principal = fakeProvider();
       const core = makeCore({ objects, verbs, principal });
-      const res = await core.fetch(get(path), {});
+      const res = await core.fetch(get(path), {}, null);
       await assertProblem(res, 404, "not-found");
       assert.deepEqual(objects.calls, []);
       assert.deepEqual(verbs.calls, []);
@@ -92,11 +92,13 @@ describe("base-path router", () => {
       const spoofed = await core.fetch(
         get("/evil/.well-known/restact", "localhost", { headers: { [h]: "/evil" } }),
         {},
+        null,
       );
       assert.equal(spoofed.status, 404, `${h} must not steer the base`);
       const real = await core.fetch(
         get(DISCOVERY, "localhost", { headers: { [h]: "/other" } }),
         {},
+        null,
       );
       assert.equal(real.status, 200, `${h} must not move the base`);
     }
@@ -104,8 +106,8 @@ describe("base-path router", () => {
 
   it("two cores with different bases do not answer for each other", async () => {
     const a = makeCore({ basePath: "/a" });
-    assert.equal((await a.fetch(get("/b/.well-known/restact"), {})).status, 404);
-    assert.equal((await a.fetch(get("/a/.well-known/restact"), {})).status, 200);
+    assert.equal((await a.fetch(get("/b/.well-known/restact"), {}, null)).status, 404);
+    assert.equal((await a.fetch(get("/a/.well-known/restact"), {}, null)).status, 200);
   });
 
   it("a base that is percent-encoded or in another case is not the base", async () => {
@@ -116,7 +118,7 @@ describe("base-path router", () => {
       "/RESTACT/.well-known/restact",
       "/Restact/.well-known/restact",
     ]) {
-      assert.equal((await core.fetch(get(path), {})).status, 404, path);
+      assert.equal((await core.fetch(get(path), {}, null)).status, 404, path);
     }
   });
 });
@@ -125,7 +127,7 @@ describe("HEAD answers", () => {
   it("a refused or not-found HEAD carries the status and fields but no body", async () => {
     const core = makeCore();
     for (const path of ["/elsewhere", `${BASE}/nothing`]) {
-      const res = await core.fetch(get(path, "localhost", { method: "HEAD" }), undefined);
+      const res = await core.fetch(get(path, "localhost", { method: "HEAD" }), undefined, null);
       assert.equal(res.status, 404);
       assert.equal(res.headers.get("content-type"), "application/problem+json");
       assert.equal(res.body, null);

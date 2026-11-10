@@ -75,11 +75,11 @@ Node's `fetch` cannot read `file:` URLs, so the default source fails there; use 
   thread. It throws `RunnerNotReadyError` (exported from `@restact/runner`) until the modules have loaded, which
   an `invoke` or `validate` that loaded them guarantees. Otherwise it returns an `Outcome` as `invoke` does, bad
   arguments and a closed runner included. It blocks the thread, cannot be preempted, and builds its instance from
-  the compiled modules on each call. The deadline is checked at imports, in the WASI clock stubs, at stderr writes and after
-  return, as in `invoke`. Each nested level keeps its own instance alive on the one thread, so a tree of depth d peaks at about
-  (d + 1) times the 24 MiB heap plus the spare (measured: an 8-deep tree holding 18 MiB per level peaked 172 MiB
-  above base RSS on Node 22). On workerd's 128 MB isolate a deep tree can exceed the limit and end every request
-  on that isolate.
+  the compiled modules on each call. The deadline is checked at imports, in the WASI clock stubs, at stderr writes
+  and after return, as in `invoke`. Each nested level keeps its own instance alive on the one thread, so a tree of
+  depth d peaks at about (d + 1) times the 24 MiB heap plus the spare (measured: an 8-deep tree holding 18 MiB
+  per level peaked 172 MiB above base RSS on Node 22). On workerd's 128 MB isolate a deep tree can exceed the
+  limit and end every request on that isolate.
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.
 - `close()`: refuses later calls with `unavailable`. On the pool it also resolves queued calls and composed
@@ -112,7 +112,8 @@ the other options. Workers start on the first call. `validate` on the pool is li
 fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
 logged them, so concurrent calls never see each other's lines. Each `onLog` entry is
 `{ stream: "log" | "stderr", level?, line, truncated }`, capped at 64 lines of 4096 bytes per call. `line` is a
-JSON string literal, quotes and escapes included, so do not escape it again. An `onLog` that throws ends that call `host-error` and no other.
+JSON string literal, quotes and escapes included, so do not escape it again. An `onLog` that throws ends that call
+`host-error` and no other.
 
 ## Error codes
 

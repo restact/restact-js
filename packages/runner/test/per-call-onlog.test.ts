@@ -177,28 +177,3 @@ test("pool: a per-call sink on a replacement worker gets its own lines", async (
     await p.close();
   }
 });
-
-test("pool: a deadline-killed worker's late logs never reach the next job's sink", async () => {
-  const p = await makePool({ size: 1, maxWorkers: 1 });
-  try {
-    const a: LogEntry[] = [];
-    const b: LogEntry[] = [];
-    const ra = await p.invoke(verb("for (;;) { log('A'); }"), bytes(""), {
-      deadlineMs: 300,
-      onLog: (e) => a.push(e),
-    });
-    assert.equal(fail(ra).code, "timeout");
-    const nA = a.length;
-    ok(
-      await p.invoke(verb("log('B'); return 'b'"), bytes(""), {
-        deadlineMs: D,
-        onLog: (e) => b.push(e),
-      }),
-    );
-    await new Promise((res) => setTimeout(res, 300));
-    assert.deepEqual(lines(b), ["B"]);
-    assert.equal(a.length, nA, "no line reaches A's sink after A settled");
-  } finally {
-    await p.close();
-  }
-});

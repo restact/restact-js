@@ -8,7 +8,7 @@
 //  - `asyncImports` is false on the in-process runner and true on the pool (the core's capability switch).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Runner } from "./contract.ts";
+import type { Outcome, Runner } from "./contract.ts";
 import { bytes, fail, makeRunner, notReadyError, ok, text, verb, warm } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 
@@ -82,16 +82,100 @@ test("nested invokeSync logs reach the child's sink, the parent's reach the pare
   );
 });
 
-test("a nested child that outlives the tree's remaining time ends timeout", async () => {
+test("a nested child that outlives the tree's remaining time ends timeout itself", async () => {
   const r = await makeRunner();
   await warm(r);
-  // The child burns CPU, then hits an import; with this little time left its deadline is already past.
-  const child = verb(`${BURN} ${BURN} ${BURN} caller.subject(); return 'late'`);
-  const out = await r.invoke(verb("compose('c', ''); return 'parent'"), bytes(""), {
+  // Keep the child's own Outcome: the parent would end timeout from its post-import check whatever the
+  // child did, so only the child's Outcome and the import flag show the child enforced its deadline.
+  let childOut: Outcome<Uint8Array> | undefined;
+  let reached = false;
+  const child = verb(`${BURN} ${BURN} ${BURN} publish('t','n','d'); return 'late'`);
+  await r.invoke(verb("compose('c', ''); return 'parent'"), bytes(""), {
     deadlineMs: 20,
-    imports: composer(r, child),
+    imports: {
+      compose: {
+        invoke: (_v: string, input: Uint8Array, call: { remainingMs: number }) => {
+          childOut = r.invokeSync(child, input, {
+            deadlineMs: call.remainingMs,
+            imports: {
+              event: {
+                publish: () => {
+                  reached = true;
+                },
+              },
+            },
+          });
+          return new Uint8Array();
+        },
+      },
+    },
   });
-  assert.equal(fail(out).code, "timeout");
+  assert.ok(childOut, "the compose import must have run");
+  const e = fail(childOut);
+  assert.equal(e.code, "timeout");
+  assert.equal(e.minted, true);
+  assert.equal(reached, false, "the child's import must not run past its deadline");
+});
+
+test("invokeSync nests beyond depth 1: four invokeSyncs deep returns n(n(n(leaf)))", async () => {
+  const r = await makeRunner();
+  await warm(r);
+  const imports: Record<string, Record<string, unknown>> = {
+    compose: {
+      invoke: (_v: string, input: Uint8Array, call: { remainingMs: number }) => {
+        const o = r.invokeSync(
+          verb("var d = +input; return d >= 4 ? 'leaf' : 'n(' + compose('c', String(d + 1)) + ')'"),
+          input,
+          { deadlineMs: call.remainingMs, imports },
+        );
+        if (!o.ok) throw { code: o.error.code, message: o.error.message };
+        return o.value;
+      },
+    },
+  };
+  const out = await r.invoke(verb("return compose('c', '1')"), bytes(""), {
+    deadlineMs: D,
+    imports,
+  });
+  assert.equal(text(ok(out)), "n(n(n(leaf)))");
+});
+
+test("a throwing per-call sink in a nested child fails the child closed; the parent's sink is unaffected", async () => {
+  const r = await makeRunner();
+  await warm(r);
+  let childOut: Outcome<Uint8Array> | undefined;
+  const parent: string[] = [];
+  const out = await r.invoke(
+    verb("log('P1'); compose('c', ''); log('P2'); return 'ok'"),
+    bytes(""),
+    {
+      deadlineMs: D,
+      onLog: (e) => parent.push(e.line),
+      imports: {
+        compose: {
+          invoke: (_v: string, input: Uint8Array, call: { remainingMs: number }) => {
+            childOut = r.invokeSync(verb("log('C'); return 'c'"), input, {
+              deadlineMs: call.remainingMs,
+              onLog: () => {
+                throw new Error("SECRET");
+              },
+            });
+            return new Uint8Array();
+          },
+        },
+      },
+    },
+  );
+  assert.ok(childOut, "the compose import must have run");
+  const e = fail(childOut);
+  assert.equal(e.code, "host-error");
+  assert.equal(e.minted, true);
+  assert.ok(!e.message.includes("SECRET"));
+  ok(out);
+  assert.deepEqual(
+    parent.map((l) => JSON.parse(l)),
+    ["P1", "P2"],
+  );
 });
 
 test("invokeSync checks its deadline at imports", async () => {

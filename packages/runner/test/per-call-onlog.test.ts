@@ -131,9 +131,73 @@ test("pool: a throwing per-call sink fails only its own call", async () => {
     ]);
     const e = fail(bad);
     assert.equal(e.code, "host-error");
+    assert.equal(e.minted, true);
     assert.ok(!e.message.includes("SECRET"));
     ok(fine);
     assert.deepEqual(lines(good), ["y"]);
+  } finally {
+    await p.close();
+  }
+});
+
+const notFn = { deadlineMs: D, onLog: "nope" as unknown as (e: LogEntry) => void };
+
+test("in process: a non-function onLog is host-error (minted)", async () => {
+  const r = await makeRunner();
+  const e = fail(await r.invoke(verb("return 1"), bytes(""), notFn));
+  assert.equal(e.code, "host-error");
+  assert.equal(e.minted, true);
+});
+
+test("pool: a non-function onLog is host-error (minted)", async () => {
+  const p = await makePool();
+  try {
+    const e = fail(await p.invoke(verb("return 1"), bytes(""), notFn));
+    assert.equal(e.code, "host-error");
+    assert.equal(e.minted, true);
+  } finally {
+    await p.close();
+  }
+});
+
+test("pool: a per-call sink on a replacement worker gets its own lines", async () => {
+  const p = await makePool({ size: 1, __crashFirstWorker: true });
+  try {
+    // The first call's worker exits; the replacement must route by job, not inherit stale routing.
+    fail(await p.invoke(verb("log('x'); return 1"), bytes(""), { deadlineMs: D, onLog: () => {} }));
+    const b: LogEntry[] = [];
+    ok(
+      await p.invoke(verb("log('B'); return 'b'"), bytes(""), {
+        deadlineMs: D,
+        onLog: (e) => b.push(e),
+      }),
+    );
+    assert.deepEqual(lines(b), ["B"]);
+  } finally {
+    await p.close();
+  }
+});
+
+test("pool: a deadline-killed worker's late logs never reach the next job's sink", async () => {
+  const p = await makePool({ size: 1, maxWorkers: 1 });
+  try {
+    const a: LogEntry[] = [];
+    const b: LogEntry[] = [];
+    const ra = await p.invoke(verb("for (;;) { log('A'); }"), bytes(""), {
+      deadlineMs: 300,
+      onLog: (e) => a.push(e),
+    });
+    assert.equal(fail(ra).code, "timeout");
+    const nA = a.length;
+    ok(
+      await p.invoke(verb("log('B'); return 'b'"), bytes(""), {
+        deadlineMs: D,
+        onLog: (e) => b.push(e),
+      }),
+    );
+    await new Promise((res) => setTimeout(res, 300));
+    assert.deepEqual(lines(b), ["B"]);
+    assert.equal(a.length, nA, "no line reaches A's sink after A settled");
   } finally {
     await p.close();
   }

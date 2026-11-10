@@ -156,6 +156,18 @@ describe("an authorized non-reader proceeds (drop-box)", () => {
     assert.equal(got?.owner, "alice");
   });
 
+  it("a non-owner claiming $owner or setting $policy gets the free-path answer, nothing written", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { ...dropBox, members: { n: 1 } });
+    for (const body of [{ $owner: "bob", n: 3 }, { $policy: { read: "public" } }]) {
+      await assertProblem(await r.call("PUT", PATH, { as: "bob", body }), 404, "not-found");
+    }
+    // Naming someone else is 403 at a free path too, so the answers still match.
+    const other = { $owner: "alice", n: 3 };
+    await assertProblem(await r.call("PUT", PATH, { as: "bob", body: other }), 403, "forbidden");
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 });
+  });
+
   it("PUT creates at a free path: 201", async () => {
     assert.equal((await rig().call("PUT", PATH, { as: "bob", body: { n: 1 } })).status, 201);
   });

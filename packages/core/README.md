@@ -119,8 +119,8 @@ decodes to `/a/b`, two segments.
 Policy is the simple profile: `read`, `write` and `delete`, each a matcher or a list of them (any one admits), set
 through `$policy` on a `PUT`. The defaults are `read: public`, `write: owner`, `delete: owner`; only an absent member
 takes its default. Matchers are `public`, `owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and
-`claim:<k>=<v>` (the claim's RFC 8785 text for a number or boolean). `inherit` is stored and returned as written, and
-ignored when deciding. There are no deny rules and the core does not advertise `policy-deny-rules`: a `$policy` with a
+`claim:<k>=<v>` (the claim's RFC 8785 text for a number or boolean). `inherit` is stored as written and ignored when
+deciding. There are no deny rules and the core does not advertise `policy-deny-rules`: a `$policy` with a
 `deny` member, an unknown matcher (`prop:` and `readers:` included) or any other member is `400` and nothing is stored.
 A stored policy the core cannot parse, with a member outside the profile, a stored `deny`, or a present `null`
 or non-profile value, is `503`.
@@ -136,8 +136,8 @@ the caller is authorized to make proceeds whether or not it may read: `PUT` need
 Preconditions follow RFC 9110. `GET` and `HEAD` answer `412` to an `If-Match` that does not match. `PUT` at an absent
 path with `If-Match` is `412`; `DELETE` there is `404` whatever it carries. A caller who may not read has no
 representation to name, so for it `If-Match` never matches (`412`, nothing written) and an `If-None-Match` tag never
-matches; `If-None-Match: *` is judged against existence. A write that loses the compare-and-swap is re-decided from a
-fresh read up to three times, then answered `409` (`conflict`).
+matches; `If-None-Match: *` is judged against existence. A write that loses the compare-and-swap is tried up to three
+times, each decided from a fresh read, then answered `409` (`conflict`).
 
 A request body that nests JSON containers deeper than 64 (the top level is 1), or holds a lone surrogate in a string or
 member name, is `400` before anything is stored. `identityFields` of a provider must be legal header field names

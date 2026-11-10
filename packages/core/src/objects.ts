@@ -77,8 +77,9 @@ const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
 const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
 const weak = (t: string) => t.replace(/^W\//, "");
 
-// RFC 9110 13.1.1 and 13.1.2 against the current ETag, or null when nothing is stored. A caller who may
-// not read has no representation to name, so If-Match never matches and an If-None-Match tag never hits; If-None-Match `*` still means "exists".
+// RFC 9110 13.1.1 and 13.1.2 against the current ETag, or null when nothing is stored. A caller who may not
+// read has no representation to name, so If-Match never matches and an If-None-Match tag never hits;
+// If-None-Match `*` still means "exists".
 function ifMatchFails(req: Request, current: string | null, hidden: boolean): boolean {
   const im = tagsOf(req.headers.get("if-match"));
   return !!im && (hidden || current === null || !(im.includes("*") || im.includes(current)));
@@ -91,7 +92,7 @@ function ifNoneMatchHits(req: Request, current: string | null, hidden: boolean):
     (inm.includes("*") || (!hidden && inm.some((t) => weak(t) === current)))
   );
 }
-const preconditionFails = (r: Request, current: string | null, hidden = false) =>
+const preconditionFails = (r: Request, current: string | null, hidden: boolean) =>
   ifMatchFails(r, current, hidden) || ifNoneMatchHits(r, current, hidden);
 const hasPrecondition = (r: Request) => r.headers.has("if-match") || r.headers.has("if-none-match");
 
@@ -211,7 +212,8 @@ async function put(
   const owner = acc ? acc.owner : p.sub;
   const canRead = !acc || admits(rules.read, p, owner);
   const canWrite = !acc || admits(rules.write, p, owner);
-  const isOwner = p.sub !== null && p.sub === owner;
+  // An object with no recorded owner is owned by the anonymous identity, as for the `owner` matcher (§ownership).
+  const isOwner = p.sub === owner;
   if (!body.tooLarge) {
     // Ownership is fixed: only the owner may restate it, and only the owner may set `$policy`. At a free path,
     // and for a caller who may not read, the answer is the free path's: the caller would be the owner there.
@@ -223,7 +225,8 @@ async function put(
   }
   if (acc && canRead && !canWrite) return problem(403, "forbidden");
   // A refused non-reader gets what a free path gives; where that is success, not-found.
-  const asFree = !acc || (!canRead && (!canWrite || (!body.tooLarge && !!body.policy && !isOwner)));
+  const claims = !body.tooLarge && (!!body.policy || body.owners.length > 0);
+  const asFree = !acc || (!canRead && (!canWrite || (claims && !isOwner)));
   let tag: string | null = null;
   if (!asFree && hasPrecondition(req)) {
     const t = canRead ? await currentTag(ctx, path, acc as Access) : "";
@@ -261,7 +264,7 @@ async function del(
   if (acc === FAIL) return unavailable();
   const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
   if (!rules) return unavailable();
-  // A path with nothing readable and deletable by the caller is answered as an absent one, If-Match ignored.
+  // An absent path, or one the caller may neither read nor delete, is 404 whatever preconditions it carries.
   const canRead = !!acc && admits(rules.read, p, acc.owner);
   if (!acc) return notFound(ctx);
   if (!admits(rules.delete, p, acc.owner))

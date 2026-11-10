@@ -201,6 +201,15 @@ describe("PUT: create, replace, ownership", () => {
     await assertProblem(await r.call("PUT", PATH, { as: "bob", body: { a: 3 } }), 403, "forbidden");
   });
 
+  it("the anonymous owner on an open server may set $policy", async () => {
+    const r = rig({ configured: false });
+    assert.ok(ok(await r.call("PUT", PATH, { body: { a: 1 } })));
+    assert.equal(
+      (await r.call("PUT", PATH, { body: { a: 2, $policy: { read: "owner" } } })).status,
+      200,
+    );
+  });
+
   it("a reader without write authority gets 403 and nothing is written", async () => {
     const r = rig();
     await seed(r.inner, PATH);

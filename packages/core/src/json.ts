@@ -1,0 +1,79 @@
+import type { Json } from "./types.ts";
+
+// Duplicate member names, which JSON.parse silently collapses. Only called on text JSON.parse accepted.
+function hasDuplicateName(t: string): boolean {
+  const stack: (Set<string> | null)[] = []; // null: an array
+  let i = 0;
+  while (i < t.length) {
+    const c = t[i];
+    if (c === '"') {
+      const start = i;
+      i++;
+      while (t[i] !== '"') i += t[i] === "\\" ? 2 : 1;
+      i++;
+      const top = stack[stack.length - 1];
+      if (top) {
+        let k = i;
+        while (t[k] === " " || t[k] === "\n" || t[k] === "\r" || t[k] === "\t") k++;
+        if (t[k] === ":") {
+          const name = JSON.parse(t.slice(start, i)) as string;
+          if (top.has(name)) return true;
+          top.add(name);
+        }
+      }
+      continue;
+    }
+    if (c === "{") stack.push(new Set());
+    else if (c === "[") stack.push(null);
+    else if (c === "}" || c === "]") stack.pop();
+    i++;
+  }
+  return false;
+}
+
+// §representations: finite numbers, integers within +-(2^53-1), an integral double as an integer, -0 as 0.
+function norm(v: unknown): Json {
+  if (typeof v === "number") {
+    if (!Number.isFinite(v) || (Number.isInteger(v) && Math.abs(v) > Number.MAX_SAFE_INTEGER)) {
+      throw new RangeError("number");
+    }
+    return v === 0 ? 0 : v;
+  }
+  if (Array.isArray(v)) return v.map(norm);
+  if (v && typeof v === "object") {
+    // fromEntries defines own properties, so a `__proto__` member cannot reach the prototype.
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, norm(x)]));
+  }
+  return v;
+}
+
+// The parsed object with numbers checked, or undefined for anything that is not one JSON object.
+export function parseObject(text: string): Record<string, Json> | undefined {
+  try {
+    const v: unknown = JSON.parse(text);
+    if (v === null || typeof v !== "object" || Array.isArray(v) || hasDuplicateName(text)) {
+      return undefined;
+    }
+    return norm(v) as Record<string, Json>;
+  } catch {
+    return undefined; // syntax error, bad number, or nesting too deep for the stack: all a refusal
+  }
+}
+
+// RFC 8785 form of already-validated data: finite numbers print as ES Number#toString, which 8785 adopts.
+export function jcs(v: Json): string {
+  if (Array.isArray(v)) return `[${v.map(jcs).join(",")}]`;
+  if (v && typeof v === "object") {
+    const o = v as Record<string, Json>;
+    return `{${Object.keys(o)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${jcs(o[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+
+export async function etagOf(members: Record<string, Json>): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(jcs(members)));
+  return `"${[...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
+}

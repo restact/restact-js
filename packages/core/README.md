@@ -106,6 +106,22 @@ timeout, a network error, a non-200 response or an invalid key set is `503`; an 
 malformed token, a repeated field, a failed signature, an expired token, or an `aud` that contains `restact-delegated`
 (which is also refused as the provider's own `audience`).
 
+## Object data and policy
+
+Objects are served at `<basePath>/v1/<path>` with `GET`, `HEAD`, `PUT`, `DELETE` and `OPTIONS`; `PATCH` and `POST` are
+`405`. `PUT` is a full replace: a member the body leaves out is removed, and a `PUT` without `$policy` keeps the stored
+policy. The creator owns the object, and ownership never changes. The `ETag` is the SHA-256 of the RFC 8785 form of the
+members. `maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
+
+A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty.
+
+Policy is the simple profile: `read`, `write` and `delete`, each a matcher or a list of them (any one admits), set
+through `$policy` on a `PUT`. The defaults are `read: public`, `write: owner`, `delete: owner`. Matchers are `public`,
+`owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and `claim:<k>=<v>` (the claim's RFC 8785 text for a number or
+boolean). There are no deny rules and the core does not advertise `policy-deny-rules`: a `$policy` with a `deny` member,
+an unknown matcher (`prop:` and `readers:` included) or any other member is `400` and nothing is stored. A stored policy
+the core cannot parse is `503`. A caller who may not read an object gets the answer an absent path gets, never `403`.
+
 ## Stores
 
 `memoryStore()` returns an `objects`, a `verbs` and an `artifacts` store that live in memory, are synchronous and

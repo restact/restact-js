@@ -16,7 +16,7 @@ export function memoryStore(): {
   artifacts: ArtifactStore;
 } {
   let counter = 0;
-  const nextVersion = () => String(++counter);
+  const nextVersion = () => `v${++counter}`;
 
   const objs = new Map<string, Stored>();
   const objects: ObjectStore = {

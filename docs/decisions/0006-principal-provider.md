@@ -93,9 +93,13 @@ Fail closed:
 - `refuse`: `401` (`unauthorized`).
 - None of the three falls back to the anonymous principal.
 - Policy evaluation returns allow, deny or error. An error is a store failure, a stored policy the core cannot
-  parse, or a matcher the core does not know, in an allow rule or a deny rule; each is `503`. It is never
-  allow, and never the non-reader answer (§non-reader), which would tell the caller that nothing is stored
-  there. An unknown matcher read as a non-match would turn a deny rule off, so it fails closed instead.
+  parse, or a matcher the core does not know; each is `503`. It is never allow, and never the non-reader answer
+  (§non-reader), which would tell the caller that nothing is stored there. The core implements the simple profile
+  (§simple-profile) only: an allow list per action, no deny rules, and it does not advertise `policy-deny-rules`.
+  A `$policy` with a `deny` rule or any member outside the profile is refused `400` and nothing is stored, and an
+  unknown matcher is `400` when written and `503` when stored. The whole stored policy is parsed before any action
+  is decided, and a stored `deny` is unparseable, since the core cannot enforce it. An unknown matcher read as a
+  non-match would turn a deny rule off in a server that has them, so it fails closed here too.
 
 Challenges:
 
@@ -183,7 +187,7 @@ verbs nor callers can reach `invoke`.
   it would miss a configured server whose anonymous callers invoke a public action.
 - A policy error answered as a denial: it would hide an outage behind an authorization answer, and the
   non-reader form would claim the object is absent.
-- An unknown matcher read as a non-match: in a deny rule it widens access.
+- An unknown matcher read as a non-match: in a deny rule, on a server that has them, it widens access.
 - `Vary: Authorization` alone: a provider that reads `Cookie` would let a shared cache replay one session's
   discovery document to another.
 - The port in the `Host` comparison: a browser omits a default port, so `example.com:443` would never match
@@ -206,11 +210,19 @@ verbs nor callers can reach `invoke`.
 - Discovery and function responses `Vary` on `Authorization` and the provider's `identityFields` (§discovery
   "Per-caller listing", §taxonomy). A provider that reads a field it does not name is a bug the core cannot
   see.
-- A data-plane read whose answer depends on the caller, a `GET` or `HEAD` on an object whose read decision does not
-  admit every principal (a deny rule beside `public` counts), carries `Cache-Control: private` and the same `Vary`. RFC
-  9111 §3.5 keeps a shared cache from storing a response only to a request with `Authorization`, so without them a
-  cookie provider's object reads could be stored and replayed to another session. A non-reader's `404` carries the
-  header fields of a `404` at a path that holds no object (§non-reader), so every data-plane `404` carries both as well.
+- A data-plane read whose answer depends on the caller, a `GET` or `HEAD` on an object whose read decision does
+  not admit every principal (an object whose `read` list lacks `public`), carries `Cache-Control: private` and
+  the same `Vary`. RFC 9111 §3.5 keeps a shared cache from storing a response only to a request with
+  `Authorization`, so without them a cookie provider's object reads could be stored and replayed to another
+  session. A non-reader's `404` carries the header fields of a `404` at a path that holds no object
+  (§non-reader), so every data-plane `404` carries both as well.
+- Only the owner may set `$policy`. A non-owner who may read the object is refused `403`; one who may not read it
+  gets the answer a free path gives. That tells it the path is taken, as §non-reader allows, and nothing about the
+  object's members or policy.
+- A caller who may not read but is authorized to write or delete: the request proceeds, and with no
+  representation visible to that caller an `If-Match` never matches (`412`), an `If-None-Match` tag never
+  matches, and `If-None-Match: *` is judged against existence. The draft does not say this yet; stackumi/restact#117
+  asks it to (option 1 there).
 - Until a deployment lists its host names, every request to a non-loopback name is refused `403`.
 - The core refuses some cross-site requests that a server meeting only the MUST could accept: those to a
   configured server with no public action and no browser-attached credential.

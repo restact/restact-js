@@ -123,6 +123,14 @@ describe("base-path router", () => {
   });
 });
 
+describe("the /v1 root", () => {
+  for (const path of [`${BASE}/v1`, `${BASE}/v1/`]) {
+    it(`${path} is 404 not-found, not a malformed object path`, async () => {
+      await assertProblem(await makeCore().fetch(get(path), {}, null), 404, "not-found");
+    });
+  }
+});
+
 describe("HEAD answers", () => {
   it("a refused or not-found HEAD carries the status and fields but no body", async () => {
     const core = makeCore();

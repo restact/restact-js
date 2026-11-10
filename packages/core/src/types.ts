@@ -82,6 +82,8 @@ export type CoreOptions<H = unknown> = {
   // Origins whose unsafe cross-origin requests are allowed; empty by default.
   origins?: readonly string[];
   log?: VerbLog;
+  // Cap on one object's data in bytes of its request body; larger is 413. Default 1 MiB.
+  maxObjectBytes?: number;
 };
 export interface Core<H = unknown> {
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a

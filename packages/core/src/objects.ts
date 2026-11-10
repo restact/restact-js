@@ -1,0 +1,303 @@
+import { etagOf, parseObject } from "./json.ts";
+import { admits, parseStored, parseWritten, type Rules } from "./policy.ts";
+import { problem } from "./problem.ts";
+import type {
+  Access,
+  Json,
+  ObjectPolicy,
+  ObjectStore,
+  Principal,
+  PrincipalProvider,
+  Stored,
+} from "./types.ts";
+
+export type ObjectsCtx = {
+  store: ObjectStore;
+  provider: PrincipalProvider;
+  maxBytes: number;
+  writable: boolean;
+  vary: string;
+};
+
+const FAIL = Symbol("store failure");
+const ATTEMPTS = 3;
+const DEFAULT_RULES = parseStored(undefined) as Rules;
+const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
+const unavailable = () => problem(503, "unavailable");
+
+function allowFor(ctx: ObjectsCtx): string {
+  return ctx.writable ? "GET, HEAD, PUT, DELETE, OPTIONS" : "GET, HEAD, OPTIONS";
+}
+
+export async function serveObject(
+  ctx: ObjectsCtx,
+  request: Request,
+  principal: Principal,
+  path: string,
+): Promise<Response> {
+  const m = request.method;
+  if (m === "GET" || m === "HEAD") return get(ctx, request, principal, path);
+  if (m === "OPTIONS")
+    return new Response(null, { status: 204, headers: { allow: allowFor(ctx) } });
+  if ((m === "PUT" || m === "DELETE") && ctx.writable) {
+    // Every refusal that depends on nothing stored comes before any store call (ADR 0005 step 1).
+    if (ctx.provider.configured && principal.sub === null) {
+      return problem(401, "unauthorized", { "www-authenticate": ctx.provider.challenge });
+    }
+    if (m === "DELETE") return retrying(() => del(ctx, request, principal, path));
+    const body = await readPut(request, ctx.maxBytes);
+    if (body instanceof Response) return body;
+    return retrying(() => put(ctx, request, principal, path, body));
+  }
+  return problem(405, "method-not-allowed", { allow: allowFor(ctx) });
+}
+
+// A lost compare-and-swap re-decides from the read, authority first (ADR 0005 step 5).
+async function retrying(attempt: () => Promise<Response | null>): Promise<Response> {
+  for (let n = 0; n < ATTEMPTS; n++) {
+    const r = await attempt();
+    if (r) return r;
+  }
+  return problem(409, "conflict");
+}
+
+async function readAccess(
+  ctx: ObjectsCtx,
+  path: string,
+): Promise<Access | Stored | undefined | typeof FAIL> {
+  try {
+    return await (ctx.store.getAccess ?? ctx.store.getObject).call(ctx.store, path);
+  } catch {
+    return FAIL; // never allow, never the non-reader answer
+  }
+}
+
+const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
+
+const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
+const weak = (t: string) => t.replace(/^W\//, "");
+
+// RFC 9110 13.1.1 and 13.1.2 against the current ETag, or null when nothing is stored. A caller who may not
+// read has no representation to name, so If-Match never matches and an If-None-Match tag never hits;
+// If-None-Match `*` still means "exists".
+function ifMatchFails(req: Request, current: string | null, hidden: boolean): boolean {
+  const im = tagsOf(req.headers.get("if-match"));
+  return !!im && (hidden || current === null || !(im.includes("*") || im.includes(current)));
+}
+function ifNoneMatchHits(req: Request, current: string | null, hidden: boolean): boolean {
+  const inm = tagsOf(req.headers.get("if-none-match"));
+  return (
+    !!inm &&
+    current !== null &&
+    (inm.includes("*") || (!hidden && inm.some((t) => weak(t) === current)))
+  );
+}
+const preconditionFails = (r: Request, current: string | null, hidden: boolean) =>
+  ifMatchFails(r, current, hidden) || ifNoneMatchHits(r, current, hidden);
+const hasPrecondition = (r: Request) => r.headers.has("if-match") || r.headers.has("if-none-match");
+
+async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): Promise<Response> {
+  let o: Stored | undefined;
+  try {
+    o = await ctx.store.getObject(path);
+  } catch {
+    return unavailable();
+  }
+  if (!o) return notFound(ctx);
+  const rules = parseStored(o.policy);
+  if (!rules) return unavailable();
+  if (!admits(rules.read, p, o.owner)) return notFound(ctx);
+  const etag = await etagOf(o.members);
+  // An answer only some principals get must not be replayed to another from a shared cache.
+  const extra = rules.publicRead ? {} : PRIVATE(ctx);
+  if (ifMatchFails(req, etag, false)) return problem(412, "precondition-failed", extra);
+  if (ifNoneMatchHits(req, etag, false)) {
+    return new Response(null, { status: 304, headers: { etag, ...extra } });
+  }
+  return new Response(JSON.stringify(o.members), {
+    headers: { "content-type": "application/json", etag, ...extra },
+  });
+}
+
+type PutBody =
+  | { tooLarge: true }
+  | { tooLarge: false; members: Record<string, Json>; policy?: ObjectPolicy; owners: unknown[] };
+
+// Exactly one media type (token/token with optional parameters), so a comma-joined list never matches.
+const MEDIA_TYPE =
+  /^\s*([!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+)(\s*;\s*[!#$%&'*+.^_`|~0-9a-z-]+=([!#$%&'*+.^_`|~0-9a-z-]+|"([^"\\]|\\.)*"))*\s*$/i;
+
+// The JSON media types of draft §object-noun; this server does not advertise binary-values.
+function isJsonType(header: string | null): boolean {
+  const t = MEDIA_TYPE.exec(header ?? "")?.[1]?.toLowerCase();
+  // The body is decoded as UTF-8, so a type naming another charset is refused rather than misread.
+  const cs = /;\s*charset\s*=\s*"?([^";\s]*)/i.exec(header ?? "")?.[1]?.toLowerCase();
+  if (cs !== undefined && cs !== "utf-8") return false;
+  return t === "application/json" || t === "text/json" || (t?.endsWith("+json") ?? false);
+}
+
+async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
+  const json = isJsonType(req.headers.get("content-type"));
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = req.body?.getReader();
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    // An unlabeled or non-JSON body is refused as soon as it is known to be non-empty (415 depends on nothing stored).
+    if (!json && value.byteLength > 0) {
+      await reader.cancel();
+      return problem(415, "invalid-input");
+    }
+    size += value.byteLength;
+    // Oversize is answered after authority and preconditions, so stop reading rather than hold it all.
+    if (size > cap) {
+      await reader.cancel();
+      return { tooLarge: true };
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.byteLength;
+  }
+  const bad = problem(400, "invalid-input");
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return bad;
+  }
+  const obj = parseObject(text);
+  if (!obj) return bad;
+  const members: Record<string, Json> = {};
+  const owners: unknown[] = [];
+  let policy: ObjectPolicy | undefined;
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === "$policy") {
+      policy = parseWritten(v);
+      if (!policy) return bad;
+    } else if (k === "$owner") {
+      if (v === null) return bad;
+      owners.push(v); // a non-string never matches, so it is a 403 once authority is known
+    } else if (k.startsWith("$") || k.startsWith("@") || v === null) return bad;
+    else
+      Object.defineProperty(members, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+  }
+  return { tooLarge: false, members, ...(policy ? { policy } : {}), owners };
+}
+
+// The members when a precondition needs the current ETag; null when the object moved since the access read.
+async function currentTag(
+  ctx: ObjectsCtx,
+  path: string,
+  acc: Access | Stored,
+): Promise<string | null | typeof FAIL> {
+  let members = (acc as Partial<Stored>).members;
+  if (!members) {
+    let o: Stored | undefined;
+    try {
+      o = await ctx.store.getObject(path);
+    } catch {
+      return FAIL;
+    }
+    if (o?.version !== acc.version) return null;
+    members = o.members;
+  }
+  return etagOf(members);
+}
+
+async function put(
+  ctx: ObjectsCtx,
+  req: Request,
+  p: Principal,
+  path: string,
+  body: PutBody,
+): Promise<Response | null> {
+  const acc = await readAccess(ctx, path);
+  if (acc === FAIL) return unavailable();
+  const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
+  if (!rules) return unavailable();
+  const owner = acc ? acc.owner : p.sub;
+  const canRead = !acc || admits(rules.read, p, owner);
+  const canWrite = !acc || admits(rules.write, p, owner);
+  // An object with no recorded owner is owned by the anonymous identity, as for the `owner` matcher (§ownership).
+  const isOwner = p.sub === owner;
+  if (!body.tooLarge) {
+    // Ownership is fixed: only the owner may restate it, and only the owner may set `$policy`. At a free path,
+    // and for a caller who may not read, the answer is the free path's: the caller would be the owner there.
+    const fresh = !acc || !canRead;
+    if (!body.owners.every((o) => (fresh ? o === p.sub : isOwner && o === owner))) {
+      return problem(403, "forbidden");
+    }
+    if (acc && canWrite && body.policy && !isOwner && canRead) return problem(403, "forbidden");
+  }
+  if (acc && canRead && !canWrite) return problem(403, "forbidden");
+  // A refused non-reader gets what a free path gives; where that is success, not-found.
+  const claims = !body.tooLarge && (!!body.policy || body.owners.length > 0);
+  const asFree = !acc || (!canRead && (!canWrite || (claims && !isOwner)));
+  let tag: string | null = null;
+  if (!asFree && hasPrecondition(req)) {
+    const t = canRead ? await currentTag(ctx, path, acc as Access) : "";
+    if (t === FAIL) return unavailable();
+    if (t === null) return null;
+    tag = t;
+  }
+  if (preconditionFails(req, asFree ? null : tag, !asFree && !canRead)) {
+    return problem(412, "precondition-failed");
+  }
+  if (body.tooLarge) return problem(413, "object-too-large");
+  if (asFree && acc) return notFound(ctx);
+  const policy = body.policy ?? acc?.policy;
+  const next = { owner, members: body.members, ...(policy ? { policy } : {}) };
+  let v: string | false;
+  try {
+    v = (await ctx.store.putObject?.(path, next, acc ? acc.version : null)) ?? false;
+  } catch {
+    return unavailable();
+  }
+  if (v === false) return null;
+  return new Response(JSON.stringify(body.members), {
+    status: acc ? 200 : 201,
+    headers: { "content-type": "application/json", etag: await etagOf(body.members) },
+  });
+}
+
+async function del(
+  ctx: ObjectsCtx,
+  req: Request,
+  p: Principal,
+  path: string,
+): Promise<Response | null> {
+  const acc = await readAccess(ctx, path);
+  if (acc === FAIL) return unavailable();
+  const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
+  if (!rules) return unavailable();
+  // An absent path, or one the caller may neither read nor delete, is 404 whatever preconditions it carries.
+  const canRead = !!acc && admits(rules.read, p, acc.owner);
+  if (!acc) return notFound(ctx);
+  if (!admits(rules.delete, p, acc.owner))
+    return canRead ? problem(403, "forbidden") : notFound(ctx);
+  let tag: string | null = null;
+  if (hasPrecondition(req)) {
+    const t = canRead ? await currentTag(ctx, path, acc) : "";
+    if (t === FAIL) return unavailable();
+    if (t === null) return null;
+    tag = t;
+  }
+  if (preconditionFails(req, tag, !canRead)) return problem(412, "precondition-failed");
+  let done: boolean;
+  try {
+    done = (await ctx.store.deleteObject?.(path, acc.version)) ?? false;
+  } catch {
+    return unavailable();
+  }
+  return done ? new Response(null, { status: 204 }) : null;
+}

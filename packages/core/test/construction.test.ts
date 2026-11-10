@@ -22,6 +22,24 @@ describe("createCore construction", () => {
     }
   });
 
+  it("refuses identityFields holding a value that is not a legal header field name", () => {
+    for (const bad of ["", "bad name", "x\r\ny", "a:b", "caf\u00e9", "(x)", 5]) {
+      assert.throws(
+        () =>
+          makeCore({
+            principal: fakeProvider(undefined, { identityFields: ["authorization", bad as never] }),
+          }),
+        Error,
+        JSON.stringify(bad),
+      );
+    }
+    assert.doesNotThrow(() =>
+      makeCore({
+        principal: fakeProvider(undefined, { identityFields: ["authorization", "x-api-key"] }),
+      }),
+    );
+  });
+
   it("refuses a Promise as the principal, telling the caller to await bearerProvider", () => {
     const p = Promise.resolve(fakeProvider());
     assert.throws(() => makeCore({ principal: p as never }), /await/);

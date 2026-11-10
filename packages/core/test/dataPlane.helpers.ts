@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import type { Core, ObjectStore, Principal, Stored } from "../src/index.ts";
+import { createCore, memoryStore } from "../src/index.ts";
+import { ANON, BASE, fakeProvider, spyStore } from "./helpers.ts";
+
+export type Who = string | null;
+export type Spec = Partial<{
+  sub: string;
+  roles: string[];
+  groups: string[];
+  scopes: string[];
+  claims: Record<string, string>;
+}>;
+
+// Principals are chosen per request by header, so a test names the caller without a provider per case.
+export const USERS: Record<string, Spec> = {
+  alice: { sub: "alice" },
+  bob: { sub: "bob" },
+  carol: { sub: "carol" },
+};
+
+function principalFor(who: string | null): Principal {
+  if (who === null) return ANON;
+  const s = USERS[who] ?? JSON.parse(who);
+  return {
+    sub: s.sub ?? null,
+    roles: s.roles ?? [],
+    groups: s.groups ?? [],
+    scopes: s.scopes ?? [],
+    claims: new Map(Object.entries(s.claims ?? {})),
+  };
+}
+
+// A body of exactly `n` bytes: the 8 bytes of JSON framing plus padding.
+export const bodyOf = (n: number) => `{"s":"${"x".repeat(n - 8)}"}`;
+
+export const PATH = "/pets/fido";
+
+export type CallInit = {
+  as?: Who | Spec;
+  body?: unknown; // string is sent as is, anything else as JSON
+  headers?: Record<string, string>;
+};
+
+export type Rig = ReturnType<typeof rig>;
+
+export function rig(
+  over: {
+    objects?: (inner: ObjectStore) => ObjectStore;
+    configured?: boolean;
+    identityFields?: string[];
+    maxObjectBytes?: number;
+  } = {},
+) {
+  const m = memoryStore();
+  const objects = over.objects ? over.objects(m.objects) : m.objects;
+  const spy = spyStore(objects);
+  const verbs = spyStore(m.verbs);
+  const provider = fakeProvider((req) => ({ principal: principalFor(req.headers.get("x-as")) }), {
+    ...(over.configured === undefined ? {} : { configured: over.configured }),
+    ...(over.identityFields ? { identityFields: over.identityFields } : {}),
+  });
+  const core: Core = createCore({
+    basePath: BASE,
+    runner: {},
+    objects: spy,
+    verbs,
+    artifacts: m.artifacts,
+    principal: provider,
+    // spread: leave the option out entirely, not undefined, when the test sets no cap
+    ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
+  });
+  async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
+    const target = `${BASE}/v1${path}`;
+    const headers: Record<string, string> = { ...init.headers };
+    if (init.as !== undefined && init.as !== null) {
+      headers["x-as"] = typeof init.as === "string" ? init.as : JSON.stringify(init.as);
+    }
+    const body =
+      init.body === undefined
+        ? undefined
+        : typeof init.body === "string"
+          ? init.body
+          : JSON.stringify(init.body);
+    if (body !== undefined) headers["content-type"] ??= "application/json";
+    const req = new Request(`http://localhost${target}`, { method, headers, body });
+    return core.fetch(req, {}, target);
+  }
+  // `inner` is the store without the spy, so seeding and reading back leave `spy.calls` alone.
+  return { core, call, inner: m.objects, spy, verbs, provider };
+}
+
+export async function seed(
+  s: ObjectStore,
+  path: string,
+  o: Partial<Omit<Stored, "version">> = {},
+): Promise<string> {
+  const v = await s.putObject?.(
+    path,
+    { owner: "alice", members: { n: 1 }, ...o } as Omit<Stored, "version">,
+    null,
+  );
+  assert.equal(typeof v, "string", "seed must create the object");
+  return v as string;
+}
+
+export async function snapshot(res: Response) {
+  const headers = [...res.headers]
+    .filter(([k]) => k !== "date")
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  return { status: res.status, headers, body: await res.text() };
+}
+
+// RFC 8785 form of data made of strings, integers, arrays and objects (the only kinds the tests store).
+export function jcs(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(jcs).join(",")}]`;
+  if (v && typeof v === "object") {
+    return `{${Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${jcs((v as Record<string, unknown>)[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+export const etagOf = (members: unknown) =>
+  `"${createHash("sha256").update(jcs(members)).digest("hex")}"`;
+
+export const ok = (r: Response) => r.status >= 200 && r.status < 300;
+
+export function varyHas(res: Response, field: string) {
+  const v = (res.headers.get("vary") ?? "").toLowerCase().split(/\s*,\s*/);
+  return v.includes(field.toLowerCase()) || v.includes("*");
+}
+export const isPrivate = (res: Response) =>
+  /(^|,)\s*private\s*(,|$)/i.test(res.headers.get("cache-control") ?? "");

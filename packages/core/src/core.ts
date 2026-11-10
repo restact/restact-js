@@ -1,22 +1,7 @@
+import { type ObjectsCtx, serveObject } from "./objects.ts";
+import { parseObjectPath } from "./path.ts";
+import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
-
-const TITLES: Record<string, string> = {
-  forbidden: "Forbidden",
-  "invalid-input": "Invalid input",
-  "not-found": "Not found",
-  unauthorized: "Unauthorized",
-  internal: "Internal error",
-  unavailable: "Service unavailable",
-  "method-not-allowed": "Method not allowed",
-};
-
-function problem(status: number, code: string, headers: Record<string, string> = {}): Response {
-  const body = { type: "about:blank", title: TITLES[code] ?? code, status, restact_code: code };
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/problem+json", ...headers },
-  });
-}
 
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
@@ -140,6 +125,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     legal = false;
   }
   if (!legal) throw new TypeError("createCore: the provider challenge is not a legal header value");
+  // Each entry becomes a Vary field name, so it must be an RFC 9110 token.
+  for (const f of provider.identityFields) {
+    if (typeof f !== "string" || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(f)) {
+      throw new TypeError("createCore: identityFields entries must be legal header field names");
+    }
+  }
   // A store that cannot check and write in one step is read-only: first-writer-owns would race.
   for (const [name, store, methods] of [
     ["objects", opts.objects, ["putObject", "deleteObject"]],
@@ -152,6 +143,28 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     }
   }
   const discovery = `${base}/.well-known/restact`;
+  const maxBytes = opts.maxObjectBytes ?? 1024 * 1024;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new TypeError("createCore: maxObjectBytes must be a positive integer");
+  }
+  const objectsCtx: ObjectsCtx = {
+    store: opts.objects,
+    provider,
+    maxBytes,
+    writable:
+      opts.objects.atomicConditional &&
+      hasWrites(opts.objects, "putObject") &&
+      hasWrites(opts.objects, "deleteObject"),
+    // Identity fields a caller-dependent answer varies on, one entry per field name.
+    vary: [
+      ...new Map([
+        ["authorization", "Authorization"],
+        ...provider.identityFields.map((f) => [f.toLowerCase(), f] as const),
+      ]),
+    ]
+      .map(([, f]) => f)
+      .join(", "),
+  };
 
   return {
     async fetch(request, host, target) {
@@ -177,6 +190,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // Before authenticating, whatever the provider: a refusal here must not depend on the credential.
       if (isCrossSite(request, url, allowedOrigins)) return problem(403, "forbidden");
 
+      const v1 = `${base}/v1/`;
+      // `<base>/v1/` names no object; it is answered like `<base>/v1`.
+      const route =
+        url.pathname.startsWith(v1) && url.pathname !== v1
+          ? parseObjectPath(url.pathname.slice(v1.length - 1))
+          : null;
+      if (route?.kind === "invalid") return problem(400, "invalid-input");
+
       const auth = await authenticate(provider, request, host);
       if (auth instanceof Response) return auth;
 
@@ -189,6 +210,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
         return problem(405, "method-not-allowed", { allow: "GET, HEAD" });
       }
+      // shortcut: a path naming a verb is routed in #30; until then it is not found.
+      if (route?.kind === "object") return serveObject(objectsCtx, request, auth, route.path);
       return problem(404, "not-found");
     }
   }

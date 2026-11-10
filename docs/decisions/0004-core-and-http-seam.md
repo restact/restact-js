@@ -45,13 +45,13 @@ its context. Express builds a `Request` and passes `req`:
 - The header fields come from `req.rawHeaders`, so a repeated field reaches the core joined with `, ` as Fetch
   joins it. Node's `req.headers` keeps only the first of two `Authorization` fields.
 
-Both adapters refuse with `400` (`invalid-input`) a request with more than one `Host` field line or with a
-`Host` value that is not one `uri-host [ ":" port ]`, whichever form the target takes, as RFC 9112 §3.2
-requires; Express also refuses one without `Host`. Express checks `req.rawHeaders`. Hono checks the
-`Request`'s `Host` field, where `@hono/node-server` joins repeated lines with `, ` while its URL takes the
-first. On Node, `@hono/node-server` refuses a missing or unparseable `Host` on an origin-form target itself,
-with an empty `400`, before Hono runs. This is HTTP message validation, done where the URL is built from the
-field, and holds no REST:ACT rule.
+Both adapters refuse with `400` (`invalid-input`) a request with more than one `Host` field line or with a `Host` value
+that is not one `uri-host [ ":" port ]`, whichever form the target takes, as RFC 9112 §3.2 requires; Express also
+refuses one without `Host`. Express checks `req.rawHeaders`. Hono checks the `Request`'s `Host` field, where
+`@hono/node-server` joins repeated lines with `, ` while its URL takes the first. On Node, an HTTP/1.1 request without
+`Host` is refused by Node's own parser (`requireHostHeader`) with an empty `400` before Hono runs; for HTTP/1.0,
+`@hono/node-server` falls back to `serve`'s `hostname`. This is HTTP message validation, done where the URL is built
+from the field, and holds no REST:ACT rule.
 
 The core treats `host` as opaque and hands it only to the principal provider (ADR 0006). Hono, Deno, Bun and
 workerd use these types natively and Node 22 has them as globals, so only Express pays a conversion.

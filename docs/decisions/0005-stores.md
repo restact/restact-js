@@ -102,7 +102,8 @@ A write or delete on an object runs in this order (§non-reader):
 3. The authority decision: `403` (`forbidden`) to a caller who may read the object. One who may not gets the
    answer the same request gets at a path that holds no object (§non-reader). Under full replace that answer
    depends on the request alone (its method, its preconditions and the size of its body), so nothing stored
-   shapes it.
+   shapes it. Where that answer would be a success, it is `404` (`not-found`) and nothing is written: a
+   non-reader never creates or replaces the object (§non-reader).
 4. Only then a precondition (`If-Match`, `If-None-Match`), the size check and the write. A precondition is
    evaluated against the current `ETag`, which needs the stored members, so on a store with `getAccess` a
    request that carries one reads them with `getObject` after the decision, and a version that moved between
@@ -118,8 +119,9 @@ against the winner's owner and policy instead of overwriting them. That holds on
 are one step; where they are two, both creates can succeed and the later writer's owner replaces the first, which
 §ownership forbids. A writable store must therefore have atomic conditional writes. The core treats an
 `ObjectStore` or `VerbStore` whose `atomicConditional` is false as read-only whatever methods it has, answers its
-writes `405` as above, and says so at construction: `createCore` writes one `console.warn` line naming the store
-and the reason. `memoryStore()` checks and writes in one synchronous step on one thread, so it declares
+writes `405` as above, and says so at construction: when such a store has write methods, `createCore` writes one
+`console.warn` line naming the store and the reason. A store with no write methods is read-only by intent and
+gets no warning. `memoryStore()` checks and writes in one synchronous step on one thread, so it declares
 `atomicConditional: true`.
 
 A data-plane read uses `getObject` alone, since a reader gets the members.
@@ -159,7 +161,8 @@ The verb registry:
 - Without the version, a deploy authorized against an empty route could land after another caller's
   create there and replace that verb with its own code and owner: the seizure §security "Verb seizure"
   forbids. A VerbStore without `put` and `delete`, or whose `atomicConditional` is false, is read-only:
-  deploys and verb-property writes are answered `405`.
+  deploys and verb-property writes are answered `405` with an `Allow` field, and `OPTIONS` on `…:verb/code`
+  and `…:verb/policy` leaves the write methods out of `Allow` (§discovery, §verb-properties).
 
 ETag and version:
 
@@ -171,6 +174,10 @@ ETag and version:
 - `consistency` and `atomicConditional` declare what the store guarantees. The core advertises the
   consistency level from `consistency`, and `atomic-conditional` (§consistency-txn) only when the ObjectStore
   is writable, which requires it; never more.
+- Feature tokens follow writability (§discovery lists only "the feature tokens it supports"): `data-plane`
+  only when the ObjectStore is writable, and `code-management` and `verb-reference-deployment` only when the
+  VerbStore is writable. A core whose VerbStore is read-only serves verbs deployed out of band, which
+  §conformance allows.
 
 Synchronous stores:
 
@@ -257,7 +264,8 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   concurrent creates could both succeed and the later writer's owner would stand, which §ownership forbids,
   and on the VerbStore a concurrent deploy could take another's route.
 - Refusing to construct with such a store: a host could not serve data it only reads, such as a catalogue
-  kept in KV.
+  kept in KV. Refusing only a store that has write methods and declares `atomicConditional: false` was
+  weighed too; treating it as read-only keeps its reads available and the warning names the cause.
 - `PUT` as a member-wise merge, as the reference host does: the size of the result and the `ETag` a `PUT`
   response carries depend on the stored members, so every `PUT` would read them.
 - `getAccess` required of every store: rules out stores that keep an object in one value, such as a KV entry.

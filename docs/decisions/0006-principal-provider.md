@@ -67,8 +67,8 @@ Checks before authentication:
   Matching is exact, with no trailing-dot stripping.
 - An entry is a DNS name or an IP literal, an IPv6 literal in brackets, with no port, scheme, path or
   userinfo. `createCore` lowercases each entry and refuses one that is not the `hostname` the URL parser gives
-  for `http://<entry>/` (so an IPv6 literal is written compressed and a name in its ASCII form), and a `"*"`
-  beside other entries.
+  for `http://<entry>/` (so an IPv6 literal is written compressed and a name in its ASCII form), an entry
+  that contains `*` (there are no wildcard entries), and a `"*"` beside other entries.
 - Cross-site: the core refuses with `403` (`forbidden`) a cross-origin request whose method is not safe, by
   §security's test (`Sec-Fetch-Site`, else `Origin` against the request's authority), unless its origin is one
   the deployment names as allowed. It runs for every provider. The MUST covers a provider whose credential the
@@ -126,7 +126,8 @@ The bearer provider:
   Any other form is `refuse`, `401`, not a malformed principal: the token's issuer chose those claims, and the
   `500` is kept for a provider that breaks its own contract.
 - `sub`, `roles` and `groups` map onto the principal under those names, and `scope` splits on spaces into
-  `scopes`. Every other claim whose value is a string, a number or a boolean goes into `claims` as a string:
+  `scopes`. Every claim whose value is a string, a number or a boolean, `sub` and `scope` included, also goes
+  into `claims` as a string, so `claim:sub=<v>` and `identity.claim("sub")` see it (§authz, §caller-identity):
   a string as it is, a number or a boolean as its RFC 8785 JSON text (`42`, `true`). So
   `claim:email_verified=true` matches the boolean an OpenID provider sends, and the string `"true"` as well.
   A `null`, an array or an object is not a scalar claim: it gets no entry, and no `claim:` matcher matches it.
@@ -199,11 +200,11 @@ verbs nor callers can reach `invoke`.
 - Discovery and function responses `Vary` on `Authorization` and the provider's `identityFields` (§discovery
   "Per-caller listing", §taxonomy). A provider that reads a field it does not name is a bug the core cannot
   see.
-- A data-plane read whose answer depends on the caller, a `GET` or `HEAD` on an object whose read policy is
-  not `public`, carries `Cache-Control: private` and the same `Vary`. RFC 9111 §3.5 keeps a shared cache from
-  storing a response only to a request with `Authorization`, so without them a cookie provider's object reads
-  could be stored and replayed to another session. A non-reader's `404` carries the header fields of a `404`
-  at a path that holds no object (§non-reader), so every data-plane `404` carries both as well.
+- A data-plane read whose answer depends on the caller, a `GET` or `HEAD` on an object whose read decision does not
+  admit every principal (a deny rule beside `public` counts), carries `Cache-Control: private` and the same `Vary`. RFC
+  9111 §3.5 keeps a shared cache from storing a response only to a request with `Authorization`, so without them a
+  cookie provider's object reads could be stored and replayed to another session. A non-reader's `404` carries the
+  header fields of a `404` at a path that holds no object (§non-reader), so every data-plane `404` carries both as well.
 - Until a deployment lists its host names, every request to a non-loopback name is refused `403`.
 - The core refuses some cross-site requests that a server meeting only the MUST could accept: those to a
   configured server with no public action and no browser-attached credential.

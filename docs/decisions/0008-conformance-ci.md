@@ -36,7 +36,7 @@ The harness:
   issuer and audience and `HS256` as the only algorithm. The adapter's URL, `Host` and body handling (ADR
   0004) is then inside the gate, where a hand-written `node:http` conversion would leave it out.
 - `@hono/node-server` is a devDependency of that test only, never of a published package: MIT, no
-  dependencies of its own, about 228 KB unpacked at 2.1.6, with `hono` as its peer, which `@restact/hono`
+  dependencies of its own, about 140 KB unpacked at 2.1.6, with `hono` as its peer, which `@restact/hono`
   needs anyway. It runs only on Node, where the test runs.
 - The test mints the tokens the runner reads, each with that issuer and audience: `RESTACT_CONFORMANCE_TOKEN`
   (subject `conformance`), the bearer of the runner's default client;

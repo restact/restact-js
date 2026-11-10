@@ -126,9 +126,10 @@ A stored policy the core cannot parse, with a member outside the profile, a stor
 or non-profile value, is `503`.
 
 Only the owner may set `$policy`; the creator at a free path is the owner. A non-owner who may read the object gets
-`403`, one who may not gets the answer a free path gives, and nothing is written. `$owner` and `$policy.owner` may only
-restate the owner: a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is
-`403`.
+`403`, one who may not gets the answer a free path gives, and nothing is written. A `$policy` replaces the stored
+policy as a whole, so `{}` resets the object to the defaults. Ownership is fixed: `$owner` may only restate the owner
+(a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is `403`), and an
+`owner` member in `$policy` is `400` like any other unknown member.
 
 A caller who may not read an object gets the answer the same request gets at an absent path. That is usually `404`,
 and `403` only where a free path answers `403` too, such as a `$owner` that names someone else. A request the caller

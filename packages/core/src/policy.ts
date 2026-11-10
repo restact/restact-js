@@ -87,22 +87,19 @@ export function parseStored(policy: ObjectPolicy | undefined): Rules | undefined
   return build(policy, true);
 }
 
-// A `$policy` from a client: the profile's members and `inherit`, every matcher known. `owner` is returned apart.
-export function parseWritten(p: unknown): { policy: ObjectPolicy; owner?: string } | undefined {
+// A `$policy` from a client: the profile's members and `inherit`, every matcher known. Ownership is set only
+// through `$owner`, so an `owner` member is refused like any other unknown member (as restactd does).
+export function parseWritten(p: unknown): ObjectPolicy | undefined {
   if (!isPlain(p)) return undefined;
   const policy: ObjectPolicy = {};
-  let owner: string | undefined;
   for (const [k, v] of Object.entries(p)) {
-    if (k === "owner") {
-      if (typeof v !== "string") return undefined;
-      owner = v;
-    } else if ((ACTIONS as readonly string[]).includes(k)) {
+    if ((ACTIONS as readonly string[]).includes(k)) {
       if (!list(v, false)) return undefined;
       policy[k] = v;
     } else if (k === "inherit") policy[k] = v;
     else return undefined;
   }
-  return owner === undefined ? { policy } : { policy, owner };
+  return policy;
 }
 
 export const admits = (rules: Matcher[], p: Principal, owner: string | null) =>

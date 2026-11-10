@@ -177,10 +177,8 @@ async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
   let policy: ObjectPolicy | undefined;
   for (const [k, v] of Object.entries(obj)) {
     if (k === "$policy") {
-      const w = parseWritten(v);
-      if (!w) return bad;
-      policy = w.policy;
-      if (w.owner !== undefined) owners.push(w.owner);
+      policy = parseWritten(v);
+      if (!policy) return bad;
     } else if (k === "$owner") {
       if (v === null) return bad;
       owners.push(v); // a non-string never matches, so it is a 403 once authority is known

@@ -384,14 +384,16 @@ describe("$policy and $owner on PUT", () => {
     }
   });
 
-  it("a non-string $policy.owner is 400", async () => {
-    const r = rig();
-    await assertProblem(
-      await r.call("PUT", PATH, { as: "alice", body: { n: 1, $policy: { owner: 5 } } }),
-      400,
-      "invalid-input",
-    );
-    assert.equal(await r.inner.getObject(PATH), undefined);
+  it("$policy has no owner member: any owner in it is 400, a restatement included (restactd)", async () => {
+    for (const owner of [5, "alice", "bob"]) {
+      const r = rig();
+      await seed(r.inner, PATH, { policy: { read: ["owner"] } });
+      const body = { n: 2, $policy: { read: ["owner"], owner } };
+      await assertProblem(await r.call("PUT", PATH, { as: "alice", body }), 400, "invalid-input");
+      const got = await r.inner.getObject(PATH);
+      assert.deepEqual(got?.members, { n: 1 });
+      assert.deepEqual(got?.policy, { read: ["owner"] });
+    }
   });
 
   it("a null $owner is 400 whoever sends it, before any store call", async () => {

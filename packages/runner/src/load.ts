@@ -14,8 +14,11 @@ export type RunnerComponent = {
   instantiate(opts?: {
     onLog?: (e: LogEntry) => void;
     deadline?: () => void;
+    wanted?: () => boolean;
     plugin?: PluginImports;
   }): Promise<Root & { end(): void }>; // end(): the invocation is over; flushes a trailing partial stderr line
+  // Same instance, built synchronously from the already-compiled modules (see loadRunner).
+  instantiateSync(opts?: Parameters<RunnerComponent["instantiate"]>[0]): Root & { end(): void };
 };
 
 const hex = (b: ArrayBuffer) =>
@@ -115,18 +118,34 @@ export function loadFailure(e: unknown): { code: string; message: string } {
 
 export async function loadRunner(source?: RunnerSource): Promise<RunnerComponent> {
   const modules = await compileModules(source);
+  // jco's instantiate is a generator driven by runNext: when getCoreModule and instantiateCore return plain
+  // values (not promises) it finishes in one turn and returns the root synchronously. The default
+  // instantiateCore is the async WebAssembly.instantiate, so the sync path passes new WebAssembly.Instance.
+  const build = (opts: Parameters<RunnerComponent["instantiate"]>[0], sync: boolean) => {
+    const stubs = createWasiStubs(opts);
+    const root = instantiate(
+      (name) => {
+        const m = modules[name];
+        if (!m) throw new Error(`missing core module ${name}`);
+        return m;
+      },
+      { ...stubs, ...(opts?.plugin ?? pluginStandIns) } as never, // jco's ImportObject keys carry @version suffixes it does not read
+      sync ? (m, imp) => new WebAssembly.Instance(m, imp) : undefined,
+    ) as Root | Promise<Root>;
+    return { root, end: stubs.end };
+  };
   return {
     instantiate: async (opts) => {
-      const stubs = createWasiStubs(opts);
-      const root = await instantiate(
-        (name) => {
-          const m = modules[name];
-          if (!m) throw new Error(`missing core module ${name}`);
-          return m;
-        },
-        { ...stubs, ...(opts?.plugin ?? pluginStandIns) } as never, // jco's ImportObject keys carry @version suffixes it does not read
-      );
-      return Object.assign(root, { end: stubs.end });
+      const { root, end } = build(opts, false);
+      return Object.assign(await root, { end });
+    },
+    instantiateSync: (opts) => {
+      const { root, end } = build(opts, true);
+      if (root instanceof Promise) {
+        root.then(undefined, () => {}); // abandoned: a later rejection must not be unhandled
+        throw new Error("instantiation did not complete synchronously");
+      }
+      return Object.assign(root, { end });
     },
   };
 }

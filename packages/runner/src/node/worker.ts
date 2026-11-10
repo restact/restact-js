@@ -9,13 +9,13 @@ import {
 import { pluginFunctions } from "../load.ts";
 import type { Imports } from "../runner.ts";
 import { createRunner, failed } from "../runner.ts";
+import type { LogEntry } from "../stubs.ts";
 
-const { modules, sab, port, crash, log } = workerData as {
+const { modules, sab, port, crash } = workerData as {
   modules: Record<string, WebAssembly.Module>;
   sab: SharedArrayBuffer;
   port: MessagePort;
   crash: boolean;
-  log: boolean;
 };
 const port0 = parentPort as NonNullable<typeof parentPort>;
 const flag = new Int32Array(sab);
@@ -49,21 +49,26 @@ const imports = Object.fromEntries(
   ]),
 ) as Imports;
 
-const runner = createRunner({
-  wasm: { modules },
-  onLog: log ? (e) => port0.postMessage({ t: "log", e }) : undefined,
-});
+const runner = createRunner({ wasm: { modules } });
+const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
 
-port0.on("message", async (m: { kind: string; source: string; input: Uint8Array; ms: number }) => {
-  if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
-  let outcome: unknown;
-  try {
-    outcome =
-      m.kind === "run"
-        ? await runner.invoke(m.source, m.input, { deadlineMs: m.ms, imports })
-        : await runner.validate(m.source);
-  } catch {
-    outcome = failed("host-error", "the worker failed");
-  }
-  port0.postMessage({ t: "done", outcome });
-});
+port0.on(
+  "message",
+  async (m: { kind: string; source: string; input: Uint8Array; log: boolean; ms: number }) => {
+    if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
+    let outcome: unknown;
+    try {
+      outcome =
+        m.kind === "run"
+          ? await runner.invoke(m.source, m.input, {
+              deadlineMs: m.ms,
+              imports,
+              onLog: m.log ? sink : undefined,
+            })
+          : await runner.validate(m.source);
+    } catch {
+      outcome = failed("host-error", "the worker failed");
+    }
+    port0.postMessage({ t: "done", outcome });
+  },
+);

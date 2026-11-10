@@ -67,7 +67,7 @@ class TerminalOutput {}
 // `deadline` throws when the invocation's time is spent; it runs in the clock stubs because a verb that only
 // reads the clock costs host time the runner's tick cap does not count.
 export function createWasiStubs(
-  opts: { onLog?: (e: LogEntry) => void; deadline?: () => void } = {},
+  opts: { onLog?: (e: LogEntry) => void; deadline?: () => void; wanted?: () => boolean } = {},
 ) {
   const tick = () => opts.deadline?.();
   let lines = 0;
@@ -78,6 +78,8 @@ export function createWasiStubs(
   // host.log and stderr share one budget per instance, so a verb cannot log past it by choosing a channel.
   const emit = (text: string, cut = false, level?: string) => {
     if (lines++ >= MAX_LINES) return;
+    // `wanted` is false while no sink would receive the line, so escaping it is skipped.
+    if (opts.wanted?.() === false) return;
     const e = escapeAndCut(text);
     opts.onLog?.(
       level === undefined
@@ -114,7 +116,9 @@ export function createWasiStubs(
   // One deadline check per write: a `for(;;) write()` loop spends host time the tick cap does not count.
   const stderr = new OutputStream((bytes) => {
     tick();
-    if (lines < MAX_LINES) feed(decoder.decode(bytes, { stream: true }));
+    // `wanted` is fixed for a call, so with no sink the line budget is unobservable and the bytes are dropped.
+    if (lines >= MAX_LINES || opts.wanted?.() === false) return;
+    feed(decoder.decode(bytes, { stream: true }));
   });
   const stdout = new OutputStream(tick);
   const stdin = new InputStream();

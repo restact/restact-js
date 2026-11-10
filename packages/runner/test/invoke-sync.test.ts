@@ -231,3 +231,73 @@ test("asyncImports is false in process and true on the pool; the pool has no inv
     await p.close();
   }
 });
+
+// Bounded poll: there is deliberately no public ready(); a sync caller retries until the load lands.
+const syncWhenReady = async (r: Runner, src: string): Promise<Outcome<Uint8Array>> => {
+  const NotReady = await notReadyError();
+  for (const end = performance.now() + 5000; performance.now() < end; ) {
+    try {
+      return r.invokeSync(src, bytes(""), { deadlineMs: D });
+    } catch (e) {
+      if (!(e instanceof NotReady)) throw e;
+      await new Promise((res) => setTimeout(res, 20));
+    }
+  }
+  throw new Error("invokeSync was still not ready after 5s: it never started the load");
+};
+
+test("invokeSync before any load starts the load itself, so a later invokeSync succeeds", async () => {
+  const r = await makeRunner();
+  const o = await syncWhenReady(r, verb("return 'lazy'"));
+  assert.equal(text(ok(o)), "lazy");
+});
+
+test("invokeSync after a permanent integrity failure returns host-error like invoke, not NotReady", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { ensureGen } = await import("./helpers.ts");
+  const { createRunner } = (await import("../src/index.ts")) as unknown as {
+    createRunner: import("./contract.ts").CreateRunner;
+  };
+  let served = 0;
+  const r = createRunner({
+    wasm: {
+      bytes: async (n) => {
+        served++;
+        const b = new Uint8Array(readFileSync(join(ensureGen(), n)));
+        b[b.length - 1] = (b[b.length - 1] ?? 0) ^ 0xff;
+        return b;
+      },
+    },
+  });
+  const viaInvoke = fail(await r.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
+  assert.ok(served > 0, "the tampering source must have been used");
+  assert.equal(viaInvoke.code, "host-error");
+  const e = fail(r.invokeSync(verb("return 1"), bytes(""), { deadlineMs: D }));
+  assert.equal(e.code, "host-error");
+  assert.equal(e.minted, true);
+  assert.match(e.message, /RunnerIntegrityError/);
+});
+
+test("unbounded self-composition through invokeSync ends memory-limit, never unavailable", async () => {
+  const r = await makeRunner();
+  await warm(r);
+  const self = verb("return compose('self', input)");
+  const codes: string[] = [];
+  const imports = {
+    compose: {
+      invoke: (_v: string, input: Uint8Array) => {
+        const o = r.invokeSync(self, input, { deadlineMs: D, imports });
+        if (!o.ok) {
+          codes.push(o.error.code);
+          throw { code: o.error.code, message: o.error.message };
+        }
+        return o.value;
+      },
+    },
+  };
+  const o = await r.invoke(self, bytes(""), { deadlineMs: D, imports });
+  assert.ok(codes.length > 0, "the recursion must have run");
+  assert.ok(!codes.includes("unavailable"), `a child reported unavailable: ${codes.join(",")}`);
+  assert.equal(fail(o).code, "memory-limit");
+});

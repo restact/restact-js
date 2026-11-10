@@ -3,7 +3,15 @@
 import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
 import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
 import { compileModules, loadFailure, pluginFunctions, type RunnerSource } from "../load.ts";
-import { failed, type Imports, isRefusal, isU8, type Outcome, type Runner } from "../runner.ts";
+import {
+  checkCallOptions,
+  failed,
+  type Imports,
+  isRefusal,
+  isU8,
+  type Outcome,
+  type Runner,
+} from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import { nodeSource } from "./source.ts";
 
@@ -23,8 +31,9 @@ export type Pool = {
   invoke(
     source: string,
     input: Uint8Array,
-    opts: { deadlineMs: number; imports?: PoolImports },
+    opts: { deadlineMs: number; imports?: PoolImports; onLog?: (e: LogEntry) => void },
   ): Promise<Outcome<Uint8Array>>;
+  readonly asyncImports: true; // imports may return promises: they run on the main thread
   close(): Promise<void>;
 };
 
@@ -33,6 +42,7 @@ type Job = {
   source: string;
   input?: Uint8Array;
   imports?: PoolImports;
+  onLog?: (e: LogEntry) => void; // replaces the pool-level sink for this job
   deadlineAt: number;
   settle(o: Outcome<Uint8Array>): void;
   done: boolean;
@@ -89,7 +99,6 @@ export function createPool(opts: PoolOptions = {}): Pool {
         sab,
         port: ch.port2,
         crash: crashNext,
-        log: opts.onLog !== undefined,
       },
       transferList: [ch.port2],
     });
@@ -149,6 +158,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           kind: job.kind,
           source: job.source,
           input: job.input,
+          log: (job.onLog ?? opts.onLog) !== undefined,
           ms: Math.max(0, job.deadlineAt - performance.now()),
         });
       } catch {
@@ -177,7 +187,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
     if (!recs.has(rec)) return;
     if (m.t === "log") {
       try {
-        const r: unknown = opts.onLog?.(m.e);
+        // Routed by the worker's current job, never by arrival order across workers.
+        const r: unknown = (rec.job?.onLog ?? opts.onLog)?.(m.e);
         if (r && typeof (r as PromiseLike<unknown>).then === "function")
           (r as PromiseLike<unknown>).then(undefined, () => {}); // an async sink's rejection must not crash Node
       } catch {
@@ -246,6 +257,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     input: Uint8Array | undefined,
     imports: PoolImports | undefined,
     ms: number,
+    onLog?: (e: LogEntry) => void,
   ): Promise<Outcome<Uint8Array>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
     // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
@@ -267,6 +279,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         source,
         input: copy,
         imports,
+        onLog,
         deadlineAt: performance.now() + ms,
         done: false,
         logFailed: false,
@@ -318,6 +331,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   };
 
   return {
+    asyncImports: true,
     validate: async (source) => {
       const r = await submit("validate", source, undefined, undefined, VALIDATE_MS);
       return r.ok ? { ok: true, value: undefined } : r;
@@ -326,13 +340,10 @@ export function createPool(opts: PoolOptions = {}): Pool {
       try {
         const ms = o?.deadlineMs; // read once
         const imports = o?.imports;
-        if (!isU8(input) || typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
-          return failed(
-            "host-error",
-            "invoke needs a Uint8Array input and a finite deadlineMs >= 0",
-          );
-        }
-        return await submit("run", source, input, imports, ms);
+        const onLog = o?.onLog;
+        const bad = checkCallOptions(input, ms, onLog);
+        if (bad) return bad;
+        return await submit("run", source, input as Uint8Array, imports, ms, onLog);
       } catch {
         return failed("host-error", "the host failed during the call");
       }

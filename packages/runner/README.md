@@ -67,9 +67,23 @@ Node's `fetch` cannot read `file:` URLs, so the default source fails there; use 
 ## API
 
 - `validate(source)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.
-- `invoke(source, input, { deadlineMs, imports? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
-  `Uint8Array`; `deadlineMs` must be a finite number of at least 0. A missing or malformed argument resolves
-  `host-error` before the verb runs.
+- `invoke(source, input, { deadlineMs, imports?, onLog? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
+  `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function. A missing or
+  malformed argument resolves `host-error` before the verb runs.
+- `invokeSync(source, input, { deadlineMs, imports?, onLog? })`: `Outcome<Uint8Array>`, on the in-process runner
+  only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on the same thread.
+  Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from `@restact/runner`);
+  retry once the load lands, or await an `invoke` or `validate`. If the load has failed permanently (tampered bytes) it
+  returns the same `host-error` Outcome as `invoke`. Otherwise it returns an `Outcome` as `invoke` does, bad arguments
+  and a closed runner included. It blocks the thread, cannot be preempted, and builds its instance from the compiled
+  modules on each call. The deadline is checked at imports, in the WASI clock stubs, at stderr writes and after return,
+  as in `invoke`. Each nested level keeps its own instance alive on the one thread, so a tree of depth d peaks at about
+  (d + 1) times the 24 MiB heap plus the spare (measured: an 8-deep tree holding 18 MiB per level peaked 172 MiB above
+  base RSS on Node 22). On workerd's 128 MB isolate a deep tree can exceed the limit and end every request on that
+  isolate. Browsers may refuse a synchronous `new WebAssembly.Instance` of a large module on the main thread, which ends
+  `unavailable`; run `invokeSync` there inside a Web Worker.
+- `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
+  (imports may return promises). The pool has no `invokeSync`.
 - `close()`: refuses later calls with `unavailable`. On the pool it also resolves queued calls and composed
   children with `unavailable`, lets in-flight calls finish or reach their own deadlines (so a long deadline delays
   shutdown), then terminates the workers.
@@ -96,9 +110,12 @@ is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can 
 limit queues, and with `maxQueue` (default 64) already waiting it resolves `unavailable`. `onLog` and `wasm` are
 the other options. Workers start on the first call. `validate` on the pool is limited to 10 s.
 
-`createRunner` takes `wasm` and `onLog`. Each `onLog` entry is `{ stream: "log" | "stderr", level?, line, truncated
-}`, capped at 64 lines of 4096 bytes per call. `line` is a JSON string literal, quotes and escapes included, so do
-not escape it again. An `onLog` that throws ends the call `host-error`.
+`createRunner` takes `wasm` and `onLog`. A call's own `onLog` replaces that one for the call; the runner's is the
+fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
+logged them, so concurrent calls never see each other's lines. Each `onLog` entry is
+`{ stream: "log" | "stderr", level?, line, truncated }`, capped at 64 lines of 4096 bytes per call. `line` is a
+JSON string literal, quotes and escapes included, so do not escape it again. An `onLog` that throws ends that call
+`host-error` and no other.
 
 ## Error codes
 
@@ -118,8 +135,8 @@ not escape it again. An `onLog` that throws ends the call `host-error`.
 | `payload-too-large`              | Source over 256 KiB or input over 12 MiB, refused before anything runs.                |
 | any other                        | The verb's own, or an import's refusal; check `minted`.                                |
 
-`payload-too-large` is restactd's code and is not in the draft's error table. Map it or register it before it goes
-on the wire.
+`payload-too-large` is in the draft's error table (413, "the request content exceeds a server size cap").
+Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 
 ## Runtime matrix
 
@@ -132,7 +149,9 @@ on the wire.
 | workerd         | tick cap, platform CPU limit  | no                      | module names only | no             |
 | browser         | tick cap                      | no                      | yes               | no             |
 
-Memory is the same on every driver: a 24 MiB QuickJS heap (workerd also has its isolate limit). Only Node is
+Each instance has a 24 MiB QuickJS heap (workerd also has its isolate limit). The pool adds a worker per
+nested level; the in-process runner keeps every level in one thread, so a nested tree multiplies the heap there
+(see `invokeSync`). Only Node is
 tested; the other rows are what the code is written for ([#11](https://github.com/stackumi/restact-js/issues/11)
 tracks smoke tests).
 

@@ -108,11 +108,10 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   if (!rules) return unavailable();
   if (!admits(rules.read, p, o.owner)) return notFound(ctx);
   const etag = await etagOf(o.members);
-  if (ifMatchFails(req, etag, false)) return problem(412, "precondition-failed");
   // An answer only some principals get must not be replayed to another from a shared cache.
   const extra = rules.publicRead ? {} : PRIVATE(ctx);
-  const inm = tagsOf(req.headers.get("if-none-match"));
-  if (inm && (inm.includes("*") || inm.some((t) => weak(t) === etag))) {
+  if (ifMatchFails(req, etag, false)) return problem(412, "precondition-failed", extra);
+  if (ifNoneMatchHits(req, etag, false)) {
     return new Response(null, { status: 304, headers: { etag, ...extra } });
   }
   return new Response(JSON.stringify(o.members), {
@@ -131,6 +130,9 @@ const MEDIA_TYPE =
 // The JSON media types of draft §object-noun; this server does not advertise binary-values.
 function isJsonType(header: string | null): boolean {
   const t = MEDIA_TYPE.exec(header ?? "")?.[1]?.toLowerCase();
+  // The body is decoded as UTF-8, so a type naming another charset is refused rather than misread.
+  const cs = /;\s*charset\s*=\s*"?([^";\s]*)/i.exec(header ?? "")?.[1]?.toLowerCase();
+  if (cs !== undefined && cs !== "utf-8") return false;
   return t === "application/json" || t === "text/json" || (t?.endsWith("+json") ?? false);
 }
 

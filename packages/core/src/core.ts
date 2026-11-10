@@ -191,9 +191,11 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (isCrossSite(request, url, allowedOrigins)) return problem(403, "forbidden");
 
       const v1 = `${base}/v1/`;
-      const route = url.pathname.startsWith(v1)
-        ? parseObjectPath(url.pathname.slice(v1.length - 1))
-        : null;
+      // `<base>/v1/` names no object; it is answered like `<base>/v1`.
+      const route =
+        url.pathname.startsWith(v1) && url.pathname !== v1
+          ? parseObjectPath(url.pathname.slice(v1.length - 1))
+          : null;
       if (route?.kind === "invalid") return problem(400, "invalid-input");
 
       const auth = await authenticate(provider, request, host);

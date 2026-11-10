@@ -135,7 +135,7 @@ and `403` only where a free path answers `403` too, such as a `$owner` that name
 is authorized to make proceeds whether or not it may read: `PUT` needs `write`, `DELETE` needs `delete`.
 
 A non-empty `PUT` body needs exactly one `Content-Type`, and it must be `application/json`, `text/json` or a `+json`
-type. Any other type, a list of types, or no `Content-Type` is `415` (`invalid-input`) before any store call. The core
+type, with no `charset` other than `utf-8`. Any other type or charset, a list of types, or no `Content-Type` is `415` (`invalid-input`) before any store call. The core
 does not advertise `binary-values`.
 
 Preconditions follow RFC 9110. `GET` and `HEAD` answer `412` to an `If-Match` that does not match. `PUT` at an absent

@@ -30,6 +30,8 @@ const refused = [
   "application/json; charset=utf-8, text/plain",
   "application/jsonx",
   "json",
+  "application/json; charset=utf-16",
+  'application/json; charset="latin1"',
 ];
 
 describe("PUT Content-Type (draft §object-noun)", () => {
@@ -62,6 +64,7 @@ describe("PUT Content-Type (draft §object-noun)", () => {
     "text/json",
     "application/vnd.example+json",
     "application/json; charset=utf-8",
+    'application/json; Charset="UTF-8"',
     'application/json; x="a,b"',
   ]) {
     it(`accepts Content-Type ${JSON.stringify(ct)}`, async () => {

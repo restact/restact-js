@@ -111,6 +111,15 @@ describe("caching fields on caller-dependent answers (ADR 0006)", () => {
     });
   }
 
+  it("GET 412 on an object only some principals may read is private and varies too", async () => {
+    const r = rig({ identityFields: idf });
+    await seed(r.inner, PATH, { policy: { read: ["owner"] } });
+    const res = await r.call("GET", PATH, { as: "alice", headers: { "if-match": '"stale"' } });
+    assert.equal(res.status, 412);
+    assert.ok(isPrivate(res), `cache-control: ${res.headers.get("cache-control")}`);
+    for (const f of ["authorization", "cookie"]) assert.ok(varyHas(res, f));
+  });
+
   const four04: [string, string, string, unknown?][] = [
     ["GET of an absent path", "GET", "/nope"],
     ["HEAD of an absent path", "HEAD", "/nope"],

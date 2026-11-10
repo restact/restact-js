@@ -82,7 +82,9 @@ Request bodies:
 - Hono: the body of `c.req.raw`, unread.
 - Express, in this order: the `Buffer` that `express.raw()` leaves in `req.body`; else a `Buffer` in
   `req.rawBody`, which a host that parses bodies and keeps the raw bytes leaves there (Medusa's
-  `preserveRawBody`), since those are the bytes the caller sent; else the request stream, when nothing has read
+  `preserveRawBody`), since those are the bytes the caller sent, but only when the request has no
+  `Content-Encoding` (the verify hook of a body parser sees the decoded bytes, not the bytes sent; with one, the
+  request is the `500` setup error below, as for a parsed body); else the request stream, when nothing has read
   it; else `500` (`internal`, §errors) with a detail naming the fix: mount the adapter before
   the host's body parsers, or mount `express.raw()` on the base. The last case covers a parsed body (an object
   from `express.json()` or `express.urlencoded()`, a string from `express.text()`) and a stream that something

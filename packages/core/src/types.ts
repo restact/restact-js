@@ -1,8 +1,11 @@
-// Seam types from ADRs 0004-0006. Stub: the implementer owns the final shapes.
+// Seam types from ADRs 0004-0006.
 export type Json = unknown;
 export type MaybePromise<T> = T | Promise<T>;
 export type ObjectPolicy = Record<string, Json>;
 export type Page<T> = { items: T[]; next?: string };
+// Shapes belong to the query route; the core does not use them yet.
+export type Query = Json;
+export type QueryPage = Json;
 export type Access = { owner: string | null; policy?: ObjectPolicy; version: string };
 export type Stored = Access & { members: Record<string, Json> };
 
@@ -19,6 +22,7 @@ export interface ObjectStore {
   ): MaybePromise<string | false>;
   deleteObject?(path: string, ifVersion: string): MaybePromise<boolean>;
   children?(path: string, cursor?: string): MaybePromise<Page<string>>;
+  query?(q: Query): MaybePromise<QueryPage>;
 }
 
 export type VerbHeader = {

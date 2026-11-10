@@ -30,8 +30,10 @@ export function memoryStore(): {
     getAccess: (path): Access | undefined => {
       const o = objs.get(path);
       if (!o) return undefined;
-      const { members: _members, ...access } = structuredClone(o);
-      return access;
+      const { owner, policy, version } = o;
+      return structuredClone(
+        policy === undefined ? { owner, version } : { owner, policy, version },
+      );
     },
     putObject: (path, next, ifVersion) => {
       if ((objs.get(path)?.version ?? null) !== ifVersion) return false;
@@ -78,9 +80,9 @@ export function memoryStore(): {
   const blobs = new Map<string, Uint8Array>();
   const artifacts: ArtifactStore = {
     sync: true,
-    get: (k) => blobs.get(k)?.slice(),
+    get: (k) => ((b) => b && new Uint8Array(b))(blobs.get(k)),
     put: (k, bytes) => {
-      blobs.set(k, bytes.slice());
+      blobs.set(k, new Uint8Array(bytes));
     },
   };
 

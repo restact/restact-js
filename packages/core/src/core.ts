@@ -57,6 +57,20 @@ function checkHosts(hosts: readonly string[]): ReadonlySet<string> | null {
   return out;
 }
 
+// An entry must be exactly what a browser sends in Origin, so matching is a plain string comparison.
+function checkOrigins(origins: readonly string[]): readonly string[] {
+  for (const o of origins) {
+    let canon: string | undefined;
+    try {
+      canon = new URL(o).origin;
+    } catch {}
+    if (typeof o !== "string" || o === "null" || canon !== o) {
+      throw new TypeError(`createCore: invalid origin entry ${JSON.stringify(o)}`);
+    }
+  }
+  return origins;
+}
+
 const SAFE = new Set(["GET", "HEAD", "OPTIONS", "TRACE"]);
 
 function isCrossSite(req: Request, url: URL, allowed: ReadonlySet<string>): boolean {
@@ -71,13 +85,20 @@ function isCrossSite(req: Request, url: URL, allowed: ReadonlySet<string>): bool
   return cross && !named;
 }
 
+// Reads every field once into a plain object, so a Proxy or getter cannot answer differently later.
 function validPrincipal(p: unknown): Principal | undefined {
   if (!p || typeof p !== "object") return undefined;
   const { sub, roles, groups, scopes, claims } = p as Record<string, unknown>;
-  const strings = (v: unknown): v is string[] =>
-    Array.isArray(v) && v.every((x) => typeof x === "string");
+  // Copy first, then validate the copy: a Proxy or a hole in the source cannot change after the check.
+  const take = (v: unknown): string[] | undefined => {
+    const c = Array.isArray(v) ? Array.from(v) : undefined;
+    return c?.every((x) => typeof x === "string") ? c : undefined;
+  };
+  const r = take(roles);
+  const g = take(groups);
+  const sc = take(scopes);
   if (sub !== null && (typeof sub !== "string" || sub === "")) return undefined;
-  if (!strings(roles) || !strings(groups) || !strings(scopes)) return undefined;
+  if (!r || !g || !sc) return undefined;
   if (!(claims instanceof Map)) return undefined;
   const copy = new Map<string, string>();
   for (const [k, v] of claims) {
@@ -87,9 +108,9 @@ function validPrincipal(p: unknown): Principal | undefined {
   // A copy, so the provider cannot change an identity after the core has validated it.
   return Object.freeze({
     sub,
-    roles: Object.freeze([...roles]),
-    groups: Object.freeze([...groups]),
-    scopes: Object.freeze([...scopes]),
+    roles: Object.freeze(r),
+    groups: Object.freeze(g),
+    scopes: Object.freeze(sc),
     claims: copy,
   });
 }
@@ -100,7 +121,7 @@ const hasWrites = (s: object, ...methods: string[]) =>
 export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const base = checkBasePath(opts.basePath);
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
-  const allowedOrigins = new Set(opts.origins ?? []);
+  const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
   const { principal: provider } = opts;
   if (typeof provider.challenge !== "string" || provider.challenge === "") {
     throw new TypeError("createCore: the principal provider needs a non-empty challenge");
@@ -158,13 +179,21 @@ async function authenticate<H>(
     // No detail: a provider's error text can carry backend internals.
     return problem(503, "unavailable");
   }
-  if (out && typeof out === "object" && "refuse" in out) {
-    const c = out.challenge;
-    if (out.refuse !== "unauthorized" || (c !== undefined && (typeof c !== "string" || c === ""))) {
-      return problem(500, "internal");
+  // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch.
+  try {
+    if (out && typeof out === "object" && "refuse" in out) {
+      const c = out.challenge;
+      if (
+        out.refuse !== "unauthorized" ||
+        (c !== undefined && (typeof c !== "string" || c === ""))
+      ) {
+        return problem(500, "internal");
+      }
+      return problem(401, "unauthorized", { "www-authenticate": c ?? provider.challenge });
     }
-    return problem(401, "unauthorized", { "www-authenticate": c ?? provider.challenge });
+    const p = out && typeof out === "object" ? validPrincipal(out.principal) : undefined;
+    return p ?? problem(500, "internal");
+  } catch {
+    return problem(500, "internal");
   }
-  const p = out && typeof out === "object" ? validPrincipal(out.principal) : undefined;
-  return p ?? problem(500, "internal");
 }

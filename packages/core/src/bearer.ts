@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, errors, importJWK, jwtVerify } from "jose";
+import { createRemoteJWKSet, errors, importJWK, type JWTVerifyGetKey, jwtVerify } from "jose";
 import type { Principal, PrincipalProvider } from "./types.ts";
 
 export type BearerOptions = {
@@ -14,7 +14,18 @@ const INVALID = 'Bearer error="invalid_token"';
 const isStrings = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((x) => typeof x === "string");
 
-export function bearerProvider(opts: BearerOptions): PrincipalProvider {
+type Keys = ReadonlyMap<string, CryptoKey | Uint8Array>;
+
+// A JWK key is imported once per allowlisted algorithm, so construction is async for it only.
+export function bearerProvider(
+  opts: Omit<BearerOptions, "key"> & { key?: CryptoKey | Uint8Array },
+): PrincipalProvider;
+export function bearerProvider(
+  opts: Omit<BearerOptions, "key"> & { key: JsonWebKey },
+): Promise<PrincipalProvider>;
+export function bearerProvider(
+  opts: BearerOptions,
+): PrincipalProvider | Promise<PrincipalProvider> {
   const { issuer, audience, algorithms, key, jwksUrl } = opts ?? {};
   // Without these jose would accept any token the key verifies, for any audience or algorithm.
   if (!issuer || typeof issuer !== "string") throw new Error("bearerProvider: issuer is required");
@@ -28,8 +39,64 @@ export function bearerProvider(opts: BearerOptions): PrincipalProvider {
     throw new Error("bearerProvider: the none algorithm is not allowed");
   }
   if (!key && !jwksUrl) throw new Error("bearerProvider: a key or a jwksUrl is required");
+  if (key && jwksUrl) throw new Error("bearerProvider: key and jwksUrl are mutually exclusive");
 
   const remote = jwksUrl && createRemoteJWKSet(jwksUrl);
+  if (!key) return build(opts, remote as JWTVerifyGetKey, true);
+  if (key instanceof Uint8Array || !("kty" in key)) {
+    return build(opts, resolver(fitKey(key as CryptoKey | Uint8Array, algorithms)), false);
+  }
+  return Promise.all(algorithms.map((a) => importJWK(key, a))).then(
+    (ks) =>
+      build(
+        opts,
+        resolver(new Map(algorithms.map((a, i) => [a, ks[i] as CryptoKey | Uint8Array]))),
+        false,
+      ),
+    (e) => {
+      throw new Error(
+        "bearerProvider: the JWK cannot be imported for every allowlisted algorithm",
+        { cause: e },
+      );
+    },
+  );
+}
+
+// Resolved per header.alg; jose has already checked the allowlist, so a miss is not reachable.
+const resolver =
+  (keys: Keys): JWTVerifyGetKey =>
+  (header) =>
+    keys.get(header.alg) as CryptoKey | Uint8Array;
+
+// A key that cannot verify an allowlisted algorithm is a configuration fault, found at startup.
+function fitKey(key: CryptoKey | Uint8Array, algorithms: readonly string[]): Keys {
+  let ok: (a: string) => boolean;
+  if (key instanceof Uint8Array) ok = (a) => /^HS(256|384|512)$/.test(a);
+  else {
+    const al = key.algorithm as { name: string; namedCurve?: string; hash?: { name: string } };
+    const bits = al.hash?.name.slice(4);
+    const want: string[] =
+      al.name === "ECDSA"
+        ? [`ES${al.namedCurve === "P-521" ? "512" : al.namedCurve?.slice(2)}`]
+        : al.name === "RSASSA-PKCS1-v1_5"
+          ? [`RS${bits}`]
+          : al.name === "RSA-PSS"
+            ? [`PS${bits}`]
+            : al.name === "HMAC"
+              ? [`HS${bits}`]
+              : ["EdDSA", al.name];
+    ok = (a) => want.includes(a);
+  }
+  const bad = algorithms.find((a) => !ok(a));
+  if (bad !== undefined) throw new Error(`bearerProvider: the key cannot verify ${bad}`);
+  return new Map(algorithms.map((a) => [a, key]));
+}
+
+function build(
+  { issuer, audience, algorithms }: BearerOptions,
+  verifyKey: JWTVerifyGetKey,
+  isRemote: boolean,
+): PrincipalProvider {
   const bad = { refuse: "unauthorized", challenge: INVALID } as const;
 
   return {
@@ -38,15 +105,13 @@ export function bearerProvider(opts: BearerOptions): PrincipalProvider {
     challenge: "Bearer",
     async authenticate(request) {
       const header = request.headers.get("authorization");
-      if (header === null) return { principal: anonymous };
+      if (header === null) return { principal: anonymous() };
       // Another scheme, or an empty value, is not a bearer attempt: no error code (RFC 6750 3.1).
       if (!/^bearer( |$)/i.test(header)) return { refuse: "unauthorized", challenge: "Bearer" };
       const token = header.slice(7).trim();
       if (!token) return bad;
       try {
-        const verifyKey =
-          remote ?? (await toKey(key as NonNullable<typeof key>, algorithms[0] as string));
-        const { payload } = await jwtVerify(token, verifyKey as never, {
+        const { payload } = await jwtVerify(token, verifyKey, {
           issuer,
           audience,
           algorithms: [...algorithms],
@@ -58,25 +123,26 @@ export function bearerProvider(opts: BearerOptions): PrincipalProvider {
         const p = toPrincipal(payload);
         return p ? { principal: p } : bad;
       } catch (e) {
-        // A bad token is the caller's fault; a JWKS fetch timeout or a config fault is ours (503).
-        if (e instanceof errors.JOSEError && e.code !== "ERR_JWKS_TIMEOUT") return bad;
+        // A bad token is the caller's fault; a key-set outage (timeout, non-200, invalid set) is ours (503).
+        const outage =
+          isRemote &&
+          e instanceof errors.JOSEError &&
+          ["ERR_JOSE_GENERIC", "ERR_JWKS_INVALID", "ERR_JWKS_TIMEOUT"].includes(e.code);
+        if (e instanceof errors.JOSEError && !outage) return bad;
         throw e;
       }
     },
   };
 }
 
-const anonymous: Principal = Object.freeze({
+// Fresh per call: a shared one could be edited by one request's code and seen by the next.
+const anonymous = (): Principal => ({
   sub: null,
   roles: [],
   groups: [],
   scopes: [],
   claims: new Map(),
 });
-
-async function toKey(key: CryptoKey | Uint8Array | JsonWebKey, alg: string) {
-  return !(key instanceof Uint8Array) && "kty" in key ? importJWK(key, alg) : key;
-}
 
 function toPrincipal(c: Record<string, unknown>): Principal | undefined {
   const { sub, roles, groups, scope } = c;

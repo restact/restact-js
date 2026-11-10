@@ -48,8 +48,8 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 ## Host allowlist
 
 The core answers `403` (`forbidden`) to a request whose host is not in `hosts`, before it checks the base path or
-authenticates. The default is `localhost`, `127.0.0.1` and `[::1]`. An entry is a lowercase DNS name or an IP
-literal, an IPv6 literal in brackets and compressed, with no port, scheme, path, userinfo or wildcard. The port of the
+authenticates. The default is `localhost`, `127.0.0.1` and `[::1]`. Entries are lowercased, then must be a DNS name
+or an IP literal, an IPv6 literal in brackets and compressed, with no port, scheme, path, userinfo or wildcard. The port of the
 request is ignored, and matching is exact: there is no suffix match and no trailing-dot stripping. `hosts: ["*"]`
 turns the check off, and must stand alone. `createCore` throws on an entry it cannot hold to this form.
 
@@ -60,7 +60,8 @@ An unsafe request (any method but `GET`, `HEAD`, `OPTIONS` and `TRACE`) that is 
 when `Sec-Fetch-Site` is present and is neither `same-origin` nor `none`; without that field, when `Origin` is `null`
 or its scheme, host and port differ from the request URL's. A request with neither field is not cross-origin, and
 an `Authorization` field proves nothing. `origins` lists origins whose requests are allowed through; it is empty by
-default.
+default. Each entry must equal `new URL(entry).origin` (scheme and host lowercase, no path, no trailing slash, no
+default port) and is not `"null"`; `createCore` throws otherwise.
 
 ## Authentication outcomes
 
@@ -75,7 +76,11 @@ The provider is asked once per request and its answer never falls back to the an
 after validation.
 
 `bearerProvider` verifies a JWT with `jose` and needs the issuer, the audience, an algorithm allowlist (never
-`none`) and a `key` or a `jwksUrl`; it throws without them. No `Authorization` field is the anonymous principal.
+`none`) and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*`
+algorithms, a `CryptoKey` only its own algorithm, and a JWK is imported once for each allowlisted algorithm, so a
+config that cannot verify an algorithm it lists fails at construction. With a JWK `key` the call returns a
+`Promise` of the provider; with a `Uint8Array` or `CryptoKey` it returns the provider. A JWKS timeout, a network
+error, a non-200 response or an invalid key set is `503`; an unknown `kid` is `401`. No `Authorization` field is the anonymous principal.
 Any field it cannot verify is a `401`: another scheme, an empty or malformed token, a repeated field, a failed
 signature, an expired token, or an `aud` that contains `restact-delegated`.
 

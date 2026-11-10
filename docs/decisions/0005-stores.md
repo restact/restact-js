@@ -194,13 +194,14 @@ What runs where:
 | Node without the pool, Deno, Bun | in process           | the calling thread | `invokeSync`, same thread                                     | `sync` stores only                                                      | any store, awaited     |
 | workerd                          | in process           | the isolate        | `invokeSync`, same isolate                                    | `sync` stores only; Durable Object SQL storage is synchronous, untested | any store, awaited     |
 
-Composition is advertised when `runner.asyncImports` is true, or when the VerbStore and the ObjectStore are
-both `sync`. Otherwise discovery omits the token and a deploy that declares a non-empty call graph is refused
-`501` (`unsupported-feature`), since a server MUST refuse a verb whose requirements it cannot meet
-(§conformance). The ObjectStore is in the condition because a composed child's object imports, once the
-Objects draft's `object-data-access` arrives, run inside the same synchronous call; advertising composition
-and then withdrawing it would break deployed verbs. A JSPI driver (#15) sets `asyncImports` and changes no
-seam.
+Composition is advertised only on the Node pool for now (ADR 0007: the in-process driver cannot end a running invocation
+at the tree deadline). Once it can, it is advertised in process only when the VerbStore and the ObjectStore are both
+`sync`. Where it is not advertised, discovery omits the token, a deploy that carries `calls` is refused `400`
+(`invalid-input`) naming it, and one whose `requires` names `composition` is refused `501` (`unsupported-feature`)
+(ADR 0007). The ObjectStore is in the condition because a composed child's object imports, once the Objects draft's
+`object-data-access` arrives, run inside the same synchronous call; advertising composition and then withdrawing it
+would break deployed verbs. A JSPI driver (#15) would make in-process imports async but would not let the driver end a
+running invocation, so it does not by itself enable composition (ADR 0007).
 
 Uploaded components:
 

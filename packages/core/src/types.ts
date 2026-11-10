@@ -1,0 +1,88 @@
+// Seam types from ADRs 0004-0006.
+export type Json = unknown;
+export type MaybePromise<T> = T | Promise<T>;
+export type ObjectPolicy = Record<string, Json>;
+export type Page<T> = { items: T[]; next?: string };
+// Shapes belong to the query route; the core does not use them yet.
+export type Query = Json;
+export type QueryPage = Json;
+export type Access = { owner: string | null; policy?: ObjectPolicy; version: string };
+export type Stored = Access & { members: Record<string, Json> };
+
+export interface ObjectStore {
+  readonly sync?: true;
+  readonly consistency: "eventual" | "conditional";
+  readonly atomicConditional: boolean;
+  getObject(path: string): MaybePromise<Stored | undefined>;
+  getAccess?(path: string): MaybePromise<Access | undefined>;
+  putObject?(
+    path: string,
+    next: Omit<Stored, "version">,
+    ifVersion: string | null,
+  ): MaybePromise<string | false>;
+  deleteObject?(path: string, ifVersion: string): MaybePromise<boolean>;
+  children?(path: string, cursor?: string): MaybePromise<Page<string>>;
+  query?(q: Query): MaybePromise<QueryPage>;
+}
+
+export type VerbHeader = {
+  pattern: string;
+  name: string;
+  declarations: Record<string, Json>;
+  owner: string | null;
+  policy?: ObjectPolicy;
+  version: string;
+};
+export type VerbRecord = VerbHeader & {
+  lang: string;
+  code: Uint8Array;
+  artifactSha256?: string;
+  runnerPin?: string;
+};
+export interface VerbStore {
+  readonly sync?: true;
+  readonly atomicConditional: boolean;
+  list(verb?: string): MaybePromise<VerbHeader[]>;
+  get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
+  put?(rec: Omit<VerbRecord, "version">, ifVersion: string | null): MaybePromise<string | false>;
+  delete?(pattern: string, verb: string, ifVersion: string): MaybePromise<boolean>;
+}
+export interface ArtifactStore {
+  readonly sync?: true;
+  get(key: string): MaybePromise<Uint8Array | undefined>;
+  put(key: string, bytes: Uint8Array): MaybePromise<void>;
+}
+
+export type Principal = Readonly<{
+  sub: string | null;
+  roles: readonly string[];
+  groups: readonly string[];
+  scopes: readonly string[];
+  claims: ReadonlyMap<string, string>;
+}>;
+export interface PrincipalProvider<H = unknown> {
+  authenticate(
+    request: Request,
+    host: H,
+  ): Promise<{ principal: Principal } | { refuse: "unauthorized"; challenge?: string }>;
+  readonly configured: boolean;
+  readonly identityFields: readonly string[];
+  readonly challenge: string;
+}
+export type VerbLog = (entry: { route: string; depth: number; line: string }) => void;
+
+export type CoreOptions<H = unknown> = {
+  basePath: string;
+  runner: unknown;
+  objects: ObjectStore;
+  verbs: VerbStore;
+  artifacts?: ArtifactStore;
+  principal: PrincipalProvider<H>;
+  hosts?: readonly string[];
+  // Origins whose unsafe cross-origin requests are allowed; empty by default.
+  origins?: readonly string[];
+  log?: VerbLog;
+};
+export interface Core<H = unknown> {
+  fetch(request: Request, host: H): Promise<Response>;
+}

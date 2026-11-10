@@ -1,4 +1,5 @@
 packages:
   - packages/runner
+  - packages/core
 # Minutes; matches Dependabot's 3-day cooldown.
 minimumReleaseAge: 4320

@@ -28,6 +28,21 @@ updates:
         update-types: ["version-update:semver-major"]
       # A jco bump changes shipped generated code; it is bumped by hand with the gen/ diff (ADR 0002).
       - dependency-name: "@bytecodealliance/jco"
+        update-types:
+          [
+            "version-update:semver-major",
+            "version-update:semver-minor",
+            "version-update:semver-patch",
+          ]
+      # jose decides who a caller is, so its bumps get their own PR and review (ADR 0001).
+      # Both ignores list update-types, which leaves security updates on.
+      - dependency-name: "jose"
+        update-types:
+          [
+            "version-update:semver-major",
+            "version-update:semver-minor",
+            "version-update:semver-patch",
+          ]
 
   # The github-actions ecosystem accepts only `default-days`; a semver-*-days key
   # stops every ecosystem.
@@ -37,3 +52,18 @@ updates:
     patterns: ["*"]
     cooldown:
       default-days: 3
+
+  - package-ecosystem: "npm"
+    directory: "/packages/core"
+    allow:
+      - dependency-name: "jose"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    commit-message:
+      prefix: "chore(deps)"
+    cooldown:
+      default-days: 3
+      semver-patch-days: 3
+      semver-minor-days: 5
+      semver-major-days: 7

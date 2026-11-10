@@ -68,7 +68,9 @@ in settings with no PR, which would move jobs to a self-hosted runner without th
 `semver-patch-days: 3`, `semver-minor-days: 5` and `semver-major-days: 7`. github-actions uses `default-days: 3`
 only, since that ecosystem rejects the semver keys and a rejected key stops every ecosystem in the file. Both join
 restactd's `weekly-tooling` multi-ecosystem group (weekly, Monday), so low-risk bumps arrive as one PR and one CI
-run. Actions are pinned by commit SHA with the version in a comment.
+run. jose has its own entry for `/packages/core` (allow list, own schedule and PR), and the root entry ignores it,
+so its bumps are reviewed apart from the group. The jose and jco ignores name all three `update-types`, which leaves
+security updates for those two packages on. Actions are pinned by commit SHA with the version in a comment.
 
 ## Alternatives considered
 

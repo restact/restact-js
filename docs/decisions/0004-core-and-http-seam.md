@@ -80,8 +80,12 @@ Base path:
 Request bodies:
 
 - Hono: the body of `c.req.raw`, unread.
-- Express, in this order: the `Buffer` that `express.raw()` leaves in `req.body`; else the request stream, when
-  nothing has read it; else `500` (`internal`, §errors) with a detail naming the fix: mount the adapter before
+- Express, in this order: the `Buffer` that `express.raw()` leaves in `req.body`; else a `Buffer` in
+  `req.rawBody`, which a host that parses bodies and keeps the raw bytes leaves there (Medusa's
+  `preserveRawBody`), since those are the bytes the caller sent, but only when the request has no
+  `Content-Encoding` (the verify hook of a body parser sees the decoded bytes, not the bytes sent; with one, the
+  request is the `500` setup error below, as for a parsed body); else the request stream, when nothing has read
+  it; else `500` (`internal`, §errors) with a detail naming the fix: mount the adapter before
   the host's body parsers, or mount `express.raw()` on the base. The last case covers a parsed body (an object
   from `express.json()` or `express.urlencoded()`, a string from `express.text()`) and a stream that something
   read without leaving a `Buffer`. A consumed stream is never read as an empty body. The request did not cause
@@ -144,11 +148,11 @@ change an authorization decision. A caller gains nothing beyond its own authorit
   and so are the same rules on every response that carries client-supplied content, `GET …:verb/code` among
   them. #26 tracks both.
 - Behind a proxy that removes the prefix, the request path no longer carries the base the core writes into
-  links. One `basePath` option cannot describe both, so that deployment is not served; #26 tracks it.
+  links. One `basePath` option cannot describe both, so that deployment is not served; #37 tracks it.
 - Host middleware that runs after the adapter can replace the headers the core sets on verb output
   (§security "Verb output on the server's origin"); #26 tracks checking that on both frameworks.
 
 Revisit when:
 
-- A deployment needs a proxy that removes the prefix (#26).
+- A deployment needs a proxy that removes the prefix (#37).
 - A host can give the adapter only a parsed body, as a Medusa route may (#6).

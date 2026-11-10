@@ -55,13 +55,15 @@ Composed children:
   question.
 - Discovery advertises no `maxComputeUnits`: the runner's tick cap is a per-invocation cap, which rule 3
   allows only to a server that advertises none (§discovery).
-- Composition is advertised only where the runner and stores can run it (ADR 0005); elsewhere a deploy with a
-  non-empty call graph is refused `501`.
-
-Open: whether the in-process driver may compose awaits Chris's ruling, since rule 3 permits a per-invocation
-compute cap only to a server that terminates a running invocation at the tree deadline, which the pool does
-and the in-process driver cannot; so does whether a non-empty `calls` where composition is not advertised is
-refused `400` under §deployment "Unrecognized parameters" rather than `501`.
+- Composition is advertised only where the runner can end a running invocation at the tree deadline, which
+  rule 3 requires of a server with a per-invocation cap: the Node pool, which terminates the worker. The
+  in-process driver cannot preempt, so it does not advertise composition. A runner whose interrupt reads the
+  clock (the restactd issue linked from #32) would let it, on runtimes where the clock advances during
+  synchronous code; workerd's does not.
+- Where composition is not advertised, `calls` is a declaration the server does not implement, so a deploy that
+  carries it is refused `400` (`invalid-input`) naming `calls` (§deployment "Unrecognized parameters"), as
+  restactd refuses any parameter it does not recognise. A deploy whose `requires` names `composition` is refused
+  `501` (`unsupported-feature`), as restactd answers a required feature it does not advertise.
 
 Settling outcomes:
 
@@ -141,6 +143,6 @@ caller has no path to it. A verb gains nothing beyond the caller's authority.
 Revisit when:
 
 - JSPI ships (#15): in-process children can become async.
-- Chris rules on the Open questions above: in-process composition under rule 3, and `400` or `501` for an
-  unsupported call graph.
+- The pinned runner's interrupt reads the clock: the in-process driver can then end a running invocation at the
+  tree deadline and advertise composition where the clock advances.
 - The spec question on fan-out's status is answered.

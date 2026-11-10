@@ -48,13 +48,15 @@ export type Imports = {
   };
 };
 
+// #21: `onLog` per call; a call's lines reach only its own sink, which replaces the runner-level one.
+export type CallOpts = { deadlineMs: number; imports?: Imports; onLog?: (e: LogEntry) => void };
 export type Runner = {
   validate(source: string): Promise<Outcome<void>>;
-  invoke(
-    source: string,
-    input: Uint8Array,
-    opts: { deadlineMs: number; imports?: Imports },
-  ): Promise<Outcome<Uint8Array>>;
+  invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome<Uint8Array>>;
+  // #20: synchronous, in-process only. Throws RunnerNotReadyError (exported from src/index.ts) until the
+  // modules have loaded (after a first invoke/validate has resolved); never rejects, returns the Outcome.
+  invokeSync(source: string, input: Uint8Array, opts: CallOpts): Outcome<Uint8Array>;
+  readonly asyncImports: false;
   close(): Promise<void>;
 };
 

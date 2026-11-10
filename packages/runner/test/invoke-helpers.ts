@@ -45,3 +45,12 @@ export async function warm(r: Runner) {
   ok(await r.invoke(verb("return 1"), bytes(""), { deadlineMs: 20_000 }));
   await new Promise((res) => setTimeout(res, 1000));
 }
+
+// The not-ready error class the contract names; looked up at runtime so a missing export fails clearly.
+export async function notReadyError(): Promise<new (...a: never[]) => Error> {
+  const ns = (await import("../src/index.ts")) as unknown as {
+    RunnerNotReadyError?: new (...a: never[]) => Error;
+  };
+  assert.equal(typeof ns.RunnerNotReadyError, "function", "src/index.ts must export RunnerNotReadyError");
+  return ns.RunnerNotReadyError as new (...a: never[]) => Error;
+}

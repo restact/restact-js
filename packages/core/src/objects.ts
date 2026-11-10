@@ -19,11 +19,11 @@ export type ObjectsCtx = {
   vary: string;
 };
 
-const FAIL = Symbol("store failure");
+export const FAIL = Symbol("store failure");
 const ATTEMPTS = 3;
-const DEFAULT_RULES = parseStored(undefined) as Rules;
-const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
-const unavailable = () => problem(503, "unavailable");
+export const DEFAULT_RULES = parseStored(undefined) as Rules;
+export const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
+export const unavailable = () => problem(503, "unavailable");
 
 function allowFor(ctx: ObjectsCtx): string {
   return ctx.writable ? "GET, HEAD, PUT, DELETE, OPTIONS" : "GET, HEAD, OPTIONS";
@@ -41,9 +41,8 @@ export async function serveObject(
     return new Response(null, { status: 204, headers: { allow: allowFor(ctx) } });
   if ((m === "PUT" || m === "DELETE") && ctx.writable) {
     // Every refusal that depends on nothing stored comes before any store call (ADR 0005 step 1).
-    if (ctx.provider.configured && principal.sub === null) {
-      return problem(401, "unauthorized", { "www-authenticate": ctx.provider.challenge });
-    }
+    const anon = refuseAnon(ctx, principal);
+    if (anon) return anon;
     if (m === "DELETE") return retrying(() => del(ctx, request, principal, path));
     const body = await readPut(request, ctx.maxBytes);
     if (body instanceof Response) return body;
@@ -52,8 +51,14 @@ export async function serveObject(
   return problem(405, "method-not-allowed", { allow: allowFor(ctx) });
 }
 
+export function refuseAnon(ctx: ObjectsCtx, p: Principal): Response | null {
+  return ctx.provider.configured && p.sub === null
+    ? problem(401, "unauthorized", { "www-authenticate": ctx.provider.challenge })
+    : null;
+}
+
 // A lost compare-and-swap re-decides from the read, authority first (ADR 0005 step 5).
-async function retrying(attempt: () => Promise<Response | null>): Promise<Response> {
+export async function retrying(attempt: () => Promise<Response | null>): Promise<Response> {
   for (let n = 0; n < ATTEMPTS; n++) {
     const r = await attempt();
     if (r) return r;
@@ -61,7 +66,7 @@ async function retrying(attempt: () => Promise<Response | null>): Promise<Respon
   return problem(409, "conflict");
 }
 
-async function readAccess(
+export async function readAccess(
   ctx: ObjectsCtx,
   path: string,
 ): Promise<Access | Stored | undefined | typeof FAIL> {
@@ -72,7 +77,7 @@ async function readAccess(
   }
 }
 
-const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
+export const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
 
 const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
 const weak = (t: string) => t.replace(/^W\//, "");
@@ -128,7 +133,7 @@ const MEDIA_TYPE =
   /^\s*([!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+)(\s*;\s*[!#$%&'*+.^_`|~0-9a-z-]+=([!#$%&'*+.^_`|~0-9a-z-]+|"([^"\\]|\\.)*"))*\s*$/i;
 
 // The JSON media types of draft §object-noun; this server does not advertise binary-values.
-function isJsonType(header: string | null): boolean {
+export function isJsonType(header: string | null): boolean {
   const t = MEDIA_TYPE.exec(header ?? "")?.[1]?.toLowerCase();
   // The body is decoded as UTF-8, so a type naming another charset is refused rather than misread.
   const cs = /;\s*charset\s*=\s*"?([^";\s]*)/i.exec(header ?? "")?.[1]?.toLowerCase();

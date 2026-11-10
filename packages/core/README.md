@@ -149,6 +149,30 @@ A request body that nests JSON containers deeper than 64 (the top level is 1), o
 member name, is `400` before anything is stored. `identityFields` of a provider must be legal header field names
 (RFC 9110 tokens); `createCore` throws on any other entry.
 
+## Verbs: deploy and properties
+
+`POST <base>/v1/modules?verb=<route>&kind=action|function` deploys JavaScript source (`Content-Type: text/javascript`)
+at a route such as `animals/dogs/fido:noise` or `pets/{id}:feed`; `201` creates, `200` replaces. The deployer owns a
+new verb, which is born with `read: public`, `execute: public`, `write: owner`. A replacement is authorized against the
+existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`.
+
+Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
+`description`, `lang`. Any other parameter, `calls` included, is `400`. `fuel` and a `requires` token the core does not
+advertise are `501`. `application/wasm` is `501` until the wasm runner lands; other languages are `415`. Code is capped
+by `maxObjectBytes`.
+
+Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
+
+| Property | Methods | Notes |
+| -------- | ------- | ----- |
+| `code`   | `GET`, `PUT`, `DELETE` | `PUT` creates a verb that is not defined; `DELETE` is owner-only |
+| `policy` | `GET`, `PUT` | `PUT` is owner-only; omitted actions keep their value |
+| `meta`   | `GET` | the verb's discovery entry and its owner |
+
+`GET` is open to whoever the verb's `read` action admits, and to its owner. A write by a caller who may not read the
+object at the verb's path is answered as for a free path (`404`). Invoking a verb is not served yet. A registry
+without `put` and `delete` is read-only: writes are `405` with `Allow`.
+
 ## Stores
 
 `memoryStore()` returns an `objects`, a `verbs` and an `artifacts` store that live in memory, are synchronous and

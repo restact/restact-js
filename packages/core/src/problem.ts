@@ -9,14 +9,24 @@ const TITLES: Record<string, string> = {
   conflict: "Conflict",
   "precondition-failed": "Precondition failed",
   "object-too-large": "Object too large",
+  "payload-too-large": "Payload too large",
+  "unsupported-feature": "Unsupported feature",
+  "unsupported-language": "Unsupported language",
 };
 
 export function problem(
   status: number,
   code: string,
   headers: Record<string, string> = {},
+  extra: { detail?: string; errors?: unknown[] } = {},
 ): Response {
-  const body = { type: "about:blank", title: TITLES[code] ?? code, status, restact_code: code };
+  const body = {
+    type: "about:blank",
+    title: TITLES[code] ?? code,
+    status,
+    restact_code: code,
+    ...extra,
+  };
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/problem+json", ...headers },

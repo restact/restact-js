@@ -1,20 +1,21 @@
 # 0007. Invocation trees
 
-Status: Accepted, 2026-11-10, approved by Chris.
+Status: Accepted, 2026-11-10.
 
 ## Context
 
 The core runs verbs for HTTP callers and for host code, such as a Medusa workflow calling a verb (#6). A verb
 may compose others, and a server that permits it MUST enforce a declared call graph, attenuation, one shared
 deadline per tree, bounds on depth and fan-out with cycle detection, and the function-to-action refusal
-(§composition l.996-1035). A verb that ran and returns `verb-not-deployed`, or passes it up, is answered
-`not-found` (l.1037-1044).
+(§composition rules 1 to 5). A verb that ran and returns `verb-not-deployed`, or passes it up, is answered
+`not-found` (§composition "Absent targets").
 
 A verb chooses the codes it returns. The runner marks a code `minted` when the runner or the driver raised it,
-or when an import handed it to the verb in that invocation (ADR 0003). A parent verb receives its child's
-refusal through the `compose` import and can return the same code, so without care a verb could pass off a
-code it never earned (#19). The draft lets a server answer with a verb's own code except where it requires
-another (§errors l.1447-1450).
+or when an import handed that code and message to the verb in that invocation (ADR 0003). A parent verb
+receives its child's refusal through the `compose` import and can return the same code, so without care a
+verb could pass off a code it never earned (#19). §errors lets a server answer with a verb's own code, but a
+code only the server attests is answered as `invalid-input` unless the server raised it in the same
+invocation tree ("Codes only the server attests").
 
 The pool runs a composed child in another worker through the async import bridge (ADR 0003). The in-process
 driver has no async imports until JSPI (#15), so a child there has to run synchronously inside the parent's
@@ -28,8 +29,10 @@ Programmatic invocation:
   `{ ok: false, status, code, detail }`. The route passes the same grammar check as an HTTP path, and the call
   goes through the same resolution, policy, limits and settlement, so `invoke` and HTTP refuse alike for one
   principal.
-- The principal comes from the host, which is trusted. The core validates, copies and freezes it as it does a
-  provider's (ADR 0006). Neither verbs nor callers can reach `invoke`.
+- The principal comes from the host, which is trusted: §authentication lets an application that starts an
+  invocation itself name the principal it runs as, and makes it answer for that choice. The core validates,
+  copies and freezes it as it does a provider's (ADR 0006). Naming principals this way does not by itself make
+  the provider `configured`. Neither verbs nor callers can reach `invoke`.
 
 Composed children:
 
@@ -38,12 +41,27 @@ Composed children:
   import call. jco's generated `instantiate` returns synchronously when `instantiateCore` does, so calling
   `new WebAssembly.Instance` on the compiled modules needs no second `gen/` build. Nothing preempts it, so a
   tree can overrun by up to depth + 1 tick caps (ADR 0003). JSPI (#15) is the later async path.
-- The core enforces the composition rules on both drivers: a declared edge (`403` `not-declared`), a
-  function composing an action (`403` `forbidden-side-effect`), depth, fan-out and cycles (`508`), and one
-  tree deadline. A child runs under the smaller of its own wall limit and the time left on the tree, and is
-  refused `timeout` unstarted after the tree deadline (ADR 0003).
+- A child runs as the tree's principal, the same frozen copy its root was given: composition never changes the
+  principal (§composition rule 2, §exec-identity), and restact-js offers no `runs-as-owner`. The child's
+  `execute` policy is evaluated against that principal, and a refusal is `403` (`forbidden`), never the answer
+  for an absent verb (§resolution).
+- A child keeps its own memory limit and its own capability grants. Only the wall-clock deadline is shared.
+- The core enforces the composition rules on both drivers: a declared edge (`403` `not-declared`), a function
+  composing an action (`403` `forbidden-side-effect`), depth and cycles (`508` `composition-cycle`, rule 4),
+  and one tree deadline. A child runs under the smaller of its own wall limit and the time left on the tree,
+  and is refused `timeout` unstarted after the tree deadline (ADR 0003).
+- Fan-out over the bound is answered `508` (`composition-cycle`) as well, as restactd answers it. Rule 4 and
+  the §errors table give `508` only to depth and cycles, so this is a restact-js choice pending a spec
+  question.
+- Discovery advertises no `maxComputeUnits`: the runner's tick cap is a per-invocation cap, which rule 3
+  allows only to a server that advertises none (§discovery).
 - Composition is advertised only where the runner and stores can run it (ADR 0005); elsewhere a deploy with a
-  call graph is refused `501`.
+  non-empty call graph is refused `501`.
+
+Open: whether the in-process driver may compose awaits Chris's ruling, since rule 3 permits a per-invocation
+compute cap only to a server that terminates a running invocation at the tree deadline, which the pool does
+and the in-process driver cannot; so does whether a non-empty `calls` where composition is not advertised is
+refused `400` under §deployment "Unrecognized parameters" rather than `501`.
 
 Settling outcomes:
 
@@ -53,15 +71,24 @@ root, and at the parent guest for a child. `settle` is one core function, used b
 
 1. maps runner codes to draft codes, `host-error` to `internal` among them. The full table, `script-error`
    included, is fixed with invocation (#31).
-2. answers `verb-not-deployed` from a verb that ran as `not-found`, minted or not (§composition l.1041-1043).
-3. answers an unminted code from the §errors table (l.1414-1445), other than `forbidden`, `not-found`,
-   `conflict` and `invalid-input`, as `invalid-input` naming the code. §errors lets a server answer with a
-   verb's own code but does not require it (l.1449-1450), so this is a permitted choice. It matches
-   restactd's ADR-0147, so a verb's errors read the same on both servers.
+2. answers `verb-not-deployed` from a verb that ran as `not-found`, minted or not (§composition "Absent
+   targets").
+3. answers an unminted code that only the server attests (every code in the §errors table other than
+   `forbidden`, `not-found`, `conflict` and `invalid-input`, and the unregistered codes restact-js uses for its
+   own conditions) as a verb's own `invalid-input` is answered, without the header fields that code's
+   condition carries and with a detail naming the code (§errors "Codes only the server attests"). #31 fixes
+   the status.
 
 `compose` throws only settled codes. A forged code therefore reaches the parent as `invalid-input`, and the
-runner's set of handed codes marks only settled codes minted. No record of refusals across the tree is kept;
-restactd keeps one (`TreeRefusals`), and settling at each boundary gives the same answers without it.
+runner's set of handed codes marks only settled codes minted.
+
+restact-js and restactd (ADR-0147) both meet §errors here, but they draw the line in different places.
+restact-js counts a code as the server's only when it is minted: raised by the runner or driver in that
+invocation, or handed to the verb by an import in that invocation with the same message. It keeps no record
+of refusals across the tree. restactd answers `422` and keeps such a record (`TreeRefusals`), so it accepts a
+reserved code raised anywhere in the tree. A verb that returns a code raised in another frame of its tree, or
+a handed code with a changed message, keeps that code on restactd and settles to `invalid-input` on
+restact-js.
 
 Per-call logs:
 
@@ -75,20 +102,22 @@ Per-call logs:
 
 A verb controls its code, the input it gives each child, the codes it returns and its log lines. It spends CPU
 up to the deadline, or in process the tick cap. A forged reserved code settles to `invalid-input` at its own
-boundary, so it cannot reach a parent or a client as a host condition. A child never gets a fresh deadline, a
-call off the declared graph is refused before it runs, and a function cannot reach an action. Log lines cannot
-break out of their string or reach a caller. Host code names principals through `invoke` and is trusted; a
-verb or caller has no path to it. A verb gains nothing beyond the caller's authority.
+boundary, so it cannot reach a parent or a client as a host condition. A child runs as the same principal as
+its root, under its own `execute` policy, memory limit and grants, and never gets a fresh deadline; a call off
+the declared graph is refused before it runs, and a function cannot reach an action. Log lines cannot break
+out of their string or reach a caller. Host code names principals through `invoke` and is trusted; a verb or
+caller has no path to it. A verb gains nothing beyond the caller's authority.
 
 ## Alternatives considered
 
 - A record of refusals across the whole tree, as restactd's `TreeRefusals`: more state, threaded through every
-  `compose` call, for the answers settling at each boundary already gives.
+  `compose` call, to pass through codes a verb was not handed in its own invocation. Settling at each boundary
+  answers those as `invalid-input` instead, which §errors permits.
 - A `minted: false` marker on driver refusals: a change to the runner contract for a case one core call
   prevents.
 - Passing a verb's unminted reserved codes through: a verb could answer `timeout`, `unavailable` or
   `unauthorized` and a client acting on the status alone would retry or re-authenticate on a forged
-  condition.
+  condition; §errors forbids it for a code the server did not raise.
 - A second jco build with synchronous instantiation: two transpiles and two sets of integrity hashes to keep
   (ADR 0002).
 - In-process composition only through JSPI: no composition off Node until JSPI ships unflagged on the
@@ -99,15 +128,19 @@ verb or caller has no path to it. A verb gains nothing beyond the caller's autho
 ## Consequences
 
 - One tree gives the same result on both drivers; the tests for #32 run each case on both.
-- In process, a tree can overrun its deadline by up to depth + 1 tick caps (ADR 0003, stackumi/restact#98).
-- A verb's reserved codes other than the four it may raise read as `invalid-input` on restact-js and restactd
-  alike.
+- In process, a tree can overrun its deadline by up to depth + 1 tick caps (ADR 0003). Composition rule 3, as
+  merged in stackumi/restact 0061c39, allows that per-invocation cap only where the deadline terminates a
+  running invocation (Open, above).
+- A server-attested code a verb returns without having been handed it reads as `invalid-input` on restact-js
+  and restactd alike; one raised elsewhere in its tree, or handed with another message, keeps its code on
+  restactd only.
 - `invoke` is a trusted entry point: any code holding the core can act as any principal. A host must not
   expose it to verbs or callers.
-- ADR 0003 leaves minted codes across a tree to the core; this record settles them.
+- ADR 0003's minted rule covers one invocation; settling at each boundary carries it across a tree.
 
 Revisit when:
 
 - JSPI ships (#15): in-process children can become async.
-- stackumi/restact#98 merges: the in-process compute bound.
-- stackumi/restact#96 merges: the identity `invoke` takes may gain spec text.
+- Chris rules on the Open questions above: in-process composition under rule 3, and `400` or `501` for an
+  unsupported call graph.
+- The spec question on fan-out's status is answered.

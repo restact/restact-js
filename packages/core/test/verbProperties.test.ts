@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isPrivate, ok, varyHas } from "./dataPlane.helpers.ts";
+import { isPrivate, ok, type Rig, seed, varyHas } from "./dataPlane.helpers.ts";
 import {
   allowOf,
   deploy,
@@ -162,7 +162,7 @@ describe("PUT /v1/<verb>/code", () => {
     assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC2);
   });
 
-  it("is refused 403 to a caller without write, 401 to the anonymous, and writes nothing", async () => {
+  it("is refused 403 to a caller without write who may read the object, 401 to the anonymous, and writes nothing", async () => {
     const r = await deployed();
     await assertProblem(await putCode(r, VERB, { as: "bob", src: "evil" }), 403, "forbidden");
     await assertProblem(await putCode(r, VERB, { src: "evil" }), 401, "unauthorized");
@@ -205,7 +205,7 @@ describe("DELETE /v1/<verb>/code", () => {
     assert.deepEqual(p.execute, ["public"]);
   });
 
-  it("is refused to a non-owner, including one the policy lets write, and removes nothing", async () => {
+  it("is refused 403 to a non-owner who may read the object, including one the policy lets write, and removes nothing", async () => {
     // A write-grantee that could delete could then re-create the route as its owner: the seizure of
     // draft l.1937-1943. Owner-only is restactd's ADR-0060 reading; the draft is silent on the action.
     const r = await deployed();
@@ -243,7 +243,7 @@ describe("PUT /v1/<verb>/policy (draft Simple profile)", () => {
     assert.deepEqual((await policyOf(r, VERB)).read, ["sub:bob"]);
   });
 
-  it("refuses an owner naming anyone else 403 and applies nothing else of the body", async () => {
+  it("refuses an owner naming anyone else 403 (a caller who may read the object) and applies nothing else of the body", async () => {
     const r = await deployed();
     const before = await policyOf(r, VERB);
     await assertProblem(
@@ -298,7 +298,7 @@ describe("PUT /v1/<verb>/policy (draft Simple profile)", () => {
     await assertProblem(labelled, 415, "invalid-input");
   });
 
-  it("is manage, which is the owner alone: a write-grantee and a stranger are 403, the anonymous 401", async () => {
+  it("is manage, which is the owner alone: a write-grantee and a stranger who may read the object are 403, the anonymous 401", async () => {
     const r = await deployed();
     await putPolicy(r, VERB, { write: ["sub:bob"] });
     const before = await policyOf(r, VERB);
@@ -398,5 +398,86 @@ describe("verb-property authority is read from the current policy, not a cache",
     assert.equal((await r.call("GET", `${VERB}/code`, { as: "bob" })).status, 403);
     await putPolicy(r, VERB, { read: ["sub:bob"] });
     assert.equal((await r.call("GET", `${VERB}/code`, { as: "bob" })).status, 200);
+  });
+});
+
+// Draft §Refusing a caller who may not read (l.860-880): the object's read decision, not the verb's,
+// decides whether a refusal is 403 or the answer for a path that holds no object.
+describe("a verb act refused to a caller who may not read the object is answered as for no object (#30)", () => {
+  const OBJ = "/animals/dogs/fido";
+  const opts = { identityFields: ["cookie"] };
+
+  // What a client can see of an answer: status, problem identity, and the headers a cache or client keys on.
+  async function shape(res: Response) {
+    const b = (await res.json()) as Record<string, unknown>;
+    return {
+      status: res.status,
+      type: b.type,
+      title: b.title,
+      code: b.restact_code ?? b.code,
+      cc: res.headers.get("cache-control"),
+      vary: res.headers.get("vary"),
+      ct: res.headers.get("content-type"),
+      www: res.headers.get("www-authenticate"),
+    };
+  }
+
+  // A verb alice owns, on an object only alice may read.
+  async function guarded() {
+    const r = rig(opts);
+    await seed(r.inner, OBJ, { owner: "alice", policy: { read: ["owner"] } });
+    assert.equal((await deploy(r, "animals/dogs/fido:noise", { as: "alice" })).status, 201);
+    return r;
+  }
+
+  type Act = [string, (r: Rig, who: string) => Promise<Response>];
+  const acts: Act[] = [
+    [
+      "POST /modules replacing the verb",
+      (r, who) => deploy(r, "animals/dogs/fido:noise", { as: who, src: "evil" }),
+    ],
+    ["PUT code", (r, who) => putCode(r, VERB, { as: who, src: "evil" })],
+    ["PUT policy", (r, who) => putPolicy(r, VERB, { read: "public" }, who)],
+    ["PUT policy restating $owner", (r, who) => putPolicy(r, VERB, { owner: who }, who)],
+    ["DELETE code", (r, who) => r.call("DELETE", `${VERB}/code`, { as: who })],
+  ];
+  // The path of the same act with nothing stored. A create that would succeed there is not-found here
+  // (l.873-880), which is what a DELETE at a free path answers.
+  const freeCreates = new Set(["POST /modules replacing the verb", "PUT code"]);
+
+  for (const [name, act] of acts) {
+    it(`${name}: a stranger gets the free-path answer, and nothing is written`, async () => {
+      const r = await guarded();
+      const before = JSON.stringify(await stored(r));
+      const objBefore = JSON.stringify(await r.inner.getObject(OBJ));
+      const got = await act(r, "bob");
+      const fresh = rig(opts);
+      const want = freeCreates.has(name)
+        ? await fresh.call("DELETE", `${VERB}/code`, { as: "bob" })
+        : await act(fresh, "bob");
+      assert.equal(want.status, 404, "the free-path answer is not-found");
+      assert.deepEqual(await shape(got), await shape(want));
+      assert.equal(JSON.stringify(await stored(r)), before, "the verb is unchanged");
+      assert.equal(
+        JSON.stringify(await r.inner.getObject(OBJ)),
+        objBefore,
+        "the object is unchanged",
+      );
+    });
+
+    it(`${name}: a caller who may read the object still gets 403`, async () => {
+      const r = rig(opts);
+      await seed(r.inner, OBJ, { owner: "alice", policy: { read: ["public"] } });
+      await deploy(r, "animals/dogs/fido:noise", { as: "alice" });
+      await assertProblem(await act(r, "bob"), 403, "forbidden");
+    });
+  }
+
+  it("the key is the object's read decision, not the verb's: a verb readable only by its owner still 403s a reader of the object", async () => {
+    const r = rig(opts);
+    await seed(r.inner, OBJ, { owner: "alice", policy: { read: ["public"] } });
+    await deploy(r, "animals/dogs/fido:noise", { as: "alice" });
+    await putPolicy(r, VERB, { read: ["owner"] });
+    await assertProblem(await putCode(r, VERB, { as: "bob", src: "evil" }), 403, "forbidden");
   });
 });

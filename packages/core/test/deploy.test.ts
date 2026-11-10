@@ -118,7 +118,7 @@ describe("POST /v1/modules: who may deploy", () => {
     assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC2);
   });
 
-  it("refuses another caller's replacement 403 and leaves code and owner alone", async () => {
+  it("refuses another caller's replacement 403, when that caller may read the verb's object, and leaves code and owner alone", async () => {
     const r = rig();
     await deploy(r, ROUTE, { as: "alice" });
     const res = await deploy(r, ROUTE, { as: "bob", src: "evil" });
@@ -194,7 +194,7 @@ describe("POST /v1/modules: replacement (draft Replacement, Ownership is fixed)"
     assert.deepEqual(after.write, before.write);
   });
 
-  it("is authorized against the existing verb's write action, as PUT .../code is", async () => {
+  it("is authorized against the existing verb's write action, as PUT .../code is (caller may read the object: 403)", async () => {
     const r = rig();
     await deploy(r, ROUTE, { as: "alice" });
     const viaPut = await putCode(r, VERB, { as: "bob", src: "evil" });
@@ -375,22 +375,23 @@ describe("POST /v1/modules: requires (draft Required features)", () => {
 });
 
 describe("POST /v1/modules: the call graph (composition is unadvertised until T5)", () => {
-  // Draft l.289-291 and plan §3: refuse what you cannot satisfy, 501. NOTE ADR 0005/0007 say 400 here.
-  it("refuses a non-empty `calls` 501 unsupported-feature, naming it, and deploys nothing", async () => {
-    const r = rig();
-    await refused(
-      r,
-      await deploy(r, ROUTE, { as: "alice", query: "calls=pets%2Ffido:speak" }),
-      501,
-      "unsupported-feature",
-      "calls",
-    );
-  });
-
-  it("an empty `calls` declares no graph and deploys", async () => {
-    const r = rig();
-    assert.equal((await deploy(r, ROUTE, { as: "alice", query: "calls=" })).status, 201);
-  });
+  // `calls` is a declaration this server does not implement: an unrecognized parameter, draft l.970-979
+  // and ADR 0005 l.199, so 400 invalid-input. Only an unadvertised `requires` token is 501.
+  for (const [name, query] of [
+    ["a non-empty value", "calls=pets%2Ffido:speak"],
+    ["an empty value", "calls="],
+  ] as const) {
+    it(`refuses \`calls\` with ${name} 400 invalid-input, naming it, and deploys nothing`, async () => {
+      const r = rig();
+      await refused(
+        r,
+        await deploy(r, ROUTE, { as: "alice", query }),
+        400,
+        "invalid-input",
+        "calls",
+      );
+    });
+  }
 });
 
 describe("POST /v1/modules: the route grammar and reserved names (draft l.512-617)", () => {

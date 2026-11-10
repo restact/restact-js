@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { bodyOf, etagOf, ok, PATH, rig, seed } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
@@ -37,12 +37,24 @@ describe("order of store calls on a write", () => {
     assert.deepEqual(r.spy.calls, ["getObject", "putObject"]);
   });
 
-  it("a 403 or a failed precondition ends before the write, and the size check reads nothing", async () => {
-    const r = rig({ maxObjectBytes: 1024 });
+  it("a 403, a failed precondition or a read-only store ends before the write", async () => {
+    const r = rig();
     await seed(r.inner, PATH);
     await r.call("PUT", PATH, { as: "bob", body: { n: 2 } });
-    assert.deepEqual(r.spy.calls, ["getAccess"]);
+    assert.deepEqual(r.spy.calls, ["getAccess"], "403");
     r.spy.calls.length = 0;
+    const res = await r.call("PUT", PATH, {
+      as: "alice",
+      body: { n: 2 },
+      headers: { "if-match": '"nope"' },
+    });
+    await assertProblem(res, 412, "precondition-failed");
+    assert.deepEqual(r.spy.calls, ["getAccess", "getObject"], "412");
+  });
+
+  it("the size check reads no members", async () => {
+    const r = rig({ maxObjectBytes: 1024 });
+    await seed(r.inner, PATH);
     const big = bodyOf(1025);
     await assertProblem(
       await r.call("PUT", PATH, { as: "alice", body: big }),
@@ -73,6 +85,17 @@ describe("order of store calls on a write", () => {
       2,
       "authentication ran, so the empty list is not a skipped request",
     );
+    const w = mock.method(console, "warn", () => {});
+    const ro = rig({ objects: ({ putObject: _p, deleteObject: _d, ...rest }) => rest });
+    w.mock.restore();
+    await seed(ro.inner, PATH);
+    ro.spy.calls.length = 0;
+    await assertProblem(
+      await ro.call("PUT", PATH, { as: "alice", body: { n: 2 } }),
+      405,
+      "method-not-allowed",
+    );
+    assert.deepEqual(ro.spy.calls, []);
   });
 });
 

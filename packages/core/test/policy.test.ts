@@ -131,6 +131,17 @@ describe("policy errors fail closed with 503", () => {
     ["a non-string matcher", { read: [42] }],
     ["a matcher object", { read: [{ a: 1 }] }],
     ["a read that is not a list or token", { read: { a: 1 } }],
+    // Only an ABSENT action member takes the default: present with a non-profile value fails closed.
+    ["a null read", { read: null }],
+    ["a null write, read by GET", { read: ["public"], write: null }],
+    ["a null delete, read by GET", { read: ["public"], delete: null }],
+    ["a boolean read", { read: true }],
+    // any member other than read, write, delete, inherit is outside the profile
+    ["a read-data member", { "read-data": ["public"] }],
+    ["a differently cased member", { Read: ["public"] }],
+    ["an allow member", { read: ["public"], allow: ["public"] }],
+    ["a stored deny", { read: ["public"], deny: { read: ["sub:bob"] } }],
+    ["a stored deny list", { read: ["public"], deny: ["sub:bob"] }],
   ];
   for (const [name, policy] of bad) {
     for (const who of ["alice", "bob", null] as const) {
@@ -140,6 +151,27 @@ describe("policy errors fail closed with 503", () => {
       });
     }
   }
+
+  it("a stored deny never lets a request through, for any action", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, {
+      policy: { read: ["public"], write: ["public"], deny: ["sub:bob"] },
+    });
+    for (const [m, init] of [
+      ["PUT", { body: { n: 2 } }],
+      ["DELETE", {}],
+    ] as const)
+      await assertProblem(await r.call(m, PATH, { as: "alice", ...init }), 503, "unavailable");
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 });
+  });
+
+  it("'inherit' is the one extra member a stored policy may carry: ignored, not a 503", async () => {
+    for (const inherit of ["pets", { from: "x" }, null, 3]) {
+      const res = await readAs({ read: ["role:x"], inherit } as P, "bob");
+      assert.equal(res.status, 404, JSON.stringify(inherit));
+    }
+    assert.equal((await readAs({ read: ["public"], inherit: ["a"] }, "bob")).status, 200);
+  });
 
   it("a policy that cannot be evaluated never admits a write", async () => {
     const r = rig();

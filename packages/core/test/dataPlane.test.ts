@@ -13,6 +13,9 @@ import {
 } from "./dataPlane.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 
+// `n` containers in all: the top-level object holds arrays nested to the depth asked for.
+const deep = (n: number) => `{"a":${"[".repeat(n - 1)}1${"]".repeat(n - 1)}}`;
+
 const members = { name: "Fido", age: 3, tags: ["a", "b"] };
 
 describe("GET, HEAD", () => {
@@ -25,7 +28,7 @@ describe("GET, HEAD", () => {
     assert.deepEqual(await res.json(), members);
     const tag = res.headers.get("etag") ?? "";
     assert.doesNotMatch(tag, /^W\//, "strong");
-    // lowercase hex SHA-256 of the RFC 8785 form, quoted (orchestrator ruling)
+    // lowercase hex SHA-256 of the RFC 8785 form, quoted
     assert.match(tag, /^"[0-9a-f]{64}"$/);
     assert.equal(tag, etagOf(members));
   });
@@ -71,6 +74,21 @@ describe("GET, HEAD", () => {
     }
   });
 
+  it("If-Match on GET and HEAD: a mismatch is 412, a match or * is 200 (RFC 9110 13.1.1)", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { members });
+    for (const m of ["GET", "HEAD"]) {
+      const bad = await r.call(m, PATH, { headers: { "if-match": '"nope"' } });
+      if (m === "GET") await assertProblem(bad, 412, "precondition-failed");
+      else assert.equal(bad.status, 412);
+      assert.equal(
+        (await r.call(m, PATH, { headers: { "if-match": etagOf(members) } })).status,
+        200,
+      );
+      assert.equal((await r.call(m, PATH, { headers: { "if-match": "*" } })).status, 200);
+    }
+  });
+
   it("an absent path is 404 not-found, with no ETag", async () => {
     const r = rig();
     const res = await r.call("GET", "/nope");
@@ -105,8 +123,9 @@ describe("caching fields on caller-dependent answers (ADR 0006)", () => {
   for (const [name, method, path, body] of four04) {
     it(`${name}: the 404 is private and varies on the identity fields`, async () => {
       const r = rig({ identityFields: idf });
+      // write and delete refuse bob: an authorized non-reader proceeds instead (nonReader.test.ts)
       await seed(r.inner, PATH, {
-        policy: { read: ["owner"], write: ["public"], delete: ["public"] },
+        policy: { read: ["owner"], write: ["owner"], delete: ["owner"] },
       });
       const res = await r.call(method, path, { as: "bob", ...(body ? { body } : {}) });
       assert.equal(res.status, 404);
@@ -242,6 +261,59 @@ describe("$policy and $owner on PUT", () => {
     }
   });
 
+  it("the owner may replace the policy of an existing object", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { owner: "alice" });
+    const policy = { read: ["owner"] };
+    assert.ok(ok(await r.call("PUT", PATH, { as: "alice", body: { n: 2, $policy: policy } })));
+    assert.deepEqual((await r.inner.getObject(PATH))?.policy, policy);
+  });
+
+  it("only the owner sets $policy: a non-owner who may read and write gets 403 and nothing is written", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { owner: "alice", policy: { write: ["public"] } });
+    const res = await r.call("PUT", PATH, {
+      as: "bob",
+      body: { n: 2, $policy: { read: ["public"], write: ["public"], delete: ["public"] } },
+    });
+    await assertProblem(res, 403, "forbidden");
+    const got = await r.inner.getObject(PATH);
+    assert.deepEqual(got?.members, { n: 1 });
+    assert.deepEqual(got?.policy, { write: ["public"] });
+    assert.ok(!r.spy.calls.includes("putObject"));
+    // control: the same non-owner's PUT without $policy is allowed, so the 403 above is about $policy
+    assert.equal((await r.call("PUT", PATH, { as: "bob", body: { n: 3 } })).status, 200);
+  });
+
+  it("a non-owner who may not read gets the free-path answer for a $policy, and nothing is written", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { owner: "alice", policy: { read: ["owner"], write: ["public"] } });
+    const res = await snapshot(
+      await r.call("PUT", PATH, { as: "bob", body: { n: 2, $policy: { read: ["public"] } } }),
+    );
+    const want = await snapshot(await rig().call("GET", PATH, { as: "bob" }));
+    assert.deepEqual(res, want);
+    assert.equal(res.status, 404);
+    const got = await r.inner.getObject(PATH);
+    assert.deepEqual(got?.members, { n: 1 });
+    assert.deepEqual(got?.policy, { read: ["owner"], write: ["public"] });
+  });
+
+  it("$policy is stored with 'inherit' and round-trips it, but evaluation ignores it", async () => {
+    const r = rig();
+    const policy = { read: ["owner"], inherit: { from: "pets" } };
+    assert.equal(
+      (await r.call("PUT", PATH, { as: "alice", body: { n: 1, $policy: policy } })).status,
+      201,
+    );
+    assert.deepEqual((await r.inner.getObject(PATH))?.policy, policy);
+    // ignored: it grants and removes nothing
+    assert.equal((await r.call("GET", PATH, { as: "bob" })).status, 404);
+    assert.equal((await r.call("GET", PATH, { as: "alice" })).status, 200);
+    await seed(r.inner, "/open", { policy: { read: ["public"], inherit: ["x"] } });
+    assert.equal((await r.call("GET", "/open", { as: "bob" })).status, 200);
+  });
+
   it("restating $owner as the owner is accepted and changes nothing", async () => {
     const r = rig();
     await seed(r.inner, PATH, { owner: "alice" });
@@ -261,6 +333,30 @@ describe("$policy and $owner on PUT", () => {
     const got = await r.inner.getObject(PATH);
     assert.equal(got?.owner, "alice");
     assert.deepEqual(got?.members, { n: 1 });
+  });
+
+  it("a $owner that is neither null nor a string is 403 and writes nothing", async () => {
+    for (const bad of [5, true, {}, [], ["alice"]]) {
+      const r = rig();
+      await seed(r.inner, PATH, { owner: "alice" });
+      await assertProblem(
+        await r.call("PUT", PATH, { as: "alice", body: { n: 2, $owner: bad } }),
+        403,
+        "forbidden",
+      );
+      assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 }, JSON.stringify(bad));
+      assert.ok(!r.spy.calls.includes("putObject"));
+    }
+  });
+
+  it("a non-string $policy.owner is 400", async () => {
+    const r = rig();
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "alice", body: { n: 1, $policy: { owner: 5 } } }),
+      400,
+      "invalid-input",
+    );
+    assert.equal(await r.inner.getObject(PATH), undefined);
   });
 
   it("a null $owner is 400 whoever sends it, before any store call", async () => {
@@ -291,6 +387,13 @@ describe("representation refusals (nothing written, no store call)", () => {
     ["a body that is not an object", "[1,2]"],
     ["a body that is not JSON", "{nope"],
     ["an empty body", ""],
+    ["a lone high surrogate in a string", '{"s":"\\ud800"}'],
+    ["a lone low surrogate in a string", '{"s":"\\udc00"}'],
+    ["a high surrogate followed by a non-surrogate", '{"s":"\\ud800x"}'],
+    ["a lone surrogate in a member name", '{"\\ud800":1}'],
+    ["a lone surrogate in a nested string", '{"a":[{"b":"\\udfff"}]}'],
+    ["nesting of 65 levels", deep(65)],
+    ["nesting of 10000 levels", deep(10_000)],
   ];
   for (const [name, text] of raw) {
     it(`${name} is 400 invalid-input`, async () => {
@@ -329,6 +432,15 @@ describe("representation refusals (nothing written, no store call)", () => {
     assert.equal(m.max, 9007199254740991);
     assert.equal(m.d, 2);
     assert.ok(Object.is(m.z, 0), "-0 is stored as 0");
+  });
+
+  it("nesting of 64 levels is accepted, and a valid surrogate pair is too", async () => {
+    const r = rig();
+    assert.equal((await r.call("PUT", PATH, { as: "alice", body: deep(64) })).status, 201);
+    const p = rig();
+    const res = await p.call("PUT", PATH, { as: "alice", body: '{"s":"\\ud83d\\ude00"}' });
+    assert.equal(res.status, 201);
+    assert.deepEqual((await p.inner.getObject(PATH))?.members, { s: "\u{1F600}" });
   });
 
   it("a string reads back as the same string", async () => {
@@ -409,6 +521,21 @@ describe("preconditions", () => {
       "precondition-failed",
     );
     assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 });
+  });
+
+  it("DELETE at an absent path with If-Match is 404, as without it (RFC 9110 13.2.1); PUT there is 412", async () => {
+    const r = rig();
+    const headers = { "if-match": '"x"' };
+    await assertProblem(
+      await r.call("DELETE", "/nope", { as: "alice", headers }),
+      404,
+      "not-found",
+    );
+    await assertProblem(
+      await r.call("PUT", "/nope", { as: "alice", body: { n: 1 }, headers }),
+      412,
+      "precondition-failed",
+    );
   });
 
   it("DELETE honours If-Match", async () => {

@@ -1,28 +1,38 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { bodyOf, isPrivate, PATH, rig, seed, snapshot, varyHas } from "./dataPlane.helpers.ts";
+import {
+  bodyOf,
+  etagOf,
+  isPrivate,
+  PATH,
+  rig,
+  seed,
+  snapshot,
+  varyHas,
+} from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
 // §non-reader: a caller who may not read gets, to the byte, what the same request gets at a path that
 // holds no object; where that would be a success it is the 404 a GET of an absent path gets.
 // Two cores with the same path, one holding an object: the only difference is the stored data.
+// Only a REFUSED write or delete gets that answer: an authorized one proceeds (see the drop-box block).
 const hidden = [
   {
     owner: "alice",
     members: { n: 1 },
-    policy: { read: ["owner"], write: ["public"], delete: ["public"] },
+    policy: { read: ["owner"], write: ["owner"], delete: ["owner"] },
   },
   // other data, owner and size: the answer must not move with any of it
   {
     owner: "zed",
     members: { big: "x".repeat(50_000), list: [1, 2, 3] },
-    policy: { read: ["sub:zed"], write: ["public"], delete: ["public"] },
+    policy: { read: ["sub:zed"], write: ["sub:zed"], delete: ["sub:zed"] },
   },
-  // a non-public read the caller does not match, with a public write: only read decides the answer
+  // a read the caller does not match, and writes and deletes the caller does not match either
   {
     owner: "alice",
     members: { n: 1 },
-    policy: { read: ["role:x"], write: ["public"], delete: ["public"] },
+    policy: { read: ["role:x"], write: ["role:x"], delete: ["role:x"] },
   },
 ];
 
@@ -89,10 +99,11 @@ describe("a non-reader's answer equals the absent-path answer", () => {
       412,
       "precondition-failed",
     );
+    // an unconditional DELETE of an absent path is 404, and RFC 9110 13.2.1 puts the 404 before If-Match
     await assertProblem(
       await absent.call("DELETE", PATH, { as: "bob", headers: { "if-match": '"x"' } }),
-      412,
-      "precondition-failed",
+      404,
+      "not-found",
     );
   });
 
@@ -126,22 +137,89 @@ describe("a non-reader's answer equals the absent-path answer", () => {
     await assertProblem(await r.call("PUT", PATH, { as: "bob", body: { n: 2 } }), 403, "forbidden");
     await assertProblem(await r.call("DELETE", PATH, { as: "bob" }), 403, "forbidden");
   });
+});
 
-  it("a non-reader who has write authority is still refused: PUT never creates or replaces", async () => {
+// §non-reader: a request the caller is authorized to make proceeds whether or not the caller may read.
+describe("an authorized non-reader proceeds (drop-box)", () => {
+  const dropBox = {
+    owner: "alice",
+    policy: { read: ["owner"], write: ["public"], delete: ["public"] },
+  };
+
+  it("PUT replaces: 200, and the owner is kept", async () => {
     const r = rig();
-    await seed(r.inner, PATH, { owner: "alice", policy: { read: ["owner"], write: ["public"] } });
+    await seed(r.inner, PATH, dropBox);
     const res = await r.call("PUT", PATH, { as: "bob", body: { n: 99 } });
-    assert.equal(res.status, 404);
-    assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 });
+    assert.equal(res.status, 200);
+    const got = await r.inner.getObject(PATH);
+    assert.deepEqual(got?.members, { n: 99 });
+    assert.equal(got?.owner, "alice");
   });
 
-  it("a non-reader with delete authority cannot delete either", async () => {
+  it("PUT creates at a free path: 201", async () => {
+    assert.equal((await rig().call("PUT", PATH, { as: "bob", body: { n: 1 } })).status, 201);
+  });
+
+  it("DELETE removes: 204", async () => {
     const r = rig();
-    await seed(r.inner, PATH, { owner: "alice", policy: { read: ["owner"], delete: ["public"] } });
-    assert.equal((await r.call("DELETE", PATH, { as: "bob" })).status, 404);
+    await seed(r.inner, PATH, dropBox);
+    assert.equal((await r.call("DELETE", PATH, { as: "bob" })).status, 204);
+    assert.equal(await r.inner.getObject(PATH), undefined);
+  });
+
+  it("write authority alone does not let the caller read or delete", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { owner: "alice", policy: { read: ["owner"], write: ["public"] } });
+    await assertProblem(await r.call("GET", PATH, { as: "bob" }), 404, "not-found");
+    await assertProblem(await r.call("DELETE", PATH, { as: "bob" }), 404, "not-found");
     assert.ok(await r.inner.getObject(PATH));
   });
 
+  // Interim rule (spec question pending): no representation is visible to a non-reader, so If-Match never matches.
+  it("If-Match never matches for a caller who may not read: 412 and nothing written", async () => {
+    for (const method of ["PUT", "DELETE"]) {
+      for (const tag of ["*", etagOf({ n: 1 })]) {
+        const r = rig();
+        await seed(r.inner, PATH, dropBox);
+        const res = await r.call(method, PATH, {
+          as: "bob",
+          headers: { "if-match": tag },
+          ...(method === "PUT" ? { body: { n: 2 } } : {}),
+        });
+        await assertProblem(res, 412, "precondition-failed");
+        assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 }, `${method} ${tag}`);
+        assert.ok(!r.spy.calls.includes("putObject") && !r.spy.calls.includes("deleteObject"));
+        // control: without the header the same caller is authorized, so the 412 is the precondition's doing
+        const plain = await r.call(method, PATH, {
+          as: "bob",
+          ...(method === "PUT" ? { body: { n: 2 } } : {}),
+        });
+        assert.ok(
+          plain.status === 200 || plain.status === 204,
+          `control ${method} ${plain.status}`,
+        );
+      }
+    }
+  });
+
+  it("If-None-Match: * is judged against existence as usual: 412 on an existing object, 201 on a free path", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, dropBox);
+    const h = { "if-none-match": "*" };
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "bob", body: { n: 2 }, headers: h }),
+      412,
+      "precondition-failed",
+    );
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 });
+    assert.equal(
+      (await rig().call("PUT", PATH, { as: "bob", body: { n: 2 }, headers: h })).status,
+      201,
+    );
+  });
+});
+
+describe("a non-reader's refused write", () => {
   it("holds without getAccess too (the store reads the whole object)", async () => {
     const strip = (inner: import("../src/index.ts").ObjectStore) => {
       const { getAccess: _g, ...rest } = inner;

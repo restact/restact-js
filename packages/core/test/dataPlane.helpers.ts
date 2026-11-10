@@ -68,7 +68,7 @@ export function rig(
     verbs,
     artifacts: m.artifacts,
     principal: provider,
-    // spread: the option is new, so it is not an excess-property error before the core declares it
+    // spread: leave the option out entirely, not undefined, when the test sets no cap
     ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
   });
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {

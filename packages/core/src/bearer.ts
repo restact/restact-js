@@ -83,8 +83,21 @@ function fitKey(key: CryptoKey | Uint8Array, algorithms: readonly string[]): Key
     if ((key.type !== "public" && key.type !== "secret") || !key.usages.includes("verify")) {
       throw new Error("bearerProvider: the key cannot verify");
     }
-    const al = key.algorithm as { name: string; namedCurve?: string; hash?: { name: string } };
+    const al = key.algorithm as {
+      name: string;
+      namedCurve?: string;
+      hash?: { name: string };
+      length?: number;
+      modulusLength?: number;
+    };
     const bits = al.hash?.name.slice(4);
+    // RFC 7518 3.2 for every HMAC key; jose refuses RSA under 2048 bits only at verify time.
+    if (al.name === "HMAC" && (al.length ?? 0) < Number(bits)) {
+      throw new Error(`bearerProvider: the key is too short for HS${bits}`);
+    }
+    if (al.modulusLength !== undefined && al.modulusLength < 2048) {
+      throw new Error("bearerProvider: the key is too short: RSA keys need 2048 bits or more");
+    }
     const want: string[] =
       al.name === "ECDSA"
         ? [`ES${al.namedCurve === "P-521" ? "512" : al.namedCurve?.slice(2)}`]
@@ -94,8 +107,8 @@ function fitKey(key: CryptoKey | Uint8Array, algorithms: readonly string[]): Key
             ? [`PS${bits}`]
             : al.name === "HMAC"
               ? [`HS${bits}`]
-              : al.name === "Ed25519" || al.name === "Ed448"
-                ? ["EdDSA"]
+              : al.name === "Ed25519" // jose verifies EdDSA with Ed25519 only
+                ? ["EdDSA", "Ed25519"]
                 : [];
     ok = (a) => want.includes(a);
   }

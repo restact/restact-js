@@ -15,7 +15,10 @@ describe("createCore construction", () => {
 
   it("refuses a challenge that is not a legal header value", () => {
     for (const challenge of ["Bearer\r\nSet-Cookie: x=1", "Bearer\nx", "Bearer\u0000"]) {
-      assert.throws(() => makeCore({ principal: fakeProvider(undefined, { challenge }) }), Error);
+      assert.throws(
+        () => makeCore({ principal: fakeProvider(undefined, { challenge }) }),
+        /legal header value/,
+      );
     }
   });
 

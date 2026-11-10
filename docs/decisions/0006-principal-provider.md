@@ -116,8 +116,10 @@ The bearer provider:
   provider refuses to construct without them. `jose` checks `iss` and `aud` only when it is given them, and
   the allowlist keeps a key from being used with an algorithm it was not issued for. It also passes
   `requiredClaims: ["sub", "exp"]`, so a token without an expiry never verifies.
-- The key must fit every allowlisted algorithm, checked at construction: a byte key takes `HS*` and is at least the
-  hash output long, a `CryptoKey` is public or secret with the `verify` usage and takes only its own algorithm. A
+- The key must fit every allowlisted algorithm, checked at construction: a byte key takes `HS*`; every HMAC key is
+  at least the hash output long and an RSA key at least 2048 bits (`jose` refuses shorter ones only at verify
+  time); a `CryptoKey` is public or secret with the `verify` usage and takes only its own algorithm, and an
+  Ed25519 key takes `EdDSA` or `Ed25519` (`jose` verifies no Ed448). A
   JWK key is imported once per algorithm, so construction is async for it and synchronous for `jwksUrl` or a byte or
   `CryptoKey` key. `createCore` rejects a Promise as `principal`.
 - No `Authorization` field gives the anonymous principal. Any `Authorization` field the provider cannot verify

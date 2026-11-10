@@ -74,13 +74,13 @@ The provider is asked once per request and its answer never falls back to the an
   not a legal header value, is `500` (`internal`).
 
 `createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
-Promise (`await bearerProvider(...)` first). The principal is copied and frozen
-after validation.
+Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation.
 
 `bearerProvider` verifies a JWT with `jose` and needs the issuer, the audience, an algorithm allowlist (never `none`)
-and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*` algorithms and
-must be at least as long as the hash output (RFC 7518 §3.2: 32, 48 or 64 bytes). A `CryptoKey` must be public or secret
-with the `verify` usage and takes only its own algorithm (`Ed25519` and `Ed448` take `EdDSA`). A JWK is imported once
+and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*` algorithms.
+Every HMAC key, bytes or `CryptoKey`, must be at least as long as the hash output (RFC 7518 §3.2: 32, 48 or 64 bytes),
+and an RSA key at least 2048 bits. A `CryptoKey` must be public or secret with the `verify` usage and takes only its own
+algorithm (an `Ed25519` key takes `EdDSA` or `Ed25519`; `Ed448` is not supported by `jose`). A JWK is imported once
 for each allowlisted algorithm and checked the same way, so a config that cannot verify an algorithm it lists fails at
 construction. With `jwksUrl` or a `Uint8Array` or `CryptoKey` key the call returns the provider; with a JWK `key` it
 returns a `Promise` of it. A JWKS timeout, a network error, a non-200 response or an invalid key set is `503`; an

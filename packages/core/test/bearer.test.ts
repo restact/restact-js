@@ -380,7 +380,7 @@ describe("bearerProvider key and algorithm fit", () => {
     );
   });
 
-  // Each of these constructs today and then answers 503 to every token.
+  // A key that cannot verify an allowlisted algorithm fails at construction, never as a 503 per request.
   it("a symmetric JWK with an asymmetric algorithm in the allowlist is a construction error", async () => {
     const k = Buffer.from(secret).toString("base64url");
     await refusesConstruction(
@@ -557,5 +557,55 @@ describe("bearerProvider JWKS", () => {
   it("a hang past the timeout is 503 (slow, about 5 s)", { timeout: 15_000 }, async () => {
     const { core, token } = await setup(() => {});
     await assertProblem(await core.fetch(withAuth(`Bearer ${token}`), {}), 503, "unavailable");
+  });
+});
+
+describe("bearerProvider key strength", () => {
+  it("an HMAC CryptoKey shorter than the hash output is a construction error", async () => {
+    const short = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode("secret"),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"],
+    );
+    await refusesConstruction({ ...base, algorithms: ["HS256"], key: short }, /too short/);
+  });
+
+  it("an RSA key under 2048 bits is a construction error", async () => {
+    const { publicKey } = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 1024,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"],
+    );
+    await refusesConstruction({ ...base, algorithms: ["RS256"], key: publicKey }, /too short/);
+    const jwk = await crypto.subtle.exportKey("jwk", publicKey);
+    await refusesConstruction({ ...base, algorithms: ["RS256"], key: jwk }, /too short/);
+  });
+
+  it("an Ed448 key is a construction error, and an Ed25519 key takes EdDSA and Ed25519", async () => {
+    const ed448 = (await crypto.subtle.generateKey({ name: "Ed448" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    await refusesConstruction(
+      { ...base, algorithms: ["EdDSA"], key: ed448.publicKey },
+      /cannot verify/,
+    );
+    const ed = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const p = await bearerProvider({
+      ...base,
+      algorithms: ["EdDSA", "Ed25519"],
+      key: ed.publicKey,
+    });
+    assert.equal(typeof p.authenticate, "function");
   });
 });

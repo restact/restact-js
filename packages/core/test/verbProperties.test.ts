@@ -60,7 +60,10 @@ describe("a 404 at a verb path is private and varies on identity (ADR 0006, #29 
   it("a further /name after a verb property is 404, never 405, with the same fields (draft l.571-575)", async () => {
     const r = await deployed({ identityFields: ["cookie"] });
     for (const method of ["GET", "PUT", "POST", "DELETE"]) {
-      const res = await r.call(method, `${VERB}/code/extra`, { as: "alice", ...(method === "GET" ? {} : { body: "x" }) });
+      const res = await r.call(method, `${VERB}/code/extra`, {
+        as: "alice",
+        ...(method === "GET" ? {} : { body: "x" }),
+      });
       await assertProblem(res, 404, "not-found");
       assert.ok(isPrivate(res) && varyHas(res, "cookie"), method);
     }
@@ -78,7 +81,10 @@ describe("a second :verb segment is 501 whatever the method (draft l.566-570)", 
   for (const method of ["GET", "PUT", "POST", "DELETE", "OPTIONS"]) {
     it(`${method} /a:b/c:d`, async () => {
       const r = await deployed();
-      const res = await r.call(method, `${VERB}/pets:other`, { as: "alice", ...(method === "GET" ? {} : { body: "x" }) });
+      const res = await r.call(method, `${VERB}/pets:other`, {
+        as: "alice",
+        ...(method === "GET" ? {} : { body: "x" }),
+      });
       await assertProblem(res, 501, "unsupported-feature");
     });
   }

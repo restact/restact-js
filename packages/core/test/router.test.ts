@@ -120,3 +120,15 @@ describe("base-path router", () => {
     }
   });
 });
+
+describe("HEAD answers", () => {
+  it("a refused or not-found HEAD carries the status and fields but no body", async () => {
+    const core = makeCore();
+    for (const path of ["/elsewhere", `${BASE}/nothing`]) {
+      const res = await core.fetch(get(path, "localhost", { method: "HEAD" }), undefined);
+      assert.equal(res.status, 404);
+      assert.equal(res.headers.get("content-type"), "application/problem+json");
+      assert.equal(res.body, null);
+    }
+  });
+});

@@ -51,7 +51,8 @@ The core answers `403` (`forbidden`) to a request whose host is not in `hosts`, 
 authenticates. The default is `localhost`, `127.0.0.1` and `[::1]`. Entries are lowercased, then must be a DNS name or
 an IP literal, an IPv6 literal in brackets and compressed, with no port, scheme, path, userinfo or wildcard. The port of
 the request is ignored, and matching is exact: there is no suffix match and no trailing-dot stripping. `hosts: ["*"]`
-turns the check off, and must stand alone. `createCore` throws on an entry it cannot hold to this form.
+turns the check off, and must stand alone. `createCore` throws on an entry it cannot hold to this form, and when
+`hosts` is not a non-empty array.
 
 ## Cross-site requests
 
@@ -61,7 +62,9 @@ when `Sec-Fetch-Site` is present and is neither `same-origin` nor `none`; withou
 or its scheme, host and port differ from the request URL's. A request with neither field is not cross-origin, and
 an `Authorization` field proves nothing. `origins` lists origins whose requests are allowed through; it is empty by
 default. Each entry must equal `new URL(entry).origin` (scheme and host lowercase, no path, no trailing slash, no
-default port) and is not `"null"`; `createCore` throws otherwise.
+default port) and is not `"null"`; `createCore` throws otherwise. Behind a proxy that ends TLS, the request URL
+is `http:` while a browser's `Origin` is `https:`, so a browser that sends no `Sec-Fetch-Site` is refused on a
+same-origin write unless the public origin is listed in `origins`.
 
 ## Authentication outcomes
 
@@ -80,13 +83,14 @@ Promise (`await bearerProvider(...)` first). The principal is copied and frozen 
 and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*` algorithms.
 Every HMAC key, bytes or `CryptoKey`, must be at least as long as the hash output (RFC 7518 §3.2: 32, 48 or 64 bytes),
 and an RSA key at least 2048 bits. A `CryptoKey` must be public or secret with the `verify` usage and takes only its own
-algorithm (an `Ed25519` key takes `EdDSA` or `Ed25519`; `Ed448` is not supported by `jose`). A JWK is imported once
-for each allowlisted algorithm and checked the same way, so a config that cannot verify an algorithm it lists fails at
-construction. With `jwksUrl` or a `Uint8Array` or `CryptoKey` key the call returns the provider; with a JWK `key` it
-returns a `Promise` of it. A JWKS timeout, a network error, a non-200 response or an invalid key set is `503`; an
-unknown `kid` is `401`. No `Authorization` field is the anonymous principal. Any field it cannot verify is a `401`:
-another scheme, an empty or malformed token, a repeated field, a failed signature, an expired token, or an `aud` that
-contains `restact-delegated`.
+algorithm (an `Ed25519` key takes `EdDSA` or `Ed25519`; `Ed448` is not supported by `jose`). A JWK with an `alg` must
+list only that algorithm, and one with a `use` must say `sig`. A JWK is imported once for each allowlisted algorithm and
+checked the same way, so a config that cannot verify an algorithm it lists fails at construction. With `jwksUrl` or a
+`Uint8Array` or `CryptoKey` key the call returns the provider; with a JWK `key` it returns a `Promise` of it. A JWKS
+timeout, a network error, a non-200 response or an invalid key set is `503`; an unknown `kid` is `401`. No
+`Authorization` field is the anonymous principal. Any field it cannot verify is a `401`: another scheme, an empty or
+malformed token, a repeated field, a failed signature, an expired token, or an `aud` that contains `restact-delegated`
+(which is also refused as the provider's own `audience`).
 
 ## Stores
 

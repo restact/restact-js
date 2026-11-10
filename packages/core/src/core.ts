@@ -37,6 +37,9 @@ function checkBasePath(base: unknown): string {
 // An entry must be exactly the hostname the URL parser gives, so matching against a request's
 // hostname is a plain string comparison. "*" turns the check off and stands alone.
 function checkHosts(hosts: readonly string[]): ReadonlySet<string> | null {
+  if (!Array.isArray(hosts) || hosts.length === 0) {
+    throw new TypeError("createCore: hosts must be a non-empty array");
+  }
   if (hosts.includes("*")) {
     if (hosts.length > 1)
       throw new TypeError('createCore: "*" cannot be listed beside other hosts');
@@ -129,7 +132,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (typeof provider.challenge !== "string" || provider.challenge === "") {
     throw new TypeError("createCore: the principal provider needs a non-empty challenge");
   }
-  let legal = !/[\0\r\n]/.test(provider.challenge);
+  let legal = true;
   try {
     new Headers().set("www-authenticate", provider.challenge);
   } catch {
@@ -151,6 +154,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   return {
     async fetch(request, host) {
+      const res = await serve(request, host);
+      // A HEAD answer carries the GET answer's status and fields, never a body (RFC 9110 9.3.2).
+      return request.method === "HEAD" && res.body ? new Response(null, res) : res;
+    },
+  };
+
+  async function serve(request: Request, host: H): Promise<Response> {
+    {
       const url = new URL(request.url);
       // Before anything else reads the request: a rebinding page presents a name we do not own.
       if (hosts && !hosts.has(url.hostname)) return problem(403, "forbidden");
@@ -173,8 +184,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         return problem(405, "method-not-allowed", { allow: "GET, HEAD" });
       }
       return problem(404, "not-found");
-    },
-  };
+    }
+  }
 }
 
 async function authenticate<H>(

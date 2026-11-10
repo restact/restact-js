@@ -83,3 +83,13 @@ describe("Host allowlist", () => {
     );
   });
 });
+
+describe("hosts option shape", () => {
+  it("an empty list or a non-array is a construction error", () => {
+    assert.throws(() => makeCore({ hosts: [] }), /non-empty array/);
+    assert.throws(
+      () => makeCore({ hosts: "shop.example" as unknown as string[] }),
+      /non-empty array/,
+    );
+  });
+});

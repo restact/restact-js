@@ -275,16 +275,11 @@ describe("bearerProvider refusals (401, never anonymous)", () => {
     });
   }
 
-  it("restact-delegated is refused even when the provider's own audience is restact-delegated", async () => {
-    const p = bearerProvider({ ...opts, audience: "restact-delegated" });
-    const t = await new SignJWT({})
-      .setProtectedHeader({ alg: "HS256" })
-      .setIssuer(ISS)
-      .setAudience("restact-delegated")
-      .setSubject("a")
-      .setExpirationTime("5m")
-      .sign(secret);
-    await refused(withAuth(`Bearer ${t}`), INVALID, p);
+  it("restact-delegated cannot be the provider's own audience", () => {
+    assert.throws(
+      () => bearerProvider({ ...opts, audience: "restact-delegated" }),
+      /restact-delegated/,
+    );
   });
 
   const shapes: [string, Claims, string | null][] = [
@@ -607,5 +602,24 @@ describe("bearerProvider key strength", () => {
       key: ed.publicKey,
     });
     assert.equal(typeof p.authenticate, "function");
+  });
+});
+
+describe("bearerProvider JWK alg and use", () => {
+  it("a JWK whose alg differs from an allowlisted algorithm is a construction error", async () => {
+    const { publicKey } = await generateKeyPair("RS256", { extractable: true });
+    const jwk = { ...(await exportJWK(publicKey)), alg: "RS256" };
+    await refusesConstruction(
+      { ...base, algorithms: ["RS256", "PS256"], key: jwk },
+      /cannot verify PS256/,
+    );
+    const p = await bearerProvider({ ...base, algorithms: ["RS256"], key: jwk });
+    assert.equal(typeof p.authenticate, "function");
+  });
+
+  it("a JWK whose use is not sig is a construction error", async () => {
+    const { publicKey } = await generateKeyPair("RS256", { extractable: true });
+    const jwk = { ...(await exportJWK(publicKey)), use: "enc" };
+    await refusesConstruction({ ...base, algorithms: ["RS256"], key: jwk }, /use is not sig/);
   });
 });

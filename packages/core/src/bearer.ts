@@ -33,6 +33,9 @@ export function bearerProvider(
   if (!audience || typeof audience !== "string") {
     throw new Error("bearerProvider: audience is required");
   }
+  if (audience === DELEGATED) {
+    throw new Error(`bearerProvider: the audience cannot be ${DELEGATED}, which is never accepted`);
+  }
   if (!Array.isArray(algorithms) || algorithms.length === 0) {
     throw new Error("bearerProvider: a non-empty algorithm allowlist is required");
   }
@@ -47,6 +50,14 @@ export function bearerProvider(
   if (key instanceof Uint8Array || !("kty" in key)) {
     return build(opts, resolver(fitKey(key as CryptoKey | Uint8Array, algorithms)), false);
   }
+  // The JWK's own alg and use bind it: importJWK(key, a) would override alg for each listed algorithm.
+  const jwk = key as JsonWebKey & { use?: string };
+  if (jwk.use !== undefined && jwk.use !== "sig") {
+    throw new Error("bearerProvider: the key cannot verify: its use is not sig");
+  }
+  const other = jwk.alg !== undefined && algorithms.find((a) => a !== jwk.alg);
+  if (other)
+    throw new Error(`bearerProvider: the key cannot verify ${other}: its alg is ${jwk.alg}`);
   return Promise.all(algorithms.map((a) => importJWK(key, a))).then(
     // importJWK returns raw bytes for kty "oct" whatever alg it gets, so fit is checked on the result.
     (ks) => {

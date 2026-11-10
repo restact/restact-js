@@ -200,7 +200,8 @@ at the tree deadline). Once it can, it is advertised in process only when the Ve
 (`invalid-input`) naming it, and one whose `requires` names `composition` is refused `501` (`unsupported-feature`)
 (ADR 0007). The ObjectStore is in the condition because a composed child's object imports, once the Objects draft's
 `object-data-access` arrives, run inside the same synchronous call; advertising composition and then withdrawing it
-would break deployed verbs. A JSPI driver (#15) sets `asyncImports` and changes no seam.
+would break deployed verbs. A JSPI driver (#15) would make in-process imports async but would not let the driver end a
+running invocation, so it does not by itself enable composition (ADR 0007).
 
 Uploaded components:
 

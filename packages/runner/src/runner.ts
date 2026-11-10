@@ -49,7 +49,9 @@ export type CallOptions = { deadlineMs: number; imports?: Imports; onLog?: (e: L
 export class RunnerNotReadyError extends Error {
   override name = "RunnerNotReadyError";
   constructor() {
-    super("the runner has not loaded its modules; await invoke or validate once first");
+    super(
+      "the runner has not loaded its modules; await an invoke or validate that loads them first",
+    );
   }
 }
 
@@ -262,7 +264,13 @@ export function createRunner(
         else slot.call?.fail("host-error", "onLog failed in the host");
       }
     };
-    return { slot, plugin, onLog, deadline: () => slot.call?.check() };
+    return {
+      slot,
+      plugin,
+      onLog,
+      wanted: () => !!(slot.call?.sink ?? opts.onLog),
+      deadline: () => slot.call?.check(),
+    };
   };
   const build = async (): Promise<Spare> => {
     component ??= loadRunner(opts.wasm);

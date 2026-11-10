@@ -9,6 +9,7 @@ import {
 import { pluginFunctions } from "../load.ts";
 import type { Imports } from "../runner.ts";
 import { createRunner, failed } from "../runner.ts";
+import type { LogEntry } from "../stubs.ts";
 
 const { modules, sab, port, crash } = workerData as {
   modules: Record<string, WebAssembly.Module>;
@@ -48,25 +49,22 @@ const imports = Object.fromEntries(
   ]),
 ) as Imports;
 
-// Whether this job has a sink on the main thread; the pool decides, so unwatched calls post nothing.
-let log = false;
-const runner = createRunner({
-  wasm: { modules },
-  onLog: (e) => {
-    if (log) port0.postMessage({ t: "log", e });
-  },
-});
+const runner = createRunner({ wasm: { modules } });
+const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
 
 port0.on(
   "message",
   async (m: { kind: string; source: string; input: Uint8Array; log: boolean; ms: number }) => {
-    log = m.log;
     if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
     let outcome: unknown;
     try {
       outcome =
         m.kind === "run"
-          ? await runner.invoke(m.source, m.input, { deadlineMs: m.ms, imports })
+          ? await runner.invoke(m.source, m.input, {
+              deadlineMs: m.ms,
+              imports,
+              onLog: m.log ? sink : undefined,
+            })
           : await runner.validate(m.source);
     } catch {
       outcome = failed("host-error", "the worker failed");

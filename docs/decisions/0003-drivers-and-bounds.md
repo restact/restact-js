@@ -19,20 +19,26 @@ no fuel and no store limiter, and Node stops a running wasm loop only by termina
 
 Both give `{validate, invoke, close, asyncImports}`; `invoke` takes a per-call `onLog` that replaces the
 driver-level sink for that call. `asyncImports` is `false` in process and `true` on the pool, the switch a core
-reads to decide whether a compose import may return a promise. The package README holds the full runtime matrix, Deno, Bun, workerd and
-browsers included. The in-process driver has no `node:` imports and cannot preempt wasm. It checks the deadline at
-each `rest-act:plugin` import call, in the WASI clock stubs and after return, and a late result becomes `timeout`;
-an import that returns a promise gives `host-error`. The in-process runner also has `invokeSync`, which returns the
-`Outcome` directly so a `compose.invoke` import can run a child on the same thread. jco's `instantiate` is a
-generator driven to completion by `runNext`; with a `getCoreModule` that returns compiled `WebAssembly.Module`s and
-an `instantiateCore` of `new WebAssembly.Instance(module, imports)`, no step yields a promise and `instantiate`
-returns the root synchronously. `invokeSync` therefore builds a fresh instance per call rather than taking the
-spare, which is still building while the outer call runs, and it throws `RunnerNotReadyError` before the modules
-are compiled. It shares `Call`, the deadline checks at imports and the `minted` rules with `invoke`; the nesting
-costs one extra instance, and a child cannot be preempted, so rule 3's in-process overrun above includes it. The
-clock check matters because a loop that only reads the
-clock costs host time the tick cap does not count: measured at about 4.6 microseconds per call, it could otherwise
-run 50 to 100 times the cap. On workerd the platform CPU limit can end the request first, with no `408`.
+reads to decide whether a compose import may return a promise. The package README holds the full runtime matrix,
+Deno, Bun, workerd and browsers included. The in-process driver has no `node:` imports and cannot preempt wasm. It
+checks the deadline at each `rest-act:plugin` import call, in the WASI clock stubs and after return, and a late
+result becomes `timeout`; an import that returns a promise gives `host-error`. The clock check matters because a
+loop that only reads the clock costs host time the tick cap does not count: measured at about 4.6 microseconds per
+call, it could otherwise run 50 to 100 times the cap. On workerd the platform CPU limit can end the request
+first, with no `408`.
+
+The in-process runner also has `invokeSync`, which returns the `Outcome` directly so a `compose.invoke` import can
+run a child on the same thread. jco's `instantiate` is a generator driven to completion by `runNext`; with a
+`getCoreModule` that returns compiled `WebAssembly.Module`s and an `instantiateCore` of
+`new WebAssembly.Instance(module, imports)`, no step yields a promise and `instantiate` returns the root
+synchronously. `invokeSync` therefore builds a fresh instance per call rather than taking the spare, which is
+still building while the outer call runs, and it throws `RunnerNotReadyError` before the modules are compiled. It
+shares `Call`, the deadline checks at imports and the `minted` rules with `invoke`. A child cannot be preempted,
+so rule 3's in-process overrun (below) includes it. Every level of a tree stays alive on the one thread, so
+memory peaks at about (depth + 1) times the 24 MiB heap plus the spare: measured on Node 22, an 8-deep tree
+holding 18 MiB per level peaked 172 MiB above base RSS. On workerd's 128 MB isolate a deep tree can exceed the
+limit and end every request on that isolate.
+
 The pool compiles the modules once and posts them to worker threads; at the deadline it terminates the worker,
 starts a replacement and resolves `timeout`. Only its deadline stops a pure loop, so untrusted verbs belong on it.
 
@@ -68,7 +74,8 @@ most depth + 1 workers however wide it is: 9 under restactd's depth 8 and fan-ou
 tree always fits. A call that finds no free worker queues; with `maxQueue` already waiting it resolves
 `unavailable`. A queued child waits under its tree's deadline, so a pool full of blocked parents ends in timeouts,
 not a hang. Memory peaks at `maxWorkers` times the 24 MiB heap plus per-worker overhead (isolate, jco glue, memory
-outside the heap, the spare), sized with a 12 MiB input.
+outside the heap, the spare), sized with a 12 MiB input. That bound is the pool's; the in-process runner's is
+the tree-depth one above.
 
 A tree has one deadline; a sub-invocation never gets a fresh budget (rule 3). A child gets the smaller of its own
 wall limit and the time left on the tree deadline, and after the tree deadline it is refused `timeout` unstarted,
@@ -120,7 +127,8 @@ modules) with the embedder's imports replaced by the bridge, so the `Call`, outc
 code. `onLog` runs on the main thread from a posted message, routed to the sink of the job the worker is running (the
 call's own `onLog`, else the pool's); a job with neither posts nothing. A throwing sink fails that call closed with
 `host-error`, as in `createRunner`: later imports are refused and the call ends `host-error` (a late one,
-`timeout`), and other calls are unaffected. `validate` on the pool has a fixed 10 s limit. A deadline over about 24.8 days ends at the timer clamp.
+`timeout`), and other calls are unaffected. `validate` on the pool has a fixed 10 s limit. A deadline over about
+24.8 days ends at the timer clamp.
 Measured once by hand, not by a test, on Node 22, arm64 macOS: one added worker (instance plus spare) costs about
 12 to 14 MiB of RSS. An internal, untyped `createPool` option, `__crashFirstWorker`, makes its first worker exit on
 its first call; the environment is never read.
@@ -160,4 +168,5 @@ child never outlives its parent's deadline. The worst either gets is lost availa
 
 Both drivers return `payload-too-large` (minted) for a source over 256 KiB or an input over 12 MiB, before any
 load, queue or spawn. It is in the draft's error table (413, the request content exceeds a server size cap), so
-the core can put it on the wire as is.
+the core can put it on the wire as is for a request's own body or source. A composed child's input is built by a
+verb, so the core maps that case itself.

@@ -14,6 +14,7 @@ export type RunnerComponent = {
   instantiate(opts?: {
     onLog?: (e: LogEntry) => void;
     deadline?: () => void;
+    wanted?: () => boolean;
     plugin?: PluginImports;
   }): Promise<Root & { end(): void }>; // end(): the invocation is over; flushes a trailing partial stderr line
   // Same instance, built synchronously from the already-compiled modules (see loadRunner).
@@ -140,7 +141,10 @@ export async function loadRunner(source?: RunnerSource): Promise<RunnerComponent
     },
     instantiateSync: (opts) => {
       const { root, end } = build(opts, true);
-      if (root instanceof Promise) throw new Error("instantiation did not complete synchronously");
+      if (root instanceof Promise) {
+        root.then(undefined, () => {}); // abandoned: a later rejection must not be unhandled
+        throw new Error("instantiation did not complete synchronously");
+      }
       return Object.assign(root, { end });
     },
   };

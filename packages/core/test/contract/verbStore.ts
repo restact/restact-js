@@ -145,6 +145,13 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.equal((await s.get("/animals/dogs", "noise"))?.owner, "alice");
     });
 
+    it("stores exactly the code bytes, not the pool a Node Buffer sits in", async () => {
+      const s = await make();
+      await s.put?.(rec({ code: Buffer.from("woof") }), null);
+      const got = await s.get("/animals/dogs", "noise");
+      assert.equal(got?.code.buffer.byteLength, got?.code.byteLength);
+    });
+
     it("copies on the way in and out: callers cannot edit a stored record", async () => {
       const s = await make();
       // A Node Buffer is the input most likely to be aliased rather than copied.

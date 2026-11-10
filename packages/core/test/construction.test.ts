@@ -13,6 +13,17 @@ describe("createCore construction", () => {
     }
   });
 
+  it("refuses a challenge that is not a legal header value", () => {
+    for (const challenge of ["Bearer\r\nSet-Cookie: x=1", "Bearer\nx", "Bearer\u0000"]) {
+      assert.throws(() => makeCore({ principal: fakeProvider(undefined, { challenge }) }), Error);
+    }
+  });
+
+  it("refuses a Promise as the principal, telling the caller to await bearerProvider", () => {
+    const p = Promise.resolve(fakeProvider());
+    assert.throws(() => makeCore({ principal: p as never }), /await/);
+  });
+
   it("accepts a well-formed configuration", () => {
     assert.doesNotThrow(() => makeCore());
   });

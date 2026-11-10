@@ -333,10 +333,10 @@ describe("bearerProvider through the core", () => {
 });
 
 // A sync throw and a rejected promise are both "a construction error"; the key import may be async.
-const refusesConstruction = (o: object) =>
+const refusesConstruction = (o: object, message: RegExp) =>
   assert.rejects(async () => {
     await bearerProvider(o as never);
-  });
+  }, message);
 const base = { issuer: ISS, audience: AUD } as const;
 const sign = (alg: string, key: CryptoKey | Uint8Array, kid?: string) =>
   new SignJWT({})
@@ -349,32 +349,79 @@ const sign = (alg: string, key: CryptoKey | Uint8Array, kid?: string) =>
 
 describe("bearerProvider key and algorithm fit", () => {
   it("a byte key with a non-HS algorithm in the allowlist is a construction error", async () => {
-    await refusesConstruction({ ...base, algorithms: ["HS256", "ES256"], key: secret });
-    await refusesConstruction({ ...base, algorithms: ["ES256"], key: secret });
+    await refusesConstruction(
+      { ...base, algorithms: ["HS256", "ES256"], key: secret },
+      /cannot verify/,
+    );
+    await refusesConstruction({ ...base, algorithms: ["ES256"], key: secret }, /cannot verify/);
   });
 
   it("a CryptoKey with an allowlisted algorithm other than its own is a construction error", async () => {
     const { publicKey } = await generateKeyPair("ES256");
-    await refusesConstruction({ ...base, algorithms: ["ES256", "ES384"], key: publicKey });
-    await refusesConstruction({ ...base, algorithms: ["RS256"], key: publicKey });
+    await refusesConstruction(
+      { ...base, algorithms: ["ES256", "ES384"], key: publicKey },
+      /cannot verify/,
+    );
+    await refusesConstruction({ ...base, algorithms: ["RS256"], key: publicKey }, /cannot verify/);
   });
 
   it("a JWK that cannot be imported for every allowlisted algorithm is a construction error", async () => {
     const { publicKey } = await generateKeyPair("RS256");
-    await refusesConstruction({
-      ...base,
-      algorithms: ["RS256", "ES256"],
-      key: await exportJWK(publicKey),
-    });
+    await refusesConstruction(
+      { ...base, algorithms: ["RS256", "ES256"], key: await exportJWK(publicKey) },
+      /cannot be imported/,
+    );
   });
 
   it("key and jwksUrl together are a construction error", async () => {
-    await refusesConstruction({
+    await refusesConstruction(
+      { ...base, algorithms: ["HS256"], key: secret, jwksUrl: new URL("http://127.0.0.1:1/jwks") },
+      /mutually exclusive/,
+    );
+  });
+
+  // Each of these constructs today and then answers 503 to every token.
+  it("a symmetric JWK with an asymmetric algorithm in the allowlist is a construction error", async () => {
+    const k = Buffer.from(secret).toString("base64url");
+    await refusesConstruction(
+      { ...base, algorithms: ["HS256", "RS256"], key: { kty: "oct", k } },
+      /cannot (verify|be imported)/,
+    );
+  });
+
+  it("a CryptoKey of the wrong family is a construction error", async () => {
+    const rsaOaep = await crypto.subtle.generateKey(
+      {
+        name: "RSA-OAEP",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      false,
+      ["encrypt", "decrypt"],
+    );
+    await refusesConstruction(
+      { ...base, algorithms: ["EdDSA"], key: rsaOaep.publicKey },
+      /cannot verify/,
+    );
+  });
+
+  it("a private CryptoKey, which cannot verify, is a construction error", async () => {
+    const { privateKey } = await generateKeyPair("ES256");
+    await refusesConstruction({ ...base, algorithms: ["ES256"], key: privateKey }, /cannot verify/);
+  });
+
+  it("an HS key shorter than the hash output is a construction error (RFC 7518 3.2)", async () => {
+    const hs = (alg: string, n: number) => ({
       ...base,
-      algorithms: ["HS256"],
-      key: secret,
-      jwksUrl: new URL("http://127.0.0.1:1/jwks"),
+      algorithms: [alg],
+      key: new Uint8Array(n).fill(7),
     });
+    await refusesConstruction(hs("HS256", 1), /short|length|bytes|bits/i);
+    await refusesConstruction(hs("HS256", 31), /short|length|bytes|bits/i);
+    await refusesConstruction(hs("HS384", 47), /short|length|bytes|bits/i);
+    await refusesConstruction(hs("HS512", 63), /short|length|bytes|bits/i);
+    assert.doesNotThrow(() => bearerProvider(hs("HS256", 32)));
   });
 
   it("an RSA JWK with RS256 and PS256 verifies a PS256 token and an RS256 token", async () => {

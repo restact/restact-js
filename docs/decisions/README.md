@@ -6,3 +6,8 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0001](0001-toolchain.md) Toolchain and CI
 - [0002](0002-runner-provenance.md) Runner provenance and integrity
 - [0003](0003-drivers-and-bounds.md) Runner drivers and bounds
+- [0004](0004-core-and-http-seam.md) Core package and HTTP seam
+- [0005](0005-stores.md) Stores
+- [0006](0006-principal-provider.md) Principal provider and fail-closed policy
+- [0007](0007-invocation-trees.md) Invocation trees
+- [0008](0008-conformance-ci.md) Conformance in CI

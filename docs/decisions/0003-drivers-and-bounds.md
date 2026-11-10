@@ -87,8 +87,8 @@ invocation at a time and the deadline preempts, so its compute is bounded by the
 process the deadline does not preempt: each invocation running when it passes can go on to its own tick cap, so the
 overrun is up to depth + 1 tick caps (new children are refused), not depth times fan-out. Composition rule 3
 (stackumi/restact be1b753, §composition) accepts a per-invocation cap only from a server that terminates a running
-invocation at the tree deadline: the pool does, the in-process driver cannot, and ADR 0007 records the open ruling.
-The [package README](../../packages/runner/README.md) states the gap, the in-process one especially.
+invocation at the tree deadline: the pool does, the in-process driver cannot, so ADR 0007 advertises composition
+only on the pool. The [package README](../../packages/runner/README.md) states the gap, the in-process one especially.
 
 The tick cap is the runner's interrupt from restactd#818: 4 million ticks of 250,000 or more fuel units each,
 about 1e12, above restactd's own 100G fuel ceiling. Under jco, `while(true){}` reached `cpu-budget` after 210.3 s

@@ -67,9 +67,17 @@ Node's `fetch` cannot read `file:` URLs, so the default source fails there; use 
 ## API
 
 - `validate(source)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.
-- `invoke(source, input, { deadlineMs, imports? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
-  `Uint8Array`; `deadlineMs` must be a finite number of at least 0. A missing or malformed argument resolves
-  `host-error` before the verb runs.
+- `invoke(source, input, { deadlineMs, imports?, onLog? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
+  `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function. A missing or
+  malformed argument resolves `host-error` before the verb runs.
+- `invokeSync(source, input, { deadlineMs, imports?, onLog? })`: `Outcome<Uint8Array>`, on the in-process runner
+  only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on the same
+  thread. It throws `RunnerNotReadyError` (exported from `@restact/runner`) until the modules have loaded, which
+  `invoke` or `validate` having resolved once guarantees. Otherwise it returns an `Outcome` as `invoke` does, bad
+  arguments and a closed runner included. It blocks the thread, cannot be preempted, and builds its instance from
+  the compiled modules on each call. The deadline is checked at imports and after return.
+- `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
+  (imports may return promises). The pool has no `invokeSync`.
 - `close()`: refuses later calls with `unavailable`. On the pool it also resolves queued calls and composed
   children with `unavailable`, lets in-flight calls finish or reach their own deadlines (so a long deadline delays
   shutdown), then terminates the workers.
@@ -96,9 +104,11 @@ is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can 
 limit queues, and with `maxQueue` (default 64) already waiting it resolves `unavailable`. `onLog` and `wasm` are
 the other options. Workers start on the first call. `validate` on the pool is limited to 10 s.
 
-`createRunner` takes `wasm` and `onLog`. Each `onLog` entry is `{ stream: "log" | "stderr", level?, line, truncated
+`createRunner` takes `wasm` and `onLog`. A call's own `onLog` replaces that one for the call; the runner's is the
+fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
+logged them, so concurrent calls never see each other's lines. Each `onLog` entry is `{ stream: "log" | "stderr", level?, line, truncated
 }`, capped at 64 lines of 4096 bytes per call. `line` is a JSON string literal, quotes and escapes included, so do
-not escape it again. An `onLog` that throws ends the call `host-error`.
+not escape it again. An `onLog` that throws ends that call `host-error` and no other.
 
 ## Error codes
 
@@ -118,8 +128,8 @@ not escape it again. An `onLog` that throws ends the call `host-error`.
 | `payload-too-large`              | Source over 256 KiB or input over 12 MiB, refused before anything runs.                |
 | any other                        | The verb's own, or an import's refusal; check `minted`.                                |
 
-`payload-too-large` is restactd's code and is not in the draft's error table. Map it or register it before it goes
-on the wire.
+`payload-too-large` is in the draft's error table (413, "the request content exceeds a server size cap").
+Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 
 ## Runtime matrix
 

@@ -17,10 +17,20 @@ no fuel and no store limiter, and Node stops a running wasm loop only by termina
 | Node pool, `@restact/runner/node` | Node 22 and 24, tested in CI       | the deadline, by `terminate()` | yes, bridge    |
 | In process, `@restact/runner`     | Node, Deno, Bun, workerd, browsers | the runner's tick cap          | no, until JSPI |
 
-Both give `{validate, invoke, close}`. The package README holds the full runtime matrix, Deno, Bun, workerd and
+Both give `{validate, invoke, close, asyncImports}`; `invoke` takes a per-call `onLog` that replaces the
+driver-level sink for that call. `asyncImports` is `false` in process and `true` on the pool, the switch a core
+reads to decide whether a compose import may return a promise. The package README holds the full runtime matrix, Deno, Bun, workerd and
 browsers included. The in-process driver has no `node:` imports and cannot preempt wasm. It checks the deadline at
 each `rest-act:plugin` import call, in the WASI clock stubs and after return, and a late result becomes `timeout`;
-an import that returns a promise gives `host-error`. The clock check matters because a loop that only reads the
+an import that returns a promise gives `host-error`. The in-process runner also has `invokeSync`, which returns the
+`Outcome` directly so a `compose.invoke` import can run a child on the same thread. jco's `instantiate` is a
+generator driven to completion by `runNext`; with a `getCoreModule` that returns compiled `WebAssembly.Module`s and
+an `instantiateCore` of `new WebAssembly.Instance(module, imports)`, no step yields a promise and `instantiate`
+returns the root synchronously. `invokeSync` therefore builds a fresh instance per call rather than taking the
+spare, which is still building while the outer call runs, and it throws `RunnerNotReadyError` before the modules
+are compiled. It shares `Call`, the deadline checks at imports and the `minted` rules with `invoke`; the nesting
+costs one extra instance, and a child cannot be preempted, so rule 3's in-process overrun above includes it. The
+clock check matters because a loop that only reads the
 clock costs host time the tick cap does not count: measured at about 4.6 microseconds per call, it could otherwise
 run 50 to 100 times the cap. On workerd the platform CPU limit can end the request first, with no `408`.
 The pool compiles the modules once and posts them to worker threads; at the deadline it terminates the worker,
@@ -107,9 +117,10 @@ delays shutdown; then the workers are terminated.
 the core's default fetch cannot read `file:` URLs on Node. We picked the wrapper over a `nodeBytes` helper so a
 Node user changes one import, not every call. A worker is the in-process driver (`createRunner` on the posted
 modules) with the embedder's imports replaced by the bridge, so the `Call`, outcome and `minted` rules are the same
-code. `onLog` runs on the main thread from a posted message; a throwing `onLog` fails the call closed with
+code. `onLog` runs on the main thread from a posted message, routed to the sink of the job the worker is running (the
+call's own `onLog`, else the pool's); a job with neither posts nothing. A throwing sink fails that call closed with
 `host-error`, as in `createRunner`: later imports are refused and the call ends `host-error` (a late one,
-`timeout`). `validate` on the pool has a fixed 10 s limit. A deadline over about 24.8 days ends at the timer clamp.
+`timeout`), and other calls are unaffected. `validate` on the pool has a fixed 10 s limit. A deadline over about 24.8 days ends at the timer clamp.
 Measured once by hand, not by a test, on Node 22, arm64 macOS: one added worker (instance plus spare) costs about
 12 to 14 MiB of RSS. An internal, untyped `createPool` option, `__crashFirstWorker`, makes its first worker exit on
 its first call; the environment is never read.
@@ -148,5 +159,5 @@ child never outlives its parent's deadline. The worst either gets is lost availa
 ## payload-too-large
 
 Both drivers return `payload-too-large` (minted) for a source over 256 KiB or an input over 12 MiB, before any
-load, queue or spawn. It is restactd's code and is not in the draft's error table, so the core must map it to a
-draft code or register it before it puts one on the wire.
+load, queue or spawn. It is in the draft's error table (413, the request content exceeds a server size cap), so
+the core can put it on the wire as is.

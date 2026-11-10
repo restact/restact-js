@@ -8,7 +8,14 @@ export {
 } from "./frame.ts";
 export type { RunnerSource } from "./load.ts";
 export { RunnerIntegrityError } from "./load.ts";
-export type { Imports, Outcome, PropertyValue, Runner, RunnerError } from "./runner.ts";
-export { createRunner } from "./runner.ts";
+export type {
+  CallOptions,
+  Imports,
+  Outcome,
+  PropertyValue,
+  Runner,
+  RunnerError,
+} from "./runner.ts";
+export { createRunner, RunnerNotReadyError } from "./runner.ts";
 export type { LogEntry } from "./stubs.ts";
 export const PACKAGE = "@restact/runner";

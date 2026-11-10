@@ -51,6 +51,12 @@ export async function notReadyError(): Promise<new (...a: never[]) => Error> {
   const ns = (await import("../src/index.ts")) as unknown as {
     RunnerNotReadyError?: new (...a: never[]) => Error;
   };
-  assert.equal(typeof ns.RunnerNotReadyError, "function", "src/index.ts must export RunnerNotReadyError");
-  return ns.RunnerNotReadyError as new (...a: never[]) => Error;
+  assert.equal(
+    typeof ns.RunnerNotReadyError,
+    "function",
+    "src/index.ts must export RunnerNotReadyError",
+  );
+  return ns.RunnerNotReadyError as new (
+    ...a: never[]
+  ) => Error;
 }

@@ -42,13 +42,24 @@ export type Imports = {
   object?: Plugin<"object">;
 };
 
+// `onLog` replaces the runner-level sink for this call only.
+export type CallOptions = { deadlineMs: number; imports?: Imports; onLog?: (e: LogEntry) => void };
+
+// Thrown by invokeSync until the modules have loaded: a synchronous caller cannot wait for them.
+export class RunnerNotReadyError extends Error {
+  override name = "RunnerNotReadyError";
+  constructor() {
+    super("the runner has not loaded its modules; await invoke or validate once first");
+  }
+}
+
 export type Runner = {
   validate(source: string): Promise<Outcome<void>>;
-  invoke(
-    source: string,
-    input: Uint8Array,
-    opts: { deadlineMs: number; imports?: Imports },
-  ): Promise<Outcome<Uint8Array>>;
+  invoke(source: string, input: Uint8Array, opts: CallOptions): Promise<Outcome<Uint8Array>>;
+  // In process only, for composition where the import must return bytes. Blocks the thread and cannot be
+  // preempted; the deadline is checked at imports. Instantiates synchronously from the compiled modules.
+  invokeSync(source: string, input: Uint8Array, opts: CallOptions): Outcome<Uint8Array>;
+  readonly asyncImports: false; // imports must return synchronously; the pool's may be async
   close(): Promise<void>;
 };
 
@@ -109,6 +120,7 @@ export const isRefusal = (e: unknown): e is Failure => {
 // The state of one invocation, shared with the instance's import and clock stubs through its slot.
 class Call {
   failure?: Failure; // host-detected: wins over whatever the verb returns or catches
+  sink?: (e: LogEntry) => void; // this call's onLog; replaces the runner-level one
   private failedAt = 0;
   handed = new Set<string>(); // each (code, message) pair handed to the guest this call
   private imports: Record<string, Record<string, unknown> | undefined>;
@@ -218,19 +230,10 @@ export function createRunner(
 ): Runner {
   let component: Promise<RunnerComponent> | undefined;
   let closed = false;
+  let loaded: RunnerComponent | undefined; // set once the modules are compiled: invokeSync needs them
 
   // The spare is built before any call, so its imports read the call it is later given through the slot.
-  const build = async (): Promise<Spare> => {
-    component ??= loadRunner(opts.wasm);
-    const comp = component;
-    try {
-      await comp;
-    } catch (e) {
-      // Tampered bytes never improve on retry, so that failure stays cached; any other is retried.
-      if (component === comp && !(e instanceof RunnerIntegrityError)) component = undefined;
-      throw e;
-    }
-    if (closed) throw new Error("the runner is closed"); // a build finishing after close() is dropped
+  const wire = () => {
     const slot: Slot = {};
     const plugin: PluginImports = {};
     for (const [iface, fns] of Object.entries(pluginFunctions)) {
@@ -245,26 +248,35 @@ export function createRunner(
         ]),
       );
     }
-    const { onLog } = opts;
-    const inst = await (await comp).instantiate({
-      // An embedder's onLog bug is a recorded host failure, not an error to classify by its class.
-      onLog:
-        onLog &&
-        ((e) => {
-          try {
-            // An async onLog's rejection must not go unhandled (Node exits on one by default).
-            const r: unknown = onLog(e);
-            if (r && typeof (r as PromiseLike<unknown>).then === "function")
-              (r as PromiseLike<unknown>).then(undefined, () => {});
-          } catch (err) {
-            if (isOverflow(err)) slot.call?.fail("memory-limit", "call stack exhausted");
-            else slot.call?.fail("host-error", "onLog failed in the host");
-          }
-        }),
-      deadline: () => slot.call?.check(),
-      plugin,
-    });
-    return { inst, slot };
+    const onLog = (e: LogEntry) => {
+      const sink = slot.call?.sink ?? opts.onLog;
+      if (!sink) return;
+      // An embedder's sink bug is a recorded host failure, not an error to classify by its class.
+      try {
+        // An async sink's rejection must not go unhandled (Node exits on one by default).
+        const r: unknown = sink(e);
+        if (r && typeof (r as PromiseLike<unknown>).then === "function")
+          (r as PromiseLike<unknown>).then(undefined, () => {});
+      } catch (err) {
+        if (isOverflow(err)) slot.call?.fail("memory-limit", "call stack exhausted");
+        else slot.call?.fail("host-error", "onLog failed in the host");
+      }
+    };
+    return { slot, plugin, onLog, deadline: () => slot.call?.check() };
+  };
+  const build = async (): Promise<Spare> => {
+    component ??= loadRunner(opts.wasm);
+    const comp = component;
+    try {
+      loaded = await comp;
+    } catch (e) {
+      // Tampered bytes never improve on retry, so that failure stays cached; any other is retried.
+      if (component === comp && !(e instanceof RunnerIntegrityError)) component = undefined;
+      throw e;
+    }
+    if (closed) throw new Error("the runner is closed"); // a build finishing after close() is dropped
+    const { slot, ...instOpts } = wire();
+    return { inst: await loaded.instantiate(instOpts), slot };
   };
   let spare: Promise<Spare> | undefined;
   const make = () => {
@@ -281,30 +293,16 @@ export function createRunner(
     return s;
   };
 
-  const run = async (
-    frame: () => Uint8Array<ArrayBuffer>,
+  // Runs one framed call on an instance; shared by the async path (the spare) and invokeSync (a fresh one).
+  const runOn = (
+    { inst, slot }: Spare,
+    bytes: Uint8Array<ArrayBuffer>,
     imports: Imports | undefined,
     deadlineAt: number,
-  ): Promise<Outcome<Uint8Array>> => {
-    if (closed) return failed("unavailable", "the runner is closed");
-    let bytes: Uint8Array<ArrayBuffer>;
-    try {
-      bytes = frame();
-    } catch (e) {
-      if (e instanceof PayloadTooLargeError) return failed("payload-too-large", e.message);
-      return failed("host-error", "the request could not be framed");
-    }
-    let spareInst: Spare;
-    try {
-      spareInst = await take();
-    } catch (e) {
-      if (closed) return failed("unavailable", "the runner is closed");
-      const f = loadFailure(e);
-      return failed(f.code, f.message);
-    }
-    if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
-    const { inst, slot } = spareInst;
+    sink: ((e: LogEntry) => void) | undefined,
+  ): Outcome<Uint8Array> => {
     const call = new Call(imports ?? {}, deadlineAt);
+    call.sink = sink;
     slot.call = call;
     try {
       let result: Outcome<Uint8Array>;
@@ -325,6 +323,36 @@ export function createRunner(
     }
   };
 
+  const tryFrame = (frame: () => Uint8Array<ArrayBuffer>) => {
+    try {
+      return { bytes: frame() };
+    } catch (e) {
+      if (e instanceof PayloadTooLargeError) return failed("payload-too-large", e.message);
+      return failed("host-error", "the request could not be framed");
+    }
+  };
+
+  const run = async (
+    frame: () => Uint8Array<ArrayBuffer>,
+    imports: Imports | undefined,
+    deadlineAt: number,
+    sink?: (e: LogEntry) => void,
+  ): Promise<Outcome<Uint8Array>> => {
+    if (closed) return failed("unavailable", "the runner is closed");
+    const framed = tryFrame(frame);
+    if (!("bytes" in framed)) return framed;
+    let spareInst: Spare;
+    try {
+      spareInst = await take();
+    } catch (e) {
+      if (closed) return failed("unavailable", "the runner is closed");
+      const f = loadFailure(e);
+      return failed(f.code, f.message);
+    }
+    if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
+    return runOn(spareInst, framed.bytes, imports, deadlineAt, sink);
+  };
+
   const utf8 = new TextEncoder();
   // Each UTF-16 unit is at least one UTF-8 byte, so a longer string is over the cap without encoding it.
   const encodeSource = (source: string) => {
@@ -342,38 +370,70 @@ export function createRunner(
     );
     return r.ok ? { ok: true, value: undefined } : r;
   };
+  // Shared by invoke and invokeSync. Options are read once: a getter must not change between check and use.
+  const prepare = (source: unknown, input: unknown, o: CallOptions | undefined) => {
+    if (typeof source !== "string") return badSource;
+    const deadlineMs = o?.deadlineMs;
+    const imports = o?.imports;
+    const sink = o?.onLog;
+    if (
+      !isU8(input) ||
+      typeof deadlineMs !== "number" ||
+      !Number.isFinite(deadlineMs) ||
+      deadlineMs < 0 ||
+      (sink !== undefined && typeof sink !== "function")
+    ) {
+      return failed(
+        "host-error",
+        "invoke needs a Uint8Array input, a finite deadlineMs >= 0 and a function onLog if any",
+      );
+    }
+    return {
+      frame: () => {
+        // byteLength works across realms; checked first so an oversized input is never copied.
+        if (input.byteLength > MAX_INPUT_BYTES)
+          throw new PayloadTooLargeError("input exceeds the input cap");
+        return encodeFrame(FRAME_RUN, encodeSource(source), new Uint8Array(input));
+      },
+      imports,
+      sink,
+      deadlineAt: performance.now() + deadlineMs,
+    };
+  };
   return {
     validate,
     invoke: async (source, input, o) => {
       try {
-        if (typeof source !== "string") return badSource;
-        const deadlineMs = o?.deadlineMs; // read once: a getter must not change between check and use
-        const imports = o?.imports;
-        if (
-          !isU8(input) ||
-          typeof deadlineMs !== "number" ||
-          !Number.isFinite(deadlineMs) ||
-          deadlineMs < 0
-        ) {
-          return failed(
-            "host-error",
-            "invoke needs a Uint8Array input and a finite deadlineMs >= 0",
-          );
-        }
-        return await run(
-          () => {
-            // byteLength works across realms; checked first so an oversized input is never copied.
-            if (input.byteLength > MAX_INPUT_BYTES)
-              throw new PayloadTooLargeError("input exceeds the input cap");
-            return encodeFrame(FRAME_RUN, encodeSource(source), new Uint8Array(input));
-          },
-          imports,
-          performance.now() + deadlineMs,
-        );
+        const p = prepare(source, input, o);
+        if (!("frame" in p)) return p;
+        return await run(p.frame, p.imports, p.deadlineAt, p.sink);
       } catch {
         return failed("host-error", "the host failed during the call");
       }
     },
+    invokeSync: (source, input, o) => {
+      try {
+        const p = prepare(source, input, o);
+        if (!("frame" in p)) return p;
+        if (closed) return failed("unavailable", "the runner is closed");
+        if (!loaded) throw new RunnerNotReadyError();
+        const framed = tryFrame(p.frame);
+        if (!("bytes" in framed)) return framed;
+        const { slot, ...instOpts } = wire();
+        let spareInst: Spare;
+        try {
+          spareInst = { inst: loaded.instantiateSync(instOpts), slot };
+        } catch (e) {
+          const f = loadFailure(e);
+          return failed(f.code, f.message);
+        }
+        return runOn(spareInst, framed.bytes, p.imports, p.deadlineAt, p.sink);
+      } catch (e) {
+        if (e instanceof RunnerNotReadyError) throw e;
+        return failed("host-error", "the host failed during the call");
+      }
+    },
+    asyncImports: false,
     close: async () => {
       closed = true;
       spare = undefined;

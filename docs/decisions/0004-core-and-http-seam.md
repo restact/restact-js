@@ -31,8 +31,18 @@ runs only on Node, so a Biome override turns `noRestrictedImports` and `noRestri
 `packages/express/src/**`, as the existing override does for `packages/*/src/node/**`; `@restact/hono` stays
 under both rules. The adapters come after the core and hold no protocol logic.
 
-The seam is `core.fetch(request, host)`: a Fetch `Request` in, a `Response` out. Hono passes `c.req.raw` and
-its context. Express builds a `Request` and passes `req`:
+The seam is `core.fetch(request, host, target?)`: a Fetch `Request` in, a `Response` out. Hono passes `c.req.raw` and
+its context. Express builds a `Request` and passes `req`.
+
+`target` is the request-target as the server received it, before URL parsing. WHATWG URL parsing removes `.` and
+`..` segments, `%2e` forms included, so the `Request` alone cannot show the core a path §grammar refuses. When
+`target` is given, the core refuses with `400` (`invalid-input`) a target whose path has a `.` or `..` segment,
+literal or percent-encoded in either case, right after the Host check and before the base path. On Node both adapters
+pass it (`req.originalUrl` on Express, the incoming `url` on `@hono/node-server`). A runtime that only hands the
+application a parsed `Request` (workerd, Deno) has no target to pass; the core then serves the normalized path, which
+is the only path that server ever sees, and stackumi/restact#115 asks the spec to say so.
+
+The Express `Request`:
 
 - The URL. An absolute-form request-target (`req.originalUrl` beginning `http://` or `https://`) is the URL
   itself, since RFC 9112 §3.2.2 requires an origin server to accept that form and to take the host from the

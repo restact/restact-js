@@ -2,6 +2,7 @@ import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts
 
 const TITLES: Record<string, string> = {
   forbidden: "Forbidden",
+  "invalid-input": "Invalid input",
   "not-found": "Not found",
   unauthorized: "Unauthorized",
   internal: "Internal error",
@@ -153,18 +154,20 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const discovery = `${base}/.well-known/restact`;
 
   return {
-    async fetch(request, host) {
-      const res = await serve(request, host);
+    async fetch(request, host, target) {
+      const res = await serve(request, host, target);
       // A HEAD answer carries the GET answer's status and fields, never a body (RFC 9110 9.3.2).
       return request.method === "HEAD" && res.body ? new Response(null, res) : res;
     },
   };
 
-  async function serve(request: Request, host: H): Promise<Response> {
+  async function serve(request: Request, host: H, target?: string): Promise<Response> {
     {
       const url = new URL(request.url);
       // Before anything else reads the request: a rebinding page presents a name we do not own.
       if (hosts && !hosts.has(url.hostname)) return problem(403, "forbidden");
+      // URL parsing removed dot segments from request.url; only the raw target still shows them (§grammar).
+      if (target !== undefined && hasDotSegment(target)) return problem(400, "invalid-input");
       if (base !== "" && url.pathname !== base && !url.pathname.startsWith(`${base}/`)) {
         return problem(404, "not-found");
       }
@@ -186,6 +189,17 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       return problem(404, "not-found");
     }
   }
+}
+
+// The path of a request-target, origin-form or absolute-form, with `%2e` read as `.` in either case.
+function hasDotSegment(target: string): boolean {
+  let path = target.split(/[?#]/, 1)[0] ?? "";
+  const abs = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i.exec(path);
+  if (abs) path = path.slice(abs[0].length);
+  return path.split("/").some((seg) => {
+    const s = seg.replace(/%2e/gi, ".");
+    return s === "." || s === "..";
+  });
 }
 
 async function authenticate<H>(

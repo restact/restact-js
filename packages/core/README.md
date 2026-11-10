@@ -45,6 +45,14 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 (`not-found`) before any principal or store is consulted, and discovery is not answered at the origin's
 `/.well-known/restact` under a prefix.
 
+## Dot segments
+
+URL parsing removes `.` and `..` segments, `%2e` forms included, so a `Request` cannot show them. Pass the
+request-target as the server received it as the third argument, `core.fetch(request, host, target)`, and the core
+answers `400` (`invalid-input`) to a target whose path has a `.` or `..` segment, literal or percent-encoded, right
+after the Host check. On Node the target is `req.originalUrl` (Express) or the incoming request's `url`. A runtime
+that only hands over a parsed `Request` has no target, and the core serves the normalized path.
+
 ## Host allowlist
 
 The core answers `403` (`forbidden`) to a request whose host is not in `hosts`, before it checks the base path or

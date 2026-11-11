@@ -19,7 +19,7 @@ export type ObjectsCtx = {
   vary: string;
 };
 
-export const FAIL = Symbol("store failure");
+const FAIL = Symbol("store failure");
 const ATTEMPTS = 3;
 export const DEFAULT_RULES = parseStored(undefined) as Rules;
 export const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
@@ -66,7 +66,7 @@ export async function retrying(attempt: () => Promise<Response | null>): Promise
   return problem(409, "conflict");
 }
 
-export async function readAccess(
+async function readAccess(
   ctx: ObjectsCtx,
   path: string,
 ): Promise<Access | Stored | undefined | typeof FAIL> {

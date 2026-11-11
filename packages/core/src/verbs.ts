@@ -1,12 +1,10 @@
 import { parseObject } from "./json.ts";
 import {
-  FAIL,
   isJsonType,
   MEDIA_TYPE,
   notFound,
   type ObjectsCtx,
   PRIVATE,
-  readAccess,
   readBytes,
   refuseAnon,
   retrying,
@@ -14,7 +12,7 @@ import {
   utf8Only,
 } from "./objects.ts";
 import type { ObjectRoute } from "./path.ts";
-import { admits, parseStored, parseVerbStored, parseVerbWritten } from "./policy.ts";
+import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Json, ObjectPolicy, Principal, VerbHeader, VerbRecord, VerbStore } from "./types.ts";
 
@@ -130,9 +128,8 @@ const allowFor = (ctx: VerbsCtx, methods: readonly string[]) =>
     ", ",
   );
 
-// One registration, tied to the version its authority was decided on (ADR 0005). A refusal to a caller who may
-// not read the object at a concrete verb path is answered as a free path is (draft l.866-875); it never refuses
-// a caller the verb's own policy admits.
+// One registration, tied to the version its authority was decided on (ADR 0005). Only the verb's own policy
+// decides it.
 function register(
   ctx: VerbsCtx,
   p: Principal,
@@ -141,26 +138,15 @@ function register(
   decide: (cur: VerbRecord | undefined) => Decision,
 ): Promise<Response> {
   return retrying(async () => {
-    // The root and a `{id}` pattern name no single object.
-    let hidden = false;
-    if (pattern !== "" && !pattern.split("/").includes("{id}")) {
-      const acc = await readAccess(ctx, `/${pattern}`);
-      if (acc === FAIL) return unavailable();
-      if (acc) {
-        const rules = parseStored(acc.policy);
-        if (!rules) return unavailable();
-        hidden = !admits(rules.read, p, acc.owner);
-      }
-    }
+    // Under implicit binding a verb act does not depend on the object at its path (draft l.1944).
     let cur: VerbRecord | undefined;
     try {
       cur = await ctx.verbs.get(pattern, name);
     } catch {
       return unavailable();
     }
-    if (hidden && !cur) return notFound(ctx);
     const d = decide(cur);
-    if (d instanceof Response) return hidden && d.status === 403 ? notFound(ctx) : d;
+    if (d instanceof Response) return d;
     let done: string | boolean | undefined;
     try {
       done =

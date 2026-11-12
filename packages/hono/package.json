@@ -11,7 +11,7 @@
     "test": "node --test test/*.test.ts"
   },
   "peerDependencies": {
-    "@restact/core": "workspace:*",
+    "@restact/core": "workspace:^",
     "hono": "^4.13.14"
   },
   "devDependencies": {

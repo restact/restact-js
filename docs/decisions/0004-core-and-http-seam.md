@@ -40,11 +40,12 @@ included, so the `Request` alone cannot show the core a path §grammar refuses. 
 `400` (`invalid-input`) one whose path has a `.` or `..` segment, literal or percent-encoded in either case, right after
 the Host check and before the base path. A `\` separates segments as `/` does, and tab, CR and LF are removed first, as
 URL parsing does for `http` and `https`. A target that is neither a string nor `null` is a `500`. An adapter on Node
-passes the target it has (`req.originalUrl` on Express, the incoming `url` on `@hono/node-server`). Elsewhere the Hono
-adapter passes the `Request`'s own `url` (Nathan, 2026-11-12). Deno and workerd hand that over as received, dot
-segments included, so the core refuses them there too. Where the runtime parsed it first (Node's `Request`, a platform
-that normalizes before the application) it has none left, and the core serves the path as the platform normalized it,
-which §grammar exempts (stackumi/restact#115). `null` is for a caller of `core.fetch` with no target at all.
+passes the target it has (`req.originalUrl` on Express, the incoming `url` on `@hono/node-server`), and the Hono
+adapter only while that target names the request it serves, so a re-dispatch or a binding named `incoming` cannot
+stand in. With no target (`null`) the core looks for dot segments in the `Request`'s own `url` (Nathan, 2026-11-12).
+Deno and workerd hand that over as received, dot segments included, so the core refuses them there too. Where the
+runtime parsed it first (Node's `Request`, Bun 1.4) it has none left, and the core serves the path as the platform
+normalized it, which §grammar exempts (stackumi/restact#115).
 
 The Express `Request`:
 

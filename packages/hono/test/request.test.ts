@@ -4,16 +4,16 @@ import type { Context } from "hono";
 import { restact } from "../src/index.ts";
 import { BASE, rig } from "./harness.ts";
 
-// ADR 0004 (Nathan, 2026-11-12): with no raw target from @hono/node-server, the target is the Request's own url.
-// Where the runtime parsed it (Node's Request) it has no dot segments left; where it did not (Deno, workerd) the core
-// sees them.
+// ADR 0004 (Nathan, 2026-11-12): with no raw target from @hono/node-server the target is null and the core reads the
+// Request's own url. Where the runtime parsed it (Node's Request) it has no dot segments left; where it did not (Deno,
+// workerd) the core sees them.
 describe("restact(core) through app.request(), no Node server", () => {
-  it("passes the request url as the target and answers discovery", async () => {
+  it("passes a null target, so the core reads the Request's url, and answers discovery", async () => {
     const r = rig();
     const res = await r.app.request(`http://localhost${BASE}/.well-known/restact`);
     assert.equal(res.status, 200);
     assert.equal(r.fetched.length, 1, "the request reached core.fetch");
-    assert.equal(r.fetched[0]?.target, `http://localhost${BASE}/.well-known/restact`);
+    assert.equal(r.fetched[0]?.target, null);
   });
 
   it("serves the normalized path where the runtime parsed the url", async () => {
@@ -33,6 +33,44 @@ describe("restact(core) through app.request(), no Node server", () => {
     assert.equal(((await res.json()) as { restact_code?: string }).restact_code, "invalid-input");
   });
 
+  // A raw target is trusted only for the request it came with: a re-dispatch with the same env, or a workerd binding
+  // named `incoming`, must not stand in for the Request's own url.
+  for (const [name, url] of [
+    ["an outer target with a dot segment", "/legacy/./x"],
+    ["a constant", "/"],
+  ] as const) {
+    it(`an env.incoming.url for another path (${name}) is not the target`, async () => {
+      const r = rig();
+      const res = await r.app.request(
+        `http://localhost${BASE}/.well-known/restact`,
+        {},
+        { incoming: { url } },
+      );
+      assert.equal(res.status, 200);
+      assert.equal(r.fetched[0]?.target, null);
+    });
+  }
+
+  it("an env.incoming.url for this request is the target", async () => {
+    const r = rig();
+    const res = await r.app.request(
+      `http://localhost${BASE}/x/../.well-known/restact`,
+      {},
+      { incoming: { url: `${BASE}/x/../.well-known/restact` } },
+    );
+    assert.equal(res.status, 400);
+    assert.equal(r.fetched[0]?.target, `${BASE}/x/../.well-known/restact`);
+  });
+
+  it("a HEAD refused for its Host has no body (RFC 9110 §9.3.2)", async () => {
+    const res = await rig().app.request(`http://localhost${BASE}/.well-known/restact`, {
+      method: "HEAD",
+      headers: { host: "a b" },
+    });
+    assert.equal(res.status, 400);
+    assert.equal(await res.text(), "");
+  });
+
   it("round-trips an object PUT then GET", async () => {
     const r = rig();
     const put = await r.app.request(`${BASE}/v1/pets/fido`, {
@@ -46,7 +84,7 @@ describe("restact(core) through app.request(), no Node server", () => {
     assert.equal(((await got.json()) as { name?: string }).name, "Fido");
     assert.deepEqual(
       r.fetched.map((f) => f.target),
-      [`http://localhost${BASE}/v1/pets/fido`, `http://localhost${BASE}/v1/pets/fido`],
+      [null, null],
     );
   });
 

@@ -62,13 +62,14 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 
 ## Dot segments
 
-URL parsing removes `.` and `..` segments, `%2e` forms included, so a `Request` cannot show them. The third argument of
-`core.fetch(request, host, target)` is the request-target as the server received it, and it is required: pass `null`
-only where the runtime hands over a parsed `Request` and no target. With a target, the core answers `400`
-(`invalid-input`) when its path has a `.` or `..` segment, literal or percent-encoded, right after the Host check. A `\`
-separates segments as `/` does, and tab, CR and LF are removed first, as URL parsing does for `http` and `https`. On
-Node the target is `req.originalUrl` (Express) or the incoming request's `url`. With `null`, the core serves the
-normalized path.
+URL parsing removes `.` and `..` segments, `%2e` forms included, so a parsed `Request` cannot show them. The third
+argument of `core.fetch(request, host, target)` is the request-target as the server received it, and it is required:
+pass `null` where the runtime has no target. The core answers `400` (`invalid-input`) when the target's path, or with
+`null` the `Request`'s own `url`, has a `.` or `..` segment, literal or percent-encoded, right after the Host check. A
+`\` separates segments as `/` does, and tab, CR and LF are removed first, as URL parsing does for `http` and `https`. On
+Node the target is `req.originalUrl` (Express) or the incoming request's `url`. Deno and workerd hand over `url` as
+received, so `null` still catches a dot segment there; where the runtime parsed it (Bun), the core serves the path as
+the runtime normalized it.
 
 ## Host allowlist
 

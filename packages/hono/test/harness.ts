@@ -84,11 +84,13 @@ export function raw(
     const sock = connect(port, "127.0.0.1", () => sock.write(`${lines.join("\r\n")}\r\n\r\n`));
     sock.on("data", (d) => chunks.push(d));
     sock.on("error", reject);
+    // A server that never closes fails the test instead of hanging it.
+    sock.setTimeout(5000, () => sock.destroy(new Error("no response within 5 s")));
     sock.on("close", () => {
       const text = Buffer.concat(chunks).toString("latin1");
       const [head = "", ...rest] = text.split("\r\n\r\n");
       const status = Number(/^HTTP\/1\.1 (\d{3})/.exec(head)?.[1]);
-      assert.ok(status > 0, `no HTTP status line in: ${text}`);
+      if (!(status > 0)) return reject(new Error(`no HTTP status line in: ${text}`));
       resolve({ status, head, body: rest.join("\r\n\r\n") });
     });
   });

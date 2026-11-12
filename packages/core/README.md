@@ -6,8 +6,16 @@ the core. Private and pre-release. Design records: [ADR 0004](../../docs/decisio
 seam), [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 [ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals).
 
-The core is a skeleton so far: it applies the request checks below and answers a placeholder at
-`<base>/.well-known/restact`. Policy, the data plane, deploy, discovery contents and invocation are not built yet.
+The core applies the request checks below, serves the object data plane, deploy and the discovery document at
+`<base>/.well-known/restact`. Invocation is not built yet.
+
+The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the version of the
+companion extension the document targets), `features` (`data-plane`, `atomic-conditional`,
+`typed-values` and `object-policy` while the ObjectStore is writable; `code-management` and
+`verb-reference-deployment` while the VerbStore is writable; nothing the core refuses), `consistency` (the ObjectStore's
+declared level) and `defaultCapabilities` (`networkAccess: "none"`, no compute limit). `verbs` lists only the verbs the
+caller may read or execute, or owns. The response is `Cache-Control: private` for an authenticated caller and varies on
+`Authorization` and the provider's identity fields.
 
 ```ts
 import { createCore, memoryStore } from "@restact/core";
@@ -148,6 +156,33 @@ times, each decided from a fresh read, then answered `409` (`conflict`).
 A request body that nests JSON containers deeper than 64 (the top level is 1), or holds a lone surrogate in a string or
 member name, is `400` before anything is stored. `identityFields` of a provider must be legal header field names
 (RFC 9110 tokens); `createCore` throws on any other entry.
+
+## Verbs: deploy and properties
+
+`POST <base>/v1/modules?verb=<route>&kind=action|function` deploys JavaScript source (`Content-Type: text/javascript`)
+at a route such as `animals/dogs/fido:noise` or `pets/{id}:feed`; `201` creates, `200` replaces. The deployer owns a
+new verb, which is born with `read: public`, `execute: public`, `write: owner`. A replacement is authorized against the
+existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`, and
+`exec` from anyone else is `400`.
+
+Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
+`description` (at most 4096 characters), `lang`. Any other parameter, `calls` included, is `400`. `fuel` and a `requires` token the core does not
+advertise are `501`. `application/wasm` is `501` until the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8,
+are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`, `set`, `create`, `update`, `delete`, `on...`)
+is refused for every kind. Source that is not valid UTF-8 is `400`. Code and policy bodies are capped by
+`maxObjectBytes`.
+
+Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
+
+| Property | Methods                | Notes                                                                                         |
+| -------- | ---------------------- | --------------------------------------------------------------------------------------------- |
+| `code`   | `GET`, `PUT`, `DELETE` | `PUT` creates a verb that is not defined (kind `action`, born policy); `DELETE` is owner-only |
+| `policy` | `GET`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                         |
+| `meta`   | `GET`                  | the verb's discovery entry and its owner                                                      |
+
+`GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the verb's path,
+because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` whether or not an object is stored there. An unparseable stored verb policy is `503`. Invoking a verb is not served yet. A registry
+without `put` and `delete` is read-only: writes are `405` with `Allow`.
 
 ## Stores
 

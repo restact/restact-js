@@ -21,9 +21,9 @@ export type ObjectsCtx = {
 
 const FAIL = Symbol("store failure");
 const ATTEMPTS = 3;
-const DEFAULT_RULES = parseStored(undefined) as Rules;
-const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
-const unavailable = () => problem(503, "unavailable");
+export const DEFAULT_RULES = parseStored(undefined) as Rules;
+export const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
+export const unavailable = () => problem(503, "unavailable");
 
 function allowFor(ctx: ObjectsCtx): string {
   return ctx.writable ? "GET, HEAD, PUT, DELETE, OPTIONS" : "GET, HEAD, OPTIONS";
@@ -41,9 +41,8 @@ export async function serveObject(
     return new Response(null, { status: 204, headers: { allow: allowFor(ctx) } });
   if ((m === "PUT" || m === "DELETE") && ctx.writable) {
     // Every refusal that depends on nothing stored comes before any store call (ADR 0005 step 1).
-    if (ctx.provider.configured && principal.sub === null) {
-      return problem(401, "unauthorized", { "www-authenticate": ctx.provider.challenge });
-    }
+    const anon = refuseAnon(ctx, principal);
+    if (anon) return anon;
     if (m === "DELETE") return retrying(() => del(ctx, request, principal, path));
     const body = await readPut(request, ctx.maxBytes);
     if (body instanceof Response) return body;
@@ -52,8 +51,14 @@ export async function serveObject(
   return problem(405, "method-not-allowed", { allow: allowFor(ctx) });
 }
 
+export function refuseAnon(ctx: ObjectsCtx, p: Principal): Response | null {
+  return ctx.provider.configured && p.sub === null
+    ? problem(401, "unauthorized", { "www-authenticate": ctx.provider.challenge })
+    : null;
+}
+
 // A lost compare-and-swap re-decides from the read, authority first (ADR 0005 step 5).
-async function retrying(attempt: () => Promise<Response | null>): Promise<Response> {
+export async function retrying(attempt: () => Promise<Response | null>): Promise<Response> {
   for (let n = 0; n < ATTEMPTS; n++) {
     const r = await attempt();
     if (r) return r;
@@ -72,7 +77,7 @@ async function readAccess(
   }
 }
 
-const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
+export const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
 
 const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
 const weak = (t: string) => t.replace(/^W\//, "");
@@ -124,45 +129,72 @@ type PutBody =
   | { tooLarge: false; members: Record<string, Json>; policy?: ObjectPolicy; owners: unknown[] };
 
 // Exactly one media type (token/token with optional parameters), so a comma-joined list never matches.
-const MEDIA_TYPE =
+export const MEDIA_TYPE =
   /^\s*([!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+)(\s*;\s*[!#$%&'*+.^_`|~0-9a-z-]+=([!#$%&'*+.^_`|~0-9a-z-]+|"([^"\\]|\\.)*"))*\s*$/i;
 
 // The JSON media types of draft §object-noun; this server does not advertise binary-values.
-function isJsonType(header: string | null): boolean {
+export function isJsonType(header: string | null): boolean {
   const t = MEDIA_TYPE.exec(header ?? "")?.[1]?.toLowerCase();
-  // The body is decoded as UTF-8, so a type naming another charset is refused rather than misread.
-  const cs = /;\s*charset\s*=\s*"?([^";\s]*)/i.exec(header ?? "")?.[1]?.toLowerCase();
-  if (cs !== undefined && cs !== "utf-8") return false;
-  return t === "application/json" || t === "text/json" || (t?.endsWith("+json") ?? false);
+  return (
+    utf8Only(header) &&
+    (t === "application/json" || t === "text/json" || (t?.endsWith("+json") ?? false))
+  );
 }
 
-async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
-  const json = isJsonType(req.headers.get("content-type"));
+// The body is decoded as UTF-8, so a type naming another charset is refused rather than misread.
+export function utf8Only(header: string | null): boolean {
+  const cs = /;\s*charset\s*=\s*"?([^";\s]*)/i.exec(header ?? "")?.[1]?.toLowerCase();
+  return cs === undefined || cs === "utf-8";
+}
+
+// null: over `cap`, stopped reading. `refuse` may end the read early with a response.
+export function readBytes(req: Request, cap: number): Promise<Uint8Array | null>;
+export function readBytes(
+  req: Request,
+  cap: number,
+  refuse: (chunk: Uint8Array) => Response | undefined,
+): Promise<Uint8Array | Response | null>;
+export async function readBytes(
+  req: Request,
+  cap: number,
+  refuse?: (chunk: Uint8Array) => Response | undefined,
+): Promise<Uint8Array | Response | null> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = req.body?.getReader();
   while (reader) {
     const { done, value } = await reader.read();
     if (done) break;
-    // An unlabeled or non-JSON body is refused as soon as it is known to be non-empty (415 depends on nothing stored).
-    if (!json && value.byteLength > 0) {
+    const r = refuse?.(value);
+    if (r) {
       await reader.cancel();
-      return problem(415, "invalid-input");
+      return r;
     }
     size += value.byteLength;
     // Oversize is answered after authority and preconditions, so stop reading rather than hold it all.
     if (size > cap) {
       await reader.cancel();
-      return { tooLarge: true };
+      return null;
     }
     chunks.push(value);
   }
-  const bytes = new Uint8Array(size);
+  const out = new Uint8Array(size);
   let at = 0;
   for (const c of chunks) {
-    bytes.set(c, at);
+    out.set(c, at);
     at += c.byteLength;
   }
+  return out;
+}
+
+async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
+  const json = isJsonType(req.headers.get("content-type"));
+  // An unlabeled or non-JSON body is refused as soon as it is known to be non-empty (415 depends on nothing stored).
+  const bytes = await readBytes(req, cap, (c) =>
+    !json && c.byteLength > 0 ? problem(415, "invalid-input") : undefined,
+  );
+  if (bytes === null) return { tooLarge: true };
+  if (bytes instanceof Response) return bytes;
   const bad = problem(400, "invalid-input");
   let text: string;
   try {

@@ -82,7 +82,7 @@ export type CoreOptions<H = unknown> = {
   // Origins whose unsafe cross-origin requests are allowed; empty by default.
   origins?: readonly string[];
   log?: VerbLog;
-  // Cap on one object's data in bytes of its request body; larger is 413. Default 1 MiB.
+  // Cap in bytes on one object's data, a verb's code or a policy body (the request body); larger is 413. Default 1 MiB.
   maxObjectBytes?: number;
 };
 export interface Core<H = unknown> {

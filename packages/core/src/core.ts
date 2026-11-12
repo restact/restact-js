@@ -1,7 +1,8 @@
-import { type ObjectsCtx, serveObject } from "./objects.ts";
+import { type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
+import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
@@ -166,6 +167,24 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       .join(", "),
   };
 
+  const verbsWritable =
+    opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
+  const features = [
+    ...(objectsCtx.writable
+      ? ["data-plane", "atomic-conditional", "typed-values", "object-policy"]
+      : []),
+    ...(verbsWritable ? ["code-management", "verb-reference-deployment"] : []),
+  ];
+  const verbsCtx: VerbsCtx = { ...objectsCtx, verbs: opts.verbs, verbsWritable, features };
+
+  const service = {
+    version: "0.1.0", // the companion extension version restactd sends (draft l.1796)
+    features: verbsCtx.features,
+    consistency: opts.objects.consistency,
+    // No compute limit: the core sets none per verb. The WASI shim grants no network.
+    defaultCapabilities: { networkAccess: "none" },
+  };
+
   return {
     async fetch(request, host, target) {
       const res = await serve(request, host, target);
@@ -197,20 +216,27 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           ? parseObjectPath(url.pathname.slice(v1.length - 1))
           : null;
       if (route?.kind === "invalid") return problem(400, "invalid-input");
+      // After the grammar's 400 and before authentication's 401 (§grammar, order of refusals).
+      if (route?.kind === "second-verb") return problem(501, "unsupported-feature");
 
       const auth = await authenticate(provider, request, host);
       if (auth instanceof Response) return auth;
 
-      // shortcut: discovery is a placeholder body, the document and the other routes land in #30.
+      // The service object is the same for every caller; only the verbs list is per caller (draft Per-caller listing).
       if (url.pathname === discovery) {
         if (request.method === "GET" || request.method === "HEAD") {
-          return new Response(request.method === "HEAD" ? null : "{}", {
-            headers: { "content-type": "application/json" },
+          const verbs = await verbEntries(verbsCtx, auth);
+          if (verbs instanceof Response) return verbs;
+          return new Response(JSON.stringify({ service, verbs }), {
+            headers: { "content-type": "application/json", ...PRIVATE(objectsCtx) },
           });
         }
         return problem(405, "method-not-allowed", { allow: "GET, HEAD" });
       }
-      // shortcut: a path naming a verb is routed in #30; until then it is not found.
+      if (route?.kind === "object" && route.path === "/modules") {
+        return serveModules(verbsCtx, request, auth);
+      }
+      if (route?.kind === "verb") return serveVerb(verbsCtx, request, auth, route);
       if (route?.kind === "object") return serveObject(objectsCtx, request, auth, route.path);
       return problem(404, "not-found");
     }

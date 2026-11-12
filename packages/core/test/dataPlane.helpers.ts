@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import type { Core, ObjectStore, Principal, Stored } from "../src/index.ts";
+import type { Core, ObjectStore, Principal, Stored, VerbStore } from "../src/index.ts";
 import { createCore, memoryStore } from "../src/index.ts";
 import { ANON, BASE, fakeProvider, spyStore } from "./helpers.ts";
 
@@ -48,6 +48,8 @@ export type Rig = ReturnType<typeof rig>;
 export function rig(
   over: {
     objects?: (inner: ObjectStore) => ObjectStore;
+    // Wraps the verb registry (a read-only or failing one); the spy sees the wrapped store.
+    verbs?: (inner: VerbStore) => VerbStore;
     configured?: boolean;
     identityFields?: string[];
     maxObjectBytes?: number;
@@ -56,7 +58,7 @@ export function rig(
   const m = memoryStore();
   const objects = over.objects ? over.objects(m.objects) : m.objects;
   const spy = spyStore(objects);
-  const verbs = spyStore(m.verbs);
+  const verbs = spyStore(over.verbs ? over.verbs(m.verbs) : m.verbs);
   const provider = fakeProvider((req) => ({ principal: principalFor(req.headers.get("x-as")) }), {
     ...(over.configured === undefined ? {} : { configured: over.configured }),
     ...(over.identityFields ? { identityFields: over.identityFields } : {}),
@@ -88,7 +90,7 @@ export function rig(
     return core.fetch(req, {}, target);
   }
   // `inner` is the store without the spy, so seeding and reading back leave `spy.calls` alone.
-  return { core, call, inner: m.objects, spy, verbs, provider };
+  return { core, call, inner: m.objects, innerVerbs: m.verbs, spy, verbs, provider };
 }
 
 export async function seed(

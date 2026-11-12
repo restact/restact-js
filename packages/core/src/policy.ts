@@ -104,3 +104,34 @@ export function parseWritten(p: unknown): ObjectPolicy | undefined {
 
 export const admits = (rules: Matcher[], p: Principal, owner: string | null) =>
   rules.some((m) => m(p, owner));
+
+// A verb's policy has its own actions (§simple-profile); it carries no `inherit`, and `owner` is not a member
+// of it here either: ownership is the record's.
+const VERB_ACTIONS = ["read", "execute", "write"] as const;
+const VERB_DEFAULTS = { read: ["public"], execute: ["public"], write: ["owner"] } as const;
+export type VerbRules = Record<(typeof VERB_ACTIONS)[number], Matcher[]>;
+
+export function parseVerbStored(policy: ObjectPolicy | undefined): VerbRules | undefined {
+  const src = policy ?? {};
+  if (
+    !isPlain(src) ||
+    Object.keys(src).some((k) => !(VERB_ACTIONS as readonly string[]).includes(k))
+  ) {
+    return undefined;
+  }
+  const out: Partial<VerbRules> = {};
+  for (const a of VERB_ACTIONS) {
+    const l = list(src[a] === undefined ? VERB_DEFAULTS[a] : src[a], true);
+    if (!l) return undefined;
+    out[a] = l;
+  }
+  return out as VerbRules;
+}
+
+export function parseVerbWritten(p: unknown): ObjectPolicy | undefined {
+  if (!isPlain(p)) return undefined;
+  for (const [k, v] of Object.entries(p)) {
+    if (!(VERB_ACTIONS as readonly string[]).includes(k) || !list(v, false)) return undefined;
+  }
+  return p as ObjectPolicy;
+}

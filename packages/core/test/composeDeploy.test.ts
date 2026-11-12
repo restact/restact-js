@@ -161,6 +161,29 @@ describe("calls: the kind of each edge (l.946, l.1219-1221, ruling N3)", () => {
 });
 
 describe("calls: replacing code and redeploying (l.993-994)", () => {
+  // An edge that resolves to the definition being deployed takes the new kind, not the stored one.
+  it("a function redeployed as an action with an edge to its own definition records the edge as action", async () => {
+    const r = composeRig();
+    assert.equal((await dep(r, "a/{id}:walk", "", "function")).status, 201);
+    const res = await dep(r, "a/{id}:walk", calls("a/2:walk"));
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(await graphOf(r, "a/{id}:walk"), [{ verb: "a/2:walk", kind: "action" }]);
+  });
+
+  it("an action redeployed as a function with an edge to its own definition deploys", async () => {
+    const r = composeRig();
+    assert.equal((await dep(r, "a/{id}:walk", "")).status, 201);
+    const res = await dep(r, "a/{id}:walk", calls("a/2:walk"), "function");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(await graphOf(r, "a/{id}:walk"), [{ verb: "a/2:walk", kind: "function" }]);
+  });
+
+  it("a new verb with an edge to its own definition records that edge with its own kind", async () => {
+    const r = composeRig();
+    assert.equal((await dep(r, "a/{id}:walk", calls("a/2:walk"), "function")).status, 201);
+    assert.deepEqual(await graphOf(r, "a/{id}:walk"), [{ verb: "a/2:walk", kind: "function" }]);
+  });
+
   it("PUT .../code keeps callGraph; a redeploy without calls removes it", async () => {
     const r = composeRig();
     await dep(r, "r:v", calls("b:v"));

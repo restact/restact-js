@@ -40,7 +40,9 @@ object value and a request are untrusted; host code is trusted.
   edge of an action takes the kind of the definition its route resolves to at deploy (ADR 0009 section 1, over one
   `verbs.list()`), and `action` when none resolves. A function with an edge that resolves to a deployed action is
   refused `400` `invalid-call-graph` naming `calls`, deploying nothing (the SHOULD of l.1223-1225). A store failure is
-  `503`. These run after every other `400`, `415` and `501` of the deploy and before the write (ruling N3).
+  `503`. These run after every other `400`, `415` and `501` of the deploy and before the write (ruling N3), and not
+  at all for source over the cap, which the write refuses `413`. The definition being deployed resolves with its new
+  kind, so an edge to its own definition is judged by what is being written, not by the stored record.
 - The edges are stored in the declarations as `callGraph: [{ "verb": "<route>", "kind": "function" | "action" }]`,
   sorted by `verb`, the companion schema's `callEdge` shape. Discovery and `meta` already serve the declarations, so
   the graph is inspectable (l.951, l.1182-1184, l.1803). The member is absent when no edge is declared. A replacement of
@@ -79,9 +81,9 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 
 - Deadline. The tree's deadline is the root's wall limit (ADR 0009 section 4: `wall_ms` clamped to 30 s, else 2 s),
   counted from the root's runner call. The import receives `remainingMs`, the time left on the parent's own deadline,
-  which is never later than the tree's. The core takes `performance.now() + remainingMs` at entry, measures what is
-  left after its store reads, refuses at zero (check 9) and otherwise runs the child under the smaller of its own wall
-  limit and what is left (ADR 0003, l.1202-1207). No frame outlives the tree.
+  which is never later than the tree's. The core takes `performance.now() + remainingMs` at entry, refuses at zero
+  after its store reads (check 9), and measures what is left again just before the runner call, so the child runs
+  under the smaller of its own wall limit and what is left at that moment (ADR 0003, l.1202-1207). No frame outlives the tree.
 - Depth: 8 frames, at depths 0 to 7. A call that would run at depth 8 is refused (l.1217-1218, l.1668). restactd's
   `MAX_DEPTH` is 8, and `OPT/COMP-05` deploys a chain of nine.
 - Fan-out: 16 admitted calls per frame invocation, successes and refusals alike, counted after the declared check, as

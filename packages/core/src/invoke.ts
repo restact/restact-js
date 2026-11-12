@@ -12,11 +12,12 @@ import {
   utf8,
   weak,
 } from "./objects.ts";
+import { concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
 import type { InvokeResult, Principal, VerbHeader, VerbLog, VerbRecord } from "./types.ts";
-import { concreteRoute, type VerbsCtx } from "./verbs.ts";
+import type { VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
 // outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
@@ -72,8 +73,9 @@ export function bestHead(
   let bs: string[] = [];
   for (let k = segs.length; k >= 0 && !best; k--) {
     for (const h of heads) {
+      if (h.name !== name) continue;
       const c = h.pattern === "" ? [] : h.pattern.split("/");
-      if (h.name !== name || c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) {
+      if (c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) {
         continue;
       }
       // Both match the same path, so where they differ one is the literal and the other `{id}`.
@@ -128,17 +130,22 @@ function composeImport(
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
     return { code, message };
   };
-  const graph = rec.declarations.callGraph;
-  // An edge kind other than `action` counts as `function` (ADR 0010 section 1).
-  const edges = new Map<string, string>(
-    Array.isArray(graph)
-      ? graph.flatMap((e: { verb?: unknown; kind?: unknown }) =>
-          typeof e?.verb === "string"
-            ? [[e.verb, e.kind === "action" ? "action" : "function"]]
-            : [],
-        )
-      : [],
-  );
+  // Built on the first call, so a verb that never composes pays nothing for its edges.
+  let edges: Map<string, string> | undefined;
+  const edgesOf = () => {
+    const graph = rec.declarations.callGraph;
+    // An edge kind other than `action` counts as `function` (ADR 0010 section 1).
+    edges ??= new Map(
+      Array.isArray(graph)
+        ? graph.flatMap((e: { verb?: unknown; kind?: unknown }) =>
+            typeof e?.verb === "string"
+              ? [[e.verb, e.kind === "action" ? "action" : "function"] as const]
+              : [],
+          )
+        : [],
+    );
+    return edges;
+  };
   const grants = rec.declarations.grants as { compose?: unknown } | undefined;
   // Withheld before the declared edge: a verb denied compose learns nothing of which routes it declared.
   const check = (target: unknown) => {
@@ -147,9 +154,9 @@ function composeImport(
       throw refuse(403, "forbidden", "the verb is not granted compose");
     // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
     const t = typeof target === "string" ? concreteRoute(target) : undefined;
-    const key = t && `${t.pattern}:${t.name}`;
-    const kind = key === undefined ? undefined : edges.get(key);
-    if (!t || key === undefined || kind === undefined) {
+    const key = t && routeKey(t);
+    const kind = key && edgesOf().get(key);
+    if (!t || !key || !kind) {
       throw refuse(403, "not-declared", "the call is not a declared edge of this verb");
     }
     return { t, key, kind };
@@ -189,13 +196,13 @@ function composeImport(
         input: () => Promise.resolve(bytes),
         ...(sink ? { onLog: sink } : {}),
         at: { depth: at.depth + 1, ancestors: [...at.ancestors, key] },
-        admit(wall) {
-          if (at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH) {
-            return problem(508, "composition-cycle");
-          }
-          const rest = end - performance.now();
-          return rest <= 0 ? problem(504, "timeout") : Math.min(wall, rest);
-        },
+        admit: () =>
+          at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
+            ? problem(508, "composition-cycle")
+            : end <= performance.now()
+              ? problem(504, "timeout")
+              : undefined,
+        until: end,
       });
       if (!(d instanceof Response)) return d.output;
       const b = (await d.json()) as { restact_code: string; detail?: string };
@@ -217,7 +224,9 @@ async function runVerb(
     // A composed call: its place in the tree, and the step after `requires` that refuses a cycle, depth or an
     // exhausted tree and otherwise gives the wall limit to run under.
     at?: Place;
-    admit?: (wall: number) => number | Response;
+    admit?: () => Response | undefined;
+    // The tree's deadline on the `performance.now()` clock; the child's limit is measured from it at the runner call.
+    until?: number;
   },
 ): Promise<Done> {
   const rec = await resolve(ctx, route.pattern, route.name);
@@ -239,15 +248,18 @@ async function runVerb(
   const caps = rec.declarations.capabilities as { maxDurationSeconds?: unknown } | undefined;
   const wall = caps?.maxDurationSeconds;
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
-  const deadlineMs = o.admit?.(own) ?? own;
-  if (deadlineMs instanceof Response) return deadlineMs;
+  const refused = o.admit?.();
+  if (refused) return refused;
   const input = await o.input();
   if (input === null) return problem(413, "payload-too-large");
   const source = utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
+  // Measured last, so no frame outlives the tree (ADR 0010 section 3).
+  const deadlineMs = o.until === undefined ? own : Math.min(own, o.until - performance.now());
+  if (deadlineMs <= 0) return problem(504, "timeout");
 
   const sink = o.onLog ?? ctx.log;
-  const key = `${route.pattern}:${route.name}`;
+  const key = routeKey(route);
   const at = o.at ?? { depth: 0, ancestors: [key] };
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();

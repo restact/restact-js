@@ -43,3 +43,37 @@ export function parseObjectPath(rest: string): ObjectRoute {
     extra: segs.length > at + 2,
   };
 }
+
+const NAME = /^[a-z][A-Za-z0-9]*$/;
+// Accessor and lifecycle-hook names (§grammar). The core serves neither, so no verb may take one.
+const RESERVED = /^(?:get|list|set|create|update|delete|on[A-Z].*)$/;
+
+export function parseRoute(raw: string): { pattern: string; name: string } | undefined {
+  const route = raw.replace(/^\//, "");
+  const i = route.lastIndexOf(":");
+  if (i < 0) return undefined;
+  let pattern = route.slice(0, i);
+  // `a/:x` is `a:x` (ADR 0009 section 7); `a//:x` keeps its empty segment and fails below.
+  if (pattern.length > 1 && pattern.endsWith("/") && !pattern.endsWith("//")) {
+    pattern = pattern.slice(0, -1);
+  }
+  const name = route.slice(i + 1);
+  if (!NAME.test(name) || RESERVED.test(name)) return undefined;
+  for (const seg of pattern === "" ? [] : pattern.split("/")) {
+    // Only the literal {id} is a wildcard.
+    if (seg === "{id}") continue;
+    if (seg === "" || seg === "." || seg === ".." || seg.startsWith("@") || /[:{}]/.test(seg)) {
+      return undefined;
+    }
+  }
+  return { pattern, name };
+}
+
+// A route as a call names it: a concrete object path, so never the literal `{id}` (draft l.542-543).
+export function concreteRoute(raw: string): { pattern: string; name: string } | undefined {
+  const r = parseRoute(raw);
+  return r && !r.pattern.split("/").includes("{id}") ? r : undefined;
+}
+
+// One spelling of a route as text, shared by deploy edges, run-time edge checks and the cycle check.
+export const routeKey = (r: { pattern: string; name: string }) => `${r.pattern}:${r.name}`;

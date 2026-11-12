@@ -14,7 +14,7 @@ pnpm build
 pnpm test
 ```
 
-Run all five before you ask for review.
+Run all five before you ask for review. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
 
 ## Pull requests
 

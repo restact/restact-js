@@ -43,8 +43,8 @@ export const EXPECTED: Expected[] = [
   ),
   ...fail("#58", "AUTHZ/NONREADER-PRECONDITION"),
   // These two stay: a SHOULD the core meets a different way, and a behaviour §taxonomy leaves to the server.
-  { id: "CORE/LIM-02", outcome: "WARN", issue: "#33" },
-  { id: "REC/IDEM-01", outcome: "WARN", issue: "#33" },
+  { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
+  { id: "REC/IDEM-01", outcome: "WARN", issue: R },
 ];
 
 export const REQUIRED_FEATURES: string[] = [

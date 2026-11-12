@@ -5,7 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { Hono } from "hono";
 import { bearerProvider } from "../../../core/src/bearer.ts";
-import { type Core, createCore, memoryStore } from "../../../core/src/index.ts";
+import { createCore, memoryStore } from "../../../core/src/index.ts";
 import { createPool } from "../../../runner/src/node/index.ts";
 import { restact } from "../../src/index.ts";
 import { listen } from "../harness.ts";
@@ -38,7 +38,6 @@ export type Server = {
   baseUrl: string;
   secret: Uint8Array;
   tokens: Tokens;
-  core: Core;
   close(): Promise<void>;
 };
 
@@ -259,7 +258,6 @@ export const startServer = async (): Promise<Server> => {
     baseUrl: `${srv.origin}${BASE}`,
     secret,
     tokens: await mintTokens(secret),
-    core,
     close: async () => {
       await srv.close();
       await pool.close();

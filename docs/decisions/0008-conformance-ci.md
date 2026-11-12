@@ -103,7 +103,7 @@ skipped, and once #27 lands the runner's own fixtures run.
 
 Revisit when:
 
-- restactd#485 ships: pin the release asset.
+- restactd#485 ships: pin the release asset (#59).
 - #27 lands: the run uses the runner's own setup and the wasm fixtures, and whether the ports stay as a second
   run over the JavaScript runner is decided then.
 - restactd#1239 is fixed and re-pinned (#17): `CORE/LIM-01` leaves the list.
@@ -114,7 +114,7 @@ Revisit when:
 
 Nathan ruled on 2026-11-12 that #33 goes ahead before restactd#485 ships a release. CI builds
 `restact-conformance` with cargo from a pinned restactd commit, the exception the Decision above names, and
-switches to the pinned release asset checked by sha256 once the release exists. The harness serves the core
+switches to the pinned release asset checked by sha256 once the release exists (#59). The harness serves the core
 through `@restact/hono` (#57). This section decides the stopgap, the harness, the job and the expected reds.
 Section references are to `draft-byrd-restact-protocol-00.md` at stackumi/restact 254f20b. Check ids and outcomes
 are those of `restact-conformance --profile core` at restactd 3f510bd, from a run against the core on 2026-11-12.
@@ -230,9 +230,10 @@ closed by stackumi/restact#104 and name no check: the ports leave out `fuel`, an
 - Until stackumi/restactd#1446: `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`,
   `OPT/ETAG-POLICY-01`, `OPT/TYPED-03`, `OPT/DATAPLANE-04` and `DISCOVERY/VARY`.
 - Until #58: `AUTHZ/NONREADER-PRECONDITION`.
-- WARN, a `SHOULD`: `CORE/LIM-02`, since a runaway loop meets the 2 s deadline (`504`) long before the runner's
-  tick cap (`429`).
-- WARN: `REC/IDEM-01`, since the core does not honour `Idempotency-Key`, which §taxonomy leaves to the server.
+- WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899), since a runaway loop meets the 2 s deadline (`504`) long before
+  the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire first.
+- WARN: `REC/IDEM-01` (stackumi/restactd#1446), since the core does not honour `Idempotency-Key`, which §taxonomy
+  leaves to the server.
 
 That is 29 entries, 27 FAIL and 2 WARN, the reds of the 2026-11-12 run. Each entry in `expected.ts` names the issue
 that clears it, by number once filed.
@@ -264,9 +265,9 @@ check:
   and does not oblige it; the core, which has no lifecycle hooks, refuses the name for every kind. If restactd
   reads §grammar as a duty to accept, that is a question for stackumi/restact.
 - `DISCOVERY/VARY` fails a server that marks the anonymous discovery document `Cache-Control: private`.
-  §discovery requires `private` for a response computed for an authenticated caller and forbids it for none. The
-  core marks every discovery response `private`, while `packages/core/README.md` says it marks only an
-  authenticated caller's.
+  §discovery requires `private` for a response computed for an authenticated caller and does not require it for an
+  anonymous one. The core marks every discovery response `private`, which is conformant; #58 tracks the
+  `packages/core/README.md` wording.
 
 A MUST the core misses, filed as #58:
 
@@ -289,6 +290,7 @@ answer and the checks wait on restactd rather than the core copying the referenc
 - `runs-on: ubuntu-latest`, `timeout-minutes: 10`.
 - Node from `mise.toml` only (22.23.4). The run checks protocol behaviour; the Node 22 and 24 split stays with
   the unit tests (ADR 0001).
+- A fork PR has no secret, so the restactd checkout fails and the job fails closed.
 - GitHub passes no Actions secret to a run Dependabot triggers, so the restactd checkout fails on Dependabot PRs
   unless the token is also stored as a Dependabot secret. It is stored as both (Nathan, 2026-11-12); it reaches
   only the checkout step.
@@ -303,6 +305,9 @@ answer and the checks wait on restactd rather than the core copying the referenc
   secret in its environment. A malicious restactd commit reaches CI only through a reviewed bump of `RESTACTD_REF`.
   A commit id names the source as exactly as a sha256 names an asset, but the bytes are built here rather than
   the ones restactd tested, the cost the Decision above accepts until the release.
+- A Dependabot bump of `actions/checkout` runs the checkout step with the token before anyone reviews it, once
+  the 3-day cooldown has passed. The token reads restactd and writes nowhere, so the exposure is read access to a
+  private repository for a reviewed-later action version.
 - The binary deploys JavaScript verbs of its own through the core. They run on the pool with the authority of the
   token that called them and no environment, files or network (ADR 0001, ADR 0003), like any untrusted verb. Its
   requests and object values reach only the core, which treats them as any caller's, so a hostile check gains no
@@ -333,8 +338,8 @@ answer and the checks wait on restactd rather than the core copying the referenc
 
 Revisit when, besides the list above:
 
-- stackumi/restactd#1445 (a nightly prerelease) or #485 ships: the checkout and build give way to the pinned
-  asset and its sha256, `RESTACTD_DIR` to `RESTACT_CONFORMANCE_BIN`, and the placeholders are deleted.
+- stackumi/restactd#1445 (a nightly prerelease) or #485 ships: #59 switches the job. The checkout and build give
+  way to the pinned asset and its sha256, `RESTACTD_DIR` to `RESTACT_CONFORMANCE_BIN`, and the placeholders are deleted.
 - stackumi/restactd#1446 is fixed: bump `RESTACTD_REF` and drop its entries.
 - The binary prints JSON: parse it instead of the table.
 

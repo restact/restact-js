@@ -2,10 +2,10 @@
 // None needs the restactd binary or the network; the server tests run the real pool on 127.0.0.1:0.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { bearerProvider } from "../../core/src/bearer.ts";
 import { EXPECTED, type Expected, REQUIRED_FEATURES } from "./conformance/expected.ts";
 import {
@@ -102,10 +102,26 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.ok(run(table([line("PASS", "A/1")]), { code: 0, signal: null }).length > 0);
   });
 
-  test("2: a summary whose counts differ from the lines is an error", () => {
-    const text = table([line("PASS", "A/1")], "2 passed, 0 failed, 0 warned, 0 skipped");
-    assert.ok(run(text, { code: 0, signal: null }).length > 0);
-  });
+  // One line of each outcome, so a summary that is off in any single count differs from the lines.
+  for (const [i, bad] of [
+    "2 passed, 1 failed, 1 warned, 1 skipped",
+    "1 passed, 2 failed, 1 warned, 1 skipped",
+    "1 passed, 1 failed, 2 warned, 1 skipped",
+    "1 passed, 1 failed, 1 warned, 2 skipped",
+  ].entries()) {
+    test(`2: a summary whose ${["passed", "failed", "warned", "skipped"][i]} count differs from the lines is an error`, () => {
+      const lines = [
+        line("PASS", "A/1"),
+        line("FAIL", "A/2"),
+        line("WARN", "A/3"),
+        line("SKIP", "A/4"),
+      ];
+      const e = [exp("A/2"), exp("A/3", "WARN")];
+      const exit = { code: 1, signal: null };
+      assert.deepEqual(run(table(lines, "1 passed, 1 failed, 1 warned, 1 skipped"), exit, e), []);
+      assert.match(run(table(lines, bad), exit, e).join("\n"), /summary/);
+    });
+  }
 
   test("2: an id printed twice is an error naming it", () => {
     const text = table(
@@ -354,8 +370,13 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(env.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_ALICE);
   });
 
+  const temps: string[] = [];
+  after(() => {
+    for (const d of temps) rmSync(d, { recursive: true, force: true });
+  });
   const fakeCheckout = (bin: boolean, counter: boolean) => {
     const d = mkdtempSync(join(tmpdir(), "restactd-"));
+    temps.push(d);
     mkdirSync(join(d, "target/debug"), { recursive: true });
     mkdirSync(join(d, "site/examples"), { recursive: true });
     if (bin) writeFileSync(join(d, "target/debug/restact-conformance"), "");
@@ -371,7 +392,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   test("13: a relative directory stops the harness with a message", () => {
-    assert.throws(() => checkInputs("restactd"), /RESTACTD_DIR|absolute/);
+    assert.throws(() => checkInputs("restactd"), /absolute/);
   });
 
   test("13: a checkout without the binary stops it, naming the path", () => {
@@ -392,10 +413,83 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     });
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /RESTACTD_DIR/);
+    assert.match(r.stderr, /absolute/);
+  });
+
+  // main.ts against a stand-in for the binary: a shell script at the path the harness expects.
+  const runMain = (script: string, mode = 0o755) => {
+    const d = fakeCheckout(true, true);
+    const bin = join(d, "target/debug/restact-conformance");
+    writeFileSync(bin, `#!/bin/sh\n${script}\n`);
+    chmodSync(bin, mode);
+    return spawnSync(process.execPath, [`${here}conformance/main.ts`], {
+      // SECRET_PARENT: a stand-in for anything in the parent's environment that must not reach the binary.
+      env: {
+        PATH: process.env.PATH,
+        TMPDIR: process.env.TMPDIR,
+        RESTACTD_DIR: d,
+        SECRET_PARENT: "1",
+      },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+  };
+  const pinnedFile = `${here}conformance/pinned-run.txt`;
+
+  test("13: main.ts exits 0 when the binary's run is exactly the expected one", () => {
+    const r = runMain(`cat '${pinnedFile}'; exit 1`);
+    assert.equal(r.status, 0, r.stdout.slice(-500) + r.stderr);
+    assert.match(r.stdout, /conformance: as expected/);
+  });
+
+  test("13: main.ts exits non-zero when the run has problems, such as a binary that crashed", () => {
+    const head = pinned.split("\n").slice(0, 40).join("\n");
+    const r = runMain(`printf '%s\\n' '${head.replaceAll("'", "'\\''")}'; exit 101`);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /conformance:/);
+  });
+
+  test("13: main.ts exits non-zero when the binary cannot be spawned", () => {
+    const r = runMain("exit 0", 0o644);
+    assert.notEqual(r.status, 0);
+  });
+
+  test("13: main.ts reads the table from stdout only", () => {
+    const r = runMain(`cat '${pinnedFile}' >&2; exit 1`);
+    assert.notEqual(r.status, 0);
+  });
+
+  test("13: main.ts gives the binary exactly the harness's environment, not the parent's", () => {
+    const r = runMain("env");
+    const keys = r.stdout
+      .split("\n")
+      .map((l) => /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(l)?.[1])
+      .filter((k): k is string => !!k && !["PWD", "SHLVL", "_"].includes(k))
+      .sort();
+    assert.deepEqual(
+      keys,
+      [
+        "PATH",
+        "RESTACT_BASE_URL",
+        "RESTACT_CONFORMANCE_NO_SETUP",
+        "RESTACT_CONFORMANCE_REQUIRE_FEATURES",
+        "RESTACT_CONFORMANCE_TIMING",
+        "RESTACT_FIX_COUNTER",
+        "RESTACT_FIX_DEMO",
+        "RESTACT_FIX_NET",
+        "RESTACT_FIX_WC",
+        "RESTACT_TOKEN_ALICE",
+        "RESTACT_TOKEN_BOB",
+        "RESTACT_TOKEN_DELEGATED_AUD",
+        "RESTACT_TOKEN_GROUPS",
+        "RESTACT_CONFORMANCE_TOKEN",
+      ].sort(),
+    );
   });
 
   test("14: each placeholder exists, begins with \\0asm and is the 8-byte component preamble", async () => {
     const d = mkdtempSync(join(tmpdir(), "placeholders-"));
+    temps.push(d);
     const paths = await writePlaceholders(d);
     for (const p of [paths.demo, paths.wc, paths.net]) {
       const b = readFileSync(p);

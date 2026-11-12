@@ -13,6 +13,9 @@
   "dependencies": {
     "jose": "6.2.15"
   },
+  "devDependencies": {
+    "@restact/runner": "workspace:*"
+  },
   "files": [
     "dist"
   ],

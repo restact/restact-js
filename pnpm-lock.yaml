@@ -181,6 +181,10 @@ importers:
       jose:
         specifier: 6.2.15
         version: 6.2.15
+    devDependencies:
+      '@restact/runner':
+        specifier: workspace:*
+        version: link:../runner
 
   packages/runner:
     devDependencies:

@@ -125,8 +125,8 @@ are those of `restact-conformance --profile core` at restactd 3f510bd, from a ru
   in the workflow `env` of `.github/workflows/ci.yml`. At that commit the binary sends a function's
   input in `?input=`, where older commits sent it as `GET` content, which the core refuses as §taxonomy allows,
   and it expects `504` for a verb's timeout (restactd#1149). A bump is a PR that changes `RESTACTD_REF` and, in
-  the same PR, the expected-red list as the run reports it. It is bumped by hand when a restactd fix the list
-  waits on lands; nothing bumps it automatically.
+  the same PR, the expected-red list and `EXPECTED_PASSES` as the run reports them. It is bumped by hand when a
+  restactd fix the list waits on lands; nothing bumps it automatically.
 - The crate is `restact-conformance` (`conformance/`), which declares no features, built with
   `cargo build --locked -p restact-conformance` in the debug profile, as restactd's `scripts/conformance-test.sh`
   builds it. `--locked` holds every crate to restactd's `Cargo.lock` at the pin.
@@ -301,7 +301,8 @@ answer and the checks wait on restactd rather than the core copying the referenc
   harness's 5-minute limit on the binary ends a hung check first.
 - Node from `mise.toml` only (22.23.4). The run checks protocol behaviour; the Node 22 and 24 split stays with
   the unit tests (ADR 0001).
-- A fork PR has no secret, so the restactd checkout fails and the job fails closed.
+- A fork PR has no secret, so `restactd-source` fails at its checkout and `conformance` is skipped. GitHub counts a
+  skipped job as passing a required check, so a branch rule must require both jobs, never `conformance` alone.
 - GitHub passes no Actions secret to a run Dependabot triggers, so the restactd checkout fails on Dependabot PRs
   unless the token is also stored as a Dependabot secret. It is stored as both (Nathan, 2026-11-12); it reaches
   only the `restactd-source` job.
@@ -359,8 +360,10 @@ Revisit when, besides the list above:
 - stackumi/restactd#1446 is fixed: bump `RESTACTD_REF` and drop its entries.
 - The binary prints JSON: parse it instead of the table.
 - `CORE/LIM-02` leaves the WARN list when #17 closes.
-- This repository becomes public: the `restactd-source` artifact would then expose restactd's source to anyone for a
-  day. Drop the artifact hand-off with the token, as above.
+- This repository becomes public while restactd is private: the `restactd-source` artifact would then expose
+  restactd's source to anyone for a day, so the hand-off stops first, by moving to the release asset (#59).
+- The jobs move to self-hosted runners (ADR 0001's `runs-on` change): the isolation rests on each job having a runner
+  of its own, so those runners must be ephemeral and take one job each.
 
 ### Tests for the harness
 
@@ -412,7 +415,7 @@ Pass count and `main.ts`, run against a stand-in binary (a shell script at the p
     into a SKIP.
 19. `main.ts` exits 0 on the pinned table and non-zero when the run has problems, the binary cannot be spawned or the
     table arrives on stderr; it passes the binary's stderr through, leaves its temporary directory empty, and exits 2
-    with a message, no stack, for a `RESTACTD_DIR` without the binary. The five spawned runs cost a process each;
+    with a message, no stack, for a `RESTACTD_DIR` without the binary. The eight spawned runs cost a process each;
     running them in-process is not worth the rework.
 
 ### Command sequence

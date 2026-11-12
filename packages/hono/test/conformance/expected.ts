@@ -47,7 +47,8 @@ export const EXPECTED: Expected[] = [
   { id: "REC/IDEM-01", outcome: "WARN", issue: R },
 ];
 
-// PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the list.
+// PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
+// list.
 export const EXPECTED_PASSES = 62;
 
 export const REQUIRED_FEATURES: string[] = [

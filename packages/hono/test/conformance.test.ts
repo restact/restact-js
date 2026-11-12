@@ -142,7 +142,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.match(run(text, { code: 0, signal: null }).join("\n"), /A\/1/);
   });
 
-  test("2: fewer or more passes than expected is an error, so the count moves with the list", () => {
+  test("18: fewer or more passes than expected is an error, so the count moves with the list", () => {
     const text = table([line("PASS", "A/1")], "1 passed, 0 failed, 0 warned, 0 skipped");
     const exit = { code: 0, signal: null };
     assert.deepEqual(judge(parseOutput(text), exit, [], 1), []);
@@ -479,7 +479,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.notEqual(r.status, 0);
   });
 
-  test("13: stderr reaches the user and fixtures are removed afterwards", () => {
+  test("19: stderr reaches the user and fixtures are removed afterwards", () => {
     const tmp = mkdtempSync(join(tmpdir(), "restact-tmp-"));
     const r = runMain(`echo marker >&2; exit 0`, 0o755, tmp);
     assert.match(r.stderr, /marker/);
@@ -487,7 +487,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  test("13: main.ts exits 2 with a message when RESTACTD_DIR has no binary", () => {
+  test("19: main.ts exits 2 with a message when RESTACTD_DIR has no binary", () => {
     const d = fakeCheckout(false, true);
     const r = spawnSync(process.execPath, [`${here}conformance/main.ts`], {
       env: { PATH: process.env.PATH, RESTACTD_DIR: d },

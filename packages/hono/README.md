@@ -25,10 +25,11 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
 - The handler refuses with `400` `invalid-input` a `Host` that is not exactly one `uri-host [ ":" port ]`
   (RFC 9112 §3.2), including the `, `-joined value `@hono/node-server` makes from repeated `Host` lines. It does so
   before the principal provider runs. A request with no `Host` field is passed on.
-- `core.fetch` receives `c.req.raw` unread, the Hono context as `host`, and the raw request target as `target`.
+- `core.fetch` receives `c.req.raw` unread, the Hono context as `host`, and the request target as `target`.
   `@hono/node-server` gives the target (its incoming `url`), so the core sees dot segments that URL parsing removes.
-  Elsewhere the target is the `Request`'s own `url`. Deno hands that over unparsed, so the core still refuses a dot
-  segment there; where the runtime parsed it, it has none left.
+  Elsewhere the target is the `Request`'s own `url`. Deno and workerd hand that over unparsed, so the core still
+  refuses a dot segment there. Where the runtime parsed the URL first, the core serves the path as the runtime
+  normalized it.
 - `@hono/node-server` answers an empty `400` for a single malformed `Host` before the adapter runs. A `Host` it lets
   through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
 

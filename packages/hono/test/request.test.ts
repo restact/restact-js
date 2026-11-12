@@ -4,8 +4,9 @@ import type { Context } from "hono";
 import { restact } from "../src/index.ts";
 import { BASE, rig } from "./harness.ts";
 
-// ADR 0004 (Nathan, 2026-11-12): with no raw target from @hono/node-server, the target is the Request's own url. Where
-// the runtime parsed it (workerd, Node's Request) it has no dot segments left; where it did not (Deno) the core sees them.
+// ADR 0004 (Nathan, 2026-11-12): with no raw target from @hono/node-server, the target is the Request's own url.
+// Where the runtime parsed it (Node's Request) it has no dot segments left; where it did not (Deno, workerd) the core
+// sees them.
 describe("restact(core) through app.request(), no Node server", () => {
   it("passes the request url as the target and answers discovery", async () => {
     const r = rig();

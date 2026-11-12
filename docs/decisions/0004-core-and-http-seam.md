@@ -41,10 +41,10 @@ included, so the `Request` alone cannot show the core a path §grammar refuses. 
 the Host check and before the base path. A `\` separates segments as `/` does, and tab, CR and LF are removed first, as
 URL parsing does for `http` and `https`. A target that is neither a string nor `null` is a `500`. An adapter on Node
 passes the target it has (`req.originalUrl` on Express, the incoming `url` on `@hono/node-server`). Elsewhere the Hono
-adapter passes the `Request`'s own `url` (Nathan, 2026-11-12): Deno hands that over as received, dot segments included,
-so the core refuses them there too, and on a runtime that parsed it (workerd) it has none left and the core serves the
-normalized path, which is the only path that server ever sees; stackumi/restact#115 asks the spec to say so. `null`
-stays for a caller of `core.fetch` with no target at all.
+adapter passes the `Request`'s own `url` (Nathan, 2026-11-12). Deno and workerd hand that over as received, dot
+segments included, so the core refuses them there too. Where the runtime parsed it first (Node's `Request`, a platform
+that normalizes before the application) it has none left, and the core serves the path as the platform normalized it,
+which §grammar exempts (stackumi/restact#115). `null` is for a caller of `core.fetch` with no target at all.
 
 The Express `Request`:
 

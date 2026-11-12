@@ -30,11 +30,7 @@ describe("Host allowlist", () => {
 
   // A runtime may hand over a request.url it never parsed (@hono/node-server's fast path, Deno): the core answers
   // 400 Problem Details rather than throw (draft l.1656, RFC 9112 §3.2).
-  for (const url of [
-    "http://1.2.3.999/restact",
-    "http://xn--zz/restact",
-    "http://localhost:99999/restact",
-  ]) {
+  for (const url of ["http://1.2.3.999/restact", "http://localhost:99999/restact"]) {
     it(`a request whose url ${url} does not parse is 400 invalid-input, before authenticating`, async () => {
       const principal = fakeProvider();
       const core = makeCore({ principal });

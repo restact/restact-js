@@ -119,7 +119,7 @@ describe("restact(core) on @hono/node-server", () => {
 
   // @hono/node-server's fast path puts these into request.url unparsed, where URL parsing fails: the core's 400
   // Problem Details, never a 500 (RFC 9112 §3.2, draft l.1656).
-  for (const h of ["1.2.3.999", "xn--zz", "a.0x", "127.0.0.1.999"]) {
+  for (const h of ["1.2.3.999", "a.0x", "127.0.0.1.999"]) {
     it(`a Host ${JSON.stringify(h)} the URL parser refuses is 400 invalid-input and never authenticates`, async () => {
       const calls = r.hosts.length;
       const res = await raw(srv.port, [

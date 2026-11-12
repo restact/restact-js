@@ -118,7 +118,7 @@ describe("a runaway verb ends in a structured 504 (l.1163-1165) and the host ans
       const t0 = performance.now();
       const res = await r.call("POST", "/a:spin", { as: "alice", body: "x" });
       clearInterval(t);
-      await verbProblem(res, 504, "timeout");
+      await verbProblem(res, 504, "timeout", ":spin");
       assert.ok(performance.now() - t0 < 10_000, "ended near the deadline");
       assert.ok(ticks >= 3, `the event loop ran ${ticks} ticks during the loop`);
       assert.equal(await (await r.call("POST", "/a:ok", { as: "alice", body: "x" })).text(), "up");
@@ -135,7 +135,7 @@ describe("a runaway verb ends in a structured 504 (l.1163-1165) and the host ans
       await put(r, "a:spin", { src: verb("for (;;) Date.now()"), query: "wall_ms=300" });
       await put(r, "a:ok", { src: verb("return 'up'") });
       const res = await r.call("POST", "/a:spin", { as: "alice", body: "x" });
-      await verbProblem(res, 504, "timeout");
+      await verbProblem(res, 504, "timeout", ":spin");
       assert.equal(await (await r.call("POST", "/a:ok", { as: "alice", body: "x" })).text(), "up");
     } finally {
       await runner.close();

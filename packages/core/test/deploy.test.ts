@@ -390,7 +390,7 @@ describe("POST /v1/modules: requires (draft Required features)", () => {
     assert.match(String((b as { detail?: string }).detail), /x-no-such-feature/);
   });
 
-  it("refuses composition 501 while it is unadvertised (plan §3, until T5)", async () => {
+  it("refuses composition 501 where it is unadvertised: the default stub runner has no asyncImports or preempts (ADR 0010 section 7)", async () => {
     const r = rig();
     await refused(
       r,
@@ -417,9 +417,9 @@ describe("POST /v1/modules: requires (draft Required features)", () => {
   });
 });
 
-describe("POST /v1/modules: the call graph (composition is unadvertised until T5)", () => {
+describe("POST /v1/modules: the call graph where composition is unadvertised (ADR 0010 section 1; the advertised case is composeDeploy.test.ts)", () => {
   // `calls` is a declaration this server does not implement: an unrecognized parameter, draft l.970-979
-  // and ADR 0005 l.199, so 400 invalid-input. Only an unadvertised `requires` token is 501.
+  // and ADR 0010 section 1, so 400 invalid-input. Only an unadvertised `requires` token is 501.
   for (const [name, query] of [
     ["a non-empty value", "calls=pets%2Ffido:speak"],
     ["an empty value", "calls="],

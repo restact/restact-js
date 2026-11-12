@@ -23,8 +23,9 @@ export function restact(core: Core<Context>): (c: Context) => Promise<Response> 
     // No Host field (app.request(), HTTP/2) passes to the core; a present but malformed one is refused before the
     // principal.
     if (host !== null && !HOST.test(host)) return Promise.resolve(invalidHost());
-    // @hono/node-server's raw request target; other runtimes have none.
+    // @hono/node-server's raw request target; elsewhere the Request's own url, which Deno hands over unparsed, so the
+    // core still sees a dot segment there (ADR 0004).
     const target = (c.env as { incoming?: { url?: unknown } } | undefined)?.incoming?.url;
-    return core.fetch(c.req.raw, c, typeof target === "string" ? target : null);
+    return core.fetch(c.req.raw, c, typeof target === "string" ? target : c.req.raw.url);
   };
 }

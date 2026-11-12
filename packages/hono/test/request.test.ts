@@ -1,22 +1,35 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { Context } from "hono";
+import { restact } from "../src/index.ts";
 import { BASE, rig } from "./harness.ts";
 
-// ADR 0004: a runtime that only hands the application a parsed Request (workerd, Deno) passes target null.
+// ADR 0004 (Nathan, 2026-11-12): with no raw target from @hono/node-server, the target is the Request's own url. Where
+// the runtime parsed it (workerd, Node's Request) it has no dot segments left; where it did not (Deno) the core sees them.
 describe("restact(core) through app.request(), no Node server", () => {
-  it("passes a null target and answers discovery", async () => {
+  it("passes the request url as the target and answers discovery", async () => {
     const r = rig();
-    const res = await r.app.request(`${BASE}/.well-known/restact`);
+    const res = await r.app.request(`http://localhost${BASE}/.well-known/restact`);
     assert.equal(res.status, 200);
     assert.equal(r.fetched.length, 1, "the request reached core.fetch");
-    assert.equal(r.fetched[0]?.target, null);
+    assert.equal(r.fetched[0]?.target, `http://localhost${BASE}/.well-known/restact`);
   });
 
-  it("serves the normalized path, since that is all this runtime sees", async () => {
+  it("serves the normalized path where the runtime parsed the url", async () => {
     const r = rig();
-    const res = await r.app.request(`${BASE}/x/%2e%2e/.well-known/restact`);
+    const res = await r.app.request(`http://localhost${BASE}/x/%2e%2e/.well-known/restact`);
     assert.equal(res.status, 200);
-    assert.equal(r.fetched[0]?.target, null);
+  });
+
+  // Deno hands over request.url as received (probed on Deno 2.9.7); a Request built here cannot, so the handler is
+  // called with a context whose raw request carries an unparsed url.
+  it("refuses a dot segment in a url the runtime did not parse, 400 invalid-input", async () => {
+    const r = rig();
+    const url = `http://localhost${BASE}/v1/a/../b`;
+    const raw = { url, method: "GET", headers: new Headers({ host: "localhost" }) } as Request;
+    const res = await restact(r.real)({ req: { raw }, env: {} } as unknown as Context);
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as { restact_code?: string }).restact_code, "invalid-input");
   });
 
   it("round-trips an object PUT then GET", async () => {
@@ -32,7 +45,7 @@ describe("restact(core) through app.request(), no Node server", () => {
     assert.equal(((await got.json()) as { name?: string }).name, "Fido");
     assert.deepEqual(
       r.fetched.map((f) => f.target),
-      [null, null],
+      [`http://localhost${BASE}/v1/pets/fido`, `http://localhost${BASE}/v1/pets/fido`],
     );
   });
 

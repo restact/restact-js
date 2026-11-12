@@ -27,11 +27,12 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
   before the principal provider runs. A request with no `Host` field is passed on.
 - `core.fetch` receives `c.req.raw` unread, the Hono context as `host`, and the raw request target as `target`.
   `@hono/node-server` gives the target (its incoming `url`), so the core sees dot segments that URL parsing removes.
-  Other runtimes have none and pass `null`.
+  Elsewhere the target is the `Request`'s own `url`. Deno hands that over unparsed, so the core still refuses a dot
+  segment there; where the runtime parsed it, it has none left.
 - `@hono/node-server` answers an empty `400` for a single malformed `Host` before the adapter runs. A `Host` it lets
   through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
 
 ## Runtimes
 
 The adapter has no `node:` import. It runs on Node through `@hono/node-server`, and on Deno, Bun and workerd, where
-the target is `null`. `hono` is a peer dependency.
+the target is the request's `url`. `hono` and `@restact/core` are peer dependencies.

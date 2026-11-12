@@ -108,17 +108,35 @@ export async function resolve(
   }
 }
 
+// Where an invocation sits in its tree: its depth and the routes from the root to it (ADR 0010 section 3).
+type Place = { depth: number; ancestors: readonly string[] };
+// Tree limits are constants with no option (ADR 0010 section 3).
+const MAX_DEPTH = 8;
+const MAX_FANOUT = 16;
+
 // The compose import of one invocation (ADR 0010 section 4). Every refusal it throws is recorded as the answer the
 // frame's boundary gives it: the runner marks the pair `minted`, and `settle` alone would make it `500`.
-function composeImport(ctx: VerbsCtx, rec: VerbRecord, record: Map<string, Settled>) {
+function composeImport(
+  ctx: VerbsCtx,
+  rec: VerbRecord,
+  record: Map<string, Settled>,
+  at: Place,
+  p: Principal,
+  sink: VerbLog | undefined,
+) {
   const refuse = (status: number, code: string, message: string) => {
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
     return { code, message };
   };
   const graph = rec.declarations.callGraph;
-  const edges = new Set(
+  // An edge kind other than `action` counts as `function` (ADR 0010 section 1).
+  const edges = new Map<string, string>(
     Array.isArray(graph)
-      ? graph.flatMap((e: { verb?: unknown }) => (typeof e?.verb === "string" ? [e.verb] : []))
+      ? graph.flatMap((e: { verb?: unknown; kind?: unknown }) =>
+          typeof e?.verb === "string"
+            ? [[e.verb, e.kind === "action" ? "action" : "function"]]
+            : [],
+        )
       : [],
   );
   const grants = rec.declarations.grants as { compose?: unknown } | undefined;
@@ -128,10 +146,12 @@ function composeImport(ctx: VerbsCtx, rec: VerbRecord, record: Map<string, Settl
       throw refuse(403, "forbidden", "the verb is not granted compose");
     // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
     const t = typeof target === "string" ? concreteRoute(target) : undefined;
-    if (!t || !edges.has(`${t.pattern}:${t.name}`)) {
+    const key = t && `${t.pattern}:${t.name}`;
+    const kind = key === undefined ? undefined : edges.get(key);
+    if (!t || key === undefined || kind === undefined) {
       throw refuse(403, "not-declared", "the call is not a declared edge of this verb");
     }
-    return t;
+    return { t, key, kind };
   };
   const unsupported = () => refuse(501, "unsupported-feature", "composition is not available here");
   // In process the import is synchronous and never runs a child (ADR 0010 section 6).
@@ -143,10 +163,41 @@ function composeImport(ctx: VerbsCtx, rec: VerbRecord, record: Map<string, Settl
       },
     };
   }
+  let admitted = 0;
+  const parentIsFn = rec.declarations.kind === "function";
   return {
-    async invoke(target: unknown): Promise<Uint8Array> {
-      check(target);
-      throw unsupported();
+    async invoke(target: unknown, input: unknown, call: unknown): Promise<Uint8Array> {
+      const { t, key, kind } = check(target);
+      const entry = performance.now();
+      if (++admitted > MAX_FANOUT) {
+        throw refuse(508, "composition-cycle", "the frame made too many composed calls");
+      }
+      const bytes = input instanceof Uint8Array ? input : new Uint8Array();
+      if (bytes.length > MAX_INPUT) {
+        throw refuse(413, "payload-too-large", "the composed call's input is too large");
+      }
+      // The import carries the time left on the parent's own deadline; anything else is no time at all.
+      const left = (call as { remainingMs?: unknown } | null)?.remainingMs;
+      const end = entry + (typeof left === "number" && Number.isFinite(left) ? left : 0);
+      const d = await runVerb(ctx, t, p, {
+        check: (c) =>
+          c.declarations.kind !== "function" && (parentIsFn || kind !== "action")
+            ? problem(403, "forbidden-side-effect")
+            : undefined,
+        input: () => Promise.resolve(bytes),
+        ...(sink ? { onLog: sink } : {}),
+        at: { depth: at.depth + 1, ancestors: [...at.ancestors, key] },
+        admit(wall) {
+          if (at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH) {
+            return problem(508, "composition-cycle");
+          }
+          const rest = end - performance.now();
+          return rest <= 0 ? problem(504, "timeout") : Math.min(wall, rest);
+        },
+      });
+      if (!(d instanceof Response)) return d.output;
+      const b = (await d.json()) as { restact_code: string; detail?: string };
+      throw refuse(d.status, b.restact_code, b.detail ?? b.restact_code);
     },
   };
 }
@@ -161,6 +212,10 @@ async function runVerb(
     check?: (rec: VerbRecord) => Response | undefined;
     input: () => Promise<Uint8Array | null>;
     onLog?: VerbLog;
+    // A composed call: its place in the tree, and the step after `requires` that refuses a cycle, depth or an
+    // exhausted tree and otherwise gives the wall limit to run under.
+    at?: Place;
+    admit?: (wall: number) => number | Response;
   },
 ): Promise<Done> {
   const rec = await resolve(ctx, route.pattern, route.name);
@@ -179,23 +234,26 @@ async function runVerb(
   if (Array.isArray(req) && req.some((t) => !ctx.features.includes(t as string))) {
     return problem(501, "unsupported-feature");
   }
+  const caps = rec.declarations.capabilities as { maxDurationSeconds?: unknown } | undefined;
+  const wall = caps?.maxDurationSeconds;
+  const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
+  const deadlineMs = o.admit?.(own) ?? own;
+  if (deadlineMs instanceof Response) return deadlineMs;
   const input = await o.input();
   if (input === null) return problem(413, "payload-too-large");
   const source = utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
 
-  const caps = rec.declarations.capabilities as { maxDurationSeconds?: unknown } | undefined;
-  const wall = caps?.maxDurationSeconds;
-  const deadlineMs =
-    typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const sink = o.onLog ?? ctx.log;
-  const frame = { route: logSafe(`${route.pattern}:${route.name}`), depth: 0 };
+  const key = `${route.pattern}:${route.name}`;
+  const at = o.at ?? { depth: 0, ancestors: [key] };
+  const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   try {
     out = await ctx.runner.invoke(source, input, {
       deadlineMs,
-      imports: { compose: composeImport(ctx, rec, record) },
+      imports: { compose: composeImport(ctx, rec, record, at, p, sink) },
       // A throwing log sink must not fail the verb.
       ...(sink
         ? {
@@ -218,6 +276,8 @@ async function runVerb(
       ? (e.minted === true && record.get(JSON.stringify([e.code, e.message]))) ||
         settle({ code: e.code, message: e.message, minted: e.minted === true })
       : settle({ code: "host-error", message: "", minted: true });
+  // Only a child refusing the anonymous principal reaches a root as 401, and it carries the challenge.
+  if (s.status === 401) return refuseAnon(ctx, p) ?? problem(401, s.code, {}, { detail: s.detail });
   return problem(s.status, s.code, {}, { detail: s.detail });
 }
 

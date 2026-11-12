@@ -200,6 +200,24 @@ checked after every other `400`, `415` and `501`. Replacing the code keeps the g
 `compose=deny` withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`,
 checked before the declared edge. A call to a route that is not a declared edge is `403` `not-declared`.
 
+A composed call runs the child as the tree's principal, through the same path as a root and on the same runner. A call
+is refused in this order, each with a fixed message that never echoes the target: not a declared edge `403`
+`not-declared`; the frame's 17th admitted call `508` `composition-cycle`; input over 12 MiB `413`; target not found
+`404` (a store failure `503`); a function composing an action, or an action over a `function` edge reaching an action,
+`403` `forbidden-side-effect`; no `execute` on the child `403` (`401` with the challenge when anonymous); an
+unadvertised `requires` token `501`; the target already on the call chain, or a child at depth 8, `508`
+`composition-cycle`; no time left `504` `timeout`. The limits are 8 frames (depths 0 to 7) and 16 admitted calls per
+frame, fixed in the core and not advertised. The tree shares the root's deadline (`wall_ms`, at most 30 s), and a child
+runs under the smaller of its own limit and the time left.
+
+The parent receives the child's output, or a refusal `{ code, message }` settled at the child's boundary: a child's
+own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
+as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
+child's status; a parent that catches it and returns output answers `200`. Child log lines reach the sink with
+`{ route, depth }` of the child, and `core.invoke`'s `onLog` receives every frame's lines. A full pool queues the
+child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` at about 8 per
+concurrent tree.
+
 `core.invoke` of a route with an unescaped brace (`a/{id}:v`) is `400`.
 
 Verb properties, at `<base>/v1/<path>:<verb>/<property>`:

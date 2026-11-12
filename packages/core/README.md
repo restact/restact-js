@@ -170,8 +170,8 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
 `description` (at most 4096 characters), `lang`, `compose` and, where `composition` is advertised, `calls`. Any other
-parameter, `calls` elsewhere included, is `400`. `compose=deny` is the only value of `compose`; any other is `400`. `fuel`, a
-`requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the
+parameter, `calls` elsewhere included, is `400`. `compose=deny` is the only value of `compose`; any other is `400`.
+`fuel`, a `requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the
 memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
 must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until
 the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8, are `415`. A name that is an

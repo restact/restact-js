@@ -37,3 +37,23 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
 
 The adapter has no `node:` import. It runs on Node through `@hono/node-server`, and on Deno, Bun and workerd, where
 the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies.
+
+## Conformance run
+
+`pnpm conformance` (from the repository root) serves the core through this adapter on Node and runs restactd's
+`restact-conformance --profile core` against it. It exits 0 only when the run matches the expected-red list in
+`test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, or a harness fault each
+fail it. Design: [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
+
+It needs a restactd checkout at the commit `RESTACTD_REF` names in `.github/workflows/ci.yml`, with the debug binary
+built:
+
+```sh
+git -C /abs/path/to/restactd checkout 3f510bdec90d492510d00cf65883f347bcf1fe78
+(cd /abs/path/to/restactd && cargo build --locked -p restact-conformance)
+RESTACTD_DIR=/abs/path/to/restactd pnpm conformance
+```
+
+`RESTACTD_DIR` must be absolute. A checkout at another commit gives other results, so the judge reports them as
+problems. The expected-red list is data in `expected.ts`, and the unit tests in `test/conformance.test.ts` run in
+`pnpm test` without the binary.

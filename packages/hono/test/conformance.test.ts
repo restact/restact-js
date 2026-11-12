@@ -1,0 +1,515 @@
+// Tests for the conformance harness, ADR 0008 amendment 2026-11-12, "Tests for the harness" (items 1-17).
+// None needs the restactd binary or the network; the server tests run the real pool on 127.0.0.1:0.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { bearerProvider } from "../../core/src/bearer.ts";
+import { EXPECTED, type Expected, REQUIRED_FEATURES } from "./conformance/expected.ts";
+import {
+  AUDIENCE,
+  binaryEnv,
+  checkInputs,
+  deployPorts,
+  ISSUER,
+  judge,
+  mintTokens,
+  newSecret,
+  PORTS,
+  parseOutput,
+  startServer,
+  type Tokens,
+  writePlaceholders,
+} from "./conformance/harness.ts";
+import { problemCode } from "./harness.ts";
+
+const here = new URL(".", import.meta.url).pathname;
+const pinned = readFileSync(`${here}conformance/pinned-run.txt`, "utf8");
+const ok = { code: 1, signal: null } as const;
+
+const FEATURES = [
+  "atomic-conditional",
+  "code-management",
+  "composition",
+  "conditional-requests",
+  "data-plane",
+  "object-policy",
+  "query-input",
+  "source-languages",
+  "typed-values",
+  "verb-reference-deployment",
+];
+
+// A table in the binary's shape, so a test states only the lines it cares about.
+const line = (outcome: string, id: string, why = "core §X") => `  ${outcome} ${id}  ${why} [0 ms]`;
+const table = (lines: string[], summary?: string) =>
+  `target: http://x\nadvertised features: a, b\n\n${lines.join("\n")}\n\n${summary ?? ""}\n`;
+const exp = (id: string, outcome: "FAIL" | "WARN" = "FAIL") => ({ id, outcome, issue: "#1" });
+const run = (
+  text: string,
+  exit: { code: number | null; signal: NodeJS.Signals | null },
+  e: Expected[] = [],
+) => judge(parseOutput(text), exit, e);
+
+const b64 = (b: Uint8Array | string) =>
+  Buffer.from(b as Uint8Array)
+    .toString("base64url")
+    .replace(/=+$/, "");
+const payload = (jwt: string) =>
+  JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString()) as Record<
+    string,
+    unknown
+  >;
+// Signs HS256 here, not through the harness, so a test can forge claims the harness never mints.
+async function sign(claims: Record<string, unknown>, secret: Uint8Array) {
+  const head = b64(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const body = b64(JSON.stringify(claims));
+  const key = await crypto.subtle.importKey(
+    "raw",
+    secret as BufferSource,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${head}.${body}`));
+  return `${head}.${body}.${b64(new Uint8Array(sig))}`;
+}
+
+describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
+  test("1: the pinned binary's output parses to every result line, ids of any length", () => {
+    const p = parseOutput(pinned);
+    assert.equal(p.results.length, 144);
+    assert.equal(new Set(p.results.map((r) => r.id)).size, 144);
+    const by = new Map(p.results.map((r) => [r.id, r]));
+    assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
+    assert.equal(by.get("CORE/METH-05")?.outcome, "FAIL");
+    assert.equal(by.get("AUTHZ/REDEPLOY-NONGRANTEE-403")?.outcome, "FAIL");
+    assert.equal(by.get("REC/IDEM-01")?.outcome, "WARN");
+    assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
+    assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
+    assert.deepEqual(p.summary, { passed: 62, failed: 27, warned: 2, skipped: 53 });
+    // target:, features and the slowest-checks block are not results.
+    assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
+  });
+
+  test("1: the 29 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
+    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
+  });
+
+  test("2: a missing summary is an error", () => {
+    assert.ok(run(table([line("PASS", "A/1")]), { code: 0, signal: null }).length > 0);
+  });
+
+  test("2: a summary whose counts differ from the lines is an error", () => {
+    const text = table([line("PASS", "A/1")], "2 passed, 0 failed, 0 warned, 0 skipped");
+    assert.ok(run(text, { code: 0, signal: null }).length > 0);
+  });
+
+  test("2: an id printed twice is an error naming it", () => {
+    const text = table(
+      [line("PASS", "A/1"), line("PASS", "A/1")],
+      "2 passed, 0 failed, 0 warned, 0 skipped",
+    );
+    assert.match(run(text, { code: 0, signal: null }).join("\n"), /A\/1/);
+  });
+
+  test("2: a consistent run with no listed reds has no problems", () => {
+    const text = table([line("PASS", "A/1")], "1 passed, 0 failed, 0 warned, 0 skipped");
+    assert.deepEqual(run(text, { code: 0, signal: null }), []);
+  });
+
+  for (const exit of [
+    { code: 2, signal: null },
+    { code: 3, signal: null },
+    { code: null, signal: "SIGKILL" as const },
+  ]) {
+    test(`3: exit ${exit.code ?? exit.signal} is an error whatever the lines say`, () => {
+      const text = table([line("FAIL", "A/1")], "0 passed, 1 failed, 0 warned, 0 skipped");
+      assert.ok(run(text, exit, [exp("A/1")]).length > 0);
+    });
+  }
+
+  test("3: exit 1 with no FAIL is an error", () => {
+    const text = table([line("PASS", "A/1")], "1 passed, 0 failed, 0 warned, 0 skipped");
+    assert.ok(run(text, ok).length > 0);
+  });
+
+  test("3: exit 0 with a FAIL is an error", () => {
+    const text = table([line("FAIL", "A/1")], "0 passed, 1 failed, 0 warned, 0 skipped");
+    assert.ok(run(text, { code: 0, signal: null }, [exp("A/1")]).length > 0);
+  });
+
+  test("4: an unlisted FAIL is an error naming the id", () => {
+    const text = table([line("FAIL", "NEW/FAIL-1")], "0 passed, 1 failed, 0 warned, 0 skipped");
+    assert.match(run(text, ok).join("\n"), /NEW\/FAIL-1/);
+  });
+
+  test("4: an unlisted WARN is an error naming the id", () => {
+    const text = table([line("WARN", "NEW/WARN-1")], "0 passed, 0 failed, 1 warned, 0 skipped");
+    assert.match(run(text, { code: 0, signal: null }).join("\n"), /NEW\/WARN-1/);
+  });
+
+  // A WARN listed as FAIL is the wrong outcome too, which the same rule covers.
+  for (const [now, sum] of [
+    ["PASS", "1 passed, 1 failed, 0 warned, 0 skipped"],
+    ["SKIP", "0 passed, 1 failed, 0 warned, 1 skipped"],
+    ["WARN", "0 passed, 1 failed, 1 warned, 0 skipped"],
+  ] as const) {
+    test(`5: a listed FAIL that comes out ${now} is an error naming the id`, () => {
+      const text = table([line(now, "L/1"), line("FAIL", "OTHER/1")], sum);
+      const out = judge(parseOutput(text), ok, [exp("L/1"), exp("OTHER/1")]).join("\n");
+      assert.match(out, /L\/1/);
+    });
+  }
+
+  test("5: a listed FAIL that is absent is an error naming the id", () => {
+    const text = table([line("FAIL", "OTHER/1")], "0 passed, 1 failed, 0 warned, 0 skipped");
+    assert.match(judge(parseOutput(text), ok, [exp("L/1"), exp("OTHER/1")]).join("\n"), /L\/1/);
+  });
+
+  test("5: a listed WARN that comes out PASS or is absent is an error naming the id", () => {
+    const passed = table([line("PASS", "W/1")], "1 passed, 0 failed, 0 warned, 0 skipped");
+    assert.match(
+      judge(parseOutput(passed), { code: 0, signal: null }, [exp("W/1", "WARN")]).join("\n"),
+      /W\/1/,
+    );
+    const gone = table([line("PASS", "A/1")], "1 passed, 0 failed, 0 warned, 0 skipped");
+    assert.match(
+      judge(parseOutput(gone), { code: 0, signal: null }, [exp("W/1", "WARN")]).join("\n"),
+      /W\/1/,
+    );
+  });
+
+  for (const v of ["RESTACT_FIX_DEMO", "RESTACT_TOKEN_ALICE"]) {
+    test(`6: a SKIP naming ${v} is an error (the harness is broken)`, () => {
+      const text = table(
+        [line("SKIP", "S/1", `core §X (${v} is not set)`)],
+        "0 passed, 0 failed, 0 warned, 1 skipped",
+      );
+      assert.match(run(text, { code: 0, signal: null }).join("\n"), new RegExp(v));
+    });
+  }
+
+  test("6: a SKIP naming an unadvertised feature is not an error", () => {
+    const text = table(
+      [line("SKIP", "S/1", "core §X (feature 'prop-matchers' not advertised)")],
+      "0 passed, 0 failed, 0 warned, 1 skipped",
+    );
+    assert.deepEqual(run(text, { code: 0, signal: null }), []);
+  });
+
+  test("7: every problem in a run is reported together", () => {
+    const text = table(
+      [
+        line("FAIL", "UNLISTED/1"),
+        line("WARN", "UNLISTED/2"),
+        line("SKIP", "S/1", "core §X (RESTACT_FIX_WC is not set)"),
+        line("PASS", "LISTED/1"),
+      ],
+      "1 passed, 1 failed, 1 warned, 1 skipped",
+    );
+    const out = judge(parseOutput(text), { code: 2, signal: null }, [exp("LISTED/1")]).join("\n");
+    for (const id of ["UNLISTED/1", "UNLISTED/2", "RESTACT_FIX_WC", "LISTED/1"]) {
+      assert.ok(out.includes(id), `${id} missing from: ${out}`);
+    }
+  });
+
+  test("8: expected.ts holds the 29 entries, 27 FAIL and 2 WARN, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 29);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 27);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 29);
+    for (const e of EXPECTED) {
+      assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
+    }
+  });
+
+  test("8: the required features are the ten the core advertises", () => {
+    assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
+  });
+});
+
+describe("tokens (ADR 0008 amendment, test list 9-11)", () => {
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+
+  test("9: each token verifies under the real bearerProvider as the subject it names", async () => {
+    const tokens = await mintTokens(secret);
+    const provider = bearerProvider({
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      algorithms: ["HS256"],
+      key: secret,
+    });
+    const who = async (t: string) => {
+      const r = await provider.authenticate(
+        new Request("http://x/", { headers: { authorization: `Bearer ${t}` } }),
+        undefined,
+      );
+      assert.ok("principal" in r, `refused: ${JSON.stringify(r)}`);
+      return r.principal;
+    };
+    assert.equal((await who(tokens.RESTACT_CONFORMANCE_TOKEN)).sub, "conformance");
+    assert.equal((await who(tokens.RESTACT_TOKEN_ALICE)).sub, "alice");
+    assert.equal((await who(tokens.RESTACT_TOKEN_BOB)).sub, "bob");
+    const gina = await who(tokens.RESTACT_TOKEN_GROUPS);
+    assert.equal(gina.sub, "gina");
+    assert.ok(gina.groups.includes("builders"));
+  });
+
+  test("10: the core refuses the delegated-audience token, and only because of that audience", async () => {
+    const s = await startServer();
+    try {
+      const t = s.tokens.RESTACT_TOKEN_DELEGATED_AUD;
+      const get = (tok: string) =>
+        fetch(`${s.baseUrl}/v1/conf:none`, { headers: { authorization: `Bearer ${tok}` } });
+      assert.equal((await get(t)).status, 401);
+      const claims = payload(t);
+      assert.deepEqual(claims.aud, ["restact-js", "restact-delegated"]);
+      const plain = await sign({ ...claims, aud: "restact-js" }, s.secret);
+      // Anything but 401: the verb does not exist, which proves the token was accepted.
+      assert.notEqual((await get(plain)).status, 401);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("11: a token signed with another run's secret is refused and two runs draw different secrets", async () => {
+    const a = await startServer();
+    const b = await startServer();
+    try {
+      assert.notDeepEqual(a.secret, b.secret);
+      const res = await fetch(`${a.baseUrl}/v1/conf:none`, {
+        headers: { authorization: `Bearer ${b.tokens.RESTACT_TOKEN_ALICE}` },
+      });
+      assert.equal(res.status, 401);
+      const own = await fetch(`${a.baseUrl}/v1/conf:none`, {
+        headers: { authorization: `Bearer ${a.tokens.RESTACT_TOKEN_ALICE}` },
+      });
+      assert.notEqual(own.status, 401);
+    } finally {
+      await a.close();
+      await b.close();
+    }
+  });
+
+  test("11: exp is in the future and at most an hour out", async () => {
+    const tokens: Tokens = await mintTokens(secret);
+    const now = Date.now() / 1000;
+    for (const t of Object.values(tokens)) {
+      const { exp, iss } = payload(t) as { exp: number; iss: string };
+      assert.equal(iss, ISSUER);
+      assert.ok(exp > now && exp <= now + 3600 + 5, `exp ${exp}`);
+    }
+  });
+});
+
+describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-14)", () => {
+  const fixtures = {
+    demo: "/f/demo.wasm",
+    wc: "/f/wc.wasm",
+    net: "/f/net.wasm",
+    counter: "/r/counter.js",
+  };
+
+  test("12: the environment holds exactly the listed variables, whatever the parent has", async () => {
+    const tokens = await mintTokens(newSecret());
+    const env = binaryEnv({
+      parent: {
+        PATH: "/usr/bin",
+        HOME: "/home/x",
+        RESTACT_CONFORMANCE_ONLY: "CORE/BASE-01",
+        RESTACT_CONFORMANCE_NORMALIZED_PATHS: "1",
+        RESTACT_TOKEN_OPERATOR: "leak",
+        RESTACT_FIX_DEMO: "/elsewhere",
+      },
+      baseUrl: "http://127.0.0.1:1/restact",
+      tokens,
+      fixtures,
+    });
+    assert.deepEqual(Object.keys(env).sort(), [
+      "PATH",
+      "RESTACT_BASE_URL",
+      "RESTACT_CONFORMANCE_NO_SETUP",
+      "RESTACT_CONFORMANCE_REQUIRE_FEATURES",
+      "RESTACT_CONFORMANCE_TIMING",
+      "RESTACT_CONFORMANCE_TOKEN",
+      "RESTACT_FIX_COUNTER",
+      "RESTACT_FIX_DEMO",
+      "RESTACT_FIX_NET",
+      "RESTACT_FIX_WC",
+      "RESTACT_TOKEN_ALICE",
+      "RESTACT_TOKEN_BOB",
+      "RESTACT_TOKEN_DELEGATED_AUD",
+      "RESTACT_TOKEN_GROUPS",
+    ]);
+    assert.equal(env.PATH, "/usr/bin");
+    assert.equal(env.RESTACT_BASE_URL, "http://127.0.0.1:1/restact");
+    assert.equal(env.RESTACT_CONFORMANCE_NO_SETUP, "1");
+    assert.equal(env.RESTACT_CONFORMANCE_TIMING, "1");
+    assert.equal(env.RESTACT_FIX_DEMO, "/f/demo.wasm");
+    assert.equal(env.RESTACT_FIX_COUNTER, "/r/counter.js");
+    assert.equal(env.RESTACT_CONFORMANCE_REQUIRE_FEATURES, FEATURES.join(","));
+    assert.equal(env.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_ALICE);
+  });
+
+  const fakeCheckout = (bin: boolean, counter: boolean) => {
+    const d = mkdtempSync(join(tmpdir(), "restactd-"));
+    mkdirSync(join(d, "target/debug"), { recursive: true });
+    mkdirSync(join(d, "site/examples"), { recursive: true });
+    if (bin) writeFileSync(join(d, "target/debug/restact-conformance"), "");
+    if (counter) writeFileSync(join(d, "site/examples/counter.js"), "");
+    return d;
+  };
+
+  test("13: a complete checkout is accepted", () => {
+    const d = fakeCheckout(true, true);
+    const r = checkInputs(d);
+    assert.equal(r.bin, join(d, "target/debug/restact-conformance"));
+    assert.equal(r.counter, join(d, "site/examples/counter.js"));
+  });
+
+  test("13: a relative directory stops the harness with a message", () => {
+    assert.throws(() => checkInputs("restactd"), /RESTACTD_DIR|absolute/);
+  });
+
+  test("13: a checkout without the binary stops it, naming the path", () => {
+    const d = fakeCheckout(false, true);
+    assert.throws(() => checkInputs(d), /restact-conformance/);
+  });
+
+  test("13: a checkout without counter.js stops it, naming the file", () => {
+    const d = fakeCheckout(true, false);
+    assert.throws(() => checkInputs(d), /counter\.js/);
+  });
+
+  test("13: main.ts with a relative RESTACTD_DIR exits non-zero naming RESTACTD_DIR, before serving", () => {
+    const r = spawnSync(process.execPath, [`${here}conformance/main.ts`], {
+      env: { PATH: process.env.PATH, RESTACTD_DIR: "restactd" },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /RESTACTD_DIR/);
+  });
+
+  test("14: each placeholder exists, begins with \\0asm and is the 8-byte component preamble", async () => {
+    const d = mkdtempSync(join(tmpdir(), "placeholders-"));
+    const paths = await writePlaceholders(d);
+    for (const p of [paths.demo, paths.wc, paths.net]) {
+      const b = readFileSync(p);
+      assert.deepEqual([...b], [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00], p);
+    }
+    assert.equal(new Set([paths.demo, paths.wc, paths.net]).size, 3);
+  });
+});
+
+describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17)", () => {
+  const ROUTES = [
+    "conf:run",
+    "conf:other",
+    "conf:loop",
+    "conf:wc",
+    "conf:tmp",
+    "conf:htmlfn",
+    "conf:greet",
+    "conf/%7Bid%7D:item",
+    "conf/7:item",
+    "conf/1/%7Bid%7D:crossa",
+    "conf/%7Bid%7D/p:crossa",
+    "conf/%7Bid%7D/p:crossb",
+    "conf/1/%7Bid%7D:crossb",
+    "dp-default:carry",
+    ":rootping",
+    "conf:slow",
+    "conf:fan",
+    ...Array.from({ length: 9 }, (_, i) => `conf:c${i}`),
+  ];
+
+  test("15: discovery answers 200 and its features equal the required list", async () => {
+    const s = await startServer();
+    try {
+      const res = await fetch(`${s.baseUrl}/.well-known/restact`, {
+        headers: { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` },
+      });
+      assert.equal(res.status, 200);
+      const doc = (await res.json()) as { service: { features: string[] } };
+      assert.deepEqual([...doc.service.features].sort(), [...REQUIRED_FEATURES].sort());
+      assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("16: the 26 setup() routes in order, no fuel, conf:slow 300 ms and conf:run 2000 ms", () => {
+    assert.equal(PORTS.length, 26);
+    assert.deepEqual(
+      PORTS.map((p) => p.q.split("&")[0]),
+      ROUTES,
+    );
+    assert.ok(!PORTS.some((p) => /fuel/.test(p.q)), "a port declares fuel");
+    assert.match(PORTS.find((p) => p.q.startsWith("conf:slow"))?.q ?? "", /(^|&)wall_ms=300(&|$)/);
+    assert.match(PORTS.find((p) => p.q.startsWith("conf:run"))?.q ?? "", /(^|&)wall_ms=2000(&|$)/);
+  });
+
+  test("16: every route deploys 201 under the conformance token on a fresh core", async () => {
+    const s = await startServer();
+    try {
+      await deployPorts(s.baseUrl, s.tokens.RESTACT_CONFORMANCE_TOKEN);
+      const res = await fetch(`${s.baseUrl}/v1/conf:run`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` },
+        body: "echo hi",
+      });
+      assert.equal(res.status, 200, "the deployed verb is not callable");
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("16: a deploy answered other than 201 stops the harness", async () => {
+    const s = await startServer();
+    try {
+      const forged = await mintTokens(newSecret());
+      await assert.rejects(deployPorts(s.baseUrl, forged.RESTACT_CONFORMANCE_TOKEN));
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("17: the ports answer the inputs the checks send", async () => {
+    const s = await startServer();
+    try {
+      const auth = { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` };
+      await deployPorts(s.baseUrl, s.tokens.RESTACT_CONFORMANCE_TOKEN);
+      const post = (verb: string, body: string) =>
+        fetch(`${s.baseUrl}/v1/${verb}`, { method: "POST", headers: auth, body });
+
+      const echo = await post("conf:run", "echo hi");
+      assert.equal(echo.status, 200);
+      assert.equal(await echo.text(), "hi");
+
+      const call = await post("conf:run", "call conf:other echo z");
+      assert.equal(await call.text(), "via conf:other: z");
+
+      const wc = await fetch(`${s.baseUrl}/v1/conf:wc?input=alpha%20beta%20gamma`, {
+        headers: auth,
+      });
+      assert.equal(await wc.text(), "3");
+
+      const slow = await post("conf:slow", "loop");
+      assert.equal(slow.status, 504);
+      assert.equal(problemCode(await slow.text()), "timeout");
+
+      const grow = await post("conf:run", "grow 100");
+      assert.equal(grow.status, 422);
+      assert.equal(problemCode(await grow.text()), "script-error");
+
+      const fan = await post("conf:fan", "fanout conf:other 40");
+      assert.equal(fan.status, 508);
+    } finally {
+      await s.close();
+    }
+  });
+});

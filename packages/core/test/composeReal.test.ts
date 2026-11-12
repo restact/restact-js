@@ -84,9 +84,10 @@ describe("composition on the Node pool", () => {
         onLog: (e, f) => (seen[n] as string[]).push(`${e.line}@${f.route}/${f.depth}`),
       });
     const [a, b] = await Promise.all([go("1"), go("2")]);
+    // The runner hands each log line as a JSON string literal (runner README).
     assert.ok(a.ok && b.ok);
-    assert.deepEqual(seen[1], ["root1@m/r1:v/0", "child1@m/c1:v/1"]);
-    assert.deepEqual(seen[2], ["root2@m/r2:v/0", "child2@m/c2:v/1"]);
+    assert.deepEqual(seen[1], ['"root1"@m/r1:v/0', '"child1"@m/c1:v/1']);
+    assert.deepEqual(seen[2], ['"root2"@m/r2:v/0', '"child2"@m/c2:v/1']);
   });
 });
 

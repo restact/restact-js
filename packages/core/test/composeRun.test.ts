@@ -501,15 +501,11 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
     it(`the runner call carries only a compose import, and its result is a promise only when ${name} (ADR 0009, section 4)`, async () => {
       const r = composeRig(flags ? { flags } : {});
       await put(r, "c:v", { src: prog(["out", "ok"]) });
-      await act(
-        r,
-        "p:v",
-        [
-          ["call", "zz:u", { mode: "catch" }],
-          ["call", "c:v"],
-        ],
-        ["c:v"],
-      );
+      // In process `calls` is refused at deploy (section 6), so the edge is written straight to the store.
+      await putRaw(r, "p:v", {
+        declarations: { kind: "action", callGraph: [{ verb: "c:v", kind: "action" }] },
+        src: prog(["call", "zz:u", { mode: "catch" }], ["call", "c:v"]),
+      });
       await post(r, "p:v");
       for (const c of r.stub.calls) {
         assert.deepEqual(Object.keys((c.opts.imports ?? {}) as object), ["compose"]);

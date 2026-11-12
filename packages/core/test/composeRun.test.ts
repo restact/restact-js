@@ -130,7 +130,7 @@ describe("the child runs as the tree's principal, under its own policy (section 
     assert.equal(r.stub.calls.length, 1);
   });
 
-  it("a stored compose grant other than exactly granted is withheld: 403 forbidden", async () => {
+  it("any stored compose grant withholds compose: 403 forbidden", async () => {
     const r = composeRig();
     await put(r, "c:v", { src: prog(["out", "child"]) });
     await putRaw(r, "p:v", {
@@ -543,8 +543,8 @@ describe("each refusal of section 2, passed up unchanged, answers its own status
 
 describe("what the runner is handed and the log of a tree (sections 4 and 5)", () => {
   for (const [name, flags] of [
-    ["asyncImports true", undefined],
-    ["asyncImports false", IN_PROCESS],
+    ["composition is advertised", undefined],
+    ["composition is not advertised", IN_PROCESS],
   ] as const) {
     it(`the runner call carries only a compose import, and its result is a promise only when ${name} (ADR 0009, section 4)`, async () => {
       const r = composeRig(flags ? { flags } : {});

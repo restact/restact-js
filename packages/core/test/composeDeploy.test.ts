@@ -241,6 +241,11 @@ describe("compose=deny (ruling N4, l.954)", () => {
       const r = composeRig(flags ? { flags } : {});
       const res = await dep(r, "r:v", "compose=deny");
       assert.equal(res.status, 201, await res.clone().text());
+      // Declarations are reflected in discovery and meta (l.948-949).
+      const want = { compose: "deny" };
+      assert.deepEqual(member(await entryFor(r, "r:v", "alice"), "grants"), want);
+      const meta = await (await r.call("GET", "/r:v/meta", { as: "alice" })).json();
+      assert.deepEqual(member(meta as Record<string, unknown>, "grants"), want);
     });
   }
 
@@ -269,10 +274,12 @@ describe("compose=deny (ruling N4, l.954)", () => {
 });
 
 describe("a record written where composition was advertised, read where it is not (section 6)", () => {
-  // A runner with async imports that cannot end a running child (a host's own, or JSPI #15) composes nothing.
+  // Without both flags composition is not advertised and the import never runs a child: a runner with async imports
+  // that cannot end a running child (a host's own, or JSPI #15) composes nothing.
   for (const [name, flags] of [
     ["asyncImports true, no preempts", { asyncImports: true }],
     ["asyncImports true, preempts false", { asyncImports: true, preempts: false }],
+    ["preempts true, asyncImports false", { asyncImports: false, preempts: true }],
   ] as const) {
     it(`an edge in a record is 501 and no child runs with ${name}`, async () => {
       const r = composeRig({ flags });
@@ -283,6 +290,7 @@ describe("a record written where composition was advertised, read where it is no
       await put(r, "b:v", { src: prog(["out", "child"]) });
       await verbProblem(await post(r, "a:v"), 501, "unsupported-feature");
       assert.equal(r.stub.calls.length, 1, "the child did not run");
+      assert.deepEqual(r.stub.promised, [false], "the import is synchronous");
     });
   }
 

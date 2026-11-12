@@ -165,11 +165,13 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 - Still not advertised: `compose-patterns`, `verb-not-deployed`, `runs-as-owner`. No member is added to
   `defaultCapabilities` or a verb's `capabilities`.
 - `compose=deny` is accepted on every driver (ruling N4). It withholds the compose import: every compose call the verb
-  makes is `403` `forbidden`, checked before the declared edge. The only value is
-  `deny`, the one the draft names (l.954); any other is `400` naming `compose`. restactd also accepts `allow`, which
-  restact-js refuses. The withheld grant is stored and shown in discovery and `meta` as `grants: { "compose": "deny" }`;
-  a verb with every grant has no `grants` member. Any stored `grants.compose` withholds the grant, so a record written
-  around the deploy fails closed.
+  makes is `403` `forbidden`, checked before the declared edge. The only value is `deny`, the one the draft names
+  (l.954); any other is `400` naming `compose`. restactd also accepts `allow`, which restact-js refuses
+  (stackumi/restact#130). The withheld grant is stored and shown in discovery and `meta` as
+  `grants: { "compose": "deny" }`; a verb with every grant has no `grants` member. Any stored `grants.compose`
+  withholds the grant, so a record written around the deploy fails closed.
+- Where `composition` is not advertised, on any runner, the compose import is synchronous and runs no child: `403`
+  for a withheld grant or an undeclared target, `501` for a declared edge (section 6).
 
 ### 8. Where the changes land
 
@@ -333,8 +335,8 @@ Pool path:
 - pool: with `maxWorkers: 2`, a 3-frame chain ends `504` at the tree deadline, without hanging (ADR 0003).
 - pool: a child refused `unavailable` by a full queue, passed up, answers `503`.
 - pool: two concurrent trees log to their own calls' sinks with the right route and depth.
-- stub: the runner call carries only a compose import, on both drivers; it returns a promise when `asyncImports` is
-  true and never when it is false.
+- stub: the runner call carries only a compose import, on both drivers; it returns a promise when `composition` is
+  advertised and never when it is not.
 
 Settlement:
 

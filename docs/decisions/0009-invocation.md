@@ -1,0 +1,395 @@
+# 0009. Invocation
+
+Status: Proposed, 2026-11-11, for #31 (task T4). Two choices wait on Nathan (under "Open").
+
+## Context
+
+The core resolves, authorizes and runs verbs for HTTP callers and for host code through `core.invoke`. ADR 0007
+already decides `core.invoke`'s shape, the per-frame `settle`, per-call logs and composed children. This record fixes
+what ADR 0007 left to #31: resolution, the method taxonomy and `?input=`, authority, limits, the runner-code table,
+the feature tokens, two grammar questions from the #30 review, and the success response. Composition stays
+unadvertised until T5 (#32), and a deploy that carries `calls` stays `400`.
+
+Line numbers are to `draft-byrd-restact-protocol-00.md` at stackumi/restact 9a6a28b. Verbs bind `implicit`ly, so an
+act on a verb never reads the object at its path (ADR 0005). The pinned runner is not patched; where it falls short,
+the core refuses or the gap is a restactd issue. A verb, an object value and a request are untrusted; host code is
+trusted.
+
+## Decision
+
+### 1. Resolution
+
+- The core resolves over the concrete object path of the request, decoded and split as §grammar allows (l.551-558),
+  and the verb name. A segment that arrived as `%7Bid%7D` is the concrete name `{id}` and matches only a wildcard
+  (l.559-563).
+- `/:v` resolves only the root pattern, with no walk (l.769-770). Any other path walks from the full path up to and
+  including the root pattern `""` (l.758-760): at depth k the candidates are the definitions named `v` whose pattern
+  has k segments, each equal to the concrete segment (case-sensitive) or `{id}`. The deepest depth with a candidate
+  wins, even a wildcard over a shallower literal (l.784-787). Within it, the candidates are compared from the left,
+  and at the first segment where one has a literal and the other `{id}`, the literal wins (l.776-783). The VerbStore
+  key is (pattern, name), so two candidates are never equal and storage order never matters (l.783).
+- The core calls `verbs.list(v)` once, picks the winner from the headers, then `verbs.get(pattern, v)`. A store error
+  is `503` (`unavailable`). A `get` that misses after `list` listed the pattern means a delete raced the call, and is
+  answered `404`.
+- Resolution reads no object and ignores policy (l.763-764). A more specific definition the caller may not execute
+  is refused `401` or `403` (section 3), never passed over for a less specific one the caller may execute
+  (l.767-769). A route with no definition is `404` (`not-found`); the core does not advertise `verb-not-deployed`.
+- `GET` and `HEAD` on `…:v/code`, `…:v/meta` and `…:v/policy` resolve the same way, with the request's object path
+  as the concrete path, and the effective definition's `read` action decides them (l.795-796; restactd decides the
+  three reads on the resolved definition too). When the definition's pattern is not the request's own path, the
+  answer carries `Content-Location: <base>/v1/<pattern>:<v>/<property>`, each pattern segment percent-encoded as a
+  path segment (`{id}` as `%7Bid%7D`). Writes keep targeting the exact pattern (l.789-790); #45 tracks how a
+  `%7Bid%7D` in a write's path is read.
+
+### 2. Method taxonomy and input
+
+- A function is invoked with `GET` or `HEAD`, an action with `POST` (l.669-702). `HEAD` runs the function and
+  answers the `GET` status and header fields with no body, as `core.fetch` already strips it.
+- On a route that resolves, any other method is `405` (`method-not-allowed`) with `Allow: GET, HEAD, OPTIONS` for a
+  function and `Allow: POST, OPTIONS` for an action. `OPTIONS` answers `204` with the same `Allow` (l.1783-1786).
+  On a route that resolves to nothing, every method, `OPTIONS` included, is `404`.
+- The `input` query parameter of a `GET` or `HEAD` (l.689-698):
+  - is parsed as `application/x-www-form-urlencoded` (`+` is a space) and percent-decoded to bytes, which become the
+    verb's input. Bytes that are not UTF-8 are refused `400` (`invalid-input`) rather than replaced with U+FFFD.
+  - is present when any parameter is named `input`, with or without `=` and whatever its value (l.693-694). `?input`
+    alone is an empty input. With no `input` parameter the input is empty.
+  - repeated (`?input=a&input=b`) is refused `400`.
+- A `GET` or `HEAD` carries content when `Content-Length` is present and not `0`, or `Transfer-Encoding` is present.
+  The Fetch standard forbids a body on a `GET` or `HEAD` `Request`, so the core never sees the content itself. With
+  `?input=` such a request is refused `400` (l.693-695). Without it the request is refused `400` too, with a detail
+  that names `?input=` (Open, N2): the core cannot read the content, and running without it would discard input the
+  client sent (l.696-697). An HTTP/2 or HTTP/3 request with DATA frames and neither field is not detected.
+- An action's input is the request body. A `POST` whose query has an `input` parameter is refused `400` naming it;
+  the draft is silent, and the refusal keeps a client's input from being dropped. A `POST` to an action with
+  `If-Match` or `If-None-Match` is refused `400` and the verb does not run (l.1551-1553).
+- A function's output gets the weak entity tag `W/"<hex SHA-256 of the output>"` (l.677). After the run, an
+  `If-None-Match` that lists that tag (weak comparison) or `*` gives `304`; an `If-Match` of `*` passes and any
+  listed tag gives `412`, since a weak tag never matches strongly (RFC 9110 §13.1.1; l.678-682).
+- The core answers a bare verb path in this order, after the grammar's `400` and `501` and the `401` for a credential
+  that fails verification (core.ts):
+  1. for a `GET` or `HEAD`, the `input` and content refusals (`400`), before any store read, as restactd checks both
+     inputs before resolving;
+  2. resolution (`404`);
+  3. the method against the kind (`405`), where `OPTIONS` is also answered, as restactd checks the kind before
+     execute;
+  4. for a `POST`, the `input` parameter and the preconditions (`400`);
+  5. the `execute` decision (`401`, `403`, section 3);
+  6. the features the verb requires (`501`, section 3);
+  7. the input size (`413`), the body read stopping at the cap;
+  8. the run and `settle` (section 5).
+
+### 3. Authority
+
+- The effective definition's stored policy decides the `execute` action for the request's principal under the
+  simple profile (default `public`). The record's owner is the `owner` matcher's subject, and a record with no owner
+  belongs to the anonymous identity. A stored policy the core cannot parse is `503` (ADR 0006).
+- A refused anonymous caller gets `401` (`unauthorized`) with the provider's challenge, and any other caller `403`
+  (`forbidden`) (l.1298-1302), never the absent answer (l.767-769). restactd answers the same. The rule applies to
+  the effective-definition reads of section 1 as well.
+- After `execute`, a verb whose `requiresFeatures` names a token the core does not advertise is refused `501`
+  (`unsupported-feature`) (l.306-309, l.995-996), as restactd orders it, so a caller who may not run the verb learns
+  nothing of its requirements.
+- The verb runs as the caller (l.1477-1481). T4 passes the runner no imports, so a verb reaches its input, its
+  output, its log lines and CPU, and nothing that carries the principal.
+- One internal function serves both entry points, from the parsed route, the principal, the input bytes and `onLog`
+  through steps 2, 5, 6, 7 and 8 above. HTTP adds only what a request carries: the method (`405`), `?input=` and
+  content (`400`), preconditions (`400`, `304`, `412`) and the response's header fields. For one principal, both
+  entry points therefore give the same status and code at every shared step.
+- `core.invoke(route, input, { principal, onLog? })` takes the route in discovery's form (`a/b:v`, `:v`) and never
+  percent-decodes it, as a path a verb names is never decoded (l.539-540), so T5's `compose` import shares the
+  parser. A route with a property or a further segment is `400`. It runs either kind, since it has no method. The
+  principal is validated, copied and frozen as a provider's is, and a malformed one is `500` (`internal`) (ADR 0006).
+- `createCore` refuses a `runner` without an `invoke` function. The core declares the structural type it calls,
+  `invoke(source, input, { deadlineMs, imports?, onLog? })`, itself, and both drivers satisfy it, so `@restact/core`
+  gains no dependency. The root frame's sink is bound to the invoked route and depth 0, and `VerbLog` becomes
+  ADR 0007's `(entry, { route, depth })`.
+
+### 4. Limits
+
+- Wall clock: the runner's `deadlineMs` is the verb's wall limit: `wall_ms` as declared, or 2000 ms when it is not.
+  A deploy clamps `wall_ms` to a ceiling of 30000 ms, and meta and discovery show the clamped value (l.949-951: what
+  is enforced). These are restactd's default and ceiling (`DEFAULT_MAX_VERB_WALL_MS`), and the conformance runner's
+  JavaScript fixtures declare `wall_ms=30000`. The deadline counts from the runner call; the store reads before it do
+  not (ADR 0003). The pool preempts at the deadline. In process a pure loop runs to the tick cap and workerd's clock
+  does not advance, so there the wall limit holds only at imports, clock reads and return (ADR 0003, unchanged).
+- Memory: the runner's 24 MiB QuickJS heap is the memory limit on every call (l.1158), and the runner takes no
+  memory option. A deploy with `mem_mb` of 24 or more stores `maxMemoryBytes: 25165824`, clamped as `wall_ms` is. A
+  `mem_mb` below 24 asks for a limit the core cannot enforce and is refused `501` (`unsupported-feature`) naming the
+  parameter, deploying nothing, as l.980-984 refuses an unenforceable `fuel` (Open, N1). Heap exhaustion surfaces as
+  `script-error` until restactd#1239 is re-pinned (E4 in the plan).
+- Input: 12 MiB, the runner's `MAX_INPUT_BYTES`, for a body or an `input` value. Larger is `413`
+  (`payload-too-large`) before the run. A URL is also bounded by the platform's request-line limit (16 KiB on Node).
+- Source: a deploy refuses code over 256 KiB, the runner's `MAX_SOURCE_BYTES`, with `413` (`payload-too-large`), so
+  a verb the core stored never hits the runner's source cap. `maxObjectBytes` still applies when it is smaller.
+- Output: no cap beyond the heap, and no `maxOutputBytes`.
+- Compute: the runner's tick cap per invocation, with no `maxComputeUnits` (l.1826-1830). `fuel` stays `501`.
+- `service.defaultCapabilities` is `{ networkAccess: "none", maxDurationSeconds: 2, maxMemoryBytes: 25165824,
+  maxInputBytes: 12582912 }` (l.1166, l.1800-1801, l.1822-1830).
+- The core keeps these numbers as its own constants, since it imports nothing from the runner at run time
+  (ADR 0004). No `createCore` option sets them; one is added when a host needs it.
+
+### 5. The runner-code table and `settle`
+
+`settle` is ADR 0007's function. T4 builds it, uses it at the root, and fixes the table. T5's `compose` import calls
+the same function, and #19 closes with T5's forging-child test.
+
+| Runner outcome                                                 | `minted` | Answer                                                                           |
+| -------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------- |
+| `timeout`                                                      | true     | `504` `timeout`, fixed detail (l.1163-1165)                                      |
+| `cpu-budget`                                                   | true     | `429` `cpu-budget` (l.1164-1165, l.1214-1215)                                    |
+| `memory-limit` (stack overflow)                                | true     | `507` `memory-limit`                                                             |
+| `trap`                                                         | true     | `500` `trap`, the runner's message                                               |
+| `script-error`                                                 | false    | `422` `script-error`, the verb's own, its message                                |
+| `invalid-input` (a forged runner tag, or no `invoke` function) | false    | `422` `invalid-input`                                                            |
+| `unsupported-feature` (an import T4 does not supply)           | true     | `501` `unsupported-feature`                                                      |
+| `unavailable` (closed, pool full, build failed)                | true     | `503` `unavailable`, fixed detail                                                |
+| `host-error`, `script-runtime`, `script-frame`                 | true     | `500` `internal`, fixed detail (restactd ADR-0150 D1)                            |
+| `payload-too-large`                                            | true     | `500` `internal`: the core capped the input, so the stored source failed the cap |
+| `syntax-error`                                                 |          | from `validate` only, never from `invoke`                                        |
+| any other minted code                                          | true     | `500` `internal`; T4 supplies no import that could hand one                      |
+
+A code the verb returns, `minted` false, is answered by these rules, in order:
+
+1. A code outside the `restact_code` token grammar (lower-kebab-case, a-z and 0-9, single interior hyphens, at most
+   64 bytes) is `invalid-input`, its message kept, as restactd's `guest_error` does.
+2. `verb-not-deployed`, minted or not, is `404` `not-found` (l.1233-1235).
+3. `forbidden`, `not-found`, `conflict` and `invalid-input` are the verb's: `403`, `404`, `409`, `422` (l.1704-1706).
+4. Any other code in the §errors table, and `host-error`, `script-runtime` and `script-frame`, the unregistered codes
+   restact-js uses for its own conditions, is `422` `invalid-input` with the detail
+   `the verb returned <code>, a code only the server attests: <message>`, and none of the header fields the code's
+   condition carries (l.1710-1719).
+5. Any other code is the verb's own, answered `422` with that code and its message (l.1696-1699, l.1723-1725).
+
+`script-error` is an uncaught exception, which no registered code names, so it stays the verb's own code, as on
+restactd (ADR-0150 D3). Answering heap exhaustion `507` by reading the message is not done: a verb can throw that
+message. `422` for `invalid-input` and for a verb's own code is restactd's status (ADR-0147). Every problem answered
+on a bare verb path carries `restact_verb`, the path from the colon onward (`:v`) (l.1658-1660).
+
+### 6. Feature tokens
+
+- `query-input`, always (l.699-700).
+- `conditional-requests` whenever `data-plane` is advertised: the data plane already evaluates `If-Match` and
+  `If-None-Match`, and a function's preconditions and an action's refusal hold with or without it (l.680, l.1551).
+- `source-languages`, and `service.acceptedSourceLanguages: ["text/javascript"]`, whenever the VerbStore is writable,
+  since only then is a language accepted on upload (l.299-301, l.1791-1792). `application/wasm` joins the list
+  with #27.
+- Not advertised: `composition` (T5, the pool only, ADR 0007), `verb-not-deployed`, `caller-identity` and
+  `caller-groups` (no `identity` import), `object-data-access`, `runs-as-owner`, `verb-private-default` (the born
+  policy is the simple profile's default), `operations`, `verb-conditional-requests`, `verb-schemas`. `Idempotency-Key`
+  and `Prefer: respond-async` are ignored, as l.704-705 and l.1589-1590 allow a server that does not honor them.
+
+### 7. Path grammar
+
+- `/a/:x` is the verb `x` on `/a`: l.526-528 binds a verb with an empty name to the preceding object. It resolves as
+  `/a:x` does, walking from `/a`. l.769 speaks only of `/:verb` at the root. The core accepts it on every verb path,
+  invocation and properties alike, and in `POST /v1/modules?verb=a/:x`, normalized to `a:x` before storage, so the
+  store and discovery hold one route. `/a//:x` stays `400` (an empty segment, l.519).
+- A space or `?` in a pattern is a name character sent percent-encoded (`pchar-nc` includes `pct-encoded`, l.522).
+  The core decodes paths before splitting (l.553-558), so it stores and matches decoded names: `verb=a%20b:x`
+  deploys a verb that `POST /v1/a%20b:x` invokes. Accepting them is correct and nothing changes. The `verb` parameter
+  is form-decoded, so a literal `+` is sent as `%2B`, as on restactd.
+
+### 8. The success response
+
+- `200`, with the output bytes as the body and `Content-Type` the verb's `produces`, else `application/octet-stream`,
+  as restactd.
+- A deploy refuses `400` naming `produces` a value that is not exactly one media type (already in T3) or not a legal
+  header value: a quoted parameter with a control character passes the media-type pattern today.
+- Every response whose body is a verb's output carries `X-Content-Type-Options: nosniff` (l.1998) and the
+  Content-Security-Policy of l.2001-2002, which the draft makes a MUST under a prefix and a SHOULD otherwise
+  (l.2020-2021). A script-capable `produces` other than `text/html` adds `Content-Disposition: attachment`
+  (l.2003-2012). `GET …:v/code` serves client-supplied content and gets the same fields (l.2022-2023). #26 keeps
+  checking that host middleware on Hono and Express leaves them in place.
+- Every answer to a `GET` or `HEAD` on a bare verb path, success or refusal, carries `Cache-Control: private` and
+  `Vary` on `Authorization` and the provider's identity fields (l.671-676): a verb's own `404` is otherwise
+  cacheable by a shared cache. A success adds `no-cache` and the entity tag, so a client revalidates. An action's
+  answer carries no caching fields (l.701-702).
+- The `shortcut:` `404` for a bare verb path in `verbs.ts` (`serveVerb`) is replaced.
+
+## Threat model
+
+- A verb controls its output bytes, its error code and message, its log lines and its CPU up to the deadline (in
+  process, the tick cap) and the 24 MiB heap. Its output is served with `nosniff`, a policy that runs no script, and
+  `attachment` for a script-capable type, so it cannot run script as the server's origin. Its codes pass `settle`: a
+  server-attested code it was not handed becomes `invalid-input` with no `WWW-Authenticate` or `Retry-After`, a
+  malformed code becomes `invalid-input`, and a message reaches only the problem's `detail`, a JSON string. It gets
+  no imports in T4, so it can reach no store and no identity.
+- A deployer chooses `wall_ms` (clamped to 30 s), `mem_mb` (24 MiB or refused), `produces` (one media type, a legal
+  header value) and source up to 256 KiB. It cannot raise a limit past the ceiling or choose a header the core sets.
+- A caller chooses the route, the method, the input (12 MiB, or what the URL holds), the preconditions and the
+  credential. Resolution never depends on the caller, so a caller cannot steer which code runs. `execute` is decided
+  on the effective definition for the caller's own principal, a refusal is `401` or `403`, and a function's answers
+  are private to the caller. Input that the core cannot read in full is refused rather than run without.
+- Host code names principals through `core.invoke`, and is trusted (ADR 0007).
+
+None of them gains authority beyond the caller's: the verb runs as the caller and T4 gives it nothing that carries
+authority.
+
+## Runtimes
+
+The design holds on the Node pool and on the in-process driver (Node without the pool, Deno, Bun, workerd). The
+differences are the runner's (ADR 0003): only the pool ends a pure loop at the deadline. The content detection of
+section 2 reads `Content-Length` and `Transfer-Encoding`, which every Fetch runtime keeps as request header fields.
+Only Node is tested; #11 tracks the others.
+
+## Alternatives considered
+
+- Resolution that skips a definition the caller may not execute: l.763-769 forbid it, and the caller's policy would
+  pick which code runs.
+- The `execute` decision before the kind check: it would hide a verb's kind from a caller who may not run it, but the
+  existence of the verb is already disclosed by its `403` (l.767-769), and restactd answers `405` first.
+- Carrying a `GET`'s content across the seam: adapters on Node could read it (Express's stream,
+  `@hono/node-server`'s `c.env.incoming`), but workerd and Deno give no body, so one request would be answered
+  differently by runtime, and ADR 0004's seam would change.
+- Running a `GET` that carries content with an empty input: it discards what the client sent (l.696-697).
+- Lossy `URLSearchParams` decoding of `input`: `%FF` would reach the verb as U+FFFD, bytes the client never sent.
+- `mem_mb` below 24 accepted and raised to 24: a deployer would believe a lower limit holds. Refused `400`: the
+  declaration is well formed, only unenforceable.
+- `wall_ms` over the ceiling refused: the conformance fixtures declare 30000, and restactd clamps.
+- `script-error` as `trap` or `internal`: `trap` names a WebAssembly trap, `internal` says the request did not cause
+  the failure, and restactd keeps it the verb's.
+- A strong entity tag over a function's output, as restactd sends: l.677 asks for a weak one.
+- Refusing script-capable `produces` at deploy: it would rule out SVG or XML output that `attachment` serves safely.
+- `core.invoke` decoding its route: T5 would need a second parser for `compose`, whose paths are never decoded.
+- `@restact/runner` as a dependency of the core for its types: a structural type of one method does the same.
+
+## Consequences
+
+- Reads of `code`, `meta` and `policy` now resolve up, so T3's tests that read a child path move to the effective
+  definition.
+- A deploy now refuses source over 256 KiB and `mem_mb` below 24, clamps `wall_ms` and `mem_mb`, normalizes `a/:x`,
+  and refuses a `produces` that is not a legal header value.
+- Each function call hashes its output once for the entity tag.
+- Expected reds in T6, beside E3 (#27): `CORE/LIM-01` (heap exhaustion is `422`, E4, restactd#1239); `CORE/LIM-02`
+  (a SHOULD, warns: the tick cap outlasts every wall limit); and, if N2 stands, every core check that sends a
+  function's input as `GET` content: `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and `CORE/RES-05`.
+
+Open:
+
+- N1, needs Nathan: `mem_mb` below 24. Recommended: refuse `501` as above, and ask restactd for a per-call heap cap
+  in the run frame, after which the core honours lower values. Cost: such a deploy fails until then; nothing in the
+  conformance suite sets `mem_mb`.
+- N2, needs Nathan: a function's input sent as `GET` content. Recommended: refuse `400` as above, and ask restactd to
+  move the four checks to `?input=`, the form l.689-691 requires (content is a MAY, l.691). Cost: four core checks
+  red until the suite changes, and clients that send `GET` content are refused. The alternative is the seam change
+  above, paid in adapter code and a runtime-dependent answer.
+
+Revisit when restactd#1239 or a per-call heap cap is re-pinned, the conformance checks send `?input=`, or #27 adds
+`application/wasm`.
+
+## Tests
+
+Each line is one rule and its draft line. "stub" drives `core.fetch` or `core.invoke` with a stub runner whose
+`invoke` returns a chosen outcome and records its arguments; "runner" uses the real `js_runner.wasm` through
+`createRunner` (and the pool where marked), with the helpers in `packages/runner/test/invoke-helpers.ts`
+(`verb`, `forge`). The four tests #31 names are marked #31.
+
+Resolution:
+
+- stub, #31: most-specific match: `counters/2:v` beats `counters/{id}:v` for `/counters/2:v`, deployed in both
+  orders; `/counters/3:v` runs the wildcard (l.776-783).
+- stub: `ws/1/{id}/{id}` beats `ws/{id}/pages/{id}` for `/ws/1/pages/9:v` (l.780).
+- stub: a deeper wildcard beats a shallower literal (l.784-787).
+- stub: a definition on `a` runs for `/a/b:v`; a root definition runs for `/a/b:v`; `/:v` runs only the root
+  definition (l.758-760, l.769-770).
+- stub: `/x/%7Bid%7D:v` runs a `x/{id}` definition and never a literal one (l.559-563).
+- stub: a more specific definition the caller may not execute is `403` (anonymous `401`), with a less specific one it
+  may execute deployed (l.767-769).
+- stub: an unresolved route is `404` `not-found`; a throwing `list` or `get` is `503`.
+- stub: `GET /a/b:v/code`, `/meta` and `/policy` with `v` on `a` answer the ancestor's, with `Content-Location`
+  naming `<base>/v1/a:v/<property>`; on `/a:v/code` there is none; the ancestor's `read` decides (l.795-796).
+- stub: `PUT /a/b:v/code` with `v` on `a` creates `a/b:v` and leaves `a:v` (l.789-790).
+
+Methods and input:
+
+- stub, #31: `GET` on an action is `405` with `Allow: POST, OPTIONS`, and the runner is not called (l.669-702).
+- stub: `POST` on a function is `405` with `Allow: GET, HEAD, OPTIONS`; `PUT` and `DELETE` on either are `405` with
+  its `Allow`.
+- stub: `OPTIONS` on a bare verb path is `204` with the kind's `Allow`; on an unresolved route, `404` (l.1783-1786).
+- stub: `HEAD` on a function runs it and answers `200` with `Content-Type` and `ETag` and no body.
+- stub: `?input=alpha%20beta` and `?input=alpha+beta` hand the verb `alpha beta`; `?input` hands it empty input
+  (l.689-691).
+- stub: `?input=%FF` and `?input=a&input=b` are `400`, and the runner is not called.
+- stub: `GET` with `?input=x` and `Content-Length: 5`, or `Transfer-Encoding: chunked`, is `400` and the runner is not
+  called (l.693-695); with `Content-Length: 0` it runs.
+- stub: `GET` with `Content-Length: 5` and no `input` parameter is `400` with a detail naming `?input=`.
+- stub: `POST` to an action with `?input=x` is `400` naming `input`.
+- stub: `POST` to an action with `If-Match` or `If-None-Match` is `400`, and the runner is not called (l.1551-1553).
+- stub: a function answered with `ETag: W/"…"`: `If-None-Match` with it, or `*`, gives `304` with `ETag`,
+  `Cache-Control` and `Vary`; `If-Match` with it gives `412`; `If-Match: *` gives `200` (l.676-682).
+- stub: order: a `GET` with both inputs on an unresolved route is `400`; a `GET` on an action by a caller without
+  `execute` is `405`; a `POST` with `If-Match` by a caller without `execute` is `400`.
+
+Authority:
+
+- stub: `execute: "sub:alice"`: alice runs, bob is `403`, the anonymous `401` with `WWW-Authenticate`
+  (l.1298-1302).
+- stub: a record with no owner and `execute: "owner"`: the anonymous runs, alice is `403`.
+- stub: an unparseable stored verb policy is `503`.
+- stub: a verb requiring an unadvertised token is `501` to a caller with `execute` and `403` to one without
+  (l.995-996).
+- stub, #31: `invoke` and HTTP refuse alike for one principal: for an unresolved route (`404`), a refused caller
+  (`403`), the anonymous refused (`401`), an unadvertised requirement (`501`), input over 12 MiB (`413`), a runner
+  `timeout` (`504`) and a forged `timeout` (`422`), `core.invoke` and the HTTP invocation give the same status and
+  code.
+- stub: `core.invoke` runs a function and an action; refuses `a:v/code` with `400`; does not decode `a%2Fb:v`; a
+  malformed principal is `500`.
+- stub: the runner call carries no imports, and its `onLog` reports route and depth 0.
+- stub: `createCore` throws on a runner without `invoke`.
+
+Limits:
+
+- stub: `deadlineMs` is 2000 with no `wall_ms`, 500 with `wall_ms=500`, and 30000 with `wall_ms=60000`, whose meta
+  shows `maxDurationSeconds: 30` (l.949-951, l.1158).
+- stub: `mem_mb=64` deploys with `maxMemoryBytes: 25165824`; `mem_mb=8` is `501` naming `mem_mb`, nothing stored.
+- stub: a body of 12 MiB runs; 12 MiB + 1 is `413` `payload-too-large` and the runner is not called.
+- stub: a deploy of 256 KiB of source succeeds; 256 KiB + 1 is `413`, nothing stored.
+- stub: the core's input and source caps equal the runner's `MAX_INPUT_BYTES` and `MAX_SOURCE_BYTES`.
+- stub: `defaultCapabilities` carries the four members of section 4 and no `maxComputeUnits` (l.1166, l.1822-1830).
+- runner, pool: `while (true) {}` with `wall_ms=300` is `504` `timeout` (l.1163-1165).
+- runner: unbounded recursion is `507` `memory-limit`.
+- runner: heap exhaustion is `422` `script-error`, asserted as the known gap and naming restactd#1239 (l.1164).
+
+Settlement:
+
+- stub: each row of the runner-code table gives its status, code and detail; `host-error` does not echo its message.
+- stub, #31: a forged reserved code settles to `invalid-input`: unminted `timeout`, `unauthorized`, `unavailable`,
+  `memory-limit` and `host-error` are `422` `invalid-input`, the detail names the code, and there is no
+  `WWW-Authenticate` or `Retry-After` (l.1704-1719).
+- runner: a verb forging `unauthorized` with `forge` is `422` `invalid-input` with no `WWW-Authenticate`.
+- stub: unminted `forbidden`, `not-found`, `conflict` and `invalid-input` are `403`, `404`, `409` and `422` with their
+  own code (l.1704-1706).
+- stub: `verb-not-deployed`, minted or not, is `404` `not-found` (l.1233-1235).
+- stub: codes `Bad`, `a--b`, `-a`, an empty code and a 65-byte code are `422` `invalid-input` with the message kept.
+- stub: `out-of-stock` is `422` `out-of-stock` (l.1723-1725).
+- runner: a verb that throws is `422` `script-error` with its message.
+- runner: a verb that calls an `identity` function and returns the refusal is `501` `unsupported-feature`.
+- stub: every problem on a bare verb path carries `restact_verb: ":v"`, the `404` for an unresolved route included
+  (l.1658-1660).
+
+Features:
+
+- stub: discovery lists `query-input` always, `conditional-requests` with `data-plane`, `source-languages` with
+  `code-management` and `acceptedSourceLanguages: ["text/javascript"]`, and none of `composition`,
+  `verb-not-deployed`, `caller-identity`, `runs-as-owner` or `verb-private-default` (l.699-700, l.306).
+- stub: with a read-only VerbStore, neither `source-languages` nor `acceptedSourceLanguages`, and `query-input` still.
+
+Grammar:
+
+- stub: `POST /v1/a/:x` runs `a:x`; `GET /v1/a/:x/meta` reads it; `/v1/a//:x` is `400` (l.519, l.526-528).
+- stub: `POST /v1/modules?verb=a/:x` stores and lists `a:x`.
+- stub: `verb=a%20b:x` and `verb=a%3Fb:x` deploy, and `POST /v1/a%20b:x` and `POST /v1/a%3Fb:x` run them
+  (l.522, l.553-558).
+
+Response:
+
+- stub: a success is `200` with the output and `Content-Type` from `produces`, else `application/octet-stream`.
+- stub: a success carries `X-Content-Type-Options: nosniff` and the policy of l.2001-2002;
+  `produces=image/svg+xml` adds `Content-Disposition: attachment`, `text/html` does not (l.1996-2012).
+- stub: a function's `200`, and its `403` and verb-own `404`, carry `Cache-Control: private` and `Vary` on
+  `Authorization` and the identity fields; the `200` adds `no-cache` (l.671-676).
+- stub: a deploy refuses `produces=text/plain, text/html` and `produces=text/plain;a="x<CR>y"` with `400` naming
+  `produces`.
+- stub: `GET …:v/code` carries `nosniff` and the policy (l.2022-2023).
+- runner: a JavaScript echo action and word-count function answer through `core.fetch` on `createRunner` and on the
+  pool.

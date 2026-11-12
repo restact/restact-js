@@ -11,3 +11,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0006](0006-principal-provider.md) Principal provider and fail-closed policy
 - [0007](0007-invocation-trees.md) Invocation trees
 - [0008](0008-conformance-ci.md) Conformance in CI
+- [0009](0009-invocation.md) Invocation

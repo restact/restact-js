@@ -28,6 +28,22 @@ describe("Host allowlist", () => {
     assert.equal(principal.calls, 0);
   });
 
+  // A runtime may hand over a request.url it never parsed (@hono/node-server's fast path, Deno): the core answers
+  // 400 Problem Details rather than throw (draft l.1656, RFC 9112 §3.2).
+  for (const url of ["http://1.2.3.999/restact", "http://localhost:99999/restact"]) {
+    it(`a request whose url ${url} does not parse is 400 invalid-input, before authenticating`, async () => {
+      const principal = fakeProvider();
+      const core = makeCore({ principal });
+      const res = await core.fetch(
+        { url, headers: new Headers(), method: "GET" } as Request,
+        {},
+        null,
+      );
+      await assertProblem(res, 400, "invalid-input");
+      assert.equal(principal.calls, 0);
+    });
+  }
+
   it("refuses an unrecognised host before the base-path 404 reveals anything", async () => {
     const res = await makeCore().fetch(get("/nope", "evil.example"), {}, null);
     await assertProblem(res, 403, "forbidden");

@@ -150,9 +150,23 @@ describe("dot segments in the request-target", () => {
     assert.equal((await send(`${DISCOVERY}#/../x`)).status, 200);
   });
 
-  it("with a null target serves the normalized path (pinned so a change is deliberate)", async () => {
+  it("with a null target serves the normalized path where the Request parsed it (pinned so a change is deliberate)", async () => {
     const res = await makeCore().fetch(get(`${BASE}/x/../.well-known/restact`), {}, null);
     assert.equal(res.status, 200);
+  });
+
+  // Deno and workerd hand over request.url as received (ADR 0004): with a null target the core looks at that url.
+  it("with a null target refuses a dot segment the Request's url still carries, 400", async () => {
+    const principal = fakeProvider();
+    const core = makeCore({ principal });
+    const url = `http://localhost${BASE}/x/../.well-known/restact`;
+    const res = await core.fetch(
+      { url, method: "GET", headers: new Headers() } as Request,
+      {},
+      null,
+    );
+    await assertProblem(res, 400, "invalid-input");
+    assert.equal(principal.calls, 0);
   });
 
   it("answers a HEAD with a dot segment 400 and no body", async () => {

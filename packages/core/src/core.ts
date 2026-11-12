@@ -223,14 +223,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   async function serve(request: Request, host: H, target: string | null): Promise<Response> {
     {
-      const url = new URL(request.url);
+      // A runtime may hand over a url it never parsed, from a Host the URL parser refuses (RFC 9112 §3.2).
+      const url = URL.parse(request.url);
+      if (!url) return problem(400, "invalid-input");
       // Before anything else reads the request: a rebinding page presents a name we do not own.
       if (hosts && !hosts.has(url.hostname)) return problem(403, "forbidden");
-      // URL parsing removed dot segments from request.url; only the raw target still shows them (§grammar).
-      if (target !== null) {
-        if (typeof target !== "string") return problem(500, "internal");
-        if (hasDotSegment(target)) return problem(400, "invalid-input");
-      }
+      // A parsed request.url has no dot segments left, so the raw target shows them (§grammar). Without one the
+      // core reads request.url, which Deno and workerd hand over as received (ADR 0004).
+      if (target !== null && typeof target !== "string") return problem(500, "internal");
+      if (hasDotSegment(target ?? request.url)) return problem(400, "invalid-input");
       if (base !== "" && url.pathname !== base && !url.pathname.startsWith(`${base}/`)) {
         return problem(404, "not-found");
       }

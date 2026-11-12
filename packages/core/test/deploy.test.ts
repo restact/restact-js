@@ -238,7 +238,8 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
     const r = rig();
     const res = await deploy(r, ROUTE, {
       as: "alice",
-      query: "wall_ms=5000&mem_mb=8&exec=public&produces=application%2Fjson&lang=text%2Fjavascript",
+      query:
+        "wall_ms=5000&mem_mb=64&exec=public&produces=application%2Fjson&lang=text%2Fjavascript",
     });
     assert.equal(res.status, 201);
   });
@@ -303,13 +304,14 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
 
   it("reflects declared limits in the discovery entry, and advertises no compute limit", async () => {
     const r = rig();
-    await deploy(r, ROUTE, { as: "alice", query: "wall_ms=5000&mem_mb=8" });
+    await deploy(r, ROUTE, { as: "alice", query: "wall_ms=5000&mem_mb=64" });
     const caps = member(await entryFor(r, ROUTE, "alice"), "capabilities") as Record<
       string,
       unknown
     >;
     assert.equal(caps.maxDurationSeconds, 5);
-    assert.equal(caps.maxMemoryBytes, 8 * 1024 * 1024);
+    // ADR 0009 section 4: the runner's 24 MiB heap is the limit on every call, so a larger request stores it
+    assert.equal(caps.maxMemoryBytes, 24 * 1024 * 1024);
     // draft l.1137: absent when the server enforces no per-verb compute limit
     assert.equal("maxComputeUnits" in caps, false);
   });

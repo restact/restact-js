@@ -69,7 +69,17 @@ export interface PrincipalProvider<H = unknown> {
   readonly identityFields: readonly string[];
   readonly challenge: string;
 }
-export type VerbLog = (entry: { route: string; depth: number; line: string }) => void;
+// ADR 0007 and 0009: the runner's entry, with the frame's route and depth bound by the core.
+export type VerbLogEntry = {
+  stream: "log" | "stderr";
+  level?: string;
+  line: string;
+  truncated: boolean;
+};
+export type VerbLog = (entry: VerbLogEntry, frame: { route: string; depth: number }) => void;
+export type InvokeResult =
+  | { ok: true; output: Uint8Array; contentType: string }
+  | { ok: false; status: number; code: string; detail?: string };
 
 export type CoreOptions<H = unknown> = {
   basePath: string;

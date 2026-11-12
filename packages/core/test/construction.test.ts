@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { createCore, memoryStore } from "../src/index.ts";
-import { BASE, fakeProvider, makeCore } from "./helpers.ts";
+import { BASE, fakeProvider, makeCore, stubRunner } from "./helpers.ts";
 
 describe("createCore construction", () => {
   it("refuses a provider whose challenge is not a non-empty string", () => {
@@ -63,7 +63,7 @@ describe("createCore construction", () => {
       const m = memoryStore();
       createCore({
         basePath: BASE,
-        runner: {},
+        runner: stubRunner(),
         objects: { ...m.objects, ...objects } as never,
         verbs: { ...m.verbs, ...verbs } as never,
         principal: fakeProvider(),

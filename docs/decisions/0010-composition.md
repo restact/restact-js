@@ -166,7 +166,8 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
   `defaultCapabilities` or a verb's `capabilities`.
 - `compose=deny` is accepted on every driver (ruling N4). It withholds the compose import: every compose call the verb
   makes is `403` `forbidden`, checked before the declared edge. The only value is
-  `deny`; any other value is `400` naming `compose` (restactd).
+  `deny`; any other value is `400` naming `compose` (restactd). The withheld grant is stored and shown in discovery and
+  `meta` as `grants: { "compose": "deny" }`; a verb with every grant has no `grants` member.
 
 ### 8. Where the changes land
 

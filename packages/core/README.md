@@ -198,7 +198,8 @@ edge of a function is `function`, and a function with an edge to a deployed acti
 checked after every other `400`, `415` and `501`. Replacing the code keeps the graph; a redeploy re-declares it.
 
 `compose=deny` withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`,
-checked before the declared edge. A call to a route that is not a declared edge is `403` `not-declared`.
+checked before the declared edge. Discovery and `meta` show it as `grants: { "compose": "deny" }`. A call to a
+route that is not a declared edge is `403` `not-declared`.
 
 A composed call runs the child as the tree's principal, through the same path as a root and on the same runner. A call
 is refused in this order, each with a fixed message that never echoes the target: not a declared edge `403`

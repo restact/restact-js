@@ -216,7 +216,7 @@ describe("core.invoke (ADR 0009 section 3)", () => {
 });
 
 describe("what the runner is handed", () => {
-  // ADR 0010: every invocation carries a compose import (T4 handed none); nothing else reaches the runner.
+  // ADR 0010: every invocation carries a compose import; nothing else reaches the runner.
   it("only a compose import, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
     const r = rig();
     await put(r, "a:v");

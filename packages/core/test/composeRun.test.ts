@@ -108,6 +108,51 @@ describe("the child runs as the tree's principal, under its own policy (section 
     assert.equal(r.stub.calls.length, 3);
   });
 
+  it("a stored edge kind that is not action counts as a function edge, so its action target is 403 forbidden-side-effect", async () => {
+    const r = composeRig();
+    await put(r, "c:v", { src: prog(["out", "effect"]) });
+    await putRaw(r, "p:v", {
+      declarations: { kind: "action", callGraph: [{ verb: "c:v", kind: "Action" }] },
+      src: prog(["call", "c:v"]),
+    });
+    await verbProblem(await post(r, "p:v"), 403, "forbidden-side-effect");
+    assert.equal(r.stub.calls.length, 1);
+  });
+
+  it("a stored child kind that is not function counts as an action, so a function cannot reach it", async () => {
+    const r = composeRig();
+    await putRaw(r, "c:v", { declarations: { kind: "Function" }, src: prog(["out", "effect"]) });
+    await putRaw(r, "f:v", {
+      declarations: { kind: "function", callGraph: [{ verb: "c:v", kind: "function" }] },
+      src: prog(["call", "c:v"]),
+    });
+    await verbProblem(await r.call("GET", "/f:v", { as: "alice" }), 403, "forbidden-side-effect");
+    assert.equal(r.stub.calls.length, 1);
+  });
+
+  it("a stored compose grant other than exactly granted is withheld: 403 forbidden", async () => {
+    const r = composeRig();
+    await put(r, "c:v", { src: prog(["out", "child"]) });
+    await putRaw(r, "p:v", {
+      declarations: {
+        kind: "action",
+        callGraph: [{ verb: "c:v", kind: "action" }],
+        grants: { compose: "DENY" },
+      },
+      src: prog(["call", "c:v"]),
+    });
+    await verbProblem(await post(r, "p:v"), 403, "forbidden");
+    assert.equal(r.stub.calls.length, 1);
+  });
+
+  it("a compose call that carries no remainingMs has no time left: 504 and the child never runs", async () => {
+    const r = composeRig();
+    await put(r, "c:v", { src: prog(["out", "child"]) });
+    await act(r, "p:v", [["call", "c:v", { remaining: "none" }]], ["c:v"]);
+    await verbProblem(await post(r, "p:v"), 504, "timeout");
+    assert.equal(r.stub.calls.length, 1);
+  });
+
   it("action root, function child, action grandchild: the grandchild is 403 forbidden-side-effect", async () => {
     const r = composeRig();
     await fn(r, "f:fn", [["call", "g:act"]], ["g:act"]);
@@ -262,10 +307,13 @@ describe("tree limits (section 3)", () => {
     const r = composeRig();
     await act(r, "a:v", [["call", "a:v"]], ["a:v"]);
     await verbProblem(await post(r, "a:v"), 508, "composition-cycle");
+    // Refused at the cycle, not at the depth bound: only the root ran.
+    assert.equal(r.stub.calls.length, 1);
     const s = composeRig();
     await act(s, "a:v", [["call", "b:v"]], ["b:v"]);
     await act(s, "b:v", [["call", "a:v"]], ["a:v"]);
     await verbProblem(await post(s, "a:v"), 508, "composition-cycle");
+    assert.equal(s.stub.calls.length, 2);
   });
 
   it("a/1:w calling a/2:w on one a/{id}:w definition is not a cycle", async () => {

@@ -21,7 +21,7 @@ type CallOpts = {
   size?: number; // an input of this many zero bytes, instead of `input`
   times?: number;
   mode?: "pass" | "catch"; // pass: a refusal is returned as the verb's own error; catch: swallowed
-  remaining?: number; // the remainingMs the guest's import call carries; the parent's deadline by default
+  remaining?: number | "none"; // the remainingMs the import call carries (default the parent's deadline); "none" omits it
 };
 export type Step =
   | ["out", string]
@@ -44,7 +44,8 @@ export type Flags = { asyncImports?: boolean; preempts?: boolean };
 const BOTH: Flags = { asyncImports: true, preempts: true };
 export const IN_PROCESS: Flags = { asyncImports: false, preempts: false };
 
-type ComposeImport = (route: string, input: Uint8Array, call: { remainingMs: number }) => unknown;
+// `call` is optional so a test can drive a guest that omits it.
+type ComposeImport = (route: string, input: Uint8Array, call?: { remainingMs: number }) => unknown;
 
 export function composeStub(flags: Flags = BOTH) {
   const promised: boolean[] = []; // one entry per compose call: did the import return a promise
@@ -76,7 +77,10 @@ export function composeStub(flags: Flags = BOTH) {
           let failure: unknown;
           let res: unknown;
           try {
-            res = invoke.call(imports?.compose, step[1], input, { remainingMs });
+            res =
+              remainingMs === "none"
+                ? invoke.call(imports?.compose, step[1], input)
+                : invoke.call(imports?.compose, step[1], input, { remainingMs });
           } catch (e) {
             promised.push(false);
             failure = e;

@@ -142,7 +142,8 @@ function composeImport(
   const grants = rec.declarations.grants as { compose?: unknown } | undefined;
   // Withheld before the declared edge: a verb denied compose learns nothing of which routes it declared.
   const check = (target: unknown) => {
-    if (grants?.compose === "deny")
+    // Any stored value withholds the grant: the deploy writes only "deny", so anything else came around it.
+    if (grants?.compose !== undefined)
       throw refuse(403, "forbidden", "the verb is not granted compose");
     // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
     const t = typeof target === "string" ? concreteRoute(target) : undefined;
@@ -154,8 +155,9 @@ function composeImport(
     return { t, key, kind };
   };
   const unsupported = () => refuse(501, "unsupported-feature", "composition is not available here");
-  // In process the import is synchronous and never runs a child (ADR 0010 section 6).
-  if (ctx.runner.asyncImports !== true) {
+  // Where composition is not advertised the import is synchronous and never runs a child (ADR 0010 sections 6, 7):
+  // a runner that cannot end a running child at the tree deadline composes nothing (l.1202-1216).
+  if (!ctx.features.includes("composition")) {
     return {
       invoke(target: unknown): Uint8Array {
         check(target);

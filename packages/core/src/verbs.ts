@@ -56,7 +56,7 @@ const NAME = /^[a-z][A-Za-z0-9]*$/;
 // Accessor and lifecycle-hook names (§grammar). The core serves neither, so no verb may take one.
 const RESERVED = /^(?:get|list|set|create|update|delete|on[A-Z].*)$/;
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-// Only declarations this core implements; anything else, `calls` among them, is refused (§deployment).
+// Only declarations this core implements; anything else is refused (§deployment).
 const PARAMS = new Set([
   "verb",
   "kind",

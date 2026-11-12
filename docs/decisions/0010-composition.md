@@ -166,8 +166,10 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
   `defaultCapabilities` or a verb's `capabilities`.
 - `compose=deny` is accepted on every driver (ruling N4). It withholds the compose import: every compose call the verb
   makes is `403` `forbidden`, checked before the declared edge. The only value is
-  `deny`; any other value is `400` naming `compose` (restactd). The withheld grant is stored and shown in discovery and
-  `meta` as `grants: { "compose": "deny" }`; a verb with every grant has no `grants` member.
+  `deny`, the one the draft names (l.954); any other is `400` naming `compose`. restactd also accepts `allow`, which
+  restact-js refuses. The withheld grant is stored and shown in discovery and `meta` as `grants: { "compose": "deny" }`;
+  a verb with every grant has no `grants` member. Any stored `grants.compose` withholds the grant, so a record written
+  around the deploy fails closed.
 
 ### 8. Where the changes land
 
@@ -249,7 +251,7 @@ taken up, or when the spec answers the question below.
   action's callee changes from function to action: restact-js refuses that call `403` until the action is redeployed,
   and restactd runs it. This is the reading of l.1219-1221 that makes "declared as an action call" bind.
 - N4 (Nathan, 2026-11-12). `compose=deny`, the reference profile's grant flag (l.954), is accepted (section 7), so a
-  deploy URL that works on restactd works here (l.950).
+  deploy URL that declares a withheld grant on restactd declares it here too (l.950).
 
 Spec question, filed as stackumi/restact#128: the reference profile names `calls` (l.953) but gives no grammar, and
 rule 5 requires a call to an action to be "declared as an action call" (l.1220-1221), which a list of routes cannot say.
@@ -363,7 +365,7 @@ In process:
 Discovery and features:
 
 - stub: `compose=deny` deploys on the pool and in process; `compose=Deny`, `compose=false` and `compose=` are `400`
-  naming `compose` (l.954, restactd).
+  naming `compose` (l.954).
 - stub: a verb deployed with `calls=b:v&compose=deny` calling `b:v` is `403` `forbidden` and `b:v` never runs (l.954).
 
 - stub with `asyncImports` and `preempts` true: `composition` is listed, and `compose-patterns`, `verb-not-deployed`

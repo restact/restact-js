@@ -269,6 +269,23 @@ describe("compose=deny (ruling N4, l.954)", () => {
 });
 
 describe("a record written where composition was advertised, read where it is not (section 6)", () => {
+  // A runner with async imports that cannot end a running child (a host's own, or JSPI #15) composes nothing.
+  for (const [name, flags] of [
+    ["asyncImports true, no preempts", { asyncImports: true }],
+    ["asyncImports true, preempts false", { asyncImports: true, preempts: false }],
+  ] as const) {
+    it(`an edge in a record is 501 and no child runs with ${name}`, async () => {
+      const r = composeRig({ flags });
+      await putRaw(r, "a:v", {
+        declarations: { kind: "action", callGraph: [{ verb: "b:v", kind: "action" }] },
+        src: prog(["call", "b:v"]),
+      });
+      await put(r, "b:v", { src: prog(["out", "child"]) });
+      await verbProblem(await post(r, "a:v"), 501, "unsupported-feature");
+      assert.equal(r.stub.calls.length, 1, "the child did not run");
+    });
+  }
+
   it("an edge in a record is 501 unsupported-feature in process: no child runs and the import returns no promise", async () => {
     const r = composeRig({ flags: IN_PROCESS });
     await putRaw(r, "a:v", {

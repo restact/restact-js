@@ -178,13 +178,13 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 
 ## Threat model
 
-| Attacker controls | Gains | Why it stays within the caller's authority |
-| --- | --- | --- |
-| a verb, as deployer | its `calls`, its kind, and so which routes it may name | edges limit only what may be named; each call is resolved and authorized as if the caller made it |
-| a verb's code | targets and inputs for up to 16 calls per frame, the codes it returns, CPU and workers under one deadline | every child runs as the same principal under its own `execute` policy; a function never reaches an action; T5 supplies no import that carries authority besides `compose` |
-| a child verb | its output and codes, as seen by its parent | its codes are settled at its boundary, so a forgery reaches the parent as `invalid-input` |
-| a request | the root route, its input and its credential | the principal comes from the provider; depth, fan-out and the deadline are the server's |
-| host code (trusted) | names principals through `core.invoke` | by design (ADR 0007) |
+| Attacker controls   | Gains                                                                                                     | Why it stays within the caller's authority                                                                                                                                |
+| ------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a verb, as deployer | its `calls`, its kind, and so which routes it may name                                                    | edges limit only what may be named; each call is resolved and authorized as if the caller made it                                                                         |
+| a verb's code       | targets and inputs for up to 16 calls per frame, the codes it returns, CPU and workers under one deadline | every child runs as the same principal under its own `execute` policy; a function never reaches an action; T5 supplies no import that carries authority besides `compose` |
+| a child verb        | its output and codes, as seen by its parent                                                               | its codes are settled at its boundary, so a forgery reaches the parent as `invalid-input`                                                                                 |
+| a request           | the root route, its input and its credential                                                              | the principal comes from the provider; depth, fan-out and the deadline are the server's                                                                                   |
+| host code (trusted) | names principals through `core.invoke`                                                                    | by design (ADR 0007)                                                                                                                                                      |
 
 A verb running for alice can do, through its edges, exactly what alice could do by invoking those verbs herself: the
 confused-deputy bound of l.1883-1885, and declared edges make it inspectable before she calls. A tree's shape is
@@ -360,6 +360,7 @@ In process:
   `composition`.
 
 Discovery and features:
+
 - stub: `compose=deny` deploys on the pool and in process; `compose=Deny`, `compose=false` and `compose=` are `400`
   naming `compose` (l.954, restactd).
 - stub: a verb deployed with `calls=b:v&compose=deny` calling `b:v` is `403` `forbidden` and `b:v` never runs (l.954).

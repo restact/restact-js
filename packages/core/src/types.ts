@@ -83,6 +83,9 @@ export type InvokeResult =
 
 // The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
 export type Runner = {
+  // Composition is advertised only when both are true (ADR 0010 section 7); a runner without them gets none.
+  readonly asyncImports?: boolean;
+  readonly preempts?: boolean;
   invoke(
     source: string,
     input: Uint8Array,

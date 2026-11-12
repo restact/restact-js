@@ -1,4 +1,5 @@
 import {
+  bestHead,
   HEAP,
   MAX_SOURCE,
   MAX_WALL_MS,
@@ -66,7 +67,10 @@ const PARAMS = new Set([
   "requires",
   "lang",
   "description",
+  "compose",
 ]);
+// restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
+const MAX_CALLS = 256;
 const MAX_DESCRIPTION = 4096;
 const MiB = 1024 * 1024;
 const PROPS = {
@@ -134,6 +138,12 @@ export function parseRoute(raw: string): { pattern: string; name: string } | und
     }
   }
   return { pattern, name };
+}
+
+// A route as a call names it: a concrete object path, so never the literal `{id}` (draft l.542-543).
+export function concreteRoute(raw: string): { pattern: string; name: string } | undefined {
+  const r = parseRoute(raw);
+  return r && !r.pattern.split("/").includes("{id}") ? r : undefined;
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
@@ -217,7 +227,9 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   const q = new URL(req.url).searchParams;
   const seen = new Set<string>();
   for (const k of q.keys()) {
-    if (!PARAMS.has(k) && k !== "fuel") return bad(k, `unrecognized parameter ${k}`);
+    const known =
+      PARAMS.has(k) || k === "fuel" || (k === "calls" && ctx.features.includes("composition"));
+    if (!known) return bad(k, `unrecognized parameter ${k}`);
     if (seen.has(k)) return bad(k, `parameter ${k} is repeated`);
     seen.add(k);
   }
@@ -261,6 +273,21 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("requires", "parameter requires must be a comma-separated list of feature tokens");
   }
   if (tokens.length) decl.requiresFeatures = tokens;
+  const compose = q.get("compose");
+  if (compose !== null && compose !== "deny")
+    return bad("compose", "parameter compose must be deny");
+  if (compose) decl.grants = { compose };
+  // Entries are form-decoded once already and never decoded again (draft l.539-540); an empty value declares none.
+  const rawCalls = q.get("calls");
+  const entries = rawCalls ? rawCalls.split(",") : [];
+  const edges = new Set<string>();
+  for (const e of entries) {
+    const r = e.includes("*") ? undefined : concreteRoute(e);
+    if (!r || entries.length > MAX_CALLS) {
+      return bad("calls", "parameter calls must be a list of at most 256 concrete routes");
+    }
+    edges.add(`${r.pattern}:${r.name}`);
+  }
   const lang = languageOf(req.headers.get("content-type"));
   if (typeof lang !== "string") return lang;
   const asked = q.get("lang");
@@ -285,6 +312,34 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
 
   const code = await readBytes(req, Math.min(ctx.maxBytes, MAX_SOURCE));
   if (code !== null && utf8(code) === undefined) return badSource();
+  if (edges.size) {
+    // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
+    let heads: VerbHeader[];
+    try {
+      heads = await ctx.verbs.list();
+    } catch {
+      return unavailable();
+    }
+    const graph: { verb: string; kind: string }[] = [];
+    for (const verb of [...edges].sort()) {
+      const t = parseRoute(verb) as { pattern: string; name: string };
+      const callee = bestHead(heads, t.pattern, t.name)?.declarations.kind;
+      // Only a deployed action refuses a function's edge; a route that resolves to nothing is a function call.
+      if (kind === "function" && callee !== undefined && callee !== "function") {
+        return bad(
+          "calls",
+          "calls names an action, which a function cannot call",
+          400,
+          "invalid-call-graph",
+        );
+      }
+      graph.push({
+        verb,
+        kind: kind === "function" || callee === "function" ? "function" : "action",
+      });
+    }
+    decl.callGraph = graph;
+  }
   return register(ctx, route.pattern, route.name, (cur) => {
     let policy: ObjectPolicy | undefined;
     if (!cur) {

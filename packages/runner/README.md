@@ -84,6 +84,9 @@ Node's `fetch` cannot read `file:` URLs, so the default source fails there; use 
   `unavailable`; run `invokeSync` there inside a Web Worker.
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.
+- `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a running
+  invocation is not ended at the deadline. `@restact/core` advertises composition only for a runner with both
+  `asyncImports` and `preempts` true.
 - `close()`: refuses later calls with `unavailable`. On the pool it also resolves queued calls and composed
   children with `unavailable`, lets in-flight calls finish or reach their own deadlines (so a long deadline delays
   shutdown), then terminates the workers.
@@ -174,7 +177,8 @@ every call resolves `host-error`. Keep `JCO_DEBUG` unset in production, since it
 - Every call gets a fresh instance; nothing carries over between calls.
 - Pool memory: one added worker (instance plus spare) costs about 12 to 14 MiB of RSS, measured once by hand on
   Node 22, arm64 macOS. Peak is `maxWorkers` times the 24 MiB heap plus that overhead. A composition tree holds at
-  most depth + 1 workers, so `maxWorkers` defaults to 9.
+  most 8 frames, so 8 workers (7 blocked, 1 running); `maxWorkers` defaults to 9, which is one deepest tree plus one
+  spare. Size it at about 8 per concurrent tree, or trees starve one another into `504` and `503`.
 - On the pool, a `deadlineMs` over about 24.8 days ends at the timer clamp.
 
 ## Provenance

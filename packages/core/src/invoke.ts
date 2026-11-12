@@ -14,9 +14,9 @@ import {
 } from "./objects.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
-import { settle } from "./settle.ts";
+import { type Settled, settle } from "./settle.ts";
 import type { InvokeResult, Principal, VerbHeader, VerbLog, VerbRecord } from "./types.ts";
-import type { VerbsCtx } from "./verbs.ts";
+import { concreteRoute, type VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
 // outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
@@ -62,6 +62,31 @@ type Done = { rec: VerbRecord; output: Uint8Array } | Response;
 
 // The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
 // (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
+export function bestHead(
+  heads: readonly VerbHeader[],
+  pattern: string,
+  name: string,
+): VerbHeader | undefined {
+  const segs = pattern === "" ? [] : pattern.split("/");
+  let best: VerbHeader | undefined;
+  let bs: string[] = [];
+  for (let k = segs.length; k >= 0 && !best; k--) {
+    for (const h of heads) {
+      const c = h.pattern === "" ? [] : h.pattern.split("/");
+      if (h.name !== name || c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) {
+        continue;
+      }
+      // Both match the same path, so where they differ one is the literal and the other `{id}`.
+      const i = best ? c.findIndex((s, j) => s !== bs[j]) : -1;
+      if (!best || (i >= 0 && c[i] !== "{id}")) {
+        best = h;
+        bs = c;
+      }
+    }
+  }
+  return best;
+}
+
 export async function resolve(
   ctx: VerbsCtx,
   pattern: string,
@@ -69,28 +94,61 @@ export async function resolve(
 ): Promise<VerbRecord | undefined | Response> {
   let heads: VerbHeader[];
   try {
-    heads = (await ctx.verbs.list(name)).filter((h) => h.name === name);
+    heads = await ctx.verbs.list(name);
   } catch {
     return unavailable();
   }
-  const segs = pattern === "" ? [] : pattern.split("/");
-  let best: string[] | undefined;
-  for (let k = segs.length; k >= 0 && !best; k--) {
-    for (const h of heads) {
-      const c = h.pattern === "" ? [] : h.pattern.split("/");
-      if (c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) continue;
-      // Both match the same path, so where they differ one is the literal and the other `{id}`.
-      const i = best ? c.findIndex((s, j) => s !== best?.[j]) : -1;
-      if (!best || (i >= 0 && c[i] !== "{id}")) best = c;
-    }
-  }
+  const best = bestHead(heads, pattern, name);
   if (!best) return undefined;
   try {
     // A miss here is a delete that raced the call.
-    return await ctx.verbs.get(best.join("/"), name);
+    return await ctx.verbs.get(best.pattern, name);
   } catch {
     return unavailable();
   }
+}
+
+// The compose import of one invocation (ADR 0010 section 4). Every refusal it throws is recorded as the answer the
+// frame's boundary gives it: the runner marks the pair `minted`, and `settle` alone would make it `500`.
+function composeImport(ctx: VerbsCtx, rec: VerbRecord, record: Map<string, Settled>) {
+  const refuse = (status: number, code: string, message: string) => {
+    record.set(JSON.stringify([code, message]), { status, code, detail: message });
+    return { code, message };
+  };
+  const graph = rec.declarations.callGraph;
+  const edges = new Set(
+    Array.isArray(graph)
+      ? graph.flatMap((e: { verb?: unknown }) => (typeof e?.verb === "string" ? [e.verb] : []))
+      : [],
+  );
+  const grants = rec.declarations.grants as { compose?: unknown } | undefined;
+  // Withheld before the declared edge: a verb denied compose learns nothing of which routes it declared.
+  const check = (target: unknown) => {
+    if (grants?.compose === "deny")
+      throw refuse(403, "forbidden", "the verb is not granted compose");
+    // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
+    const t = typeof target === "string" ? concreteRoute(target) : undefined;
+    if (!t || !edges.has(`${t.pattern}:${t.name}`)) {
+      throw refuse(403, "not-declared", "the call is not a declared edge of this verb");
+    }
+    return t;
+  };
+  const unsupported = () => refuse(501, "unsupported-feature", "composition is not available here");
+  // In process the import is synchronous and never runs a child (ADR 0010 section 6).
+  if (ctx.runner.asyncImports !== true) {
+    return {
+      invoke(target: unknown): Uint8Array {
+        check(target);
+        throw unsupported();
+      },
+    };
+  }
+  return {
+    async invoke(target: unknown): Promise<Uint8Array> {
+      check(target);
+      throw unsupported();
+    },
+  };
 }
 
 // Steps 2, 5, 6, 7 and 8 of ADR 0009 section 2, shared by HTTP and core.invoke so they refuse alike.
@@ -132,10 +190,12 @@ async function runVerb(
     typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const sink = o.onLog ?? ctx.log;
   const frame = { route: logSafe(`${route.pattern}:${route.name}`), depth: 0 };
+  const record = new Map<string, Settled>();
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   try {
     out = await ctx.runner.invoke(source, input, {
       deadlineMs,
+      imports: { compose: composeImport(ctx, rec, record) },
       // A throwing log sink must not fail the verb.
       ...(sink
         ? {
@@ -155,7 +215,8 @@ async function runVerb(
   const e = out.error as { code?: unknown; message?: unknown; minted?: unknown } | undefined;
   const s =
     typeof e?.code === "string" && typeof e.message === "string"
-      ? settle({ code: e.code, message: e.message, minted: e.minted === true })
+      ? (e.minted === true && record.get(JSON.stringify([e.code, e.message]))) ||
+        settle({ code: e.code, message: e.message, minted: e.minted === true })
       : settle({ code: "host-error", message: "", minted: true });
   return problem(s.status, s.code, {}, { detail: s.detail });
 }

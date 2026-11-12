@@ -169,7 +169,8 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 `exec` from anyone else is `400`.
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
-`description` (at most 4096 characters), `lang`. Any other parameter, `calls` included, is `400`. `fuel`, a
+`description` (at most 4096 characters), `lang`, `compose` and, where `composition` is advertised, `calls`. Any other
+parameter, `calls` elsewhere included, is `400`. `compose=deny` is the only value of `compose`; any other is `400`. `fuel`, a
 `requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the
 memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
 must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until
@@ -178,6 +179,28 @@ accessor or a lifecycle hook
 (`get`, `list`, `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid
 UTF-8 is `400`; source over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the
 verb `x` on `a`, in paths and in `verb=`.
+
+### Composition
+
+`composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the Node pool of
+`@restact/runner`. A runner without either field gets none. In process (`createRunner`, and so Deno, Bun and workerd)
+the core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming
+`calls`, `requires=composition` is `501` naming `requires`, and a compose call is `403` `not-declared` (`501`
+`unsupported-feature` for a declared edge in a record written on a pool host).
+
+Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose, form-decoded once and split on
+`,`. An entry is a concrete route in the form a composed call names it: a verb name, no empty, `.`, `..` or
+`@`-prefixed segment, no `{` or `}` (the literal `{id}` included) and no `*`. Entries are never decoded again, equal
+entries merge, an empty value declares none, and more than 256 entries, or any bad one, is `400` naming `calls`. The
+deploy stores `callGraph: [{ verb, kind }]` sorted by `verb`, which discovery and `meta` serve. An edge of an action
+takes the kind of the definition its route resolves to when the verb is deployed (`function`, else `action`); every
+edge of a function is `function`, and a function with an edge to a deployed action is `400` `invalid-call-graph`,
+checked after every other `400`, `415` and `501`. Replacing the code keeps the graph; a redeploy re-declares it.
+
+`compose=deny` withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`,
+checked before the declared edge. A call to a route that is not a declared edge is `403` `not-declared`.
+
+`core.invoke` of a route with an unescaped brace (`a/{id}:v`) is `400`.
 
 Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 
@@ -219,7 +242,7 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
 the same path, so it refuses exactly as HTTP does for that principal. It returns
-`{ ok: true, output, contentType }` or `{ ok: false, status, code, detail? }`. The runner gets no imports.
+`{ ok: true, output, contentType }` or `{ ok: false, status, code, detail? }`. The runner gets only a `compose` import.
 
 A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `core.invoke` call, as
 `(entry, { route, depth })`. `entry.line` is the runner's JSON string literal. `route` is the invoked route with

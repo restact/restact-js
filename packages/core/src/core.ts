@@ -3,7 +3,7 @@ import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts
 import { parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
-import { parseRoute, serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
+import { concreteRoute, serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
@@ -175,6 +175,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       ? ["data-plane", "atomic-conditional", "typed-values", "object-policy"]
       : []),
     ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
+    // A child must run on a worker the deadline can terminate, or a loop in one frame outlives the tree.
+    ...(opts.runner.asyncImports === true && opts.runner.preempts === true ? ["composition"] : []),
   ];
   const verbsCtx: VerbsCtx = {
     ...objectsCtx,
@@ -212,8 +214,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         p = validPrincipal(o?.principal);
       } catch {}
       if (!p) return { ok: false, status: 500, code: "internal" };
-      // Never decoded: a path a verb names is not (draft l.539-540), and T5's compose shares this parser.
-      const r = typeof route === "string" ? parseRoute(route) : undefined;
+      // Never decoded: a path a verb names is not (draft l.539-540). Compose and `calls` use the same parse.
+      const r = typeof route === "string" ? concreteRoute(route) : undefined;
       if (!r) return { ok: false, status: 400, code: "invalid-input" };
       return invokeRoute(verbsCtx, r, input, p, o.onLog);
     },

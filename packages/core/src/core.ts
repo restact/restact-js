@@ -1,5 +1,5 @@
-import { HEAP, invokeRoute, MAX_INPUT } from "./invoke.ts";
-import { type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
+import { DEFAULT_WALL_MS, HEAP, invokeRoute, MAX_INPUT } from "./invoke.ts";
+import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
@@ -120,12 +120,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (typeof provider.challenge !== "string" || provider.challenge === "") {
     throw new TypeError("createCore: the principal provider needs a non-empty challenge");
   }
-  let legal = true;
-  try {
-    new Headers().set("www-authenticate", provider.challenge);
-  } catch {
-    legal = false;
-  }
+  const legal = legalHeader(provider.challenge);
   if (!legal) throw new TypeError("createCore: the provider challenge is not a legal header value");
   // Each entry becomes a Vary field name, so it must be an RFC 9110 token.
   for (const f of provider.identityFields) {
@@ -199,7 +194,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     // The runner's own limits; no compute limit, since the core sets none per verb. The WASI shim grants no network.
     defaultCapabilities: {
       networkAccess: "none",
-      maxDurationSeconds: 2,
+      maxDurationSeconds: DEFAULT_WALL_MS / 1000,
       maxMemoryBytes: HEAP,
       maxInputBytes: MAX_INPUT,
     },

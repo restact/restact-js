@@ -1,6 +1,6 @@
 # 0009. Invocation
 
-Status: Proposed, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-12 (under "Rulings").
+Status: Proposed, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings").
 
 ## Context
 
@@ -271,7 +271,7 @@ Only Node is tested; #11 tracks the others.
   (a SHOULD, warns: the tick cap outlasts every wall limit); and, under N2, every core check that sends a
   function's input as `GET` content: `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and `CORE/RES-05`.
 
-Rulings (Nathan, 2026-11-12):
+Rulings (Nathan, 2026-11-11):
 
 - N1: `mem_mb` below 24 is refused `501` naming the parameter, as above; restactd is asked for a per-call heap cap
   in the run frame (stackumi/restactd#1428), after which the core honours lower values. Nothing in the conformance

@@ -11,6 +11,7 @@ import { parseObject } from "./json.ts";
 import {
   essence,
   isJsonType,
+  legalHeader,
   MEDIA_TYPE,
   notFound,
   type ObjectsCtx,
@@ -135,18 +136,6 @@ export function parseRoute(raw: string): { pattern: string; name: string } | und
   return { pattern, name };
 }
 
-// A quoted parameter can hold a control character the media-type pattern lets through, and a value that is not
-// visible ASCII is not a legal field value (RFC 9110 5.5).
-function legalHeader(v: string): boolean {
-  if (!/^[\t\x20-\x7e]*$/.test(v)) return false;
-  try {
-    new Headers().set("content-type", v);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
 
 // JavaScript source only; no syntax check, as no runner is in the path of a deploy.
@@ -239,26 +228,17 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("kind", "parameter kind must be action or function");
   const decl: Record<string, Json> = { kind };
   const caps: Record<string, Json> = {};
+  let memTooSmall = false;
   for (const k of ["wall_ms", "mem_mb"] as const) {
     const v = q.get(k);
     if (v === null) continue;
     const n = Number(v);
-    if (!/^[0-9]+$/.test(v) || !Number.isSafeInteger(k === "mem_mb" ? n * MiB : n) || n < 1) {
-      return bad(k, `parameter ${k} must be a positive integer`);
-    }
-    if (k === "wall_ms") {
-      caps.maxDurationSeconds = Math.min(n, MAX_WALL_MS) / 1000;
-    } else if (n < HEAP / MiB) {
-      // The runner's heap is fixed, so a smaller limit cannot hold (ADR 0009 section 4, N1).
-      return bad(
-        k,
-        `parameter ${k} below ${HEAP / MiB} is not supported`,
-        501,
-        "unsupported-feature",
-      );
-    } else {
-      caps.maxMemoryBytes = HEAP;
-    }
+    // Any positive integer is accepted and clamped, so a large one is never a 400 (ADR 0009 section 4).
+    if (!/^[0-9]+$/.test(v) || n < 1) return bad(k, `parameter ${k} must be a positive integer`);
+    if (k === "wall_ms") caps.maxDurationSeconds = Math.min(n, MAX_WALL_MS) / 1000;
+    // The runner's heap is fixed, so a smaller limit cannot hold (N1); refused with the other 501s below.
+    else if (n < HEAP / MiB) memTooSmall = true;
+    else caps.maxMemoryBytes = HEAP;
   }
   if (Object.keys(caps).length) decl.capabilities = caps;
   const exec = q.get("exec");
@@ -287,9 +267,17 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   if (asked !== null && essence(asked) !== lang && essence(asked) !== "application/javascript") {
     return bad("lang", "parameter lang does not match the Content-Type");
   }
-  // The core sets no per-verb compute limit, so the 501 is for the draft's `fuel` alone (§deployment).
+  // A limit the core cannot enforce is 501 after every 400 and 415 (§deployment): `fuel`, and `mem_mb` below the heap.
   if (q.has("fuel"))
     return bad("fuel", "parameter fuel is not supported", 501, "unsupported-feature");
+  if (memTooSmall) {
+    return bad(
+      "mem_mb",
+      `parameter mem_mb below ${HEAP / MiB} is not supported`,
+      501,
+      "unsupported-feature",
+    );
+  }
   const missing = tokens.find((t) => !ctx.features.includes(t));
   if (missing) {
     return bad("requires", `feature ${missing} is not advertised`, 501, "unsupported-feature");
@@ -440,7 +428,7 @@ async function read(
     return refuseAnon(ctx, p) ?? forbidden(ctx);
   }
   const at =
-    cur.pattern === "" ? "" : `/${cur.pattern.split("/").map(encodeURIComponent).join("/")}`;
+    cur.pattern === "" ? "/" : `/${cur.pattern.split("/").map(encodeURIComponent).join("/")}`;
   const h = {
     ...PRIVATE(ctx),
     ...(cur.pattern === r.pattern

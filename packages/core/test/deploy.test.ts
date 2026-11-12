@@ -287,8 +287,6 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
     ["wall_ms", "0"],
     ["mem_mb", "abc"],
     ["mem_mb", "0"],
-    // stored as bytes, which must stay an I-JSON integer (§representations)
-    ["mem_mb", "9007199254740991"],
   ] as const) {
     it(`refuses ${param}=${bad} 400 naming the parameter`, async () => {
       const r = rig();
@@ -314,6 +312,34 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
     assert.equal(caps.maxMemoryBytes, 24 * 1024 * 1024);
     // draft l.1137: absent when the server enforces no per-verb compute limit
     assert.equal("maxComputeUnits" in caps, false);
+  });
+
+  // ADR 0009 section 4: any positive integer is clamped, so a huge one deploys and stores a safe integer.
+  it("clamps a huge wall_ms and mem_mb instead of refusing them", async () => {
+    const r = rig();
+    const big = "9007199254740993";
+    assert.equal(
+      (await deploy(r, ROUTE, { as: "alice", query: `wall_ms=${big}&mem_mb=${big}` })).status,
+      201,
+    );
+    const caps = member(await entryFor(r, ROUTE, "alice"), "capabilities") as Record<
+      string,
+      unknown
+    >;
+    assert.equal(caps.maxDurationSeconds, 30);
+    assert.equal(caps.maxMemoryBytes, 24 * 1024 * 1024);
+  });
+
+  // draft l.980-984: a 501 for a limit the server cannot enforce comes after every 400 and 415.
+  it("answers a malformed parameter 400 before mem_mb below 24 is 501", async () => {
+    const r = rig();
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", query: "mem_mb=8&exec=bogus" }),
+      400,
+      "invalid-input",
+      "exec",
+    );
   });
 });
 

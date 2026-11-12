@@ -1,5 +1,7 @@
+import { sha256Hex } from "./json.ts";
 import {
   essence,
+  legalHeader,
   MEDIA_TYPE,
   notFound,
   PRIVATE,
@@ -31,7 +33,7 @@ export const MAX_INPUT = 12 * 1024 * 1024;
 // The runner's MAX_SOURCE_BYTES and its fixed QuickJS heap.
 export const MAX_SOURCE = 256 * 1024;
 export const HEAP = 24 * 1024 * 1024;
-const DEFAULT_WALL_MS = 2000;
+export const DEFAULT_WALL_MS = 2000;
 export const MAX_WALL_MS = 30000;
 // The draft's example policy (l.2001-2002): no script, no frames from elsewhere, no forms.
 const CSP =
@@ -42,11 +44,13 @@ const SCRIPT_CAPABLE =
 // Header fields for a body the core serves but a client or verb wrote (draft l.1996-2023). Anything that is not
 // exactly one media type fails closed as script-capable.
 export function outputHeaders(contentType: string): Record<string, string> {
+  // A stored value can predate the deploy check or come from another writer, so an illegal one is never sent.
+  const legal = legalHeader(contentType);
   const t = essence(contentType);
-  const single = MEDIA_TYPE.test(contentType);
+  const single = legal && MEDIA_TYPE.test(contentType);
   const attach = !single || (SCRIPT_CAPABLE.test(t) && t !== "text/html");
   return {
-    "content-type": contentType,
+    "content-type": legal ? contentType : "application/octet-stream",
     "x-content-type-options": "nosniff",
     "content-security-policy": CSP,
     ...(attach ? { "content-disposition": "attachment" } : {}),
@@ -147,7 +151,12 @@ async function runVerb(
     out = { ok: false, error: { code: "host-error", message: "", minted: true } };
   }
   if (out.ok) return { rec, output: out.value };
-  const s = settle(out.error);
+  // The runner is host-supplied: an outcome of the wrong shape is a host fault, never a throw.
+  const e = out.error as { code?: unknown; message?: unknown; minted?: unknown } | undefined;
+  const s =
+    typeof e?.code === "string" && typeof e.message === "string"
+      ? settle({ code: e.code, message: e.message, minted: e.minted === true })
+      : settle({ code: "host-error", message: "", minted: true });
   return problem(s.status, s.code, {}, { detail: s.detail });
 }
 
@@ -190,6 +199,26 @@ export async function tagged(res: Response, tag: string): Promise<Response> {
 const bad = (detail: string) => problem(400, "invalid-input", {}, { detail });
 
 // The `input` parameter as bytes, form-decoded; a Response when it is not usable (draft l.689-698).
+// application/x-www-form-urlencoded percent-decoding to bytes: `%XX` with two hex digits is a byte, anything else,
+// a bare `%` included, stays as written (WHATWG URL, urlencoded parsing). `+` was already turned into a space.
+function formBytes(s: string): Uint8Array {
+  const raw = new TextEncoder().encode(s);
+  const out: number[] = [];
+  const hex = (b: number | undefined) =>
+    b !== undefined &&
+    ((b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66));
+  for (let i = 0; i < raw.length; i++) {
+    const b = raw[i] as number;
+    if (b === 0x25 && hex(raw[i + 1]) && hex(raw[i + 2])) {
+      out.push(
+        Number.parseInt(String.fromCharCode(raw[i + 1] as number, raw[i + 2] as number), 16),
+      );
+      i += 2;
+    } else out.push(b);
+  }
+  return new Uint8Array(out);
+}
+
 function queryInput(url: URL): Uint8Array | Response {
   const vals = url.search
     .slice(1)
@@ -204,11 +233,8 @@ function queryInput(url: URL): Uint8Array | Response {
     })
     .map(([, v]) => v ?? "");
   if (vals.length > 1) return bad("parameter input is repeated");
-  try {
-    return new TextEncoder().encode(decodeURIComponent(vals[0] ?? ""));
-  } catch {
-    return bad("parameter input is not percent-encoded UTF-8");
-  }
+  const bytes = formBytes(vals[0] ?? "");
+  return utf8(bytes) === undefined ? bad("parameter input is not UTF-8") : bytes;
 }
 
 // Every answer to a GET or HEAD on a verb path is private to the caller, a refusal included (l.671-676).
@@ -265,8 +291,7 @@ async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): 
   const headers = outputHeaders(contentTypeOf(d.rec));
   if (!get) return new Response(new Uint8Array(d.output), { headers });
 
-  const hash = await crypto.subtle.digest("SHA-256", new Uint8Array(d.output));
-  const etag = `W/"${[...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
+  const etag = `W/"${await sha256Hex(new Uint8Array(d.output))}"`;
   const im = req.headers.get("if-match");
   // A weak tag never matches strongly, so only `*` passes (RFC 9110 13.1.1).
   if (im !== null && !tagsOf(im)?.includes("*"))

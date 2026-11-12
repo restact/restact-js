@@ -203,3 +203,50 @@ describe("restact_verb names the property on a verb property path (draft l.1658-
     );
   });
 });
+
+describe("answers that never throw on stored or host-supplied values", () => {
+  it("an inherited root definition's Content-Location keeps the slash before the colon", async () => {
+    const r = rig();
+    await putFn(r, ":v", { src: "ROOT" });
+    const res = await r.call("GET", "/a:v/meta", { as: "alice" });
+    assert.equal(res.status, 200);
+    assert.ok(
+      res.headers.get("content-location")?.endsWith("/v1/:v/meta"),
+      res.headers.get("content-location") ?? "",
+    );
+  });
+
+  it("a bare % in ?input= stays as written (form-urlencoded parsing)", async () => {
+    const r = rig();
+    await putFn(r, "a:fn");
+    const seen: string[] = [];
+    r.stub.handler = (c) => {
+      seen.push(new TextDecoder().decode(c.input));
+      return outOk("o");
+    };
+    assert.equal(
+      (await r.call("GET", "/a:fn?input=100%25%20and%20100%", { as: "alice" })).status,
+      200,
+    );
+    assert.deepEqual(seen, ["100% and 100%"]);
+  });
+
+  it("a stored produces that is not a legal field value is served as an octet-stream attachment", async () => {
+    const r = rig();
+    await putRaw(r, "a:fn", {
+      declarations: { kind: "function", produces: 'text/plain;a="x\u0001y"' },
+    });
+    r.stub.handler = () => outOk("o");
+    const res = await r.call("GET", "/a:fn", { as: "alice" });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/octet-stream");
+    assert.equal(res.headers.get("content-disposition"), "attachment");
+  });
+
+  it("a runner outcome of the wrong shape is 500 internal, not a throw", async () => {
+    const r = rig();
+    await putFn(r, "a:fn");
+    r.stub.handler = () => ({ ok: false, error: {} }) as never;
+    await verbProblem(await r.call("GET", "/a:fn", { as: "alice" }), 500, "internal", ":fn");
+  });
+});

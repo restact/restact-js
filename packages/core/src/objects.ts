@@ -343,3 +343,14 @@ async function del(
   }
   return done ? new Response(null, { status: 204 }) : null;
 }
+
+// A field value is visible ASCII, space and tab (RFC 9110 5.5); Fetch refuses only NUL, CR and LF, so check both.
+export function legalHeader(v: string): boolean {
+  if (!/^[\t\x20-\x7e]*$/.test(v)) return false;
+  try {
+    new Headers().set("x-check", v);
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,6 +1,6 @@
 # 0008. Conformance in CI
 
-Status: Accepted, 2026-11-10.
+Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33), below.
 
 ## Context
 
@@ -109,3 +109,291 @@ Revisit when:
 - restactd#1239 is fixed and re-pinned (#17): `CORE/LIM-01` leaves the list.
 - restactd#1149 is in the pinned release: `CORE/LIM-04` and `OPT/COMP-04` leave the list.
 - The repositories become public: drop the token.
+
+## Amendment, 2026-11-12: the stopgap build and the harness (#33)
+
+Nathan ruled on 2026-11-12 that #33 goes ahead before restactd#485 ships a release. CI builds
+`restact-conformance` with cargo from a pinned restactd commit, the exception the Decision above names, and
+switches to the pinned release asset checked by sha256 once the release exists. The harness serves the core
+through `@restact/hono` (#57). This section decides the stopgap, the harness, the job and the expected reds.
+Section references are to `draft-byrd-restact-protocol-00.md` at stackumi/restact 254f20b. Check ids and outcomes
+are those of `restact-conformance --profile core` at restactd 3f510bd, from a run against the core on 2026-11-12.
+
+### The stopgap binary
+
+- The pin is restactd `3f510bdec90d492510d00cf65883f347bcf1fe78`, main on 2026-11-12, held once as `RESTACTD_REF`
+  in the `env` of the `conformance` job in `.github/workflows/ci.yml`. At that commit the binary sends a function's
+  input in `?input=`, where older commits sent it as `GET` content, which the core refuses as §taxonomy allows,
+  and it expects `504` for a verb's timeout (restactd#1149). A bump is a PR that changes `RESTACTD_REF` and, in
+  the same PR, the expected-red list as the run reports it. It is bumped by hand when a restactd fix the list
+  waits on lands; nothing bumps it automatically.
+- The crate is `restact-conformance` (`conformance/`), which declares no features, built with
+  `cargo build --locked -p restact-conformance` in the debug profile, as restactd's `scripts/conformance-test.sh`
+  builds it. `--locked` holds every crate to restactd's `Cargo.lock` at the pin.
+- The Rust toolchain is restactd's `rust-toolchain.toml` at the pin (1.99.1 today), so the commit pins it and
+  nothing here repeats it. The job runs `rustup toolchain install --profile minimal --no-self-update` in the
+  checkout, which with no toolchain named installs the one that file names, with the components and target it
+  lists, and leaves the image's rustup as it is.
+- The token is the read-only token the Decision above describes, in the secret `RESTACTD_READ_TOKEN`. It is only
+  the `token` input of the `actions/checkout` step that fetches restactd at `RESTACTD_REF`, with
+  `persist-credentials: false`, so no later step finds it in its environment, in `.git/config` or on disk.
+- The fixtures. A cargo checkout has no `share/restact-conformance/fixtures/`, and building the wasm fixtures needs
+  `cargo-component` and three guest builds. While the core answers every `application/wasm` upload `501` (#27) it
+  never reads the bytes, so the harness writes the three wasm fixtures as 8-byte placeholders (`\0asm` followed by
+  `0d 00 01 00`, a component preamble) into a temporary directory and points `RESTACT_FIX_DEMO`, `RESTACT_FIX_WC`
+  and `RESTACT_FIX_NET` at them. A placeholder cannot turn a check green, because the upload is refused before the
+  core looks at it. `RESTACT_FIX_COUNTER` is the checkout's `site/examples/counter.js`, the source the release
+  ships. This departs from "set to the release's wasm files" above for as long as the stopgap lasts (needs Nathan).
+- Cold build, measured: 7.1 s wall and 14.1 s CPU for 46 crates, with an empty `CARGO_HOME` and target directory,
+  on an Apple-silicon laptop. Estimated on the 2-vCPU `ubuntu-latest` runner a private repository gets: 30 to 60 s
+  to compile, 20 to 40 s for `rustup toolchain install` and about 10 s for the shallow checkout, so 1 to 2 minutes.
+  The conformance run took 5.1 s. The job fits a 10-minute timeout with room, with no cache of any kind.
+
+### The harness
+
+It runs on Node only: the Node pool is the one driver that advertises `composition` (ADR 0010), served by
+`@hono/node-server`. Deno, Bun and workerd are not under the run.
+
+Files, in `packages/hono/test/conformance/`, beside the #57 rig whose `listen()` it reuses:
+
+- `expected.ts`: the expected-red list and the required features, data only.
+- `harness.ts`: the server, the ports, token minting, the binary's environment, the output parser and the judge,
+  each exported for the tests.
+- `main.ts`: the entry `pnpm conformance` runs.
+- `../conformance.test.ts`: the tests listed at the end, which run in `pnpm test` without the binary.
+
+It adds no dependency. `hono` and `@hono/node-server` are already devDependencies of `@restact/hono`, the core and
+the pool come from source as in the #57 rig, and tokens are signed with WebCrypto HMAC, so `jose` stays a
+dependency of the core alone.
+
+The run, in order:
+
+1. Input: `RESTACTD_DIR`, the absolute path of a restactd checkout at `RESTACTD_REF` with the debug binary built.
+   A relative path, a missing binary or a missing `counter.js` stops the harness before the server starts. When
+   the release replaces the stopgap, this input becomes `RESTACT_CONFORMANCE_BIN`, the fixtures come from the
+   release layout, and the placeholder code is deleted.
+2. The server: `createPool()` with its defaults (`maxWorkers` 9 holds one 8-deep tree), `memoryStore()`, and
+   `bearerProvider` with a 32-byte secret from `crypto.getRandomValues`, issuer `restact-conformance`, audience
+   `restact-js` and `algorithms: ["HS256"]`. `createCore` gets `basePath: "/restact"` and the default `hosts`, and
+   is mounted with ``app.all(`/restact/*`, restact(core))`` on `127.0.0.1`, port 0.
+3. Tokens, each with that issuer, signed HS256 and expiring in one hour: `RESTACT_CONFORMANCE_TOKEN` (sub
+   `conformance`), `RESTACT_TOKEN_ALICE`, `RESTACT_TOKEN_BOB`, `RESTACT_TOKEN_GROUPS` (sub `gina`,
+   `groups: ["builders"]`) and `RESTACT_TOKEN_DELEGATED_AUD` (sub `alice`, `aud: ["restact-js",
+   "restact-delegated"]`). The others carry `aud: "restact-js"`.
+4. Ports, both `function invoke(input)` sources: `demo` handles `echo`, `call`, `loop`, `grow` and `fanout`, the
+   commands the core-profile checks send, and throws on any other; `word_count` returns the number of
+   whitespace-separated words. They are deployed as `text/javascript` through `POST <base>/v1/modules?verb=...`
+   under the `conformance` token, at the 26 routes and with the declarations of restactd's `setup()` at the pin,
+   in its order, `:rootping` included, and `conf:slow` as `wall_ms=300` without `fuel`. Any answer but `201`
+   stops the harness. The list in `harness.ts` is a copy of `setup()` and moves with a bump.
+5. The binary is spawned asynchronously, because the server shares the process and a synchronous spawn would
+   starve it, as `restact-conformance --profile core`. Its environment is built from scratch: `PATH`,
+   `RESTACT_BASE_URL=http://127.0.0.1:<port>/restact`, `RESTACT_CONFORMANCE_NO_SETUP=1`,
+   `RESTACT_CONFORMANCE_TIMING=1`, the five tokens, the four fixture variables, and
+   `RESTACT_CONFORMANCE_REQUIRE_FEATURES` set to the features the core advertises with the pool and a writable
+   `memoryStore()`: `atomic-conditional`, `code-management`, `composition`, `conditional-requests`, `data-plane`,
+   `object-policy`, `query-input`, `source-languages`, `typed-values` and `verb-reference-deployment`. A server
+   that lost one of them then fails its checks instead of skipping them. Nothing else of the caller's environment
+   reaches the binary, `RESTACT_CONFORMANCE_ONLY` and `RESTACT_CONFORMANCE_NORMALIZED_PATHS` in particular. Its
+   output is printed as it comes.
+6. Results: the binary prints a table and nothing machine-readable (a restactd issue to file, below). The parser
+   strips ANSI escapes, reads each line matching `^ +(PASS|FAIL|SKIP|WARN) (\S+) ` and the summary line
+   `N passed, N failed, N warned, N skipped`.
+7. The judge fails the run, naming every problem at once, when:
+   - the binary exits other than 0 or 1, or on a signal;
+   - the exit code disagrees with the lines: 1 with no FAIL, or 0 with one;
+   - the summary is missing or its counts differ from the lines, or an id appears twice;
+   - a FAIL or WARN is not on the list with that outcome;
+   - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
+   - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
+     the server.
+
+WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting is a regression too.
+
+### Expected reds as of 2026-11-12
+
+ADR 0008's list changes this way. `CORE/LIM-04` and `OPT/COMP-04` pass and leave it: restactd#1149 changed what
+the binary expects to the `504` the core already answers, the pin holds that change, and the runner wasm (#17)
+plays no part. stackumi/restact#97 and #98 were
+closed by stackumi/restact#104 and name no check: the ports leave out `fuel`, and the shared budget is
+`OPT/COMP-04`. The wasm group is now named check by check. Each entry below is FAIL unless it says WARN.
+
+- Until #27, because each uploads a wasm fixture and gets `501`: `CORE/METH-05`, `CORE/RES-05`, `OPT/CAP-01`,
+  `OPT/LIM-03`, `OPT/REQUIRES-01`, `OPT/VERB-DESCRIPTION`, `AUTHZ/OWNER-01`, `AUTHZ/REDEPLOY-NONGRANTEE-403`,
+  `AUTHZ/OWNER-FIXED-VERB`, `AUTHZ/OWNER-CLIENT-SUBJECT`, `DISCOVERY/FILTERED`, `DISCOVERY/EXEC-ONLY` and
+  `DISCOVERY/HIDDEN-INVOKE-403`.
+- Until #27, because they call `conf:secret`, which `AUTHZ/OWNER-01` deploys as wasm: `AUTHZ/ANON-401` and
+  `AUTHZ/OTHER-403`.
+- Until #27 and then the restactd checks issue below: `OPT/COND-02` and `OPT/HOOKNAME-01`.
+- Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
+- Until the restactd checks issue below: `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`,
+  `OPT/ETAG-POLICY-01`, `OPT/TYPED-03`, `OPT/DATAPLANE-04` and `DISCOVERY/VARY`.
+- Until the restact-js issue below: `AUTHZ/NONREADER-PRECONDITION`.
+- WARN, a `SHOULD`: `CORE/LIM-02`, since a runaway loop meets the 2 s deadline (`504`) long before the runner's
+  tick cap (`429`).
+- WARN: `REC/IDEM-01`, since the core does not honour `Idempotency-Key`, which §taxonomy leaves to the server.
+
+That is 29 entries, 27 FAIL and 2 WARN, the reds of the 2026-11-12 run. Each entry in `expected.ts` names the issue
+that clears it, by number once filed.
+
+### Findings
+
+Checks the core fails today that ADR 0008 did not list. Each is on the list above.
+
+Checks that assert behaviour the core draft leaves optional, for one issue to file in stackumi/restactd with an
+item per check:
+
+- `OPT/CODE-01`, `OPT/COND-01` and `OPT/COND-02` want an `ETag` on `GET :verb/code`, `304` for its
+  `If-None-Match` and `412` for an `If-Match` on `PUT …/code`, gated on `code-management` and
+  `conditional-requests`. §verb-properties ("Conditional management") lets a server that does not advertise
+  `verb-conditional-requests` ignore preconditions there, and the registry scopes `conditional-requests` to the
+  data plane. They belong behind `verb-conditional-requests`.
+- `OPT/POL-02` and `AUTHZ/READERS-COMPOSE` want `204` for `PUT :verb/policy`. The draft names no status, and RFC
+  9110 §9.3.4 allows the `200` with a body the core sends. `AUTHZ/READERS-COMPOSE` also writes a `readers:`
+  matcher while gated on `source-languages` alone, and the core refuses it `400` as an unknown matcher; it belongs
+  behind `readers-matchers`.
+- `OPT/ETAG-POLICY-01`'s control expects a `PUT` of `$policy` alone to keep the members. §object-noun lets a server
+  implement `PUT` as a full replace, which the core does and documents; the check should send the members with
+  the policy.
+- `OPT/TYPED-03` reads `GET /v1?prefix=…&filter=…`, the objects extension's collection listing, gated on
+  `typed-values` alone; it belongs behind the listing token too.
+- `OPT/DATAPLANE-04` declares a property through `:verb/props` (`data-properties`) while gated on `data-plane`.
+- `OPT/HOOKNAME-01` wants `on[A-Z]…` verbs accepted as actions, and the `400` for one as a function to name
+  `action`. §grammar says a server accepts a reserved name only as the hook it denotes, which limits acceptance
+  and does not oblige it; the core, which has no lifecycle hooks, refuses the name for every kind. If restactd
+  reads §grammar as a duty to accept, that is a question for stackumi/restact.
+- `DISCOVERY/VARY` fails a server that marks the anonymous discovery document `Cache-Control: private`.
+  §discovery requires `private` for a response computed for an authenticated caller and forbids it for none. The
+  core marks every discovery response `private`, while `packages/core/README.md` says it marks only an
+  authenticated caller's.
+
+A MUST the core misses, for one issue to file in stackumi/restact-js:
+
+- `AUTHZ/NONREADER-PRECONDITION`: a `PUT` that a caller who may write and may not read is authorized to make
+  succeeds and carries the object's `ETag`. §non-reader: the server MUST NOT send that caller the object's `ETag`.
+
+The binary, for a second stackumi/restactd issue: it reports results only as an ANSI-coloured table. A JSON
+result per check, and no escapes when stdout is not a terminal, would let a harness stop parsing the table.
+
+Where the draft is silent and restactd's check is stricter (`OPT/POL-02`, `DISCOVERY/VARY`), the core keeps its
+answer and the checks wait on restactd rather than the core copying the reference host (needs Nathan).
+
+### The CI job
+
+- A separate job, `conformance`, in `ci.yml`, running beside `ci`. A conformance red then does not hide the unit
+  tests' results, and the stopgap's Rust build does not lengthen `ci`. It costs one or two billed minutes for the
+  repeated checkout, Node setup and `pnpm install`.
+- Triggers, concurrency, `permissions: contents: read` and `cache-mode: none` are the workflow's, unchanged.
+- `runs-on: ubuntu-latest`, `timeout-minutes: 10`.
+- Node from `mise.toml` only (22.23.4). The run checks protocol behaviour; the Node 22 and 24 split stays with
+  the unit tests (ADR 0001).
+- GitHub passes no Actions secret to a run Dependabot triggers, so the restactd checkout fails on Dependabot PRs
+  unless the token is also stored as a Dependabot secret (needs Nathan; recommended, since the token reaches only
+  the checkout step).
+- Locally, a developer builds the binary in a restactd checkout at `RESTACTD_REF` and runs
+  `RESTACTD_DIR=/abs/path/to/restactd pnpm conformance`.
+
+### Threat model
+
+- The read token reaches one step and is not persisted, so `pnpm install` lifecycle scripts, cargo build scripts,
+  the harness and the binary all run without it. It reads restactd and writes nowhere.
+- `cargo build` runs the build scripts of the 46 crates restactd's lockfile pins, on an ephemeral runner with no
+  secret in its environment. A malicious restactd commit reaches CI only through a reviewed bump of `RESTACTD_REF`.
+  A commit id names the source as exactly as a sha256 names an asset, but the bytes are built here rather than
+  the ones restactd tested, the cost the Decision above accepts until the release.
+- The binary deploys JavaScript verbs of its own through the core. They run on the pool with the authority of the
+  token that called them and no environment, files or network (ADR 0001, ADR 0003), like any untrusted verb. Its
+  requests and object values reach only the core, which treats them as any caller's, so a hostile check gains no
+  more than its token's subject holds on a server that lives for one run.
+- The server listens on `127.0.0.1` only. The HS256 secret lives in the harness process for one run, and the
+  tokens expire in an hour and verify nowhere else.
+
+### Alternatives considered
+
+- Building the wasm fixtures with `cargo-component`: a second toolchain and three guest builds, minutes on a cold
+  runner, for bytes the core refuses unread until #27.
+- A step in `ci`: one billed job, but about two more minutes in series and one red for two different gates.
+- A new workspace package for the harness: a manifest repeating devDependencies `@restact/hono` already has,
+  whose tests already hold the #57 rig.
+- Accepting the release layout now: unused until restactd#485, and the switch is one input.
+- Computing `RESTACT_CONFORMANCE_REQUIRE_FEATURES` from the server's discovery: it would require whatever the
+  server advertises, so a lost feature would skip, which is what the variable guards against.
+- Answering `204` to `PUT :verb/policy` and leaving the anonymous discovery document cacheable: the draft requires
+  neither, and the core follows the draft, not the reference host.
+- Keeping the pin in a file the harness reads: one more workflow step to read it, for a value only the job uses.
+
+### Consequences
+
+- The job runs before restactd#485, at the price of a Rust toolchain and a private checkout on every run.
+- The wasm checks fail on a placeholder until #27. #27 must bring real fixtures, the release's or built ones,
+  before they can pass.
+- Most of the list waits on restactd, not on this repository, and a bump of `RESTACTD_REF` is how it shrinks.
+
+Revisit when, besides the list above:
+
+- restactd#485 ships: the checkout and build give way to the pinned asset and its sha256, `RESTACTD_DIR` to
+  `RESTACT_CONFORMANCE_BIN`, and the placeholders are deleted.
+- The restactd checks issue is fixed: bump `RESTACTD_REF` and drop its entries.
+- The binary prints JSON: parse it instead of the table.
+
+### Tests for the harness
+
+Written first by test-engineer in `packages/hono/test/conformance.test.ts`; none needs the binary.
+
+Parsing and the judge:
+
+1. A captured output of the pinned binary, ANSI escapes and ` [N ms]` suffixes included, parses to the right id
+   and outcome for every result line, ids longer than 13 characters included. `target:`, `advertised features:`
+   and the slowest-checks block are ignored.
+2. A missing summary, a summary whose counts differ from the lines, and an id printed twice are each an error.
+3. Exit 2, any code other than 0 or 1, and a signal are errors whatever the lines say; exit 1 with no FAIL and
+   exit 0 with a FAIL are errors.
+4. An unlisted FAIL and an unlisted WARN are errors naming the id.
+5. A listed FAIL that comes out PASS, SKIP, WARN or absent is an error naming the id, and the same for a listed
+   WARN.
+6. A SKIP whose reason names `RESTACT_FIX_DEMO` or `RESTACT_TOKEN_ALICE` is an error; one naming an unadvertised
+   feature is not.
+7. Every problem in a run is reported together, not the first alone.
+8. Every entry in `expected.ts` has the outcome FAIL or WARN and names an issue (`#n` or `owner/repo#n`).
+
+Tokens and environment:
+
+9. Each token verifies under the real `bearerProvider` with the run's secret, issuer and audience as the subject
+   it names, and gina's principal has `builders` in its groups.
+10. The core refuses `RESTACT_TOKEN_DELEGATED_AUD` with `401`, and accepts the same claims without
+    `restact-delegated`, so the refusal comes from the reserved value alone.
+11. A token signed with another run's secret is refused, two runs draw different secrets, and `exp` is at most an
+    hour out.
+12. The binary's environment holds exactly the variables of step 5, even when the parent's has
+    `RESTACT_CONFORMANCE_ONLY`, `RESTACT_CONFORMANCE_NORMALIZED_PATHS` or another `RESTACT_` variable set.
+13. A relative `RESTACTD_DIR`, or a checkout without the binary or `counter.js`, stops the harness with a message
+    before the server starts.
+14. Each placeholder exists and begins with `\0asm`.
+
+Server and ports, on the real pool:
+
+15. `<base>/.well-known/restact` answers `200`, and its `features` equal the required list.
+16. Every port route deploys `201` under the `conformance` token on a fresh core; no route carries `fuel`;
+    `conf:slow` has `wall_ms=300` and `conf:run` `wall_ms=2000`.
+17. Through the core: `conf:run` with `echo hi` answers `hi`; `call conf:other echo z` answers `via conf:other: z`;
+    `conf:wc?input=alpha%20beta%20gamma` answers `3`; `conf:slow` with `loop` is `504` `timeout`; `conf:run` with
+    `grow 100` is `422` `script-error`, the reason `CORE/LIM-01` is listed; `conf:fan` with
+    `fanout conf:other 40` is `508`. These are the inputs the checks send.
+
+### Command sequence
+
+Scripts: the root `package.json` gets `"conformance": "pnpm --filter @restact/hono conformance"`, and
+`packages/hono` gets `"conformance": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts"`.
+
+The `conformance` job runs, with `RESTACTD_REF` in its `env` (the step layout is illustrative; the commands are
+exact):
+
+1. `actions/checkout` of this repository, pinned as in `ci`, with `persist-credentials: false`.
+2. `actions/checkout` with `repository: stackumi/restactd`, `ref: ${{ env.RESTACTD_REF }}`,
+   `token: ${{ secrets.RESTACTD_READ_TOKEN }}`, `path: restactd` and `persist-credentials: false`.
+3. In `restactd`: `rustup toolchain install --profile minimal --no-self-update`, then
+   `cargo build --locked -p restact-conformance`.
+4. `pnpm/action-setup` and `actions/setup-node` with `node-version-file: mise.toml` and
+   `package-manager-cache: false`, pinned as in `ci`.
+5. `pnpm install --frozen-lockfile`.
+6. `pnpm conformance` with `RESTACTD_DIR: ${{ github.workspace }}/restactd`.

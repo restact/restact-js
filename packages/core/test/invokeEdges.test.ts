@@ -148,13 +148,14 @@ describe("the log frame's route is the invoked route (ADR 0009 section 3)", () =
       c.opts.onLog?.({ stream: "log", line: "x", truncated: false });
       return outOk("o");
     };
-    await r.call("POST", "/ws/x%0Aaccess%20method=DELETE%1B%5B2K:noisy", {
+    await r.call("POST", "/ws/x%0Aaccess%20method=DELETE%1B%5B2K%25%7F:noisy", {
       as: "alice",
       body: "x",
     });
     assert.equal(seen.length, 1);
     assert.ok(printable(seen[0] as string), JSON.stringify(seen[0]));
-    assert.ok((seen[0] as string).includes("%0A"));
+    for (const enc of ["%0A", "%1B", "%25", "%7F"])
+      assert.ok((seen[0] as string).includes(enc), enc);
   });
   it("the same holds for core.invoke, a lone surrogate included", async () => {
     const seen: string[] = [];

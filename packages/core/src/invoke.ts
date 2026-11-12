@@ -16,9 +16,6 @@ import { settle } from "./settle.ts";
 import type { InvokeResult, Principal, VerbHeader, VerbLog, VerbRecord } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
-// The runner's MAX_INPUT_BYTES, and restactd's default wall limit and ceiling (ADR 0009 section 4): the core
-// imports nothing from the runner, so it keeps the numbers.
-
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
 // outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
 const logSafe = (s: string): string =>
@@ -28,6 +25,8 @@ const logSafe = (s: string): string =>
       : `%${b.toString(16).toUpperCase().padStart(2, "0")}`,
   ).join("");
 
+// The runner's MAX_INPUT_BYTES, and restactd's default wall limit and ceiling (ADR 0009 section 4): the core
+// imports nothing from the runner, so it keeps the numbers.
 export const MAX_INPUT = 12 * 1024 * 1024;
 // The runner's MAX_SOURCE_BYTES and its fixed QuickJS heap.
 export const MAX_SOURCE = 256 * 1024;

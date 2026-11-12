@@ -115,16 +115,29 @@ describe("GET /v1/<verb>/code", () => {
     assert.equal(await res.text(), SRC);
   });
 
-  it("is 403 forbidden to a caller the read action excludes, and discloses no source", async () => {
+  it("is 403 forbidden to an authenticated caller the read action excludes, and discloses no source", async () => {
     const r = await deployed();
     assert.ok(ok(await putPolicy(r, VERB, { read: ["owner"] })));
-    for (const who of ["bob", null] as const) {
-      const res = await r.call("GET", `${VERB}/code`, who ? { as: who } : {});
-      const b = await assertProblem(res, 403, "forbidden");
-      assert.doesNotMatch(JSON.stringify(b), /woof/);
-    }
+    const b = await assertProblem(
+      await r.call("GET", `${VERB}/code`, { as: "bob" }),
+      403,
+      "forbidden",
+    );
+    assert.doesNotMatch(JSON.stringify(b), /woof/);
     assert.equal(await (await r.call("GET", `${VERB}/code`, { as: "alice" })).text(), SRC);
   });
+
+  // Draft l.1298-1299 and ADR 0009 section 3: a refused anonymous caller is told to authenticate, not forbidden.
+  for (const prop of ["code", "meta", "policy"]) {
+    it(`an anonymous refused read of ${prop} is 401 with WWW-Authenticate, and discloses no source`, async () => {
+      const r = await deployed();
+      assert.ok(ok(await putPolicy(r, VERB, { read: ["owner"] })));
+      const res = await r.call("GET", `${VERB}/${prop}`);
+      const b = await assertProblem(res, 401, "unauthorized");
+      assert.ok(res.headers.get("www-authenticate"), "WWW-Authenticate");
+      assert.doesNotMatch(JSON.stringify(b), /woof/);
+    });
+  }
 });
 
 describe("GET /v1/<verb>/meta", () => {

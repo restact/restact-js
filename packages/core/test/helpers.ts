@@ -38,7 +38,7 @@ export function makeCore(over: Partial<CoreOptions> = {}): Core {
   const m = memoryStore();
   return createCore({
     basePath: BASE,
-    runner: {},
+    runner: stubRunner(),
     objects: m.objects,
     verbs: m.verbs,
     artifacts: m.artifacts,
@@ -76,3 +76,40 @@ export async function assertProblem(res: Response, status: number, code: string)
   assert.equal(typeof body.title, "string");
   return body;
 }
+
+export type StubCall = {
+  source: string;
+  input: Uint8Array;
+  opts: {
+    deadlineMs: number;
+    imports?: unknown;
+    onLog?: (e: { stream: "log" | "stderr"; line: string; truncated: boolean }) => void;
+  };
+};
+export type StubOutcome =
+  | { ok: true; value: Uint8Array }
+  | { ok: false; error: { code: string; message: string; minted: boolean } };
+export const outOk = (s: string | Uint8Array): StubOutcome => ({
+  ok: true,
+  value: typeof s === "string" ? new TextEncoder().encode(s) : s,
+});
+export const outErr = (code: string, message = "m", minted = false): StubOutcome => ({
+  ok: false,
+  error: { code, message, minted },
+});
+
+// A runner whose answer the test chooses (`handler` is replaceable); `calls` proves the core reached it.
+export function stubRunner(
+  handler: (c: StubCall) => StubOutcome | Promise<StubOutcome> = () => outOk("out"),
+) {
+  const s = {
+    calls: [] as StubCall[],
+    handler,
+    invoke(source: string, input: Uint8Array, opts: StubCall["opts"]) {
+      s.calls.push({ source, input, opts });
+      return Promise.resolve(s.handler({ source, input, opts }));
+    },
+  };
+  return s;
+}
+export type Stub = ReturnType<typeof stubRunner>;

@@ -1,6 +1,17 @@
+import {
+  HEAP,
+  MAX_SOURCE,
+  MAX_WALL_MS,
+  outputHeaders,
+  resolve,
+  serveInvoke,
+  tagged,
+} from "./invoke.ts";
 import { parseObject } from "./json.ts";
 import {
+  essence,
   isJsonType,
+  legalHeader,
   MEDIA_TYPE,
   notFound,
   type ObjectsCtx,
@@ -9,18 +20,31 @@ import {
   refuseAnon,
   retrying,
   unavailable,
+  utf8,
   utf8Only,
 } from "./objects.ts";
 import type { ObjectRoute } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
-import type { Json, ObjectPolicy, Principal, VerbHeader, VerbRecord, VerbStore } from "./types.ts";
+import type {
+  Json,
+  ObjectPolicy,
+  Principal,
+  Runner,
+  VerbHeader,
+  VerbLog,
+  VerbRecord,
+  VerbStore,
+} from "./types.ts";
 
 export type VerbsCtx = ObjectsCtx & {
   verbs: VerbStore;
   verbsWritable: boolean;
   // The feature tokens the core advertises; a deployed verb may require only these.
   features: readonly string[];
+  base: string;
+  runner: Runner;
+  log?: VerbLog;
 };
 
 type Rec = Omit<VerbRecord, "version">;
@@ -44,6 +68,7 @@ const PARAMS = new Set([
   "description",
 ]);
 const MAX_DESCRIPTION = 4096;
+const MiB = 1024 * 1024;
 const PROPS = {
   code: ["GET", "HEAD", "PUT", "DELETE"],
   policy: ["GET", "HEAD", "PUT"],
@@ -90,11 +115,15 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
     .map(entryOf);
 }
 
-function parseRoute(raw: string): { pattern: string; name: string } | undefined {
+export function parseRoute(raw: string): { pattern: string; name: string } | undefined {
   const route = raw.replace(/^\//, "");
   const i = route.lastIndexOf(":");
   if (i < 0) return undefined;
-  const pattern = route.slice(0, i);
+  let pattern = route.slice(0, i);
+  // `a/:x` is `a:x` (ADR 0009 section 7); `a//:x` keeps its empty segment and fails below.
+  if (pattern.length > 1 && pattern.endsWith("/") && !pattern.endsWith("//")) {
+    pattern = pattern.slice(0, -1);
+  }
   const name = route.slice(i + 1);
   if (!NAME.test(name) || RESERVED.test(name)) return undefined;
   for (const seg of pattern === "" ? [] : pattern.split("/")) {
@@ -107,17 +136,7 @@ function parseRoute(raw: string): { pattern: string; name: string } | undefined 
   return { pattern, name };
 }
 
-// Source is stored and served as UTF-8, so bytes that do not decode are refused, before authority, as the data plane refuses them.
-const utf8 = (b: Uint8Array): string | undefined => {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(b);
-  } catch {
-    return undefined;
-  }
-};
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
-
-const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
 
 // JavaScript source only; no syntax check, as no runner is in the path of a deploy.
 function languageOf(contentType: string | null): Response | string {
@@ -209,17 +228,17 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("kind", "parameter kind must be action or function");
   const decl: Record<string, Json> = { kind };
   const caps: Record<string, Json> = {};
-  for (const [k, scale, key] of [
-    ["wall_ms", 1 / 1000, "maxDurationSeconds"],
-    ["mem_mb", 1024 * 1024, "maxMemoryBytes"],
-  ] as const) {
+  let memTooSmall = false;
+  for (const k of ["wall_ms", "mem_mb"] as const) {
     const v = q.get(k);
     if (v === null) continue;
     const n = Number(v);
-    if (!/^[0-9]+$/.test(v) || !Number.isSafeInteger(Math.ceil(n * scale)) || n < 1) {
-      return bad(k, `parameter ${k} must be a positive integer`);
-    }
-    caps[key] = n * scale;
+    // Any positive integer is accepted and clamped, so a large one is never a 400 (ADR 0009 section 4).
+    if (!/^[0-9]+$/.test(v) || n < 1) return bad(k, `parameter ${k} must be a positive integer`);
+    if (k === "wall_ms") caps.maxDurationSeconds = Math.min(n, MAX_WALL_MS) / 1000;
+    // The runner's heap is fixed, so a smaller limit cannot hold (N1); refused with the other 501s below.
+    else if (n < HEAP / MiB) memTooSmall = true;
+    else caps.maxMemoryBytes = HEAP;
   }
   if (Object.keys(caps).length) decl.capabilities = caps;
   const exec = q.get("exec");
@@ -227,7 +246,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("exec", "parameter exec must be public or owner");
   }
   const produces = q.get("produces");
-  if (produces !== null && !MEDIA_TYPE.test(produces)) {
+  if (produces !== null && !(MEDIA_TYPE.test(produces) && legalHeader(produces))) {
     return bad("produces", "parameter produces must be a media type");
   }
   if (produces) decl.produces = produces;
@@ -248,15 +267,23 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   if (asked !== null && essence(asked) !== lang && essence(asked) !== "application/javascript") {
     return bad("lang", "parameter lang does not match the Content-Type");
   }
-  // The core sets no per-verb compute limit, so the 501 is for the draft's `fuel` alone (§deployment).
+  // A limit the core cannot enforce is 501 after every 400 and 415 (§deployment): `fuel`, and `mem_mb` below the heap.
   if (q.has("fuel"))
     return bad("fuel", "parameter fuel is not supported", 501, "unsupported-feature");
+  if (memTooSmall) {
+    return bad(
+      "mem_mb",
+      `parameter mem_mb below ${HEAP / MiB} is not supported`,
+      501,
+      "unsupported-feature",
+    );
+  }
   const missing = tokens.find((t) => !ctx.features.includes(t));
   if (missing) {
     return bad("requires", `feature ${missing} is not advertised`, 501, "unsupported-feature");
   }
 
-  const code = await readBytes(req, ctx.maxBytes);
+  const code = await readBytes(req, Math.min(ctx.maxBytes, MAX_SOURCE));
   if (code !== null && utf8(code) === undefined) return badSource();
   return register(ctx, route.pattern, route.name, (cur) => {
     let policy: ObjectPolicy | undefined;
@@ -291,6 +318,13 @@ export async function serveVerb(
   p: Principal,
   r: Route,
 ): Promise<Response> {
+  return tagged(
+    await verbPath(ctx, req, p, r),
+    r.prop === undefined ? `:${r.name}` : `:${r.name}/${r.prop}`,
+  );
+}
+
+async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Promise<Response> {
   const m = req.method;
   const prop =
     r.prop !== undefined && Object.hasOwn(PROPS, r.prop) ? (r.prop as keyof typeof PROPS) : null;
@@ -300,8 +334,7 @@ export async function serveVerb(
     const anon = m === "PUT" || m === "POST" || m === "DELETE" ? refuseAnon(ctx, p) : null;
     return anon ?? notFound(ctx);
   }
-  // shortcut: a bare verb path is invocation, which lands in T4; until then it is not found.
-  if (!prop) return notFound(ctx);
+  if (!prop) return serveInvoke(ctx, req, p, r);
   const allowed = allowedMethods(ctx, PROPS[prop] as readonly string[]);
   const allow = allowed.join(", ");
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
@@ -326,7 +359,7 @@ export async function serveVerb(
   if (prop === "code") {
     const lang = languageOf(req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
-    const code = await readBytes(req, ctx.maxBytes);
+    const code = await readBytes(req, Math.min(ctx.maxBytes, MAX_SOURCE));
     if (code !== null && utf8(code) === undefined) return badSource();
     return register(ctx, r.pattern, r.name, (cur) => {
       if (cur) {
@@ -385,18 +418,28 @@ async function read(
   r: Route,
   prop: keyof typeof PROPS,
 ): Promise<Response> {
-  let cur: VerbRecord | undefined;
-  try {
-    cur = await ctx.verbs.get(r.pattern, r.name);
-  } catch {
-    return unavailable();
-  }
+  // The effective definition, which may sit on an ancestor of the request's path (draft l.795-796).
+  const cur = await resolve(ctx, r.pattern, r.name);
+  if (cur instanceof Response) return cur;
   if (!cur) return notFound(ctx);
   const rules = parseVerbStored(cur.policy);
   if (!rules) return unavailable();
-  if (cur.owner !== p.sub && !admits(rules.read, p, cur.owner)) return forbidden(ctx);
-  const h = PRIVATE(ctx);
-  if (prop === "code")
-    return new Response(new Uint8Array(cur.code), { headers: { "content-type": cur.lang, ...h } });
+  if (cur.owner !== p.sub && !admits(rules.read, p, cur.owner)) {
+    return refuseAnon(ctx, p) ?? forbidden(ctx);
+  }
+  const at =
+    cur.pattern === "" ? "/" : `/${cur.pattern.split("/").map(encodeURIComponent).join("/")}`;
+  const h = {
+    ...PRIVATE(ctx),
+    ...(cur.pattern === r.pattern
+      ? {}
+      : { "content-location": `${ctx.base}/v1${at}:${cur.name}/${prop}` }),
+  };
+  if (prop === "code") {
+    // Source is client-supplied content, so it gets the output rules too (l.2022-2023).
+    return new Response(new Uint8Array(cur.code), {
+      headers: { ...outputHeaders(cur.lang), ...h },
+    });
+  }
   return json(prop === "meta" ? metaOf(cur) : policyOf(cur), 200, h);
 }

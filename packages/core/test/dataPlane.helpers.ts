@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import type { Core, ObjectStore, Principal, Stored, VerbStore } from "../src/index.ts";
+import type { Core, CoreOptions, ObjectStore, Principal, Stored, VerbStore } from "../src/index.ts";
 import { createCore, memoryStore } from "../src/index.ts";
-import { ANON, BASE, fakeProvider, spyStore } from "./helpers.ts";
+import { ANON, BASE, fakeProvider, spyStore, stubRunner } from "./helpers.ts";
 
 export type Who = string | null;
 export type Spec = Partial<{
@@ -53,8 +53,12 @@ export function rig(
     configured?: boolean;
     identityFields?: string[];
     maxObjectBytes?: number;
+    // The runner the core calls; the default is a stub that answers "out" and records its calls.
+    runner?: CoreOptions["runner"];
+    log?: CoreOptions["log"];
   } = {},
 ) {
+  const stub = stubRunner();
   const m = memoryStore();
   const objects = over.objects ? over.objects(m.objects) : m.objects;
   const spy = spyStore(objects);
@@ -65,7 +69,8 @@ export function rig(
   });
   const core: Core = createCore({
     basePath: BASE,
-    runner: {},
+    runner: over.runner ?? stub,
+    ...(over.log ? { log: over.log } : {}),
     objects: spy,
     verbs,
     artifacts: m.artifacts,
@@ -90,7 +95,7 @@ export function rig(
     return core.fetch(req, {}, target);
   }
   // `inner` is the store without the spy, so seeding and reading back leave `spy.calls` alone.
-  return { core, call, inner: m.objects, innerVerbs: m.verbs, spy, verbs, provider };
+  return { core, call, inner: m.objects, innerVerbs: m.verbs, spy, verbs, provider, stub };
 }
 
 export async function seed(

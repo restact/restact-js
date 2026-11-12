@@ -79,8 +79,8 @@ async function readAccess(
 
 export const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
 
-const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
-const weak = (t: string) => t.replace(/^W\//, "");
+export const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
+export const weak = (t: string) => t.replace(/^W\//, "");
 
 // RFC 9110 13.1.1 and 13.1.2 against the current ETag, or null when nothing is stored. A caller who may not
 // read has no representation to name, so If-Match never matches and an If-None-Match tag never hits;
@@ -128,10 +128,20 @@ type PutBody =
   | { tooLarge: true }
   | { tooLarge: false; members: Record<string, Json>; policy?: ObjectPolicy; owners: unknown[] };
 
+export const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+
 // Exactly one media type (token/token with optional parameters), so a comma-joined list never matches.
 export const MEDIA_TYPE =
   /^\s*([!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+)(\s*;\s*[!#$%&'*+.^_`|~0-9a-z-]+=([!#$%&'*+.^_`|~0-9a-z-]+|"([^"\\]|\\.)*"))*\s*$/i;
 
+// Source is stored and served as UTF-8, so bytes that do not decode are refused, before authority, as the data plane refuses them.
+export const utf8 = (b: Uint8Array): string | undefined => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(b);
+  } catch {
+    return undefined;
+  }
+};
 // The JSON media types of draft §object-noun; this server does not advertise binary-values.
 export function isJsonType(header: string | null): boolean {
   const t = MEDIA_TYPE.exec(header ?? "")?.[1]?.toLowerCase();
@@ -332,4 +342,15 @@ async function del(
     return unavailable();
   }
   return done ? new Response(null, { status: 204 }) : null;
+}
+
+// A field value is visible ASCII, space and tab (RFC 9110 5.5); Fetch refuses only NUL, CR and LF, so check both.
+export function legalHeader(v: string): boolean {
+  if (!/^[\t\x20-\x7e]*$/.test(v)) return false;
+  try {
+    new Headers().set("x-check", v);
+    return true;
+  } catch {
+    return false;
+  }
 }

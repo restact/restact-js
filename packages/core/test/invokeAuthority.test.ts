@@ -1,0 +1,270 @@
+// ADR 0009 section 3: authority, core.invoke and its parity with HTTP. Line numbers are the draft's.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { Rig } from "./dataPlane.helpers.ts";
+import { putPolicy, rig } from "./deploy.helpers.ts";
+import { assertProblem, makeCore, outErr, outOk } from "./helpers.ts";
+import { input, MAX_INPUT, put, putFn, putRaw, text, verbProblem, who } from "./invoke.helpers.ts";
+
+const enc = new TextEncoder();
+const none = (r: Rig) => assert.deepEqual(r.stub.calls, [], "the runner must not be called");
+
+describe("execute is decided on the effective definition's stored policy (l.1298-1302)", () => {
+  it("execute: sub:alice runs alice, refuses bob 403 and the anonymous 401 with a challenge", async () => {
+    const r = rig();
+    await put(r, "a:v");
+    assert.equal((await putPolicy(r, "/a:v", { execute: ["sub:alice"] })).status, 200);
+    assert.equal((await r.call("POST", "/a:v", { as: "alice", body: "x" })).status, 200);
+    await verbProblem(await r.call("POST", "/a:v", { as: "bob", body: "x" }), 403, "forbidden");
+    const anon = await r.call("POST", "/a:v", { body: "x" });
+    await verbProblem(anon, 401, "unauthorized");
+    assert.ok(anon.headers.get("www-authenticate"), "the provider's challenge");
+    assert.equal(r.stub.calls.length, 1, "only alice's call reached the runner");
+  });
+
+  it("a record with no owner and execute: owner runs for the anonymous and refuses alice", async () => {
+    const r = rig();
+    await putRaw(r, "a:v", { owner: null, policy: { execute: "owner" } });
+    assert.equal((await r.call("POST", "/a:v", { body: "x" })).status, 200);
+    await verbProblem(await r.call("POST", "/a:v", { as: "alice", body: "x" }), 403, "forbidden");
+    assert.equal(r.stub.calls.length, 1);
+  });
+
+  it("an unparseable stored policy is 503 and the runner is not called", async () => {
+    const r = rig();
+    await putRaw(r, "a:v", { policy: { execute: 5 } });
+    await verbProblem(await r.call("POST", "/a:v", { as: "alice", body: "x" }), 503, "unavailable");
+    none(r);
+  });
+
+  it("a verb requiring an unadvertised token is 501 to a caller with execute and 403 to one without (l.995-996)", async () => {
+    const r = rig();
+    await putRaw(r, "a:v", {
+      declarations: { kind: "action", requiresFeatures: ["verb-schemas"] },
+      policy: { execute: "owner" },
+    });
+    await verbProblem(
+      await r.call("POST", "/a:v", { as: "alice", body: "x" }),
+      501,
+      "unsupported-feature",
+    );
+    await verbProblem(await r.call("POST", "/a:v", { as: "bob", body: "x" }), 403, "forbidden");
+    none(r);
+  });
+});
+
+describe("core.invoke and HTTP refuse alike for one principal (ADR 0007, 0009 section 3)", () => {
+  type Case = {
+    name: string;
+    setup: (r: Rig) => Promise<void>;
+    as: string | null;
+    big?: boolean;
+    status: number;
+    code: string;
+  };
+  const cases: Case[] = [
+    {
+      name: "an unresolved route",
+      setup: async () => {},
+      as: "alice",
+      status: 404,
+      code: "not-found",
+    },
+    {
+      name: "a refused caller",
+      setup: (r) => put(r, "a:v", { query: "exec=owner" }),
+      as: "bob",
+      status: 403,
+      code: "forbidden",
+    },
+    {
+      name: "the anonymous refused",
+      setup: (r) => put(r, "a:v", { query: "exec=owner" }),
+      as: null,
+      status: 401,
+      code: "unauthorized",
+    },
+    {
+      name: "an unadvertised requirement",
+      setup: (r) =>
+        putRaw(r, "a:v", { declarations: { kind: "action", requiresFeatures: ["verb-schemas"] } }),
+      as: "alice",
+      status: 501,
+      code: "unsupported-feature",
+    },
+    {
+      name: "input over 12 MiB",
+      setup: (r) => put(r, "a:v"),
+      as: "alice",
+      big: true,
+      status: 413,
+      code: "payload-too-large",
+    },
+    {
+      name: "a runner timeout",
+      setup: async (r) => {
+        await put(r, "a:v");
+        r.stub.handler = () => outErr("timeout", "slow", true);
+      },
+      as: "alice",
+      status: 504,
+      code: "timeout",
+    },
+    {
+      name: "a forged timeout",
+      setup: async (r) => {
+        await put(r, "a:v");
+        r.stub.handler = () => outErr("timeout", "forged", false);
+      },
+      as: "alice",
+      status: 422,
+      code: "invalid-input",
+    },
+  ];
+  for (const c of cases) {
+    it(`${c.name}: ${c.status} ${c.code} through both`, async () => {
+      const r = rig();
+      await c.setup(r);
+      const body = c.big ? new Uint8Array(MAX_INPUT + 1) : enc.encode("x");
+      const http = await r.core.fetch(
+        new Request("http://localhost/restact/v1/a:v", {
+          method: "POST",
+          headers: c.as ? { "x-as": c.as } : {},
+          body,
+        }),
+        {},
+        "/restact/v1/a:v",
+      );
+      const viaHttp = await assertProblem(http, c.status, c.code);
+      const out = await r.core.invoke("a:v", body, { principal: who(c.as) });
+      assert.equal(out.ok, false);
+      if (!out.ok) {
+        assert.equal(out.status, c.status);
+        assert.equal(out.code, c.code);
+        assert.equal(out.code, viaHttp.restact_code);
+      }
+    });
+  }
+});
+
+describe("core.invoke (ADR 0009 section 3)", () => {
+  it("runs a function and an action, whichever the method would be", async () => {
+    const r = rig();
+    await putFn(r, "a:fn", { query: "produces=text/plain" });
+    await put(r, "a:act");
+    r.stub.handler = (c) => outOk(`got ${text(c.input)}`);
+    const fn = await r.core.invoke("a:fn", enc.encode("1"), { principal: who("alice") });
+    assert.ok(fn.ok);
+    if (fn.ok) {
+      assert.equal(text(fn.output), "got 1");
+      assert.equal(fn.contentType, "text/plain");
+    }
+    const act = await r.core.invoke("a:act", enc.encode("2"), { principal: who("alice") });
+    assert.ok(act.ok);
+    if (act.ok) {
+      assert.equal(text(act.output), "got 2");
+      assert.equal(act.contentType, "application/octet-stream");
+    }
+  });
+
+  it("refuses a route with a property or a further segment, 400", async () => {
+    const r = rig();
+    await put(r, "a:v");
+    for (const route of ["a:v/code", "a:v/code/x", "a/:v/x"]) {
+      const out = await r.core.invoke(route, new Uint8Array(), { principal: who("alice") });
+      assert.deepEqual([out.ok, !out.ok && out.status], [false, 400], route);
+    }
+    none(r);
+  });
+
+  it("never decodes the route: a%2Fb:v is not a/b:v", async () => {
+    const r = rig();
+    await put(r, "a/b:v");
+    const enc1 = await r.core.invoke("a%2Fb:v", new Uint8Array(), { principal: who("alice") });
+    assert.deepEqual([enc1.ok, !enc1.ok && enc1.status], [false, 404]);
+    none(r);
+    const plain = await r.core.invoke("a/b:v", new Uint8Array(), { principal: who("alice") });
+    assert.equal(plain.ok, true, "control: the same verb by its real route runs");
+  });
+
+  it("a malformed principal is 500 internal and nothing runs", async () => {
+    const r = rig();
+    await put(r, "a:v");
+    for (const principal of [
+      { sub: 5 },
+      null,
+      { sub: "alice", roles: "x", groups: [], scopes: [], claims: new Map() },
+    ]) {
+      const out = await r.core.invoke("a:v", new Uint8Array(), {
+        principal: principal as never,
+      });
+      assert.deepEqual(
+        [out.ok, !out.ok && out.status, !out.ok && out.code],
+        [false, 500, "internal"],
+      );
+    }
+    none(r);
+  });
+
+  it("applies the principal's authority, not a caller's header", async () => {
+    const r = rig();
+    await put(r, "a:v", { query: "exec=owner" });
+    const out = await r.core.invoke("a:v", new Uint8Array(), { principal: who("bob") });
+    assert.deepEqual([out.ok, !out.ok && out.status], [false, 403]);
+    none(r);
+  });
+});
+
+describe("what the runner is handed", () => {
+  it("no imports, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
+    const r = rig();
+    await put(r, "a:v");
+    await r.call("POST", "/a:v", { as: "alice", body: "x" });
+    const imports = r.stub.calls[0]?.opts.imports;
+    assert.ok(
+      imports === undefined || Object.keys(imports as object).length === 0,
+      `imports: ${JSON.stringify(imports)}`,
+    );
+    assert.equal(input(r), "x");
+  });
+
+  it("its log lines reach the core's log with the route and depth 0", async () => {
+    const seen: { line: string; route: string; depth: number }[] = [];
+    const r = rig({ log: (e, f) => seen.push({ line: e.line, ...f }) });
+    await put(r, "pets/fido:noise");
+    r.stub.handler = (c) => {
+      c.opts.onLog?.({ stream: "log", line: "hello", truncated: false });
+      return outOk("out");
+    };
+    await r.call("POST", "/pets/fido:noise", { as: "alice", body: "x" });
+    assert.deepEqual(seen, [{ line: "hello", route: "pets/fido:noise", depth: 0 }]);
+  });
+
+  it("an onLog given to core.invoke replaces the core's log (ADR 0007)", async () => {
+    const core: string[] = [];
+    const mine: string[] = [];
+    const r = rig({ log: (e) => core.push(e.line) });
+    await put(r, "a:v");
+    r.stub.handler = (c) => {
+      c.opts.onLog?.({ stream: "log", line: "hello", truncated: false });
+      return outOk("out");
+    };
+    await r.core.invoke("a:v", new Uint8Array(), {
+      principal: who("alice"),
+      onLog: (e, f) => mine.push(`${e.line}@${f.route}/${f.depth}`),
+    });
+    assert.deepEqual(mine, ["hello@a:v/0"]);
+    assert.deepEqual(core, []);
+  });
+});
+
+describe("createCore refuses a runner without an invoke function", () => {
+  for (const runner of [{}, undefined, null, { invoke: 5 }, "runner"]) {
+    it(`runner: ${JSON.stringify(runner) ?? "undefined"} throws`, () => {
+      assert.throws(() => makeCore({ runner: runner as never }), TypeError);
+    });
+  }
+  it("a runner with invoke is accepted", () => {
+    assert.doesNotThrow(() => makeCore({ runner: { invoke: () => Promise.resolve(outOk("")) } }));
+  });
+});

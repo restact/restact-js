@@ -32,9 +32,8 @@ export function parseObjectPath(rest: string): ObjectRoute {
   const seg = segs[at] as string;
   const c = seg.indexOf(":");
   const own = seg.slice(0, c);
-  // `/a/:x` names no object; only the service root takes an empty name.
-  if (own === "" && at > 0) return { kind: "invalid" };
-  const pattern = own === "" ? [] : [...segs.slice(0, at), own];
+  // An empty name binds the verb to the preceding object (l.526-528).
+  const pattern = own === "" ? segs.slice(0, at) : [...segs.slice(0, at), own];
   const prop = segs[at + 1];
   return {
     kind: "verb",

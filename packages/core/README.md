@@ -7,13 +7,16 @@ seam), [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 [ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals).
 
 The core applies the request checks below, serves the object data plane, deploy and the discovery document at
-`<base>/.well-known/restact`. Invocation is not built yet.
+`<base>/.well-known/restact`.
 
-The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the version of the
-companion extension the document targets), `features` (`data-plane`, `atomic-conditional`,
-`typed-values` and `object-policy` while the ObjectStore is writable; `code-management` and
-`verb-reference-deployment` while the VerbStore is writable; nothing the core refuses), `consistency` (the ObjectStore's
-declared level) and `defaultCapabilities` (`networkAccess: "none"`, no compute limit). `verbs` lists only the verbs the
+The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the
+version of the companion extension the document targets), `features` (`query-input` always; `data-plane`,
+`atomic-conditional`,
+`typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable; `code-management`,
+`verb-reference-deployment` and `source-languages` while the VerbStore is writable; nothing the core refuses),
+`acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
+declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
+`maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the
 caller may read or execute, or owns. The response is `Cache-Control: private` for an authenticated caller and varies on
 `Authorization` and the provider's identity fields.
 
@@ -25,7 +28,7 @@ const { objects, verbs, artifacts } = memoryStore();
 
 const core = createCore({
   basePath: "/restact",
-  runner: {}, // the runner from @restact/runner; unused until invocation lands
+  runner, // from @restact/runner; createCore throws unless it has an invoke function
   objects,
   verbs,
   artifacts,
@@ -144,8 +147,8 @@ and `403` only where a free path answers `403` too, such as a `$owner` that name
 is authorized to make proceeds whether or not it may read: `PUT` needs `write`, `DELETE` needs `delete`.
 
 A non-empty `PUT` body needs exactly one `Content-Type`, and it must be `application/json`, `text/json` or a `+json`
-type, with no `charset` other than `utf-8`. Any other type or charset, a list of types, or no `Content-Type` is `415` (`invalid-input`) before any store call. The core
-does not advertise `binary-values`.
+type, with no `charset` other than `utf-8`. Any other type or charset, a list of types, or no `Content-Type` is
+`415` (`invalid-input`) before any store call. The core does not advertise `binary-values`.
 
 Preconditions follow RFC 9110. `GET` and `HEAD` answer `412` to an `If-Match` that does not match. `PUT` at an absent
 path with `If-Match` is `412`; `DELETE` there is `404` whatever it carries. A caller who may not read has no
@@ -166,11 +169,15 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 `exec` from anyone else is `400`.
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
-`description` (at most 4096 characters), `lang`. Any other parameter, `calls` included, is `400`. `fuel` and a `requires` token the core does not
-advertise are `501`. `application/wasm` is `501` until the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8,
-are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`, `set`, `create`, `update`, `delete`, `on...`)
-is refused for every kind. Source that is not valid UTF-8 is `400`. Code and policy bodies are capped by
-`maxObjectBytes`.
+`description` (at most 4096 characters), `lang`. Any other parameter, `calls` included, is `400`. `fuel`, a
+`requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the
+memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
+must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until
+the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8, are `415`. A name that is an
+accessor or a lifecycle hook
+(`get`, `list`, `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid
+UTF-8 is `400`; source over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the
+verb `x` on `a`, in paths and in `verb=`.
 
 Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 
@@ -180,9 +187,45 @@ Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 | `policy` | `GET`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                         |
 | `meta`   | `GET`                  | the verb's discovery entry and its owner                                                      |
 
-`GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the verb's path,
-because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` whether or not an object is stored there. An unparseable stored verb policy is `503`. Invoking a verb is not served yet. A registry
-without `put` and `delete` is read-only: writes are `405` with `Allow`.
+`GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the
+verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` (`401` with
+the challenge when anonymous) whether or not an object is stored there. An unparseable stored verb policy is `503`.
+`GET …/code` carries the output header fields
+described below. A registry without `put` and `delete` is read-only: writes are `405` with `Allow`.
+
+## Verbs: resolution and invocation
+
+`GET`, `HEAD` or `POST` on `<base>/v1/<path>:<verb>` runs the verb. A function takes `GET` and `HEAD`, with the input
+in `?input=` (form-decoded to bytes; repeated, invalid UTF-8, a non-zero `Content-Length` or any
+`Transfer-Encoding` is `400`); an action takes `POST`, with the input in the body. Any other method on a route that
+resolves is `405` with `Allow`;
+`OPTIONS` is `204`; an unresolved route is `404` for every method.
+
+The core resolves over the request's path: the deepest pattern that matches wins (`{id}` matches any one segment), and
+at the same depth the more literal pattern wins. Resolution ignores policy: a more specific definition the caller may
+not execute is `401`/`403`, never skipped. Reads of `:verb/code`, `/meta` and `/policy` resolve the same way and name
+an ancestor's definition in `Content-Location`; writes keep targeting the exact pattern.
+
+The verb's stored `execute` policy decides, then `requires` (`501` for an unadvertised token), then the 12 MiB input cap
+(`413`). The runner's deadline is the verb's `wall_ms`, 2000 ms when it declares none. A success is `200` with the
+output and the verb's `produces` as `Content-Type` (`application/octet-stream` when none), plus
+`X-Content-Type-Options: nosniff` and a `Content-Security-Policy` that allows no script; a script-capable type other
+than `text/html` is also sent with `Content-Disposition: attachment`. Every answer to a function's `GET` or `HEAD`
+is `Cache-Control: private` and varies on `Authorization` and the provider's identity fields. A function's output
+carries a weak `ETag`, with `If-None-Match` (`304`) and `If-Match` (`412`) evaluated after the run. A runner
+outcome is settled by the table in ADR 0009: a code only the server attests is never passed on from a verb. Every
+problem the core builds on a verb path carries `restact_verb`: `:v` on the bare path, `:v/code`, `:v/meta` or
+`:v/policy` on a property path. A verb's own `application/problem+json` output is its result and is passed on unchanged.
+
+`core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
+the same path, so it refuses exactly as HTTP does for that principal. It returns
+`{ ok: true, output, contentType }` or `{ ok: false, status, code, detail? }`. The runner gets no imports.
+
+A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `core.invoke` call, as
+`(entry, { route, depth })`. `entry.line` is the runner's JSON string literal. `route` is the invoked route with
+every byte outside 0x21-0x7E, and `%`, percent-encoded, so a caller's path cannot add a line or a terminal escape
+to a log. `depth` is 0 until composition. A sink that throws does not change the answer. Log lines never enter a
+response.
 
 ## Stores
 

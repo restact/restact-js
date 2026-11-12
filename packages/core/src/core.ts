@@ -1,8 +1,9 @@
-import { type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
+import { DEFAULT_WALL_MS, HEAP, invokeRoute, MAX_INPUT } from "./invoke.ts";
+import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
-import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
+import { parseRoute, serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
@@ -119,12 +120,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (typeof provider.challenge !== "string" || provider.challenge === "") {
     throw new TypeError("createCore: the principal provider needs a non-empty challenge");
   }
-  let legal = true;
-  try {
-    new Headers().set("www-authenticate", provider.challenge);
-  } catch {
-    legal = false;
-  }
+  const legal = legalHeader(provider.challenge);
   if (!legal) throw new TypeError("createCore: the provider challenge is not a legal header value");
   // Each entry becomes a Vary field name, so it must be an RFC 9110 token.
   for (const f of provider.identityFields) {
@@ -142,6 +138,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         `restact: the ${name} store has write methods but no atomic conditional writes; it is served read-only`,
       );
     }
+  }
+  if (typeof (opts.runner as { invoke?: unknown } | null | undefined)?.invoke !== "function") {
+    throw new TypeError("createCore: runner needs an invoke function");
   }
   const discovery = `${base}/.well-known/restact`;
   const maxBytes = opts.maxObjectBytes ?? 1024 * 1024;
@@ -170,19 +169,35 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const verbsWritable =
     opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
   const features = [
+    "query-input",
+    ...(objectsCtx.writable ? ["conditional-requests"] : []),
     ...(objectsCtx.writable
       ? ["data-plane", "atomic-conditional", "typed-values", "object-policy"]
       : []),
-    ...(verbsWritable ? ["code-management", "verb-reference-deployment"] : []),
+    ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
   ];
-  const verbsCtx: VerbsCtx = { ...objectsCtx, verbs: opts.verbs, verbsWritable, features };
+  const verbsCtx: VerbsCtx = {
+    ...objectsCtx,
+    verbs: opts.verbs,
+    verbsWritable,
+    features,
+    base,
+    runner: opts.runner,
+    ...(opts.log ? { log: opts.log } : {}),
+  };
 
   const service = {
     version: "0.1.0", // the companion extension version restactd sends (draft l.1796)
     features: verbsCtx.features,
     consistency: opts.objects.consistency,
-    // No compute limit: the core sets none per verb. The WASI shim grants no network.
-    defaultCapabilities: { networkAccess: "none" },
+    ...(verbsWritable ? { acceptedSourceLanguages: ["text/javascript"] } : {}),
+    // The runner's own limits; no compute limit, since the core sets none per verb. The WASI shim grants no network.
+    defaultCapabilities: {
+      networkAccess: "none",
+      maxDurationSeconds: DEFAULT_WALL_MS / 1000,
+      maxMemoryBytes: HEAP,
+      maxInputBytes: MAX_INPUT,
+    },
   };
 
   return {
@@ -190,6 +205,17 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       const res = await serve(request, host, target);
       // A HEAD answer carries the GET answer's status and fields, never a body (RFC 9110 9.3.2).
       return request.method === "HEAD" && res.body ? new Response(null, res) : res;
+    },
+    async invoke(route, input, o) {
+      let p: Principal | undefined;
+      try {
+        p = validPrincipal(o?.principal);
+      } catch {}
+      if (!p) return { ok: false, status: 500, code: "internal" };
+      // Never decoded: a path a verb names is not (draft l.539-540), and T5's compose shares this parser.
+      const r = typeof route === "string" ? parseRoute(route) : undefined;
+      if (!r) return { ok: false, status: 400, code: "invalid-input" };
+      return invokeRoute(verbsCtx, r, input, p, o.onLog);
     },
   };
 

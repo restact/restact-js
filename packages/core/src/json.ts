@@ -92,7 +92,11 @@ export function jcs(v: Json): string {
   return JSON.stringify(v);
 }
 
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export async function etagOf(members: Record<string, Json>): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(jcs(members)));
-  return `"${[...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
+  return `"${await sha256Hex(new TextEncoder().encode(jcs(members)))}"`;
 }

@@ -69,11 +69,37 @@ export interface PrincipalProvider<H = unknown> {
   readonly identityFields: readonly string[];
   readonly challenge: string;
 }
-export type VerbLog = (entry: { route: string; depth: number; line: string }) => void;
+// ADR 0007 and 0009: the runner's entry, with the frame's route and depth bound by the core.
+export type VerbLogEntry = {
+  stream: "log" | "stderr";
+  level?: string;
+  line: string;
+  truncated: boolean;
+};
+export type VerbLog = (entry: VerbLogEntry, frame: { route: string; depth: number }) => void;
+export type InvokeResult =
+  | { ok: true; output: Uint8Array; contentType: string }
+  | { ok: false; status: number; code: string; detail?: string };
+
+// The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
+export type Runner = {
+  invoke(
+    source: string,
+    input: Uint8Array,
+    opts: {
+      deadlineMs: number;
+      imports?: unknown;
+      onLog?: (e: VerbLogEntry) => void;
+    },
+  ): Promise<
+    | { ok: true; value: Uint8Array }
+    | { ok: false; error: { code: string; message: string; minted: boolean } }
+  >;
+};
 
 export type CoreOptions<H = unknown> = {
   basePath: string;
-  runner: unknown;
+  runner: Runner;
   objects: ObjectStore;
   verbs: VerbStore;
   artifacts?: ArtifactStore;
@@ -89,4 +115,11 @@ export interface Core<H = unknown> {
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a
   // parsed Request. Required, so every caller decides: a parsed Request has lost its dot segments.
   fetch(request: Request, host: H, target: string | null): Promise<Response>;
+  // Runs a verb as `principal`, with the authority HTTP gives it (ADR 0009). `route` is `a/b:v` or `:v`, undecoded.
+  // `onLog` replaces the core's `log` for this call.
+  invoke(
+    route: string,
+    input: Uint8Array,
+    opts: { principal: Principal; onLog?: VerbLog },
+  ): Promise<InvokeResult>;
 }

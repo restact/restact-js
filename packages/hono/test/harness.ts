@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { connect } from "node:net";
+import { serve } from "@hono/node-server";
+import type { Core, Principal, PrincipalProvider } from "@restact/core";
+import { Hono } from "hono";
+// Source, not the package: the core is unbuilt when tests run, and the adapter itself imports only its types.
+import { createCore, memoryStore } from "../../core/src/index.ts";
+import { restact } from "../src/index.ts";
+
+export const BASE = "/restact";
+const ALICE: Principal = {
+  sub: "alice",
+  roles: [],
+  groups: [],
+  scopes: [],
+  claims: new Map(),
+};
+
+// A runner that echoes its input bytes, so a body's journey through the adapter is visible in the verb's output.
+const echoRunner = {
+  invoke: (_src: string, input: Uint8Array) => Promise.resolve({ ok: true as const, value: input }),
+};
+
+export type Rig = ReturnType<typeof rig>;
+
+// A real core wrapped so each test sees what the adapter handed core.fetch (the intercept is asserted by the
+// callers through `fetched`, so a rename of the seam fails them loudly).
+export function rig(mount: "base" | "all" = "base") {
+  const m = memoryStore();
+  const hosts: unknown[] = [];
+  const principal: PrincipalProvider = {
+    configured: true,
+    identityFields: ["authorization"],
+    challenge: 'Bearer realm="restact"',
+    authenticate: (_req, host) => {
+      hosts.push(host);
+      return Promise.resolve({ principal: ALICE });
+    },
+  };
+  const real = createCore({
+    basePath: BASE,
+    runner: echoRunner,
+    objects: m.objects,
+    verbs: m.verbs,
+    artifacts: m.artifacts,
+    principal,
+  });
+  const fetched: { request: Request; target: string | null; bodyUsed: boolean }[] = [];
+  const core: Core = {
+    ...real,
+    fetch(request, host, target) {
+      fetched.push({ request, target, bodyUsed: request.bodyUsed });
+      return real.fetch(request, host, target);
+    },
+  };
+  const app = new Hono();
+  app.all(mount === "base" ? `${BASE}/*` : "*", restact(core as Core<never>));
+  return { app, real, fetched, hosts };
+}
+
+export async function listen(app: Hono) {
+  const server = await new Promise<Server>((resolve) => {
+    const s = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" }, () =>
+      resolve(s as Server),
+    );
+  });
+  const { port } = server.address() as AddressInfo;
+  return {
+    port,
+    origin: `http://127.0.0.1:${port}`,
+    close: () => new Promise<void>((r) => server.close(() => r())),
+  };
+}
+
+// Bytes on the wire exactly as written, so no client normalizes the target or fixes the Host lines.
+export function raw(
+  port: number,
+  lines: string[],
+): Promise<{ status: number; head: string; body: string }> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const sock = connect(port, "127.0.0.1", () => sock.write(`${lines.join("\r\n")}\r\n\r\n`));
+    sock.on("data", (d) => chunks.push(d));
+    sock.on("error", reject);
+    sock.on("close", () => {
+      const text = Buffer.concat(chunks).toString("latin1");
+      const [head = "", ...rest] = text.split("\r\n\r\n");
+      const status = Number(/^HTTP\/1\.1 (\d{3})/.exec(head)?.[1]);
+      assert.ok(status > 0, `no HTTP status line in: ${text}`);
+      resolve({ status, head, body: rest.join("\r\n\r\n") });
+    });
+  });
+}
+
+export const problemCode = (body: string) =>
+  (JSON.parse(body) as { restact_code?: string }).restact_code;
+
+// Deploys a verb as alice over the Hono app, insisting on 201.
+export async function deploy(origin: string, route: string, produces = "application/octet-stream") {
+  const res = await fetch(
+    `${origin}${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=action&produces=${encodeURIComponent(produces)}`,
+    {
+      method: "POST",
+      headers: { "content-type": "text/javascript" },
+      body: "export default () => 1",
+    },
+  );
+  assert.equal(res.status, 201, await res.clone().text());
+}

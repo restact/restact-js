@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { BASE, rig } from "./harness.ts";
+
+// ADR 0004: a runtime that only hands the application a parsed Request (workerd, Deno) passes target null.
+describe("restact(core) through app.request(), no Node server", () => {
+  it("passes a null target and answers discovery", async () => {
+    const r = rig();
+    const res = await r.app.request(`${BASE}/.well-known/restact`);
+    assert.equal(res.status, 200);
+    assert.equal(r.fetched.length, 1, "the request reached core.fetch");
+    assert.equal(r.fetched[0]?.target, null);
+  });
+
+  it("serves the normalized path, since that is all this runtime sees", async () => {
+    const r = rig();
+    const res = await r.app.request(`${BASE}/x/%2e%2e/.well-known/restact`);
+    assert.equal(res.status, 200);
+    assert.equal(r.fetched[0]?.target, null);
+  });
+
+  it("round-trips an object PUT then GET", async () => {
+    const r = rig();
+    const put = await r.app.request(`${BASE}/v1/pets/fido`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Fido" }),
+    });
+    assert.ok(put.status === 200 || put.status === 201, `PUT ${put.status}`);
+    const got = await r.app.request(`${BASE}/v1/pets/fido`);
+    assert.equal(got.status, 200);
+    assert.equal(((await got.json()) as { name?: string }).name, "Fido");
+    assert.deepEqual(
+      r.fetched.map((f) => f.target),
+      [null, null],
+    );
+  });
+
+  // A Request's Host is the URL's host here; a repeated-line value only arises on Node, but a joined one is still refused.
+  for (const h of [
+    "localhost, localhost",
+    "localhost x",
+    "localhost/x",
+    "u@localhost",
+    "[::1",
+    "localhost:abc",
+    "",
+  ]) {
+    it(`refuses the Host header ${JSON.stringify(h)}, not one uri-host [ ":" port ], 400 invalid-input`, async () => {
+      const r = rig();
+      const res = await r.app.request(`http://localhost${BASE}/.well-known/restact`, {
+        headers: { host: h },
+      });
+      assert.equal(res.status, 400);
+      assert.equal(((await res.json()) as { restact_code?: string }).restact_code, "invalid-input");
+      assert.equal(r.hosts.length, 0, "the principal provider was not consulted");
+    });
+  }
+
+  it("a valid host:port passes", async () => {
+    const res = await rig().app.request(`http://localhost${BASE}/.well-known/restact`, {
+      headers: { host: "localhost:8080" },
+    });
+    assert.equal(res.status, 200);
+  });
+});

@@ -172,8 +172,9 @@ Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or 
 `description` (at most 4096 characters), `lang`. Any other parameter, `calls` included, is `400`. `fuel`, a
 `requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the
 memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
-must be one media type that is a legal header value (visible ASCII and tab only). `application/wasm` is `501` until the wasm runner lands; other
-languages, and JavaScript in a charset other than UTF-8, are `415`. A name that is an accessor or a lifecycle hook
+must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until
+the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8, are `415`. A name that is an
+accessor or a lifecycle hook
 (`get`, `list`, `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid
 UTF-8 is `400`; source over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the
 verb `x` on `a`, in paths and in `verb=`.
@@ -187,15 +188,17 @@ Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 | `meta`   | `GET`                  | the verb's discovery entry and its owner                                                      |
 
 `GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the
-verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` (`401` with the challenge when anonymous) whether or not an
-object is stored there. An unparseable stored verb policy is `503`. `GET …/code` carries the output header fields
+verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` (`401` with
+the challenge when anonymous) whether or not an object is stored there. An unparseable stored verb policy is `503`.
+`GET …/code` carries the output header fields
 described below. A registry without `put` and `delete` is read-only: writes are `405` with `Allow`.
 
 ## Verbs: resolution and invocation
 
 `GET`, `HEAD` or `POST` on `<base>/v1/<path>:<verb>` runs the verb. A function takes `GET` and `HEAD`, with the input
-in `?input=` (form-decoded to bytes; repeated, invalid UTF-8, a non-zero `Content-Length` or any `Transfer-Encoding` is `400`); an
-action takes `POST`, with the input in the body. Any other method on a route that resolves is `405` with `Allow`;
+in `?input=` (form-decoded to bytes; repeated, invalid UTF-8, a non-zero `Content-Length` or any
+`Transfer-Encoding` is `400`); an action takes `POST`, with the input in the body. Any other method on a route that
+resolves is `405` with `Allow`;
 `OPTIONS` is `204`; an unresolved route is `404` for every method.
 
 The core resolves over the request's path: the deepest pattern that matches wins (`{id}` matches any one segment), and
@@ -217,6 +220,12 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
 the same path, so it refuses exactly as HTTP does for that principal. It returns
 `{ ok: true, output, contentType }` or `{ ok: false, status, code, detail? }`. The runner gets no imports.
+
+A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `core.invoke` call, as
+`(entry, { route, depth })`. `entry.line` is the runner's JSON string literal. `route` is the invoked route with
+every byte outside 0x21-0x7E, and `%`, percent-encoded, so a caller's path cannot add a line or a terminal escape
+to a log. `depth` is 0 until composition. A sink that throws does not change the answer. Log lines never enter a
+response.
 
 ## Stores
 

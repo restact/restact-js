@@ -13,8 +13,8 @@ type Driver = {
   make: () => Promise<{ invoke: Runner["invoke"]; close(): Promise<void> }>;
 };
 const drivers: Driver[] = [
-  { name: "in process", make: () => makeRunner() as never },
-  { name: "pool", make: () => makePool() as never },
+  { name: "in process", make: () => makeRunner() },
+  { name: "pool", make: () => makePool() },
 ];
 
 for (const d of drivers) {

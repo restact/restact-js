@@ -18,6 +18,16 @@ import type { VerbsCtx } from "./verbs.ts";
 
 // The runner's MAX_INPUT_BYTES, and restactd's default wall limit and ceiling (ADR 0009 section 4): the core
 // imports nothing from the runner, so it keeps the numbers.
+
+// The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
+// outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
+const logSafe = (s: string): string =>
+  Array.from(new TextEncoder().encode(s), (b) =>
+    b > 0x20 && b < 0x7f && b !== 0x25
+      ? String.fromCharCode(b)
+      : `%${b.toString(16).toUpperCase().padStart(2, "0")}`,
+  ).join("");
+
 export const MAX_INPUT = 12 * 1024 * 1024;
 // The runner's MAX_SOURCE_BYTES and its fixed QuickJS heap.
 export const MAX_SOURCE = 256 * 1024;
@@ -118,7 +128,7 @@ async function runVerb(
   const deadlineMs =
     typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const sink = o.onLog ?? ctx.log;
-  const frame = { route: `${route.pattern}:${route.name}`, depth: 0 };
+  const frame = { route: logSafe(`${route.pattern}:${route.name}`), depth: 0 };
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   try {
     out = await ctx.runner.invoke(source, input, {

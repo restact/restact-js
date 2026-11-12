@@ -1,10 +1,10 @@
-// ADR 0009 review round 1: pins for defects found after the first implementation. Draft line numbers are
+// Invocation edges: verb output passed through, size caps, failure paths and the log frame. Draft line numbers are
 // draft-byrd-restact-protocol-00.md.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { putCode, rig, stored } from "./deploy.helpers.ts";
 import { outOk } from "./helpers.ts";
-import { MAX_SOURCE, put, putFn, putRaw, text, verbProblem } from "./invoke.helpers.ts";
+import { MAX_SOURCE, put, putFn, putRaw, text, verbProblem, who } from "./invoke.helpers.ts";
 
 const PROBLEM_JSON = "produces=application%2Fproblem%2Bjson";
 
@@ -53,7 +53,7 @@ describe("source size on PUT .../code (ADR 0009 section 4)", () => {
 const assertStatus = async (res: Response, status: number) =>
   assert.equal(res.status, status, await res.clone().text());
 
-describe("guards: correct today, each pinned against a mutation", () => {
+describe("resolution depth, stored produces, the wall ceiling and failure paths", () => {
   it("resolution depth beats a literal earlier in the path (l.784-787)", async () => {
     const r = rig();
     await putFn(r, "x:v", { src: "SHALLOW" });
@@ -136,6 +136,39 @@ describe("the log frame's route is the invoked route (ADR 0009 section 3)", () =
     };
     await r.call("POST", "/pets/rex:noise", { as: "alice", body: "x" });
     assert.deepEqual(seen, ["pets/rex:noise"]);
+  });
+
+  // The route is the caller's: a decoded newline or escape must not forge a log line or reach a terminal.
+  const printable = (s: string) => /^[\x21-\x7e]+$/.test(s);
+  it("a newline or escape in the caller's path is percent-encoded in the logged route (HTTP)", async () => {
+    const seen: string[] = [];
+    const r = rig({ log: (_e, f) => seen.push(f.route) });
+    await put(r, "ws/{id}:noisy");
+    r.stub.handler = (c) => {
+      c.opts.onLog?.({ stream: "log", line: "x", truncated: false });
+      return outOk("o");
+    };
+    await r.call("POST", "/ws/x%0Aaccess%20method=DELETE%1B%5B2K:noisy", {
+      as: "alice",
+      body: "x",
+    });
+    assert.equal(seen.length, 1);
+    assert.ok(printable(seen[0] as string), JSON.stringify(seen[0]));
+    assert.ok((seen[0] as string).includes("%0A"));
+  });
+  it("the same holds for core.invoke, a lone surrogate included", async () => {
+    const seen: string[] = [];
+    const r = rig({ log: (_e, f) => seen.push(f.route) });
+    await put(r, "ws/{id}:noisy");
+    r.stub.handler = (c) => {
+      c.opts.onLog?.({ stream: "log", line: "x", truncated: false });
+      return outOk("o");
+    };
+    for (const route of ["ws/a\nb:noisy", "ws/\uD800:noisy"]) {
+      await r.core.invoke(route, new Uint8Array(), { principal: who("alice") });
+    }
+    assert.equal(seen.length, 2);
+    for (const s of seen) assert.ok(printable(s), JSON.stringify(s));
   });
 });
 

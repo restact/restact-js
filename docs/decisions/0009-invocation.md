@@ -102,7 +102,10 @@ trusted.
 - `createCore` refuses a `runner` without an `invoke` function. The core declares the structural type it calls,
   `invoke(source, input, { deadlineMs, imports?, onLog? })`, itself, and both drivers satisfy it, so `@restact/core`
   gains no dependency. The root frame's sink is bound to the invoked route and depth 0, and `VerbLog` becomes
-  ADR 0007's `(entry, { route, depth })`.
+  ADR 0007's `(entry, { route, depth })`. The route comes from the caller's path, so every byte of its UTF-8 form
+  outside 0x21-0x7E, and `%`, is percent-encoded before it reaches a sink: a decoded newline or escape cannot forge
+  a log line (restactd pins the same attack). A lone surrogate from `core.invoke` becomes U+FFFD, so this never
+  throws.
 
 ### 4. Limits
 
@@ -162,8 +165,9 @@ A code the verb returns, `minted` false, is answered by these rules, in order:
 
 `script-error` is an uncaught exception, which no registered code names, so it stays the verb's own code, as on
 restactd (ADR-0150 D3). Answering heap exhaustion `507` by reading the message is not done: a verb can throw that
-message. `422` for `invalid-input` and for a verb's own code is restactd's status (ADR-0147). Every problem the core builds
-on a verb path carries `restact_verb`, the path from the colon onward: `:v` on the bare path, `:v/code`, `:v/meta` or
+message. `422` for `invalid-input` and for a verb's own code is restactd's status (ADR-0147). Every problem the core
+builds on a verb path carries `restact_verb`, the path from the colon onward: `:v` on the bare path, `:v/code`,
+`:v/meta` or
 `:v/policy` on a property path (l.1658-1660). A verb's own `application/problem+json` output is its result and is
 never tagged.
 
@@ -185,7 +189,8 @@ never tagged.
 - `/a/:x` is the verb `x` on `/a`: l.526-528 binds a verb with an empty name to the preceding object. It resolves as
   `/a:x` does, walking from `/a`. l.769 speaks only of `/:verb` at the root. The core accepts it on every verb path,
   invocation and properties alike, and in `POST /v1/modules?verb=a/:x`, normalized to `a:x` before storage, so the
-  store and discovery hold one route. `/a//:x` stays `400` (an empty segment, l.519).
+  store and discovery hold one route. `/a//:x` stays `400` (an empty segment, l.519). Asked of the spec in
+  stackumi/restact#127.
 - A space or `?` in a pattern is a name character sent percent-encoded (`pchar-nc` includes `pct-encoded`, l.522).
   The core decodes paths before splitting (l.553-558), so it stores and matches decoded names: `verb=a%20b:x`
   deploys a verb that `POST /v1/a%20b:x` invokes. Accepting them is correct and nothing changes. The `verb` parameter
@@ -269,10 +274,12 @@ Only Node is tested; #11 tracks the others.
 Rulings (Nathan, 2026-11-12):
 
 - N1: `mem_mb` below 24 is refused `501` naming the parameter, as above; restactd is asked for a per-call heap cap
-  in the run frame, after which the core honours lower values. Nothing in the conformance suite sets `mem_mb`.
+  in the run frame (stackumi/restactd#1428), after which the core honours lower values. Nothing in the conformance
+  suite sets `mem_mb`.
 - N2: a function's input sent as `GET` content is refused `400` naming `?input=`, the form l.689-691 requires
   (content is a MAY, l.691). restactd is asked to move `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and
-  `CORE/RES-05` to `?input=`; they stay red until it does. The answer is the same on every runtime, which the seam
+  `CORE/RES-05` to `?input=` (stackumi/restactd#1429); they stay red until it does. The answer is the same on every
+  runtime, which the seam
   change above could not give.
 
 Revisit when restactd#1239 or a per-call heap cap is re-pinned, the conformance checks send `?input=`, or #27 adds
@@ -366,7 +373,12 @@ Settlement:
 - runner: a verb that throws is `422` `script-error` with its message.
 - runner: a verb that calls an `identity` function and returns the refusal is `501` `unsupported-feature`.
 - stub: every problem on a bare verb path carries `restact_verb: ":v"`, the `404` for an unresolved route included
-  (l.1658-1660).
+  (l.1658-1660); on a property path it is `:v/code`, `:v/meta` or `:v/policy`.
+- stub: a verb whose `produces` is `application/problem+json` has its output passed on unchanged, JSON or not, and
+  `core.fetch` resolves.
+- stub: an anonymous caller refused a read of `code`, `meta` or `policy` gets `401` with the challenge
+  (l.1298-1299).
+- stub: a newline, escape or lone surrogate in the invoked route reaches the log sink percent-encoded.
 
 Features:
 

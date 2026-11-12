@@ -259,6 +259,7 @@ describe("a deploy's produces is one media type and a legal header value (l.969,
   it("refuses \\x01 and DEL in a quoted parameter", async () => {
     await refused(rig(), `produces=${encodeURIComponent('text/plain;a="x\u0001y"')}`);
     await refused(rig(), `produces=${encodeURIComponent('text/plain;a="x\u007fy"')}`);
+    await refused(rig(), `produces=${encodeURIComponent('text/plain;a="\u00e9"')}`);
   });
   it("accepts one type with a parameter, so the refusals above are about the value", async () => {
     const r = rig();

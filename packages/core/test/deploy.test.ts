@@ -286,6 +286,8 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
     ["wall_ms", "0"],
     ["mem_mb", "abc"],
     ["mem_mb", "0"],
+    // stored as bytes, which must stay an I-JSON integer (§representations)
+    ["mem_mb", "9007199254740991"],
   ] as const) {
     it(`refuses ${param}=${bad} 400 naming the parameter`, async () => {
       const r = rig();

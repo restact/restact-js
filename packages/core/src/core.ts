@@ -167,21 +167,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       .join(", "),
   };
 
-  const verbsCtx: VerbsCtx = {
-    ...objectsCtx,
-    verbs: opts.verbs,
-    verbsWritable:
-      opts.verbs.atomicConditional &&
-      hasWrites(opts.verbs, "put") &&
-      hasWrites(opts.verbs, "delete"),
-    features: [],
-  };
-  verbsCtx.features = [
+  const verbsWritable =
+    opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
+  const features = [
     ...(objectsCtx.writable
       ? ["data-plane", "atomic-conditional", "typed-values", "object-policy"]
       : []),
-    ...(verbsCtx.verbsWritable ? ["code-management", "verb-reference-deployment"] : []),
+    ...(verbsWritable ? ["code-management", "verb-reference-deployment"] : []),
   ];
+  const verbsCtx: VerbsCtx = { ...objectsCtx, verbs: opts.verbs, verbsWritable, features };
 
   const service = {
     version: "0.1.0", // the companion extension version restactd sends (draft l.1796)
@@ -239,7 +233,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
         return problem(405, "method-not-allowed", { allow: "GET, HEAD" });
       }
-      if (url.pathname === `${v1}modules`) return serveModules(verbsCtx, request, auth);
+      if (route?.kind === "object" && route.path === "/modules") {
+        return serveModules(verbsCtx, request, auth);
+      }
       if (route?.kind === "verb") return serveVerb(verbsCtx, request, auth, route);
       if (route?.kind === "object") return serveObject(objectsCtx, request, auth, route.path);
       return problem(404, "not-found");

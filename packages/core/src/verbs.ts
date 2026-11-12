@@ -108,12 +108,11 @@ function parseRoute(raw: string): { pattern: string; name: string } | undefined 
 }
 
 // Source is stored and served as UTF-8, so bytes that do not decode are refused, before authority, as the data plane refuses them.
-const isUtf8 = (b: Uint8Array) => {
+const utf8 = (b: Uint8Array): string | undefined => {
   try {
-    new TextDecoder("utf-8", { fatal: true }).decode(b);
-    return true;
+    return new TextDecoder("utf-8", { fatal: true }).decode(b);
   } catch {
-    return false;
+    return undefined;
   }
 };
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
@@ -134,10 +133,10 @@ function languageOf(contentType: string | null): Response | string {
   return problem(415, "unsupported-language");
 }
 
-const allowFor = (ctx: VerbsCtx, methods: readonly string[]) =>
-  [...methods.filter((m) => ctx.verbsWritable || m === "GET" || m === "HEAD"), "OPTIONS"].join(
-    ", ",
-  );
+const allowedMethods = (ctx: VerbsCtx, methods: readonly string[]) => [
+  ...methods.filter((m) => ctx.verbsWritable || m === "GET" || m === "HEAD"),
+  "OPTIONS",
+];
 
 // One registration, tied to the version its authority was decided on (ADR 0005). Only the verb's own policy
 // decides it.
@@ -180,6 +179,11 @@ const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   ...(cur.policy ? { policy: cur.policy } : {}),
   lang: cur.lang,
   code: cur.code,
+  // The artifact belongs to the code it was built from, so it survives only when the code does.
+  ...(over.code === undefined && cur.artifactSha256 !== undefined
+    ? { artifactSha256: cur.artifactSha256 }
+    : {}),
+  ...(over.code === undefined && cur.runnerPin !== undefined ? { runnerPin: cur.runnerPin } : {}),
   ...over,
 });
 
@@ -212,7 +216,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     const v = q.get(k);
     if (v === null) continue;
     const n = Number(v);
-    if (!/^[0-9]+$/.test(v) || !Number.isSafeInteger(n) || n < 1) {
+    if (!/^[0-9]+$/.test(v) || !Number.isSafeInteger(Math.ceil(n * scale)) || n < 1) {
       return bad(k, `parameter ${k} must be a positive integer`);
     }
     caps[key] = n * scale;
@@ -253,7 +257,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   }
 
   const code = await readBytes(req, ctx.maxBytes);
-  if (code !== null && !isUtf8(code)) return badSource();
+  if (code !== null && utf8(code) === undefined) return badSource();
   return register(ctx, route.pattern, route.name, (cur) => {
     let policy: ObjectPolicy | undefined;
     if (!cur) {
@@ -290,19 +294,21 @@ export async function serveVerb(
   const m = req.method;
   const prop =
     r.prop !== undefined && Object.hasOwn(PROPS, r.prop) ? (r.prop as keyof typeof PROPS) : null;
-  if (r.extra) {
-    // An owner-gated mutation by the anonymous is 401 before the further segment's 404 (§grammar).
+  if (r.extra || (r.prop !== undefined && !prop)) {
+    // An owner-gated mutation by the anonymous is 401 before an unknown property's or further segment's 404
+    // (§grammar).
     const anon = m === "PUT" || m === "POST" || m === "DELETE" ? refuseAnon(ctx, p) : null;
     return anon ?? notFound(ctx);
   }
   // shortcut: a bare verb path is invocation, which lands in T4; until then it is not found.
   if (!prop) return notFound(ctx);
-  const methods = PROPS[prop] as readonly string[];
-  if (m === "OPTIONS") {
-    return new Response(null, { status: 204, headers: { allow: allowFor(ctx, methods) } });
-  }
-  if (!methods.includes(m) || !(ctx.verbsWritable || m === "GET" || m === "HEAD")) {
-    return problem(405, "method-not-allowed", { allow: allowFor(ctx, methods) });
+  const allowed = allowedMethods(ctx, PROPS[prop] as readonly string[]);
+  const allow = allowed.join(", ");
+  if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
+  if (!allowed.includes(m)) return problem(405, "method-not-allowed", { allow });
+  // The route grammar's 400 comes before authentication's 401 (§grammar).
+  if (prop === "code" && m === "PUT" && !parseRoute(`${r.pattern}:${r.name}`)) {
+    return problem(400, "invalid-input");
   }
   if (m === "GET" || m === "HEAD") return read(ctx, p, r, prop);
   const anon = refuseAnon(ctx, p);
@@ -318,11 +324,10 @@ export async function serveVerb(
     });
   }
   if (prop === "code") {
-    if (!parseRoute(`${r.pattern}:${r.name}`)) return problem(400, "invalid-input");
     const lang = languageOf(req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
     const code = await readBytes(req, ctx.maxBytes);
-    if (code !== null && !isUtf8(code)) return badSource();
+    if (code !== null && utf8(code) === undefined) return badSource();
     return register(ctx, r.pattern, r.name, (cur) => {
       if (cur) {
         const rules = parseVerbStored(cur.policy);
@@ -350,9 +355,10 @@ export async function serveVerb(
   let owner: string | undefined;
   let patch: ObjectPolicy = {};
   if (raw) {
+    const text = utf8(raw);
     let obj: Record<string, Json> | undefined;
     try {
-      obj = parseObject(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+      obj = text === undefined ? undefined : parseObject(text);
     } catch {}
     if (!obj) return problem(400, "invalid-input");
     const { owner: o, ...rest } = obj;

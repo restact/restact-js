@@ -660,3 +660,40 @@ describe("a new verb on a hidden object's path is created as on a free path (dra
     assert.deepEqual(got, want);
   });
 });
+
+describe("verb-path refusal order and record keeping", () => {
+  it("an anonymous PUT on an unknown property is 401, as on a further segment (draft l.580-595)", async () => {
+    const r = await deployed();
+    await assertProblem(await r.call("PUT", `${VERB}/bogus`, { body: "x" }), 401, "unauthorized");
+    await assertProblem(await r.call("GET", `${VERB}/bogus`, { as: "alice" }), 404, "not-found");
+  });
+
+  it("an anonymous PUT code at a reserved name is 400 before 401 (draft l.580-595)", async () => {
+    const r = rig();
+    await assertProblem(await putCode(r, "/a:get", { src: SRC }), 400, "invalid-input");
+  });
+
+  it("a percent-encoded `modules` is the deploy endpoint, not an object", async () => {
+    const r = rig();
+    const res = await r.call("PUT", "/modul%65s", { as: "alice", body: { x: "1" } });
+    await assertProblem(res, 405, "method-not-allowed");
+    assert.equal(await r.inner.getObject("/modules"), undefined);
+  });
+
+  it("a policy write keeps the artifact; a code write drops it", async () => {
+    const r = await deployed();
+    const put = async (over: Record<string, unknown>) => {
+      const rec = (await stored(r))[0];
+      assert.ok(rec);
+      const { version, ...rest } = rec;
+      assert.ok(await r.innerVerbs.put?.({ ...rest, ...over }, version));
+    };
+    await put({ artifactSha256: "ab".repeat(32), runnerPin: "pin" });
+    assert.ok(ok(await putPolicy(r, VERB, { execute: "owner" })));
+    assert.equal((await stored(r))[0]?.artifactSha256, "ab".repeat(32));
+    assert.equal((await stored(r))[0]?.runnerPin, "pin");
+    assert.ok(ok(await putCode(r, VERB, { as: "alice", src: SRC2 })));
+    assert.equal((await stored(r))[0]?.artifactSha256, undefined);
+    assert.equal((await stored(r))[0]?.runnerPin, undefined);
+  });
+});

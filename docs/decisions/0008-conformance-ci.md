@@ -143,7 +143,8 @@ are those of `restact-conformance --profile core` at restactd 3f510bd, from a ru
   `0d 00 01 00`, a component preamble) into a temporary directory and points `RESTACT_FIX_DEMO`, `RESTACT_FIX_WC`
   and `RESTACT_FIX_NET` at them. A placeholder cannot turn a check green, because the upload is refused before the
   core looks at it. `RESTACT_FIX_COUNTER` is the checkout's `site/examples/counter.js`, the source the release
-  ships. This departs from "set to the release's wasm files" above for as long as the stopgap lasts (needs Nathan).
+  ships. This departs from "set to the release's wasm files" above for as long as the stopgap lasts (Nathan,
+  2026-11-12). The real fixtures come from stackumi/restactd#1445, a private nightly prerelease, which #27 waits on.
 - Cold build, measured: 7.1 s wall and 14.1 s CPU for 46 crates, with an empty `CARGO_HOME` and target directory,
   on an Apple-silicon laptop. Estimated on the 2-vCPU `ubuntu-latest` runner a private repository gets: 30 to 60 s
   to compile, 20 to 40 s for `rustup toolchain install` and about 10 s for the shallow checkout, so 1 to 2 minutes.
@@ -196,7 +197,7 @@ The run, in order:
    that lost one of them then fails its checks instead of skipping them. Nothing else of the caller's environment
    reaches the binary, `RESTACT_CONFORMANCE_ONLY` and `RESTACT_CONFORMANCE_NORMALIZED_PATHS` in particular. Its
    output is printed as it comes.
-6. Results: the binary prints a table and nothing machine-readable (a restactd issue to file, below). The parser
+6. Results: the binary prints a table and nothing machine-readable (stackumi/restactd#1447). The parser
    strips ANSI escapes, reads each line matching `^ +(PASS|FAIL|SKIP|WARN) (\S+) ` and the summary line
    `N passed, N failed, N warned, N skipped`.
 7. The judge fails the run, naming every problem at once, when:
@@ -224,11 +225,11 @@ closed by stackumi/restact#104 and name no check: the ports leave out `fuel`, an
   `DISCOVERY/HIDDEN-INVOKE-403`.
 - Until #27, because they call `conf:secret`, which `AUTHZ/OWNER-01` deploys as wasm: `AUTHZ/ANON-401` and
   `AUTHZ/OTHER-403`.
-- Until #27 and then the restactd checks issue below: `OPT/COND-02` and `OPT/HOOKNAME-01`.
+- Until #27 and then stackumi/restactd#1446: `OPT/COND-02` and `OPT/HOOKNAME-01`.
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
-- Until the restactd checks issue below: `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`,
+- Until stackumi/restactd#1446: `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`,
   `OPT/ETAG-POLICY-01`, `OPT/TYPED-03`, `OPT/DATAPLANE-04` and `DISCOVERY/VARY`.
-- Until the restact-js issue below: `AUTHZ/NONREADER-PRECONDITION`.
+- Until #58: `AUTHZ/NONREADER-PRECONDITION`.
 - WARN, a `SHOULD`: `CORE/LIM-02`, since a runaway loop meets the 2 s deadline (`504`) long before the runner's
   tick cap (`429`).
 - WARN: `REC/IDEM-01`, since the core does not honour `Idempotency-Key`, which §taxonomy leaves to the server.
@@ -240,8 +241,8 @@ that clears it, by number once filed.
 
 Checks the core fails today that ADR 0008 did not list. Each is on the list above.
 
-Checks that assert behaviour the core draft leaves optional, for one issue to file in stackumi/restactd with an
-item per check:
+Checks that assert behaviour the core draft leaves optional, filed as stackumi/restactd#1446 with an item per
+check:
 
 - `OPT/CODE-01`, `OPT/COND-01` and `OPT/COND-02` want an `ETag` on `GET :verb/code`, `304` for its
   `If-None-Match` and `412` for an `If-Match` on `PUT …/code`, gated on `code-management` and
@@ -267,16 +268,17 @@ item per check:
   core marks every discovery response `private`, while `packages/core/README.md` says it marks only an
   authenticated caller's.
 
-A MUST the core misses, for one issue to file in stackumi/restact-js:
+A MUST the core misses, filed as #58:
 
 - `AUTHZ/NONREADER-PRECONDITION`: a `PUT` that a caller who may write and may not read is authorized to make
   succeeds and carries the object's `ETag`. §non-reader: the server MUST NOT send that caller the object's `ETag`.
 
-The binary, for a second stackumi/restactd issue: it reports results only as an ANSI-coloured table. A JSON
+The binary, filed as stackumi/restactd#1447: it reports results only as an ANSI-coloured table. A JSON
 result per check, and no escapes when stdout is not a terminal, would let a harness stop parsing the table.
 
 Where the draft is silent and restactd's check is stricter (`OPT/POL-02`, `DISCOVERY/VARY`), the core keeps its
-answer and the checks wait on restactd rather than the core copying the reference host (needs Nathan).
+answer and the checks wait on restactd rather than the core copying the reference host (Nathan,
+2026-11-12).
 
 ### The CI job
 
@@ -288,8 +290,8 @@ answer and the checks wait on restactd rather than the core copying the referenc
 - Node from `mise.toml` only (22.23.4). The run checks protocol behaviour; the Node 22 and 24 split stays with
   the unit tests (ADR 0001).
 - GitHub passes no Actions secret to a run Dependabot triggers, so the restactd checkout fails on Dependabot PRs
-  unless the token is also stored as a Dependabot secret (needs Nathan; recommended, since the token reaches only
-  the checkout step).
+  unless the token is also stored as a Dependabot secret. It is stored as both (Nathan, 2026-11-12); it reaches
+  only the checkout step.
 - Locally, a developer builds the binary in a restactd checkout at `RESTACTD_REF` and runs
   `RESTACTD_DIR=/abs/path/to/restactd pnpm conformance`.
 
@@ -331,9 +333,9 @@ answer and the checks wait on restactd rather than the core copying the referenc
 
 Revisit when, besides the list above:
 
-- restactd#485 ships: the checkout and build give way to the pinned asset and its sha256, `RESTACTD_DIR` to
-  `RESTACT_CONFORMANCE_BIN`, and the placeholders are deleted.
-- The restactd checks issue is fixed: bump `RESTACTD_REF` and drop its entries.
+- stackumi/restactd#1445 (a nightly prerelease) or #485 ships: the checkout and build give way to the pinned
+  asset and its sha256, `RESTACTD_DIR` to `RESTACT_CONFORMANCE_BIN`, and the placeholders are deleted.
+- stackumi/restactd#1446 is fixed: bump `RESTACTD_REF` and drop its entries.
 - The binary prints JSON: parse it instead of the table.
 
 ### Tests for the harness

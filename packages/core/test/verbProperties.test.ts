@@ -409,34 +409,12 @@ describe("verb-property authority is read from the current policy, not a cache",
   });
 });
 
-// Draft §Refusing a caller who may not read (l.860-880): the object's read decision, not the verb's,
-// decides whether a refusal is 403 or the answer for a path that holds no object.
-describe("a verb act refused to a caller who may not read the object is answered as for no object (draft l.860-880)", () => {
+// Draft l.1944: under implicit binding a verb does not depend on the object at its path, so l.866's rule for
+// verbs "the server ties to the object" does not reach it. A refused caller gets the verb policy's answer, the
+// same with or without an object there, and so learns nothing about the object.
+describe("a refused verb act is answered the same whatever the object at its path (draft l.1944)", () => {
   const OBJ = "/animals/dogs/fido";
   const opts = { identityFields: ["cookie"] };
-
-  // What a client can see of an answer: status, problem identity, and the headers a cache or client keys on.
-  async function shape(res: Response) {
-    const b = (await res.json()) as Record<string, unknown>;
-    return {
-      status: res.status,
-      type: b.type,
-      title: b.title,
-      code: b.restact_code ?? b.code,
-      cc: res.headers.get("cache-control"),
-      vary: res.headers.get("vary"),
-      ct: res.headers.get("content-type"),
-      www: res.headers.get("www-authenticate"),
-    };
-  }
-
-  // A verb alice owns, on an object only alice may read.
-  async function guarded() {
-    const r = rig(opts);
-    await seed(r.inner, OBJ, { owner: "alice", policy: { read: ["owner"] } });
-    assert.equal((await deploy(r, "animals/dogs/fido:noise", { as: "alice" })).status, 201);
-    return r;
-  }
 
   type Act = [string, (r: Rig, who: string) => Promise<Response>];
   const acts: Act[] = [
@@ -449,50 +427,25 @@ describe("a verb act refused to a caller who may not read the object is answered
     ["PUT policy restating $owner", (r, who) => putPolicy(r, VERB, { owner: who }, who)],
     ["DELETE code", (r, who) => r.call("DELETE", `${VERB}/code`, { as: who })],
   ];
-  // The path of the same act with nothing stored. A create that would succeed there is not-found here
-  // (l.873-880), which is what a DELETE at a free path answers.
-  const freeCreates = new Set(["POST /modules replacing the verb", "PUT code"]);
 
   for (const [name, act] of acts) {
-    it(`${name}: a stranger gets the free-path answer, and nothing is written`, async () => {
-      const r = await guarded();
-      const before = JSON.stringify(await stored(r));
-      const objBefore = JSON.stringify(await r.inner.getObject(OBJ));
-      const got = await act(r, "bob");
-      const fresh = rig(opts);
-      const want = freeCreates.has(name)
-        ? await fresh.call("DELETE", `${VERB}/code`, { as: "bob" })
-        : await act(fresh, "bob");
-      assert.equal(want.status, 404, "the free-path answer is not-found");
-      assert.deepEqual(await shape(got), await shape(want));
-      assert.equal(JSON.stringify(await stored(r)), before, "the verb is unchanged");
-      assert.equal(
-        JSON.stringify(await r.inner.getObject(OBJ)),
-        objBefore,
-        "the object is unchanged",
-      );
-    });
-
-    it(`${name}: a caller who may read the object still gets 403`, async () => {
+    it(`${name}: a stranger gets 403 with a hidden object or none, and nothing is written`, async () => {
       const r = rig(opts);
-      await seed(r.inner, OBJ, { owner: "alice", policy: { read: ["public"] } });
+      await seed(r.inner, OBJ, { owner: "alice", policy: { read: ["owner"] } });
       await deploy(r, "animals/dogs/fido:noise", { as: "alice" });
-      await assertProblem(await act(r, "bob"), 403, "forbidden");
+      const fresh = rig(opts);
+      await deploy(fresh, "animals/dogs/fido:noise", { as: "alice" });
+      const before = JSON.stringify(await stored(r));
+      const got = await snapshot(await act(r, "bob"));
+      assert.equal(got.status, 403);
+      assert.deepEqual(got, await snapshot(await act(fresh, "bob")));
+      assert.equal(JSON.stringify(await stored(r)), before, "the verb is unchanged");
     });
   }
-
-  it("the key is the object's read decision, not the verb's: a verb readable only by its owner still 403s a reader of the object", async () => {
-    const r = rig(opts);
-    await seed(r.inner, OBJ, { owner: "alice", policy: { read: ["public"] } });
-    await deploy(r, "animals/dogs/fido:noise", { as: "alice" });
-    await putPolicy(r, VERB, { read: ["owner"] });
-    await assertProblem(await putCode(r, VERB, { as: "bob", src: "evil" }), 403, "forbidden");
-  });
 });
 
-// Draft l.866-875: the non-reader rule changes the answer to a refusal; a request the caller is authorized to
-// make proceeds whether or not the caller may read the object at the verb's path.
-describe("an authorized verb act proceeds though the caller may not read the object (draft l.866-875)", () => {
+// Draft l.1944: an authorized verb act proceeds whatever the object at the verb's path.
+describe("an authorized verb act proceeds though the caller may not read the object (draft l.1944)", () => {
   const hidden = { owner: "bob", policy: { read: ["owner"] } };
   const acts: [string, (r: Rig, who: string) => Promise<Response>][] = [
     ["PUT code", (r, who) => putCode(r, "/notes:sum", { as: who, src: SRC2 })],
@@ -546,12 +499,11 @@ describe("an authorized verb act proceeds though the caller may not read the obj
   });
 });
 
-// Draft l.893-897: size is decided after authority, so a non-reader learns nothing from a 413.
-describe("an oversize verb body is 413 only after authority (draft l.893-897)", () => {
+// Size is weighed after authority, so a stranger's oversize body is 403, not 413.
+describe("an oversize verb body is 413 only after authority", () => {
   const big = "x".repeat(200);
   const setup = async () => {
     const r = rig({ maxObjectBytes: 64, identityFields: ["cookie"] });
-    await seed(r.inner, "/animals/dogs/fido", { owner: "alice", policy: { read: ["owner"] } });
     await deploy(r, "animals/dogs/fido:noise", { as: "alice" });
     return r;
   };
@@ -565,24 +517,8 @@ describe("an oversize verb body is 413 only after authority (draft l.893-897)", 
       await assertProblem(await act(r, "alice"), 413, "payload-too-large");
       assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
     });
-    it(`${name}: a non-reader of the object gets the absent answer`, async () => {
+    it(`${name}: a stranger gets 403`, async () => {
       const r = await setup();
-      if (name === "PUT policy") {
-        // the policy row's absent answer is not-found (draft l.866-875); settled, kept as is
-        await assertProblem(await act(r, "bob"), 404, "not-found");
-        return;
-      }
-      // The twin has the verb but no object: draft l.890-892 compares the request with itself, not with DELETE.
-      const fresh = rig({ maxObjectBytes: 64, identityFields: ["cookie"] });
-      await deploy(fresh, "animals/dogs/fido:noise", { as: "alice" });
-      const want = await snapshot(await act(fresh, "bob"));
-      assert.notEqual(want.status, 413, "a stranger is refused before size is weighed");
-      assert.deepEqual(await snapshot(await act(r, "bob")), want);
-    });
-    it(`${name}: a reader without write gets 403`, async () => {
-      const r = rig({ maxObjectBytes: 64 });
-      await seed(r.inner, "/animals/dogs/fido", { owner: "alice", policy: { read: ["public"] } });
-      await deploy(r, "animals/dogs/fido:noise", { as: "alice" });
       await assertProblem(await act(r, "bob"), 403, "forbidden");
     });
   }
@@ -644,25 +580,7 @@ describe("verb routes fail closed on a failing store or an unparseable policy", 
     await assertProblem(res, 503, "unavailable");
   });
 
-  for (const [name, , act] of calls.slice(3)) {
-    it(`${name}: 503 when the object store throws during the object read, and nothing is written`, async () => {
-      let down = false;
-      const r = rig({
-        objects: (o: ObjectStore) => ({
-          ...o,
-          getObject: (p: string) => (down ? boom() : o.getObject(p)),
-          getAccess: (p: string) => (down ? boom() : (o.getAccess ?? o.getObject).call(o, p)),
-        }),
-      });
-      await deploy(r, "a:b", { as: "alice" });
-      const before = JSON.stringify(await stored(r));
-      down = true;
-      await assertProblem(await act(r), 503, "unavailable");
-      assert.equal(JSON.stringify(await stored(r)), before);
-    });
-  }
-
-  it("POST /modules: 503 when the object store throws during the object read, and nothing is written", async () => {
+  it("verb writes never read the object store (draft l.1944)", async () => {
     let down = false;
     const r = rig({
       objects: (o: ObjectStore) => ({
@@ -672,19 +590,15 @@ describe("verb routes fail closed on a failing store or an unparseable policy", 
       }),
     });
     await deploy(r, "a:b", { as: "alice" });
-    const before = JSON.stringify(await stored(r));
     down = true;
-    for (const route of ["a:b", "pets/fido:new"]) {
-      await assertProblem(await deploy(r, route, { as: "alice", src: SRC2 }), 503, "unavailable");
-    }
-    assert.equal(JSON.stringify(await stored(r)), before);
+    for (const [name, , act] of calls.slice(3)) assert.ok(ok(await act(r)), name);
+    assert.equal((await deploy(r, "pets/fido:new", { as: "alice" })).status, 201);
   });
 });
 
-// Draft l.890-892 and l.1945-1946: a refused non-reader gets the answer the same request gets with no object
-// stored, and creating a verb needs no object authority under implicit binding, so a NEW verb on a hidden
+// Draft l.1944: creating a verb needs no object authority under implicit binding, so a new verb on a hidden
 // object's path is created as on a free path.
-describe("a stranger's create of a new verb on a hidden object's path is answered as on a free path (draft l.890-892, l.1945-1946)", () => {
+describe("a new verb on a hidden object's path is created as on a free path (draft l.1944)", () => {
   const hiddenObj = { owner: "bob", policy: { read: ["owner"] } };
   const opts = { identityFields: ["cookie"] };
   const creates: [string, (r: Rig, who: string, src?: string) => Promise<Response>][] = [
@@ -730,7 +644,7 @@ describe("a stranger's create of a new verb on a hidden object's path is answere
     });
   }
 
-  it("a write-grantee who may not read the object, sending exec on a replacement, gets the free answer, not 400", async () => {
+  it("a write-grantee who may not read the object, sending exec on a replacement, gets 400 as with no object", async () => {
     const r = rig(opts);
     await deploy(r, "notes:sum", { as: "alice" });
     await putPolicy(r, "/notes:sum", { write: ["owner", "sub:carol"] }, "alice");
@@ -742,7 +656,7 @@ describe("a stranger's create of a new verb on a hidden object's path is answere
       await deploy(fresh, "notes:sum", { as: "carol", query: "exec=owner" }),
     );
     const got = await snapshot(await deploy(r, "notes:sum", { as: "carol", query: "exec=owner" }));
-    assert.notEqual(got.status, 400);
+    assert.equal(got.status, 400);
     assert.deepEqual(got, want);
   });
 });

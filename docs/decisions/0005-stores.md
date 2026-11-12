@@ -149,10 +149,10 @@ The verb registry:
   1. Every refusal that does not depend on what is stored, before any store call: the route and name
      grammar, malformed declarations or code, a parameter the core does not support, a read-only
      VerbStore's `405`, and an anonymous caller's `401` (ADR 0006).
-  2. One `get` of the definition there, for its owner, policy and version. A store failure is `503`. For a
-     verb on a concrete path, a refused caller who may not read the object there gets the absent answer
-     (`404`, draft l.866-875). The root and a `{id}` pattern have no single object, and the step never refuses
-     a caller the verb's policy admits.
+  2. One `get` of the definition there, for its owner, policy and version. A store failure is `503`. The object
+     at the verb's path is not read: under `implicit` binding a verb does not depend on it (draft l.1944), so
+     the non-reader rule for verbs the server ties to an object (l.866) does not apply, and a refused caller
+     gets the verb policy's answer whether or not an object is stored there (Nathan, 2026-11-10).
   3. The authority decision against what step 2 read. With no definition there, a deploy or `PUT …:verb/code`
      creates the verb and the deployer becomes its owner, and a `PUT …:verb/policy` or `DELETE …:verb/code` is
      `404` (`not-found`). With one, the existing verb's policy decides, as §deployment "Replacement" and
@@ -178,8 +178,8 @@ ETag and version:
   consistency level from `consistency`, and `atomic-conditional` (§consistency-txn) only when the ObjectStore
   is writable, which requires it; never more.
 - Feature tokens follow writability (§discovery lists only "the feature tokens it supports"): `data-plane`,
-  `atomic-conditional`, `typed-values` and `object-policy` only when the ObjectStore is writable, and `code-management` and `verb-reference-deployment` only when the
-  VerbStore is writable. A core whose VerbStore is read-only serves verbs deployed out of band, which
+  `atomic-conditional`, `typed-values` and `object-policy` only when the ObjectStore is writable, and
+  `code-management` and `verb-reference-deployment` only when the VerbStore is writable. A core whose VerbStore is read-only serves verbs deployed out of band, which
   §conformance allows.
 
 Synchronous stores:

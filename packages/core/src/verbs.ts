@@ -107,6 +107,17 @@ function parseRoute(raw: string): { pattern: string; name: string } | undefined 
   return { pattern, name };
 }
 
+// Source is stored and served as UTF-8, so bytes that do not decode are refused, as the data plane refuses them.
+const isUtf8 = (b: Uint8Array) => {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(b);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
+
 const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
 
 // JavaScript source only; no syntax check, as no runner is in the path of a deploy.
@@ -257,6 +268,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       policy = exec ? { ...cur.policy, execute: exec } : cur.policy;
     }
     if (code === null) return problem(413, "payload-too-large");
+    if (!isUtf8(code)) return badSource();
     const rec: Rec = {
       pattern: route.pattern,
       name: route.name,
@@ -318,6 +330,7 @@ export async function serveVerb(
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
       if (code === null) return problem(413, "payload-too-large");
+      if (!isUtf8(code)) return badSource();
       const rec: Rec = cur
         ? replaced(cur, { lang, code })
         : {

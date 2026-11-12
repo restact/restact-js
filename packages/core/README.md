@@ -9,8 +9,8 @@ seam), [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 The core applies the request checks below, serves the object data plane, deploy and the discovery document at
 `<base>/.well-known/restact`. Invocation is not built yet.
 
-The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (the version of this service,
-`"0.1.0"`, the companion extension version restactd sends), `features` (`data-plane`, `atomic-conditional`,
+The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the version of the
+companion extension the document targets), `features` (`data-plane`, `atomic-conditional`,
 `typed-values` and `object-policy` while the ObjectStore is writable; `code-management` and
 `verb-reference-deployment` while the VerbStore is writable; nothing the core refuses), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, no compute limit). `verbs` lists only the verbs the
@@ -169,7 +169,8 @@ Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or 
 `description` (at most 4096 characters), `lang`. Any other parameter, `calls` included, is `400`. `fuel` and a `requires` token the core does not
 advertise are `501`. `application/wasm` is `501` until the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8,
 are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`, `set`, `create`, `update`, `delete`, `on...`)
-is refused for every kind. Code is capped by `maxObjectBytes`.
+is refused for every kind. Source that is not valid UTF-8 is `400`. Code and policy bodies are capped by
+`maxObjectBytes`.
 
 Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 
@@ -179,9 +180,8 @@ Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 | `policy` | `GET`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                         |
 | `meta`   | `GET`                  | the verb's discovery entry and its owner                                                      |
 
-`GET` is open to whoever the verb's `read` action admits, and to its owner. A refusal to a caller who may not read the
-object at the verb's path is answered as for a free path (`404`); a caller the verb's policy admits proceeds whatever
-their read access. An unparseable stored verb policy is `503`. Invoking a verb is not served yet. A registry
+`GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the verb's path,
+because verbs bind `implicit`ly: a refused caller gets `403` whether or not an object is stored there. An unparseable stored verb policy is `503`. Invoking a verb is not served yet. A registry
 without `put` and `delete` is read-only: writes are `405` with `Allow`.
 
 ## Stores

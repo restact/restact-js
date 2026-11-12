@@ -3,14 +3,7 @@ import { type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
-import {
-  parseRoute,
-  type Runner,
-  serveModules,
-  serveVerb,
-  type VerbsCtx,
-  verbEntries,
-} from "./verbs.ts";
+import { parseRoute, serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
@@ -194,7 +187,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     verbsWritable,
     features,
     base,
-    runner: opts.runner as Runner,
+    runner: opts.runner,
     ...(opts.log ? { log: opts.log } : {}),
   };
 

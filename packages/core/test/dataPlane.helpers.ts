@@ -54,7 +54,7 @@ export function rig(
     identityFields?: string[];
     maxObjectBytes?: number;
     // The runner the core calls; the default is a stub that answers "out" and records its calls.
-    runner?: unknown;
+    runner?: CoreOptions["runner"];
     log?: CoreOptions["log"];
   } = {},
 ) {

@@ -79,8 +79,8 @@ async function readAccess(
 
 export const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
 
-const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
-const weak = (t: string) => t.replace(/^W\//, "");
+export const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
+export const weak = (t: string) => t.replace(/^W\//, "");
 
 // RFC 9110 13.1.1 and 13.1.2 against the current ETag, or null when nothing is stored. A caller who may not
 // read has no representation to name, so If-Match never matches and an If-None-Match tag never hits;
@@ -127,6 +127,8 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
 type PutBody =
   | { tooLarge: true }
   | { tooLarge: false; members: Record<string, Json>; policy?: ObjectPolicy; owners: unknown[] };
+
+export const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
 
 // Exactly one media type (token/token with optional parameters), so a comma-joined list never matches.
 export const MEDIA_TYPE =

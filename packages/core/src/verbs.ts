@@ -9,6 +9,7 @@ import {
 } from "./invoke.ts";
 import { parseObject } from "./json.ts";
 import {
+  essence,
   isJsonType,
   MEDIA_TYPE,
   notFound,
@@ -28,27 +29,12 @@ import type {
   Json,
   ObjectPolicy,
   Principal,
+  Runner,
   VerbHeader,
   VerbLog,
-  VerbLogEntry,
   VerbRecord,
   VerbStore,
 } from "./types.ts";
-
-export type Runner = {
-  invoke(
-    source: string,
-    input: Uint8Array,
-    opts: {
-      deadlineMs: number;
-      imports?: unknown;
-      onLog?: (e: VerbLogEntry) => void;
-    },
-  ): Promise<
-    | { ok: true; value: Uint8Array }
-    | { ok: false; error: { code: string; message: string; minted: boolean } }
-  >;
-};
 
 export type VerbsCtx = ObjectsCtx & {
   verbs: VerbStore;
@@ -149,8 +135,10 @@ export function parseRoute(raw: string): { pattern: string; name: string } | und
   return { pattern, name };
 }
 
-// A quoted parameter can hold a control character the media-type pattern lets through.
+// A quoted parameter can hold a control character the media-type pattern lets through, and a value that is not
+// visible ASCII is not a legal field value (RFC 9110 5.5).
 function legalHeader(v: string): boolean {
+  if (!/^[\t\x20-\x7e]*$/.test(v)) return false;
   try {
     new Headers().set("content-type", v);
     return true;
@@ -160,8 +148,6 @@ function legalHeader(v: string): boolean {
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
-
-const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
 
 // JavaScript source only; no syntax check, as no runner is in the path of a deploy.
 function languageOf(contentType: string | null): Response | string {
@@ -344,7 +330,10 @@ export async function serveVerb(
   p: Principal,
   r: Route,
 ): Promise<Response> {
-  return tagged(await verbPath(ctx, req, p, r), r.name);
+  return tagged(
+    await verbPath(ctx, req, p, r),
+    r.prop === undefined ? `:${r.name}` : `:${r.name}/${r.prop}`,
+  );
 }
 
 async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Promise<Response> {
@@ -447,7 +436,9 @@ async function read(
   if (!cur) return notFound(ctx);
   const rules = parseVerbStored(cur.policy);
   if (!rules) return unavailable();
-  if (cur.owner !== p.sub && !admits(rules.read, p, cur.owner)) return forbidden(ctx);
+  if (cur.owner !== p.sub && !admits(rules.read, p, cur.owner)) {
+    return refuseAnon(ctx, p) ?? forbidden(ctx);
+  }
   const at =
     cur.pattern === "" ? "" : `/${cur.pattern.split("/").map(encodeURIComponent).join("/")}`;
   const h = {

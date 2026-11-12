@@ -81,9 +81,25 @@ export type InvokeResult =
   | { ok: true; output: Uint8Array; contentType: string }
   | { ok: false; status: number; code: string; detail?: string };
 
+// The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
+export type Runner = {
+  invoke(
+    source: string,
+    input: Uint8Array,
+    opts: {
+      deadlineMs: number;
+      imports?: unknown;
+      onLog?: (e: VerbLogEntry) => void;
+    },
+  ): Promise<
+    | { ok: true; value: Uint8Array }
+    | { ok: false; error: { code: string; message: string; minted: boolean } }
+  >;
+};
+
 export type CoreOptions<H = unknown> = {
   basePath: string;
-  runner: unknown;
+  runner: Runner;
   objects: ObjectStore;
   verbs: VerbStore;
   artifacts?: ArtifactStore;

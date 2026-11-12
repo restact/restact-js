@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import type { Core, InvokeResult, Principal, VerbLog } from "../src/index.ts";
+import type { Principal } from "../src/index.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { ANON, assertProblem } from "./helpers.ts";
@@ -15,17 +15,6 @@ export const MAX_INPUT = 12 * 1024 * 1024;
 export const MAX_SOURCE = 256 * 1024;
 export const HEAP = 24 * 1024 * 1024;
 
-// core.invoke is not on the Core type until the implementation adds it; tests call it through this view.
-type Invoker = (
-  route: string,
-  input: Uint8Array,
-  opts: { principal: Principal; onLog?: VerbLog },
-) => Promise<InvokeResult>;
-export function invokeOf(core: Core): Invoker {
-  const f = (core as unknown as { invoke?: Invoker }).invoke;
-  assert.equal(typeof f, "function", "core.invoke must exist (ADR 0009 section 3)");
-  return (f as Invoker).bind(core);
-}
 export const who = (sub: string | null): Principal =>
   sub === null
     ? ANON

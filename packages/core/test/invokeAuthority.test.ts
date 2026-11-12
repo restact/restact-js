@@ -4,17 +4,7 @@ import { describe, it } from "node:test";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { putPolicy, rig } from "./deploy.helpers.ts";
 import { assertProblem, makeCore, outErr, outOk } from "./helpers.ts";
-import {
-  input,
-  invokeOf,
-  MAX_INPUT,
-  put,
-  putFn,
-  putRaw,
-  text,
-  verbProblem,
-  who,
-} from "./invoke.helpers.ts";
+import { input, MAX_INPUT, put, putFn, putRaw, text, verbProblem, who } from "./invoke.helpers.ts";
 
 const enc = new TextEncoder();
 const none = (r: Rig) => assert.deepEqual(r.stub.calls, [], "the runner must not be called");
@@ -146,7 +136,7 @@ describe("core.invoke and HTTP refuse alike for one principal (ADR 0007, 0009 se
         "/restact/v1/a:v",
       );
       const viaHttp = await assertProblem(http, c.status, c.code);
-      const out = await invokeOf(r.core)("a:v", body, { principal: who(c.as) });
+      const out = await r.core.invoke("a:v", body, { principal: who(c.as) });
       assert.equal(out.ok, false);
       if (!out.ok) {
         assert.equal(out.status, c.status);
@@ -163,13 +153,13 @@ describe("core.invoke (ADR 0009 section 3)", () => {
     await putFn(r, "a:fn", { query: "produces=text/plain" });
     await put(r, "a:act");
     r.stub.handler = (c) => outOk(`got ${text(c.input)}`);
-    const fn = await invokeOf(r.core)("a:fn", enc.encode("1"), { principal: who("alice") });
+    const fn = await r.core.invoke("a:fn", enc.encode("1"), { principal: who("alice") });
     assert.ok(fn.ok);
     if (fn.ok) {
       assert.equal(text(fn.output), "got 1");
       assert.equal(fn.contentType, "text/plain");
     }
-    const act = await invokeOf(r.core)("a:act", enc.encode("2"), { principal: who("alice") });
+    const act = await r.core.invoke("a:act", enc.encode("2"), { principal: who("alice") });
     assert.ok(act.ok);
     if (act.ok) {
       assert.equal(text(act.output), "got 2");
@@ -181,7 +171,7 @@ describe("core.invoke (ADR 0009 section 3)", () => {
     const r = rig();
     await put(r, "a:v");
     for (const route of ["a:v/code", "a:v/code/x", "a/:v/x"]) {
-      const out = await invokeOf(r.core)(route, new Uint8Array(), { principal: who("alice") });
+      const out = await r.core.invoke(route, new Uint8Array(), { principal: who("alice") });
       assert.deepEqual([out.ok, !out.ok && out.status], [false, 400], route);
     }
     none(r);
@@ -190,10 +180,10 @@ describe("core.invoke (ADR 0009 section 3)", () => {
   it("never decodes the route: a%2Fb:v is not a/b:v", async () => {
     const r = rig();
     await put(r, "a/b:v");
-    const enc1 = await invokeOf(r.core)("a%2Fb:v", new Uint8Array(), { principal: who("alice") });
+    const enc1 = await r.core.invoke("a%2Fb:v", new Uint8Array(), { principal: who("alice") });
     assert.deepEqual([enc1.ok, !enc1.ok && enc1.status], [false, 404]);
     none(r);
-    const plain = await invokeOf(r.core)("a/b:v", new Uint8Array(), { principal: who("alice") });
+    const plain = await r.core.invoke("a/b:v", new Uint8Array(), { principal: who("alice") });
     assert.equal(plain.ok, true, "control: the same verb by its real route runs");
   });
 
@@ -205,7 +195,7 @@ describe("core.invoke (ADR 0009 section 3)", () => {
       null,
       { sub: "alice", roles: "x", groups: [], scopes: [], claims: new Map() },
     ]) {
-      const out = await invokeOf(r.core)("a:v", new Uint8Array(), {
+      const out = await r.core.invoke("a:v", new Uint8Array(), {
         principal: principal as never,
       });
       assert.deepEqual(
@@ -219,7 +209,7 @@ describe("core.invoke (ADR 0009 section 3)", () => {
   it("applies the principal's authority, not a caller's header", async () => {
     const r = rig();
     await put(r, "a:v", { query: "exec=owner" });
-    const out = await invokeOf(r.core)("a:v", new Uint8Array(), { principal: who("bob") });
+    const out = await r.core.invoke("a:v", new Uint8Array(), { principal: who("bob") });
     assert.deepEqual([out.ok, !out.ok && out.status], [false, 403]);
     none(r);
   });
@@ -259,7 +249,7 @@ describe("what the runner is handed", () => {
       c.opts.onLog?.({ stream: "log", line: "hello", truncated: false });
       return outOk("out");
     };
-    await invokeOf(r.core)("a:v", new Uint8Array(), {
+    await r.core.invoke("a:v", new Uint8Array(), {
       principal: who("alice"),
       onLog: (e, f) => mine.push(`${e.line}@${f.route}/${f.depth}`),
     });

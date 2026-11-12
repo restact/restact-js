@@ -1,11 +1,14 @@
 import {
+  essence,
   MEDIA_TYPE,
   notFound,
   PRIVATE,
   readBytes,
   refuseAnon,
+  tagsOf,
   unavailable,
   utf8,
+  weak,
 } from "./objects.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
@@ -13,7 +16,7 @@ import { settle } from "./settle.ts";
 import type { InvokeResult, Principal, VerbHeader, VerbLog, VerbRecord } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
-// The runner's MAX_INPUT_BYTES and the draft's default wall limit and ceiling (ADR 0009 section 4): the core
+// The runner's MAX_INPUT_BYTES, and restactd's default wall limit and ceiling (ADR 0009 section 4): the core
 // imports nothing from the runner, so it keeps the numbers.
 export const MAX_INPUT = 12 * 1024 * 1024;
 // The runner's MAX_SOURCE_BYTES and its fixed QuickJS heap.
@@ -30,7 +33,7 @@ const SCRIPT_CAPABLE =
 // Header fields for a body the core serves but a client or verb wrote (draft l.1996-2023). Anything that is not
 // exactly one media type fails closed as script-capable.
 export function outputHeaders(contentType: string): Record<string, string> {
-  const t = (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
+  const t = essence(contentType);
   const single = MEDIA_TYPE.test(contentType);
   const attach = !single || (SCRIPT_CAPABLE.test(t) && t !== "text/html");
   return {
@@ -115,7 +118,7 @@ async function runVerb(
   const deadlineMs =
     typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const sink = o.onLog ?? ctx.log;
-  const frame = { route: `${rec.pattern}:${rec.name}`, depth: 0 };
+  const frame = { route: `${route.pattern}:${route.name}`, depth: 0 };
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   try {
     out = await ctx.runner.invoke(source, input, {
@@ -166,16 +169,16 @@ export async function invokeRoute(
   };
 }
 
-// Every problem on a bare verb path names the verb (draft l.1658-1660).
-export async function tagged(res: Response, name: string): Promise<Response> {
-  if (!res.headers.get("content-type")?.startsWith("application/problem+json")) return res;
+// Every problem the core builds on a verb path names the verb, and the property on a property path (draft
+// l.1658-1660). A 2xx is the verb's own output, which may be problem+json and is never parsed.
+export async function tagged(res: Response, tag: string): Promise<Response> {
+  if (res.ok || !res.headers.get("content-type")?.startsWith("application/problem+json"))
+    return res;
   const body = (await res.json()) as object;
-  return new Response(JSON.stringify({ ...body, restact_verb: `:${name}` }), res);
+  return new Response(JSON.stringify({ ...body, restact_verb: tag }), res);
 }
 
 const bad = (detail: string) => problem(400, "invalid-input", {}, { detail });
-const list = (h: string) => h.split(",").map((t) => t.trim());
-const opaque = (t: string) => t.replace(/^W\//, "");
 
 // The `input` parameter as bytes, form-decoded; a Response when it is not usable (draft l.689-698).
 function queryInput(url: URL): Uint8Array | Response {
@@ -257,10 +260,10 @@ async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): 
   const etag = `W/"${[...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
   const im = req.headers.get("if-match");
   // A weak tag never matches strongly, so only `*` passes (RFC 9110 13.1.1).
-  if (im !== null && !list(im).includes("*"))
+  if (im !== null && !tagsOf(im)?.includes("*"))
     return problem(412, "precondition-failed", PRIVATE(ctx));
   const inm = req.headers.get("if-none-match");
-  const hit = inm !== null && list(inm).some((t) => t === "*" || opaque(t) === opaque(etag));
+  const hit = !!tagsOf(inm)?.some((t) => t === "*" || weak(t) === weak(etag));
   const fields = { ...headers, ...PRIVATE(ctx), "cache-control": "private, no-cache", etag };
   return hit
     ? new Response(null, {

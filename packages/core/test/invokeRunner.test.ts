@@ -4,10 +4,14 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
+import type { Runner } from "../src/index.ts";
 import { rig } from "./deploy.helpers.ts";
 import { put, putFn, verbProblem } from "./invoke.helpers.ts";
 
-type Driver = { name: string; make: () => Promise<{ invoke: unknown; close(): Promise<void> }> };
+type Driver = {
+  name: string;
+  make: () => Promise<{ invoke: Runner["invoke"]; close(): Promise<void> }>;
+};
 const drivers: Driver[] = [
   { name: "in process", make: () => makeRunner() as never },
   { name: "pool", make: () => makePool() as never },

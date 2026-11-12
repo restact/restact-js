@@ -162,8 +162,10 @@ A code the verb returns, `minted` false, is answered by these rules, in order:
 
 `script-error` is an uncaught exception, which no registered code names, so it stays the verb's own code, as on
 restactd (ADR-0150 D3). Answering heap exhaustion `507` by reading the message is not done: a verb can throw that
-message. `422` for `invalid-input` and for a verb's own code is restactd's status (ADR-0147). Every problem answered
-on a bare verb path carries `restact_verb`, the path from the colon onward (`:v`) (l.1658-1660).
+message. `422` for `invalid-input` and for a verb's own code is restactd's status (ADR-0147). Every problem the core builds
+on a verb path carries `restact_verb`, the path from the colon onward: `:v` on the bare path, `:v/code`, `:v/meta` or
+`:v/policy` on a property path (l.1658-1660). A verb's own `application/problem+json` output is its result and is
+never tagged.
 
 ### 6. Feature tokens
 

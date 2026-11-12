@@ -187,13 +187,23 @@ describe("reads of code, meta and policy resolve like an invocation (l.795-796)"
     const r = rig();
     await put(r, "a:v");
     await putPolicy(r, "/a:v", { read: ["owner"] });
-    await verbProblem(await r.call("GET", "/a/b:v/code", { as: "bob" }), 403, "forbidden");
+    await verbProblem(
+      await r.call("GET", "/a/b:v/code", { as: "bob" }),
+      403,
+      "forbidden",
+      ":v/code",
+    );
     assert.equal((await r.call("GET", "/a/b:v/code", { as: "alice" })).status, 200);
   });
 
   it("a property read with no definition anywhere is 404", async () => {
     const r = rig();
-    await verbProblem(await r.call("GET", "/a/b:v/code", { as: "alice" }), 404, "not-found");
+    await verbProblem(
+      await r.call("GET", "/a/b:v/code", { as: "alice" }),
+      404,
+      "not-found",
+      ":v/code",
+    );
   });
 });
 

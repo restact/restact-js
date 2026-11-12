@@ -63,6 +63,7 @@ export type Runner = {
   // preempted; the deadline is checked at imports. Instantiates synchronously from the compiled modules.
   invokeSync(source: string, input: Uint8Array, opts: CallOptions): Outcome<Uint8Array>;
   readonly asyncImports: false; // imports must return synchronously; the pool's may be async
+  readonly preempts: false; // a running invocation is not ended at the deadline in process (ADR 0010 section 7)
   close(): Promise<void>;
 };
 
@@ -457,6 +458,7 @@ export function createRunner(
       }
     },
     asyncImports: false,
+    preempts: false,
     close: async () => {
       closed = true;
       spare = undefined;

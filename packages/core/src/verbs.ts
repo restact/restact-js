@@ -1,4 +1,5 @@
 import {
+  bestHead,
   HEAP,
   MAX_SOURCE,
   MAX_WALL_MS,
@@ -23,7 +24,7 @@ import {
   utf8,
   utf8Only,
 } from "./objects.ts";
-import type { ObjectRoute } from "./path.ts";
+import { concreteRoute, type ObjectRoute, parseRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type {
@@ -51,11 +52,8 @@ type Rec = Omit<VerbRecord, "version">;
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
 type Decision = Response | { write: Rec | "delete"; status: number; body?: unknown };
 
-const NAME = /^[a-z][A-Za-z0-9]*$/;
-// Accessor and lifecycle-hook names (§grammar). The core serves neither, so no verb may take one.
-const RESERVED = /^(?:get|list|set|create|update|delete|on[A-Z].*)$/;
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-// Only declarations this core implements; anything else, `calls` among them, is refused (§deployment).
+// Only declarations this core implements; anything else is refused (§deployment).
 const PARAMS = new Set([
   "verb",
   "kind",
@@ -66,7 +64,10 @@ const PARAMS = new Set([
   "requires",
   "lang",
   "description",
+  "compose",
 ]);
+// restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
+const MAX_CALLS = 256;
 const MAX_DESCRIPTION = 4096;
 const MiB = 1024 * 1024;
 const PROPS = {
@@ -86,7 +87,7 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
 
 type Head = Omit<VerbHeader, "version">;
 const entryOf = (h: Head) => ({
-  route: `${h.pattern}:${h.name}`,
+  route: routeKey(h),
   verb: { name: h.name, ...h.declarations },
 });
 const metaOf = (h: Head) => ({ ...entryOf(h), ...(h.owner === null ? {} : { owner: h.owner }) });
@@ -113,27 +114,6 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
       );
     })
     .map(entryOf);
-}
-
-export function parseRoute(raw: string): { pattern: string; name: string } | undefined {
-  const route = raw.replace(/^\//, "");
-  const i = route.lastIndexOf(":");
-  if (i < 0) return undefined;
-  let pattern = route.slice(0, i);
-  // `a/:x` is `a:x` (ADR 0009 section 7); `a//:x` keeps its empty segment and fails below.
-  if (pattern.length > 1 && pattern.endsWith("/") && !pattern.endsWith("//")) {
-    pattern = pattern.slice(0, -1);
-  }
-  const name = route.slice(i + 1);
-  if (!NAME.test(name) || RESERVED.test(name)) return undefined;
-  for (const seg of pattern === "" ? [] : pattern.split("/")) {
-    // Only the literal {id} is a wildcard.
-    if (seg === "{id}") continue;
-    if (seg === "" || seg === "." || seg === ".." || seg.startsWith("@") || /[:{}]/.test(seg)) {
-      return undefined;
-    }
-  }
-  return { pattern, name };
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
@@ -217,7 +197,9 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   const q = new URL(req.url).searchParams;
   const seen = new Set<string>();
   for (const k of q.keys()) {
-    if (!PARAMS.has(k) && k !== "fuel") return bad(k, `unrecognized parameter ${k}`);
+    const known =
+      PARAMS.has(k) || k === "fuel" || (k === "calls" && ctx.features.includes("composition"));
+    if (!known) return bad(k, `unrecognized parameter ${k}`);
     if (seen.has(k)) return bad(k, `parameter ${k} is repeated`);
     seen.add(k);
   }
@@ -261,6 +243,21 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("requires", "parameter requires must be a comma-separated list of feature tokens");
   }
   if (tokens.length) decl.requiresFeatures = tokens;
+  const compose = q.get("compose");
+  if (compose !== null && compose !== "deny")
+    return bad("compose", "parameter compose must be deny");
+  if (compose) decl.grants = { compose };
+  // Entries are form-decoded once already and never decoded again (draft l.539-540); an empty value declares none.
+  const rawCalls = q.get("calls");
+  const entries = rawCalls ? rawCalls.split(",") : [];
+  const edges = new Map<string, { pattern: string; name: string }>();
+  for (const e of entries) {
+    const r = e.includes("*") ? undefined : concreteRoute(e);
+    if (!r || entries.length > MAX_CALLS) {
+      return bad("calls", "parameter calls must be a list of at most 256 concrete routes");
+    }
+    edges.set(routeKey(r), r);
+  }
   const lang = languageOf(req.headers.get("content-type"));
   if (typeof lang !== "string") return lang;
   const asked = q.get("lang");
@@ -285,6 +282,37 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
 
   const code = await readBytes(req, Math.min(ctx.maxBytes, MAX_SOURCE));
   if (code !== null && utf8(code) === undefined) return badSource();
+  // Source over the cap is refused 413 at the write, so its edges are not resolved.
+  if (edges.size && code !== null) {
+    // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
+    let stored: VerbHeader[];
+    try {
+      stored = await ctx.verbs.list();
+    } catch {
+      return unavailable();
+    }
+    // The definition being deployed resolves with its new kind, so an edge to itself is never judged by the old one.
+    const self = { pattern: route.pattern, name: route.name, declarations: decl } as VerbHeader;
+    const heads = [...stored.filter((h) => routeKey(h) !== routeKey(route)), self];
+    const graph: { verb: string; kind: string }[] = [];
+    for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      const callee = bestHead(heads, t.pattern, t.name)?.declarations.kind;
+      // Only a deployed action refuses a function's edge; a route that resolves to nothing is a function call.
+      if (kind === "function" && callee !== undefined && callee !== "function") {
+        return bad(
+          "calls",
+          "calls names an action, which a function cannot call",
+          400,
+          "invalid-call-graph",
+        );
+      }
+      graph.push({
+        verb,
+        kind: kind === "function" || callee === "function" ? "function" : "action",
+      });
+    }
+    decl.callGraph = graph;
+  }
   return register(ctx, route.pattern, route.name, (cur) => {
     let policy: ObjectPolicy | undefined;
     if (!cur) {
@@ -340,7 +368,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
   if (!allowed.includes(m)) return problem(405, "method-not-allowed", { allow });
   // The route grammar's 400 comes before authentication's 401 (§grammar).
-  if (prop === "code" && m === "PUT" && !parseRoute(`${r.pattern}:${r.name}`)) {
+  if (prop === "code" && m === "PUT" && !parseRoute(routeKey(r))) {
     return problem(400, "invalid-input");
   }
   if (m === "GET" || m === "HEAD") return read(ctx, p, r, prop);

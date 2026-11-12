@@ -1,0 +1,338 @@
+// ADR 0010 sections 1 and 7: the `calls` declaration, edge kinds, the feature condition and `compose=deny`.
+// Line numbers are draft-byrd-restact-protocol-00.md. Run on a stub runner that advertises composition unless a test
+// says otherwise.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  act,
+  type CRig,
+  calls,
+  composeRig,
+  type Flags,
+  IN_PROCESS,
+  post,
+  prog,
+  put,
+  putFn,
+  refusedDeploy,
+  stored,
+  verbProblem,
+} from "./compose.helpers.ts";
+import { deploy, discovery, entryFor, listing, member, putCode } from "./deploy.helpers.ts";
+import { assertProblem } from "./helpers.ts";
+import { putRaw } from "./invoke.helpers.ts";
+
+const graphOf = async (r: CRig, route: string) =>
+  member(await entryFor(r, route, "alice"), "callGraph");
+const dep = (r: CRig, route: string, query: string, kind = "action") =>
+  deploy(r, route, { as: "alice", kind, query, src: prog(["out", "x"]) });
+
+describe("calls: declared edges are recorded at deploy", () => {
+  it("stores callGraph sorted by verb and merged, each edge with its kind; discovery and meta show it (l.946, l.951, l.1803)", async () => {
+    const r = composeRig();
+    const res = await dep(r, "r:v", calls("b:v", "/a/:w", "b:v"));
+    assert.equal(res.status, 201, await res.clone().text());
+    const want = [
+      { verb: "a:w", kind: "action" },
+      { verb: "b:v", kind: "action" },
+    ];
+    assert.deepEqual(await graphOf(r, "r:v"), want);
+    const meta = await (await r.call("GET", "/r:v/meta", { as: "alice" })).json();
+    assert.deepEqual(member(meta as Record<string, unknown>, "callGraph"), want);
+    assert.deepEqual((await stored(r))[0]?.declarations.callGraph, want);
+  });
+
+  it("has no callGraph without calls, or with an empty value", async () => {
+    const r = composeRig();
+    assert.equal((await dep(r, "a:v", calls("x:v"))).status, 201);
+    assert.equal((await dep(r, "b:v", "")).status, 201);
+    assert.equal((await dep(r, "c:v", "calls=")).status, 201, "an empty value declares no edge");
+    assert.notEqual(await graphOf(r, "a:v"), undefined);
+    assert.equal(await graphOf(r, "b:v"), undefined);
+    assert.equal(await graphOf(r, "c:v"), undefined);
+  });
+
+  // Entries are decoded once, by the form; the wire form of a brace is %7B.
+  for (const bad of [
+    "a", // no verb
+    "a:B",
+    "a:get", // reserved
+    "a/{id}:v", // a concrete name never holds an unescaped brace (l.542-543)
+    "a/{:v",
+    "a/./b:v",
+    "@x:v",
+    "a//b:v",
+    "*:v", // compose-patterns is not advertised (l.1184-1191)
+    "a/*:v",
+    "a:v,,b:w",
+    "a:v,",
+  ]) {
+    it(`refuses the entry list ${JSON.stringify(bad)} 400, naming calls, and stores nothing (l.973-976)`, async () => {
+      const r = composeRig();
+      await refusedDeploy(
+        r,
+        await dep(r, "r:v", `calls=${encodeURIComponent(bad)}`),
+        400,
+        "invalid-input",
+        "calls",
+      );
+    });
+  }
+
+  it("never decodes an entry again: a%2Fb:v is the object named a%2Fb (l.539-540)", async () => {
+    const r = composeRig();
+    assert.equal((await dep(r, "r:v", "calls=a%252Fb%3Av")).status, 201);
+    assert.deepEqual(await graphOf(r, "r:v"), [{ verb: "a%2Fb:v", kind: "action" }]);
+  });
+
+  it("accepts 256 entries and refuses 257 (stackumi/restact#87)", async () => {
+    const mk = (n: number) => calls(...Array.from({ length: n }, (_, i) => `p${i}:v`));
+    const ok = composeRig();
+    assert.equal((await dep(ok, "r:v", mk(256))).status, 201);
+    assert.equal(((await graphOf(ok, "r:v")) as unknown[]).length, 256);
+    const over = composeRig();
+    await refusedDeploy(over, await dep(over, "r:v", mk(257)), 400, "invalid-input", "calls");
+  });
+});
+
+describe("calls: the kind of each edge (l.946, l.1219-1221, ruling N3)", () => {
+  it("an action's edge takes the kind of what its route resolves to at deploy, and action when nothing does", async () => {
+    const r = composeRig();
+    await putFn(r, "f:fn", { src: prog(["out", "x"]) });
+    await put(r, "g:act", { src: prog(["out", "x"]) });
+    await dep(r, "m:v", calls("f:fn", "g:act", "zz:no"));
+    assert.deepEqual(await graphOf(r, "m:v"), [
+      { verb: "f:fn", kind: "function" },
+      { verb: "g:act", kind: "action" },
+      { verb: "zz:no", kind: "action" },
+    ]);
+  });
+
+  it("a function's edges are all function", async () => {
+    const r = composeRig();
+    await putFn(r, "f:fn", { src: prog(["out", "x"]) });
+    await dep(r, "n:fv", calls("f:fn", "zz:no"), "function");
+    assert.deepEqual(await graphOf(r, "n:fv"), [
+      { verb: "f:fn", kind: "function" },
+      { verb: "zz:no", kind: "function" },
+    ]);
+  });
+
+  it("a function with an edge to a deployed action is 400 invalid-call-graph naming calls, and stores nothing (l.1223-1225)", async () => {
+    const r = composeRig();
+    await put(r, "g:act", { src: prog(["out", "x"]) });
+    const before = (await stored(r)).length;
+    const res = await dep(r, "n:fv", calls("g:act"), "function");
+    const b = await assertProblem(res, 400, "invalid-call-graph");
+    assert.match(String(b.detail), /calls/);
+    assert.equal((await stored(r)).length, before);
+  });
+
+  it("runs after every other 400, 415 and 501 of the deploy (ruling N3)", async () => {
+    const r = composeRig();
+    await put(r, "g:act", { src: prog(["out", "x"]) });
+    const q = `${calls("g:act")}&`;
+    await assertProblem(
+      await dep(r, "n:fv", `${q}requires=x-no-such-feature`, "function"),
+      501,
+      "unsupported-feature",
+    );
+    await assertProblem(await dep(r, "n:fv", `${q}wall_ms=0`, "function"), 400, "invalid-input");
+    const res = await deploy(r, "n:fv", {
+      as: "alice",
+      kind: "function",
+      query: calls("g:act"),
+      ct: "text/plain",
+    });
+    await assertProblem(res, 415, "unsupported-language");
+    assert.equal((await stored(r)).length, 1, "only g:act");
+  });
+
+  for (const kind of ["function", "action"]) {
+    it(`a failing verb store while resolving the edges is 503, and a ${kind} is stored nowhere`, async () => {
+      const r = composeRig({
+        verbs: (v) => ({ ...v, list: () => Promise.reject(new Error("store down")) }),
+      });
+      const res = await dep(r, "n:fv", calls("g:act"), kind);
+      await assertProblem(res, 503, "unavailable");
+      assert.deepEqual(await stored(r), []);
+    });
+  }
+});
+
+describe("calls: replacing code and redeploying (l.993-994)", () => {
+  // An edge that resolves to the definition being deployed takes the new kind, not the stored one.
+  it("a function redeployed as an action with an edge to its own definition records the edge as action", async () => {
+    const r = composeRig();
+    assert.equal((await dep(r, "a/{id}:walk", "", "function")).status, 201);
+    const res = await dep(r, "a/{id}:walk", calls("a/2:walk"));
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(await graphOf(r, "a/{id}:walk"), [{ verb: "a/2:walk", kind: "action" }]);
+  });
+
+  it("an action redeployed as a function with an edge to its own definition deploys", async () => {
+    const r = composeRig();
+    assert.equal((await dep(r, "a/{id}:walk", "")).status, 201);
+    const res = await dep(r, "a/{id}:walk", calls("a/2:walk"), "function");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(await graphOf(r, "a/{id}:walk"), [{ verb: "a/2:walk", kind: "function" }]);
+  });
+
+  it("a new verb with an edge to its own definition records that edge with its own kind", async () => {
+    const r = composeRig();
+    assert.equal((await dep(r, "a/{id}:walk", calls("a/2:walk"), "function")).status, 201);
+    assert.deepEqual(await graphOf(r, "a/{id}:walk"), [{ verb: "a/2:walk", kind: "function" }]);
+  });
+
+  it("PUT .../code keeps callGraph; a redeploy without calls removes it", async () => {
+    const r = composeRig();
+    await dep(r, "r:v", calls("b:v"));
+    const want = [{ verb: "b:v", kind: "action" }];
+    assert.equal((await putCode(r, "/r:v", { as: "alice", src: prog(["out", "y"]) })).status, 200);
+    assert.deepEqual(await graphOf(r, "r:v"), want);
+    assert.equal((await dep(r, "r:v", "")).status, 200);
+    assert.equal(await graphOf(r, "r:v"), undefined);
+  });
+});
+
+describe("the feature condition (ADR 0010 section 7)", () => {
+  const services = async (r: CRig) => {
+    const doc = (await (await discovery(r)).json()) as { service: Record<string, unknown> };
+    return doc.service;
+  };
+
+  it("with asyncImports and preempts, composition is listed and the rest of what it declines is not; requires=composition deploys", async () => {
+    const r = composeRig();
+    const f = (await services(r)).features as string[];
+    assert.ok(f.includes("composition"));
+    for (const t of ["compose-patterns", "verb-not-deployed", "runs-as-owner"]) {
+      assert.ok(!f.includes(t), t);
+    }
+    assert.equal((await dep(r, "r:v", "requires=composition")).status, 201);
+  });
+
+  it("states no depth, fan-out or compute limit, and adds nothing to defaultCapabilities (l.1822-1830)", async () => {
+    const r = composeRig();
+    await act(r, "r:v", [["out", "x"]], ["b:v"]);
+    const s = await services(r);
+    const caps = s.defaultCapabilities as Record<string, unknown>;
+    assert.deepEqual(Object.keys(caps).sort(), [
+      "maxDurationSeconds",
+      "maxInputBytes",
+      "maxMemoryBytes",
+      "networkAccess",
+    ]);
+    assert.doesNotMatch(JSON.stringify(s), /depth|fan|maxComputeUnits/i);
+    const entry = (await listing(r, "alice"))[0] as Record<string, unknown>;
+    assert.deepEqual(
+      Object.keys((member(entry, "capabilities") as object | undefined) ?? {}),
+      [],
+      "a verb's capabilities gain no composition member",
+    );
+  });
+
+  const none: [string, Flags][] = [
+    ["asyncImports alone", { asyncImports: true }],
+    ["asyncImports true and preempts false", { asyncImports: true, preempts: false }],
+    ["preempts true and asyncImports false", { asyncImports: false, preempts: true }],
+    ["neither (the in-process runner)", IN_PROCESS],
+    ["a runner without either field", {}],
+  ];
+  for (const [name, flags] of none) {
+    it(`${name} gets no composition: calls (empty included) is 400 naming calls, requires=composition is 501 naming requires, nothing is stored (#32)`, async () => {
+      const r = composeRig({ flags });
+      assert.ok(!((await services(r)).features as string[]).includes("composition"));
+      await refusedDeploy(r, await dep(r, "r:v", calls("b:v")), 400, "invalid-input", "calls");
+      await refusedDeploy(r, await dep(r, "r:v", "calls="), 400, "invalid-input", "calls");
+      await refusedDeploy(
+        r,
+        await dep(r, "r:v", "requires=composition"),
+        501,
+        "unsupported-feature",
+        "requires",
+      );
+    });
+  }
+});
+
+describe("compose=deny (ruling N4, l.954)", () => {
+  for (const [name, flags] of [
+    ["the pool", undefined],
+    ["in process", IN_PROCESS],
+  ] as const) {
+    it(`deploys on ${name}`, async () => {
+      const r = composeRig(flags ? { flags } : {});
+      const res = await dep(r, "r:v", "compose=deny");
+      assert.equal(res.status, 201, await res.clone().text());
+      // Declarations are reflected in discovery and meta (l.948-949).
+      const want = { compose: "deny" };
+      assert.deepEqual(member(await entryFor(r, "r:v", "alice"), "grants"), want);
+      const meta = await (await r.call("GET", "/r:v/meta", { as: "alice" })).json();
+      assert.deepEqual(member(meta as Record<string, unknown>, "grants"), want);
+    });
+  }
+
+  for (const v of ["Deny", "false", ""]) {
+    it(`compose=${JSON.stringify(v)} is 400 naming compose and deploys nothing`, async () => {
+      const r = composeRig();
+      await refusedDeploy(r, await dep(r, "r:v", `compose=${v}`), 400, "invalid-input", "compose");
+    });
+  }
+
+  it("a verb with compose=deny and a declared edge calling it is 403 forbidden, and the child never runs", async () => {
+    const r = composeRig();
+    await put(r, "b:v", { src: prog(["out", "child"]) });
+    await act(r, "a:v", [["call", "b:v"]], ["b:v"], "compose=deny");
+    await verbProblem(await post(r, "a:v"), 403, "forbidden");
+    assert.equal(r.stub.calls.length, 1);
+  });
+
+  it("is checked before the declared edge: an undeclared call is forbidden, not not-declared; so in process", async () => {
+    for (const flags of [undefined, IN_PROCESS]) {
+      const r = composeRig(flags ? { flags } : {});
+      await act(r, "a:v", [["call", "zz:v"]], [], "compose=deny");
+      await verbProblem(await post(r, "a:v"), 403, "forbidden");
+    }
+  });
+});
+
+describe("a record written where composition was advertised, read where it is not (section 6)", () => {
+  // Without both flags composition is not advertised and the import never runs a child: a runner with async imports
+  // that cannot end a running child (a host's own, or JSPI #15) composes nothing.
+  for (const [name, flags] of [
+    ["asyncImports true, no preempts", { asyncImports: true }],
+    ["asyncImports true, preempts false", { asyncImports: true, preempts: false }],
+    ["preempts true, asyncImports false", { asyncImports: false, preempts: true }],
+  ] as const) {
+    it(`an edge in a record is 501 and no child runs with ${name}`, async () => {
+      const r = composeRig({ flags });
+      await putRaw(r, "a:v", {
+        declarations: { kind: "action", callGraph: [{ verb: "b:v", kind: "action" }] },
+        src: prog(["call", "b:v"]),
+      });
+      await put(r, "b:v", { src: prog(["out", "child"]) });
+      await verbProblem(await post(r, "a:v"), 501, "unsupported-feature");
+      assert.equal(r.stub.calls.length, 1, "the child did not run");
+      assert.deepEqual(r.stub.promised, [false], "the import is synchronous");
+    });
+  }
+
+  it("an edge in a record is 501 unsupported-feature in process: no child runs and the import returns no promise", async () => {
+    const r = composeRig({ flags: IN_PROCESS });
+    await putRaw(r, "a:v", {
+      declarations: { kind: "action", callGraph: [{ verb: "b:v", kind: "action" }] },
+      src: prog(["call", "b:v"]),
+    });
+    await put(r, "b:v", { src: prog(["out", "child"]) });
+    await verbProblem(await post(r, "a:v"), 501, "unsupported-feature");
+    assert.equal(r.stub.calls.length, 1, "the child did not run");
+    assert.deepEqual(r.stub.promised, [false]);
+  });
+
+  it("a verb with no edges composing noexist:verb is 403 not-declared in process (OPT/JS-COMPOSE-DENY)", async () => {
+    const r = composeRig({ flags: IN_PROCESS });
+    await put(r, "a:v", { src: prog(["call", "noexist:verb"]) });
+    await verbProblem(await post(r, "a:v"), 403, "not-declared");
+    assert.deepEqual(r.stub.promised, [false]);
+  });
+});

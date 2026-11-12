@@ -1,0 +1,284 @@
+// ADR 0010 against the real, vendored js_runner.wasm: composition on the Node pool, the in-process answer, and one tree
+// run on a stub and on the pool to the same result. Kept apart from the stub tests so those stay fast.
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
+import { makePool } from "../../runner/test/pool-helpers.ts";
+import { type CRig, calls, composeRig, prog, type Step } from "./compose.helpers.ts";
+import { rig } from "./deploy.helpers.ts";
+import { put, putFn, verbProblem, who } from "./invoke.helpers.ts";
+
+type Pool = Awaited<ReturnType<typeof makePool>>;
+const pr = (pool: Pool) => rig({ runner: pool as never });
+const edges = (...r: string[]) => (r.length ? calls(...r) : "");
+const post = (r: { call: CRig["call"] }, route: string, as: string | null = "alice") =>
+  r.call("POST", `/${route}`, { ...(as === null ? {} : { as }), body: "x" });
+
+describe("composition on the Node pool", () => {
+  let pool: Pool;
+  before(async () => {
+    pool = await makePool();
+  });
+  after(() => pool.close());
+
+  it("a child that throws forge('timeout', 'x') under a parent returning compose('c:v', '') answers 422 invalid-input (#19)", async () => {
+    const r = pr(pool);
+    await put(r, "c:v", { src: verb(forge("timeout", "x")) });
+    await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
+    await verbProblem(await post(r, "p:v"), 422, "invalid-input");
+  });
+
+  it("a chain of 8 frames completes on the default pool (size 2, maxWorkers 9)", async () => {
+    const r = pr(pool);
+    for (let i = 0; i < 8; i++) {
+      const last = i === 7;
+      await put(r, `k${i}:v`, {
+        src: verb(last ? "return 'leaf'" : `return compose('k${i + 1}:v', input)`),
+        query: edges(...(last ? [] : [`k${i + 1}:v`])),
+      });
+    }
+    const res = await post(r, "k0:v");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), "leaf");
+  });
+
+  it("a verb with no edges composing noexist:verb is 403 not-declared (OPT/JS-COMPOSE-DENY)", async () => {
+    const r = pr(pool);
+    await put(r, "a:v", { src: verb("return compose('noexist:verb', '')") });
+    await verbProblem(await post(r, "a:v"), 403, "not-declared");
+  });
+
+  it("a parent with wall_ms=2000 calling a child `while (true) {}` answers 504 within the tree's deadline plus a margin, and the pool keeps serving (OPT/COMP-04)", async () => {
+    const r = pr(pool);
+    await put(r, "c:v", { src: verb("while (true) {}") });
+    await put(r, "p:v", {
+      src: verb("return compose('c:v', '')"),
+      query: `${edges("c:v")}&wall_ms=2000`,
+    });
+    await put(r, "ok:v", { src: verb("return 'up'") });
+    let ticks = 0;
+    const t = setInterval(() => ticks++, 20);
+    const t0 = performance.now();
+    const res = await post(r, "p:v");
+    clearInterval(t);
+    await verbProblem(res, 504, "timeout");
+    // generous: the deadline is 2 s, and CI may be slow; a hang would exceed this by far
+    assert.ok(performance.now() - t0 < 12_000, "ended near the deadline");
+    assert.ok(ticks >= 3, `the main thread kept running (${ticks} ticks)`);
+    assert.equal(await (await post(r, "ok:v")).text(), "up");
+  });
+
+  it("two concurrent trees log to their own calls' sinks with the right route and depth", async () => {
+    const r = pr(pool);
+    for (const n of ["1", "2"]) {
+      await put(r, `m/c${n}:v`, { src: verb(`log('child${n}'); return 'ok'`) });
+      await put(r, `m/r${n}:v`, {
+        src: verb(`log('root${n}'); return compose('m/c${n}:v', '')`),
+        query: edges(`m/c${n}:v`),
+      });
+    }
+    const seen: Record<string, string[]> = { 1: [], 2: [] };
+    const go = (n: string) =>
+      r.core.invoke(`m/r${n}:v`, new Uint8Array(), {
+        principal: who("alice"),
+        onLog: (e, f) => (seen[n] as string[]).push(`${e.line}@${f.route}/${f.depth}`),
+      });
+    const [a, b] = await Promise.all([go("1"), go("2")]);
+    // The runner hands each log line as a JSON string literal (runner README).
+    assert.ok(a.ok && b.ok);
+    assert.deepEqual(seen[1], ['"root1"@m/r1:v/0', '"child1"@m/c1:v/1']);
+    assert.deepEqual(seen[2], ['"root2"@m/r2:v/0', '"child2"@m/c2:v/1']);
+  });
+});
+
+describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
+  it("with maxWorkers 2, a 3-frame chain ends 504 at the tree deadline", async () => {
+    const pool = await makePool({ size: 2, maxWorkers: 2 });
+    try {
+      const r = pr(pool);
+      await put(r, "k2:v", { src: verb("return 'leaf'") });
+      await put(r, "k1:v", { src: verb("return compose('k2:v', '')"), query: edges("k2:v") });
+      await put(r, "k0:v", {
+        src: verb("return compose('k1:v', '')"),
+        query: `${edges("k1:v")}&wall_ms=1000`,
+      });
+      const t0 = performance.now();
+      await verbProblem(await post(r, "k0:v"), 504, "timeout");
+      // the two workers are blocked, so the grandchild can never start: the margin is for a slow host only
+      assert.ok(performance.now() - t0 < 10_000, "ended near the deadline");
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("a child refused unavailable by a full queue, passed up, answers 503", async () => {
+    const pool = await makePool({ size: 1, maxWorkers: 1, maxQueue: 0 });
+    try {
+      const r = pr(pool);
+      await put(r, "c:v", { src: verb("return 'ok'") });
+      await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
+      await verbProblem(await post(r, "p:v"), 503, "unavailable");
+    } finally {
+      await pool.close();
+    }
+  });
+});
+
+describe("in process", () => {
+  it("a verb with no edges composing noexist:verb is 403 not-declared (OPT/JS-COMPOSE-DENY), and the host stays responsive", async () => {
+    const runner = await makeRunner();
+    try {
+      const r = rig({ runner });
+      await put(r, "a:v", { src: verb("return compose('noexist:verb', '')") });
+      await put(r, "ok:v", { src: verb("return 'up'") });
+      await verbProblem(await post(r, "a:v"), 403, "not-declared");
+      assert.equal(await (await post(r, "ok:v")).text(), "up");
+    } finally {
+      await runner.close();
+    }
+  });
+
+  it("composition is not advertised: calls is 400 naming calls and requires=composition is 501 (#32)", async () => {
+    const runner = await makeRunner();
+    try {
+      const r = rig({ runner });
+      for (const [query, status] of [
+        [calls("b:v"), 400],
+        ["calls=", 400],
+        ["requires=composition", 501],
+      ] as const) {
+        const res = await r.call("POST", `/modules?verb=a%3Av&kind=action&${query}`, {
+          as: "alice",
+          body: verb("return 1"),
+          headers: { "content-type": "text/javascript" },
+        });
+        assert.equal(res.status, status, query);
+      }
+      const doc = (await (
+        await r.core.fetch(
+          new Request("http://localhost/restact/.well-known/restact"),
+          {},
+          "/restact/.well-known/restact",
+        )
+      ).json()) as { service: { features: string[] } };
+      assert.ok(!doc.service.features.includes("composition"));
+      assert.deepEqual(await r.innerVerbs.list(), []);
+    } finally {
+      await runner.close();
+    }
+  });
+});
+
+// One tree, built once as stub programs and once as JavaScript, answers the same on both.
+type Mode = "stub" | "js";
+type Scn = {
+  name: string;
+  status: number;
+  get?: true;
+  as?: string | null;
+  setup: (r: CRig, m: Mode) => Promise<void>;
+};
+const src = {
+  out: (m: Mode, s: string) =>
+    m === "stub" ? prog(["out", s]) : verb(`return ${JSON.stringify(s)}`),
+  call: (m: Mode, route: string, times = 1) =>
+    m === "stub"
+      ? prog(["call", route, { times }] as Step)
+      : verb(
+          `var o; for (var i = 0; i < ${times}; i++) o = compose(${JSON.stringify(route)}, ''); return o`,
+        ),
+  forge: (m: Mode, code: string) =>
+    m === "stub" ? prog(["err", code, "x", false]) : verb(forge(code, "x")),
+};
+const chainOf =
+  (n: number): Scn["setup"] =>
+  async (r, m) => {
+    for (let i = 0; i < n; i++) {
+      const last = i === n - 1;
+      await put(r, `k${i}:v`, {
+        src: last ? src.out(m, "leaf") : src.call(m, `k${i + 1}:v`),
+        query: edges(...(last ? [] : [`k${i + 1}:v`])),
+      });
+    }
+  };
+const scenarios: Scn[] = [
+  { name: "a success chain of 3", status: 200, setup: chainOf(3) },
+  {
+    name: "not-declared",
+    status: 403,
+    setup: async (r, m) => void (await put(r, "k0:v", { src: src.call(m, "zz:u") })),
+  },
+  {
+    name: "a cycle",
+    status: 508,
+    setup: async (r, m) => {
+      await put(r, "k0:v", { src: src.call(m, "b:v"), query: edges("b:v") });
+      await put(r, "b:v", { src: src.call(m, "k0:v"), query: edges("k0:v") });
+    },
+  },
+  { name: "depth", status: 508, setup: chainOf(9) },
+  {
+    name: "fan-out",
+    status: 508,
+    setup: async (r, m) => {
+      await put(r, "c:v", { src: src.out(m, "ok") });
+      await put(r, "k0:v", { src: src.call(m, "c:v", 17), query: edges("c:v") });
+    },
+  },
+  {
+    name: "forbidden-side-effect",
+    status: 403,
+    get: true,
+    setup: async (r, m) => {
+      await putFn(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
+      await put(r, "c:v", { src: src.out(m, "effect") });
+    },
+  },
+  {
+    name: "a child's 403",
+    status: 403,
+    as: "bob",
+    setup: async (r, m) => {
+      await put(r, "c:v", { src: src.out(m, "secret"), query: "exec=owner" });
+      await put(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
+    },
+  },
+  {
+    name: "the forging child",
+    status: 422,
+    setup: async (r, m) => {
+      await put(r, "c:v", { src: src.forge(m, "timeout") });
+      await put(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
+    },
+  },
+];
+
+describe("one tree gives the same status, code and body on the pool and on the stub (#32)", () => {
+  let pool: Pool;
+  before(async () => {
+    pool = await makePool();
+  });
+  after(() => pool.close());
+
+  const answer = async (r: CRig, s: Scn) => {
+    const res = s.get
+      ? await r.call("GET", "/k0:v", { as: "alice" })
+      : await post(r, "k0:v", s.as === undefined ? "alice" : s.as);
+    return {
+      status: res.status,
+      type: res.headers.get("content-type"),
+      body: await res.text(),
+    };
+  };
+  for (const s of scenarios) {
+    it(s.name, async () => {
+      const stub = composeRig();
+      await s.setup(stub, "stub");
+      const real = { ...pr(pool), stub: stub.stub } as CRig;
+      await s.setup(real, "js");
+      const [a, b] = [await answer(stub, s), await answer(real, s)];
+      assert.deepEqual(b, a);
+      assert.equal(a.status, s.status);
+    });
+  }
+});

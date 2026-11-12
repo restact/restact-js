@@ -169,15 +169,57 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 `exec` from anyone else is `400`.
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
-`description` (at most 4096 characters), `lang`. Any other parameter, `calls` included, is `400`. `fuel`, a
-`requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the
-memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
+`description` (at most 4096 characters), `lang`, `compose` and, where `composition` is advertised, `calls`. Any other
+parameter, `calls` elsewhere included, is `400`. `compose=deny` is the only value of `compose`; any other is `400`.
+`fuel`, a `requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is
+the memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
 must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until
 the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8, are `415`. A name that is an
 accessor or a lifecycle hook
 (`get`, `list`, `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid
 UTF-8 is `400`; source over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the
 verb `x` on `a`, in paths and in `verb=`.
+
+### Composition
+
+`composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the Node pool of
+`@restact/runner`. A runner without either field gets none. In process (`createRunner`, and so Deno, Bun and workerd)
+the core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming
+`calls`, `requires=composition` is `501` naming `requires`, and a compose call is `403` `not-declared` (`501`
+`unsupported-feature` for a declared edge in a record written on a pool host).
+
+Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose, form-decoded once and split on
+`,`. An entry is a concrete route in the form a composed call names it: a verb name, no empty, `.`, `..` or
+`@`-prefixed segment, no `{` or `}` (the literal `{id}` included) and no `*`. Entries are never decoded again, equal
+entries merge, an empty value declares none, and more than 256 entries, or any bad one, is `400` naming `calls`. The
+deploy stores `callGraph: [{ verb, kind }]` sorted by `verb`, which discovery and `meta` serve. An edge of an action
+takes the kind of the definition its route resolves to when the verb is deployed (`function`, else `action`); every
+edge of a function is `function`, and a function with an edge to a deployed action is `400` `invalid-call-graph`,
+checked after every other `400`, `415` and `501`. Replacing the code keeps the graph; a redeploy re-declares it.
+
+`compose=deny` withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`,
+checked before the declared edge. Discovery and `meta` show it as `grants: { "compose": "deny" }`. A call to a
+route that is not a declared edge is `403` `not-declared`.
+
+A composed call runs the child as the tree's principal, through the same path as a root and on the same runner. A call
+is refused in this order, each with a fixed message that never echoes the target: not a declared edge `403`
+`not-declared`; the frame's 17th admitted call `508` `composition-cycle`; input over 12 MiB `413`; target not found
+`404` (a store failure `503`); a function composing an action, or an action over a `function` edge reaching an action,
+`403` `forbidden-side-effect`; no `execute` on the child `403` (`401` with the challenge when anonymous); an
+unadvertised `requires` token `501`; the target already on the call chain, or a child at depth 8, `508`
+`composition-cycle`; no time left `504` `timeout`. The limits are 8 frames (depths 0 to 7) and 16 admitted calls per
+frame, fixed in the core and not advertised. The tree shares the root's deadline (`wall_ms`, at most 30 s), and a child
+runs under the smaller of its own limit and the time left.
+
+The parent receives the child's output, or a refusal `{ code, message }` settled at the child's boundary: a child's
+own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
+as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
+child's status; a parent that catches it and returns output answers `200`. Child log lines reach the sink with
+`{ route, depth }` of the child, and `core.invoke`'s `onLog` receives every frame's lines. A full pool queues the
+child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` at about 8 per
+concurrent tree.
+
+`core.invoke` of a route with an unescaped brace (`a/{id}:v`) is `400`.
 
 Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 
@@ -219,7 +261,7 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
 the same path, so it refuses exactly as HTTP does for that principal. It returns
-`{ ok: true, output, contentType }` or `{ ok: false, status, code, detail? }`. The runner gets no imports.
+`{ ok: true, output, contentType }` or `{ ok: false, status, code, detail? }`. The runner gets only a `compose` import.
 
 A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `core.invoke` call, as
 `(entry, { route, depth })`. `entry.line` is the runner's JSON string literal. `route` is the invoked route with

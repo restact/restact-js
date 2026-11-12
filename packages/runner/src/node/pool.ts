@@ -34,6 +34,7 @@ export type Pool = {
     opts: { deadlineMs: number; imports?: PoolImports; onLog?: (e: LogEntry) => void },
   ): Promise<Outcome<Uint8Array>>;
   readonly asyncImports: true; // imports may return promises: they run on the main thread
+  readonly preempts: true; // terminate() ends a running invocation at its deadline
   close(): Promise<void>;
 };
 
@@ -332,6 +333,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
 
   return {
     asyncImports: true,
+    preempts: true,
     validate: async (source) => {
       const r = await submit("validate", source, undefined, undefined, VALIDATE_MS);
       return r.ok ? { ok: true, value: undefined } : r;

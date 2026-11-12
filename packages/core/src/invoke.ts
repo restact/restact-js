@@ -12,9 +12,10 @@ import {
   utf8,
   weak,
 } from "./objects.ts";
+import { concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
-import { settle } from "./settle.ts";
+import { type Settled, settle } from "./settle.ts";
 import type { InvokeResult, Principal, VerbHeader, VerbLog, VerbRecord } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
@@ -62,6 +63,32 @@ type Done = { rec: VerbRecord; output: Uint8Array } | Response;
 
 // The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
 // (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
+export function bestHead(
+  heads: readonly VerbHeader[],
+  pattern: string,
+  name: string,
+): VerbHeader | undefined {
+  const segs = pattern === "" ? [] : pattern.split("/");
+  let best: VerbHeader | undefined;
+  let bs: string[] = [];
+  for (let k = segs.length; k >= 0 && !best; k--) {
+    for (const h of heads) {
+      if (h.name !== name) continue;
+      const c = h.pattern === "" ? [] : h.pattern.split("/");
+      if (c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) {
+        continue;
+      }
+      // Both match the same path, so where they differ one is the literal and the other `{id}`.
+      const i = best ? c.findIndex((s, j) => s !== bs[j]) : -1;
+      if (!best || (i >= 0 && c[i] !== "{id}")) {
+        best = h;
+        bs = c;
+      }
+    }
+  }
+  return best;
+}
+
 export async function resolve(
   ctx: VerbsCtx,
   pattern: string,
@@ -69,28 +96,119 @@ export async function resolve(
 ): Promise<VerbRecord | undefined | Response> {
   let heads: VerbHeader[];
   try {
-    heads = (await ctx.verbs.list(name)).filter((h) => h.name === name);
+    heads = await ctx.verbs.list(name);
   } catch {
     return unavailable();
   }
-  const segs = pattern === "" ? [] : pattern.split("/");
-  let best: string[] | undefined;
-  for (let k = segs.length; k >= 0 && !best; k--) {
-    for (const h of heads) {
-      const c = h.pattern === "" ? [] : h.pattern.split("/");
-      if (c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) continue;
-      // Both match the same path, so where they differ one is the literal and the other `{id}`.
-      const i = best ? c.findIndex((s, j) => s !== best?.[j]) : -1;
-      if (!best || (i >= 0 && c[i] !== "{id}")) best = c;
-    }
-  }
+  const best = bestHead(heads, pattern, name);
   if (!best) return undefined;
   try {
     // A miss here is a delete that raced the call.
-    return await ctx.verbs.get(best.join("/"), name);
+    return await ctx.verbs.get(best.pattern, name);
   } catch {
     return unavailable();
   }
+}
+
+// Where an invocation sits in its tree: its depth and the routes from the root to it (ADR 0010 section 3).
+type Place = { depth: number; ancestors: readonly string[] };
+// Tree limits are constants with no option (ADR 0010 section 3).
+const MAX_DEPTH = 8;
+const MAX_FANOUT = 16;
+
+// The compose import of one invocation (ADR 0010 section 4). Every refusal it throws is recorded as the answer the
+// frame's boundary gives it: the runner marks the pair `minted`, and `settle` alone would make it `500`.
+function composeImport(
+  ctx: VerbsCtx,
+  rec: VerbRecord,
+  record: Map<string, Settled>,
+  at: Place,
+  p: Principal,
+  sink: VerbLog | undefined,
+) {
+  const refuse = (status: number, code: string, message: string) => {
+    record.set(JSON.stringify([code, message]), { status, code, detail: message });
+    return { code, message };
+  };
+  // Built on the first call, so a verb that never composes pays nothing for its edges.
+  let edges: Map<string, string> | undefined;
+  const edgesOf = () => {
+    const graph = rec.declarations.callGraph;
+    // An edge kind other than `action` counts as `function` (ADR 0010 section 1).
+    edges ??= new Map(
+      Array.isArray(graph)
+        ? graph.flatMap((e: { verb?: unknown; kind?: unknown }) =>
+            typeof e?.verb === "string"
+              ? [[e.verb, e.kind === "action" ? "action" : "function"] as const]
+              : [],
+          )
+        : [],
+    );
+    return edges;
+  };
+  const grants = rec.declarations.grants as { compose?: unknown } | undefined;
+  // Withheld before the declared edge: a verb denied compose learns nothing of which routes it declared.
+  const check = (target: unknown) => {
+    // Any stored value withholds the grant: the deploy writes only "deny", so anything else came around it.
+    if (grants?.compose !== undefined)
+      throw refuse(403, "forbidden", "the verb is not granted compose");
+    // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
+    const t = typeof target === "string" ? concreteRoute(target) : undefined;
+    const key = t && routeKey(t);
+    const kind = key && edgesOf().get(key);
+    if (!t || !key || !kind) {
+      throw refuse(403, "not-declared", "the call is not a declared edge of this verb");
+    }
+    return { t, key, kind };
+  };
+  const unsupported = () => refuse(501, "unsupported-feature", "composition is not available here");
+  // Where composition is not advertised the import is synchronous and never runs a child (ADR 0010 sections 6, 7):
+  // a runner that cannot end a running child at the tree deadline composes nothing (l.1202-1216).
+  if (!ctx.features.includes("composition")) {
+    return {
+      invoke(target: unknown): Uint8Array {
+        check(target);
+        throw unsupported();
+      },
+    };
+  }
+  let admitted = 0;
+  const parentIsFn = rec.declarations.kind === "function";
+  return {
+    async invoke(target: unknown, input: unknown, call: unknown): Promise<Uint8Array> {
+      const { t, key, kind } = check(target);
+      const entry = performance.now();
+      if (++admitted > MAX_FANOUT) {
+        throw refuse(508, "composition-cycle", "the frame made too many composed calls");
+      }
+      const bytes = input instanceof Uint8Array ? input : new Uint8Array();
+      if (bytes.length > MAX_INPUT) {
+        throw refuse(413, "payload-too-large", "the composed call's input is too large");
+      }
+      // The import carries the time left on the parent's own deadline; anything else is no time at all.
+      const left = (call as { remainingMs?: unknown } | null)?.remainingMs;
+      const end = entry + (typeof left === "number" && Number.isFinite(left) ? left : 0);
+      const d = await runVerb(ctx, t, p, {
+        check: (c) =>
+          c.declarations.kind !== "function" && (parentIsFn || kind !== "action")
+            ? problem(403, "forbidden-side-effect")
+            : undefined,
+        input: () => Promise.resolve(bytes),
+        ...(sink ? { onLog: sink } : {}),
+        at: { depth: at.depth + 1, ancestors: [...at.ancestors, key] },
+        admit: () =>
+          at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
+            ? problem(508, "composition-cycle")
+            : end <= performance.now()
+              ? problem(504, "timeout")
+              : undefined,
+        until: end,
+      });
+      if (!(d instanceof Response)) return d.output;
+      const b = (await d.json()) as { restact_code: string; detail?: string };
+      throw refuse(d.status, b.restact_code, b.detail ?? b.restact_code);
+    },
+  };
 }
 
 // Steps 2, 5, 6, 7 and 8 of ADR 0009 section 2, shared by HTTP and core.invoke so they refuse alike.
@@ -103,6 +221,12 @@ async function runVerb(
     check?: (rec: VerbRecord) => Response | undefined;
     input: () => Promise<Uint8Array | null>;
     onLog?: VerbLog;
+    // A composed call: its place in the tree, and the step after `requires` that refuses a cycle, depth or an
+    // exhausted tree and otherwise gives the wall limit to run under.
+    at?: Place;
+    admit?: () => Response | undefined;
+    // The tree's deadline on the `performance.now()` clock; the child's limit is measured from it at the runner call.
+    until?: number;
   },
 ): Promise<Done> {
   const rec = await resolve(ctx, route.pattern, route.name);
@@ -121,21 +245,29 @@ async function runVerb(
   if (Array.isArray(req) && req.some((t) => !ctx.features.includes(t as string))) {
     return problem(501, "unsupported-feature");
   }
+  const caps = rec.declarations.capabilities as { maxDurationSeconds?: unknown } | undefined;
+  const wall = caps?.maxDurationSeconds;
+  const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
+  const refused = o.admit?.();
+  if (refused) return refused;
   const input = await o.input();
   if (input === null) return problem(413, "payload-too-large");
   const source = utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
+  // Measured last, so no frame outlives the tree (ADR 0010 section 3).
+  const deadlineMs = o.until === undefined ? own : Math.min(own, o.until - performance.now());
+  if (deadlineMs <= 0) return problem(504, "timeout");
 
-  const caps = rec.declarations.capabilities as { maxDurationSeconds?: unknown } | undefined;
-  const wall = caps?.maxDurationSeconds;
-  const deadlineMs =
-    typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const sink = o.onLog ?? ctx.log;
-  const frame = { route: logSafe(`${route.pattern}:${route.name}`), depth: 0 };
+  const key = routeKey(route);
+  const at = o.at ?? { depth: 0, ancestors: [key] };
+  const frame = { route: logSafe(key), depth: at.depth };
+  const record = new Map<string, Settled>();
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   try {
     out = await ctx.runner.invoke(source, input, {
       deadlineMs,
+      imports: { compose: composeImport(ctx, rec, record, at, p, sink) },
       // A throwing log sink must not fail the verb.
       ...(sink
         ? {
@@ -155,8 +287,11 @@ async function runVerb(
   const e = out.error as { code?: unknown; message?: unknown; minted?: unknown } | undefined;
   const s =
     typeof e?.code === "string" && typeof e.message === "string"
-      ? settle({ code: e.code, message: e.message, minted: e.minted === true })
+      ? (e.minted === true && record.get(JSON.stringify([e.code, e.message]))) ||
+        settle({ code: e.code, message: e.message, minted: e.minted === true })
       : settle({ code: "host-error", message: "", minted: true });
+  // Only a child refusing the anonymous principal reaches a root as 401, and it carries the challenge.
+  if (s.status === 401) return refuseAnon(ctx, p) ?? problem(401, s.code, {}, { detail: s.detail });
   return problem(s.status, s.code, {}, { detail: s.detail });
 }
 

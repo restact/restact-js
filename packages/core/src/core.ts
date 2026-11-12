@@ -1,4 +1,4 @@
-import { invokeRoute } from "./invoke.ts";
+import { HEAP, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
@@ -181,10 +181,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const verbsWritable =
     opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
   const features = [
+    "query-input",
+    ...(objectsCtx.writable ? ["conditional-requests"] : []),
     ...(objectsCtx.writable
       ? ["data-plane", "atomic-conditional", "typed-values", "object-policy"]
       : []),
-    ...(verbsWritable ? ["code-management", "verb-reference-deployment"] : []),
+    ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
   ];
   const verbsCtx: VerbsCtx = {
     ...objectsCtx,
@@ -200,8 +202,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     version: "0.1.0", // the companion extension version restactd sends (draft l.1796)
     features: verbsCtx.features,
     consistency: opts.objects.consistency,
-    // No compute limit: the core sets none per verb. The WASI shim grants no network.
-    defaultCapabilities: { networkAccess: "none" },
+    ...(verbsWritable ? { acceptedSourceLanguages: ["text/javascript"] } : {}),
+    // The runner's own limits; no compute limit, since the core sets none per verb. The WASI shim grants no network.
+    defaultCapabilities: {
+      networkAccess: "none",
+      maxDurationSeconds: 2,
+      maxMemoryBytes: HEAP,
+      maxInputBytes: MAX_INPUT,
+    },
   };
 
   return {

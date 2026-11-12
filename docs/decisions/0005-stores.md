@@ -178,9 +178,10 @@ ETag and version:
   consistency level from `consistency`, and `atomic-conditional` (§consistency-txn) only when the ObjectStore
   is writable, which requires it; never more.
 - Feature tokens follow writability (§discovery lists only "the feature tokens it supports"): `data-plane`,
-  `atomic-conditional`, `typed-values` and `object-policy` only when the ObjectStore is writable, and
-  `code-management` and `verb-reference-deployment` only when the VerbStore is writable. A core whose VerbStore is read-only serves verbs deployed out of band, which
-  §conformance allows.
+  `atomic-conditional`, `typed-values`, `object-policy` and `conditional-requests` only when the ObjectStore is
+  writable, and `code-management`, `verb-reference-deployment` and `source-languages` only when the VerbStore is
+  writable; `query-input` is always advertised (ADR 0009). A core whose VerbStore is read-only serves verbs deployed
+  out of band, which §conformance allows.
 
 Synchronous stores:
 

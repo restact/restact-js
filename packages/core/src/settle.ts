@@ -46,6 +46,8 @@ const MINTED: Record<string, [number, string?]> = {
 
 export function settle(e: { code: string; message: string; minted: boolean }): Settled {
   const { code, message } = e;
+  // Minted or not, an undeployed verb is the caller's miss (l.1233-1235).
+  if (code === "verb-not-deployed") return { status: 404, code: "not-found", detail: message };
   if (e.minted) {
     const m = Object.hasOwn(MINTED, code) ? MINTED[code] : undefined;
     if (m) return { status: m[0], code, detail: m[1] ?? message };
@@ -54,7 +56,6 @@ export function settle(e: { code: string; message: string; minted: boolean }): S
   if (!TOKEN.test(code) || code.length > 64) {
     return { status: 422, code: "invalid-input", detail: message };
   }
-  if (code === "verb-not-deployed") return { status: 404, code: "not-found", detail: message };
   if (Object.hasOwn(OWN, code)) {
     return { status: OWN[code as keyof typeof OWN], code, detail: message };
   }

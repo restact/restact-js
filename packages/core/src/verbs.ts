@@ -1,4 +1,12 @@
-import { resolve, serveInvoke, tagged } from "./invoke.ts";
+import {
+  HEAP,
+  MAX_SOURCE,
+  MAX_WALL_MS,
+  outputHeaders,
+  resolve,
+  serveInvoke,
+  tagged,
+} from "./invoke.ts";
 import { parseObject } from "./json.ts";
 import {
   isJsonType,
@@ -73,6 +81,7 @@ const PARAMS = new Set([
   "description",
 ]);
 const MAX_DESCRIPTION = 4096;
+const MiB = 1024 * 1024;
 const PROPS = {
   code: ["GET", "HEAD", "PUT", "DELETE"],
   policy: ["GET", "HEAD", "PUT"],
@@ -123,7 +132,11 @@ export function parseRoute(raw: string): { pattern: string; name: string } | und
   const route = raw.replace(/^\//, "");
   const i = route.lastIndexOf(":");
   if (i < 0) return undefined;
-  const pattern = route.slice(0, i);
+  let pattern = route.slice(0, i);
+  // `a/:x` is `a:x` (ADR 0009 section 7); `a//:x` keeps its empty segment and fails below.
+  if (pattern.length > 1 && pattern.endsWith("/") && !pattern.endsWith("//")) {
+    pattern = pattern.slice(0, -1);
+  }
   const name = route.slice(i + 1);
   if (!NAME.test(name) || RESERVED.test(name)) return undefined;
   for (const seg of pattern === "" ? [] : pattern.split("/")) {
@@ -134,6 +147,16 @@ export function parseRoute(raw: string): { pattern: string; name: string } | und
     }
   }
   return { pattern, name };
+}
+
+// A quoted parameter can hold a control character the media-type pattern lets through.
+function legalHeader(v: string): boolean {
+  try {
+    new Headers().set("content-type", v);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
@@ -230,17 +253,26 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("kind", "parameter kind must be action or function");
   const decl: Record<string, Json> = { kind };
   const caps: Record<string, Json> = {};
-  for (const [k, scale, key] of [
-    ["wall_ms", 1 / 1000, "maxDurationSeconds"],
-    ["mem_mb", 1024 * 1024, "maxMemoryBytes"],
-  ] as const) {
+  for (const k of ["wall_ms", "mem_mb"] as const) {
     const v = q.get(k);
     if (v === null) continue;
     const n = Number(v);
-    if (!/^[0-9]+$/.test(v) || !Number.isSafeInteger(Math.ceil(n * scale)) || n < 1) {
+    if (!/^[0-9]+$/.test(v) || !Number.isSafeInteger(k === "mem_mb" ? n * MiB : n) || n < 1) {
       return bad(k, `parameter ${k} must be a positive integer`);
     }
-    caps[key] = n * scale;
+    if (k === "wall_ms") {
+      caps.maxDurationSeconds = Math.min(n, MAX_WALL_MS) / 1000;
+    } else if (n < HEAP / MiB) {
+      // The runner's heap is fixed, so a smaller limit cannot hold (ADR 0009 section 4, N1).
+      return bad(
+        k,
+        `parameter ${k} below ${HEAP / MiB} is not supported`,
+        501,
+        "unsupported-feature",
+      );
+    } else {
+      caps.maxMemoryBytes = HEAP;
+    }
   }
   if (Object.keys(caps).length) decl.capabilities = caps;
   const exec = q.get("exec");
@@ -248,7 +280,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("exec", "parameter exec must be public or owner");
   }
   const produces = q.get("produces");
-  if (produces !== null && !MEDIA_TYPE.test(produces)) {
+  if (produces !== null && !(MEDIA_TYPE.test(produces) && legalHeader(produces))) {
     return bad("produces", "parameter produces must be a media type");
   }
   if (produces) decl.produces = produces;
@@ -277,7 +309,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("requires", `feature ${missing} is not advertised`, 501, "unsupported-feature");
   }
 
-  const code = await readBytes(req, ctx.maxBytes);
+  const code = await readBytes(req, Math.min(ctx.maxBytes, MAX_SOURCE));
   if (code !== null && utf8(code) === undefined) return badSource();
   return register(ctx, route.pattern, route.name, (cur) => {
     let policy: ObjectPolicy | undefined;
@@ -350,7 +382,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   if (prop === "code") {
     const lang = languageOf(req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
-    const code = await readBytes(req, ctx.maxBytes);
+    const code = await readBytes(req, Math.min(ctx.maxBytes, MAX_SOURCE));
     if (code !== null && utf8(code) === undefined) return badSource();
     return register(ctx, r.pattern, r.name, (cur) => {
       if (cur) {
@@ -424,7 +456,11 @@ async function read(
       ? {}
       : { "content-location": `${ctx.base}/v1${at}:${cur.name}/${prop}` }),
   };
-  if (prop === "code")
-    return new Response(new Uint8Array(cur.code), { headers: { "content-type": cur.lang, ...h } });
+  if (prop === "code") {
+    // Source is client-supplied content, so it gets the output rules too (l.2022-2023).
+    return new Response(new Uint8Array(cur.code), {
+      headers: { ...outputHeaders(cur.lang), ...h },
+    });
+  }
   return json(prop === "meta" ? metaOf(cur) : policyOf(cur), 200, h);
 }

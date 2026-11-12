@@ -1,4 +1,12 @@
-import { notFound, PRIVATE, readBytes, refuseAnon, unavailable, utf8 } from "./objects.ts";
+import {
+  MEDIA_TYPE,
+  notFound,
+  PRIVATE,
+  readBytes,
+  refuseAnon,
+  unavailable,
+  utf8,
+} from "./objects.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { settle } from "./settle.ts";
@@ -7,9 +15,31 @@ import type { VerbsCtx } from "./verbs.ts";
 
 // The runner's MAX_INPUT_BYTES and the draft's default wall limit and ceiling (ADR 0009 section 4): the core
 // imports nothing from the runner, so it keeps the numbers.
-const MAX_INPUT = 12 * 1024 * 1024;
+export const MAX_INPUT = 12 * 1024 * 1024;
+// The runner's MAX_SOURCE_BYTES and its fixed QuickJS heap.
+export const MAX_SOURCE = 256 * 1024;
+export const HEAP = 24 * 1024 * 1024;
 const DEFAULT_WALL_MS = 2000;
-const MAX_WALL_MS = 30000;
+export const MAX_WALL_MS = 30000;
+// The draft's example policy (l.2001-2002): no script, no frames from elsewhere, no forms.
+const CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src http: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const SCRIPT_CAPABLE =
+  /^(?:text\/(?:html|xml|xsl)|application\/(?:xhtml\+xml|xml)|image\/svg\+xml|multipart\/x-mixed-replace|[^/]+\/.+\+xml)$/;
+
+// Header fields for a body the core serves but a client or verb wrote (draft l.1996-2023). Anything that is not
+// exactly one media type fails closed as script-capable.
+export function outputHeaders(contentType: string): Record<string, string> {
+  const t = (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
+  const single = MEDIA_TYPE.test(contentType);
+  const attach = !single || (SCRIPT_CAPABLE.test(t) && t !== "text/html");
+  return {
+    "content-type": contentType,
+    "x-content-type-options": "nosniff",
+    "content-security-policy": CSP,
+    ...(attach ? { "content-disposition": "attachment" } : {}),
+  };
+}
 
 type Route = { pattern: string; name: string };
 type Done = { rec: VerbRecord; output: Uint8Array } | Response;
@@ -169,12 +199,23 @@ function queryInput(url: URL): Uint8Array | Response {
   }
 }
 
+// Every answer to a GET or HEAD on a verb path is private to the caller, a refusal included (l.671-676).
 export async function serveInvoke(
   ctx: VerbsCtx,
   req: Request,
   p: Principal,
   route: Route,
 ): Promise<Response> {
+  const res = await answer(ctx, req, p, route);
+  if ((req.method !== "GET" && req.method !== "HEAD") || res.headers.has("cache-control"))
+    return res;
+  const out = new Response(res.body, res);
+  out.headers.set("cache-control", "private");
+  out.headers.set("vary", ctx.vary);
+  return out;
+}
+
+async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): Promise<Response> {
   const m = req.method;
   const get = m === "GET" || m === "HEAD";
   const url = new URL(req.url);
@@ -209,7 +250,7 @@ export async function serveInvoke(
       get ? Promise.resolve(query.length > MAX_INPUT ? null : query) : readBytes(req, MAX_INPUT),
   });
   if (d instanceof Response) return d;
-  const headers: Record<string, string> = { "content-type": contentTypeOf(d.rec) };
+  const headers = outputHeaders(contentTypeOf(d.rec));
   if (!get) return new Response(new Uint8Array(d.output), { headers });
 
   const hash = await crypto.subtle.digest("SHA-256", new Uint8Array(d.output));

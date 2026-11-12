@@ -2,7 +2,15 @@
 // None needs the restactd binary or the network; the server tests run the real pool on 127.0.0.1:0.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -51,7 +59,10 @@ const run = (
   text: string,
   exit: { code: number | null; signal: NodeJS.Signals | null },
   e: Expected[] = [],
-) => judge(parseOutput(text), exit, e);
+) => {
+  const p = parseOutput(text);
+  return judge(p, exit, e, p.results.filter((r) => r.outcome === "PASS").length);
+};
 
 const b64 = (b: Uint8Array | string) =>
   Buffer.from(b as Uint8Array)
@@ -129,6 +140,20 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       "2 passed, 0 failed, 0 warned, 0 skipped",
     );
     assert.match(run(text, { code: 0, signal: null }).join("\n"), /A\/1/);
+  });
+
+  test("2: fewer or more passes than expected is an error, so the count moves with the list", () => {
+    const text = table([line("PASS", "A/1")], "1 passed, 0 failed, 0 warned, 0 skipped");
+    const exit = { code: 0, signal: null };
+    assert.deepEqual(judge(parseOutput(text), exit, [], 1), []);
+    assert.match(judge(parseOutput(text), exit, [], 2).join("\n"), /1 checks passed, expected 2/);
+    assert.match(judge(parseOutput(text), exit, [], 0).join("\n"), /expected 0/);
+    // A pass that turned into a SKIP in the pinned run.
+    const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
+    assert.match(
+      judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
+      /61 checks passed, expected 62/,
+    );
   });
 
   test("2: a consistent run with no listed reds has no problems", () => {
@@ -417,7 +442,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   // main.ts against a stand-in for the binary: a shell script at the path the harness expects.
-  const runMain = (script: string, mode = 0o755) => {
+  const runMain = (script: string, mode = 0o755, tmp = process.env.TMPDIR) => {
     const d = fakeCheckout(true, true);
     const bin = join(d, "target/debug/restact-conformance");
     writeFileSync(bin, `#!/bin/sh\n${script}\n`);
@@ -426,7 +451,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       // SECRET_PARENT: a stand-in for anything in the parent's environment that must not reach the binary.
       env: {
         PATH: process.env.PATH,
-        TMPDIR: process.env.TMPDIR,
+        TMPDIR: tmp,
         RESTACTD_DIR: d,
         SECRET_PARENT: "1",
       },
@@ -454,12 +479,32 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.notEqual(r.status, 0);
   });
 
+  test("13: stderr reaches the user and fixtures are removed afterwards", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "restact-tmp-"));
+    const r = runMain(`echo marker >&2; exit 0`, 0o755, tmp);
+    assert.match(r.stderr, /marker/);
+    assert.deepEqual(readdirSync(tmp), []);
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test("13: main.ts exits 2 with a message when RESTACTD_DIR has no binary", () => {
+    const d = fakeCheckout(false, true);
+    const r = spawnSync(process.execPath, [`${here}conformance/main.ts`], {
+      env: { PATH: process.env.PATH, RESTACTD_DIR: d },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /does not exist/);
+    assert.doesNotMatch(r.stderr, /\n\s+at /);
+  });
+
   test("13: main.ts reads the table from stdout only", () => {
     const r = runMain(`cat '${pinnedFile}' >&2; exit 1`);
     assert.notEqual(r.status, 0);
   });
 
-  test("13: main.ts gives the binary exactly the harness's environment, not the parent's", () => {
+  test("12: main.ts gives the binary exactly the harness's environment, not the parent's", () => {
     const r = runMain("env");
     const keys = r.stdout
       .split("\n")

@@ -49,7 +49,7 @@ It needs a restactd checkout at the commit `RESTACTD_REF` names in `.github/work
 built:
 
 ```sh
-git -C /abs/path/to/restactd checkout 3f510bdec90d492510d00cf65883f347bcf1fe78
+git -C /abs/path/to/restactd checkout <RESTACTD_REF>
 (cd /abs/path/to/restactd && cargo build --locked -p restact-conformance)
 RESTACTD_DIR=/abs/path/to/restactd pnpm conformance
 ```

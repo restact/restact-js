@@ -122,7 +122,7 @@ are those of `restact-conformance --profile core` at restactd 3f510bd, from a ru
 ### The stopgap binary
 
 - The pin is restactd `3f510bdec90d492510d00cf65883f347bcf1fe78`, main on 2026-11-12, held once as `RESTACTD_REF`
-  in the `env` of the `conformance` job in `.github/workflows/ci.yml`. At that commit the binary sends a function's
+  in the workflow `env` of `.github/workflows/ci.yml`. At that commit the binary sends a function's
   input in `?input=`, where older commits sent it as `GET` content, which the core refuses as §taxonomy allows,
   and it expects `504` for a verb's timeout (restactd#1149). A bump is a PR that changes `RESTACTD_REF` and, in
   the same PR, the expected-red list as the run reports it. It is bumped by hand when a restactd fix the list
@@ -134,9 +134,13 @@ are those of `restact-conformance --profile core` at restactd 3f510bd, from a ru
   nothing here repeats it. The job runs `rustup toolchain install --profile minimal --no-self-update` in the
   checkout, which with no toolchain named installs the one that file names, with the components and target it
   lists, and leaves the image's rustup as it is.
-- The token is the read-only token the Decision above describes, in the secret `RESTACTD_READ_TOKEN`. It is only
-  the `token` input of the `actions/checkout` step that fetches restactd at `RESTACTD_REF`, with
-  `persist-credentials: false`, so no later step finds it in its environment, in `.git/config` or on disk.
+- The token is the read-only token the Decision above describes, in the secret `RESTACTD_READ_TOKEN`. Any code that
+  runs later in a job that referenced a secret can recover it from the runner's memory with sudo (GitHub,
+  "compromised runners"), so the job that holds it runs nothing else (Nathan, 2026-11-12). `restactd-source` is
+  `actions/checkout` of restactd at `RESTACTD_REF` with the token and `persist-credentials: false`, then
+  `actions/upload-artifact` of the tree without `.git`, one day's retention. It has no `run:` step and installs
+  nothing from npm or cargo. `conformance` needs it, never names the secret, and downloads the artifact into
+  `restactd/` before the rustup install and the cargo build.
 - The fixtures. A cargo checkout has no `share/restact-conformance/fixtures/`, and building the wasm fixtures needs
   `cargo-component` and three guest builds. While the core answers every `application/wasm` upload `501` (#27) it
   never reads the bytes, so the harness writes the three wasm fixtures as 8-byte placeholders (`\0asm` followed by
@@ -188,7 +192,8 @@ The run, in order:
    in its order, `:rootping` included, and `conf:slow` as `wall_ms=300` without `fuel`. Any answer but `201`
    stops the harness. The list in `harness.ts` is a copy of `setup()` and moves with a bump.
 5. The binary is spawned asynchronously, because the server shares the process and a synchronous spawn would
-   starve it, as `restact-conformance --profile core`. Its environment is built from scratch: `PATH`,
+   starve it, as `restact-conformance --profile core`; it is killed after 5 minutes, so a hung check fails the run
+   before the job's timeout. Its environment is built from scratch: `PATH`,
    `RESTACT_BASE_URL=http://127.0.0.1:<port>/restact`, `RESTACT_CONFORMANCE_NO_SETUP=1`,
    `RESTACT_CONFORMANCE_TIMING=1`, the five tokens, the four fixture variables, and
    `RESTACT_CONFORMANCE_REQUIRE_FEATURES` set to the features the core advertises with the pool and a writable
@@ -196,9 +201,10 @@ The run, in order:
    `object-policy`, `query-input`, `source-languages`, `typed-values` and `verb-reference-deployment`. A server
    that lost one of them then fails its checks instead of skipping them. Nothing else of the caller's environment
    reaches the binary, `RESTACT_CONFORMANCE_ONLY` and `RESTACT_CONFORMANCE_NORMALIZED_PATHS` in particular. Its
-   output is printed as it comes.
+   stdout and stderr are printed as they come.
 6. Results: the binary prints a table and nothing machine-readable (stackumi/restactd#1447). The parser
-   strips ANSI escapes, reads each line matching `^ +(PASS|FAIL|SKIP|WARN) (\S+) ` and the summary line
+   reads stdout only (stderr is shown, not parsed), strips ANSI escapes, reads each line matching
+   `^ +(PASS|FAIL|SKIP|WARN) (\S+) ` and the summary line
    `N passed, N failed, N warned, N skipped`.
 7. The judge fails the run, naming every problem at once, when:
    - the binary exits other than 0 or 1, or on a signal;
@@ -206,6 +212,9 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (62 at the pin). Fewer means a passing
+     check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
+     count moves with the list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
      the server.
 
@@ -283,31 +292,37 @@ answer and the checks wait on restactd rather than the core copying the referenc
 
 ### The CI job
 
-- A separate job, `conformance`, in `ci.yml`, running beside `ci`. A conformance red then does not hide the unit
+- Separate jobs in `ci.yml`, running beside `ci`: `restactd-source`, which fetches the source with the token, and
+  `conformance`, which builds and runs. A conformance red then does not hide the unit
   tests' results, and the stopgap's Rust build does not lengthen `ci`. It costs one or two billed minutes for the
   repeated checkout, Node setup and `pnpm install`.
 - Triggers, concurrency, `permissions: contents: read` and `cache-mode: none` are the workflow's, unchanged.
-- `runs-on: ubuntu-latest`, `timeout-minutes: 10`.
+- `runs-on: ubuntu-latest` for both; `timeout-minutes` 5 for `restactd-source` and 15 for `conformance`, so the
+  harness's 5-minute limit on the binary ends a hung check first.
 - Node from `mise.toml` only (22.23.4). The run checks protocol behaviour; the Node 22 and 24 split stays with
   the unit tests (ADR 0001).
 - A fork PR has no secret, so the restactd checkout fails and the job fails closed.
 - GitHub passes no Actions secret to a run Dependabot triggers, so the restactd checkout fails on Dependabot PRs
   unless the token is also stored as a Dependabot secret. It is stored as both (Nathan, 2026-11-12); it reaches
-  only the checkout step.
+  only the `restactd-source` job.
 - Locally, a developer builds the binary in a restactd checkout at `RESTACTD_REF` and runs
   `RESTACTD_DIR=/abs/path/to/restactd pnpm conformance`.
 
 ### Threat model
 
-- The read token reaches one step and is not persisted, so `pnpm install` lifecycle scripts, cargo build scripts,
-  the harness and the binary all run without it. It reads restactd and writes nowhere.
+- Only the `restactd-source` job holds the read token, and it runs nothing but GitHub's checkout and upload actions.
+  `pnpm install` lifecycle scripts, cargo build scripts, the harness and the binary run in `conformance`, a job on
+  another runner that never references the secret, so they cannot recover it from memory. The token reads
+  restactd and writes nowhere.
 - `cargo build` runs the build scripts of the 46 crates restactd's lockfile pins, on an ephemeral runner with no
   secret in its environment. A malicious restactd commit reaches CI only through a reviewed bump of `RESTACTD_REF`.
   A commit id names the source as exactly as a sha256 names an asset, but the bytes are built here rather than
   the ones restactd tested, the cost the Decision above accepts until the release.
-- A Dependabot bump of `actions/checkout` runs the checkout step with the token before anyone reviews it, once
-  the 3-day cooldown has passed. The token reads restactd and writes nowhere, so the exposure is read access to a
-  private repository for a reviewed-later action version.
+- A Dependabot bump of `actions/checkout` or `actions/upload-artifact` runs in `restactd-source` with the token
+  before anyone reviews it, once the 3-day cooldown has passed. The token reads restactd and writes nowhere, so the
+  exposure is read access to a private repository for a reviewed-later action version. The artifact holds restactd's
+  source for one day and is readable by anyone who can read this repository's Actions runs, the same people who can
+  read the logs.
 - The binary deploys JavaScript verbs of its own through the core. They run on the pool with the authority of the
   token that called them and no environment, files or network (ADR 0001, ADR 0003), like any untrusted verb. Its
   requests and object values reach only the core, which treats them as any caller's, so a hostile check gains no
@@ -338,10 +353,14 @@ answer and the checks wait on restactd rather than the core copying the referenc
 
 Revisit when, besides the list above:
 
-- stackumi/restactd#1445 (a nightly prerelease) or #485 ships: #59 switches the job. The checkout and build give
-  way to the pinned asset and its sha256, `RESTACTD_DIR` to `RESTACT_CONFORMANCE_BIN`, and the placeholders are deleted.
+- stackumi/restactd#1445 (a nightly prerelease) or stackumi/restactd#485 ships: #59 switches the job. The checkout
+  and build give way to the pinned asset and its sha256, `RESTACTD_DIR` to `RESTACT_CONFORMANCE_BIN`, and the
+  placeholders are deleted.
 - stackumi/restactd#1446 is fixed: bump `RESTACTD_REF` and drop its entries.
 - The binary prints JSON: parse it instead of the table.
+- `CORE/LIM-02` leaves the WARN list when #17 closes.
+- This repository becomes public: the `restactd-source` artifact would then expose restactd's source to anyone for a
+  day. Drop the artifact hand-off with the token, as above.
 
 ### Tests for the harness
 
@@ -387,17 +406,30 @@ Server and ports, on the real pool:
     `grow 100` is `422` `script-error`, the reason `CORE/LIM-01` is listed; `conf:fan` with
     `fanout conf:other 40` is `508`. These are the inputs the checks send.
 
+Pass count and `main.ts`, run against a stand-in binary (a shell script at the path the harness expects):
+
+18. The judge fails a run whose PASS count is below or above `EXPECTED_PASSES`, and a pinned run with one PASS turned
+    into a SKIP.
+19. `main.ts` exits 0 on the pinned table and non-zero when the run has problems, the binary cannot be spawned or the
+    table arrives on stderr; it passes the binary's stderr through, leaves its temporary directory empty, and exits 2
+    with a message, no stack, for a `RESTACTD_DIR` without the binary. The five spawned runs cost a process each;
+    running them in-process is not worth the rework.
+
 ### Command sequence
 
 Scripts: the root `package.json` gets `"conformance": "pnpm --filter @restact/hono conformance"`, and
 `packages/hono` gets `"conformance": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts"`.
 
-The `conformance` job runs, with `RESTACTD_REF` in its `env` (the step layout is illustrative; the commands are
-exact):
+`RESTACTD_REF` is in the workflow `env`. The `restactd-source` job (`permissions: contents: read`, 5 minutes) runs
+`actions/checkout` with `repository: stackumi/restactd`, `ref: ${{ env.RESTACTD_REF }}`,
+`token: ${{ secrets.RESTACTD_READ_TOKEN }}`, `path: restactd` and `persist-credentials: false`, then
+`actions/upload-artifact` of `restactd` without `.git` (hidden files kept, `retention-days: 1`), both pinned by SHA,
+and nothing else.
+
+The `conformance` job, `needs: restactd-source`, runs (the step layout is illustrative; the commands are exact):
 
 1. `actions/checkout` of this repository, pinned as in `ci`, with `persist-credentials: false`.
-2. `actions/checkout` with `repository: stackumi/restactd`, `ref: ${{ env.RESTACTD_REF }}`,
-   `token: ${{ secrets.RESTACTD_READ_TOKEN }}`, `path: restactd` and `persist-credentials: false`.
+2. `actions/download-artifact` of `restactd-source` into `restactd`.
 3. In `restactd`: `rustup toolchain install --profile minimal --no-self-update`, then
    `cargo build --locked -p restact-conformance`.
 4. `pnpm/action-setup` and `actions/setup-node` with `node-version-file: mise.toml` and

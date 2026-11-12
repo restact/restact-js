@@ -150,7 +150,7 @@ The verb registry:
      grammar, malformed declarations or code, a parameter the core does not support, a read-only
      VerbStore's `405`, and an anonymous caller's `401` (ADR 0006).
   2. One `get` of the definition there, for its owner, policy and version. A store failure is `503`. The object
-     at the verb's path is not read: under `implicit` binding a verb does not depend on it (draft l.1944), so
+     at the verb's path is not read: under `implicit` binding a verb does not depend on it (draft l.322-327, l.1944), so
      the non-reader rule for verbs the server ties to an object (l.866) does not apply, and a refused caller
      gets the verb policy's answer whether or not an object is stored there (Nathan, 2026-11-10).
   3. The authority decision against what step 2 read. With no definition there, a deploy or `PUT …:verb/code`

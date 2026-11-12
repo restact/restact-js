@@ -585,7 +585,7 @@ describe("code uploads in another charset are refused as the data plane refuses 
   });
 });
 
-describe("POST /v1/modules: an oversize code upload is 413 after authority (draft l.893-897)", () => {
+describe("POST /v1/modules: an oversize code upload is 413 after authority", () => {
   const big = "x".repeat(200);
   it("the deployer gets 413 and nothing is stored", async () => {
     const r = rig({ maxObjectBytes: 64 });
@@ -596,7 +596,7 @@ describe("POST /v1/modules: an oversize code upload is 413 after authority (draf
     );
     assert.deepEqual(await stored(r), []);
   });
-  it("a non-reader of the object gets the answer of the same oversize replacement with no object stored (draft l.890-897)", async () => {
+  it("a stranger's oversize replacement is answered alike with or without an object at the path (draft l.322-327, l.1944)", async () => {
     const mk = async (withObject: boolean) => {
       const r = rig({ maxObjectBytes: 64 });
       await deploy(r, ROUTE, { as: "alice" }); // the verb exists first
@@ -636,11 +636,11 @@ describe("POST /v1/modules: produces is a single type/subtype (draft l.969)", ()
 
 // The data plane refuses a body that is not UTF-8 as 400 invalid-input; code is text, so the same.
 describe("code that is not valid UTF-8 is refused 400 under text/javascript", () => {
-  const raw = (r: ReturnType<typeof rig>, method: string, path: string) =>
+  const raw = (r: ReturnType<typeof rig>, method: string, path: string, as = "alice") =>
     r.core.fetch(
       new Request(`http://localhost${BASE}/v1${path}`, {
         method,
-        headers: { "x-as": "alice", "content-type": JS },
+        headers: { "x-as": as, "content-type": JS },
         body: new Uint8Array([0xff, 0xfe, 0xfd]),
       }),
       {},
@@ -656,6 +656,15 @@ describe("code that is not valid UTF-8 is refused 400 under text/javascript", ()
     const r = rig();
     await deploy(r, ROUTE, { as: "alice" });
     await assertProblem(await raw(r, "PUT", `${VERB}/code`), 400, "invalid-input");
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
+  });
+  // ADR 0005 step 1: malformed code is refused before any store call, as the data plane refuses its body.
+  it("a stranger's non-UTF-8 replacement is 400 before authority, on both routes", async () => {
+    const r = rig();
+    await deploy(r, ROUTE, { as: "alice" });
+    const q = `/modules?verb=${encodeURIComponent(ROUTE)}&kind=action`;
+    await assertProblem(await raw(r, "POST", q, "bob"), 400, "invalid-input");
+    await assertProblem(await raw(r, "PUT", `${VERB}/code`, "bob"), 400, "invalid-input");
     assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
   });
 });

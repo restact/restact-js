@@ -181,7 +181,7 @@ Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 | `meta`   | `GET`                  | the verb's discovery entry and its owner                                                      |
 
 `GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the verb's path,
-because verbs bind `implicit`ly: a refused caller gets `403` whether or not an object is stored there. An unparseable stored verb policy is `503`. Invoking a verb is not served yet. A registry
+because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` whether or not an object is stored there. An unparseable stored verb policy is `503`. Invoking a verb is not served yet. A registry
 without `put` and `delete` is read-only: writes are `405` with `Allow`.
 
 ## Stores

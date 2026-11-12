@@ -27,9 +27,9 @@ async function deployed(over: Parameters<typeof rig>[0] = {}) {
   return r;
 }
 
-describe("a 404 at a verb path is private and varies on identity (draft l.866-875)", () => {
-  // Each of these is a 404 on an empty registry. The answer can depend on the caller once verbs are
-  // routed, so a shared cache must not replay one caller's to another.
+describe("a 404 at a verb path is private and varies on identity", () => {
+  // Each of these is a 404 on an empty registry. Verb answers depend on the caller (a verb's policy can admit one
+  // caller and refuse another), so a shared cache must not replay one caller's to another.
   const probes: [string, string, unknown?][] = [
     ["GET", "/pets/fido:noise"],
     ["GET", "/pets/fido:noise/code"],
@@ -412,7 +412,7 @@ describe("verb-property authority is read from the current policy, not a cache",
 // Draft l.1944: under implicit binding a verb does not depend on the object at its path, so l.866's rule for
 // verbs "the server ties to the object" does not reach it. A refused caller gets the verb policy's answer, the
 // same with or without an object there, and so learns nothing about the object.
-describe("a refused verb act is answered the same whatever the object at its path (draft l.1944)", () => {
+describe("a refused verb act is answered the same whatever the object at its path (draft l.322-327, l.1944)", () => {
   const OBJ = "/animals/dogs/fido";
   const opts = { identityFields: ["cookie"] };
 
@@ -445,7 +445,7 @@ describe("a refused verb act is answered the same whatever the object at its pat
 });
 
 // Draft l.1944: an authorized verb act proceeds whatever the object at the verb's path.
-describe("an authorized verb act proceeds though the caller may not read the object (draft l.1944)", () => {
+describe("an authorized verb act proceeds though the caller may not read the object (draft l.322-327, l.1944)", () => {
   const hidden = { owner: "bob", policy: { read: ["owner"] } };
   const acts: [string, (r: Rig, who: string) => Promise<Response>][] = [
     ["PUT code", (r, who) => putCode(r, "/notes:sum", { as: who, src: SRC2 })],
@@ -580,7 +580,7 @@ describe("verb routes fail closed on a failing store or an unparseable policy", 
     await assertProblem(res, 503, "unavailable");
   });
 
-  it("verb writes never read the object store (draft l.1944)", async () => {
+  it("verb writes never read the object store (draft l.322-327, l.1944)", async () => {
     let down = false;
     const r = rig({
       objects: (o: ObjectStore) => ({
@@ -598,7 +598,7 @@ describe("verb routes fail closed on a failing store or an unparseable policy", 
 
 // Draft l.1944: creating a verb needs no object authority under implicit binding, so a new verb on a hidden
 // object's path is created as on a free path.
-describe("a new verb on a hidden object's path is created as on a free path (draft l.1944)", () => {
+describe("a new verb on a hidden object's path is created as on a free path (draft l.322-327, l.1944)", () => {
   const hiddenObj = { owner: "bob", policy: { read: ["owner"] } };
   const opts = { identityFields: ["cookie"] };
   const creates: [string, (r: Rig, who: string, src?: string) => Promise<Response>][] = [

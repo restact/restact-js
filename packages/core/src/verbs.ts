@@ -107,7 +107,7 @@ function parseRoute(raw: string): { pattern: string; name: string } | undefined 
   return { pattern, name };
 }
 
-// Source is stored and served as UTF-8, so bytes that do not decode are refused, as the data plane refuses them.
+// Source is stored and served as UTF-8, so bytes that do not decode are refused, before authority, as the data plane refuses them.
 const isUtf8 = (b: Uint8Array) => {
   try {
     new TextDecoder("utf-8", { fatal: true }).decode(b);
@@ -143,13 +143,12 @@ const allowFor = (ctx: VerbsCtx, methods: readonly string[]) =>
 // decides it.
 function register(
   ctx: VerbsCtx,
-  p: Principal,
   pattern: string,
   name: string,
   decide: (cur: VerbRecord | undefined) => Decision,
 ): Promise<Response> {
   return retrying(async () => {
-    // Under implicit binding a verb act does not depend on the object at its path (draft l.1944).
+    // Under implicit binding a verb act does not depend on the object at its path (draft l.322-327, l.1944).
     let cur: VerbRecord | undefined;
     try {
       cur = await ctx.verbs.get(pattern, name);
@@ -254,7 +253,8 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   }
 
   const code = await readBytes(req, ctx.maxBytes);
-  return register(ctx, p, route.pattern, route.name, (cur) => {
+  if (code !== null && !isUtf8(code)) return badSource();
+  return register(ctx, route.pattern, route.name, (cur) => {
     let policy: ObjectPolicy | undefined;
     if (!cur) {
       if (exec) policy = { execute: exec };
@@ -268,7 +268,6 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       policy = exec ? { ...cur.policy, execute: exec } : cur.policy;
     }
     if (code === null) return problem(413, "payload-too-large");
-    if (!isUtf8(code)) return badSource();
     const rec: Rec = {
       pattern: route.pattern,
       name: route.name,
@@ -310,7 +309,7 @@ export async function serveVerb(
   if (anon) return anon;
 
   if (prop === "code" && m === "DELETE") {
-    return register(ctx, p, r.pattern, r.name, (cur) => {
+    return register(ctx, r.pattern, r.name, (cur) => {
       if (!cur) return notFound(ctx);
       if (!parseVerbStored(cur.policy)) return unavailable();
       // A write-grantee that could delete could re-create the route as its owner (§security, verb seizure).
@@ -323,14 +322,14 @@ export async function serveVerb(
     const lang = languageOf(req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
     const code = await readBytes(req, ctx.maxBytes);
-    return register(ctx, p, r.pattern, r.name, (cur) => {
+    if (code !== null && !isUtf8(code)) return badSource();
+    return register(ctx, r.pattern, r.name, (cur) => {
       if (cur) {
         const rules = parseVerbStored(cur.policy);
         if (!rules) return unavailable();
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
       if (code === null) return problem(413, "payload-too-large");
-      if (!isUtf8(code)) return badSource();
       const rec: Rec = cur
         ? replaced(cur, { lang, code })
         : {
@@ -363,7 +362,7 @@ export async function serveVerb(
     owner = o as string | undefined;
     patch = written;
   }
-  return register(ctx, p, r.pattern, r.name, (cur) => {
+  return register(ctx, r.pattern, r.name, (cur) => {
     if (!cur) return notFound(ctx);
     if (!parseVerbStored(cur.policy)) return unavailable();
     // Manage is the owner alone, and ownership is fixed: restating it is allowed, changing it is not.

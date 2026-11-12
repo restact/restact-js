@@ -1,6 +1,6 @@
 # 0010. Composition
 
-Status: Proposed, 2026-11-12, for #32 (task T5). N3 and N4 wait on Nathan (under "Open").
+Status: Accepted, 2026-11-12, for #32 (task T5). Rulings N3 and N4: Nathan, 2026-11-12.
 
 ## Context
 
@@ -40,7 +40,7 @@ object value and a request are untrusted; host code is trusted.
   edge of an action takes the kind of the definition its route resolves to at deploy (ADR 0009 section 1, over one
   `verbs.list()`), and `action` when none resolves. A function with an edge that resolves to a deployed action is
   refused `400` `invalid-call-graph` naming `calls`, deploying nothing (the SHOULD of l.1223-1225). A store failure is
-  `503`. These run after every other `400`, `415` and `501` of the deploy and before the write. N3 is open on this.
+  `503`. These run after every other `400`, `415` and `501` of the deploy and before the write (ruling N3).
 - The edges are stored in the declarations as `callGraph: [{ "verb": "<route>", "kind": "function" | "action" }]`,
   sorted by `verb`, the companion schema's `callEdge` shape. Discovery and `meta` already serve the declarations, so
   the graph is inspectable (l.951, l.1182-1184, l.1803). The member is absent when no edge is declared. A replacement of
@@ -164,7 +164,9 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 - With it: `calls` is recognised, `requires=composition` deploys, and each verb with edges shows `callGraph`.
 - Still not advertised: `compose-patterns`, `verb-not-deployed`, `runs-as-owner`. No member is added to
   `defaultCapabilities` or a verb's `capabilities`.
-- `compose=deny` stays unrecognised (`400`); N4 is open on this.
+- `compose=deny` is accepted on every driver (ruling N4). It withholds the compose import: every compose call the verb
+  makes is `403` `forbidden`, checked before the declared edge. The only value is
+  `deny`; any other value is `400` naming `compose` (restactd).
 
 ### 8. Where the changes land
 
@@ -239,20 +241,17 @@ tested (#11).
 Revisit when the conditions of section 6 hold, when `compose-patterns`, `verb-not-deployed` or `runs-as-owner` are
 taken up, or when the spec answers the question below.
 
-## Open for Nathan
+## Rulings
 
-- N3. An edge's kind is recorded at deploy and enforced at run time (section 1), where restactd resolves it at every
-  read and enforces only that a function never calls an action. They differ only when an action's callee changes
-  from function to action: restact-js refuses that call `403` until the action is redeployed, and restactd runs it.
-  Recommendation: record at deploy, since it is the reading of l.1219-1221 that makes "declared as an action call"
-  bind, and it costs one store read per deploy instead of one per `meta` read.
-- N4. `compose=deny`, the reference profile's grant flag (l.954), stays unrecognised (`400`). In T5 a verb with no
-  edges cannot compose, so `calls` is the grant; restactd accepts the flag and answers a withheld call `403`
-  `forbidden`. Recommendation: leave it out of T5, and open an issue if a host needs restactd's deploy URLs to work
-  unchanged.
+- N3 (Nathan, 2026-11-12). An edge's kind is recorded at deploy and enforced at run time (section 1). restactd
+  resolves it at every read and enforces only that a function never calls an action. They differ only when an
+  action's callee changes from function to action: restact-js refuses that call `403` until the action is redeployed,
+  and restactd runs it. This is the reading of l.1219-1221 that makes "declared as an action call" bind.
+- N4 (Nathan, 2026-11-12). `compose=deny`, the reference profile's grant flag (l.954), is accepted (section 7), so a
+  deploy URL that works on restactd works here (l.950).
 
-Spec question for stackumi/restact: the reference profile names `calls` (l.953) but gives no grammar, and rule 5
-requires a call to an action to be "declared as an action call" (l.1220-1221), which a list of routes cannot say.
+Spec question, filed as stackumi/restact#128: the reference profile names `calls` (l.953) but gives no grammar, and
+rule 5 requires a call to an action to be "declared as an action call" (l.1220-1221), which a list of routes cannot say.
 restactd reads `calls` as a comma-separated list of routes and resolves each edge's kind at read time. Proposed text:
 "`calls` is a comma-separated list of the concrete routes the verb may compose, in the form a composed call names
 them; an empty value declares none. A server records each edge's kind when the verb is deployed: every edge of a
@@ -361,6 +360,9 @@ In process:
   `composition`.
 
 Discovery and features:
+- stub: `compose=deny` deploys on the pool and in process; `compose=Deny`, `compose=false` and `compose=` are `400`
+  naming `compose` (l.954, restactd).
+- stub: a verb deployed with `calls=b:v&compose=deny` calling `b:v` is `403` `forbidden` and `b:v` never runs (l.954).
 
 - stub with `asyncImports` and `preempts` true: `composition` is listed, and `compose-patterns`, `verb-not-deployed`
   and `runs-as-owner` are not; `requires=composition` deploys.

@@ -255,6 +255,11 @@ describe("a deploy's produces is one media type and a legal header value (l.969,
     await refused(rig(), `produces=${encodeURIComponent('text/plain;a="x\ry"')}`);
     await refused(rig(), `produces=${encodeURIComponent('text/plain;a="x\u0000y"')}`);
   });
+  // RFC 9110 section 5.5: only tab is a legal control character in a field value; DEL is not.
+  it("refuses \\x01 and DEL in a quoted parameter", async () => {
+    await refused(rig(), `produces=${encodeURIComponent('text/plain;a="x\u0001y"')}`);
+    await refused(rig(), `produces=${encodeURIComponent('text/plain;a="x\u007fy"')}`);
+  });
   it("accepts one type with a parameter, so the refusals above are about the value", async () => {
     const r = rig();
     assert.equal(

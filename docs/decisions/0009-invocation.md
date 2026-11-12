@@ -1,6 +1,6 @@
 # 0009. Invocation
 
-Status: Proposed, 2026-11-11, for #31 (task T4). Two choices wait on Nathan (under "Open").
+Status: Proposed, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-12 (under "Rulings").
 
 ## Context
 
@@ -57,7 +57,7 @@ trusted.
 - A `GET` or `HEAD` carries content when `Content-Length` is present and not `0`, or `Transfer-Encoding` is present.
   The Fetch standard forbids a body on a `GET` or `HEAD` `Request`, so the core never sees the content itself. With
   `?input=` such a request is refused `400` (l.693-695). Without it the request is refused `400` too, with a detail
-  that names `?input=` (Open, N2): the core cannot read the content, and running without it would discard input the
+  that names `?input=` (N2): the core cannot read the content, and running without it would discard input the
   client sent (l.696-697). An HTTP/2 or HTTP/3 request with DATA frames and neither field is not detected.
 - An action's input is the request body. A `POST` whose query has an `input` parameter is refused `400` naming it;
   the draft is silent, and the refusal keeps a client's input from being dropped. A `POST` to an action with
@@ -115,7 +115,7 @@ trusted.
 - Memory: the runner's 24 MiB QuickJS heap is the memory limit on every call (l.1158), and the runner takes no
   memory option. A deploy with `mem_mb` of 24 or more stores `maxMemoryBytes: 25165824`, clamped as `wall_ms` is. A
   `mem_mb` below 24 asks for a limit the core cannot enforce and is refused `501` (`unsupported-feature`) naming the
-  parameter, deploying nothing, as l.980-984 refuses an unenforceable `fuel` (Open, N1). Heap exhaustion surfaces as
+  parameter, deploying nothing, as l.980-984 refuses an unenforceable `fuel` (N1). Heap exhaustion surfaces as
   `script-error` until restactd#1239 is re-pinned (E4 in the plan).
 - Input: 12 MiB, the runner's `MAX_INPUT_BYTES`, for a body or an `input` value. Larger is `413`
   (`payload-too-large`) before the run. A URL is also bounded by the platform's request-line limit (16 KiB on Node).
@@ -261,18 +261,17 @@ Only Node is tested; #11 tracks the others.
   and refuses a `produces` that is not a legal header value.
 - Each function call hashes its output once for the entity tag.
 - Expected reds in T6, beside E3 (#27): `CORE/LIM-01` (heap exhaustion is `422`, E4, restactd#1239); `CORE/LIM-02`
-  (a SHOULD, warns: the tick cap outlasts every wall limit); and, if N2 stands, every core check that sends a
+  (a SHOULD, warns: the tick cap outlasts every wall limit); and, under N2, every core check that sends a
   function's input as `GET` content: `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and `CORE/RES-05`.
 
-Open:
+Rulings (Nathan, 2026-11-12):
 
-- N1, needs Nathan: `mem_mb` below 24. Recommended: refuse `501` as above, and ask restactd for a per-call heap cap
-  in the run frame, after which the core honours lower values. Cost: such a deploy fails until then; nothing in the
-  conformance suite sets `mem_mb`.
-- N2, needs Nathan: a function's input sent as `GET` content. Recommended: refuse `400` as above, and ask restactd to
-  move the four checks to `?input=`, the form l.689-691 requires (content is a MAY, l.691). Cost: four core checks
-  red until the suite changes, and clients that send `GET` content are refused. The alternative is the seam change
-  above, paid in adapter code and a runtime-dependent answer.
+- N1: `mem_mb` below 24 is refused `501` naming the parameter, as above; restactd is asked for a per-call heap cap
+  in the run frame, after which the core honours lower values. Nothing in the conformance suite sets `mem_mb`.
+- N2: a function's input sent as `GET` content is refused `400` naming `?input=`, the form l.689-691 requires
+  (content is a MAY, l.691). restactd is asked to move `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and
+  `CORE/RES-05` to `?input=`; they stay red until it does. The answer is the same on every runtime, which the seam
+  change above could not give.
 
 Revisit when restactd#1239 or a per-call heap cap is re-pinned, the conformance checks send `?input=`, or #27 adds
 `application/wasm`.

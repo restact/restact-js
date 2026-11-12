@@ -30,7 +30,7 @@ describe("restact(core) on @hono/node-server", () => {
     assert.equal(((await got.json()) as { name?: string }).name, "Fido");
   });
 
-  // l.ADR 0004 "Base path": a request outside the base is the core's 404, not the host's.
+  // ADR 0004 "Base path": a request outside the base is the core's 404, not the host's.
   it("a path outside the base is the core's 404 problem+json when mounted on *", async () => {
     const all = rig("all");
     const s = await listen(all.app);
@@ -106,14 +106,32 @@ describe("restact(core) on @hono/node-server", () => {
     });
   }
 
-  it("a valid host:port passes", async () => {
-    const res = await raw(srv.port, [
-      `GET ${BASE}/.well-known/restact HTTP/1.1`,
-      `Host: 127.0.0.1:${srv.port}`,
-      "Connection: close",
-    ]);
-    assert.equal(res.status, 200, res.head);
-  });
+  for (const h of ["127.0.0.1:PORT", "[::1]:PORT"]) {
+    it(`a valid Host ${h} passes`, async () => {
+      const res = await raw(srv.port, [
+        `GET ${BASE}/.well-known/restact HTTP/1.1`,
+        `Host: ${h.replace("PORT", String(srv.port))}`,
+        "Connection: close",
+      ]);
+      assert.equal(res.status, 200, res.head);
+    });
+  }
+
+  // @hono/node-server's fast path puts these into request.url unparsed, where URL parsing fails: the core's 400
+  // Problem Details, never a 500 (RFC 9112 §3.2, draft l.1656).
+  for (const h of ["1.2.3.999", "xn--zz", "a.0x", "127.0.0.1.999"]) {
+    it(`a Host ${JSON.stringify(h)} the URL parser refuses is 400 invalid-input and never authenticates`, async () => {
+      const calls = r.hosts.length;
+      const res = await raw(srv.port, [
+        `GET ${BASE}/.well-known/restact HTTP/1.1`,
+        `Host: ${h}`,
+        "Connection: close",
+      ]);
+      assert.equal(res.status, 400, res.head);
+      assert.equal(problemCode(res.body), "invalid-input", res.body);
+      assert.equal(r.hosts.length, calls, "the principal provider was not consulted");
+    });
+  }
 
   // ADR 0004 "Request bodies": the adapter leaves c.req.raw's body unread and the verb gets the bytes sent.
   it("a body reaches a deployed verb byte for byte, non-UTF-8 included, and the output comes back unchanged", async () => {

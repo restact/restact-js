@@ -10,13 +10,12 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts"
   },
-  "dependencies": {
-    "@restact/core": "workspace:*"
-  },
   "peerDependencies": {
+    "@restact/core": "workspace:*",
     "hono": "^4.13.14"
   },
   "devDependencies": {
+    "@restact/core": "workspace:*",
     "@hono/node-server": "2.1.5",
     "hono": "4.13.14"
   },

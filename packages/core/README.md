@@ -77,7 +77,8 @@ authenticates. The default is `localhost`, `127.0.0.1` and `[::1]`. Entries are 
 an IP literal, an IPv6 literal in brackets and compressed, with no port, scheme, path, userinfo or wildcard. The port of
 the request is ignored, and matching is exact: there is no suffix match and no trailing-dot stripping. `hosts: ["*"]`
 turns the check off, and must stand alone. `createCore` throws on an entry it cannot hold to this form, and when
-`hosts` is not a non-empty array.
+`hosts` is not a non-empty array. A request whose URL does not parse, which a runtime can hand over from a `Host` it
+did not validate, is `400` (`invalid-input`) before any of this.
 
 ## Cross-site requests
 

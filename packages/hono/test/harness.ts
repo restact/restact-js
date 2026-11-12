@@ -56,7 +56,7 @@ export function rig(mount: "base" | "all" = "base") {
     },
   };
   const app = new Hono();
-  app.all(mount === "base" ? `${BASE}/*` : "*", restact(core as Core<never>));
+  app.all(mount === "base" ? `${BASE}/*` : "*", restact(core));
   return { app, real, fetched, hosts };
 }
 

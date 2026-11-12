@@ -223,7 +223,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   async function serve(request: Request, host: H, target: string | null): Promise<Response> {
     {
-      const url = new URL(request.url);
+      // A runtime may hand over a url it never parsed, from a Host the URL parser refuses (RFC 9112 §3.2).
+      const url = URL.parse(request.url);
+      if (!url) return problem(400, "invalid-input");
       // Before anything else reads the request: a rebinding page presents a name we do not own.
       if (hosts && !hosts.has(url.hostname)) return problem(403, "forbidden");
       // URL parsing removed dot segments from request.url; only the raw target still shows them (§grammar).

@@ -45,6 +45,8 @@ describe("restact(core) through app.request(), no Node server", () => {
     "[::1",
     "localhost:abc",
     "",
+    "[zz]",
+    "a%zz",
   ]) {
     it(`refuses the Host header ${JSON.stringify(h)}, not one uri-host [ ":" port ], 400 invalid-input`, async () => {
       const r = rig();
@@ -52,15 +54,24 @@ describe("restact(core) through app.request(), no Node server", () => {
         headers: { host: h },
       });
       assert.equal(res.status, 400);
-      assert.equal(((await res.json()) as { restact_code?: string }).restact_code, "invalid-input");
+      // Error responses MUST use Problem Details (draft l.1656).
+      assert.match(res.headers.get("content-type") ?? "", /^application\/problem\+json/);
+      assert.deepEqual(await res.json(), {
+        type: "about:blank",
+        title: "Invalid input",
+        status: 400,
+        restact_code: "invalid-input",
+      });
       assert.equal(r.hosts.length, 0, "the principal provider was not consulted");
     });
   }
 
-  it("a valid host:port passes", async () => {
-    const res = await rig().app.request(`http://localhost${BASE}/.well-known/restact`, {
-      headers: { host: "localhost:8080" },
+  for (const h of ["localhost:8080", "[::1]:8080", "[::1]"]) {
+    it(`a valid Host ${h} passes`, async () => {
+      const res = await rig().app.request(`http://localhost${BASE}/.well-known/restact`, {
+        headers: { host: h },
+      });
+      assert.equal(res.status, 200);
     });
-    assert.equal(res.status, 200);
-  });
+  }
 });

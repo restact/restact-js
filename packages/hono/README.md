@@ -8,7 +8,8 @@ import { Hono } from "hono";
 import { createCore, memoryStore } from "@restact/core";
 import { restact } from "@restact/hono";
 
-const core = createCore({ basePath: "/restact", store: memoryStore(), runner, principal });
+const { objects, verbs, artifacts } = memoryStore();
+const core = createCore({ basePath: "/restact", runner, objects, verbs, artifacts, principal });
 const app = new Hono();
 // Mounted at the base the core was given; a path outside it is the core's 404.
 app.all("/restact/*", restact(core));
@@ -16,7 +17,7 @@ app.all("/restact/*", restact(core));
 
 ## Mount rule
 
-Mount the handler at the core's `basePath`, with `app.all(`${basePath}/*`, ...)`. The core removes the base path
+Mount the handler at the core's `basePath`, with ``app.all(`${basePath}/*`, handler)``. The core removes the base path
 itself and answers `404` for a path outside it, so a handler mounted at `*` is safe but answers every path.
 
 ## Host and target
@@ -27,7 +28,8 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
 - `core.fetch` receives `c.req.raw` unread, the Hono context as `host`, and the raw request target as `target`.
   `@hono/node-server` gives the target (its incoming `url`), so the core sees dot segments that URL parsing removes.
   Other runtimes have none and pass `null`.
-- `@hono/node-server` answers an empty `400` for a single malformed `Host` before the adapter runs.
+- `@hono/node-server` answers an empty `400` for a single malformed `Host` before the adapter runs. A `Host` it lets
+  through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
 
 ## Runtimes
 

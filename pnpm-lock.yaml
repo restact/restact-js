@@ -187,14 +187,13 @@ importers:
         version: link:../runner
 
   packages/hono:
-    dependencies:
-      '@restact/core':
-        specifier: workspace:*
-        version: link:../core
     devDependencies:
       '@hono/node-server':
         specifier: 2.1.5
         version: 2.1.5(hono@4.13.14)
+      '@restact/core':
+        specifier: workspace:*
+        version: link:../core
       hono:
         specifier: 4.13.14
         version: 4.13.14

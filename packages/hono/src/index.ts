@@ -2,7 +2,8 @@ import type { Core } from "@restact/core";
 import type { Context } from "hono";
 
 // RFC 9112 §3.2: Host is one uri-host [ ":" port ]. The core does not export its Problem Details builder.
-const HOST = /^(?:\[[0-9A-Za-z:.\-_~!$&'()*+,;=]+\]|[A-Za-z0-9\-._~!$&'()*+,;=%]+)(?::[0-9]*)?$/;
+const HOST =
+  /^(?:\[(?:[0-9A-Fa-f:.]+|v[0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+)\]|(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})+)(?::[0-9]*)?$/;
 
 const invalidHost = () =>
   new Response(
@@ -19,7 +20,8 @@ const invalidHost = () =>
 export function restact(core: Core<Context>): (c: Context) => Promise<Response> {
   return (c) => {
     const host = c.req.raw.headers.get("host");
-    // A null Host (runtimes that derive it from the URL) passes; a present but malformed one is refused before the principal.
+    // No Host field (app.request(), HTTP/2) passes to the core; a present but malformed one is refused before the
+    // principal.
     if (host !== null && !HOST.test(host)) return Promise.resolve(invalidHost());
     // @hono/node-server's raw request target; other runtimes have none.
     const target = (c.env as { incoming?: { url?: unknown } } | undefined)?.incoming?.url;

@@ -1,3 +1,4 @@
+import { resolve, serveInvoke, tagged } from "./invoke.ts";
 import { parseObject } from "./json.ts";
 import {
   isJsonType,
@@ -9,18 +10,46 @@ import {
   refuseAnon,
   retrying,
   unavailable,
+  utf8,
   utf8Only,
 } from "./objects.ts";
 import type { ObjectRoute } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
-import type { Json, ObjectPolicy, Principal, VerbHeader, VerbRecord, VerbStore } from "./types.ts";
+import type {
+  Json,
+  ObjectPolicy,
+  Principal,
+  VerbHeader,
+  VerbLog,
+  VerbLogEntry,
+  VerbRecord,
+  VerbStore,
+} from "./types.ts";
+
+export type Runner = {
+  invoke(
+    source: string,
+    input: Uint8Array,
+    opts: {
+      deadlineMs: number;
+      imports?: unknown;
+      onLog?: (e: VerbLogEntry) => void;
+    },
+  ): Promise<
+    | { ok: true; value: Uint8Array }
+    | { ok: false; error: { code: string; message: string; minted: boolean } }
+  >;
+};
 
 export type VerbsCtx = ObjectsCtx & {
   verbs: VerbStore;
   verbsWritable: boolean;
   // The feature tokens the core advertises; a deployed verb may require only these.
   features: readonly string[];
+  base: string;
+  runner: Runner;
+  log?: VerbLog;
 };
 
 type Rec = Omit<VerbRecord, "version">;
@@ -90,7 +119,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
     .map(entryOf);
 }
 
-function parseRoute(raw: string): { pattern: string; name: string } | undefined {
+export function parseRoute(raw: string): { pattern: string; name: string } | undefined {
   const route = raw.replace(/^\//, "");
   const i = route.lastIndexOf(":");
   if (i < 0) return undefined;
@@ -107,14 +136,6 @@ function parseRoute(raw: string): { pattern: string; name: string } | undefined 
   return { pattern, name };
 }
 
-// Source is stored and served as UTF-8, so bytes that do not decode are refused, before authority, as the data plane refuses them.
-const utf8 = (b: Uint8Array): string | undefined => {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(b);
-  } catch {
-    return undefined;
-  }
-};
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
 
 const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
@@ -291,6 +312,10 @@ export async function serveVerb(
   p: Principal,
   r: Route,
 ): Promise<Response> {
+  return tagged(await verbPath(ctx, req, p, r), r.name);
+}
+
+async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Promise<Response> {
   const m = req.method;
   const prop =
     r.prop !== undefined && Object.hasOwn(PROPS, r.prop) ? (r.prop as keyof typeof PROPS) : null;
@@ -300,8 +325,7 @@ export async function serveVerb(
     const anon = m === "PUT" || m === "POST" || m === "DELETE" ? refuseAnon(ctx, p) : null;
     return anon ?? notFound(ctx);
   }
-  // shortcut: a bare verb path is invocation, which lands in T4; until then it is not found.
-  if (!prop) return notFound(ctx);
+  if (!prop) return serveInvoke(ctx, req, p, r);
   const allowed = allowedMethods(ctx, PROPS[prop] as readonly string[]);
   const allow = allowed.join(", ");
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
@@ -385,17 +409,21 @@ async function read(
   r: Route,
   prop: keyof typeof PROPS,
 ): Promise<Response> {
-  let cur: VerbRecord | undefined;
-  try {
-    cur = await ctx.verbs.get(r.pattern, r.name);
-  } catch {
-    return unavailable();
-  }
+  // The effective definition, which may sit on an ancestor of the request's path (draft l.795-796).
+  const cur = await resolve(ctx, r.pattern, r.name);
+  if (cur instanceof Response) return cur;
   if (!cur) return notFound(ctx);
   const rules = parseVerbStored(cur.policy);
   if (!rules) return unavailable();
   if (cur.owner !== p.sub && !admits(rules.read, p, cur.owner)) return forbidden(ctx);
-  const h = PRIVATE(ctx);
+  const at =
+    cur.pattern === "" ? "" : `/${cur.pattern.split("/").map(encodeURIComponent).join("/")}`;
+  const h = {
+    ...PRIVATE(ctx),
+    ...(cur.pattern === r.pattern
+      ? {}
+      : { "content-location": `${ctx.base}/v1${at}:${cur.name}/${prop}` }),
+  };
   if (prop === "code")
     return new Response(new Uint8Array(cur.code), { headers: { "content-type": cur.lang, ...h } });
   return json(prop === "meta" ? metaOf(cur) : policyOf(cur), 200, h);

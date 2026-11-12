@@ -1,0 +1,230 @@
+import { notFound, PRIVATE, readBytes, refuseAnon, unavailable, utf8 } from "./objects.ts";
+import { admits, parseVerbStored } from "./policy.ts";
+import { problem } from "./problem.ts";
+import { settle } from "./settle.ts";
+import type { InvokeResult, Principal, VerbHeader, VerbLog, VerbRecord } from "./types.ts";
+import type { VerbsCtx } from "./verbs.ts";
+
+// The runner's MAX_INPUT_BYTES and the draft's default wall limit and ceiling (ADR 0009 section 4): the core
+// imports nothing from the runner, so it keeps the numbers.
+const MAX_INPUT = 12 * 1024 * 1024;
+const DEFAULT_WALL_MS = 2000;
+const MAX_WALL_MS = 30000;
+
+type Route = { pattern: string; name: string };
+type Done = { rec: VerbRecord; output: Uint8Array } | Response;
+
+// The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
+// (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
+export async function resolve(
+  ctx: VerbsCtx,
+  pattern: string,
+  name: string,
+): Promise<VerbRecord | undefined | Response> {
+  let heads: VerbHeader[];
+  try {
+    heads = (await ctx.verbs.list(name)).filter((h) => h.name === name);
+  } catch {
+    return unavailable();
+  }
+  const segs = pattern === "" ? [] : pattern.split("/");
+  let best: string[] | undefined;
+  for (let k = segs.length; k >= 0 && !best; k--) {
+    for (const h of heads) {
+      const c = h.pattern === "" ? [] : h.pattern.split("/");
+      if (c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) continue;
+      // Both match the same path, so where they differ one is the literal and the other `{id}`.
+      const i = best ? c.findIndex((s, j) => s !== best?.[j]) : -1;
+      if (!best || (i >= 0 && c[i] !== "{id}")) best = c;
+    }
+  }
+  if (!best) return undefined;
+  try {
+    // A miss here is a delete that raced the call.
+    return await ctx.verbs.get(best.join("/"), name);
+  } catch {
+    return unavailable();
+  }
+}
+
+// Steps 2, 5, 6, 7 and 8 of ADR 0009 section 2, shared by HTTP and core.invoke so they refuse alike.
+async function runVerb(
+  ctx: VerbsCtx,
+  route: Route,
+  p: Principal,
+  o: {
+    // HTTP only: the method and request checks that sit between resolution and authority.
+    check?: (rec: VerbRecord) => Response | undefined;
+    input: () => Promise<Uint8Array | null>;
+    onLog?: VerbLog;
+  },
+): Promise<Done> {
+  const rec = await resolve(ctx, route.pattern, route.name);
+  if (rec instanceof Response) return rec;
+  if (!rec) return notFound(ctx);
+  const early = o.check?.(rec);
+  if (early) return early;
+  const rules = parseVerbStored(rec.policy);
+  if (!rules) return unavailable();
+  // A more specific definition the caller may not run is refused, never passed over for another (l.767-769).
+  if (!admits(rules.execute, p, rec.owner)) {
+    return refuseAnon(ctx, p) ?? problem(403, "forbidden", PRIVATE(ctx));
+  }
+  // After authority, so a caller who may not run the verb learns nothing of what it requires.
+  const req = rec.declarations.requiresFeatures;
+  if (Array.isArray(req) && req.some((t) => !ctx.features.includes(t as string))) {
+    return problem(501, "unsupported-feature");
+  }
+  const input = await o.input();
+  if (input === null) return problem(413, "payload-too-large");
+  const source = utf8(rec.code);
+  if (source === undefined) return problem(500, "internal");
+
+  const caps = rec.declarations.capabilities as { maxDurationSeconds?: unknown } | undefined;
+  const wall = caps?.maxDurationSeconds;
+  const deadlineMs =
+    typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
+  const sink = o.onLog ?? ctx.log;
+  const frame = { route: `${rec.pattern}:${rec.name}`, depth: 0 };
+  let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
+  try {
+    out = await ctx.runner.invoke(source, input, {
+      deadlineMs,
+      // A throwing log sink must not fail the verb.
+      ...(sink
+        ? {
+            onLog: (e) => {
+              try {
+                sink(e, frame);
+              } catch {}
+            },
+          }
+        : {}),
+    });
+  } catch {
+    out = { ok: false, error: { code: "host-error", message: "", minted: true } };
+  }
+  if (out.ok) return { rec, output: out.value };
+  const s = settle(out.error);
+  return problem(s.status, s.code, {}, { detail: s.detail });
+}
+
+const contentTypeOf = (rec: VerbRecord) =>
+  typeof rec.declarations.produces === "string"
+    ? rec.declarations.produces
+    : "application/octet-stream";
+
+export async function invokeRoute(
+  ctx: VerbsCtx,
+  route: Route,
+  input: Uint8Array,
+  p: Principal,
+  onLog?: VerbLog,
+): Promise<InvokeResult> {
+  const d = await runVerb(ctx, route, p, {
+    input: () => Promise.resolve(input.length > MAX_INPUT ? null : input),
+    ...(onLog ? { onLog } : {}),
+  });
+  if (!(d instanceof Response))
+    return { ok: true, output: d.output, contentType: contentTypeOf(d.rec) };
+  const b = (await d.json()) as { restact_code: string; detail?: string };
+  return {
+    ok: false,
+    status: d.status,
+    code: b.restact_code,
+    ...(b.detail === undefined ? {} : { detail: b.detail }),
+  };
+}
+
+// Every problem on a bare verb path names the verb (draft l.1658-1660).
+export async function tagged(res: Response, name: string): Promise<Response> {
+  if (!res.headers.get("content-type")?.startsWith("application/problem+json")) return res;
+  const body = (await res.json()) as object;
+  return new Response(JSON.stringify({ ...body, restact_verb: `:${name}` }), res);
+}
+
+const bad = (detail: string) => problem(400, "invalid-input", {}, { detail });
+const list = (h: string) => h.split(",").map((t) => t.trim());
+const opaque = (t: string) => t.replace(/^W\//, "");
+
+// The `input` parameter as bytes, form-decoded; a Response when it is not usable (draft l.689-698).
+function queryInput(url: URL): Uint8Array | Response {
+  const vals = url.search
+    .slice(1)
+    .split("&")
+    .map((kv) => kv.replace(/\+/g, " ").split(/=(.*)/s))
+    .filter(([k]) => {
+      try {
+        return decodeURIComponent(k ?? "") === "input";
+      } catch {
+        return false;
+      }
+    })
+    .map(([, v]) => v ?? "");
+  if (vals.length > 1) return bad("parameter input is repeated");
+  try {
+    return new TextEncoder().encode(decodeURIComponent(vals[0] ?? ""));
+  } catch {
+    return bad("parameter input is not percent-encoded UTF-8");
+  }
+}
+
+export async function serveInvoke(
+  ctx: VerbsCtx,
+  req: Request,
+  p: Principal,
+  route: Route,
+): Promise<Response> {
+  const m = req.method;
+  const get = m === "GET" || m === "HEAD";
+  const url = new URL(req.url);
+  let query: Uint8Array = new Uint8Array();
+  if (get) {
+    const q = queryInput(url);
+    if (q instanceof Response) return q;
+    query = q;
+    // The Fetch standard gives a GET no body, so only the header fields that announce one can be seen; running
+    // without it would drop input the client sent (l.693-697).
+    const len = req.headers.get("content-length");
+    if ((len !== null && len.trim() !== "0") || req.headers.has("transfer-encoding")) {
+      return bad("a GET or HEAD carries no content; send the input as ?input=");
+    }
+  }
+  const d = await runVerb(ctx, route, p, {
+    check(rec) {
+      const fn = rec.declarations.kind === "function";
+      const allow = fn ? "GET, HEAD, OPTIONS" : "POST, OPTIONS";
+      if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
+      if (get !== fn || (!get && m !== "POST"))
+        return problem(405, "method-not-allowed", { allow });
+      if (!get) {
+        if (url.searchParams.has("input"))
+          return bad("an action's input is the request body, not ?input=");
+        if (req.headers.has("if-match") || req.headers.has("if-none-match")) {
+          return bad("an action takes no If-Match or If-None-Match");
+        }
+      }
+    },
+    input: () =>
+      get ? Promise.resolve(query.length > MAX_INPUT ? null : query) : readBytes(req, MAX_INPUT),
+  });
+  if (d instanceof Response) return d;
+  const headers: Record<string, string> = { "content-type": contentTypeOf(d.rec) };
+  if (!get) return new Response(new Uint8Array(d.output), { headers });
+
+  const hash = await crypto.subtle.digest("SHA-256", new Uint8Array(d.output));
+  const etag = `W/"${[...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
+  const im = req.headers.get("if-match");
+  // A weak tag never matches strongly, so only `*` passes (RFC 9110 13.1.1).
+  if (im !== null && !list(im).includes("*"))
+    return problem(412, "precondition-failed", PRIVATE(ctx));
+  const inm = req.headers.get("if-none-match");
+  const hit = inm !== null && list(inm).some((t) => t === "*" || opaque(t) === opaque(etag));
+  const fields = { ...headers, ...PRIVATE(ctx), "cache-control": "private, no-cache", etag };
+  return hit
+    ? new Response(null, {
+        status: 304,
+        headers: { ...PRIVATE(ctx), "cache-control": "private, no-cache", etag },
+      })
+    : new Response(new Uint8Array(d.output), { headers: fields });
+}

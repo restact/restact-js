@@ -132,6 +132,14 @@ type PutBody =
 export const MEDIA_TYPE =
   /^\s*([!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+)(\s*;\s*[!#$%&'*+.^_`|~0-9a-z-]+=([!#$%&'*+.^_`|~0-9a-z-]+|"([^"\\]|\\.)*"))*\s*$/i;
 
+// Source is stored and served as UTF-8, so bytes that do not decode are refused, before authority, as the data plane refuses them.
+export const utf8 = (b: Uint8Array): string | undefined => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(b);
+  } catch {
+    return undefined;
+  }
+};
 // The JSON media types of draft §object-noun; this server does not advertise binary-values.
 export function isJsonType(header: string | null): boolean {
   const t = MEDIA_TYPE.exec(header ?? "")?.[1]?.toLowerCase();

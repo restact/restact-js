@@ -25,7 +25,7 @@ const { objects, verbs, artifacts } = memoryStore();
 
 const core = createCore({
   basePath: "/restact",
-  runner: {}, // the runner from @restact/runner; unused until invocation lands
+  runner, // from @restact/runner; createCore throws unless it has an invoke function
   objects,
   verbs,
   artifacts,
@@ -183,6 +183,27 @@ Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 `GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the verb's path,
 because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` whether or not an object is stored there. An unparseable stored verb policy is `503`. Invoking a verb is not served yet. A registry
 without `put` and `delete` is read-only: writes are `405` with `Allow`.
+
+## Verbs: resolution and invocation
+
+`GET`, `HEAD` or `POST` on `<base>/v1/<path>:<verb>` runs the verb. A function takes `GET` and `HEAD`, with the input
+in `?input=` (form-decoded to bytes; repeated, invalid UTF-8 or a `Content-Length`/`Transfer-Encoding` is `400`); an
+action takes `POST`, with the input in the body. Any other method on a route that resolves is `405` with `Allow`;
+`OPTIONS` is `204`; an unresolved route is `404` for every method.
+
+The core resolves over the request's path: the deepest pattern that matches wins (`{id}` matches any one segment), and
+at the same depth the more literal pattern wins. Resolution ignores policy: a more specific definition the caller may
+not execute is `401`/`403`, never skipped. Reads of `:verb/code`, `/meta` and `/policy` resolve the same way and name
+an ancestor's definition in `Content-Location`; writes keep targeting the exact pattern.
+
+The verb's stored `execute` policy decides, then `requires` (`501` for an unadvertised token), then the 12 MiB input cap
+(`413`). A function's output carries a weak `ETag`, with `If-None-Match` (`304`) and `If-Match` (`412`) evaluated
+after the run. A runner outcome is settled by the table in ADR 0009: a code only the server attests is never passed on
+from a verb. Every problem on a verb path carries `restact_verb`.
+
+`core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
+the same path, so it refuses exactly as HTTP does for that principal. It returns
+`{ ok: true, output, contentType }` or `{ ok: false, status, code, detail? }`. The runner gets no imports.
 
 ## Stores
 

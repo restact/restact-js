@@ -1,0 +1,69 @@
+// ADR 0009 section 5: what a runner outcome becomes. `minted` is the runner's own attestation that the code
+// is its, not a code the verb returned.
+export type Settled = { status: number; code: string; detail: string };
+
+const TOKEN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+// The codes only the server attests (draft §errors, plus the ones restact-js uses for its own conditions).
+const SERVER_ONLY = new Set([
+  "timeout",
+  "cpu-budget",
+  "quota",
+  "memory-limit",
+  "composition-cycle",
+  "trap",
+  "application-error",
+  "disallowed-import",
+  "not-declared",
+  "forbidden-side-effect",
+  "invalid-call-graph",
+  "unauthorized",
+  "unsupported-feature",
+  "unsupported-consistency",
+  "precondition-failed",
+  "object-too-large",
+  "payload-too-large",
+  "method-not-allowed",
+  "invalid-component",
+  "verb-unlinkable",
+  "internal",
+  "unavailable",
+  "invalid-source",
+  "unsupported-language",
+  "cancelled",
+  "host-error",
+  "script-runtime",
+  "script-frame",
+]);
+const OWN = { forbidden: 403, "not-found": 404, conflict: 409, "invalid-input": 422 } as const;
+const MINTED: Record<string, [number, string?]> = {
+  timeout: [504, "the verb exceeded its time limit"],
+  "cpu-budget": [429, "the verb exhausted its compute budget"],
+  "memory-limit": [507, "the verb exceeded its memory limit"],
+  trap: [500],
+  "unsupported-feature": [501],
+  unavailable: [503, "the verb runner is unavailable"],
+};
+
+export function settle(e: { code: string; message: string; minted: boolean }): Settled {
+  const { code, message } = e;
+  if (e.minted) {
+    const m = Object.hasOwn(MINTED, code) ? MINTED[code] : undefined;
+    if (m) return { status: m[0], code, detail: m[1] ?? message };
+    return { status: 500, code: "internal", detail: "the verb failed" };
+  }
+  if (!TOKEN.test(code) || code.length > 64) {
+    return { status: 422, code: "invalid-input", detail: message };
+  }
+  if (code === "verb-not-deployed") return { status: 404, code: "not-found", detail: message };
+  if (Object.hasOwn(OWN, code)) {
+    return { status: OWN[code as keyof typeof OWN], code, detail: message };
+  }
+  if (SERVER_ONLY.has(code)) {
+    return {
+      status: 422,
+      code: "invalid-input",
+      detail: `the verb returned ${code}, a code only the server attests: ${message}`,
+    };
+  }
+  return { status: 422, code, detail: message };
+}

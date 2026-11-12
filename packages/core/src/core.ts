@@ -1,8 +1,16 @@
+import { invokeRoute } from "./invoke.ts";
 import { type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
-import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
+import {
+  parseRoute,
+  type Runner,
+  serveModules,
+  serveVerb,
+  type VerbsCtx,
+  verbEntries,
+} from "./verbs.ts";
 
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
@@ -143,6 +151,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       );
     }
   }
+  if (typeof (opts.runner as { invoke?: unknown } | null | undefined)?.invoke !== "function") {
+    throw new TypeError("createCore: runner needs an invoke function");
+  }
   const discovery = `${base}/.well-known/restact`;
   const maxBytes = opts.maxObjectBytes ?? 1024 * 1024;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
@@ -175,7 +186,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       : []),
     ...(verbsWritable ? ["code-management", "verb-reference-deployment"] : []),
   ];
-  const verbsCtx: VerbsCtx = { ...objectsCtx, verbs: opts.verbs, verbsWritable, features };
+  const verbsCtx: VerbsCtx = {
+    ...objectsCtx,
+    verbs: opts.verbs,
+    verbsWritable,
+    features,
+    base,
+    runner: opts.runner as Runner,
+    ...(opts.log ? { log: opts.log } : {}),
+  };
 
   const service = {
     version: "0.1.0", // the companion extension version restactd sends (draft l.1796)
@@ -190,6 +209,17 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       const res = await serve(request, host, target);
       // A HEAD answer carries the GET answer's status and fields, never a body (RFC 9110 9.3.2).
       return request.method === "HEAD" && res.body ? new Response(null, res) : res;
+    },
+    async invoke(route, input, o) {
+      let p: Principal | undefined;
+      try {
+        p = validPrincipal(o?.principal);
+      } catch {}
+      if (!p) return { ok: false, status: 500, code: "internal" };
+      // Never decoded: a path a verb names is not (draft l.539-540), and T5's compose shares this parser.
+      const r = typeof route === "string" ? parseRoute(route) : undefined;
+      if (!r) return { ok: false, status: 400, code: "invalid-input" };
+      return invokeRoute(verbsCtx, r, input, p, o.onLog);
     },
   };
 

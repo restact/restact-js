@@ -498,3 +498,200 @@ describe("core.invoke of an HTTP verb (ADR section 9)", () => {
     });
   });
 });
+
+describe("one setter judges what its argument alone decides (H§http-location l.299-303, ADR section 6)", () => {
+  it("a Location set under status 200 and then moved to 201 is sent as given", async () => {
+    const r = httpRig();
+    await hput(r, "a:v", [
+      ["res", "status", 200],
+      ["res", "field", "Location", "/x"],
+      ["res", "status", 201],
+      ["out", "made"],
+    ]);
+    const res = await send(r, "POST", "/a:v");
+    assert.equal(res.status, 201);
+    assert.equal(res.headers.get("location"), "/x");
+  });
+  it("the Location sent is the normalised path", async () => {
+    const r = httpRig();
+    await hput(r, "a:v", [
+      ["res", "status", 201],
+      ["res", "field", "Location", "/a/./b"],
+      ["out", "made"],
+    ]);
+    assert.equal((await send(r, "POST", "/a:v")).headers.get("location"), "/a/b");
+  });
+  it("a Content-Language of 14 KB is refused at the setter, and the refusal outranks the verb's own error", async () => {
+    const r = httpRig();
+    const tags = Array(4700).fill("en").join(", ");
+    await hput(r, "a:v", [
+      ["res", "field", "Content-Language", tags],
+      ["err", "conflict", "c", true],
+    ]);
+    await hput(r, "b:v", [
+      ["res", "field", "Content-Language", tags],
+      ["out", "x"],
+    ]);
+    for (const p of ["/a:v", "/b:v"]) {
+      const b = await assertProblem(await send(r, "POST", p), 500, "invalid-verb-response");
+      assert.match(String(b.detail), /8192/);
+    }
+  });
+  it("a stored redirects grant that is not a grant is none", async () => {
+    const r = httpRig();
+    await putRaw(r, "a:v", {
+      declarations: { kind: "action", httpVerb: { ...HTTP, redirects: "bogus" } },
+      src: prog(["res", "status", 303], ["res", "field", "Location", "/x"], ["out", "x"]),
+    });
+    await assertProblem(await send(r, "POST", "/a:v"), 500, "invalid-verb-response");
+  });
+});
+
+describe("a declared name is judged before any value is read (H§http-request l.402-404, ADR section 5)", () => {
+  it("a bad value on one declared field does not hide another that left the ceiling", async () => {
+    const r = httpRig({ httpVerbs: { requestHeaders: ["accept"] } });
+    await putRaw(r, "a:v", {
+      declarations: {
+        kind: "action",
+        httpVerb: { ...HTTP, requestHeaders: ["accept", "x-gone"] },
+      },
+      src: prog(["out", "x"]),
+    });
+    await assertProblem(
+      await send(r, "POST", "/a:v", [["accept", "caf\u00e9"]]),
+      501,
+      "unsupported-feature",
+    );
+    none(r);
+  });
+});
+
+describe("the answer's own fields at every status and tag input (ADR section 7)", () => {
+  const FN = (r: HRig, route: string, steps: Step[], q = "") =>
+    hput(r, route, steps, q, "function");
+  it("a function's 404 carries the cache directives and Vary all the same", async () => {
+    const r = httpRig();
+    await FN(
+      r,
+      "f:v",
+      [
+        ["res", "status", 404],
+        ["out", "nf"],
+      ],
+      "request_headers=accept",
+    );
+    const res = await send(r, "GET", "/f:v");
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get("cache-control"), "private, no-cache");
+    assert.match(res.headers.get("vary") ?? "", /accept/i);
+  });
+  it("the tag changes with the content type and with the disposition", async () => {
+    const r = httpRig();
+    const q = "http_produces=text/plain,text/csv";
+    await FN(
+      r,
+      "a:v",
+      [
+        ["res", "type", "text/plain"],
+        ["out", "same"],
+      ],
+      q,
+    );
+    await FN(
+      r,
+      "b:v",
+      [
+        ["res", "type", "text/csv"],
+        ["out", "same"],
+      ],
+      q,
+    );
+    await FN(
+      r,
+      "c:v",
+      [
+        ["res", "type", "text/plain"],
+        ["res", "field", "Content-Disposition", 'attachment; filename="a.txt"'],
+        ["out", "same"],
+      ],
+      q,
+    );
+    const tag = async (p: string) => (await send(r, "GET", p)).headers.get("etag");
+    const tags = [await tag("/a:v"), await tag("/b:v"), await tag("/c:v")];
+    assert.ok(tags.every(Boolean));
+    assert.equal(new Set(tags).size, 3);
+  });
+  it("a 304 carries the tag, the cache directives and Vary", async () => {
+    const r = httpRig();
+    await FN(r, "f:v", [["out", "x"]], "request_headers=accept");
+    const etag = (await send(r, "GET", "/f:v")).headers.get("etag") as string;
+    const res = await send(r, "GET", "/f:v", [["if-none-match", etag]]);
+    assert.equal(res.status, 304);
+    assert.equal(res.headers.get("etag"), etag);
+    assert.equal(res.headers.get("cache-control"), "private, no-cache");
+    assert.match(res.headers.get("vary") ?? "", /accept/i);
+  });
+  it('If-Match: "x" on a 200 is 412 precondition-failed, and * passes', async () => {
+    const r = httpRig();
+    await FN(r, "f:v", [["out", "x"]]);
+    await assertProblem(
+      await send(r, "GET", "/f:v", [["if-match", '"x"']]),
+      412,
+      "precondition-failed",
+    );
+    assert.equal((await send(r, "GET", "/f:v", [["if-match", "*"]])).status, 200);
+  });
+  it("a verb's inline disposition on a type that cannot script stays inline", async () => {
+    const r = httpRig();
+    await hput(
+      r,
+      "a:v",
+      [
+        ["res", "type", "text/plain"],
+        ["res", "field", "Content-Disposition", 'inline; filename="a.txt"'],
+        ["out", "x"],
+      ],
+      "http_produces=text/plain",
+    );
+    const res = await send(r, "POST", "/a:v");
+    assert.equal(res.headers.get("content-disposition"), 'inline; filename="a.txt"');
+  });
+  it("an unminted hard code after a refused setter is the refusal, not the code", async () => {
+    const r = httpRig();
+    await hput(r, "a:v", [
+      ["res", "status", 500],
+      ["err", "timeout", "t", false],
+    ]);
+    await assertProblem(await send(r, "POST", "/a:v"), 500, "invalid-verb-response");
+  });
+});
+
+describe("core.invoke of an HTTP verb answers as the verb's type and 4xx", () => {
+  it("a 400 is ok: false with status 400 and code invalid-input; a 201 carries the verb's content type", async () => {
+    const r = httpRig();
+    await hput(r, "a:v", [
+      ["res", "status", 400],
+      ["out", "bad"],
+    ]);
+    await hput(
+      r,
+      "b:v",
+      [
+        ["res", "status", 201],
+        ["res", "type", "text/plain"],
+        ["out", "ok"],
+      ],
+      "http_produces=text/plain",
+    );
+    const bad = await r.core.invoke("a:v", new Uint8Array(), { principal: who("alice") });
+    assert.deepEqual(bad, {
+      ok: false,
+      status: 400,
+      code: "invalid-input",
+      detail: "the verb answered 400",
+    });
+    const good = await r.core.invoke("b:v", new Uint8Array(), { principal: who("alice") });
+    assert.ok(good.ok);
+    if (good.ok) assert.equal(good.contentType, "text/plain");
+  });
+});

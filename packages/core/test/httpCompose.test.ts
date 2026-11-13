@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, prog, put, verbProblem } from "./compose.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { hput, httpRig } from "./http.helpers.ts";
+import { hput, httpRig, send } from "./http.helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
 
 const HTTP = { requestHeaders: [], produces: ["application/octet-stream"], redirects: "none" };
@@ -94,5 +94,46 @@ describe("an HTTP verb as the child (H§http-entries l.621-636, ADR section 9)",
       ["out", "x"],
     ]);
     await assertProblem(await call(r, "p:v"), 500, "invalid-verb-response");
+  });
+});
+
+describe("the request a composed HTTP child sees (ADR 0011 section 9)", () => {
+  for (const kind of ["function", "action"] as const) {
+    it(`an HTTP ${kind} child reads no field of the root request and its method is ${kind === "function" ? "GET" : "POST"}`, async () => {
+      const r = httpRig();
+      await hput(
+        r,
+        "c:v",
+        [
+          ["req", "method"],
+          ["req", "header", "accept"],
+        ],
+        "request_headers=accept",
+        kind,
+      );
+      await put(r, "p:v", { src: prog(["call", "c:v"]), query: calls("c:v") });
+      const res = await send(r, "POST", "/p:v", [["accept", "text/plain"]]);
+      assert.equal(res.status, 200);
+      assert.deepEqual(
+        r.runner.seen.map((s) => s.value),
+        [kind === "function" ? "GET" : "POST", undefined],
+      );
+    });
+  }
+});
+
+describe("what makes a stored record an HTTP verb", () => {
+  const rec = {
+    declarations: { kind: "action", httpVerb: null, callGraph: [{ verb: "c:v", kind: "action" }] },
+    src: prog(["call", "c:v"]),
+  };
+  it("a stored httpVerb: null is no HTTP verb: it runs without the token and may compose an action", async () => {
+    for (const r of [httpRig(), httpRig({ httpVerbs: null })]) {
+      await put(r, "c:v", { src: prog(["out", "child"]) });
+      await putRaw(r, "p:v", rec);
+      const res = await call(r, "p:v");
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), "child");
+    }
   });
 });

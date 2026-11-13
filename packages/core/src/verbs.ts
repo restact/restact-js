@@ -1,3 +1,4 @@
+import { isHttpVerb } from "./frame.ts";
 import { type HttpConfig, isToken } from "./http.ts";
 import {
   bestHead,
@@ -117,8 +118,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
   return all
     .filter((h) => {
       // An HTTP verb is not listed where the token is not advertised (H§http-features).
-      if (h.declarations.httpVerb !== undefined && !ctx.features.includes("verb-http-handler"))
-        return false;
+      if (isHttpVerb(h) && !ctx.features.includes("verb-http-handler")) return false;
       const r = parseVerbStored(h.policy);
       return (
         !!r && (h.owner === p.sub || admits(r.read, p, h.owner) || admits(r.execute, p, h.owner))

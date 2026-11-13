@@ -58,7 +58,8 @@ const CANON: Record<string, string> = {
 };
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 // A field name is shown as given when it is a short token; a verb's other names are not echoed.
-const label = (name: string) => (name.length <= 64 && TOKEN.test(name) ? name : "(invalid name)");
+export const label = (name: string) =>
+  name.length <= 64 && TOKEN.test(name) ? name : "(invalid name)";
 // Visible ASCII, space and tab: no CR, LF, NUL, DEL or byte over 0x7E, so no folding or injection.
 const VALUE = /^[\t\x20-\x7e]*$/;
 

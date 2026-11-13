@@ -1,4 +1,12 @@
-import { answered, entryView, type HttpOutcome, httpDecl, httpFrame, type View } from "./frame.ts";
+import {
+  answered,
+  entryView,
+  type HttpOutcome,
+  httpDecl,
+  httpFrame,
+  isHttpVerb,
+  type View,
+} from "./frame.ts";
 import { sha256Hex } from "./json.ts";
 import {
   essence,
@@ -175,8 +183,7 @@ function composeImport(
   }
   let admitted = 0;
   // An HTTP verb composes functions only, whatever its own kind (ADR 0011 section 9).
-  const parentIsFn =
-    rec.declarations.kind === "function" || rec.declarations.httpVerb !== undefined;
+  const parentIsFn = rec.declarations.kind === "function" || isHttpVerb(rec);
   return {
     async invoke(target: unknown, input: unknown, call: unknown): Promise<Uint8Array> {
       const { t, key, kind } = check(target);
@@ -258,7 +265,7 @@ async function runVerb(
     return problem(501, "unsupported-feature");
   }
   // Where the token is not advertised, as in a store shared with another host, the verb is held (H§http-features).
-  if (rec.declarations.httpVerb !== undefined && !ctx.http) {
+  if (isHttpVerb(rec) && !ctx.http) {
     return problem(
       501,
       "unsupported-feature",
@@ -269,10 +276,9 @@ async function runVerb(
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   let view: View = { method: rec.declarations.kind === "function" ? "GET" : "POST", fields: null };
   if (o.request) {
-    const v =
-      rec.declarations.httpVerb === undefined
-        ? { method: o.request.method, fields: null }
-        : entryView(ctx, rec, o.request.method, o.request.headers);
+    const v = isHttpVerb(rec)
+      ? entryView(ctx, rec, o.request.method, o.request.headers)
+      : { method: o.request.method, fields: null };
     if (v instanceof Response) return v;
     view = v;
   }

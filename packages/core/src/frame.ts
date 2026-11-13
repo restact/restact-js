@@ -12,6 +12,7 @@ import {
   checkTotal,
   type Grant,
   type Kind,
+  label,
 } from "./http.ts";
 import { problem } from "./problem.ts";
 import type { VerbRecord } from "./types.ts";
@@ -44,10 +45,12 @@ const LISTS = new Set([
   "via",
 ]);
 const VISIBLE = /^[\t\x20-\x7e]*$/;
-const shown = (n: string) => (n.length <= 64 && /^[A-Za-z0-9-]+$/.test(n) ? n : "(invalid name)");
+
+// Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
+export const isHttpVerb = (rec: Pick<VerbRecord, "declarations">) => httpDecl(rec) !== undefined;
 
 // The stored `httpVerb` declaration, read defensively: a record from another host may hold anything.
-export function httpDecl(rec: VerbRecord) {
+export function httpDecl(rec: Pick<VerbRecord, "declarations">) {
   const h = rec.declarations.httpVerb as
     | { requestHeaders?: unknown; produces?: unknown; redirects?: unknown }
     | undefined;
@@ -71,6 +74,7 @@ export function entryView(
 ): Response | View {
   const decl = httpDecl(rec);
   const fields = new Map<string, string>();
+  // Every declared name is judged before any value is read, so a bad value never hides a lowered ceiling.
   for (const n of decl?.names ?? []) {
     if (!ctx.http?.ceiling.includes(n)) {
       // A deny name leaves no trace of which rule applied (H§http-request l.409).
@@ -81,10 +85,12 @@ export function entryView(
         {
           detail: ctx.http?.denied.has(n)
             ? "the verb declares a request field this server never lets a verb read"
-            : `request field ${shown(n)} is no longer in httpVerbs.requestHeaders`,
+            : `request field ${label(n)} is no longer in httpVerbs.requestHeaders`,
         },
       );
     }
+  }
+  for (const n of decl?.names ?? []) {
     const v = headers.get(n);
     if (v === null) continue;
     const why = !VISIBLE.test(v)
@@ -93,7 +99,7 @@ export function entryView(
         ? "is not a list field and was sent more than once"
         : undefined;
     if (why) {
-      return problem(400, "invalid-input", {}, { detail: `request field ${shown(n)} ${why}` });
+      return problem(400, "invalid-input", {}, { detail: `request field ${label(n)} ${why}` });
     }
     fields.set(n, v);
   }
@@ -158,11 +164,9 @@ export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
             if (!r.ok) return r;
             let out = r.value.value;
             if (r.value.name === "Location") {
-              // The status may still change, so a Location is judged against the current one, or against each status
-              // that carries it when none is set yet.
-              const tries = (st.status === undefined ? [201, 302, 303] : [st.status]).map(
-                (status) => checkLocation(out, { ...cx, status }),
-              );
+              // The status may still change, so the setter judges the value alone, against each status that carries
+              // one; the return check pairs it with the final status.
+              const tries = [201, 302, 303].map((status) => checkLocation(out, { ...cx, status }));
               const good = tries.find((t) => t.ok);
               if (!good?.ok) return tries[0] as Checked<never>;
               out = good.value;

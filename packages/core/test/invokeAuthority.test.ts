@@ -224,6 +224,12 @@ describe("what the runner is handed", () => {
     const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
     assert.deepEqual(Object.keys(imports ?? {}), ["compose", "request", "response"]);
     assert.deepEqual(Object.keys((imports?.compose as object) ?? {}), ["invoke"]);
+    assert.deepEqual(Object.keys((imports?.request as object) ?? {}), ["method", "header"]);
+    assert.deepEqual(Object.keys((imports?.response as object) ?? {}), [
+      "setStatus",
+      "setHeader",
+      "setContentType",
+    ]);
     assert.equal(input(r), "x");
   });
 

@@ -79,7 +79,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @restact/runner smoke:deno
       # Red on purpose: on JavaScriptCore a guest stack overflow surfaces as a wasm trap, not memory-limit.
-      # Remove continue-on-error when the runner maps it.
+      # Remove continue-on-error when #80 is fixed.
       - run: pnpm --filter @restact/runner smoke:bun
         continue-on-error: true
       - run: pnpm --filter @restact/runner smoke:workerd

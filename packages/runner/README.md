@@ -158,7 +158,8 @@ nested level; the in-process runner keeps every level in one thread, so a nested
 (see `invokeSync`). Node runs the full suite. Deno, Bun and workerd each run a smoke (`pnpm smoke:deno`,
 `smoke:bun`, `smoke:workerd` in this package): one `validate`, one `invoke` round trip and a stack-overflow verb that must
 come back `memory-limit` with a working call after it. Deno and workerd pass. On Bun a guest stack overflow resolves
-`trap` ("Out of bounds memory access") instead of `memory-limit`, and the call after it works. The browser row has no test.
+`trap` ("Out of bounds memory access") instead of `memory-limit`, and the call after it works
+([#80](https://github.com/stackumi/restact-js/issues/80)). The browser row has no test.
 
 In process, nothing preempts wasm. A verb that calls no import and no clock runs to the runner's tick cap, which
 took about 210 s measured. On workerd `performance.now()` and `Date.now()` are frozen during synchronous code, so

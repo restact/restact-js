@@ -62,8 +62,8 @@ jobs:
   restactd-asset:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
+    # The job needs no GITHUB_TOKEN scope; the read token is the secret passed to gh.
+    permissions: {}
     steps:
       - name: Download the pinned asset and check its sha256
         env:

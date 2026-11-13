@@ -25,10 +25,11 @@ const main = async (): Promise<number> => {
   try {
     const { bin, counter, fixtures: real } = resolveInputs(process.env);
     server = await startServer();
-    fixtureDir = mkdtempSync(join(tmpdir(), "restact-fixtures-"));
     await deployPorts(server.baseUrl, server.tokens.RESTACT_CONFORMANCE_TOKEN);
+    // Only the local mode needs placeholders; CI has the asset's real fixtures.
+    if (!real) fixtureDir = mkdtempSync(join(tmpdir(), "restact-fixtures-"));
     const fixtures = real ?? {
-      ...(await writePlaceholders(fixtureDir)),
+      ...(await writePlaceholders(fixtureDir as string)),
       counter: counter as string,
     };
     // Async: the server shares this process, and a synchronous spawn would starve it.

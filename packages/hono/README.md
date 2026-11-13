@@ -57,10 +57,11 @@ RESTACT_CONFORMANCE_FIXTURES=/abs/dir/share/restact-conformance/fixtures \
 pnpm conformance
 ```
 
-Local mode, on any OS, needs a restactd checkout with the debug binary built, and uses placeholder wasm fixtures:
+Local mode, on any OS, needs a restactd checkout with the debug binary built at `fe29baba772393466d911e53d0b3fff8f3c8e8e5`,
+the commit the pinned nightly was built from (#70 keeps it in step), and uses placeholder wasm fixtures:
 
 ```sh
-(cd /abs/path/to/restactd && cargo build --locked -p restact-conformance)
+(cd /abs/path/to/restactd && git checkout fe29baba772393466d911e53d0b3fff8f3c8e8e5 && cargo build --locked -p restact-conformance)
 RESTACTD_DIR=/abs/path/to/restactd pnpm conformance
 ```
 

@@ -124,8 +124,12 @@ holds the token and runs `gh release download`, `sha256sum -c` and `tar`, then u
 `conformance` downloads it, restores the execute bit and runs `pnpm conformance` with `RESTACT_CONFORMANCE_BIN` and
 `RESTACT_CONFORMANCE_FIXTURES`, the real wasm files and `counter.js` of the asset. `RESTACTD_DIR` stays for a
 developer with a built checkout, with the placeholders in that mode only; the harness requires exactly one mode and
-exits 2 otherwise. The token isolation ruling above stands. The stopgap sections below describe the mode that
-`RESTACTD_DIR` now serves locally; `RESTACTD_REF` is gone from the workflow.
+exits 2 otherwise. The token isolation ruling above stands. `RESTACTD_DIR` mode and the placeholders stay (Nathan,
+2026-11-13); #27 deletes the placeholders ([comment](https://github.com/stackumi/restact-js/issues/27)).
+`RESTACTD_REF` is gone from the workflow. The sections "The CI job" and "Threat model" below are the record of the
+retired cargo job, not of the local mode or the asset job; "The stopgap binary" still describes the local mode.
+The asset job's threat model: the job that holds the token runs the runner image's `gh`, `sha256sum` and `tar`, then
+`actions/upload-artifact`; the bytes are restactd's own build, pinned by sha256.
 
 ### The stopgap binary
 
@@ -368,8 +372,10 @@ Revisit when, besides the list above:
 - stackumi/restactd#1446 is fixed: bump the nightly pin and drop its entries.
 - The binary prints JSON: parse it instead of the table.
 - `CORE/LIM-02` leaves the WARN list when #17 closes.
-- This repository becomes public while restactd is private: the `restactd-source` artifact would then expose
-  restactd's source to anyone for a day, so the hand-off stops first, by moving to the release asset (#59).
+- The pinned nightly is deleted after 90 days: bump it before 2027-02-10, tracked by #70.
+- This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
+  nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
+  end that hand-off; it stops when this repository stays private or the asset is public.
 - The jobs move to self-hosted runners (ADR 0001's `runs-on` change): the isolation rests on each job having a runner
   of its own, so those runners must be ephemeral and take one job each.
 
@@ -425,6 +431,15 @@ Pass count and `main.ts`, run against a stand-in binary (a shell script at the p
     table arrives on stderr; it passes the binary's stderr through, leaves its temporary directory empty, and exits 2
     with a message, no stack, for a `RESTACTD_DIR` without the binary. The eight spawned runs cost a process each;
     running them in-process is not worth the rework.
+
+CI mode (the nightly asset, #59):
+
+20. `RESTACT_CONFORMANCE_BIN` and `RESTACT_CONFORMANCE_FIXTURES` resolve to the binary and the four real fixtures.
+21. `RESTACTD_DIR` mode keeps the checkout's binary and `counter.js` and returns no real fixtures.
+22. No mode, `RESTACTD_DIR` with either CI variable, and one CI variable alone are each a configuration error.
+23. CI mode rejects a relative path, a missing binary, and each of the four fixtures missing in turn.
+24. `main.ts` in CI mode gives the binary the real fixture paths.
+25. `main.ts` with no mode exits 2 naming both modes.
 
 ### Command sequence
 

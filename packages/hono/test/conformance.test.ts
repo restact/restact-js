@@ -453,7 +453,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   };
   const all = ["counter.js", "demo.wasm", "netizen.wasm", "word_count.wasm"];
 
-  test("59: BIN and FIXTURES name the binary and the real fixtures", () => {
+  test("20: BIN and FIXTURES name the binary and the real fixtures", () => {
     const d = fakeAsset(true, all);
     const r = resolveInputs({
       RESTACT_CONFORMANCE_BIN: join(d, "restact-conformance"),
@@ -468,7 +468,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     });
   });
 
-  test("59: RESTACTD_DIR mode keeps the checkout's binary and counter.js, with no real fixtures", () => {
+  test("21: RESTACTD_DIR mode keeps the checkout's binary and counter.js, with no real fixtures", () => {
     const d = fakeCheckout(true, true);
     const r = resolveInputs({ RESTACTD_DIR: d });
     assert.equal(r.bin, join(d, "target/debug/restact-conformance"));
@@ -476,7 +476,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(r.fixtures, undefined);
   });
 
-  test("59: no mode, both modes, or half of CI mode is a configuration error", () => {
+  test("22: no mode, both modes, or half of CI mode is a configuration error", () => {
     const d = fakeAsset(true, all);
     const bin = join(d, "restact-conformance");
     const fx = join(d, "fixtures");
@@ -491,6 +491,10 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       /exactly one/,
     );
     assert.throws(
+      () => resolveInputs({ RESTACTD_DIR: d, RESTACT_CONFORMANCE_FIXTURES: fx }),
+      /exactly one/,
+    );
+    assert.throws(
       () => resolveInputs({ RESTACT_CONFORMANCE_BIN: bin }),
       /RESTACT_CONFORMANCE_FIXTURES/,
     );
@@ -500,7 +504,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     );
   });
 
-  test("59: CI mode rejects relative paths, a missing binary and a missing fixture", () => {
+  test("23: CI mode rejects relative paths, a missing binary and a missing fixture", () => {
     const d = fakeAsset(true, all);
     const bin = join(d, "restact-conformance");
     const fx = join(d, "fixtures");
@@ -521,21 +525,23 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         }),
       /does not exist/,
     );
-    const noWc = fakeAsset(
-      true,
-      all.filter((f) => f !== "word_count.wasm"),
-    );
-    assert.throws(
-      () =>
-        resolveInputs({
-          RESTACT_CONFORMANCE_BIN: join(noWc, "restact-conformance"),
-          RESTACT_CONFORMANCE_FIXTURES: join(noWc, "fixtures"),
-        }),
-      /word_count\.wasm/,
-    );
+    for (const name of all) {
+      const bad = fakeAsset(
+        true,
+        all.filter((f) => f !== name),
+      );
+      assert.throws(
+        () =>
+          resolveInputs({
+            RESTACT_CONFORMANCE_BIN: join(bad, "restact-conformance"),
+            RESTACT_CONFORMANCE_FIXTURES: join(bad, "fixtures"),
+          }),
+        new RegExp(name.replace(".", "\\.")),
+      );
+    }
   });
 
-  test("59: main.ts in CI mode gives the binary the real fixture paths", () => {
+  test("24: main.ts in CI mode gives the binary the real fixture paths", () => {
     const d = fakeAsset(true, all);
     const bin = join(d, "restact-conformance");
     writeFileSync(bin, `#!/bin/sh\nenv | grep '^RESTACT_FIX_'; exit 0\n`);
@@ -555,7 +561,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(r.stdout, new RegExp(`RESTACT_FIX_COUNTER=${join(d, "fixtures/counter.js")}`));
   });
 
-  test("59: main.ts with no mode exits 2 naming both modes", () => {
+  test("25: main.ts with no mode exits 2 naming both modes", () => {
     const r = spawnSync(process.execPath, [`${here}conformance/main.ts`], {
       env: { PATH: process.env.PATH },
       encoding: "utf8",

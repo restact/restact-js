@@ -56,6 +56,7 @@ export function rig(
     // The runner the core calls; the default is a stub that answers "out" and records its calls.
     runner?: CoreOptions["runner"];
     log?: CoreOptions["log"];
+    httpVerbs?: CoreOptions["httpVerbs"];
   } = {},
 ) {
   const stub = stubRunner();
@@ -71,6 +72,7 @@ export function rig(
     basePath: BASE,
     runner: over.runner ?? stub,
     ...(over.log ? { log: over.log } : {}),
+    ...(over.httpVerbs ? { httpVerbs: over.httpVerbs } : {}),
     objects: spy,
     verbs,
     artifacts: m.artifacts,

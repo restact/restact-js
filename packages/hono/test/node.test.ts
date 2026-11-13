@@ -161,7 +161,7 @@ describe("restact(core) on @hono/node-server", () => {
   });
 
   // @hono/node-server refuses a single malformed Host itself, with an empty 400, before the adapter runs
-  // (verified at 2.1.6); the Problem Details form of this refusal is asserted through app.request().
+  // (verified at 2.1.6); the Problem Details form of this refusal is asserted in core's hosts.test.ts.
   for (const h of ["127.0.0.1 x", "127.0.0.1/x", "u@127.0.0.1", "[::1", "127.0.0.1:abc"]) {
     it(`a malformed Host ${JSON.stringify(h)} is 400 and never authenticates`, async () => {
       const calls = r.hosts.length;

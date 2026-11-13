@@ -125,10 +125,13 @@ describe("Host field (RFC 9112 §3.2)", () => {
     "",
     "[zz]",
     "a%zz",
+    "[:]",
+    "[...]",
+    "[1:2]",
   ];
 
   for (const h of invalid) {
-    it(`C1: refuses ${JSON.stringify(h)} 400 invalid-input without consulting the provider`, async () => {
+    it(`refuses ${JSON.stringify(h)} 400 invalid-input without consulting the provider`, async () => {
       const principal = fakeProvider();
       const req = withHost(h);
       // Guards the test itself: a runtime that dropped the field would make the refusal vacuous.
@@ -146,27 +149,27 @@ describe("Host field (RFC 9112 §3.2)", () => {
     });
   }
 
-  it('C2: "*" in hosts does not switch the Host syntax check off', async () => {
+  it('"*" in hosts does not switch the Host syntax check off', async () => {
     const core = makeCore({ hosts: ["*"] });
     for (const h of ["localhost x", ""]) {
       await assertProblem(await core.fetch(withHost(h), {}, null), 400, "invalid-input");
     }
   });
 
-  it("C3: a malformed Host is 400, not the hosts 403, when the URL names another host", async () => {
+  it("a malformed Host is 400, not the hosts 403, when the URL names another host", async () => {
     const res = await makeCore().fetch(withHost("evil.example x", "evil.example"), {}, null);
     await assertProblem(res, 400, "invalid-input");
   });
 
-  it("C4: a HEAD refused for its Host has the 400 and problem+json fields but no body", async () => {
+  it("a HEAD refused for its Host has the 400 and problem+json fields but no body", async () => {
     const res = await makeCore().fetch(withHost("a b", "localhost", { method: "HEAD" }), {}, null);
     assert.equal(res.status, 400);
     assert.match(res.headers.get("content-type") ?? "", /^application\/problem\+json/);
     assert.equal(await res.text(), "");
   });
 
-  // Guards: already true, kept so the new check cannot over-refuse.
-  it("C5: valid Host values pass", async () => {
+  // Valid values: the check must not over-refuse.
+  it("valid Host values pass", async () => {
     const core = makeCore();
     for (const h of [
       "localhost:8080",
@@ -181,7 +184,7 @@ describe("Host field (RFC 9112 §3.2)", () => {
   });
 
   // #56 (Nathan, 2026-11-13): no Host field is not refused here; the URL checks decide.
-  it("C6: no Host field passes on to the URL checks", async () => {
+  it("no Host field passes on to the URL checks", async () => {
     const core = makeCore();
     const ok = get(DISCOVERY, "localhost");
     assert.equal(ok.headers.get("host"), null);
@@ -193,7 +196,7 @@ describe("Host field (RFC 9112 §3.2)", () => {
     );
   });
 
-  it("C7: a well-formed Host naming another host does not change what the URL decides", async () => {
+  it("a well-formed Host naming another host does not change what the URL decides", async () => {
     const core = makeCore();
     assert.equal((await core.fetch(withHost("evil.example"), {}, null)).status, 200);
     await assertProblem(

@@ -1,13 +1,58 @@
 # restact-js
 
-The [REST:ACT](https://github.com/stackumi/restact) core profile in TypeScript, as npm packages. The first package
-is `@restact/runner`, which loads the pinned `js_runner.wasm` verb runner, validates verb source and invokes verbs
-in process or on a Node worker pool. See [its README](packages/runner/README.md). `@restact/hono` mounts the core
-in a Hono app. See [its README](packages/hono/README.md).
+```ts
+import { serve } from "@hono/node-server";
+import { Hono } from "hono";
+import { createCore, memoryStore } from "@restact/core";
+import { bearerProvider } from "@restact/core/bearer";
+import { createPool } from "@restact/runner/node";
+import { restact } from "@restact/hono";
+
+const core = createCore({
+  basePath: "/restact",
+  runner: createPool({ size: 2 }),
+  ...memoryStore(), // objects, verbs and artifacts, in memory
+  principal: bearerProvider({
+    issuer: "https://issuer.example",
+    audience: "restact",
+    algorithms: ["ES256"],
+    jwksUrl: new URL("https://issuer.example/jwks.json"),
+  }),
+});
+
+const app = new Hono();
+app.all("/restact/*", restact(core));
+serve({ fetch: app.fetch, port: 8787 }); // GET http://localhost:8787/restact/.well-known/restact
+```
+
+The [REST:ACT](https://github.com/stackumi/restact) core profile in TypeScript, as npm packages. None is on npm yet,
+so the example runs from a checkout of this repository.
+
+- [`@restact/runner`](packages/runner) loads the pinned `js_runner.wasm`, validates verb source and invokes it in
+  process or on a Node worker pool.
+- [`@restact/core`](packages/core) is the core profile as `fetch(Request)`: object data plane, deploy, discovery,
+  invocation and composition.
+- [`@restact/hono`](packages/hono) mounts a core in a Hono app and runs the conformance job.
 
 ## Status
 
-Private and pre-release. Nothing is published on npm, and `@restact/runner` has no stable public API yet.
+Private and pre-release. Nothing is published on npm, and the packages have no stable public API yet.
+
+What exists: the runner (Node in process and pool; Deno, Bun and workerd by a loader you supply), the core on any
+`ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), the Hono adapter,
+and `pnpm conformance`, which runs restactd's `restact-conformance --profile core` against the core in CI. The
+expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
+
+What is not there yet:
+
+- An Express adapter (#67).
+- Uploaded WebAssembly components (#27); `application/wasm` is `501`.
+- Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
+  is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
+  see [ADR 0010](docs/decisions/0010-composition.md).
+- Serving behind a proxy that strips the base path (#37) and discovery and links under a base path per the spec (#26).
+
+Design records are in [docs/decisions](docs/decisions/README.md).
 
 ## Develop
 

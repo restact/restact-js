@@ -2,9 +2,11 @@
 
 The REST:ACT core profile as a function from a Fetch `Request` to a `Response`. The package imports nothing from
 `node:`, so it loads on Node, Deno, Bun and workerd; the Hono and Express adapters only convert requests and mount
-the core. Private and pre-release. Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the
+the core. Private and pre-release. Express and the wasm runner (#27) are not there yet. Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the
 seam), [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
-[ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals).
+[ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals),
+[ADR 0009](../../docs/decisions/0009-invocation.md) (invocation) and
+[ADR 0010](../../docs/decisions/0010-composition.md) (composition).
 
 The core applies the request checks below, serves the object data plane, deploy and the discovery document at
 `<base>/.well-known/restact`.
@@ -156,7 +158,8 @@ Preconditions follow RFC 9110. `GET` and `HEAD` answer `412` to an `If-Match` th
 path with `If-Match` is `412`; `DELETE` there is `404` whatever it carries. A caller who may not read has no
 representation to name, so for it `If-Match` never matches (`412`, nothing written) and an `If-None-Match` tag never
 matches; `If-None-Match: *` is judged against existence. A write that loses the compare-and-swap is tried up to three
-times, each decided from a fresh read, then answered `409` (`conflict`).
+times, each decided from a fresh read, then answered `409` (`conflict`). A successful `PUT` from a caller who may not
+read the object carries no `ETag`, since the tag would name a representation that caller cannot see (§non-reader).
 
 A request body that nests JSON containers deeper than 64 (the top level is 1), or holds a lone surrogate in a string or
 member name, is `400` before anything is stored. `identityFields` of a provider must be legal header field names
@@ -188,7 +191,9 @@ verb `x` on `a`, in paths and in `verb=`.
 `@restact/runner`. A runner without either field gets none. In process (`createRunner`, and so Deno, Bun and workerd)
 the core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming
 `calls`, `requires=composition` is `501` naming `requires`, and a compose call is `403` `not-declared` (`501`
-`unsupported-feature` for a declared edge in a record written on a pool host).
+`unsupported-feature` for a declared edge in a record written on a pool host). The store makes no difference either
+way: on the pool a verb composes over a synchronous or an async store, and in process it composes over neither until
+JSPI (#15) and the preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold.
 
 Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose, form-decoded once and split on
 `,`. An entry is a concrete route in the form a composed call names it: a verb name, no empty, `.`, `..` or

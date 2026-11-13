@@ -107,7 +107,6 @@ Revisit when:
 - #27 lands: the run uses the runner's own setup and the wasm fixtures, and whether the ports stay as a second
   run over the JavaScript runner is decided then.
 - restactd#1239 is fixed and re-pinned (#17): `CORE/LIM-01` leaves the list.
-- restactd#1149 is in the pinned release: `CORE/LIM-04` and `OPT/COMP-04` leave the list.
 - The repositories become public: drop the token.
 
 ## Amendment, 2026-11-12: the stopgap build and the harness (#33)
@@ -148,7 +147,8 @@ are those of `restact-conformance --profile core` at restactd 3f510bd, from a ru
   and `RESTACT_FIX_NET` at them. A placeholder cannot turn a check green, because the upload is refused before the
   core looks at it. `RESTACT_FIX_COUNTER` is the checkout's `site/examples/counter.js`, the source the release
   ships. This departs from "set to the release's wasm files" above for as long as the stopgap lasts (Nathan,
-  2026-11-12). The real fixtures come from stackumi/restactd#1445, a private nightly prerelease, which #27 waits on.
+  2026-11-12). The real fixtures come from stackumi/restactd#1445, a private nightly prerelease (shipped as
+  `nightly-20261112` on 2026-11-12), which #27 waits on.
 - Cold build, measured: 7.1 s wall and 14.1 s CPU for 46 crates, with an empty `CARGO_HOME` and target directory,
   on an Apple-silicon laptop. Estimated on the 2-vCPU `ubuntu-latest` runner a private repository gets: 30 to 60 s
   to compile, 20 to 40 s for `rustup toolchain install` and about 10 s for the shallow checkout, so 1 to 2 minutes.
@@ -238,14 +238,14 @@ closed by stackumi/restact#104 and name no check: the ports leave out `fuel`, an
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - Until stackumi/restactd#1446: `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`,
   `OPT/ETAG-POLICY-01`, `OPT/TYPED-03`, `OPT/DATAPLANE-04` and `DISCOVERY/VARY`.
-- WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899), since a runaway loop meets the 2 s deadline (`504`) long before
-  the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire first.
+- WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
+  (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
+  first.
 - WARN: `REC/IDEM-01` (stackumi/restactd#1446), since the core does not honour `Idempotency-Key`, which §taxonomy
   leaves to the server.
 
 That is 28 entries, 26 FAIL and 2 WARN: the reds of the 2026-11-12 run, less `AUTHZ/NONREADER-PRECONDITION`, which
-#58 fixed. Each entry in `expected.ts` names the issue
-that clears it, by number once filed.
+#58 fixed. Each entry in `expected.ts` names the issue that clears it, by number once filed.
 
 ### Findings
 
@@ -275,8 +275,7 @@ check:
   reads §grammar as a duty to accept, that is a question for stackumi/restact.
 - `DISCOVERY/VARY` fails a server that marks the anonymous discovery document `Cache-Control: private`.
   §discovery requires `private` for a response computed for an authenticated caller and does not require it for an
-  anonymous one. The core marks every discovery response `private`, which is conformant; #58 tracks the
-  `packages/core/README.md` wording.
+  anonymous one. The core marks every discovery response `private`, which is conformant.
 
 A MUST the core misses, filed as #58:
 
@@ -355,9 +354,9 @@ answer and the checks wait on restactd rather than the core copying the referenc
 
 Revisit when, besides the list above:
 
-- stackumi/restactd#1445 (a nightly prerelease) or stackumi/restactd#485 ships: #59 switches the job. The checkout
-  and build give way to the pinned asset and its sha256, `RESTACTD_DIR` to `RESTACT_CONFORMANCE_BIN`, and the
-  placeholders are deleted.
+- stackumi/restactd#1445 shipped `nightly-20261112` (2026-11-12) and stackumi/restactd#485 is open: #59 switches the
+  job. The checkout and build give way to the pinned asset and its sha256, `RESTACTD_DIR` to
+  `RESTACT_CONFORMANCE_BIN`, and the placeholders are deleted.
 - stackumi/restactd#1446 is fixed: bump `RESTACTD_REF` and drop its entries.
 - The binary prints JSON: parse it instead of the table.
 - `CORE/LIM-02` leaves the WARN list when #17 closes.

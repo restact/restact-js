@@ -1,6 +1,6 @@
 # 0009. Invocation
 
-Status: Proposed, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings").
+Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings").
 
 ## Context
 
@@ -278,7 +278,7 @@ Rulings (Nathan, 2026-11-11):
   suite sets `mem_mb`.
 - N2: a function's input sent as `GET` content is refused `400` naming `?input=`, the form l.689-691 requires
   (content is a MAY, l.691). restactd is asked to move `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and
-  `CORE/RES-05` to `?input=` (stackumi/restactd#1429); they stay red until it does. The answer is the same on every
+  `CORE/RES-05` to `?input=` (stackumi/restactd#1429, closed 2026-11-12); they stay red until `RESTACTD_REF` is bumped to a commit with the fix. The answer is the same on every
   runtime, which the seam
   change above could not give.
 

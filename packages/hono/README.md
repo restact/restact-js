@@ -8,6 +8,7 @@ import { Hono } from "hono";
 import { createCore, memoryStore } from "@restact/core";
 import { restact } from "@restact/hono";
 
+// `runner` and `principal` as in the root README.
 const { objects, verbs, artifacts } = memoryStore();
 const core = createCore({ basePath: "/restact", runner, objects, verbs, artifacts, principal });
 const app = new Hono();
@@ -37,7 +38,7 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
 ## Runtimes
 
 The adapter has no `node:` import. It runs on Node through `@hono/node-server`, and on Deno, Bun and workerd, where
-the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies.
+the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies. Not there yet: an Express adapter (#67).
 
 ## Conformance run
 

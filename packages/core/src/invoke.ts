@@ -1,3 +1,4 @@
+import { answered, entryView, type HttpOutcome, httpDecl, httpFrame, type View } from "./frame.ts";
 import { sha256Hex } from "./json.ts";
 import {
   essence,
@@ -59,7 +60,7 @@ export function outputHeaders(contentType: string): Record<string, string> {
 }
 
 type Route = { pattern: string; name: string };
-type Done = { rec: VerbRecord; output: Uint8Array } | Response;
+type Done = { rec: VerbRecord; output: Uint8Array; http?: HttpOutcome } | Response;
 
 // The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
 // (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
@@ -173,7 +174,9 @@ function composeImport(
     };
   }
   let admitted = 0;
-  const parentIsFn = rec.declarations.kind === "function";
+  // An HTTP verb composes functions only, whatever its own kind (ADR 0011 section 9).
+  const parentIsFn =
+    rec.declarations.kind === "function" || rec.declarations.httpVerb !== undefined;
   return {
     async invoke(target: unknown, input: unknown, call: unknown): Promise<Uint8Array> {
       const { t, key, kind } = check(target);
@@ -204,7 +207,14 @@ function composeImport(
               : undefined,
         until: end,
       });
-      if (!(d instanceof Response)) return d.output;
+      if (!(d instanceof Response)) {
+        // A child's own 4xx is a refusal to its parent; its fields and type are dropped (ADR 0011 section 9).
+        if (d.http && d.http.status >= 400) {
+          const a = answered(d.http.status);
+          throw refuse(a.status, a.code, `the verb answered ${d.http.status}`);
+        }
+        return d.output;
+      }
       const b = (await d.json()) as { restact_code: string; detail?: string };
       throw refuse(d.status, b.restact_code, b.detail ?? b.restact_code);
     },
@@ -227,6 +237,8 @@ async function runVerb(
     admit?: () => Response | undefined;
     // The tree's deadline on the `performance.now()` clock; the child's limit is measured from it at the runner call.
     until?: number;
+    // The root of an HTTP request only: every other frame sees the synthetic request.
+    request?: { method: string; headers: Headers };
   },
 ): Promise<Done> {
   const rec = await resolve(ctx, route.pattern, route.name);
@@ -245,14 +257,24 @@ async function runVerb(
   if (Array.isArray(req) && req.some((t) => !ctx.features.includes(t as string))) {
     return problem(501, "unsupported-feature");
   }
-  // A stored HTTP verb is held, not run, until the frame is wired (H§http-features).
-  if (rec.declarations.httpVerb !== undefined) {
+  // Where the token is not advertised, as in a store shared with another host, the verb is held (H§http-features).
+  if (rec.declarations.httpVerb !== undefined && !ctx.http) {
     return problem(
       501,
       "unsupported-feature",
       {},
-      { detail: "the verb needs verb-http-handler, which this server does not run yet" },
+      { detail: "the verb needs verb-http-handler, which this server does not run" },
     );
+  }
+  // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
+  let view: View = { method: rec.declarations.kind === "function" ? "GET" : "POST", fields: null };
+  if (o.request) {
+    const v =
+      rec.declarations.httpVerb === undefined
+        ? { method: o.request.method, fields: null }
+        : entryView(ctx, rec, o.request.method, o.request.headers);
+    if (v instanceof Response) return v;
+    view = v;
   }
   const caps = rec.declarations.capabilities as { maxDurationSeconds?: unknown } | undefined;
   const wall = caps?.maxDurationSeconds;
@@ -272,11 +294,13 @@ async function runVerb(
   const at = o.at ?? { depth: 0, ancestors: [key] };
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
+  const fr = httpFrame(ctx, rec, view);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   try {
     out = await ctx.runner.invoke(source, input, {
       deadlineMs,
-      imports: { compose: composeImport(ctx, rec, record, at, p, sink) },
+      ...(fr.isHttp ? { http: true } : {}),
+      imports: { compose: composeImport(ctx, rec, record, at, p, sink), ...fr.imports },
       // A throwing log sink must not fail the verb.
       ...(sink
         ? {
@@ -291,9 +315,25 @@ async function runVerb(
   } catch {
     out = { ok: false, error: { code: "host-error", message: "", minted: true } };
   }
-  if (out.ok) return { rec, output: out.value };
   // The runner is host-supplied: an outcome of the wrong shape is a host fault, never a throw.
-  const e = out.error as { code?: unknown; message?: unknown; minted?: unknown } | undefined;
+  const e = out.ok
+    ? undefined
+    : (out.error as { code?: unknown; message?: unknown; minted?: unknown } | undefined);
+  // ADR 0011 section 4: a trap, a limit or a runner failure outranks a refused setter; otherwise the first refusal
+  // is the answer, whatever the verb returned.
+  const hard =
+    !out.ok &&
+    (typeof e?.code !== "string" ||
+      typeof e.message !== "string" ||
+      (e.minted === true && HARD.has(e.code)));
+  if (fr.st.refused !== undefined && !hard) {
+    return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
+  }
+  if (out.ok) {
+    if (!fr.isHttp) return { rec, output: out.value };
+    const h = fr.outcome(out.value.length);
+    return h instanceof Response ? h : { rec, output: out.value, http: h };
+  }
   const s =
     typeof e?.code === "string" && typeof e.message === "string"
       ? (e.minted === true && record.get(JSON.stringify([e.code, e.message]))) ||
@@ -303,6 +343,17 @@ async function runVerb(
   if (s.status === 401) return refuseAnon(ctx, p) ?? problem(401, s.code, {}, { detail: s.detail });
   return problem(s.status, s.code, {}, { detail: s.detail });
 }
+
+const HARD = new Set([
+  "trap",
+  "timeout",
+  "cpu-budget",
+  "memory-limit",
+  "unavailable",
+  "host-error",
+  "script-runtime",
+  "script-frame",
+]);
 
 const contentTypeOf = (rec: VerbRecord) =>
   typeof rec.declarations.produces === "string"
@@ -320,8 +371,22 @@ export async function invokeRoute(
     input: () => Promise.resolve(input.length > MAX_INPUT ? null : input),
     ...(onLog ? { onLog } : {}),
   });
-  if (!(d instanceof Response))
-    return { ok: true, output: d.output, contentType: contentTypeOf(d.rec) };
+  if (!(d instanceof Response)) {
+    if (d.http && d.http.status >= 400) {
+      return {
+        ok: false,
+        status: d.http.status,
+        code: answered(d.http.status).code,
+        detail: `the verb answered ${d.http.status}`,
+      };
+    }
+    return {
+      ok: true,
+      output: d.output,
+      contentType: d.http?.contentType ?? contentTypeOf(d.rec),
+      ...(d.http ? { status: d.http.status } : {}),
+    };
+  }
   const b = (await d.json()) as { restact_code: string; detail?: string };
   return {
     ok: false,
@@ -414,6 +479,7 @@ async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): 
     }
   }
   const d = await runVerb(ctx, route, p, {
+    request: { method: m, headers: req.headers },
     check(rec) {
       const fn = rec.declarations.kind === "function";
       const allow = fn ? "GET, HEAD, OPTIONS" : "POST, OPTIONS";
@@ -432,6 +498,7 @@ async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): 
       get ? Promise.resolve(query.length > MAX_INPUT ? null : query) : readBytes(req, MAX_INPUT),
   });
   if (d instanceof Response) return d;
+  if (d.http) return httpAnswer(ctx, req, d.rec, d.http, d.output);
   const headers = outputHeaders(contentTypeOf(d.rec));
   if (!get) return new Response(new Uint8Array(d.output), { headers });
 
@@ -449,4 +516,84 @@ async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): 
         headers: { ...PRIVATE(ctx), "cache-control": "private, no-cache", etag },
       })
     : new Response(new Uint8Array(d.output), { headers: fields });
+}
+
+// ADR 0011 section 7: the root's answer to an HTTP verb. The verb's body goes out at every status, with the server's
+// hardening after the verb's own fields.
+async function httpAnswer(
+  ctx: VerbsCtx,
+  req: Request,
+  rec: VerbRecord,
+  o: HttpOutcome,
+  body: Uint8Array,
+): Promise<Response> {
+  const fn = rec.declarations.kind === "function";
+  const h = new Headers(outputHeaders(o.contentType ?? contentTypeOf(rec)));
+  const own = new Map(o.fields.map(([n, v]) => [n.toLowerCase(), v]));
+  for (const [n, v] of o.fields)
+    if (n !== "Cache-Control" && n !== "Content-Disposition") h.set(n, v);
+  const disp = own.get("content-disposition");
+  // A script-capable type is an attachment whatever the verb asked, with the file name it chose.
+  if (disp !== undefined) {
+    h.set(
+      "content-disposition",
+      h.has("content-disposition") ? `attachment${disp.slice(disp.search(/;|$/))}` : disp,
+    );
+  }
+  const send = (status: number, headers: Headers) =>
+    new Response(status === 204 ? null : new Uint8Array(body), { status, headers });
+  if (!fn) {
+    h.set("cache-control", "no-store");
+    return send(o.status, h);
+  }
+  const seen = new Set<string>();
+  h.set(
+    "vary",
+    [ctx.vary, ...(httpDecl(rec)?.names ?? [])]
+      .flatMap((x) => x.split(",").map((t) => t.trim()))
+      .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()))
+      .join(", "),
+  );
+  const dirs = own.get("cache-control");
+  h.set("cache-control", dirs ? `private, no-cache, ${dirs}` : "private, no-cache");
+  // Only a 200 carries a tag or meets a precondition; any other status is sent as the verb made it.
+  if (o.status !== 200) return send(o.status, h);
+  const etag = `W/"${await sha256Hex(
+    framed(
+      [h.get("content-type"), own.get("content-language"), h.get("content-disposition")],
+      body,
+    ),
+  )}"`;
+  const im = req.headers.get("if-match");
+  // A weak tag never matches strongly, so only `*` passes (RFC 9110 13.1.1).
+  if (im !== null && !tagsOf(im)?.includes("*"))
+    return problem(412, "precondition-failed", PRIVATE(ctx));
+  h.set("etag", etag);
+  const hit = !!tagsOf(req.headers.get("if-none-match"))?.some(
+    (t) => t === "*" || weak(t) === weak(etag),
+  );
+  return hit
+    ? new Response(null, {
+        status: 304,
+        headers: {
+          etag,
+          "cache-control": h.get("cache-control") as string,
+          vary: h.get("vary") as string,
+        },
+      })
+    : send(200, h);
+}
+
+// Length-prefixed parts then the body, so two different responses never share a tag input.
+function framed(parts: readonly (string | null | undefined)[], body: Uint8Array): Uint8Array {
+  const enc = new TextEncoder();
+  const chunks = [...parts.map((p) => enc.encode(p ?? "")), body];
+  const out = new Uint8Array(chunks.reduce((n, c) => n + 4 + c.length, 0));
+  let at = 0;
+  for (const c of chunks) {
+    new DataView(out.buffer).setUint32(at, c.length);
+    out.set(c, at + 4);
+    at += 4 + c.length;
+  }
+  return out;
 }

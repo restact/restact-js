@@ -254,7 +254,9 @@ Off unless `createCore` gets `httpVerbs`, and not usable until the runner is re-
 `TypeError` when the option is set and `runner.httpFrames` is not `true`. With both, the core advertises
 `verb-http-handler` and `service.httpVerbs.requestHeaders`, and `POST /v1/modules` accepts `http`, `request_headers`,
 `http_produces` and `redirects` (stored as `declarations.httpVerb`). Without them each is an unrecognized parameter
-(`400`), and a stored HTTP verb is `501` on invocation and left out of discovery.
+(`400`), and a stored HTTP verb is `501` on invocation and left out of discovery. With them a stored HTTP verb runs in
+an HTTP frame: the runner call carries `http: true`, and every verb gets the `request` and `response` imports beside
+`compose`.
 
 ```ts
 createCore({
@@ -270,6 +272,14 @@ The ceiling is the reference default of the draft plus `requestHeaders`. A name 
 token fields, connection-specific fields) or in the provider's `identityFields` makes `createCore` throw. A verb that
 returns `invalid-verb-response` or `signature-invalid` itself is `422`. The response rules are in `src/http.ts`; the
 design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md).
+
+At the root of a request the verb reads the declared `request_headers` fields (`400` for a value that is not visible
+ASCII or that arrives as a repeated single-value field, `501` when the ceiling has since dropped a declared name). Its
+status, `Location`, `Content-Disposition`, `Cache-Control` and `Content-Language` go out after the response rules, with
+`nosniff`, the policy and, for a function, `Cache-Control: private, no-cache`, `Vary` and an entity tag on a `200`. A
+status of 400 or more is the verb's own answer, body included. A composed call and `core.invoke` see no request
+fields; an HTTP verb composes functions only, and as a child its `4xx` reaches the parent as the matching code
+(`the verb answered NNN`). `core.invoke` returns `status` for an HTTP verb.
 
 ## Verbs: resolution and invocation
 

@@ -354,7 +354,13 @@ const DENY = new Set([
 ]);
 
 export type HttpVerbsOptions = NonNullable<CoreOptions["httpVerbs"]>;
-export type HttpConfig = { ceiling: readonly string[]; origins: readonly string[] };
+// `denied` is the fixed deny and the provider's identity fields, so an entry can tell a name that left the ceiling from
+// one that may never be read.
+export type HttpConfig = {
+  ceiling: readonly string[];
+  origins: readonly string[];
+  denied: ReadonlySet<string>;
+};
 
 // ADR 0011 section 2: the request-header ceiling and the redirect origins, or a TypeError so the server will not start.
 export function checkHttpVerbs(o: HttpVerbsOptions, identityFields: readonly string[]): HttpConfig {
@@ -391,7 +397,11 @@ export function checkHttpVerbs(o: HttpVerbsOptions, identityFields: readonly str
     }
     return v;
   });
-  return { ceiling: [...new Set([...base, ...extra])].sort(), origins };
+  return {
+    ceiling: [...new Set([...base, ...extra])].sort(),
+    origins,
+    denied: new Set([...DENY, ...identity]),
+  };
 }
 
 // A header field name or token in the RFC 9110 sense; exported for the deploy parameter checks.

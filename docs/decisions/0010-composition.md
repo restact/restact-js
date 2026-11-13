@@ -256,7 +256,7 @@ taken up, or when the spec answers the question below.
   and restactd runs it. This is the reading of l.1219-1221 that makes "declared as an action call" bind.
 - N4 (Nathan, 2026-11-12). `compose=deny`, the reference profile's grant flag (l.954), is accepted (section 7), so a
   deploy URL that declares a withheld grant on restactd declares it here too (l.950). Both values are accepted:
-  superseded by the draft at stackumi/restact a75f4b4, Nathan, 2026-11-13.
+  superseded by the draft at stackumi/restact a75f4b4, Nathan, 2026-11-12.
 
 Spec question, filed as stackumi/restact#128: the reference profile names `calls` (l.953) but gives no grammar, and
 rule 5 requires a call to an action to be "declared as an action call" (l.1220-1221), which a list of routes cannot say.

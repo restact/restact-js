@@ -125,8 +125,9 @@ malformed token, a repeated field, a failed signature, an expired token, or an `
 
 Objects are served at `<basePath>/v1/<path>` with `GET`, `HEAD`, `PUT`, `DELETE` and `OPTIONS`; `PATCH` and `POST` are
 `405`. `PUT` is a full replace: a member the body leaves out is removed, and a `PUT` without `$policy` keeps the stored
-policy. The creator owns the object, and ownership never changes. The `ETag` is the SHA-256 of the RFC 8785 form of the
-members. `maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
+policy, except a `PUT` whose only member is `$policy` (below). The creator owns the object, and ownership never
+changes. The `ETag` is the SHA-256 of the RFC 8785 form of the members. `maxObjectBytes` (default 1 MiB) caps a
+request body; larger is `413` (`object-too-large`).
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.
@@ -206,9 +207,10 @@ takes the kind of the definition its route resolves to when the verb is deployed
 edge of a function is `function`, and a function with an edge to a deployed action is `400` `invalid-call-graph`,
 checked after every other `400`, `415` and `501`. Replacing the code keeps the graph; a redeploy re-declares it.
 
-`compose=allow` is the default and stores nothing; redeploying with it lifts a stored `deny`. `compose=deny` withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`,
-checked before the declared edge. Discovery and `meta` show it as `grants: { "compose": "deny" }`. A call to a
-route that is not a declared edge is `403` `not-declared`.
+`compose=allow` is the default and stores nothing; redeploying with it lifts a stored `deny`. `compose=deny`
+withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`, checked before
+the declared edge. Discovery and `meta` show it as `grants: { "compose": "deny" }`. A call to a route that is
+not a declared edge is `403` `not-declared`.
 
 A composed call runs the child as the tree's principal, through the same path as a root and on the same runner. A call
 is refused in this order, each with a fixed message that never echoes the target: not a declared edge `403`

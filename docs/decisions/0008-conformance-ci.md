@@ -125,7 +125,7 @@ holds the token and runs `gh release download`, `sha256sum -c` and `tar`, then u
 `RESTACT_CONFORMANCE_FIXTURES`, the real wasm files and `counter.js` of the asset. `RESTACTD_DIR` stays for a
 developer with a built checkout, with the placeholders in that mode only; the harness requires exactly one mode and
 exits 2 otherwise. The token isolation ruling above stands. `RESTACTD_DIR` mode and the placeholders stay (Nathan,
-2026-11-13); #27 deletes the placeholders ([comment](https://github.com/stackumi/restact-js/issues/27)).
+2026-11-12); #27 deletes the placeholders ([comment](https://github.com/stackumi/restact-js/issues/27)).
 `RESTACTD_REF` is gone from the workflow. The sections "The CI job" and "Threat model" below are the record of the
 retired cargo job, not of the local mode or the asset job; "The stopgap binary" still describes the local mode.
 The asset job's threat model: the job that holds the token runs the runner image's `gh`, `sha256sum` and `tar`, then
@@ -278,8 +278,8 @@ check:
   matcher while gated on `source-languages` alone, and the core refuses it `400` as an unknown matcher; it belongs
   behind `readers-matchers`.
 - `OPT/ETAG-POLICY-01`'s control sends a `PUT` of `$policy` alone and expects the members kept, which the draft
-  requires (§representations). That was restact-js's own gap, fixed by #71; the check's next assertion needs the
-  `ETag` to cover `$policy` (#48).
+  requires (§representations), and the core keeps them; the check's next assertion needs the `ETag` to cover
+  `$policy` (#48).
 - `OPT/TYPED-03` reads `GET /v1?prefix=…&filter=…`, the objects extension's collection listing, gated on
   `typed-values` alone; it belongs behind the listing token too.
 - `OPT/DATAPLANE-04` declares a property through `:verb/props` (`data-properties`) while gated on `data-plane`.

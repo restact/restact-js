@@ -289,9 +289,14 @@ async function put(
     if (acc && canWrite && body.policy && !isOwner && canRead) return problem(403, "forbidden");
   }
   // Writing `$policy` alone is the owner's `manage` action: no `write` or `read` grant is needed, and the other
-  // members are kept (§representations). Every other caller falls through to the ordinary gates.
+  // members are kept (§representations). `$owner` is a member, so it makes the PUT an ordinary one.
   const policyOnly =
-    !!acc && isOwner && !body.tooLarge && !!body.policy && Object.keys(body.members).length === 0;
+    !!acc &&
+    isOwner &&
+    !body.tooLarge &&
+    !!body.policy &&
+    Object.keys(body.members).length === 0 &&
+    body.owners.length === 0;
   if (acc && canRead && !canWrite && !policyOnly) return problem(403, "forbidden");
   // A refused non-reader gets what a free path gives; where that is success, not-found.
   const claims = !body.tooLarge && (!!body.policy || body.owners.length > 0);

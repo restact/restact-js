@@ -255,7 +255,7 @@ describe("the feature condition (ADR 0010 section 7)", () => {
   }
 });
 
-// #72: each grant flag takes allow or deny (draft l.1029-1043). Ruling N4's "deny only" is superseded (Nathan, 2026-11-13).
+// #72: each grant flag takes allow or deny (draft l.1029-1043). "allow" is accepted and stores nothing.
 describe("compose=allow (#72)", () => {
   for (const [name, flags] of [
     ["the pool", undefined],

@@ -844,6 +844,39 @@ describe("a $policy-only PUT", () => {
     assert.deepEqual(got?.policy, only);
   });
 
+  it("$owner is a member: $owner beside $policy from an owner left out of write is 403 and stores nothing", async () => {
+    const r = rig();
+    const stored = { owner: "alice", members: members3, policy: { write: ["sub:bob"] } };
+    await seed(r.inner, PATH, stored);
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "alice", body: { $owner: "alice", $policy: only } }),
+      403,
+      "forbidden",
+    );
+    const got = await r.inner.getObject(PATH);
+    assert.deepEqual(got?.members, members3);
+    assert.deepEqual(got?.policy, stored.policy);
+    assert.ok(!r.spy.calls.includes("putObject"));
+  });
+
+  it("getObject failing under a $policy-only PUT is 503 and writes nothing", async () => {
+    const r = rig({
+      objects: (inner) => ({
+        ...inner,
+        getObject: async () => {
+          throw new Error("store down");
+        },
+      }),
+    });
+    await seed(r.inner, PATH, { owner: "alice", members: members3 });
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "alice", body: { $policy: only } }),
+      503,
+      "unavailable",
+    );
+    assert.ok(!r.spy.calls.includes("putObject"));
+  });
+
   it("works when the store has no getAccess (the whole object is read)", async () => {
     const r = rig({
       objects: (inner) => {

@@ -297,6 +297,65 @@ describe("an owner who may neither read nor write", () => {
     assert.ok(!r.spy.calls.includes("putObject"));
   });
 
+  it("$owner beside $policy is 404 and stores nothing", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, locked);
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "alice", body: { $owner: "alice", $policy: next } }),
+      404,
+      "not-found",
+    );
+    assert.deepEqual((await r.inner.getObject(PATH))?.policy, locked.policy);
+    assert.ok(!r.spy.calls.includes("putObject"));
+  });
+
+  it("the tag is never compared: If-Match with the current tag is 412, If-None-Match with it is 204 and no ETag", async () => {
+    const tag = etagOf(locked.members);
+    const a = rig();
+    await seed(a.inner, PATH, locked);
+    await assertProblem(
+      await a.call("PUT", PATH, {
+        as: "alice",
+        body: { $policy: next },
+        headers: { "if-match": tag },
+      }),
+      412,
+      "precondition-failed",
+    );
+    assert.deepEqual((await a.inner.getObject(PATH))?.policy, locked.policy);
+    const b = rig();
+    await seed(b.inner, PATH, locked);
+    const res = await b.call("PUT", PATH, {
+      as: "alice",
+      body: { $policy: next },
+      headers: { "if-none-match": tag },
+    });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get("etag"), null);
+  });
+
+  it("a refused If-Match never reads the object: 412 even when the store cannot be read", async () => {
+    const r = rig({
+      objects: (inner) => ({
+        ...inner,
+        getObject: async () => {
+          throw new Error("store down");
+        },
+      }),
+    });
+    await seed(r.inner, PATH, locked);
+    await assertProblem(
+      await r.call("PUT", PATH, {
+        as: "alice",
+        body: { $policy: next },
+        headers: { "if-match": etagOf(locked.members) },
+      }),
+      412,
+      "precondition-failed",
+    );
+    assert.ok(!r.spy.calls.includes("putObject"));
+  });
+
   it("a non-owner's $policy-only PUT is still the free-path 404 and stores nothing", async () => {
     const r = rig();
     await seed(r.inner, PATH, { ...locked, policy: { read: ["role:x"], write: ["public"] } });

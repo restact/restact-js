@@ -2,7 +2,7 @@
 // of draft-byrd-restact-http-verbs-00.md at stackumi/restact 254f20b; line numbers are that file's.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { prog, type Step } from "./compose.helpers.ts";
+import { calls, prog, type Step } from "./compose.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { type HRig, hput, httpRig, send } from "./http.helpers.ts";
 import { putRaw, text, who } from "./invoke.helpers.ts";
@@ -247,6 +247,36 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     ]);
     await assertProblem(await send(r, "POST", "/a:v"), 504, "timeout");
     await assertProblem(await send(r, "POST", "/b:v"), 500, "invalid-verb-response");
+  });
+  it("a child's timeout passed up does not outrank the parent's refused setter (ADR section 4 step 2)", async () => {
+    const r = httpRig();
+    await hput(r, "c:v", [["err", "timeout", "t", true]], "", "function");
+    await hput(
+      r,
+      "p:v",
+      [
+        ["res", "status", 500],
+        ["call", "c:v"],
+      ],
+      calls("c:v"),
+      "function",
+    );
+    await assertProblem(await send(r, "GET", "/p:v"), 500, "invalid-verb-response");
+  });
+  it("a function with no redirect grant is refused at the Location setter", async () => {
+    const r = httpRig();
+    await hput(
+      r,
+      "f:v",
+      [
+        ["res", "field", "Location", "/x"],
+        ["out", "x"],
+      ],
+      "",
+      "function",
+    );
+    await assertProblem(await send(r, "GET", "/f:v"), 500, "invalid-verb-response");
+    assert.equal(code(seenOf(r)[0]?.error), "invalid-verb-response", "the setter threw");
   });
 
   it("a setter in a verb that is not an HTTP verb is 500 invalid-verb-response", async () => {
@@ -583,6 +613,13 @@ describe("the answer's own fields at every status and tag input (ADR section 7)"
     const res = await send(r, "GET", "/f:v");
     assert.equal(res.status, 404);
     assert.equal(res.headers.get("cache-control"), "private, no-cache");
+    assert.match(res.headers.get("vary") ?? "", /accept/i);
+  });
+  it("a function's 412 carries Vary with the declared names", async () => {
+    const r = httpRig();
+    await FN(r, "f:v", [["out", "x"]], "request_headers=accept");
+    const res = await send(r, "GET", "/f:v", [["If-Match", 'W/"x"']]);
+    assert.equal(res.status, 412);
     assert.match(res.headers.get("vary") ?? "", /accept/i);
   });
   it("the tag changes with the content type and with the disposition", async () => {

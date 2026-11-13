@@ -10,9 +10,11 @@ import {
   checkResponse,
   checkStatus,
   checkTotal,
+  GRANTS,
   type Grant,
   type Kind,
   label,
+  VALUE,
 } from "./http.ts";
 import { problem } from "./problem.ts";
 import type { VerbRecord } from "./types.ts";
@@ -27,7 +29,6 @@ export type HttpOutcome = {
   contentType: string | undefined;
 };
 
-const GRANTS: readonly string[] = ["none", "same-origin", "listed-origins"];
 // RFC 9110 and 9111 list fields (ADR 0011 section 5); every other field is a single value.
 const LISTS = new Set([
   "accept",
@@ -44,7 +45,6 @@ const LISTS = new Set([
   "vary",
   "via",
 ]);
-const VISIBLE = /^[\t\x20-\x7e]*$/;
 
 // Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
 export const isHttpVerb = (rec: Pick<VerbRecord, "declarations">) => httpDecl(rec) !== undefined;
@@ -54,13 +54,17 @@ export function httpDecl(rec: Pick<VerbRecord, "declarations">) {
   const h = rec.declarations.httpVerb as
     | { requestHeaders?: unknown; produces?: unknown; redirects?: unknown }
     | undefined;
-  if (h === undefined || h === null || typeof h !== "object") return undefined;
+  if (h === undefined || h === null) return undefined;
+  // Any other value marks an HTTP verb, so a core without the token holds it; a malformed one declares nothing.
+  const o: typeof h = typeof h === "object" && !Array.isArray(h) ? h : {};
   const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
   return {
-    names: strs(h.requestHeaders).map((n: string) => n.toLowerCase()),
-    produces: strs(h.produces) as string[],
+    names: strs(o.requestHeaders).map((n: string) => n.toLowerCase()),
+    produces: strs(o.produces) as string[],
     // An unknown grant is no grant.
-    grant: (GRANTS.includes(h.redirects as string) ? h.redirects : "none") as Grant,
+    grant: ((GRANTS as readonly string[]).includes(o.redirects as string)
+      ? o.redirects
+      : "none") as Grant,
   };
 }
 
@@ -93,7 +97,7 @@ export function entryView(
   for (const n of decl?.names ?? []) {
     const v = headers.get(n);
     if (v === null) continue;
-    const why = !VISIBLE.test(v)
+    const why = !VALUE.test(v)
       ? "holds a byte outside visible ASCII, space and tab"
       : !LISTS.has(n) && v.includes(", ")
         ? "is not a list field and was sent more than once"
@@ -164,11 +168,18 @@ export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
             if (!r.ok) return r;
             let out = r.value.value;
             if (r.value.name === "Location") {
-              // The status may still change, so the setter judges the value alone, against each status that carries
-              // one; the return check pairs it with the final status.
-              const tries = [201, 302, 303].map((status) => checkLocation(out, { ...cx, status }));
+              // The status may still change, so the setter judges the value against each status this verb's kind and
+              // grant can send with one; the return check pairs it with the final status.
+              const tries = [201, 302, 303]
+                .filter((status) => checkStatus(cx.kind, cx.grant, status).ok)
+                .map((status) => checkLocation(out, { ...cx, status }));
               const good = tries.find((t) => t.ok);
-              if (!good?.ok) return tries[0] as Checked<never>;
+              if (!good?.ok) {
+                return (tries[0] ?? {
+                  ok: false,
+                  detail: "Location: this verb can send no status that carries it",
+                }) as Checked<never>;
+              }
               out = good.value;
             }
             const key = r.value.name.toLowerCase();
@@ -202,7 +213,6 @@ export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
     const loc = st.sent.get("location");
     const why = [
       checkResponse({ status, fields, bodyLength }),
-      checkTotal([...st.sent.values()]),
       ...(loc ? [checkLocation(loc[1], { ...cx, status })] : []),
     ].find((c) => !c.ok);
     if (why && !why.ok) return problem(500, "invalid-verb-response", {}, { detail: why.detail });
@@ -213,14 +223,11 @@ export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
 
 // ADR 0011 section 9: the code a verb's own 4xx or 5xx hands a parent or core.invoke, and the status the frame's record
 // holds for it.
-export function answered(status: number): { status: number; code: string } {
-  const [s, code] =
-    status === 403
-      ? [403, "forbidden"]
-      : status === 404 || status === 410
-        ? [404, "not-found"]
-        : status === 409
-          ? [409, "conflict"]
-          : [422, "invalid-input"];
-  return { status: s as number, code: code as string };
-}
+const ANSWERED: Record<number, { status: number; code: string }> = {
+  403: { status: 403, code: "forbidden" },
+  404: { status: 404, code: "not-found" },
+  410: { status: 404, code: "not-found" },
+  409: { status: 409, code: "conflict" },
+};
+export const answered = (status: number) =>
+  ANSWERED[status] ?? { status: 422, code: "invalid-input" };

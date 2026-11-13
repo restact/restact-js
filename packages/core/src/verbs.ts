@@ -1,5 +1,5 @@
 import { isHttpVerb } from "./frame.ts";
-import { type HttpConfig, isToken } from "./http.ts";
+import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
   bestHead,
   HEAP,
@@ -74,7 +74,6 @@ const PARAMS = new Set([
 const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
 const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "text/event-stream"];
 const MAX_HTTP_LIST = 16;
-const GRANTS = ["none", "same-origin", "listed-origins"];
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
 const MAX_DESCRIPTION = 4096;
@@ -243,7 +242,7 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
     }
   }
   const redirects = q.get("redirects") ?? "none";
-  if (!GRANTS.includes(redirects)) {
+  if (!(GRANTS as readonly string[]).includes(redirects)) {
     return bad("redirects", "parameter redirects must be none, same-origin or listed-origins");
   }
   return { requestHeaders: [...names].sort(), produces: types, redirects };

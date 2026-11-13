@@ -124,6 +124,17 @@ describe("the request a composed HTTP child sees (ADR 0011 section 9)", () => {
 });
 
 describe("what makes a stored record an HTTP verb", () => {
+  for (const httpVerb of [true, "x", [], 0]) {
+    it(`a stored httpVerb of ${JSON.stringify(httpVerb)} is held 501 and unlisted without the token`, async () => {
+      const r = httpRig({ httpVerbs: null });
+      await putRaw(r, "a:v", {
+        declarations: { kind: "action", httpVerb },
+        src: prog(["out", "x"]),
+      });
+      await assertProblem(await call(r, "a:v"), 501, "unsupported-feature");
+      assert.equal(await entryFor(r, "a:v", "alice"), undefined);
+    });
+  }
   const rec = {
     declarations: { kind: "action", httpVerb: null, callGraph: [{ verb: "c:v", kind: "action" }] },
     src: prog(["call", "c:v"]),

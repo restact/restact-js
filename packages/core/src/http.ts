@@ -5,7 +5,8 @@ import { MEDIA_TYPE } from "./objects.ts";
 import type { CoreOptions } from "./types.ts";
 
 export type Kind = "function" | "action";
-export type Grant = "none" | "same-origin" | "listed-origins";
+export const GRANTS = ["none", "same-origin", "listed-origins"] as const;
+export type Grant = (typeof GRANTS)[number];
 export type Checked<T> = { ok: true; value: T } | { ok: false; detail: string };
 // What a rule needs to know of the verb: its kind, its redirect grant and the operator's listed origins.
 export type Ctx = { kind: Kind; grant: Grant; origins: readonly string[] };
@@ -61,7 +62,7 @@ const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 export const label = (name: string) =>
   name.length <= 64 && TOKEN.test(name) ? name : "(invalid name)";
 // Visible ASCII, space and tab: no CR, LF, NUL, DEL or byte over 0x7E, so no folding or injection.
-const VALUE = /^[\t\x20-\x7e]*$/;
+export const VALUE = /^[\t\x20-\x7e]*$/;
 
 // H§http-headers: one response field a verb sets; the value is what the server sends, rebuilt where the draft says.
 // Location is only byte-checked here: its rules need the status, so the caller runs checkLocation on it.

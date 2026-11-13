@@ -331,7 +331,10 @@ async function runVerb(
     !out.ok &&
     (typeof e?.code !== "string" ||
       typeof e.message !== "string" ||
-      (e.minted === true && HARD.has(e.code)));
+      (e.minted === true &&
+        HARD.has(e.code) &&
+        // A child's failure passed up is the verb's own outcome, not the frame's.
+        !record.has(JSON.stringify([e.code, e.message]))));
   if (fr.st.refused !== undefined && !hard) {
     return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
   }
@@ -572,8 +575,11 @@ async function httpAnswer(
   )}"`;
   const im = req.headers.get("if-match");
   // A weak tag never matches strongly, so only `*` passes (RFC 9110 13.1.1).
-  if (im !== null && !tagsOf(im)?.includes("*"))
-    return problem(412, "precondition-failed", PRIVATE(ctx));
+  if (im !== null && !tagsOf(im)?.includes("*")) {
+    const res = problem(412, "precondition-failed", PRIVATE(ctx));
+    res.headers.set("vary", h.get("vary") as string);
+    return res;
+  }
   h.set("etag", etag);
   const hit = !!tagsOf(req.headers.get("if-none-match"))?.some(
     (t) => t === "*" || weak(t) === weak(etag),

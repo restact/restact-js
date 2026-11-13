@@ -7,8 +7,9 @@
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "typecheck": "node ../runner/scripts/ensure-gen.ts && tsc --noEmit",
+    "test": "node ../runner/scripts/ensure-gen.ts && node --test test/*.test.ts",
+    "conformance": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts"
   },
   "peerDependencies": {
     "@restact/core": "workspace:^",
@@ -16,6 +17,7 @@
   },
   "devDependencies": {
     "@restact/core": "workspace:*",
+    "@restact/runner": "workspace:*",
     "@hono/node-server": "2.1.5",
     "hono": "4.13.14"
   },

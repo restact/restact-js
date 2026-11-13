@@ -194,6 +194,9 @@ importers:
       '@restact/core':
         specifier: workspace:*
         version: link:../core
+      '@restact/runner':
+        specifier: workspace:*
+        version: link:../runner
       hono:
         specifier: 4.13.14
         version: 4.13.14

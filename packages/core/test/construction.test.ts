@@ -104,6 +104,21 @@ describe("createCore construction", () => {
       assert.match(w[0] ?? "", /etagKey/);
     });
 
+    it("a read-only object store with no etagKey gets no warning", () => {
+      const w = warnings(() => {
+        const m = memoryStore();
+        createCore({
+          basePath: BASE,
+          runner: stubRunner(),
+          objects: { ...m.objects, putObject: undefined, deleteObject: undefined } as never,
+          verbs: m.verbs,
+          artifacts: m.artifacts,
+          principal: fakeProvider(),
+        });
+      });
+      assert.deepEqual(w, []);
+    });
+
     it("memoryStore() gets none", () => {
       assert.equal(warnings(build({}, {})).length, 0);
     });

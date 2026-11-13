@@ -216,13 +216,12 @@ verbs nor callers can reach `invoke`.
   `Authorization`, so without them a cookie provider's object reads could be stored and replayed to another
   session. A non-reader's `404` carries the header fields of a `404` at a path that holds no object
   (§non-reader), so every data-plane `404` carries both as well.
-- Only the owner may set `$policy`. A non-owner who may read the object is refused `403`; one who may not read it
+- Only the owner may set `$policy`, and the owner needs no `write` grant for it (§representations). A non-owner who may read the object is refused `403`; one who may not read it
   gets the answer a free path gives. That tells it the path is taken, as §non-reader allows, and nothing about the
   object's members or policy.
 - A caller who may not read but is authorized to write or delete: the request proceeds, and with no
   representation visible to that caller an `If-Match` never matches (`412`), an `If-None-Match` tag never
-  matches, and `If-None-Match: *` is judged against existence. The draft does not say this yet; stackumi/restact#117
-  asks it to (option 1 there).
+  matches, and `If-None-Match: *` is judged against existence. The draft says it now (stackumi/restact#117, closed).
 - Until a deployment lists its host names, every request to a non-loopback name is refused `403`.
 - The core refuses some cross-site requests that a server meeting only the MUST could accept: those to a
   configured server with no public action and no browser-attached credential.

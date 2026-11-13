@@ -140,7 +140,9 @@ deciding. There are no deny rules and the core does not advertise `policy-deny-r
 A stored policy the core cannot parse, with a member outside the profile, a stored `deny`, or a present `null`
 or non-profile value, is `503`.
 
-Only the owner may set `$policy`; the creator at a free path is the owner. A non-owner who may read the object gets
+Only the owner may set `$policy`; the creator at a free path is the owner. A `PUT` whose only member is `$policy` is the
+owner's `manage` action: it needs no `read` or `write` grant, keeps the stored members, and answers `204` with no body
+and no `ETag`; `If-Match` and `If-None-Match` still apply. A non-owner who may read the object gets
 `403`, one who may not gets the answer a free path gives, and nothing is written. A `$policy` replaces the stored
 policy as a whole, so `{}` resets the object to the defaults. Ownership is fixed: `$owner` may only restate the owner
 (a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is `403`), and an
@@ -175,7 +177,7 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
 `description` (at most 4096 characters), `lang`, `compose` and, where `composition` is advertised, `calls`. Any other
-parameter, `calls` elsewhere included, is `400`. `compose=deny` is the only value of `compose`; any other is `400`.
+parameter, `calls` elsewhere included, is `400`. `compose` takes `allow` or `deny`; any other value is `400`.
 `fuel`, a `requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is
 the memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
 must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until
@@ -204,7 +206,7 @@ takes the kind of the definition its route resolves to when the verb is deployed
 edge of a function is `function`, and a function with an edge to a deployed action is `400` `invalid-call-graph`,
 checked after every other `400`, `415` and `501`. Replacing the code keeps the graph; a redeploy re-declares it.
 
-`compose=deny` withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`,
+`compose=allow` is the default and stores nothing; redeploying with it lifts a stored `deny`. `compose=deny` withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`,
 checked before the declared edge. Discovery and `meta` show it as `grants: { "compose": "deny" }`. A call to a
 route that is not a declared edge is `403` `not-declared`.
 

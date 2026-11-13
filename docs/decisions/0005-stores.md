@@ -83,7 +83,8 @@ Objects:
 - `PUT` is a full replace: the stored members become the body's, and a member the body leaves out is
   removed. §object-noun lets a server choose full replace or a member-wise merge and requires it to document
   which; the core README states it. The owner and policy are not members, so a `PUT` without `$policy`
-  keeps the stored policy. Because the body is the whole new object, the size check and the `ETag` a `PUT`
+  keeps the stored policy. The exception is a `PUT` whose only member is `$policy`: it replaces the policy and keeps
+  the members (§representations), so the store reads them at the access read's version and answers `204`. Because the body is the whole new object, the size check and the `ETag` a `PUT`
   response carries are computed from the body and need no read.
 - `children` and `query` are in the interface so that stores written now fit the Objects draft's listing and
   query. The core does not call them until it serves those features.

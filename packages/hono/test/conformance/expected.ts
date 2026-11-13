@@ -31,13 +31,13 @@ export const EXPECTED: Expected[] = [
   // Wasm upload, then a check that asks more than the draft does. Clears with #27 and the restactd issue.
   ...fail(R, "OPT/COND-02", "OPT/HOOKNAME-01"),
   ...fail("#17", "CORE/LIM-01"),
+  ...fail("#48", "OPT/ETAG-POLICY-01"), // its next assertion needs the ETag to cover $policy
   ...fail(
     R,
     "OPT/CODE-01",
     "OPT/COND-01",
     "OPT/POL-02",
     "AUTHZ/READERS-COMPOSE",
-    "OPT/ETAG-POLICY-01",
     "OPT/TYPED-03",
     "OPT/DATAPLANE-04",
     "DISCOVERY/VARY",

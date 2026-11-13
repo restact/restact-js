@@ -236,24 +236,31 @@ async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
   return { tooLarge: false, members, ...(policy ? { policy } : {}), owners };
 }
 
-// The members when a precondition needs the current ETag; null when the object moved since the access read.
+// The stored members at the access read's version; null when the object moved since.
+async function membersAt(
+  ctx: ObjectsCtx,
+  path: string,
+  acc: Access | Stored,
+): Promise<Record<string, Json> | null | typeof FAIL> {
+  const held = (acc as Partial<Stored>).members;
+  if (held) return held;
+  let o: Stored | undefined;
+  try {
+    o = await ctx.store.getObject(path);
+  } catch {
+    return FAIL;
+  }
+  return o?.version === acc.version ? o.members : null;
+}
+
+// The current ETag when a precondition needs it; null when the object moved since the access read.
 async function currentTag(
   ctx: ObjectsCtx,
   path: string,
   acc: Access | Stored,
 ): Promise<string | null | typeof FAIL> {
-  let members = (acc as Partial<Stored>).members;
-  if (!members) {
-    let o: Stored | undefined;
-    try {
-      o = await ctx.store.getObject(path);
-    } catch {
-      return FAIL;
-    }
-    if (o?.version !== acc.version) return null;
-    members = o.members;
-  }
-  return etagOf(members);
+  const m = await membersAt(ctx, path, acc);
+  return m === FAIL || m === null ? m : etagOf(m);
 }
 
 async function put(
@@ -281,10 +288,14 @@ async function put(
     }
     if (acc && canWrite && body.policy && !isOwner && canRead) return problem(403, "forbidden");
   }
-  if (acc && canRead && !canWrite) return problem(403, "forbidden");
+  // Writing `$policy` alone is the owner's `manage` action: no `write` or `read` grant is needed, and the other
+  // members are kept (§representations). Every other caller falls through to the ordinary gates.
+  const policyOnly =
+    !!acc && isOwner && !body.tooLarge && !!body.policy && Object.keys(body.members).length === 0;
+  if (acc && canRead && !canWrite && !policyOnly) return problem(403, "forbidden");
   // A refused non-reader gets what a free path gives; where that is success, not-found.
   const claims = !body.tooLarge && (!!body.policy || body.owners.length > 0);
-  const asFree = !acc || (!canRead && (!canWrite || (claims && !isOwner)));
+  const asFree = !acc || (!policyOnly && !canRead && (!canWrite || (claims && !isOwner)));
   let tag: string | null = null;
   if (!asFree && hasPrecondition(req)) {
     const t = canRead ? await currentTag(ctx, path, acc as Access) : "";
@@ -298,7 +309,15 @@ async function put(
   if (body.tooLarge) return problem(413, "object-too-large");
   if (asFree && acc) return notFound(ctx);
   const policy = body.policy ?? acc?.policy;
-  const next = { owner, members: body.members, ...(policy ? { policy } : {}) };
+  let members = body.members;
+  if (policyOnly) {
+    // Read only to keep them: they are never sent, so an owner who may not read learns nothing.
+    const kept = await membersAt(ctx, path, acc as Access);
+    if (kept === FAIL) return unavailable();
+    if (kept === null) return null;
+    members = kept;
+  }
+  const next = { owner, members, ...(policy ? { policy } : {}) };
   let v: string | false;
   try {
     v = (await ctx.store.putObject?.(path, next, acc ? acc.version : null)) ?? false;
@@ -306,6 +325,7 @@ async function put(
     return unavailable();
   }
   if (v === false) return null;
+  if (policyOnly) return new Response(null, { status: 204 });
   // §non-reader: a caller who may not read the object is never sent its ETag.
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (canRead) headers.etag = await etagOf(body.members);

@@ -1,0 +1,98 @@
+// ADR 0011 section 9, "Composition, stub": an HTTP verb as a caller and as a callee. H§ names a section of
+// draft-byrd-restact-http-verbs-00.md at stackumi/restact 254f20b (l.608-640).
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { calls, prog, put, verbProblem } from "./compose.helpers.ts";
+import { assertProblem } from "./helpers.ts";
+import { hput, httpRig } from "./http.helpers.ts";
+import { putRaw } from "./invoke.helpers.ts";
+
+const HTTP = { requestHeaders: [], produces: ["application/octet-stream"], redirects: "none" };
+const call = (r: ReturnType<typeof httpRig>, route: string) =>
+  r.call("POST", `/${route}`, { as: "alice", body: "x" });
+
+describe("an HTTP verb calls functions only (H§http-entries l.610-620)", () => {
+  for (const kind of ["action", "function"] as const) {
+    it(`an HTTP ${kind} composing an action is 403 forbidden-side-effect and the child never runs`, async () => {
+      const r = httpRig();
+      await put(r, "c:v", { src: prog(["out", "child"]) });
+      await putRaw(r, "p:v", {
+        // The deploy refuses this edge for an HTTP verb; a store shared with another host may still hold it.
+        declarations: { kind, httpVerb: HTTP, callGraph: [{ verb: "c:v", kind: "action" }] },
+        src: prog(["call", "c:v"]),
+      });
+      const res =
+        kind === "action" ? await call(r, "p:v") : await r.call("GET", "/p:v", { as: "alice" });
+      await verbProblem(res, 403, "forbidden-side-effect", ":v");
+      assert.equal(r.runner.calls.length, 1, "only the parent ran");
+    });
+  }
+});
+
+describe("an HTTP verb as the child (H§http-entries l.621-636, ADR section 9)", () => {
+  async function tree(
+    r: ReturnType<typeof httpRig>,
+    child: Parameters<typeof prog>,
+    mode: "pass" | "catch" = "pass",
+  ) {
+    await hput(r, "c:v", [...child]);
+    await put(r, "p:v", { src: prog(["call", "c:v", { mode }]), query: calls("c:v") });
+  }
+
+  it("a child answering 201 returns its body to the parent, which is not handed its fields or type", async () => {
+    const r = httpRig();
+    await tree(r, [
+      ["res", "status", 201],
+      ["res", "field", "Location", "/x"],
+      ["res", "type", "text/plain"],
+      ["out", "kid"],
+    ]);
+    const res = await call(r, "p:v");
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), "kid");
+    assert.equal(res.headers.get("location"), null);
+    assert.equal(r.runner.calls[1]?.opts.http, true, "the child ran in an HTTP frame");
+  });
+
+  const table: [number, string, number][] = [
+    [400, "invalid-input", 422],
+    [403, "forbidden", 403],
+    [404, "not-found", 404],
+    [409, "conflict", 409],
+    [410, "not-found", 404],
+    [415, "invalid-input", 422],
+    [422, "invalid-input", 422],
+  ];
+  for (const [status, want, root] of table) {
+    it(`a child answering ${status} hands the parent ${want} "the verb answered ${status}", and a parent passing it up answers ${root}`, async () => {
+      const r = httpRig();
+      await tree(
+        r,
+        [
+          ["res", "status", status],
+          ["out", "body"],
+        ],
+        "catch",
+      );
+      await call(r, "p:v");
+      assert.deepEqual(r.runner.caught, [{ code: want, message: `the verb answered ${status}` }]);
+
+      const up = httpRig();
+      await tree(up, [
+        ["res", "status", status],
+        ["out", "body"],
+      ]);
+      const b = await assertProblem(await call(up, "p:v"), root, want);
+      assert.equal(b.detail, `the verb answered ${status}`);
+    });
+  }
+
+  it("a child refused invalid-verb-response, passed up, is 500 invalid-verb-response at the root", async () => {
+    const r = httpRig();
+    await tree(r, [
+      ["res", "status", 500],
+      ["out", "x"],
+    ]);
+    await assertProblem(await call(r, "p:v"), 500, "invalid-verb-response");
+  });
+});

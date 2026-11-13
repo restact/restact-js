@@ -28,7 +28,13 @@ export type Step =
   | ["err", string, string, boolean] // code, message, minted
   | ["call", string, CallOpts?]
   | ["log", string]
-  | ["when", string, Step[]]; // the steps run only when the input is exactly this text
+  | ["when", string, Step[]] // the steps run only when the input is exactly this text
+  // The `request` and `response` imports (ADR 0011 section 4); a refusal is caught and recorded, as a verb would.
+  | ["req", "method"]
+  | ["req", "header", string]
+  | ["res", "status", number]
+  | ["res", "field", string, string]
+  | ["res", "type", string];
 export const prog = (...steps: Step[]) => JSON.stringify(steps);
 
 type Refusal = { code: string; message: string };
@@ -50,6 +56,7 @@ type ComposeImport = (route: string, input: Uint8Array, call?: { remainingMs: nu
 export function composeStub(flags: Flags = BOTH) {
   const promised: boolean[] = []; // one entry per compose call: did the import return a promise
   const caught: Refusal[] = [];
+  const seen: { step: string; value?: unknown; error?: unknown }[] = []; // one per request/response import call
   async function exec(
     c: StubCall,
     steps: Step[],
@@ -60,6 +67,24 @@ export function composeStub(flags: Flags = BOTH) {
       if (step[0] === "err") return outErr(step[1], step[2], step[3]);
       if (step[0] === "log") {
         c.opts.onLog?.({ stream: "log", line: step[1], truncated: false });
+      } else if (step[0] === "req" || step[0] === "res") {
+        const name = {
+          method: "method",
+          header: "header",
+          status: "setStatus",
+          field: "setHeader",
+          type: "setContentType",
+        }[step[1]];
+        const imp = (
+          c.opts.imports as Record<string, Record<string, unknown> | undefined> | undefined
+        )?.[step[0] === "req" ? "request" : "response"];
+        const f = imp?.[name];
+        if (typeof f !== "function") return outErr("no-http-import", name);
+        try {
+          seen.push({ step: name, value: await f.apply(imp, step.slice(2)) });
+        } catch (error) {
+          seen.push({ step: name, error });
+        }
       } else if (step[0] === "when") {
         if (dec(c.input) === step[1]) {
           const o = await exec(c, step[2], st);
@@ -107,7 +132,7 @@ export function composeStub(flags: Flags = BOTH) {
     const st = { last: new Uint8Array() };
     return (await exec(c, JSON.parse(c.source) as Step[], st)) ?? outOk(st.last);
   });
-  return Object.assign(s, { promised, caught }, flags);
+  return Object.assign(s, { promised, caught, seen }, flags);
 }
 
 // A VerbStore wrapper that can be armed after the deploys: `list`/`get` throw once that many calls have passed, and

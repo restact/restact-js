@@ -307,7 +307,8 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 
 Revisit when:
 
-- JSPI lands (#15): composition on async stores.
+- JSPI lands (#15): in-process composition, over sync or async stores alike. The pool already composes over any
+  store (ADR 0010).
 - #27's record is written: the synchronous hash check and the re-pin path.
 - The core serves the Objects draft's listing or query: `children` and `query` get callers.
 - #6 builds the composite store.

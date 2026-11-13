@@ -169,7 +169,7 @@ describe("an authorized non-reader proceeds (drop-box)", () => {
     assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 });
   });
 
-  // §non-reader: the server MUST NOT send a caller who may not read the object's ETag (restact-conformance
+  // §non-reader: the server MUST NOT send that caller the object's ETag (restact-conformance
   // AUTHZ/NONREADER-PRECONDITION).
   it("PUT by a non-reader carries no ETag; the owner's PUT does", async () => {
     const r = rig();

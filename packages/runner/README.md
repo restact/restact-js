@@ -2,7 +2,8 @@
 
 Hosts restactd's `js_runner.wasm` (QuickJS) through jco and runs REST:ACT verbs in it. Private and pre-release; it
 is not on npm. Design records: [ADR 0002](../../docs/decisions/0002-runner-provenance.md) (provenance and
-integrity) and [ADR 0003](../../docs/decisions/0003-drivers-and-bounds.md) (drivers and bounds).
+integrity) and [ADR 0003](../../docs/decisions/0003-drivers-and-bounds.md) (drivers and bounds). `@restact/core`
+builds on it; wasm components (#27) and async imports in process (#15) are not there yet.
 
 ## Node, in process
 

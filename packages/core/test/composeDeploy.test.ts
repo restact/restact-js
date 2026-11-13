@@ -291,7 +291,14 @@ describe("compose=allow (#72)", () => {
     await put(r, "b:v", { src: prog(["out", "child"]) });
     await act(r, "a:v", [["call", "b:v"]], ["b:v"], "compose=deny");
     await verbProblem(await post(r, "a:v"), 403, "forbidden");
-    await act(r, "a:v", [["call", "b:v"]], ["b:v"], "compose=allow");
+    // A redeploy replaces the verb, so it answers 200, not the 201 the act helper insists on.
+    const again = await deploy(r, "a:v", {
+      as: "alice",
+      kind: "action",
+      query: `${calls("b:v")}&compose=allow`,
+      src: prog(["call", "b:v"]),
+    });
+    assert.equal(again.status, 200, await again.clone().text());
     assert.equal(member(await entryFor(r, "a:v", "alice"), "grants"), undefined);
     assert.equal((await post(r, "a:v")).status, 200);
   });

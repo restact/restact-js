@@ -54,7 +54,6 @@ describe("restact(core) on @hono/node-server", () => {
     "/restact/v1/a/%2e%2e/b",
     "/restact/v1/a/%2E/b",
     "/restact/v1/a/.%2e/b",
-    "/restact/v1/a/..\\b",
   ]) {
     it(`refuses ${JSON.stringify(t)} 400 invalid-input, proving the raw target reached the core`, async () => {
       const before = r.fetched.length;
@@ -91,8 +90,21 @@ describe("restact(core) on @hono/node-server", () => {
     });
   }
 
+  // @hono/node-server 2.1.6 (GHSA-jpvv-r467-5p4w) refuses a backslash in the request path itself, with a 400, before
+  // the adapter runs, so the core never sees one (ADR 0004 "target").
+  it("a backslash in the path is 400 from the server and never reaches the core", async () => {
+    const before = r.fetched.length;
+    const res = await raw(srv.port, [
+      "GET /restact/v1/a/..\\b HTTP/1.1",
+      `Host: 127.0.0.1:${srv.port}`,
+      "Connection: close",
+    ]);
+    assert.equal(res.status, 400, res.head);
+    assert.equal(r.fetched.length, before, "core.fetch was not called");
+  });
+
   // @hono/node-server refuses a single malformed Host itself, with an empty 400, before the adapter runs
-  // (verified at 2.1.5); the Problem Details form of this refusal is asserted through app.request().
+  // (verified at 2.1.6); the Problem Details form of this refusal is asserted through app.request().
   for (const h of ["127.0.0.1 x", "127.0.0.1/x", "u@127.0.0.1", "[::1", "127.0.0.1:abc"]) {
     it(`a malformed Host ${JSON.stringify(h)} is 400 and never authenticates`, async () => {
       const calls = r.hosts.length;

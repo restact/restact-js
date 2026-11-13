@@ -30,7 +30,8 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
   Elsewhere the target is `null` and the core reads the `Request`'s own `url`. Deno and workerd hand that over
   unparsed, so the core still refuses a dot segment there. Where the runtime parsed the URL first (Bun), the core
   serves the path as the runtime normalized it.
-- `@hono/node-server` answers an empty `400` for a single malformed `Host` before the adapter runs. A `Host` it lets
+- `@hono/node-server` answers an empty `400` for a single malformed `Host`, and for a backslash in the request path
+  (2.1.6 and later, GHSA-jpvv-r467-5p4w), before the adapter runs. A `Host` it lets
   through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
 
 ## Runtimes

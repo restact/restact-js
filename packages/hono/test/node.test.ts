@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import http2 from "node:http2";
+import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
+import { serve } from "@hono/node-server";
 import { BASE, deploy, listen, problemCode, raw, rig } from "./harness.ts";
 
 // The adapter on @hono/node-server over a real socket (ADR 0004; ADR 0008 serves the harness this way).
@@ -70,7 +73,7 @@ describe("restact(core) on @hono/node-server", () => {
     });
   }
 
-  // ADR 0004 "Both adapters refuse": more than one Host line, or a Host that is not uri-host [":" port], is 400.
+  // The core's Host check (RFC 9112 §3.2, #55) refuses repeated Host lines: Fetch joins them with ", ".
   const repeated: [string, string[]][] = [
     ["repeated Host lines", ["Host: 127.0.0.1", "Host: 127.0.0.1"]],
     ["repeated Host lines naming different hosts", ["Host: 127.0.0.1", "Host: evil.example"]],
@@ -78,17 +81,71 @@ describe("restact(core) on @hono/node-server", () => {
   for (const [name, hostLines] of repeated) {
     it(`refuses ${name} 400 invalid-input before any store call`, async () => {
       const calls = r.hosts.length;
+      const n = r.fetched.length;
       const res = await raw(srv.port, [
         `GET ${BASE}/.well-known/restact HTTP/1.1`,
         ...hostLines,
         "Connection: close",
       ]);
       assert.equal(res.status, 400, res.head);
-      // @hono/node-server joins the lines with ", " and builds the URL from the first, so only the adapter sees both.
+      // @hono/node-server joins the lines with ", " and builds the URL from the first, so only the Host field shows both.
       assert.equal(problemCode(res.body), "invalid-input", res.body);
+      assert.equal(r.fetched.length, n + 1, "core.fetch was called, so the core refused it");
       assert.equal(r.hosts.length, calls, "the principal provider was not consulted");
     });
   }
+
+  // An empty Host is valid to Node's parser and to @hono/node-server; http needs a non-empty authority, so the core
+  // refuses it (#55).
+  it("an empty Host over HTTP/1.1 is the core's 400 invalid-input and never authenticates", async () => {
+    const calls = r.hosts.length;
+    const n = r.fetched.length;
+    const res = await raw(srv.port, [
+      `GET ${BASE}/.well-known/restact HTTP/1.1`,
+      "Host:",
+      "Connection: close",
+    ]);
+    assert.equal(res.status, 400, res.head);
+    assert.equal(problemCode(res.body), "invalid-input", res.body);
+    assert.equal(r.hosts.length, calls);
+    assert.equal(r.fetched.length, n + 1, "core.fetch was called");
+  });
+
+  // Guard (#56): HTTP/1.0 may omit Host; the URL takes serve's hostname, so the request passes.
+  it("an HTTP/1.0 request with no Host passes to the URL checks", async () => {
+    const res = await raw(srv.port, [`GET ${BASE}/.well-known/restact HTTP/1.0`]);
+    assert.equal(res.status, 200, res.head);
+  });
+
+  // Guard (#56's reason): HTTP/2 carries :authority, which the adapter leaves out of the header fields, so a missing
+  // Host must not be refused.
+  it("an HTTP/2 request has no Host header field and still passes", async () => {
+    const h2 = rig();
+    const app2 = await new Promise<import("node:http2").Http2Server>((resolve) => {
+      const s = serve(
+        { fetch: h2.app.fetch, port: 0, hostname: "127.0.0.1", createServer: http2.createServer },
+        () => resolve(s as import("node:http2").Http2Server),
+      );
+    });
+    const port = (app2.address() as AddressInfo).port;
+    const client = http2.connect(`http://127.0.0.1:${port}`);
+    try {
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = client.request({ ":path": `${BASE}/.well-known/restact` });
+        req.on("response", (hd) => resolve(Number(hd[":status"])));
+        req.on("error", reject);
+        req.setTimeout(5000, () => req.destroy(new Error("no response within 5 s")));
+        req.resume();
+        req.end();
+      });
+      assert.equal(status, 200);
+      assert.equal(h2.fetched.length, 1, "the request reached core.fetch");
+      assert.equal(h2.fetched[0]?.request.headers.get("host"), null);
+    } finally {
+      client.close();
+      await new Promise<void>((r2) => app2.close(() => r2()));
+    }
+  });
 
   // @hono/node-server 2.1.6 (GHSA-jpvv-r467-5p4w) refuses a backslash in the request path itself, with a 400, before
   // the adapter runs, so the core never sees one (ADR 0004 "target").

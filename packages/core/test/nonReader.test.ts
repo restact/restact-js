@@ -169,6 +169,19 @@ describe("an authorized non-reader proceeds (drop-box)", () => {
     assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 });
   });
 
+  // §non-reader: the server MUST NOT send a caller who may not read the object's ETag (restact-conformance
+  // AUTHZ/NONREADER-PRECONDITION).
+  it("PUT by a non-reader carries no ETag; the owner's PUT does", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, dropBox);
+    const res = await r.call("PUT", PATH, { as: "bob", body: { n: 99 } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("etag"), null);
+    const own = await r.call("PUT", PATH, { as: "alice", body: { n: 100 } });
+    assert.equal(own.status, 200);
+    assert.ok(own.headers.get("etag"));
+  });
+
   it("PUT creates at a free path: 201", async () => {
     assert.equal((await rig().call("PUT", PATH, { as: "bob", body: { n: 1 } })).status, 201);
   });

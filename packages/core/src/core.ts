@@ -7,6 +7,9 @@ import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
+// RFC 9112 §3.2: Host is one uri-host [ ":" port ].
+const HOST =
+  /^(?:\[(?:[0-9A-Fa-f:.]+|v[0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+)\]|(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})+)(?::[0-9]*)?$/;
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
 // The base-path grammar of the draft's base-url section: empty, or segments each preceded by "/".
@@ -256,6 +259,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   async function serve(request: Request, host: H, target: string | null): Promise<Response> {
     {
+      // First refusal: a caller controls Host, and the principal provider must not see a joined or malformed value.
+      // No field (HTTP/2, HTTP/1.0, a Request built in code) passes to the URL checks.
+      const hostField = request.headers.get("host");
+      if (hostField !== null && !HOST.test(hostField)) return problem(400, "invalid-input");
       // A runtime may hand over a url it never parsed, from a Host the URL parser refuses (RFC 9112 §3.2).
       const url = URL.parse(request.url);
       if (!url) return problem(400, "invalid-input");

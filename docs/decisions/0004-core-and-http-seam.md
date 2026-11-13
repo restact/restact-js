@@ -38,7 +38,7 @@ context. Express builds a `Request` and passes `req`.
 decides; leaving it out cannot silently skip the check. WHATWG URL parsing removes `.` and `..` segments, `%2e` forms
 included, so the `Request` alone cannot show the core a path §grammar refuses. With a target, the core refuses with
 `400` (`invalid-input`) one whose path has a `.` or `..` segment, literal or percent-encoded in either case, right after
-the Host check and before the base path. A `\` separates segments as `/` does, and tab, CR and LF are removed first, as
+the `hosts` check and before the base path. A `\` separates segments as `/` does, and tab, CR and LF are removed first, as
 URL parsing does for `http` and `https`. A target that is neither a string nor `null` is a `500`. An adapter on Node
 passes the target it has (`req.originalUrl` on Express, the incoming `url` on `@hono/node-server`), and the Hono
 adapter only while that target names the request it serves, so a re-dispatch or a binding named `incoming` cannot
@@ -60,13 +60,19 @@ The Express `Request`:
 - The header fields come from `req.rawHeaders`, so a repeated field reaches the core joined with `, ` as Fetch
   joins it. Node's `req.headers` keeps only the first of two `Authorization` fields.
 
-Both adapters refuse with `400` (`invalid-input`) a request with more than one `Host` field line or with a `Host` value
-that is not one `uri-host [ ":" port ]`, whichever form the target takes, as RFC 9112 §3.2 requires; Express also
-refuses one without `Host`. Express checks `req.rawHeaders`. Hono checks the `Request`'s `Host` field, where
-`@hono/node-server` joins repeated lines with `, ` while its URL takes the first. On Node, an HTTP/1.1 request without
-`Host` is refused by Node's own parser (`requireHostHeader`) with an empty `400` before Hono runs; for HTTP/1.0,
-`@hono/node-server` falls back to `serve`'s `hostname`. This is HTTP message validation, done where the URL is built
-from the field, and holds no REST:ACT rule.
+`core.fetch` refuses with `400` (`invalid-input`) a request whose `Host` field value is not one `uri-host [ ":"
+port ]`, whichever form the target takes, as RFC 9112 §3.2 requires, before it parses the URL, checks `hosts` or
+calls the principal provider (Nathan, 2026-11-12). An empty value is refused too: `http` and `https` need a
+non-empty authority, and RFC 9112 §3.3 lets a server reject a request without one. Fetch joins repeated field
+lines with `, `, which no `uri-host` holds, so the same check refuses a repeated `Host`: `@hono/node-server` 2.1.6
+and Bun 1.4 join the lines while their URL takes the first, Express joins them by building its fields from
+`req.rawHeaders`, and Deno 2.9 refuses them itself. A request with no `Host` field passes to the URL checks:
+HTTP/2 carries the authority in `:authority`, which `@hono/node-server` and Deno put in the URL and leave out of
+the header fields; HTTP/1.0 may omit `Host`; and a `Request` built in code, such as Hono's `app.request()`, has
+none. Node's parser (`requireHostHeader`) and Bun refuse an HTTP/1.1 request without `Host` with an empty `400`
+before any adapter runs; Deno does not (Consequences). Express has no URL to build a `Request` from when `Host`
+is missing or gives a URL that does not parse, and answers those with the same `400` itself (#67). This is HTTP
+message validation and holds no REST:ACT rule. The `hosts` check reads the URL, never the `Host` field (ADR 0006).
 
 The core treats `host` as opaque and hands it only to the principal provider (ADR 0006). Hono, Deno, Bun and
 workerd use these types natively and Node 22 has them as globals, so only Express pays a conversion.
@@ -123,8 +129,10 @@ charset the parser chose, with the same last effect.
 A caller controls the path, the header fields, the body and the credential. The base path comes from
 configuration, so no header field steers discovery or the links the server writes. The prefix is removed at a
 segment boundary, so `/restactx` never reaches the core's routes. The URL comes from the request-target and
-`Host`, never from a forwarding field or `req.protocol`, a repeated or unparseable `Host` is refused, and the
-core checks the host against the names it is configured with before it uses it (ADR 0006). The core reads the body
+`Host`, never from a forwarding field or `req.protocol`. The core refuses a repeated, malformed or unparseable
+`Host` before the principal provider sees the request, and checks the URL's host against the names it is configured
+with before it uses it (ADR 0006). A request without `Host` that a runtime gives a `localhost` URL (Deno, #56) gets
+what sending `Host: localhost` gets; a browser always sends `Host` or `:authority`. The core reads the body
 bytes the caller sent, so its number and member-name checks run on what was sent, and a body it cannot get
 whole is refused, never read as empty. The path grammar and every refusal that does not depend on stored data
 come before any store call (ADR 0005). The adapters only convert and mount, so a framework difference cannot
@@ -147,6 +155,11 @@ change an authorization decision. A caller gains nothing beyond its own authorit
   would differ from what Hono sees for the same request.
 - Refusing an absolute-form target: RFC 9112 §3.2.2 requires a server to accept it, and `@hono/node-server`
   does, so the two frameworks would answer one request differently.
+- The `Host` check in each adapter: a copy of the check and of the core's Problem Details body in every adapter,
+  and none for a host that calls `core.fetch` directly.
+- Refusing a request with no `Host` field: refuses HTTP/2, HTTP/1.0 and every `Request` built in code to close a
+  gap on Deno alone (#56). Refusing it in the Hono adapter on Deno only: Deno hands over HTTP/2 the same way, and
+  its handler info carries no HTTP version.
 
 ## Consequences
 
@@ -166,8 +179,11 @@ change an authorization decision. A caller gains nothing beyond its own authorit
   links. One `basePath` option cannot describe both, so that deployment is not served; #37 tracks it.
 - Host middleware that runs after the adapter can replace the headers the core sets on verb output
   (§security "Verb output on the server's origin"); #26 tracks checking that on both frameworks.
+- Deno 2.9.7 serves an HTTP/1.1 request without `Host` as `http://localhost:<port>`, which the default `hosts`
+  accept (#56, Nathan, 2026-11-13). A `hosts` list without the loopback names refuses it `403`.
 
 Revisit when:
 
 - A deployment needs a proxy that removes the prefix (#37).
 - A host can give the adapter only a parsed body, as a Medusa route may (#6).
+- Deno refuses an HTTP/1.1 request without `Host`, or tells a handler the HTTP version (#56).

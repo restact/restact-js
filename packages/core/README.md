@@ -69,13 +69,20 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 URL parsing removes `.` and `..` segments, `%2e` forms included, so a parsed `Request` cannot show them. The third
 argument of `core.fetch(request, host, target)` is the request-target as the server received it, and it is required:
 pass `null` where the runtime has no target. The core answers `400` (`invalid-input`) when the target's path, or with
-`null` the `Request`'s own `url`, has a `.` or `..` segment, literal or percent-encoded, right after the Host check. A
+`null` the `Request`'s own `url`, has a `.` or `..` segment, literal or percent-encoded, right after the `hosts` check. A
 `\` separates segments as `/` does, and tab, CR and LF are removed first, as URL parsing does for `http` and `https`. On
 Node the target is `req.originalUrl` (Express) or the incoming request's `url`. Deno and workerd hand over `url` as
 received, so `null` still catches a dot segment there; where the runtime parsed it (Bun), the core serves the path as
-the runtime normalized it.
+the runtime normalized it. A proxy or router in front of such a runtime that admits, refuses or routes requests by
+path should decide on the normalized path, or refuse a `.` or `..` segment (literal or percent-encoded) and a `\`, or
+it can admit one path while the core serves another (draft §security, "Paths a platform normalizes").
 
 ## Host allowlist
+
+Before it parses the URL, the core answers `400` (`invalid-input`) to a request whose `Host` field is not exactly one
+`uri-host [ ":" port ]` (RFC 9112 §3.2), an empty value and the `, `-joined value of repeated lines included. A request
+with no `Host` field (HTTP/2, HTTP/1.0, a `Request` built in code) is decided by its URL. The allowlist reads the URL's
+host, never the field.
 
 The core answers `403` (`forbidden`) to a request whose host is not in `hosts`, before it checks the base path or
 authenticates. The default is `localhost`, `127.0.0.1` and `[::1]`. Entries are lowercased, then must be a DNS name or

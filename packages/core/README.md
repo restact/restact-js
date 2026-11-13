@@ -276,13 +276,13 @@ design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md).
 
 At the root of a request the verb reads the declared `request_headers` fields (`400` for a value that is not visible
 ASCII or that arrives as a repeated single-value field). Every declared name is checked first: `501` when the ceiling
-has since dropped it, or when it became an identity or deny field, whatever the values. Its
-status, `Location`, `Content-Disposition`, `Cache-Control` and `Content-Language` go out after the response rules, with
-`nosniff`, the policy and, for a function, `Cache-Control: private, no-cache`, `Vary` and an entity tag on a `200`; an
-action's answer is `Cache-Control: no-store`. A
-status of 400 or more is the verb's own answer, body included. A composed call and `core.invoke` see no request
-fields; an HTTP verb composes functions only, and as a child its `4xx` reaches the parent as the matching code
-(`the verb answered NNN`). `core.invoke` returns `status` on `ok: true` for an HTTP verb.
+has since dropped it, or when it became an identity or deny field, whatever the values. Its status, `Location`,
+`Content-Disposition`, `Cache-Control` and `Content-Language` go out after the response rules, with `nosniff` and the
+policy. A function's answer carries `Cache-Control: private, no-cache` and `Vary` at every status, and an entity tag on
+a `200`; an action's answer is `Cache-Control: no-store`. A status of 400 or more is the verb's own answer, body
+included. A composed call and `core.invoke` see no request fields; an HTTP verb composes functions only, and as a child
+its `4xx` reaches the parent as the matching code (`the verb answered NNN`). `core.invoke` returns `status` on `ok:
+true` for an HTTP verb.
 
 ## Verbs: resolution and invocation
 

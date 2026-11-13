@@ -95,10 +95,14 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
-const entryOf = (h: Head) => ({
-  route: routeKey(h),
-  verb: { name: h.name, ...h.declarations },
-});
+const entryOf = (h: Head) => {
+  // A stored httpVerb that is not a declaration is no HTTP verb, so it emits no member (H§http-features).
+  const { httpVerb, ...rest } = h.declarations;
+  return {
+    route: routeKey(h),
+    verb: { name: h.name, ...rest, ...(isHttpVerb(h) ? { httpVerb } : {}) },
+  };
+};
 const metaOf = (h: Head) => ({ ...entryOf(h), ...(h.owner === null ? {} : { owner: h.owner }) });
 const policyOf = (h: Head) => ({
   ...(h.owner === null ? {} : { owner: h.owner }),

@@ -521,7 +521,7 @@ describe("one setter judges what its argument alone decides (H§http-location l.
     ]);
     assert.equal((await send(r, "POST", "/a:v")).headers.get("location"), "/a/b");
   });
-  it("a Content-Language of 14 KB is refused at the setter, and the refusal outranks the verb's own error", async () => {
+  it("a Content-Language of 18 KB is refused at the setter, and the refusal outranks the verb's own error", async () => {
     const r = httpRig();
     const tags = Array(4700).fill("en").join(", ");
     await hput(r, "a:v", [

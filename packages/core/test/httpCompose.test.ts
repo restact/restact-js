@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, prog, put, verbProblem } from "./compose.helpers.ts";
+import { entryFor } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { hput, httpRig, send } from "./http.helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
@@ -134,6 +135,13 @@ describe("what makes a stored record an HTTP verb", () => {
       const res = await call(r, "p:v");
       assert.equal(res.status, 200, await res.clone().text());
       assert.equal(await res.text(), "child");
+      // H§http-features l.215-216: no discovery member the token covers, whether or not it is advertised.
+      const e = await entryFor(r, "p:v", "alice");
+      assert.ok(e, "listed as a plain verb");
+      assert.ok(
+        !("httpVerb" in ((e.verb as object) ?? {})) && !("httpVerb" in e),
+        "no httpVerb member",
+      );
     }
   });
 });

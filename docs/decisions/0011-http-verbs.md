@@ -1,6 +1,6 @@
 # 0011. HTTP verbs and webhook verification
 
-Status: Proposed, 2026-11-12, for #74. Pre-release (Nathan, 2026-11-12). Rulings N5 to N8 wait on Nathan.
+Status: Accepted, 2026-11-12, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12).
 
 ## Context
 
@@ -452,23 +452,23 @@ Node, a Durable Object on workerd, nothing on the in-memory store.
 Revisit when restactd's T12 runner is pinned, when Q1, Q2 or Q3 is answered, when an import that writes arrives
 (section 8), or when #4 starts.
 
-## Rulings needed
+## Rulings
 
-- N5: is `verb-http-handler` off unless the host passes `httpVerbs` to `createCore`? Recommended: yes. Turning it on
-  lets every deployer redirect within the origin, offer downloads under any file name and read the ceiling's fields,
-  and the host should choose that. Cost: one option, and a host must opt in before conformance can test the token.
-- N6: does a declared non-list field whose combined value contains `, ` count as repeated (section 5) until Q1 is
-  answered? Recommended: yes, fail closed and the same on every runtime. Cost: a rare single-line value is refused.
-- N7: does `webhook-verification` move to its own issue, labelled post-release and blocked by #4, leaving #74 with
-  `verb-http-handler`? Recommended: yes. The integrations that motivate webhooks, #6 and #7, are post-release too.
-  The alternative is to pull #4's secrets mount into pre-release.
-- N8: do tasks T1 to T4 start now, tested against a stub runner, with nothing advertised until T0? Recommended: yes.
-  The core follows the WIT, which restactd has merged, not T12's script API. Cost: code that no real verb reaches until
-  the re-pin, and a risk that T12 changes a detail the core relies on (the frame mode number, the reported code).
+All by Nathan, 2026-11-12.
 
-## Spec questions (drafted, not filed)
+- N5: `verb-http-handler` is off unless the host passes `httpVerbs` to `createCore`. Turning it on lets every deployer
+  redirect within the origin, offer downloads under any file name and read the ceiling's fields, and the host chooses
+  that.
+- N6: a declared non-list field whose combined value contains `, ` counts as repeated (section 5) until
+  stackumi/restact#131 is answered: it fails closed and answers the same on every runtime, and a rare single-line value
+  is refused.
+- N7: `webhook-verification` is its own issue, #76 (post-release, blocked by #4). #74 keeps `verb-http-handler`.
+- N8: tasks T1 to T4 start now against a stub runner, with nothing advertised until T0 (the re-pin, #17, which must
+  carry stackumi/restactd#975 task T12).
 
-For stackumi/restact.
+## Spec questions
+
+Filed on stackumi/restact as #131 (Q1), #132 (Q2) and #133 (Q3).
 
 Q1. Field lines on a server that sees combined fields. H§http-request "Values" requires refusing a non-list field on
 more than one field line, and step 4 of H§http-verify-order calls such a scheme field malformed. A server built on the

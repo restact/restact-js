@@ -205,8 +205,8 @@ test("clocks work", () => {
 
 test("DEL, C1 controls and U+2028/U+2029 are \\u-escaped; the line stays ASCII below U+00A0", () => {
   const { s, logs } = stubs();
-  const raw = "a\u007f\u0080\u009b[31m\u009f   é";
+  const raw = "~a\u007f\u0080\u009b[31m\u009f\u2028\u2029\u00a0\u00e9";
   stderr(s).blockingWriteAndFlush(enc(`${raw}\n`));
-  assert.equal(logs[0]?.line, '"a\\u007f\\u0080\\u009b[31m\\u009f\\u2028\\u2029 é"');
+  assert.equal(logs[0]?.line, '"~a\\u007f\\u0080\\u009b[31m\\u009f\\u2028\\u2029\u00a0\u00e9"');
   assert.equal(JSON.parse(logs[0]?.line ?? ""), raw);
 });

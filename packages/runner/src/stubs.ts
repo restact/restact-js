@@ -11,9 +11,10 @@ const MAX_LINE_BYTES = 4096;
 const MAX_LINES = 64;
 const utf8 = new TextEncoder();
 
-// JSON.stringify per code point so the cut can never land inside an escape (`\"`, `ሴ`), then stop
+// JSON.stringify per code point so the cut can never land inside an escape (`\"`, `\u009b`), then stop
 // before MAX_LINE_BYTES (one byte kept for the closing quote). DEL, the C1 controls (U+009B is the 8-bit
-// CSI) and U+2028/U+2029, which JSON.stringify leaves raw, are \u-escaped too, so they never reach a terminal.
+// CSI) and U+2028/U+2029, which JSON.stringify leaves raw, are \u-escaped
+// too, so none reaches a terminal or a line-splitting log reader raw.
 const RAW_CONTROL = /[\u007f-\u009f\u2028\u2029]/;
 function escapeAndCut(text: string): { line: string; truncated: boolean } {
   let line = '"';

@@ -9,9 +9,10 @@
 //    shapeAt): nothing can carry an err, so the invocation aborts with unsupported-feature
 //    (minted) even if the verb tries to catch it, and the next invocation is unaffected.
 // host.log is the runner's own: entries reach onLog as {stream:'log', level, line, truncated}, `line`
-// being JSON.stringify(message), with DEL, C1 and U+2028/U+2029 also \u-escaped, cut to at most 4096 UTF-8 bytes on a code-point boundary (never
-// inside an escape). host.log and runner stderr share 64 lines per invocation; the stderr half of
-// that budget is NOT exercised through invoke, since no verb can write stderr.
+// being JSON.stringify(message), with DEL, C1 and U+2028/U+2029 also \u-escaped, cut to at most 4096
+// UTF-8 bytes on a code-point boundary (never inside an escape). host.log and runner stderr share 64
+// lines per invocation; the stderr half of that budget is NOT exercised through invoke, since no verb
+// can write stderr.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LogEntry } from "./contract.ts";

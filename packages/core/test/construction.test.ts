@@ -67,6 +67,7 @@ describe("createCore construction", () => {
         objects: { ...m.objects, ...objects } as never,
         verbs: { ...m.verbs, ...verbs } as never,
         principal: fakeProvider(),
+        etagKey: "k".repeat(32),
       });
     };
 
@@ -88,6 +89,19 @@ describe("createCore construction", () => {
         build({ atomicConditional: false, putObject: undefined, deleteObject: undefined }, {}),
       );
       assert.equal(w.length, 0);
+    });
+
+    it("a writable store with no etagKey gets one warning about per-instance tags", () => {
+      const w = warnings(() => {
+        createCore({
+          basePath: BASE,
+          runner: stubRunner(),
+          ...memoryStore(),
+          principal: fakeProvider(),
+        });
+      });
+      assert.equal(w.length, 1);
+      assert.match(w[0] ?? "", /etagKey/);
     });
 
     it("memoryStore() gets none", () => {

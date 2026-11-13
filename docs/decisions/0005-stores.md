@@ -86,7 +86,7 @@ Objects:
   keeps the stored policy. The exception is a `PUT` whose only member is `$policy` (`$owner` is a member): it replaces
   the policy and keeps the members (§representations). The core reads the members at the access read's version and
   answers `204`; the store sees one `putObject`. Because the body is the whole new object otherwise, the size check
-  and the `ETag` a `PUT` response carries are computed from the body and need no read.
+  and the `ETag` a `PUT` response carries are computed from the body and need no further read.
 - `children` and `query` are in the interface so that stores written now fit the Objects draft's listing and
   query. The core does not call them until it serves those features.
 - `owner` and `policy` are stored beside `members`, never inside them.
@@ -171,8 +171,11 @@ The verb registry:
 
 ETag and version:
 
-- The `ETag` is the core's: a strong tag, the SHA-256 of the RFC 8785 form of the caller-readable members
-  (§consistency-txn). Every store gives the same tag for the same data.
+- The `ETag` is the core's: a strong tag, the hex HMAC-SHA-256 of the object path, the RFC 8785 form of the
+  members, the stored `$owner` and the stored `$policy` (§consistency-txn). It changes when any of them changes
+  and tells a holder nothing about owner or policy, so a guess cannot be confirmed. Comparing two objects' tags
+  tells nothing about whether their owner or policy are equal. The key is the `etagKey` option, at least 32
+  bytes; instances on one store share it, and a core without one draws a random key on its first tag.
 - `version` is the store's opaque compare-and-swap token and never leaves the core. `ifVersion: null` means
   create-only and a string means "only if still at this version"; every object write and every registration
   passes one (above).
@@ -262,8 +265,9 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   and resolution needs every definition on the ancestor chain in one place.
 - Async-only stores: no in-process composition on any store until JSPI.
 - Sync-only stores: rules out KV, D1 and SQL databases even on the HTTP path, where awaiting costs nothing.
-- An ETag from the store: tags differ between stores for the same data, and a version made of row ids or
-  timestamps would leak them.
+- An unkeyed hash of the members, owner and policy: a reader could confirm a guessed owner or policy offline by
+  hashing the guess (Nathan, 2026-11-13).
+- An ETag from the store: a version made of row ids or timestamps would leak them.
 - Writes without the version the decision read: a write that lands after another caller's create would be
   authorized against an absent object and replace that caller's owner, and a deploy would do the same to a
   verb.

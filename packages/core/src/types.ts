@@ -117,6 +117,9 @@ export type CoreOptions<H = unknown> = {
   log?: VerbLog;
   // Cap in bytes on one object's data, a verb's code or a policy body (the request body); larger is 413. Default 1 MiB.
   maxObjectBytes?: number;
+  // Secret for object ETags (HMAC key; a string is its UTF-8 bytes). Instances sharing a store must share it.
+  // Absent, a random key per core is used and tags change on restart.
+  etagKey?: string | Uint8Array;
   // ADR 0011 section 2: absent, `verb-http-handler` is neither advertised nor accepted (N5).
   httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] };
 };

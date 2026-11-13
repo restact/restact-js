@@ -225,7 +225,7 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (63 at the pin). Fewer means a passing
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (64 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
@@ -251,15 +251,15 @@ closed by stackumi/restact#104 and name no check: the ports leave out `fuel`, an
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - Until stackumi/restactd#1446: `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`,
   `OPT/TYPED-03`, `OPT/DATAPLANE-04` and `DISCOVERY/VARY`.
-- Until #48: `OPT/ETAG-POLICY-01`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
   (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
   first.
 - WARN: `REC/IDEM-01` (stackumi/restactd#1446), since the core does not honour `Idempotency-Key`, which §taxonomy
   leaves to the server.
 
-That is 28 entries, 26 FAIL and 2 WARN: the reds of the 2026-11-12 run, less `AUTHZ/NONREADER-PRECONDITION`, which
-#58 fixed. Each entry in `expected.ts` names the issue that clears it, by number once filed.
+That is 27 entries, 25 FAIL and 2 WARN: the reds of the 2026-11-12 run, less `AUTHZ/NONREADER-PRECONDITION` (#58)
+and `OPT/ETAG-POLICY-01` (#48), which now pass. Each entry in `expected.ts` names the issue that clears it,
+by number once filed.
 
 ### Findings
 
@@ -277,9 +277,6 @@ check:
   9110 §9.3.4 allows the `200` with a body the core sends. `AUTHZ/READERS-COMPOSE` also writes a `readers:`
   matcher while gated on `source-languages` alone, and the core refuses it `400` as an unknown matcher; it belongs
   behind `readers-matchers`.
-- `OPT/ETAG-POLICY-01`'s control sends a `PUT` of `$policy` alone and expects the members kept, which the draft
-  requires (§representations), and the core keeps them; the check's next assertion needs the `ETag` to cover
-  `$policy` (#48).
 - `OPT/TYPED-03` reads `GET /v1?prefix=…&filter=…`, the objects extension's collection listing, gated on
   `typed-values` alone; it belongs behind the listing token too.
 - `OPT/DATAPLANE-04` declares a property through `:verb/props` (`data-properties`) while gated on `data-plane`.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
-import { bodyOf, etagOf, ok, PATH, rig, seed } from "./dataPlane.helpers.ts";
+import { bodyOf, ok, PATH, rig, SHARED_KEY, seed, sideTag } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
 // ADR 0005's five-step write order, observed through the calls the store receives.
@@ -14,24 +14,24 @@ describe("order of store calls on a write", () => {
   });
 
   it("with getAccess and a precondition: access read, then getObject for the ETag, then the write", async () => {
-    const r = rig();
+    const r = rig({ etagKey: SHARED_KEY });
     await seed(r.inner, PATH);
     const res = await r.call("PUT", PATH, {
       as: "alice",
       body: { n: 2 },
-      headers: { "if-match": etagOf({ n: 1 }) },
+      headers: { "if-match": await sideTag(r.inner) },
     });
     assert.ok(ok(res));
     assert.deepEqual(r.spy.calls, ["getAccess", "getObject", "putObject"]);
   });
 
   it("without getAccess: one getObject serves the decision and the precondition", async () => {
-    const r = rig({ objects: ({ getAccess: _g, ...rest }) => rest });
+    const r = rig({ etagKey: SHARED_KEY, objects: ({ getAccess: _g, ...rest }) => rest });
     await seed(r.inner, PATH);
     const res = await r.call("PUT", PATH, {
       as: "alice",
       body: { n: 2 },
-      headers: { "if-match": etagOf({ n: 1 }) },
+      headers: { "if-match": await sideTag(r.inner) },
     });
     assert.ok(ok(res));
     assert.deepEqual(r.spy.calls, ["getObject", "putObject"]);
@@ -203,6 +203,7 @@ describe("compare-and-swap races", () => {
   it("If-Match: the loser of a race is re-evaluated against the new ETag and ends 412", async () => {
     let inner!: ObjectStore;
     const r = rig({
+      etagKey: SHARED_KEY,
       objects: (i) => {
         inner = i;
         return racing(i, async (_op, n) => {
@@ -214,7 +215,7 @@ describe("compare-and-swap races", () => {
     const res = await r.call("PUT", PATH, {
       as: "alice",
       body: { n: "mine" },
-      headers: { "if-match": etagOf({ n: 1 }) },
+      headers: { "if-match": await sideTag(r.inner) },
     });
     await assertProblem(res, 412, "precondition-failed");
     assert.deepEqual((await inner.getObject(PATH))?.members, { n: "other" });
@@ -223,6 +224,7 @@ describe("compare-and-swap races", () => {
   it("the retry decides authority first: a loser whose authority the winner removed gets 403, not 412", async () => {
     let inner!: ObjectStore;
     const r = rig({
+      etagKey: SHARED_KEY,
       objects: (i) => {
         inner = i;
         return racing(i, async (_op, n) => {
@@ -234,7 +236,7 @@ describe("compare-and-swap races", () => {
     const res = await r.call("PUT", PATH, {
       as: "bob",
       body: { n: "bob" },
-      headers: { "if-match": etagOf({ n: 1 }) },
+      headers: { "if-match": await sideTag(r.inner) },
     });
     await assertProblem(res, 403, "forbidden");
     assert.deepEqual((await inner.getObject(PATH))?.members, { n: "other" });
@@ -303,14 +305,15 @@ describe("compare-and-swap races", () => {
   });
 
   it("many writers at one ETag: exactly one wins, the rest are 412", async () => {
-    const r = rig();
+    const r = rig({ etagKey: SHARED_KEY });
     await seed(r.inner, PATH, { members: { n: 0 } });
+    const tag = await sideTag(r.inner);
     const rs = await Promise.all(
       Array.from({ length: 8 }, (_, i) =>
         r.call("PUT", PATH, {
           as: "alice",
           body: { n: i + 1 },
-          headers: { "if-match": etagOf({ n: 0 }) },
+          headers: { "if-match": tag },
         }),
       ),
     );

@@ -1,4 +1,4 @@
-import { etagOf, parseObject } from "./json.ts";
+import { type etagMaker, parseObject } from "./json.ts";
 import { admits, parseStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type {
@@ -17,6 +17,7 @@ export type ObjectsCtx = {
   maxBytes: number;
   writable: boolean;
   vary: string;
+  etag: ReturnType<typeof etagMaker>;
 };
 
 const FAIL = Symbol("store failure");
@@ -24,6 +25,12 @@ const ATTEMPTS = 3;
 export const DEFAULT_RULES = parseStored(undefined) as Rules;
 export const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
 export const unavailable = () => problem(503, "unavailable");
+
+// A tag that cannot be computed (key import failed) is a 503 like a store failure, never a partial answer.
+const tagOf = (
+  ctx: ObjectsCtx,
+  ...a: Parameters<ObjectsCtx["etag"]>
+): Promise<string | typeof FAIL> => ctx.etag(...a).catch(() => FAIL);
 
 function allowFor(ctx: ObjectsCtx): string {
   return ctx.writable ? "GET, HEAD, PUT, DELETE, OPTIONS" : "GET, HEAD, OPTIONS";
@@ -112,7 +119,8 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   const rules = parseStored(o.policy);
   if (!rules) return unavailable();
   if (!admits(rules.read, p, o.owner)) return notFound(ctx);
-  const etag = await etagOf(o.members);
+  const etag = await tagOf(ctx, path, o.members, o.owner, o.policy);
+  if (etag === FAIL) return unavailable();
   // An answer only some principals get must not be replayed to another from a shared cache.
   const extra = rules.publicRead ? {} : PRIVATE(ctx);
   if (ifMatchFails(req, etag, false)) return problem(412, "precondition-failed", extra);
@@ -260,7 +268,7 @@ async function currentTag(
   acc: Access | Stored,
 ): Promise<string | null | typeof FAIL> {
   const m = await membersAt(ctx, path, acc);
-  return m === FAIL || m === null ? m : etagOf(m);
+  return m === FAIL || m === null ? m : tagOf(ctx, path, m, acc.owner, acc.policy);
 }
 
 async function put(
@@ -323,6 +331,15 @@ async function put(
     members = kept;
   }
   const next = { owner, members, ...(policy ? { policy } : {}) };
+  // Tag and read check come before the write: a tag failure answers 503 for a write that did not land. Judged
+  // against the policy about to be written: an owner who removes their own read access gets no tag (§non-reader).
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  const written = parseStored(next.policy);
+  if (!policyOnly && written && admits(written.read, p, next.owner)) {
+    const t = await tagOf(ctx, path, body.members, next.owner, next.policy);
+    if (t === FAIL) return unavailable();
+    headers.etag = t;
+  }
   let v: string | false;
   try {
     v = (await ctx.store.putObject?.(path, next, acc ? acc.version : null)) ?? false;
@@ -331,9 +348,6 @@ async function put(
   }
   if (v === false) return null;
   if (policyOnly) return new Response(null, { status: 204 });
-  // §non-reader: a caller who may not read the object is never sent its ETag.
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (canRead) headers.etag = await etagOf(body.members);
   return new Response(JSON.stringify(body.members), { status: acc ? 200 : 201, headers });
 }
 

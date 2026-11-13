@@ -31,7 +31,6 @@ export const EXPECTED: Expected[] = [
   // Wasm upload, then a check that asks more than the draft does. Clears with #27 and the restactd issue.
   ...fail(R, "OPT/COND-02", "OPT/HOOKNAME-01"),
   ...fail("#17", "CORE/LIM-01"),
-  ...fail("#48", "OPT/ETAG-POLICY-01"), // its next assertion needs the ETag to cover $policy
   ...fail(
     R,
     "OPT/CODE-01",
@@ -49,7 +48,7 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 63;
+export const EXPECTED_PASSES = 64;
 
 export const REQUIRED_FEATURES: string[] = [
   "atomic-conditional",

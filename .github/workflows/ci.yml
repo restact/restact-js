@@ -18,8 +18,11 @@ permissions:
   contents: read
 
 env:
-  # restactd main on 2026-11-12. A bump changes the expected-red list in the same PR (ADR 0008).
-  RESTACTD_REF: 3f510bdec90d492510d00cf65883f347bcf1fe78
+  # The restactd nightly prerelease the conformance binary comes from, its asset and the asset's sha256 (from the
+  # release's checksums.txt). A bump changes all three and the expected-red list in the same PR (ADR 0008).
+  RESTACT_CONFORMANCE_TAG: nightly-20261112
+  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261112-x86_64-unknown-linux-gnu.tar.gz
+  RESTACT_CONFORMANCE_SHA256: 4fdca2402a96321945173f18b392e8245e8194777fbc36ecb1f5dd5b69d1b139
 
 # No cache of any kind, enforced by GitHub rather than by each step's settings: a later run must never read a
 # cache a pull request could have written.
@@ -53,36 +56,34 @@ jobs:
           package-manager-cache: false
       - run: pnpm test
 
-  # Holds the restactd read token and runs nothing but GitHub's checkout and upload actions: code that runs later in a
-  # job that referenced a secret can recover it from the runner's memory, so `conformance` never sees the secret.
-  restactd-source:
+  # Holds the restactd read token and runs only `gh release download`, `sha256sum` and tar, plus GitHub's upload action:
+  # code that runs later in a job that referenced a secret can recover it from the runner's memory, so `conformance`
+  # never sees the secret. It runs no npm, cargo or repository code.
+  restactd-asset:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: stackumi/restactd
-          ref: ${{ env.RESTACTD_REF }}
-          token: ${{ secrets.RESTACTD_READ_TOKEN }}
-          path: restactd
-          persist-credentials: false
+      - name: Download the pinned asset and check its sha256
+        env:
+          GH_TOKEN: ${{ secrets.RESTACTD_READ_TOKEN }}
+        run: |
+          gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET"
+          echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | sha256sum -c -
+          mkdir restact-conformance
+          tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C restact-conformance --strip-components=1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: restactd-source
-          path: |
-            restactd
-            !restactd/.git/**
-          # A dotfile may matter to the build (.config, .cargo); only .git is left out.
-          include-hidden-files: true
+          name: restact-conformance
+          path: restact-conformance
           retention-days: 1
           if-no-files-found: error
 
   # restact-conformance --profile core against this repository's core (ADR 0008). Its own job so a conformance red does
-  # not hide the unit tests and the Rust build does not lengthen `ci`.
+  # not hide the unit tests.
   conformance:
-    needs: restactd-source
+    needs: restactd-asset
     runs-on: ubuntu-latest
     # The harness kills the binary at 5 minutes, so a hung check fails there first.
     timeout-minutes: 15
@@ -92,13 +93,10 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: restactd-source
-          path: restactd
-      # With no toolchain named, rustup installs the one restactd's rust-toolchain.toml pins.
-      - run: rustup toolchain install --profile minimal --no-self-update
-        working-directory: restactd
-      - run: cargo build --locked -p restact-conformance
-        working-directory: restactd
+          name: restact-conformance
+          path: restact-conformance
+      # The artifact upload drops the execute bit.
+      - run: chmod +x restact-conformance/bin/restact-conformance
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -107,4 +105,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm conformance
         env:
-          RESTACTD_DIR: ${{ github.workspace }}/restactd
+          RESTACT_CONFORMANCE_BIN: ${{ github.workspace }}/restact-conformance/bin/restact-conformance
+          RESTACT_CONFORMANCE_FIXTURES: ${{ github.workspace }}/restact-conformance/share/restact-conformance/fixtures

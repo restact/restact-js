@@ -42,7 +42,7 @@ export type Server = {
 };
 
 // A copy of restactd's setup() at the pin (conformance/src/main.rs), in its order. `conf:slow` leaves out `fuel`, so
-// the wall limit is the only one in play (ADR 0008). Moves with a bump of RESTACTD_REF.
+// the wall limit is the only one in play (ADR 0008). Moves with a bump of the nightly pin.
 const d = (q: string): Port => ({ q, source: "demo" });
 const w = (q: string): Port => ({ q, source: "wc" });
 export const PORTS: Port[] = [
@@ -223,6 +223,45 @@ export const checkInputs = (dir: string): { bin: string; counter: string } => {
       throw new Error(`RESTACTD_DIR: ${p} does not exist (build restact-conformance first)`);
   }
   return { bin, counter };
+};
+
+export type Inputs = { bin: string; counter?: string; fixtures?: Fixtures };
+
+// Exactly one mode: CI (the released binary and its fixtures directory) or a local restactd checkout. Throws with a
+// message otherwise; only the checkout mode lacks real wasm fixtures, so it returns `counter` and no `fixtures`.
+export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
+  const dir = env.RESTACTD_DIR;
+  const bin = env.RESTACT_CONFORMANCE_BIN;
+  const fx = env.RESTACT_CONFORMANCE_FIXTURES;
+  if (dir && (bin || fx)) {
+    throw new Error(
+      "set exactly one of RESTACTD_DIR or RESTACT_CONFORMANCE_BIN with RESTACT_CONFORMANCE_FIXTURES, not both",
+    );
+  }
+  if (dir) return checkInputs(dir);
+  if (!bin && !fx) {
+    throw new Error(
+      "set RESTACTD_DIR (a built restactd checkout) or RESTACT_CONFORMANCE_BIN with RESTACT_CONFORMANCE_FIXTURES (absolute paths)",
+    );
+  }
+  for (const [name, v] of [
+    ["RESTACT_CONFORMANCE_BIN", bin],
+    ["RESTACT_CONFORMANCE_FIXTURES", fx],
+  ] as const) {
+    if (!v) throw new Error(`${name} must be set together with the other CI-mode variable`);
+    if (!isAbsolute(v)) throw new Error(`${name} must be an absolute path, got "${v}"`);
+  }
+  const f = (n: string) => join(fx as string, n);
+  const fixtures = {
+    demo: f("demo.wasm"),
+    wc: f("word_count.wasm"),
+    net: f("netizen.wasm"),
+    counter: f("counter.js"),
+  };
+  for (const p of [bin as string, ...Object.values(fixtures)]) {
+    if (!existsSync(p)) throw new Error(`${p} does not exist`);
+  }
+  return { bin: bin as string, fixtures };
 };
 
 // Component preamble only: the core answers every wasm upload 501 without reading it (#27), so no placeholder can pass.

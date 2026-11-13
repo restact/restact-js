@@ -47,15 +47,23 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass count other than
 `EXPECTED_PASSES`, or a harness fault each fail it. Design: [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
-It needs a restactd checkout at the commit `RESTACTD_REF` names in `.github/workflows/ci.yml`, with the debug binary
-built:
+Configure exactly one mode, or it exits 2 with a message. CI mode uses the pinned restactd nightly asset
+(`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and `RESTACT_CONFORMANCE_SHA256` in `.github/workflows/ci.yml`),
+a Linux x86_64 binary with the real fixtures. Extract it and point at its parts with absolute paths:
 
 ```sh
-git -C /abs/path/to/restactd checkout <RESTACTD_REF>
+RESTACT_CONFORMANCE_BIN=/abs/dir/bin/restact-conformance \
+RESTACT_CONFORMANCE_FIXTURES=/abs/dir/share/restact-conformance/fixtures \
+pnpm conformance
+```
+
+Local mode, on any OS, needs a restactd checkout with the debug binary built, and uses placeholder wasm fixtures:
+
+```sh
 (cd /abs/path/to/restactd && cargo build --locked -p restact-conformance)
 RESTACTD_DIR=/abs/path/to/restactd pnpm conformance
 ```
 
-`RESTACTD_DIR` must be absolute. A checkout at another commit gives other results, so the judge reports them as
+All paths must be absolute. A binary from another restactd build gives other results, so the judge reports them as
 problems. The expected-red list is data in `expected.ts`, and the unit tests in `test/conformance.test.ts` run in
 `pnpm test` without the binary.

@@ -244,9 +244,10 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   }
   if (tokens.length) decl.requiresFeatures = tokens;
   const compose = q.get("compose");
-  if (compose !== null && compose !== "deny")
-    return bad("compose", "parameter compose must be deny");
-  if (compose) decl.grants = { compose };
+  if (compose !== null && compose !== "deny" && compose !== "allow")
+    return bad("compose", "parameter compose must be allow or deny");
+  // `allow` is the default, so it stores nothing: a verb with every grant has no `grants` member.
+  if (compose === "deny") decl.grants = { compose };
   // Entries are form-decoded once already and never decoded again (draft l.539-540); an empty value declares none.
   const rawCalls = q.get("calls");
   const entries = rawCalls ? rawCalls.split(",") : [];

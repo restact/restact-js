@@ -125,7 +125,7 @@ holds the token and runs `gh release download`, `sha256sum -c` and `tar`, then u
 `RESTACT_CONFORMANCE_FIXTURES`, the real wasm files and `counter.js` of the asset. `RESTACTD_DIR` stays for a
 developer with a built checkout, with the placeholders in that mode only; the harness requires exactly one mode and
 exits 2 otherwise. The token isolation ruling above stands. `RESTACTD_DIR` mode and the placeholders stay (Nathan,
-2026-11-13); #27 deletes the placeholders ([comment](https://github.com/stackumi/restact-js/issues/27)).
+2026-11-12); #27 deletes the placeholders ([comment](https://github.com/stackumi/restact-js/issues/27)).
 `RESTACTD_REF` is gone from the workflow. The sections "The CI job" and "Threat model" below are the record of the
 retired cargo job, not of the local mode or the asset job; "The stopgap binary" still describes the local mode.
 The asset job's threat model: the job that holds the token runs the runner image's `gh`, `sha256sum` and `tar`, then
@@ -250,7 +250,8 @@ closed by stackumi/restact#104 and name no check: the ports leave out `fuel`, an
 - Until #27 and then stackumi/restactd#1446: `OPT/COND-02` and `OPT/HOOKNAME-01`.
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - Until stackumi/restactd#1446: `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`,
-  `OPT/ETAG-POLICY-01`, `OPT/TYPED-03`, `OPT/DATAPLANE-04` and `DISCOVERY/VARY`.
+  `OPT/TYPED-03`, `OPT/DATAPLANE-04` and `DISCOVERY/VARY`.
+- Until #48: `OPT/ETAG-POLICY-01`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
   (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
   first.
@@ -276,9 +277,9 @@ check:
   9110 §9.3.4 allows the `200` with a body the core sends. `AUTHZ/READERS-COMPOSE` also writes a `readers:`
   matcher while gated on `source-languages` alone, and the core refuses it `400` as an unknown matcher; it belongs
   behind `readers-matchers`.
-- `OPT/ETAG-POLICY-01`'s control expects a `PUT` of `$policy` alone to keep the members. §object-noun lets a server
-  implement `PUT` as a full replace, which the core does and documents; the check should send the members with
-  the policy.
+- `OPT/ETAG-POLICY-01`'s control sends a `PUT` of `$policy` alone and expects the members kept, which the draft
+  requires (§representations), and the core keeps them; the check's next assertion needs the `ETag` to cover
+  `$policy` (#48).
 - `OPT/TYPED-03` reads `GET /v1?prefix=…&filter=…`, the objects extension's collection listing, gated on
   `typed-values` alone; it belongs behind the listing token too.
 - `OPT/DATAPLANE-04` declares a property through `:verb/props` (`data-properties`) while gated on `data-plane`.

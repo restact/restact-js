@@ -167,9 +167,9 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 - Still not advertised: `compose-patterns`, `verb-not-deployed`, `runs-as-owner`. No member is added to
   `defaultCapabilities` or a verb's `capabilities`.
 - `compose=deny` is accepted on every driver (ruling N4). It withholds the compose import: every compose call the verb
-  makes is `403` `forbidden`, checked before the declared edge. The only value is `deny`, the one the draft names
-  (l.954); any other is `400` naming `compose`. restactd also accepts `allow`, which restact-js refuses
-  (stackumi/restact#130). The withheld grant is stored and shown in discovery and `meta` as
+  makes is `403` `forbidden`, checked before the declared edge. The values are `allow` and `deny`; any other is `400`
+  naming `compose`. `allow` is the default and stores nothing, and redeploying with it lifts a stored `deny`. The
+  withheld grant is stored and shown in discovery and `meta` as
   `grants: { "compose": "deny" }`; a verb with every grant has no `grants` member. Any stored `grants.compose`
   withholds the grant, so a record written around the deploy fails closed.
 - Where `composition` is not advertised, on any runner, the compose import is synchronous and runs no child: `403`
@@ -255,7 +255,8 @@ taken up, or when the spec answers the question below.
   action's callee changes from function to action: restact-js refuses that call `403` until the action is redeployed,
   and restactd runs it. This is the reading of l.1219-1221 that makes "declared as an action call" bind.
 - N4 (Nathan, 2026-11-12). `compose=deny`, the reference profile's grant flag (l.954), is accepted (section 7), so a
-  deploy URL that declares a withheld grant on restactd declares it here too (l.950).
+  deploy URL that declares a withheld grant on restactd declares it here too (l.950). Both values are accepted:
+  superseded by the draft at stackumi/restact a75f4b4, Nathan, 2026-11-12.
 
 Spec question, filed as stackumi/restact#128: the reference profile names `calls` (l.953) but gives no grammar, and
 rule 5 requires a call to an action to be "declared as an action call" (l.1220-1221), which a list of routes cannot say.

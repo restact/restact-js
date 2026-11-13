@@ -255,6 +255,63 @@ describe("the feature condition (ADR 0010 section 7)", () => {
   }
 });
 
+// #72: each grant flag takes allow or deny (draft l.1029-1043). "allow" is accepted and stores nothing.
+describe("compose=allow (#72)", () => {
+  for (const [name, flags] of [
+    ["the pool", undefined],
+    ["in process", IN_PROCESS],
+    ["composition not advertised", { asyncImports: false, preempts: true }],
+  ] as const) {
+    it(`deploys 201 on ${name} and stores no grants: discovery and meta show none`, async () => {
+      const r = composeRig(flags ? { flags } : {});
+      const res = await dep(r, "r:v", "compose=allow");
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.equal(member(await entryFor(r, "r:v", "alice"), "grants"), undefined);
+      const meta = await (await r.call("GET", "/r:v/meta", { as: "alice" })).json();
+      assert.equal(member(meta as Record<string, unknown>, "grants"), undefined);
+      // a verb with every grant has no grants member (ADR 0010 section 7), so nothing is stored either
+      assert.equal((await stored(r))[0]?.declarations.grants, undefined);
+    });
+  }
+
+  it("a verb deployed with compose=allow and a declared edge composes as one without the flag", async () => {
+    const r = composeRig();
+    await put(r, "b:v", { src: prog(["out", "child"]) });
+    await act(r, "plain:v", [["call", "b:v"]], ["b:v"]);
+    await act(r, "allowed:v", [["call", "b:v"]], ["b:v"], "compose=allow");
+    const plain = await post(r, "plain:v");
+    assert.equal(plain.status, 200, "control: the edge composes without the flag");
+    const allowed = await post(r, "allowed:v");
+    assert.equal(allowed.status, 200, await allowed.clone().text());
+    assert.equal(await allowed.text(), await plain.text());
+  });
+
+  it("redeploying a compose=deny verb with compose=allow lifts the withholding", async () => {
+    const r = composeRig();
+    await put(r, "b:v", { src: prog(["out", "child"]) });
+    await act(r, "a:v", [["call", "b:v"]], ["b:v"], "compose=deny");
+    await verbProblem(await post(r, "a:v"), 403, "forbidden");
+    // A redeploy replaces the verb, so it answers 200, not the 201 the act helper insists on.
+    const again = await deploy(r, "a:v", {
+      as: "alice",
+      kind: "action",
+      query: `${calls("b:v")}&compose=allow`,
+      src: prog(["call", "b:v"]),
+    });
+    assert.equal(again.status, 200, await again.clone().text());
+    assert.equal(member(await entryFor(r, "a:v", "alice"), "grants"), undefined);
+    assert.equal((await post(r, "a:v")).status, 200);
+  });
+
+  // Negative: only the exact values pass; anything else is still refused naming compose.
+  for (const v of ["Allow", "ALLOW", "true", "allow,deny", "allow%20", "yes"]) {
+    it(`compose=${JSON.stringify(v)} is 400 naming compose and deploys nothing`, async () => {
+      const r = composeRig();
+      await refusedDeploy(r, await dep(r, "r:v", `compose=${v}`), 400, "invalid-input", "compose");
+    });
+  }
+});
+
 describe("compose=deny (ruling N4, l.954)", () => {
   for (const [name, flags] of [
     ["the pool", undefined],

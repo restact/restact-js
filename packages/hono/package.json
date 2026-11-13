@@ -19,7 +19,7 @@
     "@restact/core": "workspace:*",
     "@restact/runner": "workspace:*",
     "@hono/node-server": "2.1.5",
-    "hono": "4.13.14"
+    "hono": "4.13.16"
   },
   "files": [
     "dist"

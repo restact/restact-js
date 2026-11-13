@@ -800,3 +800,137 @@ describe("read-only stores answer 405 without calling a write method", () => {
 });
 
 void BASE;
+
+// #71: writing $policy is the owner's manage action (draft l.886-900); the write policy neither grants nor gates it.
+describe("a $policy-only PUT", () => {
+  const only = { read: ["public"], write: ["owner"] };
+  const members3 = { name: "Fido", n: 3 };
+
+  it("keeps the members and replaces the policy; 204, no body", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { owner: "alice", members: members3, policy: { write: ["owner"] } });
+    const res = await r.call("PUT", PATH, { as: "alice", body: { $policy: only } });
+    assert.equal(res.status, 204);
+    assert.equal(await res.text(), "");
+    const got = await r.inner.getObject(PATH);
+    assert.deepEqual(got?.members, members3);
+    assert.deepEqual(got?.policy, only);
+    assert.equal(got?.owner, "alice");
+  });
+
+  it("is applied through the store as one write that keeps the owner", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { owner: "alice", members: members3 });
+    r.spy.calls.length = 0;
+    await r.call("PUT", PATH, { as: "alice", body: { $policy: only } });
+    assert.equal(r.spy.calls.filter((c) => c === "putObject").length, 1);
+  });
+
+  it("an owner left out of write: $policy alone lands; $policy beside a member is 403 and stores nothing", async () => {
+    const r = rig();
+    const stored = { owner: "alice", members: members3, policy: { write: ["sub:bob"] } };
+    await seed(r.inner, PATH, stored);
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "alice", body: { n: 9, $policy: only } }),
+      403,
+      "forbidden",
+    );
+    const same = await r.inner.getObject(PATH);
+    assert.deepEqual(same?.members, members3);
+    assert.deepEqual(same?.policy, stored.policy);
+    assert.equal((await r.call("PUT", PATH, { as: "alice", body: { $policy: only } })).status, 204);
+    const got = await r.inner.getObject(PATH);
+    assert.deepEqual(got?.members, members3);
+    assert.deepEqual(got?.policy, only);
+  });
+
+  it("works when the store has no getAccess (the whole object is read)", async () => {
+    const r = rig({
+      objects: (inner) => {
+        const { getAccess: _g, ...rest } = inner;
+        return rest;
+      },
+    });
+    await seed(r.inner, PATH, {
+      owner: "alice",
+      members: members3,
+      policy: { write: ["sub:bob"] },
+    });
+    assert.equal((await r.call("PUT", PATH, { as: "alice", body: { $policy: only } })).status, 204);
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, members3);
+  });
+
+  it("a non-owner's is still 403 (may read) and nothing changes", async () => {
+    const r = rig();
+    const stored = { owner: "alice", members: members3, policy: { write: ["public"] } };
+    await seed(r.inner, PATH, stored);
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "bob", body: { $policy: { read: ["public"] } } }),
+      403,
+      "forbidden",
+    );
+    const got = await r.inner.getObject(PATH);
+    assert.deepEqual(got?.members, members3);
+    assert.deepEqual(got?.policy, stored.policy);
+  });
+
+  it("a non-owner who may not write gets 403 too, not a way to set the policy", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { owner: "alice", members: members3 });
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "bob", body: { $policy: { write: ["public"] } } }),
+      403,
+      "forbidden",
+    );
+    assert.equal((await r.inner.getObject(PATH))?.policy, undefined);
+  });
+
+  it("an unparseable $policy alone is still 400 and stores nothing", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { owner: "alice", members: members3 });
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "alice", body: { $policy: { read: ["bogus:x"] } } }),
+      400,
+      "invalid-input",
+    );
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, members3);
+  });
+
+  describe("If-Match is still evaluated", () => {
+    it("a stale tag is 412 and nothing changes; the current tag applies it", async () => {
+      const r = rig();
+      await seed(r.inner, PATH, { owner: "alice", members: members3 });
+      await assertProblem(
+        await r.call("PUT", PATH, {
+          as: "alice",
+          body: { $policy: only },
+          headers: { "if-match": etagOf({ other: 1 }) },
+        }),
+        412,
+        "precondition-failed",
+      );
+      assert.equal((await r.inner.getObject(PATH))?.policy, undefined);
+      const res = await r.call("PUT", PATH, {
+        as: "alice",
+        body: { $policy: only },
+        headers: { "if-match": etagOf(members3) },
+      });
+      assert.equal(res.status, 204);
+      assert.deepEqual((await r.inner.getObject(PATH))?.members, members3);
+    });
+
+    it("If-None-Match: * on an existing object is 412", async () => {
+      const r = rig();
+      await seed(r.inner, PATH, { owner: "alice", members: members3 });
+      await assertProblem(
+        await r.call("PUT", PATH, {
+          as: "alice",
+          body: { $policy: only },
+          headers: { "if-none-match": "*" },
+        }),
+        412,
+        "precondition-failed",
+      );
+    });
+  });
+});

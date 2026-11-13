@@ -260,3 +260,62 @@ describe("a non-reader's refused write", () => {
     assert.ok(!withObj.spy.calls.includes("putObject"));
   });
 });
+
+// #71: the owner's `$policy` is judged on ownership alone, so an owner left out of read and write still manages it
+// (draft l.892-894, l.969-970), and the answer reveals nothing of the object.
+describe("an owner who may neither read nor write", () => {
+  const locked = {
+    owner: "alice",
+    members: { n: 1 },
+    policy: { read: ["sub:bob"], write: ["sub:bob"], delete: ["sub:bob"] },
+  };
+  const next = { read: ["owner"], write: ["owner"] };
+
+  it("a $policy-only PUT lands: 204, no body, no ETag, members kept", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, locked);
+    const res = await r.call("PUT", PATH, { as: "alice", body: { $policy: next } });
+    assert.equal(res.status, 204);
+    assert.equal(await res.text(), "");
+    assert.equal(res.headers.get("etag"), null, "the owner may not read, so no tag is sent");
+    const got = await r.inner.getObject(PATH);
+    assert.deepEqual(got?.members, { n: 1 });
+    assert.deepEqual(got?.policy, next);
+  });
+
+  it("$policy beside a member is 404 and stores nothing", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, locked);
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "alice", body: { n: 2, $policy: next } }),
+      404,
+      "not-found",
+    );
+    const got = await r.inner.getObject(PATH);
+    assert.deepEqual(got?.members, { n: 1 });
+    assert.deepEqual(got?.policy, locked.policy);
+    assert.ok(!r.spy.calls.includes("putObject"));
+  });
+
+  it("a non-owner's $policy-only PUT is still the free-path 404 and stores nothing", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { ...locked, policy: { read: ["role:x"], write: ["public"] } });
+    const want = await snapshot(await rig().call("GET", PATH, { as: "carol" }));
+    const got = await snapshot(await r.call("PUT", PATH, { as: "carol", body: { $policy: next } }));
+    assert.deepEqual(got, want);
+    assert.equal(got.status, 404);
+    assert.ok(!r.spy.calls.includes("putObject"));
+  });
+
+  it("the answer carries nothing of the members, even when the stored object is large", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, {
+      ...locked,
+      members: { secret: "s3cret", pad: "x".repeat(50_000) },
+    });
+    const res = await r.call("PUT", PATH, { as: "alice", body: { $policy: next } });
+    assert.equal(res.status, 204);
+    assert.equal(await res.text(), "");
+    assert.equal(res.headers.get("etag"), null);
+  });
+});

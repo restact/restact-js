@@ -216,14 +216,21 @@ describe("core.invoke (ADR 0009 section 3)", () => {
 });
 
 describe("what the runner is handed", () => {
-  // ADR 0010: every invocation carries a compose import; nothing else reaches the runner.
-  it("only a compose import, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
+  // ADRs 0010 and 0011 section 8: every invocation carries compose, request and response, and nothing else
+  // reaches the runner.
+  it("only the compose, request and response imports, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
     const r = rig();
     await put(r, "a:v");
     await r.call("POST", "/a:v", { as: "alice", body: "x" });
     const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
-    assert.deepEqual(Object.keys(imports ?? {}), ["compose"]);
+    assert.deepEqual(Object.keys(imports ?? {}), ["compose", "request", "response"]);
     assert.deepEqual(Object.keys((imports?.compose as object) ?? {}), ["invoke"]);
+    assert.deepEqual(Object.keys((imports?.request as object) ?? {}), ["method", "header"]);
+    assert.deepEqual(Object.keys((imports?.response as object) ?? {}), [
+      "setStatus",
+      "setHeader",
+      "setContentType",
+    ]);
     assert.equal(input(r), "x");
   });
 

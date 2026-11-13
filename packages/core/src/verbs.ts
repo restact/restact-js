@@ -1,4 +1,5 @@
-import { type HttpConfig, isToken } from "./http.ts";
+import { isHttpVerb } from "./frame.ts";
+import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
   bestHead,
   HEAP,
@@ -73,7 +74,6 @@ const PARAMS = new Set([
 const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
 const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "text/event-stream"];
 const MAX_HTTP_LIST = 16;
-const GRANTS = ["none", "same-origin", "listed-origins"];
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
 const MAX_DESCRIPTION = 4096;
@@ -94,10 +94,14 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
-const entryOf = (h: Head) => ({
-  route: routeKey(h),
-  verb: { name: h.name, ...h.declarations },
-});
+const entryOf = (h: Head) => {
+  // A stored httpVerb that is not a declaration is no HTTP verb, so it emits no member (H§http-features).
+  const { httpVerb, ...rest } = h.declarations;
+  return {
+    route: routeKey(h),
+    verb: { name: h.name, ...rest, ...(isHttpVerb(h) ? { httpVerb } : {}) },
+  };
+};
 const metaOf = (h: Head) => ({ ...entryOf(h), ...(h.owner === null ? {} : { owner: h.owner }) });
 const policyOf = (h: Head) => ({
   ...(h.owner === null ? {} : { owner: h.owner }),
@@ -117,8 +121,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
   return all
     .filter((h) => {
       // An HTTP verb is not listed where the token is not advertised (H§http-features).
-      if (h.declarations.httpVerb !== undefined && !ctx.features.includes("verb-http-handler"))
-        return false;
+      if (isHttpVerb(h) && !ctx.features.includes("verb-http-handler")) return false;
       const r = parseVerbStored(h.policy);
       return (
         !!r && (h.owner === p.sub || admits(r.read, p, h.owner) || admits(r.execute, p, h.owner))
@@ -239,7 +242,7 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
     }
   }
   const redirects = q.get("redirects") ?? "none";
-  if (!GRANTS.includes(redirects)) {
+  if (!(GRANTS as readonly string[]).includes(redirects)) {
     return bad("redirects", "parameter redirects must be none, same-origin or listed-origins");
   }
   return { requestHeaders: [...names].sort(), produces: types, redirects };

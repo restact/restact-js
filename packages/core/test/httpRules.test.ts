@@ -379,3 +379,19 @@ describe("assembled response (H§http-status, H§http-headers, l.447-458)", () =
     refused(r(302));
   });
 });
+
+describe("T3 rules of http.ts (ADR 0011 section 6 and Tasks T3)", () => {
+  t("checkHeader passes Location raw: the caller applies checkLocation with the status", () => {
+    for (const v of ["//evil.example/", "/a/./b", "https://evil.example/"]) {
+      assert.equal(ok(checkHeader(act, "location", v)).value, v);
+    }
+    assert.equal(ok(checkHeader(act, "LOCATION", "/x")).name, "Location");
+  });
+  t(
+    "checkResponse matches field keys case-sensitively: its keys are the lowercase names it is given",
+    () => {
+      refused(checkResponse({ status: 200, fields: { location: "/x" }, bodyLength: 0 }));
+      ok(checkResponse({ status: 200, fields: { Location: "/x" }, bodyLength: 0 }));
+    },
+  );
+});

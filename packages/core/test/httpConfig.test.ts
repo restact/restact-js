@@ -447,17 +447,6 @@ describe("a stored HTTP verb in a core that does not advertise the token (H§htt
     assert.match(String(b.detail), /verb-http-handler/);
     assert.equal(r.runner.calls.length, 0, "the verb did not run");
   });
-  it("stays 501 when the token is advertised, until the frame is wired", async () => {
-    const r = httpRig();
-    const { putRaw } = await import("./invoke.helpers.ts");
-    await putRaw(r, "a:v", { declarations: { kind: "action", httpVerb }, src: prog(["out", "x"]) });
-    await assertProblem(
-      await r.call("POST", "/a:v", { as: "alice", body: "x" }),
-      501,
-      "unsupported-feature",
-    );
-    assert.equal(r.runner.calls.length, 0, "the verb did not run");
-  });
   it("is 501 on core.invoke too", async () => {
     const r = await held();
     const res = await r.core.invoke("a:v", new Uint8Array(), { principal: who("alice") });

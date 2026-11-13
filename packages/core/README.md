@@ -254,7 +254,10 @@ Off unless `createCore` gets `httpVerbs`, and not usable until the runner is re-
 `TypeError` when the option is set and `runner.httpFrames` is not `true`. With both, the core advertises
 `verb-http-handler` and `service.httpVerbs.requestHeaders`, and `POST /v1/modules` accepts `http`, `request_headers`,
 `http_produces` and `redirects` (stored as `declarations.httpVerb`). Without them each is an unrecognized parameter
-(`400`), and a stored HTTP verb is `501` on invocation and left out of discovery.
+(`400`), and a stored HTTP verb is `501` on invocation and left out of discovery. With them a stored HTTP verb runs in
+an HTTP frame: the runner call carries `http: true`. Every frame, HTTP or not and with the token or without it, gets
+the `request` and `response` imports beside `compose`; where the token is off or the verb is not an HTTP verb, the
+setters refuse.
 
 ```ts
 createCore({
@@ -270,6 +273,16 @@ The ceiling is the reference default of the draft plus `requestHeaders`. A name 
 token fields, connection-specific fields) or in the provider's `identityFields` makes `createCore` throw. A verb that
 returns `invalid-verb-response` or `signature-invalid` itself is `422`. The response rules are in `src/http.ts`; the
 design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md).
+
+At the root of a request the verb reads the declared `request_headers` fields (`400` for a value that is not visible
+ASCII or that arrives as a repeated single-value field). Every declared name is checked first: `501` when the ceiling
+has since dropped it, or when it became an identity or deny field, whatever the values. Its status, `Location`,
+`Content-Disposition`, `Cache-Control` and `Content-Language` go out after the response rules, with `nosniff` and the
+policy. A function's answer carries `Cache-Control: private, no-cache` and `Vary` at every status, and an entity tag on
+a `200`; an action's answer is `Cache-Control: no-store`. A status of 400 or more is the verb's own answer, body
+included. A composed call and `core.invoke` see no request fields; an HTTP verb composes functions only, and as a child
+its `4xx` reaches the parent as the matching code (`the verb answered NNN`). `core.invoke` returns `status` on `ok:
+true` for an HTTP verb.
 
 ## Verbs: resolution and invocation
 
@@ -297,7 +310,8 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
 the same path, so it refuses exactly as HTTP does for that principal. It returns
-`{ ok: true, output, contentType }` or `{ ok: false, status, code, detail? }`. The runner gets only a `compose` import.
+`{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or `{ ok: false, status, code, detail? }`. The
+runner gets the `compose`, `request` and `response` imports and nothing else.
 
 A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `core.invoke` call, as
 `(entry, { route, depth })`. `entry.line` is the runner's JSON string literal. `route` is the invoked route with

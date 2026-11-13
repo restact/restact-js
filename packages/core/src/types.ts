@@ -78,7 +78,7 @@ export type VerbLogEntry = {
 };
 export type VerbLog = (entry: VerbLogEntry, frame: { route: string; depth: number }) => void;
 export type InvokeResult =
-  | { ok: true; output: Uint8Array; contentType: string }
+  | { ok: true; output: Uint8Array; contentType: string; status?: number }
   | { ok: false; status: number; code: string; detail?: string };
 
 // The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
@@ -94,6 +94,8 @@ export type Runner = {
     opts: {
       deadlineMs: number;
       imports?: unknown;
+      // ADR 0011 section 4: frame mode 0x03, set for an HTTP verb's frame only.
+      http?: boolean;
       onLog?: (e: VerbLogEntry) => void;
     },
   ): Promise<

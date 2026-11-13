@@ -546,7 +546,7 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
     ["composition is advertised", undefined],
     ["composition is not advertised", IN_PROCESS],
   ] as const) {
-    it(`the runner call carries only a compose import, and its result is a promise only when ${name} (ADR 0009, section 4)`, async () => {
+    it(`the runner call carries the compose, request and response imports, and its result is a promise only when ${name} (ADR 0009, section 4)`, async () => {
       const r = composeRig(flags ? { flags } : {});
       await put(r, "c:v", { src: prog(["out", "ok"]) });
       // In process `calls` is refused at deploy (section 6), so the edge is written straight to the store.
@@ -556,7 +556,11 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
       });
       await post(r, "p:v");
       for (const c of r.stub.calls) {
-        assert.deepEqual(Object.keys((c.opts.imports ?? {}) as object), ["compose"]);
+        assert.deepEqual(Object.keys((c.opts.imports ?? {}) as object), [
+          "compose",
+          "request",
+          "response",
+        ]);
       }
       assert.ok(r.stub.promised.length >= 1);
       assert.ok(

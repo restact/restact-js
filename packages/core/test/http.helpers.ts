@@ -2,7 +2,7 @@
 // re-pinned runner will (N8: tasks T1 to T4 run against a stub, with nothing advertised until T0).
 import assert from "node:assert/strict";
 import type { CoreOptions } from "../src/index.ts";
-import { composeStub, type Flags } from "./compose.helpers.ts";
+import { composeStub, type Flags, prog, type Step } from "./compose.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy, stored } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
@@ -74,4 +74,40 @@ export async function serviceOf(r: Rig): Promise<Record<string, unknown>> {
     "/restact/.well-known/restact",
   );
   return ((await res.json()) as { service: Record<string, unknown> }).service;
+}
+
+// Deploys an HTTP verb running `steps` and insists on 201, so a test never runs against nothing.
+export async function hput(
+  r: HRig,
+  route: string,
+  steps: Step[],
+  query = "",
+  kind: "action" | "function" = "action",
+) {
+  const res = await deploy(r, route, {
+    as: "alice",
+    kind,
+    src: prog(...steps),
+    query: `http=true${query ? `&${query}` : ""}`,
+  });
+  assert.equal(res.status, 201, `deploying ${route}: ${await res.clone().text()}`);
+}
+
+// A request whose header fields are given line by line, so a repeated field reaches Fetch as it would on the wire.
+export function send(
+  r: HRig,
+  method: string,
+  path: string,
+  lines: [string, string][] = [],
+  as: string | null = "alice",
+) {
+  const headers = new Headers(as === null ? {} : { "x-as": as });
+  for (const [k, v] of lines) headers.append(k, v);
+  const target = `/restact/v1${path}`;
+  const body = method === "POST" ? "x" : undefined;
+  return r.core.fetch(
+    new Request(`http://localhost${target}`, { method, headers, body }),
+    {},
+    target,
+  );
 }

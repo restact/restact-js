@@ -656,3 +656,11 @@ test("pool: a replacement worker that cannot be constructed after a deadline kil
   assert.equal(out.loop, "timeout");
   assert.equal(out.next, "host-error");
 });
+
+test("pool: host.log escapes DEL, C1 controls and U+2028/U+2029", async () => {
+  const seen: { line: string }[] = [];
+  await withPool({ onLog: (e) => void seen.push(e) }, async (p) => {
+    ok(await p.invoke(verb(`log('\\u007f\\u009b\\u2028\\u2029')`), bytes(""), { deadlineMs: D }));
+  });
+  assert.equal(seen[0]?.line, '"\\u007f\\u009b\\u2028\\u2029"');
+});

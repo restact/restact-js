@@ -118,8 +118,9 @@ the other options. Workers start on the first call. `validate` on the pool is li
 fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
 logged them, so concurrent calls never see each other's lines. Each `onLog` entry is
 `{ stream: "log" | "stderr", level?, line, truncated }`, capped at 64 lines of 4096 bytes per call. `line` is a
-JSON string literal, quotes and escapes included, so do not escape it again. An `onLog` that throws ends that call
-`host-error` and no other.
+JSON string literal, quotes and escapes included, so do not escape it again. The C0 and C1
+controls, DEL and U+2028/U+2029 are escaped too, so a line carries no raw control character. An `onLog` that
+throws ends that call `host-error` and no other.
 
 ## Error codes
 

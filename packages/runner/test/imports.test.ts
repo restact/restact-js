@@ -9,7 +9,7 @@
 //    shapeAt): nothing can carry an err, so the invocation aborts with unsupported-feature
 //    (minted) even if the verb tries to catch it, and the next invocation is unaffected.
 // host.log is the runner's own: entries reach onLog as {stream:'log', level, line, truncated}, `line`
-// being JSON.stringify(message) cut to at most 4096 UTF-8 bytes on a code-point boundary (never
+// being JSON.stringify(message), with DEL, C1 and U+2028/U+2029 also \u-escaped, cut to at most 4096 UTF-8 bytes on a code-point boundary (never
 // inside an escape). host.log and runner stderr share 64 lines per invocation; the stderr half of
 // that budget is NOT exercised through invoke, since no verb can write stderr.
 import assert from "node:assert/strict";
@@ -168,4 +168,12 @@ test("host.log and stderr share a 64-line budget per invocation, and a new invoc
   assert.equal(seen[63]?.line, '"l63"');
   ok(await r.invoke(spam, bytes(""), { deadlineMs: D }));
   assert.equal(seen.length, 128);
+});
+
+test("host.log escapes DEL, C1 controls and U+2028/U+2029", async () => {
+  const seen: LogEntry[] = [];
+  const r = await makeRunner({ onLog: (e) => seen.push(e) });
+  ok(await r.invoke(verb(`log('\\u007f\\u009b\\u2028\\u2029')`), bytes(""), { deadlineMs: D }));
+  const logs = seen.filter((e) => e.stream === "log");
+  assert.equal(logs[0]?.line, '"\\u007f\\u009b\\u2028\\u2029"');
 });

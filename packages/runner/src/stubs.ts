@@ -12,12 +12,16 @@ const MAX_LINES = 64;
 const utf8 = new TextEncoder();
 
 // JSON.stringify per code point so the cut can never land inside an escape (`\"`, `ሴ`), then stop
-// before MAX_LINE_BYTES (one byte kept for the closing quote).
+// before MAX_LINE_BYTES (one byte kept for the closing quote). DEL, the C1 controls (U+009B is the 8-bit
+// CSI) and U+2028/U+2029, which JSON.stringify leaves raw, are \u-escaped too, so they never reach a terminal.
+const RAW_CONTROL = /[\u007f-\u009f\u2028\u2029]/;
 function escapeAndCut(text: string): { line: string; truncated: boolean } {
   let line = '"';
   let bytes = 2;
   for (const ch of text) {
-    const esc = JSON.stringify(ch).slice(1, -1);
+    const esc = RAW_CONTROL.test(ch)
+      ? `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+      : JSON.stringify(ch).slice(1, -1);
     const n = utf8.encode(esc).length;
     if (bytes + n > MAX_LINE_BYTES) return { line: `${line}"`, truncated: true };
     line += esc;

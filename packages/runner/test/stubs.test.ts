@@ -202,3 +202,11 @@ test("clocks work", () => {
   const w = iface(s, "wasi:clocks/wall-clock").now() as { seconds: bigint; nanoseconds: number };
   assert.ok(Math.abs(Number(w.seconds) * 1000 - Date.now()) < 5000);
 });
+
+test("DEL, C1 controls and U+2028/U+2029 are \\u-escaped; the line stays ASCII below U+00A0", () => {
+  const { s, logs } = stubs();
+  const raw = "a\u007f\u0080\u009b[31m\u009f   é";
+  stderr(s).blockingWriteAndFlush(enc(`${raw}\n`));
+  assert.equal(logs[0]?.line, '"a\\u007f\\u0080\\u009b[31m\\u009f\\u2028\\u2029 é"');
+  assert.equal(JSON.parse(logs[0]?.line ?? ""), raw);
+});

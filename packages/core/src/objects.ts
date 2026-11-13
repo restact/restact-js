@@ -306,10 +306,10 @@ async function put(
     return unavailable();
   }
   if (v === false) return null;
-  return new Response(JSON.stringify(body.members), {
-    status: acc ? 200 : 201,
-    headers: { "content-type": "application/json", etag: await etagOf(body.members) },
-  });
+  // §non-reader: a caller who may not read the object is never sent its ETag.
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (canRead) headers.etag = await etagOf(body.members);
+  return new Response(JSON.stringify(body.members), { status: acc ? 200 : 201, headers });
 }
 
 async function del(

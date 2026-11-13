@@ -212,7 +212,7 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (62 at the pin). Fewer means a passing
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (63 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
@@ -238,13 +238,13 @@ closed by stackumi/restact#104 and name no check: the ports leave out `fuel`, an
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - Until stackumi/restactd#1446: `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`,
   `OPT/ETAG-POLICY-01`, `OPT/TYPED-03`, `OPT/DATAPLANE-04` and `DISCOVERY/VARY`.
-- Until #58: `AUTHZ/NONREADER-PRECONDITION`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899), since a runaway loop meets the 2 s deadline (`504`) long before
   the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire first.
 - WARN: `REC/IDEM-01` (stackumi/restactd#1446), since the core does not honour `Idempotency-Key`, which §taxonomy
   leaves to the server.
 
-That is 29 entries, 27 FAIL and 2 WARN, the reds of the 2026-11-12 run. Each entry in `expected.ts` names the issue
+That is 28 entries, 26 FAIL and 2 WARN: the reds of the 2026-11-12 run, less `AUTHZ/NONREADER-PRECONDITION`, which
+#58 fixed. Each entry in `expected.ts` names the issue
 that clears it, by number once filed.
 
 ### Findings
@@ -282,6 +282,7 @@ A MUST the core misses, filed as #58:
 
 - `AUTHZ/NONREADER-PRECONDITION`: a `PUT` that a caller who may write and may not read is authorized to make
   succeeds and carries the object's `ETag`. §non-reader: the server MUST NOT send that caller the object's `ETag`.
+  Fixed by #58, which leaves the `ETag` off that answer.
 
 The binary, filed as stackumi/restactd#1447: it reports results only as an ANSI-coloured table. A JSON
 result per check, and no escapes when stdout is not a terminal, would let a harness stop parsing the table.

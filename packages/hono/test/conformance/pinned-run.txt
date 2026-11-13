@@ -133,7 +133,7 @@ advertised features: atomic-conditional, code-management, composition, condition
   [32mPASS[0m AUTHZ/OBJPOL-ENFORCE core §Authorization policy [0 ms]
   [32mPASS[0m AUTHZ/POLICY-OWNER-ONLY core §Authorization policy [3 ms]
   [90mSKIP[0m AUTHZ/POLICY-READBACK-OWNER core §Authorization policy (feature 'object-policy-read' not advertised) [0 ms]
-  [31mFAIL[0m AUTHZ/NONREADER-PRECONDITION core §Refusing a caller who may not read — the write answer sent a caller who may not read an ETag: Some("\"bc46a39a6b22592a4a0c779835f5a97a6b4c0076ce665fd517cb64887fa1b855\"") [1 ms]
+  [32mPASS[0m AUTHZ/NONREADER-PRECONDITION core §Refusing a caller who may not read [4 ms]
   [32mPASS[0m AUTHZ/JS-OTHER-403 core §Execution identity [3 ms]
   [32mPASS[0m AUTHZ/JS-COMPOSE-CALLER core §Execution identity [10 ms]
   [90mSKIP[0m AUTHZ/PY-OTHER-403 core §Execution identity (text/x-python not advertised) [0 ms]
@@ -146,7 +146,7 @@ advertised features: atomic-conditional, code-management, composition, condition
   [90mSKIP[0m IDENT/INVOKER core §Caller Identity  (feature 'identity-invoker' not advertised) [0 ms]
   [90mSKIP[0m IDENT/INVOKER-PY core §Caller Identity  (text/x-python not advertised) [0 ms]
 
-62 passed, 27 failed, 2 warned, 53 skipped
+63 passed, 26 failed, 2 warned, 53 skipped
 
 slowest 10 checks:
   2003 ms  CORE/LIM-02

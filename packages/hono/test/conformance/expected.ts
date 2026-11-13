@@ -41,7 +41,6 @@ export const EXPECTED: Expected[] = [
     "OPT/DATAPLANE-04",
     "DISCOVERY/VARY",
   ),
-  ...fail("#58", "AUTHZ/NONREADER-PRECONDITION"),
   // These two stay: a SHOULD the core meets a different way, and a behaviour §taxonomy leaves to the server.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
   { id: "REC/IDEM-01", outcome: "WARN", issue: R },
@@ -49,7 +48,7 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 62;
+export const EXPECTED_PASSES = 63;
 
 export const REQUIRED_FEATURES: string[] = [
   "atomic-conditional",

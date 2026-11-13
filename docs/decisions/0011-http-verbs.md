@@ -409,8 +409,8 @@ anonymous principal), with no import that carries authority besides `compose`.
 `verb-http-handler` needs no async import: `request` and `response` are synchronous and read no store. It therefore
 runs on every driver of ADR 0003, the Node pool and the in-process driver on Node, Deno, Bun and workerd, once the
 re-pinned runner is loaded there; composition stays pool-only (ADR 0010). A Dynamic Workers driver (#16) needs only to
-carry the frame mode and the two interfaces. The `, ` rule of section 5 gives one answer on every runtime. Only Node
-is tested; #11 tracks the others.
+carry the frame mode and the two interfaces. The `, ` rule of section 5 gives one answer on every runtime. Node
+runs the full suite; Deno, Bun and workerd run a smoke.
 
 `webhook-verification` uses WebCrypto, present on every runtime, and needs a durable `WebhookStore`: a SQL table on
 Node, a Durable Object on workerd, nothing on the in-memory store.

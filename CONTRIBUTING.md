@@ -4,7 +4,7 @@ Bug reports, fixes, examples and documentation changes are welcome.
 
 ## Set up
 
-The toolchain is pinned in `mise.toml` (Node and pnpm). With [mise](https://mise.jdx.dev/) installed, `mise install` fetches both. Then, from the repository root:
+The toolchain is pinned in `mise.toml` (Node, pnpm, Deno and Bun; the last two run the runner smokes). With [mise](https://mise.jdx.dev/) installed, `mise install` fetches all four. Then, from the repository root:
 
 ```sh
 pnpm install --frozen-lockfile

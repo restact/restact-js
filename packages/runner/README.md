@@ -144,22 +144,23 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 
 ## Runtime matrix
 
-| Driver          | CPU bound                     | Async imports           | Integrity at load | Tested in CI                             |
-| --------------- | ----------------------------- | ----------------------- | ----------------- | ---------------------------------------- |
-| Node pool       | `terminate()` at the deadline | yes, through the bridge | yes               | Node 22 and 24                           |
-| Node in process | tick cap, deadline at imports | no                      | yes               | Node 22 and 24                           |
-| Deno            | tick cap                      | no                      | yes               | smoke, Deno 2.9.7                        |
-| Bun             | tick cap                      | no                      | yes               | smoke fails on stack overflow, Bun 1.4.4 |
-| workerd         | tick cap, platform CPU limit  | no                      | module names only | smoke, workerd 1.20261029.1              |
-| browser         | tick cap                      | no                      | yes               | no                                       |
+| Driver          | CPU bound                     | Async imports           | Integrity at load | Tested in CI           |
+| --------------- | ----------------------------- | ----------------------- | ----------------- | ---------------------- |
+| Node pool       | `terminate()` at the deadline | yes, through the bridge | yes               | Node 22 and 24         |
+| Node in process | tick cap, deadline at imports | no                      | yes               | Node 22 and 24         |
+| Deno            | tick cap                      | no                      | yes               | smoke                  |
+| Bun             | tick cap                      | no                      | yes               | smoke, known gap (#80) |
+| workerd         | tick cap, platform CPU limit  | no                      | module names only | smoke                  |
+| browser         | tick cap                      | no                      | yes               | no                     |
 
 Each instance has a 24 MiB QuickJS heap (workerd also has its isolate limit). The pool adds a worker per
 nested level; the in-process runner keeps every level in one thread, so a nested tree multiplies the heap there
 (see `invokeSync`). Node runs the full suite. Deno, Bun and workerd each run a smoke (`pnpm smoke:deno`,
-`smoke:bun`, `smoke:workerd` in this package): one `validate`, one `invoke` round trip and a stack-overflow verb that must
-come back `memory-limit` with a working call after it. Deno and workerd pass. On Bun a guest stack overflow resolves
-`trap` ("Out of bounds memory access") instead of `memory-limit`, and the call after it works
-([#80](https://github.com/stackumi/restact-js/issues/80)). The browser row has no test.
+`smoke:bun`, `smoke:workerd` in this package): one `validate`, one `invoke` round trip and a stack-overflow verb that
+must come back `memory-limit` with a working call after it. Deno and workerd pass. On Bun a guest stack overflow
+resolves `trap` ("Out of bounds memory access") instead of `memory-limit`, and the call after it works
+([#80](https://github.com/stackumi/restact-js/issues/80)); its smoke passes only while that is the sole failure. The
+browser row has no test.
 
 In process, nothing preempts wasm. A verb that calls no import and no clock runs to the runner's tick cap, which
 took about 210 s measured. On workerd `performance.now()` and `Date.now()` are frozen during synchronous code, so
@@ -167,8 +168,12 @@ the in-process deadline does not fire at all, and the platform's CPU limit ends 
 Untrusted verbs belong on the pool, whose wall-clock deadline preempts a loop and a hung import alike. Across a
 composition tree in process the overrun is up to depth + 1 tick caps (ADR 0003).
 
-Deno needs `--allow-env=JCO_DEBUG` and, with the default source, `--allow-read` on `gen/`: jco's glue reads that variable on every call, and without the permission
-every call resolves `host-error`. Keep `JCO_DEBUG` unset in production, since it logs past the `onLog` caps.
+Deno needs two permissions:
+
+- `--allow-env=JCO_DEBUG`: jco's glue reads that variable on every call, and without the permission every call
+  resolves `host-error`. Keep `JCO_DEBUG` unset in production, since it logs past the `onLog` caps.
+- `--allow-read` on `gen/`, with the default source, which fetches those files next to the module. Without it every
+  call resolves `unavailable`. A `bytes` or `modules` source needs no read permission.
 
 ## Limits and memory
 

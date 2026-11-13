@@ -175,9 +175,6 @@ importers:
       typescript:
         specifier: 7.0.2
         version: 7.0.2
-      workerd:
-        specifier: 1.20261029.1
-        version: 1.20261029.1
 
   packages/core:
     dependencies:
@@ -209,6 +206,9 @@ importers:
       '@bytecodealliance/jco':
         specifier: 1.40.0
         version: 1.40.0
+      workerd:
+        specifier: 1.20261029.1
+        version: 1.20261029.1
 
 packages:
 

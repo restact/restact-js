@@ -3,6 +3,8 @@ packages:
   - packages/core
   - packages/hono
 # Minutes; matches Dependabot's 3-day cooldown.
+minimumReleaseAge: 4320
+# workerd's install script is not needed: the smoke runs the binary from the platform package, and the script's
+# fallback downloads outside the lockfile.
 allowBuilds:
   workerd: false
-minimumReleaseAge: 4320

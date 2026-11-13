@@ -49,40 +49,28 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
-      # Same build under Node 24 (ADR 0001); engine behaviour differs between majors.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.22.2
-          package-manager-cache: false
-      - run: pnpm test
-
-  # The in-process runner on the runtimes `ci` does not cover (#11). Each smoke runs one validate, one invoke and a
-  # stack-overflow verb. Node's own tests already run in `ci`.
-  runtime-smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: mise.toml
-          package-manager-cache: false
+      # The in-process runner on the runtimes the tests above do not cover (#11): one validate, one invoke and a
+      # stack-overflow verb each. Steps in this job, not a job of their own, for the billing reason in ADR 0001.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: 2.9.7
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      - run: pnpm install --frozen-lockfile
+          no-cache: true
       - run: pnpm --filter @restact/runner smoke:deno
-      # Red on purpose: on JavaScriptCore a guest stack overflow surfaces as a wasm trap, not memory-limit.
-      # Remove continue-on-error when #80 is fixed.
+        timeout-minutes: 3
+      # Bun's expected failure (#80) is encoded in the smoke itself; it goes red if that changes.
       - run: pnpm --filter @restact/runner smoke:bun
-        continue-on-error: true
+        timeout-minutes: 3
       - run: pnpm --filter @restact/runner smoke:workerd
+        timeout-minutes: 3
+      # Same build under Node 24 (ADR 0001); engine behaviour differs between majors.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.2
+          package-manager-cache: false
+      - run: pnpm test
 
   # Holds the restactd read token and runs only `gh release download`, `sha256sum` and tar, plus GitHub's upload action:
   # code that runs later in a job that referenced a secret can recover it from the runner's memory, so `conformance`

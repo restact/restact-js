@@ -87,6 +87,19 @@ describe("refused statuses (H§http-status, l.436-456)", () => {
       refused(checkStatus("action", "listed-origins", s as number));
     });
   }
+  t("each refused group gives its own reason (l.436-456)", () => {
+    const reason: [number, RegExp][] = [
+      [101, /1xx/],
+      [401, /challenge/],
+      [408, /repeat/],
+      [429, /quota or failure/],
+      [304, /precondition/],
+      [308, /cache/],
+      [206, /range/],
+      [600, /100 to 599/],
+    ];
+    for (const [s, re] of reason) assert.match(refused(checkStatus("action", "none", s)), re);
+  });
   t("302 from an action names 303, and 303 from a function names 302 (l.447-450)", () => {
     assert.match(refused(checkStatus("action", "listed-origins", 302)), /303/);
     assert.match(refused(checkStatus("function", "listed-origins", 303)), /302/);
@@ -160,6 +173,17 @@ describe("Location (H§http-location, l.491-547)", () => {
     refused(checkLocation("https://user@partner.example/cb", o));
     refused(checkLocation("https://partner.example\\@evil.example/cb", o));
     refused(checkLocation("http://partner.example/cb", o));
+  });
+  t("a listed URL takes the same text rules as form 1 after the authority (l.509-513)", () => {
+    const o = { grant: "listed-origins" as const, origins: LISTED, status: 302 };
+    refused(checkLocation('https://partner.example/a"b', o));
+    refused(checkLocation("https://partner.example/a?b c", o));
+    refused(checkLocation("https://partner.example/a#b[", o));
+    refused(checkLocation("https:partner.example/cb", o));
+    assert.equal(
+      ok(checkLocation("HTTPS://PARTNER.example:443/a/./cb", o)),
+      "https://partner.example/a/cb",
+    );
   });
   t(
     "a 302 or 303 takes form 1 under same-origin; a 201 takes form 1 under every grant (l.516-521)",
@@ -322,6 +346,16 @@ describe("content type (H§http-content-type, l.549-561)", () => {
   t("refuses an undeclared type", () => refused(ct("text/html")));
   t("refuses two types", () => refused(ct("text/plain, image/png")));
   t("refuses a control character", () => refused(ct("text/plain;\u0001x=y")));
+  t("refuses what is not exactly one well-formed media type (l.553-554)", () => {
+    for (const v of [
+      "text/plain; x=<y>",
+      "text/plain; a=b c",
+      'text/plain ; a="b',
+      "text/plain,image/png",
+    ]) {
+      refused(ct(v));
+    }
+  });
   t("refuses an empty value and a non-media-type", () => {
     refused(ct(""));
     refused(ct("plain"));

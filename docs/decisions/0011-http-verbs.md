@@ -610,7 +610,9 @@ ts-engineer makes them pass; code-reviewer reviews against this record and the d
   rule, omission when unadvertised), `settle.ts` (the two codes). Tests first: "Deployment and configuration". Depends
   on nothing; it runs beside T1.
 - T3. Invocation: `invoke.ts` (the frame, the two interfaces, the entry checks of section 5, the outcome order of
-  section 4, the response of section 7, `core.invoke`'s result). Tests first: "Invocation". Depends on T1 and T2.
+  section 4, the response of section 7, `core.invoke`'s result), and, in `http.ts`, `checkHeader` passing `Location` raw
+  and `checkResponse` matching field keys case-sensitively. Until T3 lands, every stored HTTP verb is 501. Tests
+  first: "Invocation". Depends on T1 and T2.
 - T4. Composition: `invoke.ts`'s compose import (the action refusal, the table, the recorded status). Tests first:
   "Composition". Depends on T3.
 - T5. Black box through Hono on the real runner. Tests first: "Black box". Depends on T0, T3 and T4. Done when the

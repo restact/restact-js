@@ -387,6 +387,18 @@ describe("discovery and meta carry httpVerb (H§http-discovery l.707-735)", () =
       "the record stores the same",
     );
   });
+  it("deduplicates produces on the essence without case", async () => {
+    const r = httpRig();
+    await dep(
+      r,
+      "a:v",
+      "http=true&produces=text/plain&http_produces=TEXT/Plain;charset=utf-8,Text/plain",
+    );
+    assert.deepEqual(
+      (member(await entryFor(r, "a:v", "alice"), "httpVerb") as { produces: string[] }).produces,
+      ["text/plain"],
+    );
+  });
   it("defaults produces to application/octet-stream and redirects to none", async () => {
     const r = httpRig();
     await dep(r, "a:v", "http=true&http_produces=text/plain");
@@ -433,6 +445,17 @@ describe("a stored HTTP verb in a core that does not advertise the token (H§htt
     const res = await r.call("POST", "/a:v", { as: "alice", body: "x" });
     const b = await assertProblem(res, 501, "unsupported-feature");
     assert.match(String(b.detail), /verb-http-handler/);
+    assert.equal(r.runner.calls.length, 0, "the verb did not run");
+  });
+  it("stays 501 when the token is advertised, until the frame is wired", async () => {
+    const r = httpRig();
+    const { putRaw } = await import("./invoke.helpers.ts");
+    await putRaw(r, "a:v", { declarations: { kind: "action", httpVerb }, src: prog(["out", "x"]) });
+    await assertProblem(
+      await r.call("POST", "/a:v", { as: "alice", body: "x" }),
+      501,
+      "unsupported-feature",
+    );
     assert.equal(r.runner.calls.length, 0, "the verb did not run");
   });
   it("is 501 on core.invoke too", async () => {

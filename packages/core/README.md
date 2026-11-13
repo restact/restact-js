@@ -179,7 +179,8 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
 `description` (at most 4096 characters), `lang`, `compose` and, where `composition` is advertised, `calls`. Any other
-parameter, `calls` elsewhere included, is `400`. `compose` takes `allow` or `deny`; any other value is `400`.
+parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`, `http_produces`,
+`redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` takes `allow` or `deny`; any other value is `400`.
 `fuel`, a `requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is
 the memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
 must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until

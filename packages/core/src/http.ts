@@ -1,5 +1,9 @@
 // ADR 0011 section 6: the pure response rules of the HTTP Verbs draft. Every input here comes from a verb (or a
 // caller through it), so each rule fails closed, and no detail repeats a value, only the rule and the field name.
+
+import { MEDIA_TYPE } from "./objects.ts";
+import type { CoreOptions } from "./types.ts";
+
 export type Kind = "function" | "action";
 export type Grant = "none" | "same-origin" | "listed-origins";
 export type Checked<T> = { ok: true; value: T } | { ok: false; detail: string };
@@ -12,6 +16,20 @@ const bytes = (s: string) => new TextEncoder().encode(s).length;
 
 const FN_STATUS = [200, 204, 400, 403, 404, 409, 410, 415, 422];
 const ACT_STATUS = [200, 201, 202, 204, 400, 403, 404, 409, 410, 415, 422];
+
+// H§http-status: why each group of statuses is refused.
+const REFUSED: [RegExp, string][] = [
+  [/^1\d\d$/, "a 1xx may switch the connection to a tunnel, past every later check"],
+  [/^40[17]$/, "a 401 or 407 is a challenge the server did not issue"],
+  [/^(408|421|425)$/, "clients repeat the request on their own, which repeats an action"],
+  [/^(429|5\d\d)$/, "a 429 or 5xx claims the server's own quota or failure"],
+  [/^(304|412)$/, "a 304 or 412 answers a precondition the server evaluates"],
+  [
+    /^(301|307|308)$/,
+    "a 301, 307 or 308 is cached beyond the verb's life or repeats the method and body",
+  ],
+  [/^(206|416)$/, "a range response the server did not evaluate"],
+];
 
 // H§http-status: the status a verb may set, per kind and grant.
 export function checkStatus(kind: Kind, grant: Grant, status: number): Checked<number> {
@@ -26,7 +44,9 @@ export function checkStatus(kind: Kind, grant: Grant, status: number): Checked<n
     return grant === "none" ? no(`status: ${own} needs a redirect grant`) : ok(status);
   }
   if ((kind === "function" ? FN_STATUS : ACT_STATUS).includes(status)) return ok(status);
-  return no("status: not one a verb may set");
+  return no(
+    `status: ${REFUSED.find(([re]) => re.test(String(status)))?.[1] ?? "not one a verb may set"}`,
+  );
 }
 
 const ALLOWED = ["content-disposition", "cache-control", "content-language", "location"];
@@ -245,6 +265,20 @@ export function checkLocation(
   if (u.protocol !== "https:" || u.username || u.password)
     return bad("not an https URL without userinfo");
   if (!o.origins.includes(u.origin)) return bad("origin is not listed");
+  // The authority is checked; the rest follows form 1's text rules, on the value as given.
+  const rest = value.slice(value.indexOf("/", 8) < 0 ? value.length : value.indexOf("/", 8));
+  const at = rest.search(/[?#]/);
+  const path = at < 0 ? rest : rest.slice(0, at);
+  const tail = at < 0 ? "" : rest.slice(at);
+  const hash = tail.indexOf("#");
+  const query = tail.startsWith("?") ? (hash < 0 ? tail.slice(1) : tail.slice(1, hash)) : "";
+  if (
+    !(path === "" || PATH.test(path)) ||
+    !TAIL.test(query) ||
+    (hash >= 0 && !TAIL.test(tail.slice(hash + 1)))
+  ) {
+    return bad("not a path");
+  }
   return bytes(u.href) > 2048 ? bad("over 2048 bytes") : ok(u.href);
 }
 
@@ -254,7 +288,7 @@ const essence = (t: string) => (t.split(";", 1)[0] as string).trim().toLowerCase
 export function checkContentType(value: string, declared: readonly string[]): Checked<string> {
   const bad = (why: string) => no(`Content-Type: ${why} (rule http-content-type)`);
   if (typeof value !== "string" || !VALUE.test(value)) return bad("not a legal header value");
-  if (value.includes(",")) return bad("more than one type");
+  if (!MEDIA_TYPE.test(value)) return bad("not exactly one media type");
   const e = essence(value);
   if (!/^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/.test(e))
     return bad("not a media type");
@@ -319,10 +353,7 @@ const DENY = new Set([
   "upgrade",
 ]);
 
-export type HttpVerbsOptions = {
-  requestHeaders?: readonly string[];
-  redirectOrigins?: readonly string[];
-};
+export type HttpVerbsOptions = NonNullable<CoreOptions["httpVerbs"]>;
 export type HttpConfig = { ceiling: readonly string[]; origins: readonly string[] };
 
 // ADR 0011 section 2: the request-header ceiling and the redirect origins, or a TypeError so the server will not start.

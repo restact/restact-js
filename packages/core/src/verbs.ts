@@ -235,7 +235,7 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
       if (!(MEDIA_TYPE.test(t) && legalHeader(t)) || SERVER_TYPES.includes(essence(t))) {
         return bad("http_produces", "parameter http_produces must be media types a verb may send");
       }
-      if (!types.includes(t)) types.push(t);
+      if (!types.some((x) => essence(x) === essence(t))) types.push(t);
     }
   }
   const redirects = q.get("redirects") ?? "none";

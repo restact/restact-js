@@ -226,7 +226,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     const r = httpRig();
     await hput(r, "a:v", [
       ["res", "status", 500],
-      ["res", "status", 429],
+      ["res", "status", 401],
       ["out", "x"],
     ]);
     const b = await assertProblem(await send(r, "POST", "/a:v"), 500, "invalid-verb-response");
@@ -453,7 +453,7 @@ describe("a 4xx is the verb's own answer, not a Problem (H§http-guest, E12, ADR
         ["res", "field", "Content-Disposition", 'inline; filename="a.svg"'],
         ["out", "<svg/>"],
       ],
-      "http_produces=image/svg+xml",
+      "http_produces=image/svg%2Bxml",
     );
     const res = await send(r, "POST", "/a:v");
     assert.equal(res.status, 200);

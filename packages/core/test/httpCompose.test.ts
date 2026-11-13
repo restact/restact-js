@@ -35,7 +35,7 @@ describe("an HTTP verb as the child (H§http-entries l.621-636, ADR section 9)",
     child: Parameters<typeof prog>,
     mode: "pass" | "catch" = "pass",
   ) {
-    await hput(r, "c:v", [...child]);
+    await hput(r, "c:v", [...child], "http_produces=text/plain");
     await put(r, "p:v", { src: prog(["call", "c:v", { mode }]), query: calls("c:v") });
   }
 

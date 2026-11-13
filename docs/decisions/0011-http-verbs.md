@@ -131,7 +131,12 @@ H§http-guest "Frames" and "Setters", H§http-request "Which frame sees the requ
 ```ts
 // Sketch, not the implementation.
 type View = { method: string; fields: ReadonlyMap<string, string> | null }; // null: the synthetic request
-type HttpState = { status?: number; fields: Map<string, string>; contentType?: string; refused?: string };
+type HttpState = {
+  status?: number;
+  fields: Map<string, string>;
+  contentType?: string;
+  refused?: string;
+};
 ```
 
 - The root of an HTTP request is the only frame given a real view: `serveInvoke` passes the method and the declared
@@ -363,14 +368,14 @@ failure answers and the audit record get their own record when the program start
 
 ## Threat model
 
-| Attacker controls | Gains | Why it stays within the caller's authority |
-| --- | --- | --- |
-| a verb's code | a status in its kind's baseline, four fields under fixed rules, a declared type, its body; the declared fields of the request that started it | it never reads `Authorization`, cookies, identity or proxy credential fields; a child or `core.invoke` frame reads nothing; it cannot claim a server refusal (`401`, `407`, `429`, `5xx`, Problem Details types, the two new codes); it makes a function's answer less cacheable, never more |
-| a verb, as deployer | which ceiling names it reads, which types it may set, its redirect grant | the ceiling and listed origins are the operator's; every choice is in the descriptor; an HTTP verb cannot call an action |
-| a request | the method and every field value, repeated lines included | the principal comes from the provider; a repeated or malformed declared field is `400` before the verb runs; the view is per frame |
-| an object value | nothing new | no import reads an object, and no rule reads one |
-| a composed HTTP child | its status, as seen by its parent | the parent gets a fixed code and the body, never its fields |
-| a webhook sender (section 12) | a run of the verb as the anonymous principal, once per signed delivery | only with a MAC under a key bound to the route; the key never reaches a verb; receiver-side failures share one `503`; cost is bounded per owner |
+| Attacker controls             | Gains                                                                                                                                         | Why it stays within the caller's authority                                                                                                                                                                                                                                                   |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a verb's code                 | a status in its kind's baseline, four fields under fixed rules, a declared type, its body; the declared fields of the request that started it | it never reads `Authorization`, cookies, identity or proxy credential fields; a child or `core.invoke` frame reads nothing; it cannot claim a server refusal (`401`, `407`, `429`, `5xx`, Problem Details types, the two new codes); it makes a function's answer less cacheable, never more |
+| a verb, as deployer           | which ceiling names it reads, which types it may set, its redirect grant                                                                      | the ceiling and listed origins are the operator's; every choice is in the descriptor; an HTTP verb cannot call an action                                                                                                                                                                     |
+| a request                     | the method and every field value, repeated lines included                                                                                     | the principal comes from the provider; a repeated or malformed declared field is `400` before the verb runs; the view is per frame                                                                                                                                                           |
+| an object value               | nothing new                                                                                                                                   | no import reads an object, and no rule reads one                                                                                                                                                                                                                                             |
+| a composed HTTP child         | its status, as seen by its parent                                                                                                             | the parent gets a fixed code and the body, never its fields                                                                                                                                                                                                                                  |
+| a webhook sender (section 12) | a run of the verb as the anonymous principal, once per signed delivery                                                                        | only with a MAC under a key bound to the route; the key never reaches a verb; receiver-side failures share one `503`; cost is bounded per owner                                                                                                                                              |
 
 Header leakage. The ceiling is the primary control and the deny the backstop (H§http-request). A verb owned by mallory
 and run by alice reads only fields in alice's request that the operator put in the ceiling. Today a verb also has no

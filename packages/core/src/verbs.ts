@@ -1,3 +1,4 @@
+import { type HttpConfig, isToken } from "./http.ts";
 import {
   bestHead,
   HEAP,
@@ -45,6 +46,8 @@ export type VerbsCtx = ObjectsCtx & {
   features: readonly string[];
   base: string;
   runner: Runner;
+  // Present when `verb-http-handler` is advertised: the request-header ceiling (ADR 0011 section 2).
+  http?: HttpConfig;
   log?: VerbLog;
 };
 
@@ -66,6 +69,11 @@ const PARAMS = new Set([
   "description",
   "compose",
 ]);
+// Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
+const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
+const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "text/event-stream"];
+const MAX_HTTP_LIST = 16;
+const GRANTS = ["none", "same-origin", "listed-origins"];
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
 const MAX_DESCRIPTION = 4096;
@@ -108,6 +116,9 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
   }
   return all
     .filter((h) => {
+      // An HTTP verb is not listed where the token is not advertised (H§http-features).
+      if (h.declarations.httpVerb !== undefined && !ctx.features.includes("verb-http-handler"))
+        return false;
       const r = parseVerbStored(h.policy);
       return (
         !!r && (h.owner === p.sub || admits(r.read, p, h.owner) || admits(r.execute, p, h.owner))
@@ -186,6 +197,54 @@ const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   ...over,
 });
 
+// ADR 0011 section 3: the HTTP parameters of a deploy, as the `httpVerb` declaration, or undefined for a verb that
+// is not an HTTP verb.
+function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | null) {
+  if (!ctx.http) return undefined;
+  const flag = q.get("http");
+  if (flag !== null && flag !== "true" && flag !== "false")
+    return bad("http", "parameter http must be true or false");
+  if (flag !== "true") {
+    for (const k of ["request_headers", "http_produces", "redirects"]) {
+      if (q.has(k)) return bad(k, `parameter ${k} needs http=true`);
+    }
+    return undefined;
+  }
+  const raw = q.get("request_headers");
+  const names = new Set<string>();
+  for (const n of raw ? raw.split(",") : []) {
+    // One wording for the fixed deny and for a name outside the ceiling, so a refusal never says which is which.
+    if (!isToken(n) || !ctx.http.ceiling.includes(n.toLowerCase())) {
+      return bad("request_headers", "not in this server's request-header allowlist");
+    }
+    names.add(n.toLowerCase());
+  }
+  if (names.size > MAX_HTTP_LIST) {
+    return bad("request_headers", `parameter request_headers is over ${MAX_HTTP_LIST} names`);
+  }
+  if (produces && SERVER_TYPES.includes(essence(produces))) {
+    return bad("produces", "parameter produces is a type only the server sends");
+  }
+  const types = [produces || "application/octet-stream"];
+  const extra = q.get("http_produces");
+  if (extra !== null) {
+    const list = extra.split(",");
+    if (list.length > MAX_HTTP_LIST)
+      return bad("http_produces", `parameter http_produces is over ${MAX_HTTP_LIST} types`);
+    for (const t of list) {
+      if (!(MEDIA_TYPE.test(t) && legalHeader(t)) || SERVER_TYPES.includes(essence(t))) {
+        return bad("http_produces", "parameter http_produces must be media types a verb may send");
+      }
+      if (!types.some((x) => essence(x) === essence(t))) types.push(t);
+    }
+  }
+  const redirects = q.get("redirects") ?? "none";
+  if (!GRANTS.includes(redirects)) {
+    return bad("redirects", "parameter redirects must be none, same-origin or listed-origins");
+  }
+  return { requestHeaders: [...names].sort(), produces: types, redirects };
+}
+
 export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): Promise<Response> {
   const allow = ctx.verbsWritable ? "POST, OPTIONS" : "OPTIONS";
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
@@ -198,7 +257,10 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   const seen = new Set<string>();
   for (const k of q.keys()) {
     const known =
-      PARAMS.has(k) || k === "fuel" || (k === "calls" && ctx.features.includes("composition"));
+      PARAMS.has(k) ||
+      k === "fuel" ||
+      (k === "calls" && ctx.features.includes("composition")) ||
+      (ctx.http !== undefined && HTTP_PARAMS.has(k));
     if (!known) return bad(k, `unrecognized parameter ${k}`);
     if (seen.has(k)) return bad(k, `parameter ${k} is repeated`);
     seen.add(k);
@@ -232,6 +294,9 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("produces", "parameter produces must be a media type");
   }
   if (produces) decl.produces = produces;
+  const http = httpDeclaration(ctx, q, produces);
+  if (http instanceof Response) return http;
+  if (http) decl.httpVerb = http;
   const description = q.get("description");
   if (description && description.length > MAX_DESCRIPTION) {
     return bad("description", `parameter description is over ${MAX_DESCRIPTION} characters`);
@@ -299,7 +364,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       const callee = bestHead(heads, t.pattern, t.name)?.declarations.kind;
       // Only a deployed action refuses a function's edge; a route that resolves to nothing is a function call.
-      if (kind === "function" && callee !== undefined && callee !== "function") {
+      if ((kind === "function" || http) && callee !== undefined && callee !== "function") {
         return bad(
           "calls",
           "calls names an action, which a function cannot call",
@@ -309,7 +374,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       }
       graph.push({
         verb,
-        kind: kind === "function" || callee === "function" ? "function" : "action",
+        kind: kind === "function" || http || callee === "function" ? "function" : "action",
       });
     }
     decl.callGraph = graph;

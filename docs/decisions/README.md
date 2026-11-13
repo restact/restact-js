@@ -13,3 +13,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0008](0008-conformance-ci.md) Conformance in CI
 - [0009](0009-invocation.md) Invocation
 - [0010](0010-composition.md) Composition
+- [0011](0011-http-verbs.md) HTTP verbs and webhook verification (accepted)

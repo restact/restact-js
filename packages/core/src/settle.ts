@@ -33,6 +33,8 @@ const SERVER_ONLY = new Set([
   "host-error",
   "script-runtime",
   "script-frame",
+  "invalid-verb-response",
+  "signature-invalid",
 ]);
 const OWN = { forbidden: 403, "not-found": 404, conflict: 409, "invalid-input": 422 } as const;
 const MINTED: Record<string, [number, string?]> = {

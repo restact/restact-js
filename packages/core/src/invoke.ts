@@ -245,6 +245,15 @@ async function runVerb(
   if (Array.isArray(req) && req.some((t) => !ctx.features.includes(t as string))) {
     return problem(501, "unsupported-feature");
   }
+  // A stored HTTP verb is held, not run, until the frame is wired (H§http-features).
+  if (rec.declarations.httpVerb !== undefined) {
+    return problem(
+      501,
+      "unsupported-feature",
+      {},
+      { detail: "the verb needs verb-http-handler, which this server does not run yet" },
+    );
+  }
   const caps = rec.declarations.capabilities as { maxDurationSeconds?: unknown } | undefined;
   const wall = caps?.maxDurationSeconds;
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;

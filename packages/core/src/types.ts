@@ -86,6 +86,8 @@ export type Runner = {
   // Composition is advertised only when both are true (ADR 0010 section 7); a runner without them gets none.
   readonly asyncImports?: boolean;
   readonly preempts?: boolean;
+  // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
+  readonly httpFrames?: boolean;
   invoke(
     source: string,
     input: Uint8Array,
@@ -113,6 +115,8 @@ export type CoreOptions<H = unknown> = {
   log?: VerbLog;
   // Cap in bytes on one object's data, a verb's code or a policy body (the request body); larger is 413. Default 1 MiB.
   maxObjectBytes?: number;
+  // ADR 0011 section 2: absent, `verb-http-handler` is neither advertised nor accepted (N5).
+  httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] };
 };
 export interface Core<H = unknown> {
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a

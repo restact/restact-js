@@ -1,0 +1,77 @@
+// Shared rig for the HTTP verbs tests (ADR 0011). The stub runner advertises composition and the HTTP frames, as the
+// re-pinned runner will (N8: tasks T1 to T4 run against a stub, with nothing advertised until T0).
+import assert from "node:assert/strict";
+import type { CoreOptions } from "../src/index.ts";
+import { composeStub, type Flags } from "./compose.helpers.ts";
+import { type Rig, rig } from "./dataPlane.helpers.ts";
+import { deploy, stored } from "./deploy.helpers.ts";
+import { assertProblem } from "./helpers.ts";
+
+export { stored };
+
+// H§http-reference-defaults, l.1177-1190.
+export const DEFAULT_CEILING = [
+  "accept",
+  "accept-language",
+  "content-type",
+  "x-hub-signature-256",
+  "x-github-event",
+  "x-github-delivery",
+  "x-github-hook-id",
+  "stripe-signature",
+  "x-slack-signature",
+  "x-slack-request-timestamp",
+  "x-slack-retry-num",
+  "webhook-id",
+  "webhook-timestamp",
+  "webhook-signature",
+];
+export const NOT_ALLOWED = "not in this server's request-header allowlist";
+
+type O = {
+  httpVerbs?: CoreOptions["httpVerbs"] | null; // null: the option left out
+  httpFrames?: boolean; // the runner's report; true unless a test says otherwise
+  identityFields?: string[];
+  flags?: Flags;
+};
+// A core with `verb-http-handler` switched on by default, an empty `httpVerbs` being the host's whole opt-in (N5).
+export function httpRig(o: O = {}) {
+  const runner = Object.assign(composeStub(o.flags), { httpFrames: o.httpFrames ?? true });
+  const r = rig({
+    runner,
+    ...(o.httpVerbs === null ? {} : { httpVerbs: o.httpVerbs ?? {} }),
+    ...(o.identityFields ? { identityFields: o.identityFields } : {}),
+  });
+  return Object.assign(r, { runner });
+}
+export type HRig = ReturnType<typeof httpRig>;
+
+export const dep = (r: Rig, route: string, query: string, kind = "action") =>
+  deploy(r, route, { as: "alice", kind, query });
+
+// A refused deploy: 400 invalid-input naming the parameter (errors[].source.parameter), and nothing stored.
+export async function refusedDeploy(
+  r: Rig,
+  res: Response,
+  param: string,
+  code = "invalid-input",
+  kept = 0,
+) {
+  const b = await assertProblem(res, 400, code);
+  const errs = b.errors as { source?: { parameter?: string } }[] | undefined;
+  assert.ok(
+    Array.isArray(errs) && errs.some((e) => e.source?.parameter === param),
+    `errors[].source.parameter names ${param}: ${JSON.stringify(b)}`,
+  );
+  assert.equal((await stored(r)).length, kept, "the refused verb was not deployed");
+  return b;
+}
+
+export async function serviceOf(r: Rig): Promise<Record<string, unknown>> {
+  const res = await r.core.fetch(
+    new Request("http://localhost/restact/.well-known/restact", { headers: { "x-as": "alice" } }),
+    {},
+    "/restact/.well-known/restact",
+  );
+  return ((await res.json()) as { service: Record<string, unknown> }).service;
+}

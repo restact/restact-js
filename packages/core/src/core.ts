@@ -1,3 +1,4 @@
+import { checkHttpVerbs } from "./http.ts";
 import { DEFAULT_WALL_MS, HEAP, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, parseObjectPath } from "./path.ts";
@@ -166,6 +167,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       .join(", "),
   };
 
+  // N5: nothing HTTP is advertised or accepted without the option, and a runner that cannot carry the frame refuses it.
+  let http: VerbsCtx["http"];
+  if (opts.httpVerbs !== undefined) {
+    if (opts.runner.httpFrames !== true) {
+      throw new TypeError("createCore: httpVerbs needs a runner that reports httpFrames");
+    }
+    http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
+  }
+
   const verbsWritable =
     opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
   const features = [
@@ -177,6 +187,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
     // A child must run on a worker the deadline can terminate, or a loop in one frame outlives the tree.
     ...(opts.runner.asyncImports === true && opts.runner.preempts === true ? ["composition"] : []),
+    ...(http ? ["verb-http-handler"] : []),
   ];
   const verbsCtx: VerbsCtx = {
     ...objectsCtx,
@@ -185,12 +196,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features,
     base,
     runner: opts.runner,
+    ...(http ? { http } : {}),
     ...(opts.log ? { log: opts.log } : {}),
   };
 
   const service = {
     version: "0.1.0", // the companion extension version restactd sends (draft l.1796)
     features: verbsCtx.features,
+    ...(http ? { httpVerbs: { requestHeaders: http.ceiling } } : {}),
     consistency: opts.objects.consistency,
     ...(verbsWritable ? { acceptedSourceLanguages: ["text/javascript"] } : {}),
     // The runner's own limits; no compute limit, since the core sets none per verb. The WASI shim grants no network.

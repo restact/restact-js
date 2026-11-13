@@ -1,4 +1,4 @@
-import type { Json } from "./types.ts";
+import type { Json, ObjectPolicy } from "./types.ts";
 
 // Duplicate member names, which JSON.parse silently collapses. Only called on text JSON.parse accepted.
 function hasDuplicateName(t: string): boolean {
@@ -97,6 +97,32 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function etagOf(members: Record<string, Json>): Promise<string> {
-  return `"${await sha256Hex(new TextEncoder().encode(jcs(members)))}"`;
+// Strong tag: HMAC over the path, members, owner and policy, so it moves with any of them yet tells a
+// holder nothing about owner or policy and cannot confirm a guess. The key is imported once per core.
+export function etagMaker(key: string | Uint8Array | undefined) {
+  // Drawn and imported on the first tag: workerd refuses random generation outside a request handler.
+  let imported: Promise<CryptoKey> | undefined;
+  return async (
+    path: string,
+    members: Record<string, Json>,
+    owner: string | null,
+    policy: ObjectPolicy | undefined,
+  ): Promise<string> => {
+    imported ??= crypto.subtle.importKey(
+      "raw",
+      new Uint8Array(
+        key === undefined
+          ? crypto.getRandomValues(new Uint8Array(32))
+          : typeof key === "string"
+            ? new TextEncoder().encode(key)
+            : key,
+      ),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const msg = new TextEncoder().encode(jcs([path, members, owner, policy ?? null]));
+    const mac = await crypto.subtle.sign("HMAC", await imported, msg);
+    return `"${[...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
+  };
 }

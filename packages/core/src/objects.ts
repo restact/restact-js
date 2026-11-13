@@ -1,4 +1,4 @@
-import { etagOf, parseObject } from "./json.ts";
+import { type etagMaker, parseObject } from "./json.ts";
 import { admits, parseStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type {
@@ -17,6 +17,7 @@ export type ObjectsCtx = {
   maxBytes: number;
   writable: boolean;
   vary: string;
+  etag: ReturnType<typeof etagMaker>;
 };
 
 const FAIL = Symbol("store failure");
@@ -112,7 +113,7 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   const rules = parseStored(o.policy);
   if (!rules) return unavailable();
   if (!admits(rules.read, p, o.owner)) return notFound(ctx);
-  const etag = await etagOf(o.members);
+  const etag = await ctx.etag(path, o.members, o.owner, o.policy);
   // An answer only some principals get must not be replayed to another from a shared cache.
   const extra = rules.publicRead ? {} : PRIVATE(ctx);
   if (ifMatchFails(req, etag, false)) return problem(412, "precondition-failed", extra);
@@ -260,7 +261,7 @@ async function currentTag(
   acc: Access | Stored,
 ): Promise<string | null | typeof FAIL> {
   const m = await membersAt(ctx, path, acc);
-  return m === FAIL || m === null ? m : etagOf(m);
+  return m === FAIL || m === null ? m : ctx.etag(path, m, acc.owner, acc.policy);
 }
 
 async function put(
@@ -333,7 +334,7 @@ async function put(
   if (policyOnly) return new Response(null, { status: 204 });
   // §non-reader: a caller who may not read the object is never sent its ETag.
   const headers: Record<string, string> = { "content-type": "application/json" };
-  if (canRead) headers.etag = await etagOf(body.members);
+  if (canRead) headers.etag = await ctx.etag(path, body.members, next.owner, next.policy);
   return new Response(JSON.stringify(body.members), { status: acc ? 200 : 201, headers });
 }
 

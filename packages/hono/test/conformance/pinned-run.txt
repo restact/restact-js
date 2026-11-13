@@ -53,7 +53,7 @@ advertised features: atomic-conditional, code-management, composition, condition
   [31mFAIL[0m OPT/COND-01   core §Consistency      — no ETag to test If-None-Match [0 ms]
   [31mFAIL[0m OPT/COND-02   core §Consistency      — status 501 (wanted 412); body={"type":"about:blank","title":"Unsupported feature","status":501,"restact_code":"unsupported-feature","detail":"application/wasm is not supported","restact_verb… [0 ms]
   [32mPASS[0m OPT/COND-03   core §Consistency      [1 ms]
-  [31mFAIL[0m OPT/ETAG-POLICY-01 core §Consistency      — control: the policy write changed the body: {} [1 ms]
+  [32mPASS[0m OPT/ETAG-POLICY-01 core §Consistency      [1 ms]
   [90mSKIP[0m OPT/ETAG-POLICY-02 core §Consistency      (feature 'object-policy-read' not advertised) [0 ms]
   [90mSKIP[0m OPT/ETAG-POLICY-03 core §Consistency      (feature 'put-null-removes' not advertised) [0 ms]
   [90mSKIP[0m OPT/ETAG-POLICY-BIN core §Consistency      (feature 'binary-values' not advertised) [0 ms]
@@ -146,7 +146,7 @@ advertised features: atomic-conditional, code-management, composition, condition
   [90mSKIP[0m IDENT/INVOKER core §Caller Identity  (feature 'identity-invoker' not advertised) [0 ms]
   [90mSKIP[0m IDENT/INVOKER-PY core §Caller Identity  (text/x-python not advertised) [0 ms]
 
-63 passed, 26 failed, 2 warned, 53 skipped
+64 passed, 25 failed, 2 warned, 53 skipped
 
 slowest 10 checks:
   2003 ms  CORE/LIM-02

@@ -1,5 +1,6 @@
 import { checkHttpVerbs } from "./http.ts";
 import { DEFAULT_WALL_MS, HEAP, invokeRoute, MAX_INPUT } from "./invoke.ts";
+import { etagMaker } from "./json.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
@@ -148,7 +149,17 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
     throw new TypeError("createCore: maxObjectBytes must be a positive integer");
   }
+  const k = opts.etagKey;
+  // A short key is guessable, and an empty one cannot be imported.
+  const keyOk =
+    k === undefined ||
+    (typeof k === "string" && new TextEncoder().encode(k).length >= 32) ||
+    (k instanceof Uint8Array && k.length >= 32);
+  if (!keyOk) {
+    throw new TypeError("createCore: etagKey must be a string or Uint8Array of at least 32 bytes");
+  }
   const objectsCtx: ObjectsCtx = {
+    etag: etagMaker(opts.etagKey),
     store: opts.objects,
     provider,
     maxBytes,

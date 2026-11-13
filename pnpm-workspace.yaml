@@ -3,4 +3,6 @@ packages:
   - packages/core
   - packages/hono
 # Minutes; matches Dependabot's 3-day cooldown.
+allowBuilds:
+  workerd: false
 minimumReleaseAge: 4320

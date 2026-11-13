@@ -6,11 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   binaryEnv,
-  checkInputs,
   deployPorts,
   type Exit,
   judge,
   parseOutput,
+  resolveInputs,
   type Server,
   startServer,
   writePlaceholders,
@@ -20,23 +20,17 @@ import {
 const LIMIT_MS = 5 * 60_000;
 
 const main = async (): Promise<number> => {
-  const dir = process.env.RESTACTD_DIR;
-  if (!dir) {
-    console.error(
-      "RESTACTD_DIR: set it to the absolute path of a restactd checkout with the debug binary built",
-    );
-    return 2;
-  }
   let server: Server | undefined;
   let fixtureDir: string | undefined;
   try {
-    const { bin, counter } = checkInputs(dir);
+    const { bin, counter, fixtures: real } = resolveInputs(process.env);
     server = await startServer();
-    fixtureDir = mkdtempSync(join(tmpdir(), "restact-fixtures-"));
     await deployPorts(server.baseUrl, server.tokens.RESTACT_CONFORMANCE_TOKEN);
-    const fixtures = {
-      ...(await writePlaceholders(fixtureDir)),
-      counter,
+    // Only the local mode needs placeholders; CI has the asset's real fixtures.
+    if (!real) fixtureDir = mkdtempSync(join(tmpdir(), "restact-fixtures-"));
+    const fixtures = real ?? {
+      ...(await writePlaceholders(fixtureDir as string)),
+      counter: counter as string,
     };
     // Async: the server shares this process, and a synchronous spawn would starve it.
     const child = spawn(bin, ["--profile", "core"], {

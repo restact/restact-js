@@ -27,6 +27,7 @@ import {
   newSecret,
   PORTS,
   parseOutput,
+  resolveInputs,
   startServer,
   type Tokens,
   writePlaceholders,
@@ -439,6 +440,136 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /RESTACTD_DIR/);
     assert.match(r.stderr, /absolute/);
+  });
+
+  // CI mode (#59): the released binary and its fixtures directory, both absolute paths.
+  const fakeAsset = (bin: boolean, files: string[]) => {
+    const d = mkdtempSync(join(tmpdir(), "asset-"));
+    temps.push(d);
+    mkdirSync(join(d, "fixtures"));
+    if (bin) writeFileSync(join(d, "restact-conformance"), "");
+    for (const f of files) writeFileSync(join(d, "fixtures", f), "");
+    return d;
+  };
+  const all = ["counter.js", "demo.wasm", "netizen.wasm", "word_count.wasm"];
+
+  test("20: BIN and FIXTURES name the binary and the real fixtures", () => {
+    const d = fakeAsset(true, all);
+    const r = resolveInputs({
+      RESTACT_CONFORMANCE_BIN: join(d, "restact-conformance"),
+      RESTACT_CONFORMANCE_FIXTURES: join(d, "fixtures"),
+    });
+    assert.equal(r.bin, join(d, "restact-conformance"));
+    assert.deepEqual(r.fixtures, {
+      demo: join(d, "fixtures/demo.wasm"),
+      wc: join(d, "fixtures/word_count.wasm"),
+      net: join(d, "fixtures/netizen.wasm"),
+      counter: join(d, "fixtures/counter.js"),
+    });
+  });
+
+  test("21: RESTACTD_DIR mode keeps the checkout's binary and counter.js, with no real fixtures", () => {
+    const d = fakeCheckout(true, true);
+    const r = resolveInputs({ RESTACTD_DIR: d });
+    assert.equal(r.bin, join(d, "target/debug/restact-conformance"));
+    assert.equal(r.counter, join(d, "site/examples/counter.js"));
+    assert.equal(r.fixtures, undefined);
+  });
+
+  test("22: no mode, both modes, or half of CI mode is a configuration error", () => {
+    const d = fakeAsset(true, all);
+    const bin = join(d, "restact-conformance");
+    const fx = join(d, "fixtures");
+    assert.throws(() => resolveInputs({}), /RESTACTD_DIR.*RESTACT_CONFORMANCE_BIN/s);
+    assert.throws(
+      () =>
+        resolveInputs({
+          RESTACTD_DIR: d,
+          RESTACT_CONFORMANCE_BIN: bin,
+          RESTACT_CONFORMANCE_FIXTURES: fx,
+        }),
+      /exactly one/,
+    );
+    assert.throws(
+      () => resolveInputs({ RESTACTD_DIR: d, RESTACT_CONFORMANCE_FIXTURES: fx }),
+      /exactly one/,
+    );
+    assert.throws(
+      () => resolveInputs({ RESTACT_CONFORMANCE_BIN: bin }),
+      /RESTACT_CONFORMANCE_FIXTURES/,
+    );
+    assert.throws(
+      () => resolveInputs({ RESTACT_CONFORMANCE_FIXTURES: fx }),
+      /RESTACT_CONFORMANCE_BIN/,
+    );
+  });
+
+  test("23: CI mode rejects relative paths, a missing binary and a missing fixture", () => {
+    const d = fakeAsset(true, all);
+    const bin = join(d, "restact-conformance");
+    const fx = join(d, "fixtures");
+    assert.throws(
+      () => resolveInputs({ RESTACT_CONFORMANCE_BIN: "bin", RESTACT_CONFORMANCE_FIXTURES: fx }),
+      /absolute/,
+    );
+    assert.throws(
+      () => resolveInputs({ RESTACT_CONFORMANCE_BIN: bin, RESTACT_CONFORMANCE_FIXTURES: "fx" }),
+      /absolute/,
+    );
+    const noBin = fakeAsset(false, all);
+    assert.throws(
+      () =>
+        resolveInputs({
+          RESTACT_CONFORMANCE_BIN: join(noBin, "restact-conformance"),
+          RESTACT_CONFORMANCE_FIXTURES: join(noBin, "fixtures"),
+        }),
+      /does not exist/,
+    );
+    for (const name of all) {
+      const bad = fakeAsset(
+        true,
+        all.filter((f) => f !== name),
+      );
+      assert.throws(
+        () =>
+          resolveInputs({
+            RESTACT_CONFORMANCE_BIN: join(bad, "restact-conformance"),
+            RESTACT_CONFORMANCE_FIXTURES: join(bad, "fixtures"),
+          }),
+        new RegExp(name.replace(".", "\\.")),
+      );
+    }
+  });
+
+  test("24: main.ts in CI mode gives the binary the real fixture paths", () => {
+    const d = fakeAsset(true, all);
+    const bin = join(d, "restact-conformance");
+    writeFileSync(bin, `#!/bin/sh\nenv | grep '^RESTACT_FIX_'; exit 0\n`);
+    chmodSync(bin, 0o755);
+    const r = spawnSync(process.execPath, [`${here}conformance/main.ts`], {
+      env: {
+        PATH: process.env.PATH,
+        TMPDIR: process.env.TMPDIR,
+        RESTACT_CONFORMANCE_BIN: bin,
+        RESTACT_CONFORMANCE_FIXTURES: join(d, "fixtures"),
+      },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.match(r.stdout, new RegExp(`RESTACT_FIX_WC=${join(d, "fixtures/word_count.wasm")}`));
+    assert.match(r.stdout, new RegExp(`RESTACT_FIX_NET=${join(d, "fixtures/netizen.wasm")}`));
+    assert.match(r.stdout, new RegExp(`RESTACT_FIX_COUNTER=${join(d, "fixtures/counter.js")}`));
+  });
+
+  test("25: main.ts with no mode exits 2 naming both modes", () => {
+    const r = spawnSync(process.execPath, [`${here}conformance/main.ts`], {
+      env: { PATH: process.env.PATH },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /RESTACTD_DIR/);
+    assert.match(r.stderr, /RESTACT_CONFORMANCE_BIN/);
   });
 
   // main.ts against a stand-in for the binary: a shell script at the path the harness expects.

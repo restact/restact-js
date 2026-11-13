@@ -24,6 +24,23 @@ const app = new Hono();
 app.all("/restact/*", restact(core));
 ```
 
+On Cloudflare Workers there is no `process.env` without `nodejs_compat`. Secrets arrive as bindings on `c.env`, which
+exist only inside a request, so build the core on the first request and keep it for the life of the isolate. Set the
+key with `wrangler secret put ETAG_KEY`. A Worker also needs a store that outlives an isolate; `memoryStore` does not.
+
+```ts
+type Env = { Bindings: { ETAG_KEY: string } };
+const app = new Hono<Env>();
+let handler: ReturnType<typeof restact> | undefined;
+
+app.all("/restact/*", (c) => {
+  handler ??= restact(
+    createCore({ basePath: "/restact", runner, objects, verbs, artifacts, principal, etagKey: c.env.ETAG_KEY }),
+  );
+  return handler(c);
+});
+```
+
 ## Mount rule
 
 Mount the handler at the core's `basePath`, with ``app.all(`${basePath}/*`, handler)``. The core removes the base path

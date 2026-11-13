@@ -150,16 +150,19 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     throw new TypeError("createCore: maxObjectBytes must be a positive integer");
   }
   const k = opts.etagKey;
-  // A short key is guessable, and an empty one cannot be imported.
-  const keyOk =
-    k === undefined ||
-    (typeof k === "string" && new TextEncoder().encode(k).length >= 32) ||
-    (k instanceof Uint8Array && k.length >= 32);
-  if (!keyOk) {
+  // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
+  // guessable, and an empty one cannot be imported.
+  const keyBytes =
+    typeof k === "string"
+      ? new TextEncoder().encode(k)
+      : k instanceof Uint8Array
+        ? new Uint8Array(k)
+        : undefined;
+  if ((k !== undefined && keyBytes === undefined) || (keyBytes && keyBytes.length < 32)) {
     throw new TypeError("createCore: etagKey must be a string or Uint8Array of at least 32 bytes");
   }
   const objectsCtx: ObjectsCtx = {
-    etag: etagMaker(opts.etagKey),
+    etag: etagMaker(keyBytes),
     store: opts.objects,
     provider,
     maxBytes,
@@ -177,6 +180,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       .map(([, f]) => f)
       .join(", "),
   };
+  if (keyBytes === undefined && objectsCtx.writable) {
+    console.warn(
+      "restact: no etagKey is set; entity tags are per-instance and change on restart, " +
+        "and instances sharing one store must share a key",
+    );
+  }
 
   // N5: nothing HTTP is advertised or accepted without the option, and a runner that cannot carry the frame refuses it.
   let http: VerbsCtx["http"];

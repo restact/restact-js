@@ -10,7 +10,15 @@ import { restact } from "@restact/hono";
 
 // `runner` and `principal` as in the root README.
 const { objects, verbs, artifacts } = memoryStore();
-const core = createCore({ basePath: "/restact", runner, objects, verbs, artifacts, principal });
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  objects,
+  verbs,
+  artifacts,
+  principal,
+  etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
+});
 const app = new Hono();
 // Mounted at the base the core was given; a path outside it is the core's 404.
 app.all("/restact/*", restact(core));

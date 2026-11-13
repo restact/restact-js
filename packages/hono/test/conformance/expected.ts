@@ -1,5 +1,6 @@
-// Data only: the expected reds of restact-conformance --profile core at restactd 3f510bd (ADR 0008, "Expected reds"),
-// and the features the core advertises, which the binary must find or fail. A bump of RESTACTD_REF changes both.
+// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261112 (ADR 0008, "Expected
+// reds"), and the features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG
+// in ci.yml re-checks both.
 export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
 
 const R = "stackumi/restactd#1446";

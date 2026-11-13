@@ -202,6 +202,8 @@ describe("deployment: request_headers (H§http-deploy l.314-352, ADR 0011 sectio
       r,
       await dep(r, "b:v", "http=true&request_headers=accept%2C%20accept-language"),
       "request_headers",
+      "invalid-input",
+      1, // a:v above is stored; b:v is not
     );
   });
   it("16 names deploy and 17 are 400, naming request_headers", async () => {
@@ -253,7 +255,7 @@ describe("deployment: http_produces and produces (H§http-content-type l.549-561
     ["a problem+xml type, in another case", "Application/Problem+XML; charset=utf-8"],
     ["text/event-stream", "text/event-stream"],
     ["a comma inside a quoted parameter", 'text/plain; charset="a,b"'],
-    ["a control character", "text/plain;%01x=y"],
+    ["a control character", "text/plain;\u0001x=y"],
     ["a value that is not a media type", "plain"],
   ] as const) {
     it(`http_produces with ${name} is 400 naming http_produces`, async () => {

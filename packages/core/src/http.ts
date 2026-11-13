@@ -37,9 +37,8 @@ const CANON: Record<string, string> = {
   location: "Location",
 };
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-// Field names are shown upper-cased, and a verb's own unknown name only when it is a short token.
-const label = (name: string) =>
-  name.length <= 64 && TOKEN.test(name) ? name.toUpperCase() : "(invalid name)";
+// A field name is shown as given when it is a short token; a verb's other names are not echoed.
+const label = (name: string) => (name.length <= 64 && TOKEN.test(name) ? name : "(invalid name)");
 // Visible ASCII, space and tab: no CR, LF, NUL, DEL or byte over 0x7E, so no folding or injection.
 const VALUE = /^[\t\x20-\x7e]*$/;
 

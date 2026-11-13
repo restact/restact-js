@@ -285,14 +285,14 @@ describe("field names and values (H§http-headers, l.460-490)", () => {
     refused(checkHeader(act, "SET-COOKIE", "a=b"));
   });
   const values: [string, string][] = [
-    ["CR", "en\rx"],
-    ["LF", "en\nx"],
-    ["NUL", "en\u0000"],
-    ["DEL", "en\u007f"],
-    ["a byte over 0x7E", "ené"],
+    ["CR", "zq\rx"],
+    ["LF", "zq\nx"],
+    ["NUL", "zq\u0000"],
+    ["DEL", "zq\u007f"],
+    ["a byte over 0x7E", "zqé"],
   ];
   for (const [name, v] of values) {
-    t(`refuses a value with ${name}`, () => refused(checkHeader(fn, "Content-Language", v), "en"));
+    t(`refuses a value with ${name}`, () => refused(checkHeader(fn, "Content-Language", v), "zq"));
   }
   t("the names and values total 8192 bytes at most (l.488-489)", () => {
     const at: [string, string][] = [["Content-Language", "a".repeat(8192 - 16)]];

@@ -278,3 +278,91 @@ export function checkResponse(r: {
   if (redirect && !has) return no("Location: a 302 or 303 needs one (rule http-location)");
   return ok(true);
 }
+
+// H§http-reference-defaults: the request headers a verb may read unless the operator narrows or widens the list.
+const DEFAULT_CEILING = [
+  "accept",
+  "accept-language",
+  "content-type",
+  "x-hub-signature-256",
+  "x-github-event",
+  "x-github-delivery",
+  "x-github-hook-id",
+  "stripe-signature",
+  "x-slack-signature",
+  "x-slack-request-timestamp",
+  "x-slack-retry-num",
+  "webhook-id",
+  "webhook-timestamp",
+  "webhook-signature",
+];
+// H§http-request: credentials, the proxy-injected token fields, and the connection-specific fields of RFC 9110 7.6.1.
+const DENY = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "cookie2",
+  "x-forwarded-access-token",
+  "x-auth-request-access-token",
+  "x-pomerium-jwt-assertion",
+  "cf-access-jwt-assertion",
+  "x-amzn-oidc-accesstoken",
+  "x-amzn-oidc-data",
+  "x-goog-iap-jwt-assertion",
+  "x-ms-token-aad-access-token",
+  "x-forwarded-client-cert",
+  "x-client-cert",
+  "connection",
+  "proxy-connection",
+  "keep-alive",
+  "te",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+export type HttpVerbsOptions = {
+  requestHeaders?: readonly string[];
+  redirectOrigins?: readonly string[];
+};
+export type HttpConfig = { ceiling: readonly string[]; origins: readonly string[] };
+
+// ADR 0011 section 2: the request-header ceiling and the redirect origins, or a TypeError so the server will not start.
+export function checkHttpVerbs(o: HttpVerbsOptions, identityFields: readonly string[]): HttpConfig {
+  if (typeof o !== "object" || o === null)
+    throw new TypeError("createCore: httpVerbs must be an object");
+  const list = (v: unknown, what: string): readonly unknown[] => {
+    if (v === undefined) return [];
+    if (!Array.isArray(v)) throw new TypeError(`createCore: httpVerbs.${what} must be an array`);
+    return v;
+  };
+  const identity = new Set(identityFields.map((f) => f.toLowerCase()));
+  const extra = list(o.requestHeaders, "requestHeaders").map((n) => {
+    const k = typeof n === "string" && TOKEN.test(n) && !n.includes("*") ? n.toLowerCase() : "";
+    if (!k)
+      throw new TypeError(
+        "createCore: httpVerbs.requestHeaders entries must be header field names",
+      );
+    if (DENY.has(k) || identity.has(k)) {
+      throw new TypeError(
+        "createCore: httpVerbs.requestHeaders names a field a verb may never read",
+      );
+    }
+    return k;
+  });
+  // A default the provider reads identity from leaves the ceiling quietly (H§http-request).
+  const base = DEFAULT_CEILING.filter((n) => !DENY.has(n) && !identity.has(n));
+  const origins = list(o.redirectOrigins, "redirectOrigins").map((v) => {
+    let canon: string | undefined;
+    try {
+      canon = new URL(v as string).origin;
+    } catch {}
+    if (typeof v !== "string" || !v.startsWith("https://") || v.includes("*") || canon !== v) {
+      throw new TypeError("createCore: httpVerbs.redirectOrigins entries must be https origins");
+    }
+    return v;
+  });
+  return { ceiling: [...new Set([...base, ...extra])].sort(), origins };
+}
+
+// A header field name or token in the RFC 9110 sense; exported for the deploy parameter checks.
+export const isToken = (s: string) => TOKEN.test(s);

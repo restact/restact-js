@@ -15,7 +15,8 @@ The discovery document is `{ service, verbs }`. `service` is the same for every 
 version of the companion extension the document targets), `features` (`query-input` always; `data-plane`,
 `atomic-conditional`,
 `typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable; `code-management`,
-`verb-reference-deployment` and `source-languages` while the VerbStore is writable; nothing the core refuses),
+`verb-reference-deployment` and `source-languages` while the VerbStore is writable; `verb-http-handler` with the
+`httpVerbs` option; nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
 `maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the
@@ -245,6 +246,29 @@ verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refuse
 the challenge when anonymous) whether or not an object is stored there. An unparseable stored verb policy is `503`.
 `GET …/code` carries the output header fields
 described below. A registry without `put` and `delete` is read-only: writes are `405` with `Allow`.
+
+## HTTP verbs
+
+Off unless `createCore` gets `httpVerbs`, and not usable until the runner is re-pinned (#17): `createCore` throws a
+`TypeError` when the option is set and `runner.httpFrames` is not `true`. With both, the core advertises
+`verb-http-handler` and `service.httpVerbs.requestHeaders`, and `POST /v1/modules` accepts `http`, `request_headers`,
+`http_produces` and `redirects` (stored as `declarations.httpVerb`). Without them each is an unrecognized parameter
+(`400`), and a stored HTTP verb is `501` on invocation and left out of discovery.
+
+```ts
+createCore({
+  // ...
+  httpVerbs: {
+    requestHeaders: ["x-my-signature"], // added to the reference ceiling; never authorization, cookies or identity fields
+    redirectOrigins: ["https://partner.example"], // https origins for the listed-origins grant; empty by default
+  },
+});
+```
+
+The ceiling is the reference default of the draft plus `requestHeaders`. A name on the fixed deny (credentials, proxy
+token fields, connection-specific fields) or in the provider's `identityFields` makes `createCore` throw. A verb that
+returns `invalid-verb-response` or `signature-invalid` itself is `422`. The response rules are in `src/http.ts`; the
+design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md).
 
 ## Verbs: resolution and invocation
 

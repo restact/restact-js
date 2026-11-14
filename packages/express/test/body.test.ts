@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { gzipSync } from "node:zlib";
+import type express from "express";
+import { BASE, deploy, listen, MAJORS, problemCode, raw, rig, until } from "./harness.ts";
+
+type Req = express.Request & { rawBody?: unknown };
+const ECHO = `${BASE}/v1/a:echo`;
+const MIB = 1024 * 1024;
+
+// ADR 0004 "Request bodies" (design D5): the core gets only the bytes the caller sent; anything a body parser
+// consumed, decoded or parsed is the 500 setup error, never re-serialised and never read as empty.
+for (const [name, ex] of MAJORS) {
+  describe(`${name}: request bodies`, () => {
+    const setup = async (pre?: (app: express.Express) => void) => {
+      const r = rig(ex, "base", { pre });
+      const s = await listen(r.app);
+      return { r, s };
+    };
+    const post = (origin: string, body: BodyInit, headers: Record<string, string>, path = ECHO) =>
+      fetch(`${origin}${path}`, { method: "POST", headers, body });
+
+    it("express.json() before the adapter: a JSON body is the 500 internal setup error, naming the fix", async () => {
+      const { r, s } = await setup((app) => app.use(ex.json()));
+      try {
+        const res = await fetch(`${s.origin}${BASE}/v1/pets/fido`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: '{"name":"Fido"}',
+        });
+        assert.equal(res.status, 500);
+        const body = (await res.json()) as { restact_code?: string; detail?: string };
+        assert.equal(body.restact_code, "internal");
+        assert.match(body.detail ?? "", /before body parsers|express\.raw/i);
+        assert.equal(r.hosts.length, 0, "refused before the provider ran");
+        assert.equal(r.fetched.length, 0, "refused before core.fetch");
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("the same parser leaves an octet-stream body alone, and the verb gets the bytes", async () => {
+      const { s } = await setup((app) => app.use(ex.json()));
+      try {
+        await deploy(s.origin, "a:echo");
+        const bytes = Uint8Array.from([0x00, 0xff, 0xfe, 0x80, 0x7b]);
+        const res = await post(s.origin, bytes, { "content-type": "application/octet-stream" });
+        assert.equal(res.status, 200, await res.clone().text());
+        assert.deepEqual(new Uint8Array(await res.arrayBuffer()), bytes);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("express.raw({ type: () => true, inflate: false }) on the base passes the bytes unchanged", async () => {
+      const { s } = await setup((app) =>
+        app.use(BASE, ex.raw({ type: () => true, inflate: false, limit: "16mb" })),
+      );
+      try {
+        await deploy(s.origin, "a:echo");
+        const bytes = Uint8Array.from([0x00, 0xff, 0xfe, 0x80, 0xc3, 0x28]);
+        const res = await post(s.origin, bytes, { "content-type": "application/octet-stream" });
+        assert.equal(res.status, 200, await res.clone().text());
+        assert.deepEqual(new Uint8Array(await res.arrayBuffer()), bytes);
+      } finally {
+        await s.close();
+      }
+    });
+
+    // Negative: an inflating parser hands over decoded bytes, which are not "only bytes as sent" (ADR 0011 §12).
+    it("express.raw with its default inflate and a gzip body is the 500, and the decoded bytes never reach the verb", async () => {
+      const { r, s } = await setup((app) => app.use(BASE, ex.raw({ type: () => true })));
+      try {
+        const res = await post(s.origin, gzipSync("secret"), {
+          "content-type": "application/octet-stream",
+          "content-encoding": "gzip",
+        });
+        assert.equal(res.status, 500);
+        assert.equal(problemCode(await res.text()), "internal");
+        assert.equal(r.fetched.length, 0);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("a json parser's verify hook that sets req.rawBody lets the raw bytes through", async () => {
+      const { s } = await setup((app) =>
+        app.use(
+          ex.json({
+            verify: (req, _res, buf) => {
+              (req as Req).rawBody = buf;
+            },
+          }),
+        ),
+      );
+      try {
+        const put = await fetch(`${s.origin}${BASE}/v1/pets/fido`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: '{"name":"Fido"}',
+        });
+        assert.ok(put.status === 200 || put.status === 201, `PUT ${put.status}`);
+        const got = await fetch(`${s.origin}${BASE}/v1/pets/fido`);
+        assert.equal(((await got.json()) as { name?: string }).name, "Fido");
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("req.rawBody is not trusted when the request has a Content-Encoding", async () => {
+      const { r, s } = await setup((app) =>
+        app.use(
+          ex.json({
+            verify: (req, _res, buf) => {
+              (req as Req).rawBody = buf;
+            },
+          }),
+        ),
+      );
+      try {
+        const res = await fetch(`${s.origin}${BASE}/v1/pets/fido`, {
+          method: "PUT",
+          headers: { "content-type": "application/json", "content-encoding": "gzip" },
+          body: gzipSync('{"name":"Fido"}'),
+        });
+        assert.equal(res.status, 500);
+        assert.equal(r.fetched.length, 0);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("express.text() leaves a string body, which is the 500", async () => {
+      const { r, s } = await setup((app) => app.use(ex.text()));
+      try {
+        const res = await post(s.origin, "hello", { "content-type": "text/plain" });
+        assert.equal(res.status, 500);
+        assert.equal(r.fetched.length, 0);
+      } finally {
+        await s.close();
+      }
+    });
+
+    // express.json() ends a zero-length stream without reading data (and body-parser 1 sets req.body to {}): an
+    // empty body, not a consumed one.
+    it("Content-Length: 0 after express.json() is an empty body, not a 500", async () => {
+      const { s } = await setup((app) => app.use(ex.json()));
+      try {
+        await deploy(s.origin, "a:echo");
+        const res = await raw(s.port, [
+          `POST ${ECHO} HTTP/1.1`,
+          `Host: 127.0.0.1:${s.port}`,
+          "Content-Type: application/json",
+          "Content-Length: 0",
+          "Connection: close",
+        ]);
+        assert.equal(res.status, 200, res.head);
+      } finally {
+        await s.close();
+      }
+    });
+
+    // The core cancels its reader on 415 and on oversize; the adapter must keep draining so the Problem reaches a
+    // client that is still sending, instead of the socket dying under it.
+    it("a non-JSON 1 MiB object PUT is the core's 415 and the body is received whole", async () => {
+      let ended = false;
+      const { s } = await setup((app) =>
+        app.use((req, _res, next) => {
+          req.on("end", () => {
+            ended = true;
+          });
+          next();
+        }),
+      );
+      try {
+        const res = await fetch(`${s.origin}${BASE}/v1/pets/big`, {
+          method: "PUT",
+          headers: { "content-type": "application/octet-stream" },
+          body: new Uint8Array(MIB),
+        });
+        assert.equal(res.status, 415);
+        assert.equal(problemCode(await res.text()), "invalid-input");
+        await until(() => ended, "the request body to drain");
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("a verb input over 12 MiB is 413 payload-too-large and the body is received whole", async () => {
+      let ended = false;
+      const { s } = await setup((app) =>
+        app.use((req, _res, next) => {
+          req.on("end", () => {
+            ended = true;
+          });
+          next();
+        }),
+      );
+      try {
+        await deploy(s.origin, "a:echo");
+        ended = false;
+        const res = await post(s.origin, new Uint8Array(12 * MIB + 1), {
+          "content-type": "application/octet-stream",
+        });
+        assert.equal(res.status, 413);
+        assert.equal(problemCode(await res.text()), "payload-too-large");
+        await until(() => ended, "the request body to drain");
+      } finally {
+        await s.close();
+      }
+    });
+  });
+}

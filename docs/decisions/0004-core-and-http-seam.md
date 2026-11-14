@@ -49,7 +49,9 @@ received, dot segments included, so the core refuses them there too. Where the r
 `Request`, Bun 1.4) it has none left, and the core serves the path as the platform normalized it, which §grammar exempts
 (stackumi/restact#115). The core's smokes run `core.fetch` behind each runtime's own server, since `new Request()`
 parses the URL on every runtime and would never show a dot segment, and workerd loads the type-stripped sources with
-no bundler. They assert `400` on Deno and workerd and `200` on Bun (#95).
+no bundler. They assert `400` on Deno and workerd and `200` on Bun (#95). A Worker on `workers.dev` received
+`/a/../b`, `/a/%2e%2e/b`, `/a/./b`, `/a\b` and `/a%5cb` unchanged in `request.url` over HTTP/1.1 and HTTP/2 (#120,
+2026-11-14); a custom-domain zone with Cloudflare's URL normalization is not checked.
 
 The Express `Request`:
 

@@ -81,8 +81,9 @@ it can admit one path while the core serves another (draft §security, "Paths a 
 
 Before it parses the URL, the core answers `400` (`invalid-input`) to a request whose `Host` field is not exactly one
 `uri-host [ ":" port ]` (RFC 9112 §3.2), an empty value (RFC 9112 §3.3) and the `, `-joined value of repeated lines
-included. An IP literal must parse as an IPv6 address. A request with no `Host` field (HTTP/2, HTTP/1.0, a `Request` built in code) is decided by its URL. The allowlist reads the URL's
-host, never the field. A provider that needs the host reads the URL's, not the `Host` field, which can name another host.
+included. An IP literal must parse as an IPv6 address. A request with no `Host` field (HTTP/2, HTTP/1.0, a `Request`
+built in code) is decided by its URL. The allowlist reads the URL's host, never the field. A provider that needs the
+host reads the URL's, not the `Host` field, which can name another host.
 
 The core answers `403` (`forbidden`) to a request whose host is not in `hosts`, before it checks the base path or
 authenticates. The default is `localhost`, `127.0.0.1` and `[::1]`. Entries are lowercased, then must be a DNS name or

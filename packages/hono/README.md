@@ -57,7 +57,8 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
 ## Host and target
 
 - The handler passes `Host` to the core unchanged. `core.fetch` refuses with `400` `invalid-input` a `Host` that is
-  not exactly one `uri-host [ ":" port ]`, an empty value (RFC 9112 §3.3) and the `, `-joined value `@hono/node-server` and
+  not exactly one `uri-host [ ":" port ]`, whose IP literal is not an IPv6 address (the URL parser refuses an
+  IPvFuture literal anyway), an empty value (RFC 9112 §3.3) and the `, `-joined value `@hono/node-server` and
   Bun make from repeated `Host` lines, before the principal provider runs. A request with no `Host` field, such as
   HTTP/2 or `app.request()`, is decided by its URL.
 - On Deno (2.9.7), an HTTP/1.1 request without `Host` arrives as `http://localhost:<port>` with no `Host` field, as

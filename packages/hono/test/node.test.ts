@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import http2 from "node:http2";
-import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
-import { serve } from "@hono/node-server";
 import { BASE, deploy, listen, problemCode, raw, rig } from "./harness.ts";
 
 // The adapter on @hono/node-server over a real socket (ADR 0004; ADR 0008 serves the harness this way).
@@ -115,20 +113,15 @@ describe("restact(core) on @hono/node-server", () => {
   it("an HTTP/1.0 request with no Host passes to the URL checks", async () => {
     const res = await raw(srv.port, [`GET ${BASE}/.well-known/restact HTTP/1.0`]);
     assert.equal(res.status, 200, res.head);
+    assert.equal(r.fetched.at(-1)?.request.headers.get("host"), null);
   });
 
   // Guard (#56's reason): HTTP/2 carries :authority, which the adapter leaves out of the header fields, so a missing
   // Host must not be refused.
   it("an HTTP/2 request has no Host header field and still passes", async () => {
     const h2 = rig();
-    const app2 = await new Promise<import("node:http2").Http2Server>((resolve) => {
-      const s = serve(
-        { fetch: h2.app.fetch, port: 0, hostname: "127.0.0.1", createServer: http2.createServer },
-        () => resolve(s as import("node:http2").Http2Server),
-      );
-    });
-    const port = (app2.address() as AddressInfo).port;
-    const client = http2.connect(`http://127.0.0.1:${port}`);
+    const app2 = await listen(h2.app, http2.createServer);
+    const client = http2.connect(app2.origin);
     try {
       const status = await new Promise<number>((resolve, reject) => {
         const req = client.request({ ":path": `${BASE}/.well-known/restact` });
@@ -143,7 +136,7 @@ describe("restact(core) on @hono/node-server", () => {
       assert.equal(h2.fetched[0]?.request.headers.get("host"), null);
     } finally {
       client.close();
-      await new Promise<void>((r2) => app2.close(() => r2()));
+      await app2.close();
     }
   });
 

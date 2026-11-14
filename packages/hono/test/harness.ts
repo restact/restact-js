@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
+import type { createServer as createHttp2Server, Http2Server } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { connect } from "node:net";
 import { serve } from "@hono/node-server";
@@ -60,10 +61,10 @@ export function rig(mount: "base" | "all" = "base") {
   return { app, real, fetched, hosts };
 }
 
-export async function listen(app: Hono) {
-  const server = await new Promise<Server>((resolve) => {
-    const s = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" }, () =>
-      resolve(s as Server),
+export async function listen(app: Hono, createServer?: typeof createHttp2Server) {
+  const server = await new Promise<Server | Http2Server>((resolve) => {
+    const s = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1", createServer }, () =>
+      resolve(s as Server | Http2Server),
     );
   });
   const { port } = server.address() as AddressInfo;

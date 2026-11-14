@@ -63,7 +63,9 @@ The Express `Request`:
 `core.fetch` refuses with `400` (`invalid-input`) a request whose `Host` field value is not one `uri-host [ ":"
 port ]`, whichever form the target takes, as RFC 9112 §3.2 requires, before it parses the URL, checks `hosts` or
 calls the principal provider (Nathan, 2026-11-12). An empty value is refused too: `http` and `https` need a
-non-empty authority, and RFC 9112 §3.3 lets a server reject a request without one. Fetch joins repeated field
+non-empty authority, and RFC 9112 §3.3 lets a server reject a request without one. An IP literal must parse as an
+IPv6 address; an IPvFuture literal (`[v1.x]`) is refused because the URL parser refuses it anyway. Fetch joins
+repeated field
 lines with `, `, which no `uri-host` holds, so the same check refuses a repeated `Host`: `@hono/node-server` 2.1.6
 and Bun 1.4 join the lines while their URL takes the first, Express joins them by building its fields from
 `req.rawHeaders`, and Deno 2.9 refuses them itself. A request with no `Host` field passes to the URL checks:

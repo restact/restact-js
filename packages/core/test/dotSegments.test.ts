@@ -62,8 +62,31 @@ describe("dot segments in the request-target", () => {
     await assertProblem(await send(t), 400, "invalid-input");
   });
 
-  it("checks the Host first: a dot segment on a foreign host is 403", async () => {
+  it("checks the hosts allowlist first: a dot segment on a foreign host is 403", async () => {
     await assertProblem(await send(`${BASE}/%2e%2e/x`, { host: "evil.example" }), 403, "forbidden");
+  });
+
+  it("checks the Host field syntax before the dot segment: a malformed Host is the Host refusal", async () => {
+    // The url parses and names a foreign host, so a 400 can only come from the field check, which runs before the
+    // hosts 403 and so before the dot-segment 400 (the response bodies of the two 400s are the same).
+    const req = {
+      url: `http://evil.example${DISCOVERY}`,
+      headers: new Headers({ host: "bad host" }),
+      method: "GET",
+    } as Request;
+    const principal = fakeProvider();
+    await assertProblem(
+      await makeCore({ principal }).fetch(req, {}, `${BASE}/%2e%2e/x`),
+      400,
+      "invalid-input",
+    );
+    assert.equal(principal.calls, 0);
+    const wellFormed = { ...req, headers: new Headers({ host: "evil.example" }) } as Request;
+    await assertProblem(
+      await makeCore().fetch(wellFormed, {}, `${BASE}/%2e%2e/x`),
+      403,
+      "forbidden",
+    );
   });
 
   it("answers 400 before the base-path 404", async () => {

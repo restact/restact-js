@@ -20,6 +20,31 @@ describe("Host allowlist", () => {
     }
   });
 
+  // The field check treats the port alike for every host; the URL parse decides an out-of-range one.
+  it("a Host port out of range passes the field check for a name and an IPv6 literal alike", async () => {
+    const core = makeCore();
+    for (const [h, url] of [
+      ["localhost:99999", "http://localhost/restact/.well-known/restact"],
+      ["[::1]:99999", "http://[::1]/restact/.well-known/restact"],
+    ] as const) {
+      const req = { url, headers: new Headers({ host: h }), method: "GET" } as Request;
+      assert.equal((await core.fetch(req, {}, null)).status, 200, h);
+    }
+  });
+
+  it("a client sending an out-of-range port gets the URL-parse 400 for a name and an IPv6 literal alike", async () => {
+    const core = makeCore();
+    for (const h of ["localhost:99999", "[::1]:99999"]) {
+      assert.throws(() => get(DISCOVERY, h), TypeError, "Request construction refuses the URL");
+      const req = {
+        url: `http://${h}${DISCOVERY}`,
+        headers: new Headers({ host: h }),
+        method: "GET",
+      } as Request;
+      await assertProblem(await core.fetch(req, {}, null), 400, "invalid-input");
+    }
+  });
+
   it("refuses any other host 403 forbidden, as problem+json, before authenticating", async () => {
     const principal = fakeProvider();
     const core = makeCore({ principal });

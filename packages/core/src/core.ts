@@ -7,7 +7,8 @@ import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
-// RFC 9112 §3.2 Host, with a non-empty host (http and https need one, §3.3). An IP literal must also parse as an IPv6 address.
+// RFC 9112 §3.2 Host, with a non-empty host (http and https need one, §3.3). An IP literal must also parse as an
+// IPv6 address; the port is left to the URL parse, as for a name.
 const HOST =
   /^(?:\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})+)(?::[0-9]*)?$/;
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
@@ -265,7 +266,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (
         hostField !== null &&
         (!HOST.test(hostField) ||
-          (hostField.startsWith("[") && !URL.canParse(`http://${hostField}/`)))
+          (hostField.startsWith("[") &&
+            !URL.canParse(`http://${hostField.slice(0, hostField.indexOf("]") + 1)}/`)))
       )
         return problem(400, "invalid-input");
       // A runtime may hand over a url it never parsed, from a Host the URL parser refuses (RFC 9112 §3.2).

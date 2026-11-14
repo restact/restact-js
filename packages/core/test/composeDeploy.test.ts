@@ -541,6 +541,35 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
     assert.equal(member(entry, "world"), undefined);
   });
 
+  it("shows a stored limit only when it is a number", async () => {
+    const r = composeRig();
+    await putRaw(r, "p:v", {
+      declarations: {
+        kind: "action",
+        capabilities: { maxDurationSeconds: "x", maxInputBytes: null, maxMemoryBytes: 9 },
+      },
+      src: prog(["out", "x"]),
+    });
+    const entry = await entryFor(r, "p:v", "alice");
+    assert.deepEqual(member(entry, "capabilities"), {
+      maxMemoryBytes: 9,
+      interfaces: [COMPOSE, HOST],
+    });
+  });
+
+  it("shows a stored requiresFeatures once each and sorted", async () => {
+    const r = composeRig();
+    await putRaw(r, "p:v", {
+      declarations: {
+        kind: "action",
+        requiresFeatures: ["data-plane", "code-management", "data-plane", 7],
+      },
+      src: prog(["out", "x"]),
+    });
+    const entry = await entryFor(r, "p:v", "alice");
+    assert.deepEqual(member(entry, "requiresFeatures"), ["code-management", "data-plane"]);
+  });
+
   for (const c of [null, "x", ["a"], 3]) {
     it(`a stored capabilities of ${JSON.stringify(c)} lists interfaces alone`, async () => {
       const r = composeRig();

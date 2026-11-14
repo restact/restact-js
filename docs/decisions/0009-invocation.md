@@ -187,8 +187,7 @@ never tagged.
 - A deploy's `requires` (§deployment "Required features" at stackumi/restact 254f20b) is split on `,`, and an empty
   value declares none. Any entry that is not a feature-token name, an empty one included, is `400` naming `requires`.
   A feature-token name is lower kebab case (`registries/feature-tokens.md`), the form `TOKEN` in `settle.ts` and
-  restactd's `is_feature_token` check. The deploy's own `TOKEN` in `verbs.ts` is wider (upper case, `.` and `_`), so
-  `requires` is checked against the feature-token form: `requires=Data-Plane` is `400`.
+  restactd's `is_feature_token` check, so `requires=Data-Plane` is `400`.
   The entries are then merged and sorted, and the first of them that the core does not advertise is `501` naming
   `requires`, so `requiresFeatures` holds each token once (#47). A repeat is not refused: the draft refuses only a
   value that is not a list of token names, and the companion schema's `requiresFeatures` is `uniqueItems`

@@ -298,6 +298,11 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     await send(r, "POST", "/n:v");
     const s = seenOf(r);
     assert.equal(code(s[0]?.error), "invalid-input");
+    assert.match(
+      msg(s[0]?.error),
+      /http=true/,
+      "method() names the deploy flag, not a request field",
+    );
     assert.equal(s[0]?.value, undefined);
     assert.equal(code(s[1]?.error), "invalid-input");
   });

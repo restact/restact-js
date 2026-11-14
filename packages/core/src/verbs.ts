@@ -108,18 +108,37 @@ const interfacesOf = (h: Head, features: readonly string[]) =>
 const entryOf = (h: Head, features: readonly string[]) => {
   // A stored httpVerb that is not a declaration is no HTTP verb, so it emits no member (H§http-features).
   // `grants` is the deploy's own record of a withheld grant; discovery shows it as `interfaces`.
-  // A stored `world` is dropped with any other member the core does not state (ADR 0010 section 7).
-  const { httpVerb, grants: _grants, world: _world, capabilities, ...rest } = h.declarations;
+  // A stored `world` is dropped (ADR 0010 section 7); other stored declaration members pass through as stored.
+  const {
+    httpVerb,
+    grants: _grants,
+    world: _world,
+    capabilities,
+    requiresFeatures,
+    ...rest
+  } = h.declarations;
   const stored =
     capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)
       ? (capabilities as Record<string, unknown>)
       : {};
-  const limits = Object.fromEntries(LIMITS.flatMap((k) => (k in stored ? [[k, stored[k]]] : [])));
+  // A limit is shown only as invoke reads it: a number.
+  const limits = Object.fromEntries(
+    LIMITS.flatMap((k) => (typeof stored[k] === "number" ? [[k, stored[k]]] : [])),
+  );
+  // A record written around the deploy may repeat a token; it is shown as the deploy stores it (#47).
+  const req = Array.isArray(requiresFeatures)
+    ? {
+        requiresFeatures: [
+          ...new Set(requiresFeatures.filter((t) => typeof t === "string")),
+        ].sort(),
+      }
+    : {};
   return {
     route: routeKey(h),
     verb: {
       name: h.name,
       ...rest,
+      ...req,
       ...(isHttpVerb(h) ? { httpVerb } : {}),
       capabilities: { ...limits, interfaces: interfacesOf(h, features) },
     },

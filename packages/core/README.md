@@ -2,7 +2,7 @@
 
 The REST:ACT core profile as a function from a Fetch `Request` to a `Response`. The package imports nothing from
 `node:`, so it loads on Node, Deno, Bun and workerd; the Hono and Express adapters only convert requests and mount
-the core. Private and pre-release. Express and the wasm runner (#27) are not there yet. Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the
+the core. Private and pre-release. The wasm runner (#27) is not there yet. Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the
 seam), [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 [ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals),
 [ADR 0009](../../docs/decisions/0009-invocation.md) (invocation) and
@@ -54,6 +54,12 @@ console.log(res.status); // 200, as the anonymous principal
 
 The second argument of `core.fetch` is the adapter's host value (Hono's context, Express's `req`). The core passes it
 to the principal provider and reads nothing from it.
+
+## Problem Details
+
+`problem(status, code, headers?, extra?)` builds the `application/problem+json` `Response` the core uses for its own
+refusals. Adapters use it for the refusals they make before a request reaches `fetch`, so those bodies match the
+core's.
 
 ## Base path
 

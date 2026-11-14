@@ -61,6 +61,19 @@ The Express `Request`:
   one URL on both frameworks.
 - The header fields come from `req.rawHeaders`, so a repeated field reaches the core joined with `, ` as Fetch
   joins it. Node's `req.headers` keeps only the first of two `Authorization` fields.
+- The adapter answers `400` (`invalid-input`) before `core.fetch`, so the principal provider never sees the
+  request, when it cannot build a `Request`: no `Host` field or an empty one on an origin-form target (HTTP/1.0;
+  `http://` plus nothing plus `/restact/x` would parse with host `restact`), a scheme, `Host` and target that do
+  not parse, an absolute-form target that does not parse, a target that is neither origin-form nor absolute-form,
+  and a field value Fetch's `Headers` refuses. The body is the core's `problem(400, "invalid-input")`, exported
+  from `@restact/core`, so adapters share one shape (Nathan, 2026-11-13).
+- The absolute-form scheme is matched case-insensitively (RFC 3986 §3.1), which Express routes too;
+  `@hono/node-server` matches lower case only. The target passed to the core is `req.originalUrl`, verbatim.
+- `TRACE`: undici's `Request` refuses it, so the adapter builds a `GET` with an own `method` property that returns
+  `TRACE`, as `@hono/node-server` 2.1.6 does, and the core answers `405` (Nathan, 2026-11-13).
+- The response is written with `res.statusCode`, `res.setHeaders` and a piped body, never `res.send`, whose `ETag`
+  and freshness check would answer `304` where the core must not (ADR 0011 §11). `Vary` is the union of the core's
+  value and any already on `res`; other same-named fields are replaced.
 
 `core.fetch` refuses with `400` (`invalid-input`) a request whose `Host` field value is not one `uri-host [ ":"
 port ]`, whichever form the target takes, as RFC 9112 §3.2 requires, before it parses the URL, checks `hosts` or
@@ -120,6 +133,10 @@ Request bodies:
   with a `Content-Encoding` (which body-parser then refuses itself), still gets Express's own error, not
   Problem Details. Mounting the adapter before the parsers is the fix the Express README leads with.
 
+"Read" means `req.readableDidRead`: a stream that ended with nothing read is an empty body. The stream goes to the
+core wrapped so that the core's cancel (`415`, oversize) never destroys `req`, which would close the socket before
+the Problem is sent; the adapter discards the rest instead.
+
 A parsed body is refused, not re-serialised, because re-serialising loses what the core must check.
 `JSON.parse` keeps the last of two members with the same name, so a duplicate name, which I-JSON (RFC 7493)
 forbids, disappears. An integer outside ±(2^53−1) is rounded to the nearest double before the core sees it,
@@ -171,6 +188,9 @@ change an authorization decision. A caller gains nothing beyond its own authorit
 - The Express adapter decides by whether the request stream was read, not by the type of `req.body`:
   body-parser 1.x, which Express 4 uses, sets `req.body` to `{}` on a request it skipped.
 - Express pays one `Request` and one `Response` conversion per request.
+- An HTTP/1.0 request without `Host` is `400` from the Express adapter; `@hono/node-server` given a `hostname`
+  builds a URL from it. The Express adapter's tests run against Express 4.22.3 through the dev-only alias
+  `express-4`, so the tests need the core's `dist` (the package's `test` script compiles it first).
 - Two mounts in one application are two cores, with two discovery documents and two sets of stores.
   §base-url lets two servers share an origin only when neither prefix is the other followed by further
   segments. No core sees the other mount, so the adapter READMEs say so.

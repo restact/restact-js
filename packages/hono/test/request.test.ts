@@ -62,15 +62,6 @@ describe("restact(core) through app.request(), no Node server", () => {
     assert.equal(r.fetched[0]?.target, `${BASE}/x/../.well-known/restact`);
   });
 
-  it("a HEAD refused for its Host has no body (RFC 9110 §9.3.2)", async () => {
-    const res = await rig().app.request(`http://localhost${BASE}/.well-known/restact`, {
-      method: "HEAD",
-      headers: { host: "a b" },
-    });
-    assert.equal(res.status, 400);
-    assert.equal(await res.text(), "");
-  });
-
   it("round-trips an object PUT then GET", async () => {
     const r = rig();
     const put = await r.app.request(`${BASE}/v1/pets/fido`, {
@@ -88,42 +79,20 @@ describe("restact(core) through app.request(), no Node server", () => {
     );
   });
 
-  // A Request's Host is the URL's host here; a repeated-line value only arises on Node, but a joined one is still refused.
-  for (const h of [
-    "localhost, localhost",
-    "localhost x",
-    "localhost/x",
-    "u@localhost",
-    "[::1",
-    "localhost:abc",
-    "",
-    "[zz]",
-    "a%zz",
-  ]) {
-    it(`refuses the Host header ${JSON.stringify(h)}, not one uri-host [ ":" port ], 400 invalid-input`, async () => {
-      const r = rig();
-      const res = await r.app.request(`http://localhost${BASE}/.well-known/restact`, {
-        headers: { host: h },
-      });
-      assert.equal(res.status, 400);
-      // Error responses MUST use Problem Details (draft l.1656).
-      assert.match(res.headers.get("content-type") ?? "", /^application\/problem\+json/);
-      assert.deepEqual(await res.json(), {
-        type: "about:blank",
-        title: "Invalid input",
-        status: 400,
-        restact_code: "invalid-input",
-      });
-      assert.equal(r.hosts.length, 0, "the principal provider was not consulted");
+  // The check itself lives in core.fetch (core's hosts.test.ts); this proves the adapter hands the request over.
+  it("a joined Host reaches core.fetch and gets the core's 400, not an adapter copy", async () => {
+    const r = rig();
+    const res = await r.app.request(`http://localhost${BASE}/.well-known/restact`, {
+      headers: { host: "localhost, localhost" },
     });
-  }
-
-  for (const h of ["localhost:8080", "[::1]:8080", "[::1]"]) {
-    it(`a valid Host ${h} passes`, async () => {
-      const res = await rig().app.request(`http://localhost${BASE}/.well-known/restact`, {
-        headers: { host: h },
-      });
-      assert.equal(res.status, 200);
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), {
+      type: "about:blank",
+      title: "Invalid input",
+      status: 400,
+      restact_code: "invalid-input",
     });
-  }
+    assert.equal(r.fetched.length, 1, "the adapter called core.fetch");
+    assert.equal(r.hosts.length, 0, "the principal provider was not consulted");
+  });
 });

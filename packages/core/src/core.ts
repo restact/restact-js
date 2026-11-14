@@ -7,6 +7,10 @@ import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
+// RFC 9112 §3.2 Host, with a non-empty host (http and https need one, §3.3). An IP literal must also parse as an
+// IPv6 address; the port is left to the URL parse, as for a name.
+const HOST =
+  /^(?:\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})+)(?::[0-9]*)?$/;
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
 // The base-path grammar of the draft's base-url section: empty, or segments each preceded by "/".
@@ -256,10 +260,20 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   async function serve(request: Request, host: H, target: string | null): Promise<Response> {
     {
+      // First refusal: a caller controls Host, and the principal provider must not see a joined or malformed value.
+      // No field (HTTP/2, HTTP/1.0, a Request built in code) passes to the URL checks.
+      const hostField = request.headers.get("host");
+      if (
+        hostField !== null &&
+        (!HOST.test(hostField) ||
+          (hostField.startsWith("[") &&
+            !URL.canParse(`http://${hostField.slice(0, hostField.indexOf("]") + 1)}/`)))
+      )
+        return problem(400, "invalid-input");
       // A runtime may hand over a url it never parsed, from a Host the URL parser refuses (RFC 9112 §3.2).
       const url = URL.parse(request.url);
       if (!url) return problem(400, "invalid-input");
-      // Before anything else reads the request: a rebinding page presents a name we do not own.
+      // Before the target, base path or provider: a rebinding page presents a name we do not own.
       if (hosts && !hosts.has(url.hostname)) return problem(403, "forbidden");
       // A parsed request.url has no dot segments left, so the raw target shows them (§grammar). Without one the
       // core reads request.url, which Deno and workerd hand over as received (ADR 0004).

@@ -56,9 +56,15 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
 
 ## Host and target
 
-- The handler refuses with `400` `invalid-input` a `Host` that is not exactly one `uri-host [ ":" port ]`
-  (RFC 9112 §3.2), including the `, `-joined value `@hono/node-server` makes from repeated `Host` lines. It does so
-  before the principal provider runs. A request with no `Host` field is passed on.
+- The handler passes `Host` to the core unchanged. `core.fetch` refuses with `400` `invalid-input` a `Host` that is
+  not exactly one `uri-host [ ":" port ]`, whose IP literal is not an IPv6 address (the URL parser refuses an
+  IPvFuture literal anyway), an empty value (RFC 9112 §3.3) and the `, `-joined value `@hono/node-server` and
+  Bun make from repeated `Host` lines, before the principal provider runs. A request with no `Host` field, such as
+  HTTP/2 or `app.request()`, is decided by its URL.
+- On Deno 2.9.7 and 2.9.8, an HTTP/1.1 request without `Host` arrives as `http://localhost:<port>` with no `Host` field,
+  as an HTTP/2 request does, so it cannot be refused as RFC 9112 §3.2 requires, and the default `hosts` accept it (#56).
+  Any caller can send `Host: localhost` anyway; list your real names in `hosts`, without the loopback names, to refuse
+  it with `403`.
 - `core.fetch` receives `c.req.raw` unread, the Hono context as `host`, and the request target as `target`.
   `@hono/node-server` gives the target (its incoming `url`), so the core sees dot segments that URL parsing removes.
   Elsewhere the target is `null` and the core reads the `Request`'s own `url`. Deno and workerd hand that over

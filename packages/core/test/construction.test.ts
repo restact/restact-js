@@ -3,6 +3,9 @@ import { describe, it, mock } from "node:test";
 import { createCore, memoryStore } from "../src/index.ts";
 import { BASE, fakeProvider, makeCore, stubRunner } from "./helpers.ts";
 
+// Keeps the #94 warning out of the etagKey/atomic-store warning counts below.
+const preemptingRunner = () => ({ ...stubRunner(), preempts: true });
+
 describe("createCore construction", () => {
   it("refuses a provider whose challenge is not a non-empty string", () => {
     for (const challenge of ["", undefined, 5]) {
@@ -63,7 +66,7 @@ describe("createCore construction", () => {
       const m = memoryStore();
       createCore({
         basePath: BASE,
-        runner: stubRunner(),
+        runner: preemptingRunner(),
         objects: { ...m.objects, ...objects } as never,
         verbs: { ...m.verbs, ...verbs } as never,
         principal: fakeProvider(),
@@ -95,7 +98,7 @@ describe("createCore construction", () => {
       const w = warnings(() => {
         createCore({
           basePath: BASE,
-          runner: stubRunner(),
+          runner: preemptingRunner(),
           ...memoryStore(),
           principal: fakeProvider(),
         });
@@ -109,7 +112,7 @@ describe("createCore construction", () => {
         const m = memoryStore();
         createCore({
           basePath: BASE,
-          runner: stubRunner(),
+          runner: preemptingRunner(),
           objects: { ...m.objects, putObject: undefined, deleteObject: undefined } as never,
           verbs: m.verbs,
           artifacts: m.artifacts,
@@ -121,6 +124,46 @@ describe("createCore construction", () => {
 
     it("memoryStore() gets none", () => {
       assert.equal(warnings(build({}, {})).length, 0);
+    });
+  });
+
+  // #94: an in-process runner cannot preempt a loop, so a writable verb store (deploy) is the risk.
+  describe("a writable verb store with a runner that cannot preempt", () => {
+    function warnings(runner: object, verbsOver: object = {}) {
+      const warn = mock.method(console, "warn", () => {});
+      try {
+        const m = memoryStore();
+        createCore({
+          basePath: BASE,
+          runner: runner as never,
+          objects: m.objects,
+          verbs: { ...m.verbs, ...verbsOver } as never,
+          artifacts: m.artifacts,
+          principal: fakeProvider(),
+          etagKey: "k".repeat(32),
+        });
+        return warn.mock.calls.map((c) => c.arguments.join(" "));
+      } finally {
+        warn.mock.restore();
+      }
+    }
+
+    it("warns once when preempts is absent", () => {
+      assert.equal(warnings(stubRunner()).length, 1, "console.warn must fire once");
+    });
+
+    it("warns once when preempts is false, and the text names preemption", () => {
+      const w = warnings({ ...stubRunner(), preempts: false });
+      assert.equal(w.length, 1);
+      assert.match(w[0] ?? "", /preempt/i);
+    });
+
+    it("does not warn for a runner that preempts", () => {
+      assert.deepEqual(warnings({ ...stubRunner(), preempts: true }), []);
+    });
+
+    it("does not warn for a read-only verb store", () => {
+      assert.deepEqual(warnings(stubRunner(), { put: undefined, delete: undefined }), []);
     });
   });
 });

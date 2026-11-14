@@ -35,7 +35,15 @@ let handler: ReturnType<typeof restact> | undefined;
 
 app.all("/restact/*", (c) => {
   handler ??= restact(
-    createCore({ basePath: "/restact", runner, objects, verbs, artifacts, principal, etagKey: c.env.ETAG_KEY }),
+    createCore({
+      basePath: "/restact",
+      runner,
+      objects,
+      verbs,
+      artifacts,
+      principal,
+      etagKey: c.env.ETAG_KEY,
+    }),
   );
   return handler(c);
 });

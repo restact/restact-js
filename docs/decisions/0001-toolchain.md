@@ -43,7 +43,7 @@ Packages, build and tests:
 - @bytecodealliance/jco 1.40.0 as a build-only devDependency. It transpiles `js_runner.wasm` at build, and `prepack`
   transpiles only when `gen/` is stale; the output ships in `gen/` and jco never reaches a user's install. ADR 0002 covers how that output
   is pinned and checked.
-- workerd 1.20261029.1, a devDependency of `packages/runner`, pinned exactly and used only by the workerd smoke.
+- workerd 1.20261029.1, a devDependency of `packages/runner`, pinned exactly and used by the runner's and the core's workerd smokes.
   Its install script is denied (`allowBuilds`): the harness runs the platform binary from the optional dependency,
   and the script's fallback downloads outside the lockfile.
 - Our own deny-by-default WASI stubs, not `@bytecodealliance/preview2-shim`. The shim's Node build passes

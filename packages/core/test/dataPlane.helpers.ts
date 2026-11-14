@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { Core, CoreOptions, ObjectStore, Principal, Stored, VerbStore } from "../src/index.ts";
 import { createCore, memoryStore } from "../src/index.ts";
-import { ANON, BASE, fakeProvider, spyStore, stubRunner } from "./helpers.ts";
+import { ANON, BASE, fakeProvider, type Stub, spyStore, stubRunner } from "./helpers.ts";
 
 export type Who = string | null;
 export type Spec = Partial<{
@@ -61,7 +61,7 @@ export function rig(
     etagKey?: string | Uint8Array;
   } = {},
 ) {
-  const stub = stubRunner();
+  const stub: Stub = Object.assign(stubRunner(), { preempts: true });
   const m = memoryStore();
   const objects = over.objects ? over.objects(m.objects) : m.objects;
   const spy = spyStore(objects);

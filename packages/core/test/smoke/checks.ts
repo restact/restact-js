@@ -1,0 +1,71 @@
+// Shared by the Deno, Bun and workerd core smokes; runs on each and on Node (workerd's checks run from Node).
+// Raw sockets, because fetch() would normalize the path and add a Host before the server saw it.
+import { connect } from "node:net";
+
+export type Runtime = "deno" | "bun" | "workerd";
+
+function raw(port: number, target: string, host: boolean) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const sock = connect(port, "127.0.0.1", () =>
+      sock.write(
+        `GET ${target} HTTP/1.1\r\n${host ? "Host: localhost\r\n" : ""}Connection: close\r\n\r\n`,
+      ),
+    );
+    sock.on("data", (d) => chunks.push(d));
+    sock.on("error", reject);
+    sock.setTimeout(5000, () => sock.destroy(new Error("no response within 5 s")));
+    sock.on("close", () => {
+      const text = Buffer.concat(chunks).toString("latin1");
+      const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(text)?.[1]);
+      if (!(status > 0)) return reject(new Error(`no HTTP status line in: ${text}`));
+      resolve({ status, body: text.split("\r\n\r\n").slice(1).join("\r\n\r\n") });
+    });
+  });
+}
+
+const code = (body: string) => /"restact_code"\s*:\s*"([^"]+)"/.exec(body)?.[1];
+
+// `seen` holds the request.url each handler call received, or null where the server cannot report it (workerd).
+export async function checks(rt: Runtime, port: number, seen: string[] | null): Promise<string[]> {
+  const log: string[] = [];
+  const check = (name: string, pass: boolean, detail: unknown) =>
+    log.push(`${pass ? "ok" : "FAIL"} ${name}${pass ? "" : ` ${JSON.stringify(detail)}`}`);
+  const disco = "/restact/.well-known/restact";
+
+  const d = await raw(port, disco, true);
+  check("discovery", d.status === 200 && d.body.includes('"service"'), d);
+
+  // Deno and workerd hand over the URL unparsed, so the core refuses; Bun normalizes first (documented, not a bug).
+  const refuses = rt !== "bun";
+  for (const [name, target] of [
+    ["dot segment", "/restact/x/../.well-known/restact"],
+    ["backslash", "/restact\\.well-known\\restact"],
+  ] as const) {
+    const r = await raw(port, target, true);
+    const pass = refuses
+      ? r.status === 400 && code(r.body) === "invalid-input"
+      : r.status === 200 && code(r.body) === undefined;
+    check(`${name} is ${refuses ? "400 invalid-input" : "200 (Bun normalizes)"}`, pass, r);
+  }
+
+  const before = seen?.length ?? 0;
+  const n = await raw(port, disco, false);
+  if (rt === "deno") {
+    // #56: Deno answers a Host-less HTTP/1.1 request, and the handler sees localhost.
+    const url = seen?.[before];
+    check(
+      "no Host: Deno serves it as localhost",
+      n.status === 200 && url === `http://localhost:${port}${disco}`,
+      { n, url },
+    );
+  } else {
+    // Bun and workerd refuse it themselves; the core must not have run.
+    check(
+      "no Host is 400 before the core",
+      n.status === 400 && code(n.body) === undefined && (seen?.length ?? 0) === before,
+      n,
+    );
+  }
+  return log;
+}

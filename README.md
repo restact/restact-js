@@ -45,6 +45,9 @@ core on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` a
 the Hono and Express adapters, and `pnpm conformance`, which runs restactd's `restact-conformance --profile core`
 against the core in CI. The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
 
+Preemption: a runner in process cannot interrupt a verb that never calls an import, and `createCore` logs a warning
+when the verb store is writable and the runner does not preempt. Run untrusted verbs on the Node pool.
+
 What is not there yet:
 
 - Uploaded WebAssembly components (#27); `application/wasm` is `501`.

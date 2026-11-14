@@ -19,7 +19,11 @@ export function restact(
   core: Core<ExpressRequest>,
 ): (req: ExpressRequest, res: ServerResponse, next: (err?: unknown) => void) => void {
   return (req, res, next) => {
-    handle(core, req, res).catch(next);
+    handle(core, req, res)
+      .finally(() => {
+        if (!req.readableEnded && !req.destroyed) discard(req);
+      })
+      .catch(next);
   };
 }
 
@@ -71,16 +75,16 @@ async function handle(core: Core<ExpressRequest>, req: ExpressRequest, res: Serv
   }
   const response = await core.fetch(request, req, target);
   await write(res, response);
-  // The rest of an unread body is discarded after the response, so a client that stops uploading on an early
-  // answer (415, 413) still gets it. Capped, so a refusal cannot hold the server reading an unbounded upload.
-  if (!req.readableEnded) await request.body?.cancel().catch(() => {});
-  if (!req.readableEnded && !req.destroyed) discard(req);
 }
 
+// On every exit the rest of an unread body is discarded after the response, so a client that stops uploading on an
+// early answer (415, 413) still gets it. Capped, so it cannot hold the server reading an unbounded upload.
 const DISCARD_MS = 500;
 const DISCARD_BYTES = 64 * 1024 * 1024;
 
 function discard(req: IncomingMessage): void {
+  // Drops the wrapper's own data listener, as Node's _dump does; discard then counts and drains.
+  req.removeAllListeners("data");
   let n = 0;
   const stop = () => {
     clearTimeout(timer);
@@ -88,7 +92,10 @@ function discard(req: IncomingMessage): void {
   };
   const cut = () => {
     stop();
-    req.socket.destroySoon();
+    // finalhandler (no error middleware) answers only once req ends, so end it, then close after that write is
+    // queued. The no-op listener absorbs a late parser push after EOF.
+    req.on("error", () => {}).push(null);
+    setImmediate(() => req.socket.destroySoon());
   };
   const count = (d: Uint8Array) => {
     n += d.length;

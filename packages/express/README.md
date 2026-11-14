@@ -80,8 +80,8 @@ the core's `Cache-Control`, `Content-Type` or Content-Security-Policy; `Vary` is
 ## Runtimes and versions
 
 Node 22 and 24, over `node:http` and `node:https` (HTTP/1.x). Express 4.22.3 and 5.3.0 are tested, both in the
-test suite, under the peer range `^4.22.3 || ^5.3.0`. Bun, Deno and HTTP/2 are not tested. `express` and `@restact/core` are peer
-dependencies, and the published types need no `@types/express`.
+test suite, under the peer range `^4.22.3 || ^5.3.0`. Bun, Deno and HTTP/2 are not tested. `express` and
+`@restact/core` are peer dependencies, and the published types need no `@types/express`.
 
 ## Conformance
 

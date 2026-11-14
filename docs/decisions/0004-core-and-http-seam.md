@@ -122,12 +122,11 @@ Request bodies:
   `preserveRawBody`), since those are the bytes the caller sent, but only when the request has no
   `Content-Encoding` (the verify hook of a body parser sees the decoded bytes, not the bytes sent; with one, the
   request is the `500` setup error below, as for a parsed body); the same condition applies to a `req.body` Buffer;
-  else the request stream, when nothing has read
-  it; else `500` (`internal`, §errors) with a detail naming the fix: mount the adapter before
-  the host's body parsers, or mount `express.raw()` on the base. The last case covers a parsed body (an object
-  from `express.json()` or `express.urlencoded()`, a string from `express.text()`) and a stream that something
-  read without leaving a `Buffer`. A consumed stream is never read as an empty body. The request did not cause
-  the failure; the host's setup did.
+  else the request stream, when nothing has read it; else `500` (`internal`, §errors) with a detail naming the
+  fix: mount the adapter before the host's body parsers, or mount `express.raw()` on the base. The last case
+  covers a parsed body (an object from `express.json()` or `express.urlencoded()`, a string from `express.text()`)
+  and a stream that something read without leaving a `Buffer`. A consumed stream is never read as an
+  empty body. The request did not cause the failure; the host's setup did.
 - `express.raw()` on the base needs `type: () => true`, so it reads every body whatever its `Content-Type`; a
   `limit` above the core's largest request cap, so that cap answers with Problem Details; and
   `inflate: false`, so the core gets the bytes the caller sent, as on Hono. A body over that `limit`, or one
@@ -136,9 +135,10 @@ Request bodies:
 
 "Read" means `req.readableDidRead`: a stream that ended with nothing read is an empty body. The stream goes to the
 core wrapped so that the core's cancel (`415`, oversize) never destroys `req`, which would close the socket before
-the Problem is sent; the adapter discards the rest after the response is written. The discard stops at 64 MiB or 500 ms, whichever comes first,
-and then closes the socket with `destroySoon()`, as `@hono/node-server` does, so a client cannot hold the
-server reading an unbounded upload.
+the Problem is sent. On every exit, including the adapter's own `400` and an error passed to `next`, the adapter
+discards the rest of an unread body once the handler settles. The discard ends with the body; at 64 MiB or 500 ms,
+whichever comes first, it closes the socket with `destroySoon()`, as `@hono/node-server` does. So a client cannot
+hold the server reading an unbounded upload.
 
 A parsed body is refused, not re-serialised, because re-serialising loses what the core must check.
 `JSON.parse` keeps the last of two members with the same name, so a duplicate name, which I-JSON (RFC 7493)

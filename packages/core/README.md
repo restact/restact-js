@@ -2,8 +2,9 @@
 
 The REST:ACT core profile as a function from a Fetch `Request` to a `Response`. The package imports nothing from
 `node:`, so it loads on Node, Deno, Bun and workerd; the Hono and Express adapters only convert requests and mount
-the core. Private and pre-release. The wasm runner (#27) is not there yet. Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the
-seam), [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
+the core. Private and pre-release. The wasm runner (#27) is not there yet.
+Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the seam),
+[ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 [ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals),
 [ADR 0009](../../docs/decisions/0009-invocation.md) (invocation) and
 [ADR 0010](../../docs/decisions/0010-composition.md) (composition).

@@ -27,6 +27,8 @@ app.all("/restact/*", restact(core));
 On Cloudflare Workers there is no `process.env` without `nodejs_compat`. Secrets arrive as bindings on `c.env`, which
 exist only inside a request, so build the core on the first request and keep it for the life of the isolate. Set the
 key with `wrangler secret put ETAG_KEY`. A Worker also needs a store that outlives an isolate; `memoryStore` does not.
+A Worker runs the runner in process, which cannot preempt a verb, so `createCore` logs a warning when the verb store
+is writable. Make the verb store read-only there; untrusted verbs belong on the Node pool.
 
 ```ts
 type Env = { Bindings: { ETAG_KEY: string } };

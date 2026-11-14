@@ -150,7 +150,9 @@ bytes; `createCore` throws a `TypeError` for any other key. Instances that serve
 each store should have its own. Without the option, and with a writable object store, `createCore` logs a warning
 once. The core then draws a random key on its first tag, so tags change on restart: an old `If-Match` gets `412` and
 an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its own instance, so the random default
-gives each isolate its own tags; set `etagKey` there. `maxObjectBytes` (default 1 MiB) caps a request body; larger is
+gives each isolate its own tags; set `etagKey` there. Likewise `createCore` logs one warning when the verb store
+accepts writes and the runner does not report `preempts`: an uploaded verb could then run to the tick cap. Run
+untrusted verbs on the Node pool (`createPool`), or make the verb store read-only. `maxObjectBytes` (default 1 MiB) caps a request body; larger is
 `413` (`object-too-large`).
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`

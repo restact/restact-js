@@ -392,10 +392,11 @@ describe("tree limits (section 3)", () => {
     await post(r, "q:v");
     assert.equal(r.stub.calls[1]?.opts.deadlineMs, 300, "its own declared wall limit");
     r.stub.calls.length = 0;
-    f.delay = 200; // two reads, at least 400 ms
+    f.delay = 200; // two reads, about 400 ms
     await post(r, "s:v");
     const d = r.stub.calls[1]?.opts.deadlineMs as number;
-    assert.ok(d > 0 && d <= 600, `deadlineMs ${d} is remainingMs less the reads`);
+    // setTimeout can fire a fraction of a millisecond under its delay on the performance.now() clock (#89).
+    assert.ok(d > 0 && d <= 601, `deadlineMs ${d} is remainingMs less the reads`);
   });
 
   it("with nothing left after the reads the child is 504 timeout and the runner is not called (l.1202-1207)", async () => {

@@ -82,9 +82,10 @@ pass `null` where the runtime has no target. The core answers `400` (`invalid-in
 removed first, as URL parsing does. On Node the target is `req.originalUrl` (Express) or the incoming request's `url`.
 Deno and workerd hand over `url` as received, so `null` still catches a dot segment and a `\` there; where the runtime
 parsed it (Bun), the core serves the path as the runtime normalized it. The smokes assert this: `..` and `\` get
-`400` on Deno and workerd and `200` on Bun, where Bun normalizes before the core sees the URL. A proxy or router in front of such a runtime that admits, refuses or routes requests by
-path should decide on the normalized path, or refuse a `.` or `..` segment (literal or percent-encoded) and a `\`, or
-it can admit one path while the core serves another (draft §security, "Paths a platform normalizes").
+`400` on Deno and workerd and `200` on Bun, where Bun normalizes before the core sees the URL. A proxy or router in
+front of such a runtime that admits, refuses or routes requests by path should decide on the normalized path, or
+refuse a `.` or `..` segment (literal or percent-encoded) and a `\`, or it can admit one path while the core serves
+another (draft §security, "Paths a platform normalizes").
 
 ## Host allowlist
 

@@ -64,7 +64,8 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
   Bun make from repeated `Host` lines, before the principal provider runs. A request with no `Host` field, such as
   HTTP/2 or `app.request()`, is decided by its URL.
 - On Deno 2.9.7 and 2.9.8, an HTTP/1.1 request without `Host` arrives as `http://localhost:<port>` with no `Host` field,
-  as an HTTP/2 request does, so it cannot be refused as RFC 9112 §3.2 requires, and the default `hosts` accept it (#56). The core's Deno smoke pins this in CI.
+  as an HTTP/2 request does, so it cannot be refused as RFC 9112 §3.2 requires, and the default `hosts` accept it (#56).
+  The core's Deno smoke pins this in CI.
   Any caller can send `Host: localhost` anyway; list your real names in `hosts`, without the loopback names, to refuse
   it with `403`.
 - `core.fetch` receives `c.req.raw` unread, the Hono context as `host`, and the request target as `target`.

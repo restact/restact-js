@@ -21,6 +21,6 @@ export function handler(wasm?: { modules: Record<string, WebAssembly.Module> }) 
         }),
     },
   });
-  // Target null: the runtime's server has already parsed the URL, which is what the checks observe (ADR 0004).
+  // Target null: these runtimes give no request target, only `request.url` as their server built it (ADR 0004).
   return (req: Request) => core.fetch(req, {}, null);
 }

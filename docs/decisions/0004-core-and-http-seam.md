@@ -45,10 +45,11 @@ neither a string nor `null` is a `500`. An adapter on Node passes the target it 
 incoming `url` on `@hono/node-server`), and the Hono adapter only while that target names the request it serves, so a
 re-dispatch or a binding named `incoming` cannot stand in. With no target (`null`) the core looks for dot segments, or a
 `\`, in the `Request`'s own `url` (Nathan, 2026-11-12; the `\`, 2026-11-14). Deno and workerd hand that over as
-received, dot segments included, so the core refuses them there too; the smokes on Deno, Bun and workerd
-assert it (#95). Where the runtime parsed it first (Node's
+received, dot segments included, so the core refuses them there too. Where the runtime parsed it first (Node's
 `Request`, Bun 1.4) it has none left, and the core serves the path as the platform normalized it, which §grammar exempts
-(stackumi/restact#115).
+(stackumi/restact#115). The core's smokes run `core.fetch` behind each runtime's own server, since `new Request()`
+parses the URL on every runtime and would never show a dot segment, and workerd loads the type-stripped sources with
+no bundler. They assert `400` on Deno and workerd and `200` on Bun (#95).
 
 The Express `Request`:
 

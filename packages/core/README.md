@@ -204,12 +204,14 @@ Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or 
 `description` (at most 4096 characters), `lang`, `compose` and, where `composition` is advertised, `calls`. Any other
 parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`, `http_produces`,
 `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` takes `allow` or `deny`; any other value is `400`.
-`fuel`, a `requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is
-the memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
-must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until
-the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8, are `415`. A name that is an
-accessor or a lifecycle hook
-(`get`, `list`, `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid
+`requires` is a comma-separated list of lower kebab-case feature tokens (an entry of any other form, an empty one
+included, is `400`); a repeated token is stored once and the list is stored sorted.
+`fuel`, the first `requires` token (in sorted order) the core does not advertise, and a `mem_mb` below 24 are `501`:
+the runner's 24 MiB heap is the memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is
+clamped to 30000. `produces` must be one media type that is a legal header value (ASCII 0x20-0x7E and tab).
+`application/wasm` is `501` until the wasm runner lands; other languages, and JavaScript in a charset other than
+UTF-8, are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`, `set`, `create`, `update`, `delete`,
+`on...`) is refused for every kind. Source that is not valid
 UTF-8 is `400`; source over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the
 verb `x` on `a`, in paths and in `verb=`.
 
@@ -234,7 +236,10 @@ checked after every other `400`, `415` and `501`. Replacing the code keeps the g
 
 `compose=allow` is the default and stores nothing; redeploying with it lifts a stored `deny`. `compose=deny`
 withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`, checked before
-the declared edge. Discovery and `meta` show it as `grants: { "compose": "deny" }`. A call to a route that is
+the declared edge. Discovery and `meta` show no `grants`; each verb carries `capabilities.interfaces`, computed when
+the core answers (a stored `interfaces` is replaced), sorted: `rest-act:plugin/host` always, `rest-act:plugin/compose`
+while `composition` is advertised and the grant is not withheld, and `rest-act:plugin/request` and
+`rest-act:plugin/response` for an HTTP verb while `verb-http-handler` is advertised. A call to a route that is
 not a declared edge is `403` `not-declared`.
 
 A composed call runs the child as the tree's principal, through the same path as a root and on the same runner. A call
@@ -279,8 +284,8 @@ Off unless `createCore` gets `httpVerbs`, and not usable until the runner is re-
 `http_produces` and `redirects` (stored as `declarations.httpVerb`). Without them each is an unrecognized parameter
 (`400`), and a stored HTTP verb is `501` on invocation and left out of discovery. With them a stored HTTP verb runs in
 an HTTP frame: the runner call carries `http: true`. Every frame, HTTP or not and with the token or without it, gets
-the `request` and `response` imports beside `compose`; where the token is off or the verb is not an HTTP verb, the
-setters refuse.
+the `request` and `response` imports beside `compose`; where the token is off or the verb is not an HTTP verb,
+`request.method()`, `request.header()` and the setters refuse.
 
 ```ts
 createCore({

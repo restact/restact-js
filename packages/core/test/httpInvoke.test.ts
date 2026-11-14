@@ -290,7 +290,23 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     const b = await assertProblem(await send(r, "POST", "/n:v"), 500, "invalid-verb-response");
     assert.match(String(b.detail), /not an HTTP verb/);
   });
-  it("in a core without the token the setters throw unsupported-feature, method() still answers, and returning it is 501", async () => {
+  it("method() throws in a verb that is not an HTTP verb, as header() does (N11)", async () => {
+    const r = httpRig();
+    const { deploy } = await import("./deploy.helpers.ts");
+    const src = prog(["req", "method"], ["req", "header", "accept"], ["out", "x"]);
+    assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
+    await send(r, "POST", "/n:v");
+    const s = seenOf(r);
+    assert.equal(code(s[0]?.error), "invalid-input");
+    assert.match(
+      msg(s[0]?.error),
+      /http=true/,
+      "method() names the deploy flag, not a request field",
+    );
+    assert.equal(s[0]?.value, undefined);
+    assert.equal(code(s[1]?.error), "invalid-input");
+  });
+  it("in a core without the token method() and the setters throw unsupported-feature, and returning it is 501", async () => {
     const r = httpRig({ httpVerbs: null });
     const { deploy } = await import("./deploy.helpers.ts");
     const src = prog(
@@ -302,7 +318,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
     await assertProblem(await send(r, "POST", "/n:v"), 501, "unsupported-feature");
     const s = seenOf(r);
-    assert.equal(s[0]?.value, "POST");
+    assert.equal(code(s[0]?.error), "unsupported-feature");
     assert.equal(code(s[1]?.error), "unsupported-feature");
     assert.equal(code(s[2]?.error), "unsupported-feature");
   });

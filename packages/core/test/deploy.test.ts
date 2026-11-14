@@ -400,6 +400,90 @@ describe("POST /v1/modules: requires (draft Required features)", () => {
     );
   });
 
+  // ADR 0009 section 6 (#47): split on `,`, merged and sorted, so a token is stored once.
+  it("stores a repeated token once and the list sorted, whatever the order sent", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, {
+      as: "alice",
+      query: "requires=data-plane,code-management,data-plane,code-management",
+    });
+    assert.equal(res.status, 201, await res.clone().text());
+    const want = ["code-management", "data-plane"];
+    assert.deepEqual(member(await entryFor(r, ROUTE, "alice"), "requiresFeatures"), want);
+    const meta = (await (await r.call("GET", `${VERB}/meta`, { as: "alice" })).json()) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(member(meta, "requiresFeatures"), want);
+    assert.deepEqual((await stored(r))[0]?.declarations.requiresFeatures, want);
+  });
+
+  it("a value of more than 256 entries deploys here and stores each token once (restactd caps the count, ADR 0009 section 6)", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, {
+      as: "alice",
+      query: `requires=${Array(300).fill("code-management").join(",")}`,
+    });
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.deepEqual((await stored(r))[0]?.declarations.requiresFeatures, ["code-management"]);
+  });
+
+  it("names the first unadvertised token in sorted order, a repeat included, 501", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, {
+      as: "alice",
+      query: "requires=x-b-none,code-management,x-a-none,x-b-none",
+    });
+    const b = await assertProblem(res, 501, "unsupported-feature");
+    assert.match(String(b.detail), /x-a-none/);
+    assert.doesNotMatch(String(b.detail), /x-b-none/);
+    assert.deepEqual(await stored(r), []);
+  });
+
+  // The draft's `400` for a value that is not a list of token names; the feature-token form is lower kebab case
+  // (registries/feature-tokens.md), so upper case, `.` and `_` are `400`, not `501`.
+  for (const bad of [
+    "Data-Plane",
+    "data_plane",
+    "data.plane",
+    "-data",
+    "data-",
+    "data--plane",
+    "code-management,Data-Plane",
+  ]) {
+    it(`${JSON.stringify(bad)} is not a feature-token name: 400 naming requires, never 501, nothing stored`, async () => {
+      const r = rig();
+      await refused(
+        r,
+        await deploy(r, ROUTE, { as: "alice", query: `requires=${bad}` }),
+        400,
+        "invalid-input",
+        "requires",
+      );
+    });
+  }
+
+  it("an empty entry is 400 naming requires, so a repeat is accepted and a hole is not", async () => {
+    const r = rig();
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", query: "requires=code-management,,code-management" }),
+      400,
+      "invalid-input",
+      "requires",
+    );
+  });
+
+  it("a repeated requires key stays 400, as for every parameter (pin)", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, {
+      as: "alice",
+      query: "requires=code-management&requires=code-management",
+    });
+    await assertProblem(res, 400, "invalid-input");
+    assert.deepEqual(await stored(r), []);
+  });
+
   it("PUT .../code preserves the list and the description, a profile deploy re-declares them", async () => {
     const r = rig();
     await deploy(r, ROUTE, {

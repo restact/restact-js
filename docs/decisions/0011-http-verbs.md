@@ -144,10 +144,10 @@ type HttpState = {
   fields it read at entry (section 5). Every other frame, a composed child or a `core.invoke` call, gets the synthetic
   view: no fields, and `GET` for a function or `POST` for an action. The view is a parameter of that one `runVerb`
   call and never shared state, so no frame reads another's.
-- `request.method()` returns the view's method in a frame of an HTTP verb. In a frame of a verb that is not an HTTP
-  verb it throws what `request.header()` throws there, as if the runner had not imported it (H§languages: a capability
-  the record withholds is denied exactly as if the runner had not imported it). The import object stays, because the
-  frame's import set is fixed (N11).
+- `request.method()` returns the view's method in a frame of an HTTP verb. In a frame of a verb that is not an HTTP verb
+  it throws what `request.header()` throws there, as if the runner had not imported it (protocol draft §languages: a
+  capability the record withholds is denied exactly as if the runner had not imported it). The import object stays,
+  because the frame's import set is fixed (N11).
 - `request.header(name)` matches `name` lowercase against the declared names. A declared name returns its value or
   `undefined` (none), always `undefined` in the synthetic view. Any other name throws `invalid-input` naming
   `request_headers`.
@@ -317,8 +317,7 @@ H§http-discovery, H§http-codes, §errors.
   token is advertised, and a verb that is not an HTTP verb lists neither (ADR 0010 section 7, #52): for a source-only
   verb the declaration alone decides (H§http-guest). `request.method()` answers only in the frame of an HTTP verb
   (section 4); it returns the method of the request that started the frame, or the synthetic one, and carries no
-  authority. No
-  `world` is emitted (ADR 0010 section 7).
+  authority. No `world` is emitted (ADR 0010 section 7).
 
 ### 11. Adapters
 
@@ -553,7 +552,7 @@ Invocation, stub:
 
 - The root reads a declared field; `header("Accept")` matches `accept`; an undeclared name is `invalid-input` naming
   `request_headers`; an absent field is none; `method()` is `GET`, `HEAD` or `POST` as sent.
-- A composed child and a `core.invoke` call see no fields and `GET` or `POST` by kind.
+- A composed child and a `core.invoke` call of an HTTP verb see no fields and `GET` or `POST` by kind.
 - `X-GitHub-Event` sent on two lines, or as `a, b`, is `400`; `Accept` on two lines reaches the verb combined; a value
   with byte 0x01 or 0xE9 is `400`; the runner is not called in any of these.
 - A declared name removed from the ceiling is `501` naming the field and `httpVerbs.requestHeaders`; one now in the
@@ -562,7 +561,8 @@ Invocation, stub:
 - A refused setter followed by a valid return is `500` `invalid-verb-response` whose detail is the first refusal; the
   same followed by a `timeout` is `504`; followed by the verb's own `conflict` is `500` `invalid-verb-response`.
 - A setter in a verb that is not an HTTP verb is `500` `invalid-verb-response`. In a core without the token the setter
-  throws `unsupported-feature`, and a verb that returns it answers `501`.
+  throws `unsupported-feature`, as does `method()`, and a verb that returns it answers `501`. `method()` in a verb
+  that is not an HTTP verb throws `invalid-input` (N11).
 - The runner call has `http: true` for an HTTP verb and no `http` otherwise, and its imports are exactly `compose`,
   `request` and `response` (section 8).
 - A function's `200` carries `private, no-cache, no-store` when the verb set `no-store`, and `Vary` with the declared

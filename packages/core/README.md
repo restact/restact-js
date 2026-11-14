@@ -278,8 +278,8 @@ Off unless `createCore` gets `httpVerbs`, and not usable until the runner is re-
 `http_produces` and `redirects` (stored as `declarations.httpVerb`). Without them each is an unrecognized parameter
 (`400`), and a stored HTTP verb is `501` on invocation and left out of discovery. With them a stored HTTP verb runs in
 an HTTP frame: the runner call carries `http: true`. Every frame, HTTP or not and with the token or without it, gets
-the `request` and `response` imports beside `compose`; where the token is off or the verb is not an HTTP verb, the
-setters refuse.
+the `request` and `response` imports beside `compose`; where the token is off or the verb is not an HTTP verb,
+`request.method()`, `request.header()` and the setters refuse.
 
 ```ts
 createCore({

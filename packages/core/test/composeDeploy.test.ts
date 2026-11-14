@@ -421,10 +421,10 @@ describe("a record written where composition was advertised, read where it is no
   });
 });
 
-// ADR 0010 section 7 (#52): capabilities.interfaces replaces `grants` in discovery and meta.
 // The 201 body is the verb's entry; its descriptor holds the capabilities.
 const verbOf = (b: unknown) => (b as { verb: { capabilities: { interfaces: unknown } } }).verb;
 
+// ADR 0010 section 7 (#52): discovery and meta show the grants through capabilities.interfaces.
 describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
   it("lists host and compose, sorted and unversioned, for an action and a function alike on the pool", async () => {
     const r = composeRig();
@@ -498,6 +498,19 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
       });
       assert.deepEqual(await shown(r, "p:v"), [HOST]);
       await verbProblem(await post(r, "p:v"), 403, "forbidden");
+    });
+  }
+
+  for (const g of [{}, { x: 1 }]) {
+    it(`a stored grants of ${JSON.stringify(g)} has no compose member, so compose is granted`, async () => {
+      const r = composeRig();
+      await put(r, "c:v", { src: prog(["out", "child"]) });
+      await putRaw(r, "p:v", {
+        declarations: { kind: "action", callGraph: [{ verb: "c:v", kind: "action" }], grants: g },
+        src: prog(["call", "c:v"]),
+      });
+      assert.deepEqual(await shown(r, "p:v"), [COMPOSE, HOST]);
+      assert.equal((await post(r, "p:v")).status, 200);
     });
   }
 

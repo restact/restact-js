@@ -170,10 +170,11 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 - `compose=deny` is accepted on every driver (ruling N4). It withholds the compose import: every compose call the verb
   makes is `403` `forbidden`, checked before the declared edge. The values are `allow` and `deny`; any other is `400`
   naming `compose`. `allow` is the default and stores nothing, and redeploying with it lifts a stored `deny`. The
-  withheld grant is stored in the declarations as `grants: { "compose": "deny" }`, and a verb with every grant
-  stores no `grants` member. Any stored `grants.compose` withholds the grant, so a record written around the deploy
-  fails closed. Discovery and `meta` never show `grants`; they show the grant through `capabilities.interfaces`
-  (below), and one predicate on the stored record decides both the withholding and the listing (#52).
+  withheld grant is stored in the declarations as `grants: { "compose": "deny" }`, and a verb with every grant stores no
+  `grants` member. Any stored `grants.compose` withholds the grant, and so does a `grants` that is not an object; an
+  object without `compose` grants it. A record written around the deploy fails closed. Discovery and `meta` never show
+  `grants`; they show the grant through `capabilities.interfaces` (below), and one predicate on the stored record
+  decides both the withholding and the listing (#52).
 - Where `composition` is not advertised, on any runner, the compose import is synchronous and runs no child: `403`
   for a withheld grant or an undeclared target, `501` for a declared edge (section 6).
 - Every verb's descriptor, its discovery entry and its `meta`, carries `capabilities.interfaces` (§discovery at

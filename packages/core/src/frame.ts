@@ -49,9 +49,9 @@ const LISTS = new Set([
 // Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
 export const isHttpVerb = (rec: Pick<VerbRecord, "declarations">) => httpDecl(rec) !== undefined;
 
-// Whether the compose grant is withheld. Any stored value withholds it, and so does a `grants` that is no object: the
-// deploy writes only {compose: "deny"}, so anything else came around it. The invoke check and the discovery listing
-// both read this, so neither can disagree.
+// Whether the compose grant is withheld. Any stored `grants.compose` withholds it, and so does a `grants` that is no
+// object, which only a record written around the deploy holds; an object without `compose` grants it. The invoke
+// check and the discovery listing both read this, so neither can disagree.
 export const composeWithheld = (rec: Pick<VerbRecord, "declarations">) => {
   const g = rec.declarations.grants;
   if (g === undefined) return false;
@@ -161,7 +161,7 @@ export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
   };
   const imports = {
     request: {
-      // A verb that is not an HTTP verb has no request import, as if the runner had not imported it (H§languages).
+      // A verb that is not an HTTP verb is refused as if the runner had not imported request (protocol §languages).
       method() {
         if (!on) throw unsupported();
         if (!decl) throw notDeclared;

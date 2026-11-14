@@ -1,6 +1,7 @@
 # 0011. HTTP verbs and webhook verification
 
-Status: Accepted, 2026-11-12, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12).
+Status: Accepted, 2026-11-12, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12). Amended 2026-11-14 for
+`interfaces` (#52, section 10).
 
 ## Context
 
@@ -309,8 +310,11 @@ H§http-discovery, H§http-codes, §errors.
 - The core serves no OpenAPI document, so the OpenAPI SHOULD has nothing to describe.
 - `settle`'s server-only set gains `invalid-verb-response` and `signature-invalid`. A verb that returns either itself
   is `422` `invalid-input` naming it, on every server.
-- A descriptor's `interfaces` and `world` are #52's. When they land, an HTTP verb lists `request` and `response` and
-  names its `-http-handler` world (H§http-guest).
+- An HTTP verb's `capabilities.interfaces` lists `rest-act:plugin/request` and `rest-act:plugin/response` while the
+  token is advertised, and a verb that is not an HTTP verb lists neither (ADR 0010 section 7, #52): for a source-only
+  verb the declaration alone decides (H§http-guest). `request.method()` still answers in every frame (section 4); it
+  returns the method of the request that started the frame, or the synthetic one, and carries no authority. No
+  `world` is emitted (ADR 0010 section 7).
 
 ### 11. Adapters
 

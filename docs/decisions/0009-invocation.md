@@ -1,6 +1,7 @@
 # 0009. Invocation
 
-Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings").
+Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings"). Amended
+2026-11-14 for repeated `requires` tokens (#47, section 6).
 
 ## Context
 
@@ -183,6 +184,19 @@ never tagged.
   `caller-groups` (no `identity` import), `object-data-access`, `runs-as-owner`, `verb-private-default` (the born
   policy is the simple profile's default), `operations`, `verb-conditional-requests`, `verb-schemas`. `Idempotency-Key`
   and `Prefer: respond-async` are ignored, as l.704-705 and l.1589-1590 allow a server that does not honor them.
+- A deploy's `requires` (§deployment "Required features" at stackumi/restact 254f20b) is split on `,`, and an empty
+  value declares none. Any entry that is not a feature-token name, an empty one included, is `400` naming `requires`.
+  A feature-token name is lower kebab case (`registries/feature-tokens.md`), the form `TOKEN` in `settle.ts` and
+  restactd's `is_feature_token` check. The deploy's own `TOKEN` in `verbs.ts` also admits upper case, `.` and `_`, so
+  `requires=Data-Plane` is `501` where the draft says `400`; the check narrows to the feature-token form.
+  The entries are then merged and sorted, and the first of them that the core does not advertise is `501` naming
+  `requires`, so `requiresFeatures` holds each token once (#47). A repeat is not refused: the draft refuses only a
+  value that is not a list of token names, and the companion schema's `requiresFeatures` is `uniqueItems`
+  (`$defs.verb` in restactd `openapi/x-restact-extension.schema.json` at 2bfea3d7). restactd merges and sorts the same
+  way (`parse_requires` in `host/src/management.rs`). Every stored token is one the core advertised at the deploy, so
+  the stored list is never longer than `service.features` and needs no count cap; restactd's cap of 256 counts
+  repeats, so a value of more than 256 entries deploys here and is `400` there. A repeated `requires` key stays
+  `400`, as for every parameter.
 
 ### 7. Path grammar
 

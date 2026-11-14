@@ -1,6 +1,7 @@
 # 0010. Composition
 
-Status: Accepted, 2026-11-12, for #32 (task T5). Rulings N3 and N4: Nathan, 2026-11-12.
+Status: Accepted, 2026-11-12, for #32 (task T5). Rulings N3 and N4: Nathan, 2026-11-12. Amended 2026-11-14 for
+`capabilities.interfaces` in place of `grants` (#52, section 7).
 
 ## Context
 
@@ -164,16 +165,33 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
   `preempts: true`; `createRunner` sets `preempts: false`. A host's own runner without the field gets no composition.
   `asyncImports` alone would admit a JSPI driver (#15), which cannot end a running invocation (ADR 0005).
 - With it: `calls` is recognised, `requires=composition` deploys, and each verb with edges shows `callGraph`.
-- Still not advertised: `compose-patterns`, `verb-not-deployed`, `runs-as-owner`. No member is added to
-  `defaultCapabilities` or a verb's `capabilities`.
+- Still not advertised: `compose-patterns`, `verb-not-deployed`, `runs-as-owner`. No depth or fan-out member is added
+  to `defaultCapabilities` or a verb's `capabilities`.
 - `compose=deny` is accepted on every driver (ruling N4). It withholds the compose import: every compose call the verb
   makes is `403` `forbidden`, checked before the declared edge. The values are `allow` and `deny`; any other is `400`
   naming `compose`. `allow` is the default and stores nothing, and redeploying with it lifts a stored `deny`. The
-  withheld grant is stored and shown in discovery and `meta` as
-  `grants: { "compose": "deny" }`; a verb with every grant has no `grants` member. Any stored `grants.compose`
-  withholds the grant, so a record written around the deploy fails closed.
+  withheld grant is stored in the declarations as `grants: { "compose": "deny" }`, and a verb with every grant
+  stores no `grants` member. Any stored `grants.compose` withholds the grant, so a record written around the deploy
+  fails closed. Discovery and `meta` never show `grants`; they show the grant through `capabilities.interfaces`
+  (below), and one predicate on the stored record decides both the withholding and the listing (#52).
 - Where `composition` is not advertised, on any runner, the compose import is synchronous and runs no child: `403`
   for a withheld grant or an undeclared target, `501` for a declared edge (section 6).
+- Every verb's descriptor, its discovery entry and its `meta`, carries `capabilities.interfaces` (§discovery at
+  stackumi/restact 254f20b). For a verb in a source-only language the list is the server's record of what the script
+  is granted, enforced at the host boundary, not the runtime component's imports (§languages). The core computes it
+  when it answers, from the stored record and its own features, and it replaces any stored `interfaces`; the stored
+  limits stay beside it. It lists, sorted, the unversioned interface ids of `registries/capability-interfaces.md`:
+  - `rest-act:plugin/host`, always;
+  - `rest-act:plugin/compose` while `composition` is advertised and the grant is not withheld;
+  - `rest-act:plugin/request` and `rest-act:plugin/response` for an HTTP verb while `verb-http-handler` is advertised
+    (ADR 0011 section 10).
+
+  Where `composition` is not advertised no compose call can run a child, so the core grants compose to no verb and
+  lists it for none; the same record served by a pool core lists it. The core supplies nothing else: `identity`,
+  `object`, `event` and `llm` are the runner's stand-ins, which refuse every call, and `types` has no functions, so
+  none is listed, as restactd lists no `types` for a script verb (`verb_descriptor_json_inner` in
+  `host/src/discovery.rs` at 2bfea3d7). No `world` is emitted, and `defaultCapabilities` gains no `interfaces`; every
+  member of a `capabilities` object is optional (§discovery).
 
 ### 8. Where the changes land
 
@@ -202,6 +220,12 @@ not authority. A deployer learns at deploy whether a route resolves to a functio
 restactd discloses the same, and any authenticated deployer could find it by composing the route. A guest-chosen
 target never reaches a log unencoded (`logSafe`) and never appears in a refusal's detail.
 
+`capabilities.interfaces` (section 7) comes from the stored record and the core's features. A verb's code never
+reaches it, and no deploy parameter adds an interface: `compose` only withholds, and `http=true` adds the two
+interfaces every HTTP verb has. A stored `interfaces` is replaced, and the predicate that lists compose is the one that
+refuses it, so the list never shows a grant the core does not honour, nor hides one it does. It is shown to whoever
+may see the verb, as `grants` was, and says nothing about the caller.
+
 ## Runtimes
 
 The Node pool advertises composition. The in-process driver on Node, Deno, Bun and workerd does not, and answers a
@@ -229,6 +253,17 @@ the full suite; Deno, Bun and workerd run a smoke.
 - Refusing a child at once when no worker is free: it refuses trees that would finish once a worker frees, against
   ADR 0003's queue under the deadline.
 - Advertising depth and fan-out in `service`: no registered member, so no client could rely on it.
+- `grants` beside `interfaces` (#52): two members saying one thing, and the companion schema's `verb` object is
+  `additionalProperties: false` with no `grants` (`$defs.verb` in restactd `openapi/x-restact-extension.schema.json`
+  at 2bfea3d7). Nothing is deployed, so no member is kept for compatibility.
+- `interfaces` stored at deploy: it would freeze the deploying core's features into a record that a pool core and an
+  in-process core can share, and records written by `PUT …:verb/code` or around the deploy would carry none.
+- `compose` listed wherever the grant is not withheld, as restactd lists it for a script verb (restactd always
+  advertises `composition`): on an in-process core it names an interface through which no call can run a child. The
+  cost of the chosen rule is that a `compose=deny` does not show there, where every compose call is refused anyway.
+- `world`, which restactd derives for a script verb: no component targets the world a server would name for a script,
+  `interfaces` already carries the grant, and in the companion schema `world: "plugin"` forbids a `callGraph`, which a
+  pool-written record served in process would then contradict.
 
 ## Consequences
 

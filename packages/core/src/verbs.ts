@@ -94,8 +94,9 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
+const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
 // What the verb is granted, computed from the record and this core's features, never read from storage (ADR 0010
-// section 7). Sorted, so the order does not depend on how the record was written.
+// section 7). The ADR asks for the list sorted, so its order does not depend on how the record was written.
 const interfacesOf = (h: Head, features: readonly string[]) =>
   [
     "rest-act:plugin/host",
@@ -107,11 +108,13 @@ const interfacesOf = (h: Head, features: readonly string[]) =>
 const entryOf = (h: Head, features: readonly string[]) => {
   // A stored httpVerb that is not a declaration is no HTTP verb, so it emits no member (H§http-features).
   // `grants` is the deploy's own record of a withheld grant; discovery shows it as `interfaces`.
-  const { httpVerb, grants: _grants, capabilities, ...rest } = h.declarations;
-  const limits =
+  // A stored `world` is dropped with any other member the core does not state (ADR 0010 section 7).
+  const { httpVerb, grants: _grants, world: _world, capabilities, ...rest } = h.declarations;
+  const stored =
     capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)
-      ? capabilities
+      ? (capabilities as Record<string, unknown>)
       : {};
+  const limits = Object.fromEntries(LIMITS.flatMap((k) => (k in stored ? [[k, stored[k]]] : [])));
   return {
     route: routeKey(h),
     verb: {

@@ -49,10 +49,19 @@ const LISTS = new Set([
 // Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
 export const isHttpVerb = (rec: Pick<VerbRecord, "declarations">) => httpDecl(rec) !== undefined;
 
-// Whether the compose grant is withheld. Any stored value withholds it: the deploy writes only "deny", so anything
-// else came around it. The invoke check and the discovery listing both read this, so neither can disagree.
-export const composeWithheld = (rec: Pick<VerbRecord, "declarations">) =>
-  (rec.declarations.grants as { compose?: unknown } | undefined)?.compose !== undefined;
+// Whether the compose grant is withheld. Any stored value withholds it, and so does a `grants` that is no object: the
+// deploy writes only {compose: "deny"}, so anything else came around it. The invoke check and the discovery listing
+// both read this, so neither can disagree.
+export const composeWithheld = (rec: Pick<VerbRecord, "declarations">) => {
+  const g = rec.declarations.grants;
+  if (g === undefined) return false;
+  return (
+    typeof g !== "object" ||
+    g === null ||
+    Array.isArray(g) ||
+    (g as { compose?: unknown }).compose !== undefined
+  );
+};
 
 // The stored `httpVerb` declaration, read defensively: a record from another host may hold anything.
 export function httpDecl(rec: Pick<VerbRecord, "declarations">) {
@@ -130,6 +139,10 @@ export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
     given: Map<string, [string, string]>;
     refused?: string;
   } = { sent: new Map(), given: new Map() };
+  const notDeclared = {
+    code: "invalid-input",
+    message: "the field is not declared in request_headers",
+  };
   const unsupported = () => ({
     code: "unsupported-feature",
     message: "verb-http-handler is not advertised here",
@@ -148,13 +161,16 @@ export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
   };
   const imports = {
     request: {
-      method: () => view.method,
+      // A verb that is not an HTTP verb has no request import, as if the runner had not imported it (H§languages).
+      method() {
+        if (!on) throw unsupported();
+        if (!decl) throw notDeclared;
+        return view.method;
+      },
       header(name: unknown) {
         if (!on) throw unsupported();
         const k = String(name).toLowerCase();
-        if (!decl?.names.includes(k)) {
-          throw { code: "invalid-input", message: "the field is not declared in request_headers" };
-        }
+        if (!decl?.names.includes(k)) throw notDeclared;
         return view.fields?.get(k);
       },
     },

@@ -441,7 +441,7 @@ describe("POST /v1/modules: requires (draft Required features)", () => {
   });
 
   // The draft's `400` for a value that is not a list of token names; the feature-token form is lower kebab case
-  // (registries/feature-tokens.md), narrower than the deploy's old TOKEN, which let upper case, `.` and `_` reach 501.
+  // (registries/feature-tokens.md), so upper case, `.` and `_` are `400`, not `501`.
   for (const bad of [
     "Data-Plane",
     "data_plane",

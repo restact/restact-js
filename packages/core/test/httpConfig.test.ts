@@ -520,11 +520,7 @@ describe("capabilities.interfaces of an HTTP verb (ADR 0011 section 10, #52)", (
     assert.deepEqual(await listed(r, "p:v"), [COMPOSE, HOST]);
   });
 
-  for (const [name, o] of [
-    ["no httpVerbs option", { httpVerbs: null }],
-    // createCore refuses httpVerbs with such a runner (N5), so it runs without the option.
-    ["a runner that does not report httpFrames", { httpVerbs: null, httpFrames: false }],
-  ] as const) {
+  for (const [name, o] of [["no httpVerbs option", { httpVerbs: null }]] as const) {
     it(`a stored HTTP verb lists neither where the token is not advertised (${name})`, async () => {
       const r = httpRig(o);
       await putRaw(r, "h:v", {

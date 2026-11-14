@@ -1,7 +1,7 @@
 # 0011. HTTP verbs and webhook verification
 
 Status: Accepted, 2026-11-12, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12). Amended 2026-11-14 for
-`interfaces` (#52, section 10).
+`interfaces` (#52, section 10) and N11.
 
 ## Context
 
@@ -63,7 +63,7 @@ At the re-pin, `@restact/runner` changes in these places and nowhere else:
 - `invoke` and `invokeSync` take `http?: boolean` and frame the call with `0x03` when it is `true`; the pool posts it
   to the worker. Both drivers set `readonly httpFrames = true`.
 - jco lowers a thrown `{ code, message }` to `err` only for a function with a `result` type. `method()` has none, so a
-  throw there ends the invocation. The core's `method()` never throws (section 4).
+  throw there ends the invocation. The core's `method()` throws only where the verb is not an HTTP verb (section 4).
 - If the T12 runner reports a malformed `handle` return as its own tagged `invalid-verb-response`, that code joins
   `RUNNER_CODES` and `settle`'s minted table answers it `500`. The re-pin checks first that a verb returning
   `{ code: "invalid-verb-response" }` itself is not marked minted.
@@ -144,7 +144,10 @@ type HttpState = {
   fields it read at entry (section 5). Every other frame, a composed child or a `core.invoke` call, gets the synthetic
   view: no fields, and `GET` for a function or `POST` for an action. The view is a parameter of that one `runVerb`
   call and never shared state, so no frame reads another's.
-- `request.method()` returns the view's method and never throws.
+- `request.method()` returns the view's method in a frame of an HTTP verb. In a frame of a verb that is not an HTTP
+  verb it throws what `request.header()` throws there, as if the runner had not imported it (H§languages: a capability
+  the record withholds is denied exactly as if the runner had not imported it). The import object stays, because the
+  frame's import set is fixed (N11).
 - `request.header(name)` matches `name` lowercase against the declared names. A declared name returns its value or
   `undefined` (none), always `undefined` in the synthetic view. Any other name throws `invalid-input` naming
   `request_headers`.
@@ -152,8 +155,8 @@ type HttpState = {
   and throws `invalid-verb-response` with the refusal's detail. A later call replaces an earlier value.
 - A frame of a verb that is not an HTTP verb gets the same imports. Its setters refuse with the detail "the verb is
   not an HTTP verb; deploy it with http=true", and it has no declared names.
-- While the token is not advertised, `request.method()` still answers, and `header` and the setters throw
-  `unsupported-feature`, so no code the token covers is emitted (H§http-features).
+- While the token is not advertised, `method`, `header` and the setters throw `unsupported-feature`, so no code the
+  token covers is emitted (H§http-features).
 - The runner call carries `http: true` for an HTTP verb's frame (mode `0x03`) and nothing otherwise (mode `0x01`).
 
 At the frame's boundary the outcome is decided in this order:
@@ -312,8 +315,9 @@ H§http-discovery, H§http-codes, §errors.
   is `422` `invalid-input` naming it, on every server.
 - An HTTP verb's `capabilities.interfaces` lists `rest-act:plugin/request` and `rest-act:plugin/response` while the
   token is advertised, and a verb that is not an HTTP verb lists neither (ADR 0010 section 7, #52): for a source-only
-  verb the declaration alone decides (H§http-guest). `request.method()` still answers in every frame (section 4); it
-  returns the method of the request that started the frame, or the synthetic one, and carries no authority. No
+  verb the declaration alone decides (H§http-guest). `request.method()` answers only in the frame of an HTTP verb
+  (section 4); it returns the method of the request that started the frame, or the synthetic one, and carries no
+  authority. No
   `world` is emitted (ADR 0010 section 7).
 
 ### 11. Adapters
@@ -463,7 +467,7 @@ Revisit when restactd's T12 runner is pinned, when Q1, Q2 or Q3 is answered, whe
 
 ## Rulings
 
-All by Nathan, 2026-11-12.
+All by Nathan; N5 to N8 on 2026-11-12, N11 on 2026-11-14.
 
 - N5: `verb-http-handler` is off unless the host passes `httpVerbs` to `createCore`. Turning it on lets every deployer
   redirect within the origin, offer downloads under any file name and read the ceiling's fields, and the host chooses
@@ -474,6 +478,8 @@ All by Nathan, 2026-11-12.
 - N7: `webhook-verification` is its own issue, #76 (post-release, blocked by #4). #74 keeps `verb-http-handler`.
 - N8: tasks T1 to T4 start now against a stub runner, with nothing advertised until T0 (the re-pin, #17, which must
   carry stackumi/restactd#975 task T12).
+- N11 (Nathan, 2026-11-14): `request.method()` throws in a frame of a verb that is not an HTTP verb, as an absent import
+  would (section 4).
 
 ## Spec questions
 

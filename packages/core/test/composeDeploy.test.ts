@@ -239,8 +239,7 @@ describe("the feature condition (ADR 0010 section 7)", () => {
     ]);
     assert.doesNotMatch(JSON.stringify(s), /depth|fan|maxComputeUnits/i);
     const entry = (await listing(r, "alice"))[0] as Record<string, unknown>;
-    // Rewritten for #52: a verb's capabilities now carry `interfaces` (ADR 0010 section 7), and still no depth,
-    // fan-out or compute member.
+    // A verb's capabilities carry `interfaces` (ADR 0010 section 7) and no depth, fan-out or compute member.
     assert.deepEqual(
       Object.keys((member(entry, "capabilities") as object | undefined) ?? {}),
       ["interfaces"],
@@ -290,7 +289,7 @@ describe("compose=allow (#72)", () => {
       assert.equal((await stored(r))[0]?.declarations.grants, undefined);
     });
 
-    // New for #52: the grant shows as an interface only where a compose call can run a child.
+    // The grant shows as an interface only where a compose call can run a child.
     it(`lists compose on ${name} exactly when composition is advertised`, async () => {
       const r = composeRig(flags ? { flags } : {});
       await dep(r, "r:v", "compose=allow");
@@ -347,8 +346,8 @@ describe("compose=deny (ruling N4, l.954)", () => {
       const r = composeRig(flags ? { flags } : {});
       const res = await dep(r, "r:v", "compose=deny");
       assert.equal(res.status, 201, await res.clone().text());
-      // Rewritten for #52: the withheld grant is stored as `grants` but discovery and meta never show that member; they
-      // show it as the absence of compose from capabilities.interfaces (ADR 0010 section 7).
+      // The withheld grant is stored as `grants`; discovery and meta show it as the absence of compose from
+      // capabilities.interfaces, never as that member (ADR 0010 section 7).
       assert.deepEqual((await stored(r))[0]?.declarations.grants, { compose: "deny" });
       assert.equal(member(await entryFor(r, "r:v", "alice"), "grants"), undefined);
       const meta = await (await r.call("GET", "/r:v/meta", { as: "alice" })).json();
@@ -423,6 +422,9 @@ describe("a record written where composition was advertised, read where it is no
 });
 
 // ADR 0010 section 7 (#52): capabilities.interfaces replaces `grants` in discovery and meta.
+// The 201 body is the verb's entry; its descriptor holds the capabilities.
+const verbOf = (b: unknown) => (b as { verb: { capabilities: { interfaces: unknown } } }).verb;
+
 describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
   it("lists host and compose, sorted and unversioned, for an action and a function alike on the pool", async () => {
     const r = composeRig();
@@ -467,7 +469,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
 
   // Negative: whatever a record written around the deploy says, the list never shows a grant the core does not
   // honour (the predicate that lists compose is the one that refuses it).
-  for (const v of ["deny", "DENY", "allow", true]) {
+  for (const v of ["deny", "DENY", "allow", true, null]) {
     it(`a stored grants.compose of ${JSON.stringify(v)} withholds compose from the list and from the call`, async () => {
       const r = composeRig();
       await put(r, "c:v", { src: prog(["out", "child"]) });
@@ -484,6 +486,71 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
       await verbProblem(await post(r, "p:v"), 403, "forbidden");
     });
   }
+
+  // A `grants` that is no object came around the deploy, so it withholds compose: fail closed.
+  for (const g of [null, "deny", ["compose"], 0, true]) {
+    it(`a stored grants of ${JSON.stringify(g)} is 403 on a compose call and lists no compose`, async () => {
+      const r = composeRig();
+      await put(r, "c:v", { src: prog(["out", "child"]) });
+      await putRaw(r, "p:v", {
+        declarations: { kind: "action", callGraph: [{ verb: "c:v", kind: "action" }], grants: g },
+        src: prog(["call", "c:v"]),
+      });
+      assert.deepEqual(await shown(r, "p:v"), [HOST]);
+      await verbProblem(await post(r, "p:v"), 403, "forbidden");
+    });
+  }
+
+  it("carries only the stored limits beside interfaces: no world, networkAccess or other member", async () => {
+    const r = composeRig();
+    await putRaw(r, "p:v", {
+      declarations: {
+        kind: "action",
+        world: "plugin",
+        capabilities: {
+          maxDurationSeconds: 5,
+          maxInputBytes: 7,
+          maxMemoryBytes: 9,
+          world: "plugin",
+          networkAccess: "full",
+          extra: 1,
+        },
+      },
+      src: prog(["out", "x"]),
+    });
+    const entry = await entryFor(r, "p:v", "alice");
+    assert.deepEqual(member(entry, "capabilities"), {
+      maxDurationSeconds: 5,
+      maxInputBytes: 7,
+      maxMemoryBytes: 9,
+      interfaces: [COMPOSE, HOST],
+    });
+    assert.equal(member(entry, "world"), undefined);
+  });
+
+  for (const c of [null, "x", ["a"], 3]) {
+    it(`a stored capabilities of ${JSON.stringify(c)} lists interfaces alone`, async () => {
+      const r = composeRig();
+      await putRaw(r, "p:v", {
+        declarations: { kind: "action", capabilities: c },
+        src: prog(["out", "x"]),
+      });
+      assert.deepEqual(member(await entryFor(r, "p:v", "alice"), "capabilities"), {
+        interfaces: [COMPOSE, HOST],
+      });
+    });
+  }
+
+  it("a deploy 201 body and a pool PUT .../code create body state the interfaces", async () => {
+    const r = composeRig();
+    const res = await dep(r, "r:v", "compose=deny");
+    assert.deepEqual(verbOf(await res.json()).capabilities.interfaces, [HOST]);
+    const allowed = await dep(r, "s:v", "compose=allow");
+    assert.deepEqual(verbOf(await allowed.json()).capabilities.interfaces, [COMPOSE, HOST]);
+    const created = await putCode(r, "/n:v", { as: "alice", src: prog(["out", "x"]) });
+    assert.equal(created.status, 201);
+    assert.deepEqual(verbOf(await created.json()).capabilities.interfaces, [COMPOSE, HOST]);
+  });
 
   it("no deploy parameter adds an interface or a world: both are unrecognized, 400, nothing stored", async () => {
     const r = composeRig();

@@ -224,7 +224,7 @@ target never reaches a log unencoded (`logSafe`) and never appears in a refusal'
 reaches it, and no deploy parameter adds an interface: `compose` only withholds, and `http=true` adds the two
 interfaces every HTTP verb has. A stored `interfaces` is replaced, and the predicate that lists compose is the one that
 refuses it, so the list never shows a grant the core does not honour, nor hides one it does. It is shown to whoever
-may see the verb, as `grants` was, and says nothing about the caller.
+may see the verb, and says nothing about the caller.
 
 ## Runtimes
 

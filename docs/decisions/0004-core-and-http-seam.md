@@ -33,19 +33,20 @@ under both rules. The adapters come after the core and hold no protocol logic.
 
 The seam is `core.fetch(request, host, target)`: a Fetch `Request` in, a `Response` out. Hono passes `c.req.raw` and its
 context. Express builds a `Request` and passes `req`.
-
-`target` is the request-target as the server received it, before URL parsing, or `null`. It is required, so every caller
-decides; leaving it out cannot silently skip the check. WHATWG URL parsing removes `.` and `..` segments, `%2e` forms
-included, so the `Request` alone cannot show the core a path §grammar refuses. With a target, the core refuses with
-`400` (`invalid-input`) one whose path has a `.` or `..` segment, literal or percent-encoded in either case, right after
-the `hosts` check and before the base path. A `\` separates segments as `/` does, and tab, CR and LF are removed first, as
-URL parsing does for `http` and `https`. A target that is neither a string nor `null` is a `500`. An adapter on Node
-passes the target it has (`req.originalUrl` on Express, the incoming `url` on `@hono/node-server`), and the Hono
-adapter only while that target names the request it serves, so a re-dispatch or a binding named `incoming` cannot
-stand in. With no target (`null`) the core looks for dot segments in the `Request`'s own `url` (Nathan, 2026-11-12).
-Deno and workerd hand that over as received, dot segments included, so the core refuses them there too. Where the
-runtime parsed it first (Node's `Request`, Bun 1.4) it has none left, and the core serves the path as the platform
-normalized it, which §grammar exempts (stackumi/restact#115).
+ `target` is the request-target as the server received it, before URL parsing, or `null`. It is required, so every
+caller decides; leaving it out cannot silently skip the check. WHATWG URL parsing removes `.` and `..` segments, `%2e`
+forms included, so the `Request` alone cannot show the core a path §grammar refuses. With a target, the core refuses
+with `400` (`invalid-input`) one whose path has a `.` or `..` segment, literal or percent-encoded in either case, right
+after the `hosts` check and before the base path. It refuses a `\` there too: it is no `pchar`, so §grammar does not
+admit it, and URL parsing turns it into `/` for `http` and `https`, so a host that routes on the raw target and the core
+would see different paths (Nathan, 2026-11-14). Tab, CR and LF are removed first, as URL parsing does. A target that is
+neither a string nor `null` is a `500`. An adapter on Node passes the target it has (`req.originalUrl` on Express, the
+incoming `url` on `@hono/node-server`), and the Hono adapter only while that target names the request it serves, so a
+re-dispatch or a binding named `incoming` cannot stand in. With no target (`null`) the core looks for dot segments, or a
+`\`, in the `Request`'s own `url` (Nathan, 2026-11-12; the `\`, 2026-11-14). Deno and workerd hand that over as
+received, dot segments included, so the core refuses them there too. Where the runtime parsed it first (Node's
+`Request`, Bun 1.4) it has none left, and the core serves the path as the platform normalized it, which §grammar exempts
+(stackumi/restact#115).
 
 The Express `Request`:
 

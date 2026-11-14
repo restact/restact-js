@@ -278,7 +278,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // A parsed request.url has no dot segments left, so the raw target shows them (§grammar). Without one the
       // core reads request.url, which Deno and workerd hand over as received (ADR 0004).
       if (target !== null && typeof target !== "string") return problem(500, "internal");
-      if (hasDotSegment(target ?? request.url)) return problem(400, "invalid-input");
+      if (pathRewritten(target ?? request.url)) return problem(400, "invalid-input");
       if (base !== "" && url.pathname !== base && !url.pathname.startsWith(`${base}/`)) {
         return problem(404, "not-found");
       }
@@ -319,12 +319,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   }
 }
 
-// Every piece of the target before `?` or `#`, split on `/` and on `\`, which URL parsing treats as `/` for http(s).
-// No real authority is `.`, `..` or `%2e`, so the scheme and authority of an absolute-form target need no stripping.
-function hasDotSegment(target: string): boolean {
+// A path URL parsing would rewrite: a `.` or `..` segment, or a `\`, which is no pchar but `/` to it for http(s).
+// No real authority holds `\` or is `.`, `..` or `%2e`, so an absolute-form target needs no stripping.
+function pathRewritten(target: string): boolean {
   // URL parsing also strips tab, CR and LF anywhere, so `.<TAB>.` is `..` to it.
   const path = target.replace(/[\t\n\r]/g, "").split(/[?#]/, 1)[0] ?? "";
-  return path.split(/[/\\]/).some((seg) => /^(?:\.|%2e){1,2}$/i.test(seg));
+  return path.includes("\\") || path.split("/").some((seg) => /^(?:\.|%2e){1,2}$/i.test(seg));
 }
 
 async function authenticate<H>(

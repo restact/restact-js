@@ -12,6 +12,7 @@ const core = createCore({
   basePath: "/restact",
   runner: createPool({ size: 2 }),
   ...memoryStore(), // objects, verbs and artifacts, in memory
+  etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
   principal: bearerProvider({
     issuer: "https://issuer.example",
     audience: "restact",

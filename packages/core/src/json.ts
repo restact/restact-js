@@ -1,4 +1,4 @@
-import type { Json } from "./types.ts";
+import type { Json, ObjectPolicy } from "./types.ts";
 
 // Duplicate member names, which JSON.parse silently collapses. Only called on text JSON.parse accepted.
 function hasDuplicateName(t: string): boolean {
@@ -92,11 +92,40 @@ export function jcs(v: Json): string {
   return JSON.stringify(v);
 }
 
+const hex = (buf: ArrayBuffer): string =>
+  [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return hex(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)));
 }
 
-export async function etagOf(members: Record<string, Json>): Promise<string> {
-  return `"${await sha256Hex(new TextEncoder().encode(jcs(members)))}"`;
+// Strong tag: HMAC over the path, members, owner and policy, so it moves with any of them yet tells a
+// holder nothing about owner or policy and cannot confirm a guess. The key is imported once per core;
+// createCore passes its own fresh copy of the bytes (never a view on the caller's buffer), so the caller
+// cannot change it later.
+export function etagMaker(key: Uint8Array<ArrayBuffer> | undefined) {
+  // Drawn and imported on the first tag: workerd refuses random generation outside a request handler.
+  let imported: Promise<CryptoKey> | undefined;
+  return async (
+    path: string,
+    members: Record<string, Json>,
+    owner: string | null | undefined,
+    policy: ObjectPolicy | null | undefined,
+  ): Promise<string> => {
+    if (!imported) {
+      imported = crypto.subtle.importKey(
+        "raw",
+        key ?? crypto.getRandomValues(new Uint8Array(32)),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"],
+      );
+      // A failed import is not kept: the next tag retries.
+      imported.catch(() => {
+        imported = undefined;
+      });
+    }
+    const msg = new TextEncoder().encode(jcs([path, members, owner ?? null, policy ?? null]));
+    return `"${hex(await crypto.subtle.sign("HMAC", await imported, msg))}"`;
+  };
 }

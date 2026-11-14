@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import {
   bodyOf,
-  etagOf,
   isPrivate,
   ok,
   PATH,
   rig,
   seed,
   snapshot,
+  tagNow,
   varyHas,
 } from "./dataPlane.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
@@ -19,7 +19,7 @@ const deep = (n: number) => `{"a":${"[".repeat(n - 1)}1${"]".repeat(n - 1)}}`;
 const members = { name: "Fido", age: 3, tags: ["a", "b"] };
 
 describe("GET, HEAD", () => {
-  it("returns the members as JSON with a strong ETag over their RFC 8785 form", async () => {
+  it("returns the members as JSON with a strong HMAC ETag", async () => {
     const r = rig();
     await seed(r.inner, PATH, { members });
     const res = await r.call("GET", PATH, { as: "bob" });
@@ -28,21 +28,20 @@ describe("GET, HEAD", () => {
     assert.deepEqual(await res.json(), members);
     const tag = res.headers.get("etag") ?? "";
     assert.doesNotMatch(tag, /^W\//, "strong");
-    // lowercase hex SHA-256 of the RFC 8785 form, quoted
+    // lowercase hex HMAC-SHA-256, quoted
     assert.match(tag, /^"[0-9a-f]{64}"$/);
-    assert.equal(tag, etagOf(members));
   });
 
   it("gives the same tag for the same data whatever the key order, and another tag for other data", async () => {
-    const a = rig();
-    const b = rig();
-    await seed(a.inner, PATH, { members: { x: 1, y: 2 } });
+    const a = rig({ etagKey: "same-key-padded-to-32-bytes-or-more" });
+    const b = rig({ etagKey: "same-key-padded-to-32-bytes-or-more" });
+    const v = await seed(a.inner, PATH, { members: { x: 1, y: 2 } });
     await seed(b.inner, PATH, { members: { y: 2, x: 1 } });
     const ta = (await a.call("GET", PATH)).headers.get("etag");
     assert.ok(ta);
     assert.equal((await b.call("GET", PATH)).headers.get("etag"), ta);
-    await seed(a.inner, "/other", { members: { x: 1, y: 3 } });
-    assert.notEqual((await a.call("GET", "/other")).headers.get("etag"), ta);
+    await a.inner.putObject?.(PATH, { owner: "alice", members: { x: 1, y: 3 } }, v);
+    assert.notEqual((await a.call("GET", PATH)).headers.get("etag"), ta);
   });
 
   it("never returns $policy, $owner or the store's version", async () => {
@@ -67,24 +66,23 @@ describe("GET, HEAD", () => {
   it("a matching If-None-Match is 304 with the ETag, for GET and HEAD", async () => {
     const r = rig();
     await seed(r.inner, PATH, { members });
+    const tag = await tagNow(r);
     for (const m of ["GET", "HEAD"]) {
-      const res = await r.call(m, PATH, { headers: { "if-none-match": etagOf(members) } });
+      const res = await r.call(m, PATH, { headers: { "if-none-match": tag } });
       assert.equal(res.status, 304);
-      assert.equal(res.headers.get("etag"), etagOf(members));
+      assert.equal(res.headers.get("etag"), tag);
     }
   });
 
   it("If-Match on GET and HEAD: a mismatch is 412, a match or * is 200 (RFC 9110 13.1.1)", async () => {
     const r = rig();
     await seed(r.inner, PATH, { members });
+    const tag = await tagNow(r);
     for (const m of ["GET", "HEAD"]) {
       const bad = await r.call(m, PATH, { headers: { "if-match": '"nope"' } });
       if (m === "GET") await assertProblem(bad, 412, "precondition-failed");
       else assert.equal(bad.status, 412);
-      assert.equal(
-        (await r.call(m, PATH, { headers: { "if-match": etagOf(members) } })).status,
-        200,
-      );
+      assert.equal((await r.call(m, PATH, { headers: { "if-match": tag } })).status, 200);
       assert.equal((await r.call(m, PATH, { headers: { "if-match": "*" } })).status, 200);
     }
   });
@@ -149,7 +147,7 @@ describe("PUT: create, replace, ownership", () => {
     const r = rig();
     const res = await r.call("PUT", PATH, { as: "alice", body: members });
     assert.equal(res.status, 201);
-    assert.equal(res.headers.get("etag"), etagOf(members));
+    assert.equal(res.headers.get("etag"), await tagNow(r));
     const got = await r.inner.getObject(PATH);
     assert.equal(got?.owner, "alice");
     assert.deepEqual(got?.members, members);
@@ -185,7 +183,7 @@ describe("PUT: create, replace, ownership", () => {
     const v = await seed(r.inner, PATH, { owner: "alice", policy: { write: ["public"] } });
     const res = await r.call("PUT", PATH, { as: "bob", body: { n: 9 } });
     assert.equal(res.status, 200, "a replace is 200, not 201");
-    assert.equal(res.headers.get("etag"), etagOf({ n: 9 }));
+    assert.equal(res.headers.get("etag"), await tagNow(r, PATH, "bob"));
     assert.deepEqual(seen, [v]);
     const got = await r.inner.getObject(PATH);
     assert.equal(got?.owner, "alice", "first writer owns, whoever writes later");
@@ -528,7 +526,7 @@ describe("preconditions", () => {
     const good = await r.call("PUT", PATH, {
       as: "alice",
       body: { n: 2 },
-      headers: { "if-match": etagOf(members) },
+      headers: { "if-match": await tagNow(r) },
     });
     assert.ok(ok(good));
     assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 2 });
@@ -585,7 +583,7 @@ describe("preconditions", () => {
     );
     assert.ok(await r.inner.getObject(PATH));
     assert.ok(
-      ok(await r.call("DELETE", PATH, { as: "alice", headers: { "if-match": etagOf(members) } })),
+      ok(await r.call("DELETE", PATH, { as: "alice", headers: { "if-match": await tagNow(r) } })),
     );
     assert.equal(await r.inner.getObject(PATH), undefined);
   });
@@ -937,7 +935,7 @@ describe("a $policy-only PUT", () => {
         await r.call("PUT", PATH, {
           as: "alice",
           body: { $policy: only },
-          headers: { "if-match": etagOf({ other: 1 }) },
+          headers: { "if-match": '"stale"' },
         }),
         412,
         "precondition-failed",
@@ -946,7 +944,7 @@ describe("a $policy-only PUT", () => {
       const res = await r.call("PUT", PATH, {
         as: "alice",
         body: { $policy: only },
-        headers: { "if-match": etagOf(members3) },
+        headers: { "if-match": await tagNow(r) },
       });
       assert.equal(res.status, 204);
       assert.deepEqual((await r.inner.getObject(PATH))?.members, members3);

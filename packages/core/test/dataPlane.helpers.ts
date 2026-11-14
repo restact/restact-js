@@ -57,6 +57,8 @@ export function rig(
     runner?: CoreOptions["runner"];
     log?: CoreOptions["log"];
     httpVerbs?: CoreOptions["httpVerbs"];
+    // Server secret for the entity tag (#48); left out entirely when unset so the default is exercised.
+    etagKey?: string | Uint8Array;
   } = {},
 ) {
   const stub = stubRunner();
@@ -73,6 +75,7 @@ export function rig(
     runner: over.runner ?? stub,
     ...(over.log ? { log: over.log } : {}),
     ...(over.httpVerbs ? { httpVerbs: over.httpVerbs } : {}),
+    ...(over.etagKey === undefined ? {} : { etagKey: over.etagKey }),
     objects: spy,
     verbs,
     artifacts: m.artifacts,
@@ -134,6 +137,22 @@ export function jcs(v: unknown): string {
 }
 export const etagOf = (members: unknown) =>
   `"${createHash("sha256").update(jcs(members)).digest("hex")}"`;
+
+// The tag the server currently gives for a path, as observed over GET.
+export async function tagNow(
+  r: { call: ReturnType<typeof rig>["call"] },
+  path = PATH,
+  as = "alice",
+) {
+  const res = await r.call("GET", path, { as });
+  assert.equal(res.status, 200, `GET ${path} as ${as}`);
+  return res.headers.get("etag") ?? "";
+}
+
+// The tag a second core with the same key gives for the store's current state, so a spied core sees no extra reads.
+export const SHARED_KEY = "shared-etag-key-for-order-tests-padded";
+export const sideTag = (store: ObjectStore, path = PATH) =>
+  tagNow(rig({ etagKey: SHARED_KEY, objects: () => store }), path);
 
 export const ok = (r: Response) => r.status >= 200 && r.status < 300;
 

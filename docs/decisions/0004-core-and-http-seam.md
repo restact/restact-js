@@ -180,7 +180,7 @@ change an authorization decision. A caller gains nothing beyond its own authorit
   links. One `basePath` option cannot describe both, so that deployment is not served; #37 tracks it.
 - Host middleware that runs after the adapter can replace the headers the core sets on verb output
   (§security "Verb output on the server's origin"); #26 tracks checking that on both frameworks.
-- Deno 2.9.7 serves an HTTP/1.1 request without `Host` as `http://localhost:<port>`, which the default `hosts`
+- Deno 2.9.7 and 2.9.8 serve an HTTP/1.1 request without `Host` as `http://localhost:<port>`, which the default `hosts`
   accept (#56, Nathan, 2026-11-13). A `hosts` list without the loopback names refuses it `403`.
 
 Revisit when:

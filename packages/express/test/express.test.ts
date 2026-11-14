@@ -9,7 +9,7 @@ for (const [name, ex] of MAJORS) {
       raw(port, [`GET ${target} HTTP/1.1`, `Host: ${host}`, "Connection: close"]);
 
     // Scheme comes from the socket, never X-Forwarded-Proto; a TLS socket must yield https links and checks.
-    it("a TLS socket makes the core see an https URL", async () => {
+    it("a socket marked encrypted makes the core see an https URL", async () => {
       const r = rig(ex, "base", {
         pre: (app) =>
           app.use((req, _res, next) => {

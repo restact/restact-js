@@ -5,7 +5,7 @@ import { connect } from "node:net";
 import type { Core, Principal, PrincipalProvider } from "@restact/core";
 import express from "express";
 import express4 from "express-4";
-// Source, not the package: the adapter's own tests must not depend on the core's dist being built.
+// Source, so the rig's core is the code under test.
 import { createCore, memoryStore } from "../../core/src/index.ts";
 import { restact } from "../src/index.ts";
 

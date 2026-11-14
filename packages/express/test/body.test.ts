@@ -1,12 +1,50 @@
 import assert from "node:assert/strict";
+import { connect } from "node:net";
 import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import type express from "express";
+import { restact } from "../src/index.ts";
 import { BASE, deploy, exchange, listen, MAJORS, problemCode, raw, rig } from "./harness.ts";
 
 type Req = express.Request & { rawBody?: unknown };
 const ECHO = `${BASE}/v1/a:echo`;
 const MIB = 1024 * 1024;
+
+// Writes a request whose declared body never completes (16 B sent, optionally dripped) and reports when the status
+// line arrived and when the server closed, within `ms`; -1 means it did not. Bounded, so a test never waits out
+// requestTimeout.
+function stall(port: number, host: string, drip: boolean, ms = 2500) {
+  return new Promise<{ status: number; statusAt: number; closeAt: number }>((resolve) => {
+    const t0 = Date.now();
+    const out = { status: 0, statusAt: -1, closeAt: -1 };
+    let got = "";
+    const sock = connect(port, "127.0.0.1", () => {
+      sock.write(
+        `POST ${BASE}/.well-known/restact HTTP/1.1\r\nHost: ${host}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${MIB}\r\n\r\n`,
+      );
+      sock.write(Buffer.alloc(16));
+    });
+    // A drip keeps requestTimeout and a quiet-socket idle timeout from ending the request for the adapter.
+    const iv = drip ? setInterval(() => sock.write(Buffer.alloc(100)), 50) : undefined;
+    sock.on("error", () => {});
+    sock.on("data", (d) => {
+      got += d.toString("latin1");
+      const m = /^HTTP\/1\.1 (\d{3})/.exec(got);
+      if (m && out.statusAt < 0)
+        Object.assign(out, { status: Number(m[1]), statusAt: Date.now() - t0 });
+    });
+    const finish = () => {
+      clearInterval(iv);
+      sock.destroy();
+      resolve(out);
+    };
+    sock.on("close", () => {
+      out.closeAt = Date.now() - t0;
+      finish();
+    });
+    setTimeout(finish, ms);
+  });
+}
 
 // ADR 0004 "Request bodies": the core gets only the bytes the caller sent; anything a body parser
 // consumed, decoded or parsed is the 500 setup error, never re-serialised and never read as empty.
@@ -207,6 +245,48 @@ for (const [name, ex] of MAJORS) {
         assert.equal(put?.status, 415);
         assert.equal(problemCode(put?.body ?? ""), "invalid-input");
         assert.equal(next?.status, 200);
+      } finally {
+        await s.close();
+      }
+    });
+
+    // The body left unread after any answer is discarded with a cap, so a stalled upload cannot hold the socket.
+    it("a 405 on a stalled 1 MiB upload still closes the socket within 2 s", {
+      timeout: 6000,
+    }, async () => {
+      const { s } = await setup();
+      try {
+        const r = await stall(s.port, `127.0.0.1:${s.port}`, false);
+        assert.equal(r.status, 405);
+        assert.ok(r.closeAt >= 0 && r.closeAt < 2000, `closed at ${r.closeAt} ms`);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("a core.fetch rejection with no error middleware still answers within 2 s", {
+      timeout: 6000,
+    }, async () => {
+      // Express's finalhandler waits for the request to end, so the adapter must not leave req paused.
+      const app = ex();
+      app.use(BASE, restact({ fetch: () => Promise.reject(new Error("boom")) } as never));
+      const s = await listen(app);
+      try {
+        const r = await stall(s.port, `127.0.0.1:${s.port}`, true);
+        assert.ok(r.statusAt >= 0 && r.statusAt < 2000, `status ${r.status} at ${r.statusAt} ms`);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("the adapter's own 400 on a dripped upload closes the socket within 2 s", {
+      timeout: 6000,
+    }, async () => {
+      const { s } = await setup();
+      try {
+        const r = await stall(s.port, "a b", true);
+        assert.equal(r.status, 400);
+        assert.ok(r.closeAt >= 0 && r.closeAt < 2000, `closed at ${r.closeAt} ms`);
       } finally {
         await s.close();
       }

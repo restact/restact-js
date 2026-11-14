@@ -133,17 +133,6 @@ describe("dot segments in the request-target", () => {
     assert.equal((await send(`http://localhost${DISCOVERY}?x=..`)).status, 200);
   });
 
-  it("treats a backslash as a separator, as URL parsing does for http", async () => {
-    for (const t of [
-      `${BASE}/x\\..\\.well-known/restact`,
-      "/x\\..\\restact/.well-known/restact",
-      `${BASE}/x\\%2e%2e\\.well-known/restact`,
-      "http://localhost/restact/x\\..\\y",
-    ]) {
-      await assertProblem(await send(t), 400, "invalid-input");
-    }
-  });
-
   it("checks an absolute-form target whatever its scheme's case", async () => {
     await assertProblem(await send("HTTP://localhost/restact/%2e%2e/x"), 400, "invalid-input");
   });
@@ -196,5 +185,40 @@ describe("dot segments in the request-target", () => {
     const res = await send(`${BASE}/%2e%2e/x`, { method: "HEAD" });
     assert.equal(res.status, 400);
     assert.equal(await res.text(), "");
+  });
+});
+
+// #90: `\` is not a pchar, but URL parsing turns it into `/` for http, so `/restact\v1\x` would be served as
+// `/restact/v1/x`. The core refuses it in the path of the target, or of request.url when the target is null.
+describe("a backslash in the request-target path", () => {
+  for (const t of [
+    `${BASE}\\.well-known\\restact`,
+    `${BASE}/v1\\pets`,
+    `${DISCOVERY}\\`,
+    "http://localhost/restact\\.well-known/restact",
+  ]) {
+    it(`refuses ${JSON.stringify(t)} 400 before authentication`, async () => {
+      const principal = fakeProvider();
+      const core = makeCore({ principal });
+      await assertProblem(await core.fetch(get(DISCOVERY), {}, t), 400, "invalid-input");
+      assert.equal(principal.calls, 0);
+    });
+  }
+
+  it("with a null target refuses a backslash the Request's url still carries", async () => {
+    const url = `http://localhost${BASE}\\.well-known\\restact`;
+    const res = await makeCore().fetch(
+      { url, method: "GET", headers: new Headers() } as Request,
+      {},
+      null,
+    );
+    await assertProblem(res, 400, "invalid-input");
+  });
+
+  it("does not look in the query or the fragment, and %5C is not a separator", async () => {
+    assert.equal((await send(`${DISCOVERY}?p=a\\b`)).status, 200);
+    assert.equal((await send(`${DISCOVERY}#a\\b`)).status, 200);
+    const res = await send(`${BASE}/%5C/y`);
+    assert.equal(res.status, 404);
   });
 });

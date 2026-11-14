@@ -121,7 +121,8 @@ Request bodies:
   `req.rawBody`, which a host that parses bodies and keeps the raw bytes leaves there (Medusa's
   `preserveRawBody`), since those are the bytes the caller sent, but only when the request has no
   `Content-Encoding` (the verify hook of a body parser sees the decoded bytes, not the bytes sent; with one, the
-  request is the `500` setup error below, as for a parsed body); else the request stream, when nothing has read
+  request is the `500` setup error below, as for a parsed body); the same condition applies to a `req.body` Buffer;
+  else the request stream, when nothing has read
   it; else `500` (`internal`, §errors) with a detail naming the fix: mount the adapter before
   the host's body parsers, or mount `express.raw()` on the base. The last case covers a parsed body (an object
   from `express.json()` or `express.urlencoded()`, a string from `express.text()`) and a stream that something
@@ -135,7 +136,9 @@ Request bodies:
 
 "Read" means `req.readableDidRead`: a stream that ended with nothing read is an empty body. The stream goes to the
 core wrapped so that the core's cancel (`415`, oversize) never destroys `req`, which would close the socket before
-the Problem is sent; the adapter discards the rest instead.
+the Problem is sent; the adapter discards the rest after the response is written. The discard stops at 64 MiB or 500 ms, whichever comes first,
+and then closes the socket with `destroySoon()`, as `@hono/node-server` does, so a client cannot hold the
+server reading an unbounded upload.
 
 A parsed body is refused, not re-serialised, because re-serialising loses what the core must check.
 `JSON.parse` keeps the last of two members with the same name, so a duplicate name, which I-JSON (RFC 7493)
@@ -190,7 +193,8 @@ change an authorization decision. A caller gains nothing beyond its own authorit
 - Express pays one `Request` and one `Response` conversion per request.
 - An HTTP/1.0 request without `Host` is `400` from the Express adapter; `@hono/node-server` given a `hostname`
   builds a URL from it. The Express adapter's tests run against Express 4.22.3 through the dev-only alias
-  `express-4`, so the tests need the core's `dist` (the package's `test` script compiles it first).
+  `express-4`. The tests also need the core's `dist`, because the adapter imports `problem` from it (the package's
+  `test` script compiles it first).
 - Two mounts in one application are two cores, with two discovery documents and two sets of stores.
   §base-url lets two servers share an origin only when neither prefix is the other followed by further
   segments. No core sees the other mount, so the adapter READMEs say so.

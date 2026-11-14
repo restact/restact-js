@@ -70,14 +70,33 @@ async function handle(core: Core<ExpressRequest>, req: ExpressRequest, res: Serv
     return write(res, problem(400, "invalid-input"));
   }
   const response = await core.fetch(request, req, target);
-  // Whatever the core left unread is received and discarded before the response goes out, so a client that
-  // stops uploading on an early answer (415, 413) still gets it whole. Bounded by the server's requestTimeout.
-  if (!req.readableEnded && !req.destroyed) {
-    await new Promise<void>((done) => {
-      req.once("end", done).once("close", done).resume();
-    });
-  }
   await write(res, response);
+  // The rest of an unread body is discarded after the response, so a client that stops uploading on an early
+  // answer (415, 413) still gets it. Capped, so a refusal cannot hold the server reading an unbounded upload.
+  if (!req.readableEnded) await request.body?.cancel().catch(() => {});
+  if (!req.readableEnded && !req.destroyed) discard(req);
+}
+
+const DISCARD_MS = 500;
+const DISCARD_BYTES = 64 * 1024 * 1024;
+
+function discard(req: IncomingMessage): void {
+  let n = 0;
+  const stop = () => {
+    clearTimeout(timer);
+    req.off("data", count).off("end", stop).off("error", stop);
+  };
+  const cut = () => {
+    stop();
+    req.socket.destroySoon();
+  };
+  const count = (d: Uint8Array) => {
+    n += d.length;
+    if (n > DISCARD_BYTES) cut();
+  };
+  const timer = setTimeout(cut, DISCARD_MS);
+  timer.unref();
+  req.on("data", count).on("end", stop).on("error", stop).resume();
 }
 
 // A cancel (the core's 415 and oversize paths) must not destroy req: that would close the socket before the
@@ -128,10 +147,6 @@ async function write(res: ServerResponse, response: Response): Promise<void> {
   }
   // Never res.send: its ETag and freshness check would answer 304 where the core must not (ADR 0011).
   if (!response.body) return void res.end();
-  // Problem bodies are small and complete, so they get a Content-Length, as on @hono/node-server; verb output streams.
-  if (response.headers.get("content-type")?.startsWith("application/problem+json")) {
-    return void res.end(Buffer.from(await response.arrayBuffer()));
-  }
   try {
     await pipeline(Readable.fromWeb(response.body as never), res);
   } catch {

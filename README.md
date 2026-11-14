@@ -47,7 +47,6 @@ against the core in CI. The expected-red list is in [ADR 0008](docs/decisions/00
 
 What is not there yet:
 
-- An Express adapter (#67).
 - Uploaded WebAssembly components (#27); `application/wasm` is `501`.
 - Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
   is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:

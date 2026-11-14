@@ -52,8 +52,8 @@ app.use("/restact", express.raw({ type: () => true, inflate: false, limit: "16mb
 must be above 12 MiB and above the core's `maxObjectBytes`, so the core's own `413` answers. A body over that `limit`
 gets body-parser's error, not Problem Details.
 
-`GET` and `HEAD` carry no body. When the core refuses a body early (`415`, `413`), the adapter discards the rest of
-the stream so the client still receives the response.
+`GET` and `HEAD` carry no body. When the core refuses a body early (`415`, `413`), the adapter writes the response, then
+discards the rest of the stream, up to 64 MiB or 500 ms, and closes the socket if the client is still sending.
 
 ## Host and target
 
@@ -79,8 +79,8 @@ the core's `Cache-Control`, `Content-Type` or Content-Security-Policy; `Vary` is
 
 ## Runtimes and versions
 
-Node 22 and 24, over `node:http` and `node:https` (HTTP/1.x). Express 4.22.3 and later and 5.3.0 and later are
-tested; both run in the test suite. Bun, Deno and HTTP/2 are not tested. `express` and `@restact/core` are peer
+Node 22 and 24, over `node:http` and `node:https` (HTTP/1.x). Express 4.22.3 and 5.3.0 are tested, both in the
+test suite, under the peer range `^4.22.3 || ^5.3.0`. Bun, Deno and HTTP/2 are not tested. `express` and `@restact/core` are peer
 dependencies, and the published types need no `@types/express`.
 
 ## Conformance

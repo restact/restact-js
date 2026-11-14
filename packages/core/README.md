@@ -35,6 +35,7 @@ const core = createCore({
   objects,
   verbs,
   artifacts,
+  etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
   principal: bearerProvider({
     issuer: "https://issuer.example",
     audience: "restact",
@@ -127,8 +128,15 @@ malformed token, a repeated field, a failed signature, an expired token, or an `
 Objects are served at `<basePath>/v1/<path>` with `GET`, `HEAD`, `PUT`, `DELETE` and `OPTIONS`; `PATCH` and `POST` are
 `405`. `PUT` is a full replace: a member the body leaves out is removed, and a `PUT` without `$policy` keeps the stored
 policy, except a `PUT` whose only member is `$policy` (below). The creator owns the object, and ownership never
-changes. The `ETag` is the SHA-256 of the RFC 8785 form of the members. `maxObjectBytes` (default 1 MiB) caps a
-request body; larger is `413` (`object-too-large`).
+changes. The `ETag` is a strong tag: the hex HMAC-SHA-256 of the object path, the RFC 8785 form of the members, the
+stored `$owner` and the stored `$policy`. It changes when any of them changes and reveals nothing about owner or
+policy beyond that. The key is the `etagKey` option, a string (its UTF-8 bytes) or a `Uint8Array` of at least 32
+bytes; `createCore` throws a `TypeError` for any other key. Instances that serve one store must share the key, and
+each store should have its own. Without the option, and with a writable object store, `createCore` logs a warning
+once. The core then draws a random key on its first tag, so tags change on restart: an old `If-Match` gets `412` and
+an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its own instance, so the random default
+gives each isolate its own tags; set `etagKey` there. `maxObjectBytes` (default 1 MiB) caps a request body; larger is
+`413` (`object-too-large`).
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.
@@ -163,7 +171,7 @@ path with `If-Match` is `412`; `DELETE` there is `404` whatever it carries. A ca
 representation to name, so for it `If-Match` never matches (`412`, nothing written) and an `If-None-Match` tag never
 matches; `If-None-Match: *` is judged against existence. A write that loses the compare-and-swap is tried up to three
 times, each decided from a fresh read, then answered `409` (`conflict`). A successful `PUT` from a caller who may not
-read the object carries no `ETag`, since the tag would name a representation that caller cannot see (§non-reader).
+read the object as written carries no `ETag`, since the tag would name a representation that caller cannot see (§non-reader).
 
 A request body that nests JSON containers deeper than 64 (the top level is 1), or holds a lone surrogate in a string or
 member name, is `400` before anything is stored. `identityFields` of a provider must be legal header field names

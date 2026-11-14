@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   bodyOf,
-  etagOf,
   isPrivate,
   PATH,
   rig,
+  SHARED_KEY,
   seed,
   snapshot,
+  tagNow,
   varyHas,
 } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
@@ -204,12 +205,12 @@ describe("an authorized non-reader proceeds (drop-box)", () => {
   // Interim rule (spec question pending): no representation is visible to a non-reader, so If-Match never matches.
   it("If-Match never matches for a caller who may not read: 412 and nothing written", async () => {
     for (const method of ["PUT", "DELETE"]) {
-      for (const tag of ["*", etagOf({ n: 1 })]) {
+      for (const tag of ["*", "current"]) {
         const r = rig();
         await seed(r.inner, PATH, dropBox);
         const res = await r.call(method, PATH, {
           as: "bob",
-          headers: { "if-match": tag },
+          headers: { "if-match": tag === "*" ? tag : await tagNow(r, PATH, "alice") },
           ...(method === "PUT" ? { body: { n: 2 } } : {}),
         });
         await assertProblem(res, 412, "precondition-failed");
@@ -310,9 +311,9 @@ describe("an owner who may neither read nor write", () => {
   });
 
   it("the tag is never compared: If-Match with the current tag is 412, If-None-Match with it is 204 and no ETag", async () => {
-    const tag = etagOf(locked.members);
-    const a = rig();
+    const a = rig({ etagKey: SHARED_KEY });
     await seed(a.inner, PATH, locked);
+    const tag = await tagNow(a, PATH, "bob");
     await assertProblem(
       await a.call("PUT", PATH, {
         as: "alice",
@@ -323,7 +324,7 @@ describe("an owner who may neither read nor write", () => {
       "precondition-failed",
     );
     assert.deepEqual((await a.inner.getObject(PATH))?.policy, locked.policy);
-    const b = rig();
+    const b = rig({ etagKey: SHARED_KEY });
     await seed(b.inner, PATH, locked);
     const res = await b.call("PUT", PATH, {
       as: "alice",
@@ -348,7 +349,7 @@ describe("an owner who may neither read nor write", () => {
       await r.call("PUT", PATH, {
         as: "alice",
         body: { $policy: next },
-        headers: { "if-match": etagOf(locked.members) },
+        headers: { "if-match": '"not-a-real-tag"' },
       }),
       412,
       "precondition-failed",

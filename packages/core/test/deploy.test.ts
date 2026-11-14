@@ -390,7 +390,7 @@ describe("POST /v1/modules: requires (draft Required features)", () => {
     assert.match(String((b as { detail?: string }).detail), /x-no-such-feature/);
   });
 
-  it("refuses composition 501 where it is unadvertised: the default stub runner has no asyncImports or preempts (ADR 0010 section 7)", async () => {
+  it("refuses composition 501 where it is unadvertised: the default stub runner has no asyncImports (ADR 0010 section 7)", async () => {
     const r = rig();
     await refused(
       r,

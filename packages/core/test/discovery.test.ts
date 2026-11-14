@@ -105,7 +105,7 @@ describe("discovery: the service object (draft Discovery)", () => {
 
   it("does not advertise what it refuses", async () => {
     const f = (await doc(rig())).service.features as string[];
-    // composition only for a runner with asyncImports and preempts, which the default stub lacks (ADR 0010); deny rules 400 (ADR 0006); verb-schemas parameters are unrecognized
+    // composition only for a runner with asyncImports and preempts, and the default stub lacks asyncImports (ADR 0010); deny rules 400 (ADR 0006); verb-schemas parameters are unrecognized
     for (const t of ["composition", "policy-deny-rules", "verb-schemas", "verb-private-default"]) {
       assert.ok(!f.includes(t), t);
     }

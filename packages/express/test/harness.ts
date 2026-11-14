@@ -21,6 +21,7 @@ const ALICE: Principal = { sub: "alice", roles: [], groups: [], scopes: [], clai
 
 // A runner that echoes its input bytes, so a body's journey through the adapter is visible in the verb's output.
 const echoRunner = {
+  preempts: true,
   invoke: (_src: string, input: Uint8Array) => Promise.resolve({ ok: true as const, value: input }),
 };
 

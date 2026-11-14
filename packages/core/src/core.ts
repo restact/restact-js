@@ -191,14 +191,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     );
   }
 
-  // A verb upload can run an unbounded loop; only a preempting runner bounds it by wall clock.
-  if (opts.runner.preempts !== true && hasWrites(opts.verbs, "put", "delete")) {
-    console.warn(
-      "restact: the verb store is writable and the runner cannot preempt a running verb; " +
-        "run untrusted verbs on the Node pool (createPool), or make the verb store read-only",
-    );
-  }
-
   // N5: nothing HTTP is advertised or accepted without the option, and a runner that cannot carry the frame refuses it.
   let http: VerbsCtx["http"];
   if (opts.httpVerbs !== undefined) {
@@ -210,6 +202,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   const verbsWritable =
     opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
+  // A verb upload can run an unbounded loop; only a preempting runner bounds it by wall clock.
+  if (verbsWritable && opts.runner.preempts !== true) {
+    console.warn(
+      "restact: the verb store is writable and the runner cannot preempt a running verb; " +
+        "run untrusted verbs on the Node pool (createPool), or make the verb store read-only",
+    );
+  }
   const features = [
     "query-input",
     ...(objectsCtx.writable ? ["conditional-requests"] : []),

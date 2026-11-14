@@ -148,8 +148,21 @@ describe("createCore construction", () => {
       }
     }
 
+    it("a store served read-only gets no preempt warning", () => {
+      for (const over of [
+        { atomicConditional: false },
+        { put: undefined },
+        { delete: undefined },
+      ]) {
+        const w = warnings(stubRunner(), over);
+        assert.ok(!w.some((l) => /preempt/.test(l)), JSON.stringify(over));
+      }
+    });
+
     it("warns once when preempts is absent", () => {
-      assert.equal(warnings(stubRunner()).length, 1, "console.warn must fire once");
+      const w = warnings(stubRunner());
+      assert.equal(w.length, 1, "console.warn must fire once");
+      assert.match(w[0] ?? "", /preempt/);
     });
 
     it("warns once when preempts is false, and the text names preemption", () => {

@@ -27,6 +27,21 @@ const graphOf = async (r: CRig, route: string) =>
 const dep = (r: CRig, route: string, query: string, kind = "action") =>
   deploy(r, route, { as: "alice", kind, query, src: prog(["out", "x"]) });
 
+// capabilities.interfaces as discovery and meta show it (ADR 0010 section 7, #52); the two must agree.
+const HOST = "rest-act:plugin/host";
+const COMPOSE = "rest-act:plugin/compose";
+const interfacesOf = (o: Record<string, unknown> | undefined) =>
+  (member(o, "capabilities") as { interfaces?: unknown } | undefined)?.interfaces;
+async function shown(r: CRig, route: string) {
+  const meta = (await (await r.call("GET", `/${route}/meta`, { as: "alice" })).json()) as Record<
+    string,
+    unknown
+  >;
+  const entry = await entryFor(r, route, "alice");
+  assert.deepEqual(interfacesOf(meta), interfacesOf(entry), "discovery and meta list one thing");
+  return interfacesOf(entry);
+}
+
 describe("calls: declared edges are recorded at deploy", () => {
   it("stores callGraph sorted by verb and merged, each edge with its kind; discovery and meta show it (l.946, l.951, l.1803)", async () => {
     const r = composeRig();
@@ -224,10 +239,12 @@ describe("the feature condition (ADR 0010 section 7)", () => {
     ]);
     assert.doesNotMatch(JSON.stringify(s), /depth|fan|maxComputeUnits/i);
     const entry = (await listing(r, "alice"))[0] as Record<string, unknown>;
+    // Rewritten for #52: a verb's capabilities now carry `interfaces` (ADR 0010 section 7), and still no depth,
+    // fan-out or compute member.
     assert.deepEqual(
       Object.keys((member(entry, "capabilities") as object | undefined) ?? {}),
-      [],
-      "a verb's capabilities gain no composition member",
+      ["interfaces"],
+      "a verb's capabilities gain no composition limit",
     );
   });
 
@@ -272,6 +289,13 @@ describe("compose=allow (#72)", () => {
       // a verb with every grant has no grants member (ADR 0010 section 7), so nothing is stored either
       assert.equal((await stored(r))[0]?.declarations.grants, undefined);
     });
+
+    // New for #52: the grant shows as an interface only where a compose call can run a child.
+    it(`lists compose on ${name} exactly when composition is advertised`, async () => {
+      const r = composeRig(flags ? { flags } : {});
+      await dep(r, "r:v", "compose=allow");
+      assert.deepEqual(await shown(r, "r:v"), flags ? [HOST] : [COMPOSE, HOST]);
+    });
   }
 
   it("a verb deployed with compose=allow and a declared edge composes as one without the flag", async () => {
@@ -291,6 +315,7 @@ describe("compose=allow (#72)", () => {
     await put(r, "b:v", { src: prog(["out", "child"]) });
     await act(r, "a:v", [["call", "b:v"]], ["b:v"], "compose=deny");
     await verbProblem(await post(r, "a:v"), 403, "forbidden");
+    assert.deepEqual(await shown(r, "a:v"), [HOST], "control: withheld, so not listed");
     // A redeploy replaces the verb, so it answers 200, not the 201 the act helper insists on.
     const again = await deploy(r, "a:v", {
       as: "alice",
@@ -300,6 +325,7 @@ describe("compose=allow (#72)", () => {
     });
     assert.equal(again.status, 200, await again.clone().text());
     assert.equal(member(await entryFor(r, "a:v", "alice"), "grants"), undefined);
+    assert.deepEqual(await shown(r, "a:v"), [COMPOSE, HOST], "lifted, so listed again");
     assert.equal((await post(r, "a:v")).status, 200);
   });
 
@@ -321,11 +347,13 @@ describe("compose=deny (ruling N4, l.954)", () => {
       const r = composeRig(flags ? { flags } : {});
       const res = await dep(r, "r:v", "compose=deny");
       assert.equal(res.status, 201, await res.clone().text());
-      // Declarations are reflected in discovery and meta (l.948-949).
-      const want = { compose: "deny" };
-      assert.deepEqual(member(await entryFor(r, "r:v", "alice"), "grants"), want);
+      // Rewritten for #52: the withheld grant is stored as `grants` but discovery and meta never show that member; they
+      // show it as the absence of compose from capabilities.interfaces (ADR 0010 section 7).
+      assert.deepEqual((await stored(r))[0]?.declarations.grants, { compose: "deny" });
+      assert.equal(member(await entryFor(r, "r:v", "alice"), "grants"), undefined);
       const meta = await (await r.call("GET", "/r:v/meta", { as: "alice" })).json();
-      assert.deepEqual(member(meta as Record<string, unknown>, "grants"), want);
+      assert.equal(member(meta as Record<string, unknown>, "grants"), undefined);
+      assert.deepEqual(await shown(r, "r:v"), [HOST]);
     });
   }
 
@@ -391,5 +419,101 @@ describe("a record written where composition was advertised, read where it is no
     await put(r, "a:v", { src: prog(["call", "noexist:verb"]) });
     await verbProblem(await post(r, "a:v"), 403, "not-declared");
     assert.deepEqual(r.stub.promised, [false]);
+  });
+});
+
+// ADR 0010 section 7 (#52): capabilities.interfaces replaces `grants` in discovery and meta.
+describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
+  it("lists host and compose, sorted and unversioned, for an action and a function alike on the pool", async () => {
+    const r = composeRig();
+    await dep(r, "a:v", "");
+    await dep(r, "f:fn", "", "function");
+    for (const route of ["a:v", "f:fn"]) {
+      const list = await shown(r, route);
+      assert.deepEqual(list, [COMPOSE, HOST], route);
+      for (const id of list as string[]) assert.doesNotMatch(id, /@/, "no version in the id");
+    }
+  });
+
+  it("emits no grants and no world member, and defaultCapabilities gains no interfaces", async () => {
+    const r = composeRig();
+    await dep(r, "r:v", "compose=deny");
+    const e = (await entryFor(r, "r:v", "alice")) as Record<string, unknown>;
+    assert.equal(member(e, "grants"), undefined);
+    assert.equal(member(e, "world"), undefined);
+    const doc = (await (await discovery(r)).json()) as { service: Record<string, unknown> };
+    assert.equal(
+      (doc.service.defaultCapabilities as Record<string, unknown>).interfaces,
+      undefined,
+    );
+  });
+
+  it("replaces a stored interfaces and keeps the stored limits beside it", async () => {
+    const r = composeRig();
+    await putRaw(r, "r:v", {
+      declarations: {
+        kind: "action",
+        capabilities: { maxDurationSeconds: 5, interfaces: ["rest-act:plugin/identity", "x"] },
+      },
+      src: prog(["out", "x"]),
+    });
+    assert.deepEqual(await shown(r, "r:v"), [COMPOSE, HOST]);
+    const caps = member(await entryFor(r, "r:v", "alice"), "capabilities") as Record<
+      string,
+      unknown
+    >;
+    assert.equal(caps.maxDurationSeconds, 5);
+  });
+
+  // Negative: whatever a record written around the deploy says, the list never shows a grant the core does not
+  // honour (the predicate that lists compose is the one that refuses it).
+  for (const v of ["deny", "DENY", "allow", true]) {
+    it(`a stored grants.compose of ${JSON.stringify(v)} withholds compose from the list and from the call`, async () => {
+      const r = composeRig();
+      await put(r, "c:v", { src: prog(["out", "child"]) });
+      await putRaw(r, "p:v", {
+        declarations: {
+          kind: "action",
+          callGraph: [{ verb: "c:v", kind: "action" }],
+          grants: { compose: v },
+        },
+        src: prog(["call", "c:v"]),
+      });
+      assert.deepEqual(await shown(r, "p:v"), [HOST]);
+      assert.equal(member(await entryFor(r, "p:v", "alice"), "grants"), undefined);
+      await verbProblem(await post(r, "p:v"), 403, "forbidden");
+    });
+  }
+
+  it("no deploy parameter adds an interface or a world: both are unrecognized, 400, nothing stored", async () => {
+    const r = composeRig();
+    for (const q of ["interfaces=rest-act:plugin/request", "world=plugin", "grants=compose"]) {
+      await refusedDeploy(r, await dep(r, "r:v", q), 400, "invalid-input", q.split("=")[0] ?? q);
+    }
+  });
+
+  // The pool wrote this record (it has an edge); a core that cannot run a child must not list the grant, and the
+  // same record on a pool core does.
+  it("the record of a verb with an edge lists compose on a pool core and not where composition is unadvertised", async () => {
+    const record = {
+      declarations: { kind: "action", callGraph: [{ verb: "b:v", kind: "action" }] },
+      src: prog(["call", "b:v"]),
+    };
+    const pool = composeRig();
+    await putRaw(pool, "a:v", record);
+    assert.deepEqual(await shown(pool, "a:v"), [COMPOSE, HOST]);
+    for (const flags of [IN_PROCESS, { asyncImports: true }, { preempts: true }]) {
+      const r = composeRig({ flags });
+      await putRaw(r, "a:v", record);
+      assert.deepEqual(await shown(r, "a:v"), [HOST], JSON.stringify(flags));
+    }
+  });
+
+  it("lists nothing the runner only stands in for: no identity, object, event, llm or types", async () => {
+    const r = composeRig();
+    await dep(r, "r:v", "");
+    const list = await shown(r, "r:v");
+    assert.ok(Array.isArray(list), "the list exists");
+    assert.doesNotMatch(list.join(), /identity|object|event|llm|types/);
   });
 });

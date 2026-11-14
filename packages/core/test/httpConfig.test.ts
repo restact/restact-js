@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createCore, memoryStore } from "../src/index.ts";
-import { prog } from "./compose.helpers.ts";
+import { IN_PROCESS, prog } from "./compose.helpers.ts";
 import { entryFor, member, putCode } from "./deploy.helpers.ts";
 import { assertProblem, BASE, fakeProvider, stubRunner } from "./helpers.ts";
 import {
@@ -15,7 +15,7 @@ import {
   serviceOf,
   stored,
 } from "./http.helpers.ts";
-import { put, who } from "./invoke.helpers.ts";
+import { put, putRaw, who } from "./invoke.helpers.ts";
 
 const withFrames = (on = true) => Object.assign(stubRunner(), { httpFrames: on });
 const build = (httpVerbs: unknown, o: { httpFrames?: boolean; identityFields?: string[] } = {}) => {
@@ -468,4 +468,70 @@ describe("a stored HTTP verb in a core that does not advertise the token (H§htt
     await putRaw(r, "a:v", { declarations: { kind: "action", httpVerb }, src: prog(["out", "x"]) });
     assert.ok(await entryFor(r, "a:v", "alice"));
   });
+});
+
+// ADR 0011 section 10 and ADR 0010 section 7 (#52): an HTTP verb lists request and response in
+// capabilities.interfaces while the token is advertised; no other verb does.
+describe("capabilities.interfaces of an HTTP verb (ADR 0011 section 10, #52)", () => {
+  const HOST = "rest-act:plugin/host";
+  const COMPOSE = "rest-act:plugin/compose";
+  const REQUEST = "rest-act:plugin/request";
+  const RESPONSE = "rest-act:plugin/response";
+  const listed = async (r: ReturnType<typeof httpRig>, route: string) => {
+    const meta = (await (await r.call("GET", `/${route}/meta`, { as: "alice" })).json()) as Record<
+      string,
+      unknown
+    >;
+    const entry = await entryFor(r, route, "alice");
+    const caps = (o: Record<string, unknown> | undefined) =>
+      (member(o, "capabilities") as { interfaces?: unknown } | undefined)?.interfaces;
+    assert.deepEqual(caps(meta), caps(entry), "discovery and meta list one thing");
+    return caps(entry);
+  };
+
+  it("an HTTP verb lists request and response beside host and compose, sorted", async () => {
+    const r = httpRig();
+    assert.equal((await dep(r, "h:v", "http=true")).status, 201);
+    assert.deepEqual(await listed(r, "h:v"), [COMPOSE, HOST, REQUEST, RESPONSE]);
+  });
+
+  it("without composition it lists host, request and response", async () => {
+    const r = httpRig({ flags: IN_PROCESS });
+    await dep(r, "h:v", "http=true");
+    assert.deepEqual(await listed(r, "h:v"), [HOST, REQUEST, RESPONSE]);
+  });
+
+  it("a verb that is not an HTTP verb lists neither request nor response, with the token advertised", async () => {
+    const r = httpRig();
+    await dep(r, "p:v", "");
+    await dep(r, "q:v", "http=false");
+    assert.deepEqual(await listed(r, "p:v"), [COMPOSE, HOST]);
+    assert.deepEqual(await listed(r, "q:v"), [COMPOSE, HOST]);
+  });
+
+  // Negative: a record written around the deploy cannot buy the two interfaces for a verb the core does not serve as
+  // an HTTP verb, nor keep them once the token is gone.
+  it("a stored interfaces naming request and response is replaced for a verb that is not an HTTP verb", async () => {
+    const r = httpRig();
+    await putRaw(r, "p:v", {
+      declarations: { kind: "action", capabilities: { interfaces: [REQUEST, RESPONSE] } },
+      src: prog(["out", "x"]),
+    });
+    assert.deepEqual(await listed(r, "p:v"), [COMPOSE, HOST]);
+  });
+
+  for (const [name, o] of [
+    ["no httpVerbs option", { httpVerbs: null }],
+    ["a runner that does not report httpFrames", { httpFrames: false }],
+  ] as const) {
+    it(`a stored HTTP verb lists neither where the token is not advertised (${name})`, async () => {
+      const r = httpRig(o);
+      await putRaw(r, "h:v", {
+        declarations: { kind: "action", httpVerb: {} },
+        src: prog(["out", "x"]),
+      });
+      assert.ok(!((await serviceOf(r)).features as string[]).includes("verb-http-handler"));
+      assert.deepEqual(await listed(r, "h:v"), [COMPOSE, HOST]);
+    });
+  }
 });

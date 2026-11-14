@@ -68,7 +68,8 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
 - `core.fetch` receives `c.req.raw` unread, the Hono context as `host`, and the request target as `target`.
   `@hono/node-server` gives the target (its incoming `url`), so the core sees dot segments that URL parsing removes.
   Elsewhere the target is `null` and the core reads the `Request`'s own `url`. Deno and workerd hand that over
-  unparsed, so the core still refuses a dot segment there. Where the runtime parsed the URL first (Bun), the core
+  unparsed, so the core still refuses a dot segment there. The core also refuses a `\` in the path of whichever it
+  reads, with the same `400`. Where the runtime parsed the URL first (Bun), the core
   serves the path as the runtime normalized it.
 - `@hono/node-server` answers an empty `400` for a single malformed `Host`, and for a backslash in the request path
   (2.1.6 and later, GHSA-jpvv-r467-5p4w), before the adapter runs. A `Host` it lets
@@ -77,7 +78,7 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
 ## Runtimes
 
 The adapter has no `node:` import. It runs on Node through `@hono/node-server`, and on Deno, Bun and workerd, where
-the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies. Not there yet: an Express adapter (#67).
+the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies.
 
 ## Conformance run
 

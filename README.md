@@ -34,6 +34,7 @@ so the example runs from a checkout of this repository.
 - [`@restact/core`](packages/core) is the core profile as `fetch(Request)`: object data plane, deploy, discovery,
   invocation and composition.
 - [`@restact/hono`](packages/hono) mounts a core in a Hono app and runs the conformance job.
+- [`@restact/express`](packages/express) mounts a core in an Express 4 or 5 app on Node.
 
 ## Status
 
@@ -41,12 +42,11 @@ Private and pre-release. Nothing is published on npm, and the packages have no s
 
 What exists: the runner (Node in process and pool; Deno, Bun and workerd in process, each with a smoke test), the
 core on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship),
-the Hono adapter, and `pnpm conformance`, which runs restactd's `restact-conformance --profile core` against the
-core in CI. The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
+the Hono and Express adapters, and `pnpm conformance`, which runs restactd's `restact-conformance --profile core`
+against the core in CI. The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
 
 What is not there yet:
 
-- An Express adapter (#67).
 - Uploaded WebAssembly components (#27); `application/wasm` is `501`.
 - Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
   is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:

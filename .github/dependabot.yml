@@ -23,6 +23,9 @@ updates:
       semver-minor-days: 5
       semver-major-days: 7
     ignore:
+      # express-4 is a dev alias for Express 4.x, which the Express adapter tests alongside 5.x.
+      - dependency-name: "express-4"
+        update-types: ["version-update:semver-major"]
       # Held at the Node 22 major to match `engines`.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]

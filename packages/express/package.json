@@ -1,0 +1,33 @@
+{
+  "name": "@restact/express",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "node ../runner/scripts/ensure-gen.ts && tsc --noEmit",
+    "test": "tsc -p ../core/tsconfig.build.json && node ../runner/scripts/ensure-gen.ts && node --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@restact/core": "workspace:^",
+    "express": "^4.22.3 || ^5.3.0"
+  },
+  "devDependencies": {
+    "@restact/core": "workspace:*",
+    "@restact/runner": "workspace:*",
+    "@types/express": "5.0.6",
+    "express": "5.3.0",
+    "express-4": "npm:express@4.22.3"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  }
+}

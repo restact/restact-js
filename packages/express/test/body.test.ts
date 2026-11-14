@@ -264,17 +264,129 @@ for (const [name, ex] of MAJORS) {
       }
     });
 
-    it("a core.fetch rejection with no error middleware still answers within 2 s", {
+    // Express's finalhandler answers only once the request ends. The adapter never fakes that end, so a client
+    // still uploading past the discard bound gets a closed socket, not a 500 (Nathan, 2026-11-14).
+    const rejecting = (pre?: (app: express.Express) => void) => {
+      const app = ex();
+      pre?.(app);
+      app.use(BASE, restact({ fetch: () => Promise.reject(new Error("boom")) } as never));
+      return app;
+    };
+
+    it("a core.fetch rejection on a dripped upload closes the socket within 2 s", {
       timeout: 6000,
     }, async () => {
-      // Express's finalhandler waits for the request to end, so the adapter must not leave req paused.
-      const app = ex();
-      app.use(BASE, restact({ fetch: () => Promise.reject(new Error("boom")) } as never));
-      const s = await listen(app);
+      const s = await listen(rejecting());
       try {
         const r = await stall(s.port, `127.0.0.1:${s.port}`, true);
-        assert.ok(r.statusAt >= 0 && r.statusAt < 2000, `status ${r.status} at ${r.statusAt} ms`);
+        assert.ok(r.closeAt >= 0 && r.closeAt < 2000, `closed at ${r.closeAt} ms`);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("a core.fetch rejection on a fast 4 MiB upload is finalhandler's 500", async () => {
+      const s = await listen(rejecting());
+      try {
+        const r = await fetch(`${s.origin}${BASE}/.well-known/restact`, {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: new Uint8Array(4 * MIB),
+        });
         assert.equal(r.status, 500);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("an error handler reading a stalled body never sees it end as complete", {
+      timeout: 6000,
+    }, async () => {
+      let ended = false;
+      const app = rejecting();
+      app.use(
+        (_e: unknown, req: express.Request, res: express.Response, _n: express.NextFunction) => {
+          req.on("end", () => {
+            ended = true;
+          });
+          req.resume();
+          res.status(500).end();
+        },
+      );
+      const s = await listen(app);
+      try {
+        await stall(s.port, `127.0.0.1:${s.port}`, false);
+        assert.equal(ended, false);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("a request aborted before the adapter runs settles the core's body read", {
+      timeout: 6000,
+    }, async () => {
+      let settled: string | undefined;
+      const app = ex();
+      app.use((_q, _r, n) => setTimeout(n, 200));
+      app.use(
+        BASE,
+        restact({
+          fetch: (q: Request) =>
+            q.arrayBuffer().then(
+              () => {
+                settled = "resolved";
+                return new Response(null, { status: 204 });
+              },
+              () => {
+                settled = "rejected";
+                return new Response(null, { status: 400 });
+              },
+            ),
+        } as never),
+      );
+      const s = await listen(app);
+      try {
+        const sock = connect(s.port, "127.0.0.1", () => {
+          sock.write(
+            `POST ${BASE}/.well-known/restact HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\nabc`,
+          );
+          setTimeout(() => sock.destroy(), 20);
+        });
+        sock.on("error", () => {});
+        const t0 = Date.now();
+        while (!settled && Date.now() - t0 < 2000) await new Promise((r) => setTimeout(r, 20));
+        assert.equal(settled, "rejected");
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("a data listener mounted before the adapter keeps counting after the response", {
+      timeout: 6000,
+    }, async () => {
+      let n = 0;
+      const { s } = await setup((app) =>
+        app.use((req, _r, next) => {
+          req.on("data", (d: Buffer) => {
+            n += d.length;
+          });
+          next();
+        }),
+      );
+      try {
+        const sock = connect(s.port, "127.0.0.1", () => {
+          sock.write(
+            `POST ${BASE}/.well-known/restact HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Length: 116\r\n\r\n`,
+          );
+          sock.write(Buffer.alloc(16));
+        });
+        sock.on("error", () => {});
+        await new Promise<void>((r) => sock.once("data", () => r()));
+        sock.write(Buffer.alloc(100));
+        const t0 = Date.now();
+        while (n < 116 && Date.now() - t0 < 1000) await new Promise((r) => setTimeout(r, 20));
+        sock.destroy();
+        assert.equal(n, 116);
       } finally {
         await s.close();
       }

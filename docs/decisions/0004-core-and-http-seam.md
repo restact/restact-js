@@ -136,12 +136,11 @@ Request bodies:
 "Read" means `req.readableDidRead`: a stream that ended with nothing read is an empty body. The stream goes to the
 core wrapped so that the core's cancel (`415`, oversize) never destroys `req`, which would close the socket before
 the Problem is sent. On every exit, including the adapter's own `400` and an error passed to `next`, the adapter
-discards the rest of an unread body once the handler settles. The discard ends with the body; at 64 MiB or 500 ms,
-whichever comes first, it ends `req`, so that Express's final handler, which answers only once the request ends, can
-still send its `500`; Node then aborts the incomplete request and destroys the socket. So a client cannot hold the
-server reading an unbounded upload. The cost: middleware that reads `req` after the adapter, such as an error
-handler, sees a cut body end as if complete (`req.complete` stays `false`). Where Node already discards an unread body
-itself (no stream was built, as for the adapter's own `400`), only the 500 ms bound applies.
+removes its own listeners from `req` once the handler settles, passes an error to `next` first, then drains the rest of
+an unread body. At 64 MiB or 500 ms, whichever comes first, it destroys the socket, so a client cannot hold the server
+reading an unbounded upload. It never ends `req` by hand, so no reader of `req` sees a cut body as complete (Nathan,
+2026-11-14). The cost: Express's final handler answers only once the request ends, so a client still uploading when
+the bound is hit gets a closed connection instead of its `500`, as on `@hono/node-server`.
 
 A parsed body is refused, not re-serialised, because re-serialising loses what the core must check.
 `JSON.parse` keeps the last of two members with the same name, so a duplicate name, which I-JSON (RFC 7493)

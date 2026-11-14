@@ -53,16 +53,17 @@ must be above 12 MiB and above the core's `maxObjectBytes`, so the core's own `4
 gets body-parser's error, not Problem Details.
 
 `GET` and `HEAD` carry no body. When the core answers without reading the whole body (`415`, `413`, any refusal, or
-an error passed to `next`), the adapter discards the rest once the handler settles, up to 64 MiB or 500 ms. Past
-that it ends `req` and Node closes the socket. Middleware that reads `req` after the adapter then sees the cut body
-end as if complete; `req.complete` stays `false`.
+an error passed to `next`), the adapter drains the rest once the handler settles, up to 64 MiB or 500 ms. Past that
+it destroys the socket. Express's final handler answers an error only once the request ends, so a client still
+uploading at that point gets a closed connection instead of the `500`. Middleware before the adapter that listens
+for `data` keeps receiving the body.
 
 ## Host and target
 
 - The URL is the scheme, the `Host` field and `req.originalUrl`. The scheme is `https` when the socket is TLS.
   `req.protocol`, `req.host` and `X-Forwarded-*` are never read.
-- An absolute-form target (`GET http://host/path`) is the URL itself, matched case-insensitively. A target host that
-  differs from `Host` is the core's `403`.
+- An absolute-form target (`GET http://host/path`) is the URL itself, matched case-insensitively. The core checks
+  the target's host against `hosts`, not against the `Host` field, so a target host outside `hosts` is `403`.
 - The core gets `req.originalUrl` as `target`, so it sees dot segments and refuses them.
 - A request the adapter cannot turn into a `Request` gets `400` `invalid-input` before the principal provider runs:
   no `Host` (HTTP/1.0) or an empty one, a URL that does not parse, or a header value Fetch refuses. Unlike

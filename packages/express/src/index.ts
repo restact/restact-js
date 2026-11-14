@@ -19,15 +19,23 @@ export function restact(
   core: Core<ExpressRequest>,
 ): (req: ExpressRequest, res: ServerResponse, next: (err?: unknown) => void) => void {
   return (req, res, next) => {
-    handle(core, req, res)
-      .finally(() => {
-        if (!req.readableEnded && !req.destroyed) discard(req);
-      })
-      .catch(next);
+    const body = { detach: () => {} };
+    const settle = (err?: unknown) => {
+      // The wrapper's listener pauses req, so it goes first: finalhandler and the discard both need req flowing.
+      body.detach();
+      if (err !== undefined) next(err);
+      if (!req.readableEnded && !req.destroyed) discard(req);
+    };
+    handle(core, req, res, body).then(() => settle(), settle);
   };
 }
 
-async function handle(core: Core<ExpressRequest>, req: ExpressRequest, res: ServerResponse) {
+async function handle(
+  core: Core<ExpressRequest>,
+  req: ExpressRequest,
+  res: ServerResponse,
+  wrapped: { detach: () => void },
+) {
   const target = req.originalUrl;
   // Scheme and Host come from the socket and the Host field only, never req.host or X-Forwarded-*, so no
   // forwarding field steers the core's hosts check or its links.
@@ -56,7 +64,7 @@ async function handle(core: Core<ExpressRequest>, req: ExpressRequest, res: Serv
     if (buf ? enc && enc !== "identity" : req.readableDidRead) {
       return write(res, problem(500, "internal", {}, { detail: SETUP }));
     }
-    body = (buf as Uint8Array<ArrayBuffer> | undefined) ?? stream(req);
+    body = (buf as Uint8Array<ArrayBuffer> | undefined) ?? stream(req, wrapped);
   }
 
   let request: Request;
@@ -77,25 +85,24 @@ async function handle(core: Core<ExpressRequest>, req: ExpressRequest, res: Serv
   await write(res, response);
 }
 
-// On every exit the rest of an unread body is discarded after the response, so a client that stops uploading on an
-// early answer (415, 413) still gets it. Capped, so it cannot hold the server reading an unbounded upload.
+// Once the handler settles, the rest of an unread body is drained, so a client that stops uploading on an early
+// answer (415, 413) still gets it. Bounded: past 64 MiB or 500 ms the socket is destroyed, never req ended by hand,
+// so no reader of req sees a cut body as complete (Nathan, 2026-11-14).
 const DISCARD_MS = 500;
 const DISCARD_BYTES = 64 * 1024 * 1024;
 
 function discard(req: IncomingMessage): void {
-  // Drops the wrapper's own data listener, as Node's _dump does; discard then counts and drains.
-  req.removeAllListeners("data");
+  req.resume();
+  // The parser has the whole body; what is left is buffered and drains at once.
+  if (req.complete) return;
   let n = 0;
   const stop = () => {
     clearTimeout(timer);
-    req.off("data", count).off("end", stop).off("error", stop);
+    req.off("data", count).off("end", stop).off("close", stop);
   };
   const cut = () => {
     stop();
-    // Ending req lets finalhandler (no error middleware) answer; Node then aborts the incomplete request and
-    // destroys the socket. destroySoon covers a req that something paused, which never emits end.
-    req.push(null);
-    setImmediate(() => req.socket.destroySoon());
+    req.socket.destroy();
   };
   const count = (d: Uint8Array) => {
     n += d.length;
@@ -103,12 +110,12 @@ function discard(req: IncomingMessage): void {
   };
   const timer = setTimeout(cut, DISCARD_MS);
   timer.unref();
-  req.on("data", count).on("end", stop).on("error", stop).resume();
+  req.on("data", count).on("end", stop).on("close", stop);
 }
 
 // A cancel (the core's 415 and oversize paths) must not destroy req: that would close the socket before the
-// Problem is sent. The rest of the body is discarded instead.
-function stream(req: IncomingMessage): ReadableStream<Uint8Array> {
+// Problem is sent. The rest of the body is discarded instead. `detach` removes only this wrapper's listeners.
+function stream(req: IncomingMessage, wrapped: { detach: () => void }): ReadableStream<Uint8Array> {
   let open = true;
   const done = (f: () => void) => {
     if (!open) return;
@@ -119,15 +126,22 @@ function stream(req: IncomingMessage): ReadableStream<Uint8Array> {
     start(c) {
       // A parser that skipped an empty body can leave the stream ended before any listener is attached.
       if (req.readableEnded) return done(() => c.close());
-      req.pause();
-      req.on("data", (d: Uint8Array) => {
+      // A request aborted while earlier middleware waited emits nothing more.
+      if (req.destroyed) return done(() => c.error(req.errored ?? new Error("request closed")));
+      const data = (d: Uint8Array) => {
         if (!open) return;
         c.enqueue(d);
         if ((c.desiredSize ?? 1) <= 0) req.pause();
-      });
-      req.on("end", () => done(() => c.close()));
-      req.on("error", (e) => done(() => c.error(e)));
-      req.on("close", () => done(() => c.error(new Error("request closed"))));
+      };
+      const end = () => done(() => c.close());
+      const error = (e: Error) => done(() => c.error(e));
+      const close = () => done(() => c.error(new Error("request closed")));
+      req.pause();
+      req.on("data", data).on("end", end).on("error", error).on("close", close);
+      wrapped.detach = () => {
+        req.off("data", data).off("end", end).off("error", error).off("close", close);
+        done(() => c.error(new Error("request body detached")));
+      };
     },
     pull: () => void req.resume(),
     cancel() {
@@ -143,15 +157,8 @@ async function write(res: ServerResponse, response: Response): Promise<void> {
   // setHeaders replaces same-named fields, so host middleware cannot weaken the core's Cache-Control or CSP, and
   // keeps each Set-Cookie line. Vary is the union, so a cache keeps the Vary: Origin that cors sets.
   res.setHeaders(response.headers);
-  if (vary) {
-    const all = [[vary].flat().join(","), response.headers.get("vary") ?? ""].join(",").split(",");
-    const seen = new Set<string>();
-    const union = all.map((v) => v.trim());
-    res.setHeader(
-      "vary",
-      union.filter((v) => v && !seen.has(v.toLowerCase()) && seen.add(v.toLowerCase())).join(", "),
-    );
-  }
+  // Express's res.vary appends without duplicates, case-insensitively.
+  if (vary) (res as ServerResponse & { vary(f: string): void }).vary([vary].flat().join(", "));
   // Never res.send: its ETag and freshness check would answer 304 where the core must not (ADR 0011).
   if (!response.body) return void res.end();
   try {

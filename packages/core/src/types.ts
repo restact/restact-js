@@ -125,7 +125,7 @@ export type CoreOptions<H = unknown> = {
 };
 export interface Core<H = unknown> {
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a
-  // parsed Request. Required, so every caller decides: a parsed Request has lost its dot segments.
+  // parsed Request. Required, so every caller decides: a parsed Request has lost its dot segments and any `\`.
   fetch(request: Request, host: H, target: string | null): Promise<Response>;
   // Runs a verb as `principal`, with the authority HTTP gives it (ADR 0009). `route` is `a/b:v` or `:v`, undecoded.
   // `onLog` replaces the core's `log` for this call.

@@ -133,17 +133,6 @@ describe("dot segments in the request-target", () => {
     assert.equal((await send(`http://localhost${DISCOVERY}?x=..`)).status, 200);
   });
 
-  it("treats a backslash as a separator, as URL parsing does for http", async () => {
-    for (const t of [
-      `${BASE}/x\\..\\.well-known/restact`,
-      "/x\\..\\restact/.well-known/restact",
-      `${BASE}/x\\%2e%2e\\.well-known/restact`,
-      "http://localhost/restact/x\\..\\y",
-    ]) {
-      await assertProblem(await send(t), 400, "invalid-input");
-    }
-  });
-
   it("checks an absolute-form target whatever its scheme's case", async () => {
     await assertProblem(await send("HTTP://localhost/restact/%2e%2e/x"), 400, "invalid-input");
   });

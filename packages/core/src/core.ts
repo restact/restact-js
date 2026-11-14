@@ -275,8 +275,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (!url) return problem(400, "invalid-input");
       // Before the target, base path or provider: a rebinding page presents a name we do not own.
       if (hosts && !hosts.has(url.hostname)) return problem(403, "forbidden");
-      // A parsed request.url has no dot segments left, so the raw target shows them (§grammar). Without one the
-      // core reads request.url, which Deno and workerd hand over as received (ADR 0004).
+      // A parsed request.url has lost its dot segments and turned `\` into `/`, so the raw target shows them
+      // (§grammar). Without one the core reads request.url, which Deno and workerd hand over as received (ADR 0004).
       if (target !== null && typeof target !== "string") return problem(500, "internal");
       if (pathRewritten(target ?? request.url)) return problem(400, "invalid-input");
       if (base !== "" && url.pathname !== base && !url.pathname.startsWith(`${base}/`)) {

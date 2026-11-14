@@ -522,7 +522,8 @@ describe("capabilities.interfaces of an HTTP verb (ADR 0011 section 10, #52)", (
 
   for (const [name, o] of [
     ["no httpVerbs option", { httpVerbs: null }],
-    ["a runner that does not report httpFrames", { httpFrames: false }],
+    // createCore refuses httpVerbs with such a runner (N5), so it runs without the option.
+    ["a runner that does not report httpFrames", { httpVerbs: null, httpFrames: false }],
   ] as const) {
     it(`a stored HTTP verb lists neither where the token is not advertised (${name})`, async () => {
       const r = httpRig(o);
@@ -531,7 +532,14 @@ describe("capabilities.interfaces of an HTTP verb (ADR 0011 section 10, #52)", (
         src: prog(["out", "x"]),
       });
       assert.ok(!((await serviceOf(r)).features as string[]).includes("verb-http-handler"));
-      assert.deepEqual(await listed(r, "h:v"), [COMPOSE, HOST]);
+      // Discovery leaves the verb out where the token is not advertised (H§http-features), so only meta shows it.
+      assert.equal(await entryFor(r, "h:v", "alice"), undefined);
+      const meta = (await (await r.call("GET", "/h:v/meta", { as: "alice" })).json()) as Record<
+        string,
+        unknown
+      >;
+      const caps = member(meta, "capabilities") as { interfaces?: unknown } | undefined;
+      assert.deepEqual(caps?.interfaces, [COMPOSE, HOST]);
     });
   }
 });

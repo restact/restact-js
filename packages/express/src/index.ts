@@ -87,7 +87,7 @@ async function handle(
 
 // Once the handler settles, the rest of an unread body is drained, so a client that stops uploading on an early
 // answer (415, 413) still gets it. Bounded: past 64 MiB or 500 ms the socket is destroyed, never req ended by hand,
-// so no reader of req sees a cut body as complete (Nathan, 2026-11-14).
+// so no reader of req sees a cut body as complete.
 const DISCARD_MS = 500;
 const DISCARD_BYTES = 64 * 1024 * 1024;
 
@@ -122,33 +122,37 @@ function stream(req: IncomingMessage, wrapped: { detach: () => void }): Readable
     open = false;
     f();
   };
-  return new ReadableStream<Uint8Array>({
-    start(c) {
-      // A parser that skipped an empty body can leave the stream ended before any listener is attached.
-      if (req.readableEnded) return done(() => c.close());
-      // A request aborted while earlier middleware waited emits nothing more.
-      if (req.destroyed) return done(() => c.error(req.errored ?? new Error("request closed")));
-      const data = (d: Uint8Array) => {
-        if (!open) return;
-        c.enqueue(d);
-        if ((c.desiredSize ?? 1) <= 0) req.pause();
-      };
-      const end = () => done(() => c.close());
-      const error = (e: Error) => done(() => c.error(e));
-      const close = () => done(() => c.error(new Error("request closed")));
-      req.pause();
-      req.on("data", data).on("end", end).on("error", error).on("close", close);
-      wrapped.detach = () => {
-        req.off("data", data).off("end", end).off("error", error).off("close", close);
-        done(() => c.error(new Error("request body detached")));
-      };
+  return new ReadableStream<Uint8Array>(
+    {
+      start(c) {
+        // A parser that skipped an empty body can leave the stream ended before any listener is attached.
+        if (req.readableEnded) return done(() => c.close());
+        // A request aborted while earlier middleware waited emits nothing more.
+        if (req.destroyed) return done(() => c.error(req.errored ?? new Error("request closed")));
+        const data = (d: Uint8Array) => {
+          if (!open) return;
+          c.enqueue(d);
+          if ((c.desiredSize ?? 1) <= 0) req.pause();
+        };
+        const end = () => done(() => c.close());
+        const error = (e: Error) => done(() => c.error(e));
+        const close = () => done(() => c.error(new Error("request closed")));
+        req.pause();
+        req.on("data", data).on("end", end).on("error", error).on("close", close);
+        wrapped.detach = () => {
+          req.off("data", data).off("end", end).off("error", error).off("close", close);
+          done(() => c.error(new Error("request body detached")));
+        };
+      },
+      pull: () => void req.resume(),
+      cancel() {
+        open = false;
+        req.resume();
+      },
     },
-    pull: () => void req.resume(),
-    cancel() {
-      open = false;
-      req.resume();
-    },
-  });
+    // Pulls only when the core reads, so a body the core never read reaches the next handler whole.
+    { highWaterMark: 0 },
+  );
 }
 
 async function write(res: ServerResponse, response: Response): Promise<void> {

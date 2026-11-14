@@ -322,6 +322,51 @@ for (const [name, ex] of MAJORS) {
       }
     });
 
+    it("an error handler after a delayed rejection reads the whole chunked body", {
+      timeout: 6000,
+    }, async () => {
+      let read = -1;
+      const app = ex();
+      app.use(
+        BASE,
+        restact({
+          fetch: () => new Promise((_, rej) => setTimeout(() => rej(new Error("boom")), 50)),
+        } as never),
+      );
+      app.use(
+        (_e: unknown, req: express.Request, res: express.Response, _n: express.NextFunction) => {
+          let n = 0;
+          req.on("data", (d: Buffer) => {
+            n += d.length;
+          });
+          req.on("end", () => {
+            read = n;
+            res.status(500).end();
+          });
+        },
+      );
+      const s = await listen(app);
+      try {
+        const body = new ReadableStream({
+          async start(c) {
+            c.enqueue(new Uint8Array(10));
+            await new Promise((r) => setTimeout(r, 20));
+            c.enqueue(new Uint8Array(10));
+            c.close();
+          },
+        });
+        const r = await fetch(`${s.origin}${BASE}/.well-known/restact`, {
+          method: "POST",
+          body,
+          duplex: "half",
+        } as RequestInit);
+        assert.equal(r.status, 500);
+        assert.equal(read, 20);
+      } finally {
+        await s.close();
+      }
+    });
+
     it("a request aborted before the adapter runs settles the core's body read", {
       timeout: 6000,
     }, async () => {

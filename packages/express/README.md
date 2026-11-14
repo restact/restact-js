@@ -52,11 +52,11 @@ app.use("/restact", express.raw({ type: () => true, inflate: false, limit: "16mb
 must be above 12 MiB and above the core's `maxObjectBytes`, so the core's own `413` answers. A body over that `limit`
 gets body-parser's error, not Problem Details.
 
-`GET` and `HEAD` carry no body. When the core answers without reading the whole body (`415`, `413`, any refusal, or
-an error passed to `next`), the adapter drains the rest once the handler settles, up to 64 MiB or 500 ms. Past that
-it destroys the socket. Express's final handler answers an error only once the request ends, so a client still
-uploading at that point gets a closed connection instead of the `500`. Middleware before the adapter that listens
-for `data` keeps receiving the body.
+`GET`, `HEAD` and `TRACE` carry no body. When the core answers without reading the whole body (`415`, `413`, any
+refusal, or an error passed to `next`), the adapter drains the rest once the handler settles, up to 64 MiB or 500 ms.
+Past that it destroys the socket. Express's final handler answers an error only once the request ends, so a client still
+uploading at that point gets a closed connection instead of the `500`. An error handler that reads or waits on the body
+works within the same bound. Middleware before the adapter that listens for `data` keeps receiving the body.
 
 ## Host and target
 

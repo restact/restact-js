@@ -140,7 +140,8 @@ removes its own listeners from `req` once the handler settles, passes an error t
 an unread body. At 64 MiB or 500 ms, whichever comes first, it destroys the socket, so a client cannot hold the server
 reading an unbounded upload. It never ends `req` by hand, so no reader of `req` sees a cut body as complete (Nathan,
 2026-11-14). The cost: Express's final handler answers only once the request ends, so a client still uploading when
-the bound is hit gets a closed connection instead of its `500`, as on `@hono/node-server`.
+the bound is hit gets a closed connection instead of its `500`, as on `@hono/node-server`; an app error handler that
+reads or waits on the body has the same bound.
 
 A parsed body is refused, not re-serialised, because re-serialising loses what the core must check.
 `JSON.parse` keeps the last of two members with the same name, so a duplicate name, which I-JSON (RFC 7493)

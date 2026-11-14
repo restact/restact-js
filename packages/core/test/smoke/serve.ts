@@ -1,0 +1,26 @@
+// The core as a user builds it on a runtime: memory stores and the real in-process runner. No node: imports, it
+// runs inside workerd. No verb is invoked, so no wasm loads (the runner smoke owns that layer).
+import { createRunner } from "../../../runner/src/index.ts";
+import { createCore, memoryStore } from "../../src/index.ts";
+
+export function handler(wasm?: { modules: Record<string, WebAssembly.Module> }) {
+  const m = memoryStore();
+  const core = createCore({
+    basePath: "/restact",
+    runner: createRunner(wasm ? { wasm } : {}),
+    objects: m.objects,
+    verbs: m.verbs,
+    artifacts: m.artifacts,
+    principal: {
+      configured: false,
+      identityFields: [],
+      challenge: 'Bearer realm="restact"',
+      authenticate: () =>
+        Promise.resolve({
+          principal: { sub: null, roles: [], groups: [], scopes: [], claims: new Map() },
+        }),
+    },
+  });
+  // Target null: the runtime's server has already parsed the URL, which is what the checks observe (ADR 0004).
+  return (req: Request) => core.fetch(req, {}, null);
+}

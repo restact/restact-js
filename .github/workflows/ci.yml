@@ -49,8 +49,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
-      # The in-process runner on the runtimes the tests above do not cover (#11): one validate, one invoke and a
-      # stack-overflow verb each. Steps in this job, not a job of their own, for the billing reason in ADR 0001.
+      # The runtimes the tests above do not cover: the in-process runner (#11: one validate, one invoke and a
+      # stack-overflow verb) and core.fetch behind each real server (#95: discovery, dot segments, `\`, no Host). Steps in this job, not a job of their own, for the billing reason in ADR 0001.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: 2.9.7 # matches mise.toml
@@ -58,12 +58,12 @@ jobs:
         with:
           bun-version: 1.4.4 # matches mise.toml
           no-cache: true
-      - run: pnpm --filter @restact/runner smoke:deno
+      - run: pnpm -r smoke:deno
         timeout-minutes: 3
       # Bun's expected failure (#80) is encoded in the smoke itself; it goes red if that changes.
-      - run: pnpm --filter @restact/runner smoke:bun
+      - run: pnpm -r smoke:bun
         timeout-minutes: 3
-      - run: pnpm --filter @restact/runner smoke:workerd
+      - run: pnpm -r smoke:workerd
         timeout-minutes: 3
       # Same build under Node 24 (ADR 0001); engine behaviour differs between majors.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

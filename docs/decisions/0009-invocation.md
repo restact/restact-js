@@ -237,7 +237,7 @@ authority.
 The design holds on the Node pool and on the in-process driver (Node without the pool, Deno, Bun, workerd). The
 differences are the runner's (ADR 0003): only the pool ends a pure loop at the deadline. The content detection of
 section 2 reads `Content-Length` and `Transfer-Encoding`, which every Fetch runtime keeps as request header fields.
-Only Node is tested; #11 tracks the others.
+Node runs the full suite; Deno, Bun and workerd run a smoke.
 
 ## Alternatives considered
 

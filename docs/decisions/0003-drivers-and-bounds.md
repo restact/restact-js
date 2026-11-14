@@ -107,7 +107,7 @@ Node's `resourceLimits` cap V8's heap, not wasm memory, so memory outside the he
 the cap misses typed arrays.
 
 On workerd, `performance.now()` and `Date.now()` are frozen during synchronous execution, so the in-process
-deadline does not fire there; the platform CPU limit is the bound (tracked in #11).
+deadline does not fire there; the platform CPU limit is the bound (see the runner README).
 
 ## Failure and shutdown
 

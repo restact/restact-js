@@ -1,0 +1,19 @@
+// bun test/smoke/bun.ts
+// JavaScriptCore reports a guest stack overflow as a wasm trap, not memory-limit (#80). That one failure is
+// expected: exit 0 only when it is the sole failure, so CI also goes red when it starts passing. Drop the
+// exemption with the #80 fix.
+import { createRunner } from "../../src/index.ts";
+import { smoke } from "./checks.ts";
+
+const r = createRunner();
+const log = await smoke(r);
+r.close();
+console.log(log.join("\n"));
+const fails = log.filter((l) => l.startsWith("FAIL"));
+const known =
+  fails.length === 1 &&
+  fails[0]?.startsWith("FAIL stack overflow") &&
+  fails[0].includes('"code":"trap"');
+if (!known)
+  console.error("expected exactly one failure: the stack overflow check resolving trap (#80)");
+process.exit(known ? 0 : 1);

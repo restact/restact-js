@@ -205,8 +205,8 @@ target never reaches a log unencoded (`logSafe`) and never appears in a refusal'
 ## Runtimes
 
 The Node pool advertises composition. The in-process driver on Node, Deno, Bun and workerd does not, and answers a
-compose call `403` or `501` as in section 6. No Dynamic Workers driver exists; one would need `preempts`. Only Node is
-tested (#11).
+compose call `403` or `501` as in section 6. No Dynamic Workers driver exists; one would need `preempts`. Node runs
+the full suite; Deno, Bun and workerd run a smoke.
 
 ## Alternatives considered
 

@@ -17,12 +17,13 @@ import {
 } from "./http.helpers.ts";
 import { put, putRaw, who } from "./invoke.helpers.ts";
 
-const withFrames = (on = true) => Object.assign(stubRunner(), { httpFrames: on });
+const withFrames = (on = true) => Object.assign(stubRunner(), { httpFrames: on, preempts: true });
 const build = (httpVerbs: unknown, o: { httpFrames?: boolean; identityFields?: string[] } = {}) => {
   const m = memoryStore();
   return createCore({
     basePath: BASE,
     runner: withFrames(o.httpFrames ?? true),
+    etagKey: "k".repeat(32),
     objects: m.objects,
     verbs: m.verbs,
     artifacts: m.artifacts,

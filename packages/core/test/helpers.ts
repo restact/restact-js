@@ -39,6 +39,7 @@ export function makeCore(over: Partial<CoreOptions> = {}): Core {
   return createCore({
     basePath: BASE,
     runner: Object.assign(stubRunner(), { preempts: true }),
+    etagKey: "helpers-key-padded-to-32-bytes-or-more",
     objects: m.objects,
     verbs: m.verbs,
     artifacts: m.artifacts,

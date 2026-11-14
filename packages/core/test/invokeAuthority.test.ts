@@ -271,6 +271,8 @@ describe("createCore refuses a runner without an invoke function", () => {
     });
   }
   it("a runner with invoke is accepted", () => {
-    assert.doesNotThrow(() => makeCore({ runner: { invoke: () => Promise.resolve(outOk("")) } }));
+    assert.doesNotThrow(() =>
+      makeCore({ runner: { preempts: true, invoke: () => Promise.resolve(outOk("")) } }),
+    );
   });
 });

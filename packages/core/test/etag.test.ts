@@ -110,8 +110,14 @@ describe("entity tag stability", () => {
 
   it("differs between two cores with no etagKey (random key per core)", async () => {
     const shared = memoryStore().objects;
-    const a = rig({ objects: () => shared });
-    const b = rig({ objects: () => shared });
+    const warn = mock.method(console, "warn", () => {});
+    const a = rig({ noEtagKey: true, objects: () => shared });
+    const b = rig({ noEtagKey: true, objects: () => shared });
+    // Asserted so a reworded warning fails here rather than leaving the capture vacuous.
+    assert.equal(
+      warn.mock.calls.filter((c) => /no etagKey/.test(String(c.arguments[0]))).length,
+      2,
+    );
     await seed(shared, PATH, { owner: "alice", members, policy });
     const ta = await tagNow(a);
     assert.equal(ta, await tagNow(a), "stable within a core");
@@ -271,7 +277,7 @@ describe("entity tag key import failure", () => {
       if (n++ === 0) throw new Error("no randomness outside a request");
       return real(a);
     });
-    const r = rig();
+    const r = rig({ noEtagKey: true });
     assert.equal(rnd.mock.callCount(), 0);
     await seed(r.inner, PATH, { owner: "alice", members, policy });
     assert.equal((await r.call("GET", PATH, { as: "alice" })).status, 503);

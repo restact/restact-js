@@ -155,7 +155,7 @@ describe("createCore construction", () => {
         { delete: undefined },
       ]) {
         const w = warnings(stubRunner(), over);
-        assert.ok(!w.some((l) => /preempt/.test(l)), JSON.stringify(over));
+        assert.ok(!w.some((l) => /preempt/.test(l)), `preempt warning for ${Object.keys(over)[0]}`);
       }
     });
 

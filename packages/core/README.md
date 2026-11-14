@@ -2,7 +2,8 @@
 
 The REST:ACT core profile as a function from a Fetch `Request` to a `Response`. The package imports nothing from
 `node:`, so it loads on Node, Deno, Bun and workerd; the Hono and Express adapters only convert requests and mount
-the core. Private and pre-release. The wasm runner (#27) is not there yet.
+the core. CI runs `core.fetch` behind Deno.serve, Bun.serve and workerd (`test/smoke`, #95). Private and
+pre-release. The wasm runner (#27) is not there yet.
 Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the seam),
 [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 [ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals),
@@ -79,8 +80,9 @@ pass `null` where the runtime has no target. The core answers `400` (`invalid-in
 `null` the `Request`'s own `url`, has a `.` or `..` segment, literal or percent-encoded, or a `\`, right after the
 `hosts` check. A `\` is not a `pchar`, but URL parsing turns it into `/` for `http` and `https`. Tab, CR and LF are
 removed first, as URL parsing does. On Node the target is `req.originalUrl` (Express) or the incoming request's `url`.
-Deno and workerd hand over `url` as received, so `null` still catches a dot segment there; where the runtime parsed it
-(Bun), the core serves the path as the runtime normalized it. A proxy or router in front of such a runtime that admits, refuses or routes requests by
+Deno and workerd hand over `url` as received, so `null` still catches a dot segment and a `\` there; where the runtime
+parsed it (Bun), the core serves the path as the runtime normalized it. The smokes assert this: `..` and `\` get
+`400` on Deno and workerd and `200` on Bun, where Bun normalizes before the core sees the URL. A proxy or router in front of such a runtime that admits, refuses or routes requests by
 path should decide on the normalized path, or refuse a `.` or `..` segment (literal or percent-encoded) and a `\`, or
 it can admit one path while the core serves another (draft §security, "Paths a platform normalizes").
 
@@ -156,8 +158,7 @@ gives each isolate its own tags; set `etagKey` there.
 `preempts: true`: an uploaded verb could then run to the tick cap. Run untrusted verbs on the Node pool
 (`createPool`), or make the verb store read-only.
 
-`maxObjectBytes` (default 1 MiB) caps a request body; larger is
-`413` (`object-too-large`).
+`maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.

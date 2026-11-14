@@ -45,7 +45,8 @@ neither a string nor `null` is a `500`. An adapter on Node passes the target it 
 incoming `url` on `@hono/node-server`), and the Hono adapter only while that target names the request it serves, so a
 re-dispatch or a binding named `incoming` cannot stand in. With no target (`null`) the core looks for dot segments, or a
 `\`, in the `Request`'s own `url` (Nathan, 2026-11-12; the `\`, 2026-11-14). Deno and workerd hand that over as
-received, dot segments included, so the core refuses them there too. Where the runtime parsed it first (Node's
+received, dot segments included, so the core refuses them there too; the smokes on Deno, Bun and workerd
+assert it (#95). Where the runtime parsed it first (Node's
 `Request`, Bun 1.4) it has none left, and the core serves the path as the platform normalized it, which §grammar exempts
 (stackumi/restact#115).
 
@@ -85,8 +86,8 @@ and Bun 1.4 join the lines while their URL takes the first, Express joins them b
 `req.rawHeaders`, and Deno 2.9 refuses them itself. A request with no `Host` field passes to the URL checks:
 HTTP/2 carries the authority in `:authority`, which `@hono/node-server` and Deno put in the URL and leave out of
 the header fields; HTTP/1.0 may omit `Host`; and a `Request` built in code, such as Hono's `app.request()`, has
-none. Node's parser (`requireHostHeader`) and Bun refuse an HTTP/1.1 request without `Host` with an empty `400`
-before any adapter runs; Deno does not (Consequences). Express has no URL to build a `Request` from when `Host`
+none. Node's parser (`requireHostHeader`), Bun and workerd refuse an HTTP/1.1 request without `Host` with a `400`
+before any adapter or handler runs; Deno does not (Consequences). Express has no URL to build a `Request` from when `Host`
 is missing or gives a URL that does not parse, and answers those with the same `400` itself (#67). This is HTTP
 message validation and holds no REST:ACT rule. The `hosts` check reads the URL, never the `Host` field (ADR 0006).
 
@@ -210,7 +211,7 @@ change an authorization decision. A caller gains nothing beyond its own authorit
 - Host middleware that runs after the adapter can replace the headers the core sets on verb output
   (§security "Verb output on the server's origin"); #26 tracks checking that on both frameworks.
 - Deno 2.9.7 and 2.9.8 serve an HTTP/1.1 request without `Host` as `http://localhost:<port>`, which the default `hosts`
-  accept (#56, Nathan, 2026-11-13). A `hosts` list without the loopback names refuses it `403`.
+  accept (#56, Nathan, 2026-11-13). The core's Deno smoke pins it (#95). A `hosts` list without the loopback names refuses it `403`.
 
 Revisit when:
 

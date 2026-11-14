@@ -202,7 +202,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   const verbsWritable =
     opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
-  // A verb upload can run an unbounded loop; only a preempting runner bounds it by wall clock.
+  // An uploaded verb can run to the tick cap; only a preempting runner bounds it by wall clock.
   if (verbsWritable && opts.runner.preempts !== true) {
     console.warn(
       "restact: the verb store is writable and the runner cannot preempt a running verb; " +

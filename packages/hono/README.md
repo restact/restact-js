@@ -78,7 +78,7 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
 ## Runtimes
 
 The adapter has no `node:` import. It runs on Node through `@hono/node-server`, and on Deno, Bun and workerd, where
-the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies. Not there yet: an Express adapter (#67).
+the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies.
 
 ## Conformance run
 

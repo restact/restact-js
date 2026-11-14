@@ -61,6 +61,19 @@ The Express `Request`:
   one URL on both frameworks.
 - The header fields come from `req.rawHeaders`, so a repeated field reaches the core joined with `, ` as Fetch
   joins it. Node's `req.headers` keeps only the first of two `Authorization` fields.
+- The adapter answers `400` (`invalid-input`) before `core.fetch`, so the principal provider never sees the
+  request, when it cannot build a `Request`: no `Host` field or an empty one on an origin-form target (HTTP/1.0;
+  `http://` plus nothing plus `/restact/x` would parse with host `restact`), a scheme, `Host` and target that do
+  not parse, an absolute-form target that does not parse, a target that is neither origin-form nor absolute-form,
+  and a field value Fetch's `Headers` refuses. The body is the core's `problem(400, "invalid-input")`, exported
+  from `@restact/core`, so adapters share one shape (Nathan, 2026-11-13).
+- The absolute-form scheme is matched case-insensitively (RFC 3986 §3.1), which Express routes too;
+  `@hono/node-server` matches lower case only. The target passed to the core is `req.originalUrl`, verbatim.
+- `TRACE`: undici's `Request` refuses it, so the adapter builds a `GET` with an own `method` property that returns
+  `TRACE`, as `@hono/node-server` 2.1.6 does, and the core answers `405` (Nathan, 2026-11-13).
+- The response is written with `res.statusCode`, `res.setHeaders` and a piped body, never `res.send`, whose `ETag`
+  and freshness check would answer `304` where the core must not (ADR 0011 §11). `Vary` is the union of the core's
+  value and any already on `res`; other same-named fields are replaced.
 
 `core.fetch` refuses with `400` (`invalid-input`) a request whose `Host` field value is not one `uri-host [ ":"
 port ]`, whichever form the target takes, as RFC 9112 §3.2 requires, before it parses the URL, checks `hosts` or
@@ -108,17 +121,27 @@ Request bodies:
   `req.rawBody`, which a host that parses bodies and keeps the raw bytes leaves there (Medusa's
   `preserveRawBody`), since those are the bytes the caller sent, but only when the request has no
   `Content-Encoding` (the verify hook of a body parser sees the decoded bytes, not the bytes sent; with one, the
-  request is the `500` setup error below, as for a parsed body); else the request stream, when nothing has read
-  it; else `500` (`internal`, §errors) with a detail naming the fix: mount the adapter before
-  the host's body parsers, or mount `express.raw()` on the base. The last case covers a parsed body (an object
-  from `express.json()` or `express.urlencoded()`, a string from `express.text()`) and a stream that something
-  read without leaving a `Buffer`. A consumed stream is never read as an empty body. The request did not cause
-  the failure; the host's setup did.
+  request is the `500` setup error below, as for a parsed body); the same condition applies to a `req.body` Buffer;
+  else the request stream, when nothing has read it; else `500` (`internal`, §errors) with a detail naming the
+  fix: mount the adapter before the host's body parsers, or mount `express.raw()` on the base. The last case
+  covers a parsed body (an object from `express.json()` or `express.urlencoded()`, a string from `express.text()`)
+  and a stream that something read without leaving a `Buffer`. A consumed stream is never read as an
+  empty body. The request did not cause the failure; the host's setup did.
 - `express.raw()` on the base needs `type: () => true`, so it reads every body whatever its `Content-Type`; a
   `limit` above the core's largest request cap, so that cap answers with Problem Details; and
   `inflate: false`, so the core gets the bytes the caller sent, as on Hono. A body over that `limit`, or one
   with a `Content-Encoding` (which body-parser then refuses itself), still gets Express's own error, not
   Problem Details. Mounting the adapter before the parsers is the fix the Express README leads with.
+
+"Read" means `req.readableDidRead`: a stream that ended with nothing read is an empty body. The stream goes to the
+core wrapped so that the core's cancel (`415`, oversize) never destroys `req`, which would close the socket before
+the Problem is sent. On every exit, including the adapter's own `400` and an error passed to `next`, the adapter
+removes its own listeners from `req` once the handler settles, passes an error to `next` first, then drains the rest of
+an unread body. At 64 MiB or 500 ms, whichever comes first, it destroys the socket, so a client cannot hold the server
+reading an unbounded upload. It never ends `req` by hand, so no reader of `req` sees a cut body as complete (Nathan,
+2026-11-14). The cost: Express's final handler answers only once the request ends, so a client still uploading when
+the bound is hit gets a closed connection instead of its `500`, as on `@hono/node-server`; an app error handler that
+reads or waits on the body has the same bound.
 
 A parsed body is refused, not re-serialised, because re-serialising loses what the core must check.
 `JSON.parse` keeps the last of two members with the same name, so a duplicate name, which I-JSON (RFC 7493)
@@ -171,6 +194,10 @@ change an authorization decision. A caller gains nothing beyond its own authorit
 - The Express adapter decides by whether the request stream was read, not by the type of `req.body`:
   body-parser 1.x, which Express 4 uses, sets `req.body` to `{}` on a request it skipped.
 - Express pays one `Request` and one `Response` conversion per request.
+- An HTTP/1.0 request without `Host` is `400` from the Express adapter; `@hono/node-server` given a `hostname`
+  builds a URL from it. The Express adapter's tests run against Express 4.22.3 through the dev-only alias
+  `express-4`. The tests also need the core's `dist`, because the adapter imports `problem` from it (the package's
+  `test` script compiles it first).
 - Two mounts in one application are two cores, with two discovery documents and two sets of stores.
   §base-url lets two servers share an origin only when neither prefix is the other followed by further
   segments. No core sees the other mount, so the adapter READMEs say so.

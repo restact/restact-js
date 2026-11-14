@@ -43,6 +43,7 @@
     {
       "includes": [
         "packages/*/src/node/**",
+        "packages/express/src/**",
         "scripts/**",
         "packages/*/scripts/**",
         "packages/*/test/**",

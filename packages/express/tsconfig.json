@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    // Typecheck runs before build in CI, so the core's types come from its source, not dist.
+    "paths": { "@restact/core": ["../core/src/index.ts"] }
+  },
+  "include": ["src", "test"]
+}

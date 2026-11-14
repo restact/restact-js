@@ -31,18 +31,20 @@ describe("discard byte cap", () => {
     const chunk = Buffer.alloc(MIB);
     for (let i = 0; i < 70 && calls.destroy === 0; i++) req.write(chunk);
     assert.equal(calls.destroy, 1);
-    assert.ok(read <= 65 * MIB, `read ${read}`);
+    assert.equal(read, 65 * MIB);
     // The test's own data listener remains; discard's are gone.
     assert.deepEqual(listeners(req), [1, 0, 0]);
     req.write(chunk);
     assert.equal(calls.destroy, 1);
   });
 
-  it("a body that ends under the cap never destroys the socket", async () => {
+  it("a body that ends under the cap never destroys the socket, and its timer is cleared", async () => {
     const { req, calls, asReq } = fake();
-    discard(asReq, HOUR);
+    // A 1 ms bound that would cut if `end` left the timer running; `end` arrives on nextTick, before any timer.
+    discard(asReq, 1);
     req.end(Buffer.alloc(MIB));
     await new Promise((r) => req.once("end", r));
+    await new Promise((r) => setTimeout(r, 10));
     assert.equal(calls.destroy, 0);
     assert.deepEqual(listeners(req), [0, 0, 0]);
   });

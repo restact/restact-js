@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { type Core, problem } from "@restact/core";
+import { discard } from "./discard.ts";
 
 // Structural, so consumers need no @types/express.
 export type ExpressRequest = IncomingMessage & {
@@ -83,34 +84,6 @@ async function handle(
   }
   const response = await core.fetch(request, req, target);
   await write(res, response);
-}
-
-// Once the handler settles, the rest of an unread body is drained, so a client that stops uploading on an early
-// answer (415, 413) still gets it. Bounded: past 64 MiB or 500 ms the socket is destroyed, never req ended by hand,
-// so no reader of req sees a cut body as complete.
-const DISCARD_MS = 500;
-const DISCARD_BYTES = 64 * 1024 * 1024;
-
-function discard(req: IncomingMessage): void {
-  req.resume();
-  // The parser has the whole body; what is left is buffered and drains at once.
-  if (req.complete) return;
-  let n = 0;
-  const stop = () => {
-    clearTimeout(timer);
-    req.off("data", count).off("end", stop).off("close", stop);
-  };
-  const cut = () => {
-    stop();
-    req.socket.destroy();
-  };
-  const count = (d: Uint8Array) => {
-    n += d.length;
-    if (n > DISCARD_BYTES) cut();
-  };
-  const timer = setTimeout(cut, DISCARD_MS);
-  timer.unref();
-  req.on("data", count).on("end", stop).on("close", stop);
 }
 
 // A cancel (the core's 415 and oversize paths) must not destroy req: that would close the socket before the

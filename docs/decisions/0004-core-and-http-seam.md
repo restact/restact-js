@@ -33,7 +33,7 @@ under both rules. The adapters come after the core and hold no protocol logic.
 
 The seam is `core.fetch(request, host, target)`: a Fetch `Request` in, a `Response` out. Hono passes `c.req.raw` and its
 context. Express builds a `Request` and passes `req`.
- `target` is the request-target as the server received it, before URL parsing, or `null`. It is required, so every
+`target` is the request-target as the server received it, before URL parsing, or `null`. It is required, so every
 caller decides; leaving it out cannot silently skip the check. WHATWG URL parsing removes `.` and `..` segments, `%2e`
 forms included, so the `Request` alone cannot show the core a path §grammar refuses. With a target, the core refuses
 with `400` (`invalid-input`) one whose path has a `.` or `..` segment, literal or percent-encoded in either case, right

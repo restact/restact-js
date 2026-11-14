@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import type express from "express";
-import { BASE, deploy, listen, MAJORS, problemCode, raw, rig, until } from "./harness.ts";
+import { BASE, deploy, exchange, listen, MAJORS, problemCode, raw, rig } from "./harness.ts";
 
 type Req = express.Request & { rawBody?: unknown };
 const ECHO = `${BASE}/v1/a:echo`;
 const MIB = 1024 * 1024;
 
-// ADR 0004 "Request bodies" (design D5): the core gets only the bytes the caller sent; anything a body parser
+// ADR 0004 "Request bodies": the core gets only the bytes the caller sent; anything a body parser
 // consumed, decoded or parsed is the 500 setup error, never re-serialised and never read as empty.
 for (const [name, ex] of MAJORS) {
   describe(`${name}: request bodies`, () => {
@@ -160,51 +160,72 @@ for (const [name, ex] of MAJORS) {
       }
     });
 
-    // The core cancels its reader on 415 and on oversize; the adapter must keep draining so the Problem reaches a
-    // client that is still sending, instead of the socket dying under it.
-    it("a non-JSON 1 MiB object PUT is the core's 415 and the body is received whole", async () => {
-      let ended = false;
-      const { s } = await setup((app) =>
-        app.use((req, _res, next) => {
-          req.on("end", () => {
-            ended = true;
-          });
-          next();
-        }),
-      );
+    // A refusal that never reads the body must still answer; a drain that waits for `end` on a paused req hangs.
+    for (const [what, method, path, status] of [
+      ["discovery 405", "POST", `${BASE}/.well-known/restact`, 405],
+      ["an unknown verb 404", "POST", `${BASE}/v1/nope:verb`, 404],
+    ] as const) {
+      it(`a 16-byte body to ${what} is answered promptly`, async () => {
+        const { r, s } = await setup();
+        try {
+          const res = await raw(
+            s.port,
+            [
+              `${method} ${path} HTTP/1.1`,
+              `Host: 127.0.0.1:${s.port}`,
+              "Content-Type: application/json",
+              "Content-Length: 16",
+              "Connection: close",
+            ],
+            "0123456789abcdef",
+            500,
+          );
+          assert.equal(res.status, status, res.head);
+          assert.equal(r.fetched.length, 1, "the request reached core.fetch");
+        } finally {
+          await s.close();
+        }
+      });
+    }
+
+    // The core cancels its reader on 415; the whole body must be discarded and the connection stay usable, which a
+    // follow-up GET on the same keep-alive socket proves (a leftover body byte would corrupt it).
+    it("a non-JSON 1 MiB object PUT is the core's 415 and the keep-alive socket still serves a GET", async () => {
+      const { s } = await setup();
       try {
-        const res = await fetch(`${s.origin}${BASE}/v1/pets/big`, {
-          method: "PUT",
-          headers: { "content-type": "application/octet-stream" },
-          body: new Uint8Array(MIB),
-        });
-        assert.equal(res.status, 415);
-        assert.equal(problemCode(await res.text()), "invalid-input");
-        await until(() => ended, "the request body to drain");
+        const head = [
+          `PUT ${BASE}/v1/pets/big HTTP/1.1`,
+          `Host: 127.0.0.1:${s.port}`,
+          "Content-Type: application/octet-stream",
+          `Content-Length: ${MIB}`,
+        ].join("\r\n");
+        const get = `GET ${BASE}/.well-known/restact HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\n\r\n`;
+        const [put, next] = await exchange(s.port, [
+          Buffer.concat([Buffer.from(`${head}\r\n\r\n`), Buffer.alloc(MIB)]),
+          get,
+        ]);
+        assert.equal(put?.status, 415);
+        assert.equal(problemCode(put?.body ?? ""), "invalid-input");
+        assert.equal(next?.status, 200);
       } finally {
         await s.close();
       }
     });
 
-    it("a verb input over 12 MiB is 413 payload-too-large and the body is received whole", async () => {
-      let ended = false;
-      const { s } = await setup((app) =>
-        app.use((req, _res, next) => {
-          req.on("end", () => {
-            ended = true;
-          });
-          next();
-        }),
-      );
+    it("a verb input over 12 MiB is 413 payload-too-large and the keep-alive socket still serves a GET", async () => {
+      const { s } = await setup();
       try {
         await deploy(s.origin, "a:echo");
-        ended = false;
-        const res = await post(s.origin, new Uint8Array(12 * MIB + 1), {
-          "content-type": "application/octet-stream",
-        });
-        assert.equal(res.status, 413);
-        assert.equal(problemCode(await res.text()), "payload-too-large");
-        await until(() => ended, "the request body to drain");
+        const n = 12 * MIB + 1;
+        const head = `POST ${ECHO} HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${n}\r\n\r\n`;
+        const get = `GET ${BASE}/.well-known/restact HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\n\r\n`;
+        const [big, next] = await exchange(s.port, [
+          Buffer.concat([Buffer.from(head), Buffer.alloc(n)]),
+          get,
+        ]);
+        assert.equal(big?.status, 413);
+        assert.equal(problemCode(big?.body ?? ""), "payload-too-large");
+        assert.equal(next?.status, 200);
       } finally {
         await s.close();
       }

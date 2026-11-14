@@ -10,7 +10,7 @@ import { createCore, memoryStore } from "../../core/src/index.ts";
 import { restact } from "../src/index.ts";
 
 export const BASE = "/restact";
-// Both majors, since Express 4 differs in body-parser, rejected handlers and routing (design D7).
+// Both majors, since Express 4 differs in body-parser, rejected handlers and routing (ADR 0004).
 export const MAJORS = [
   ["express 5", express],
   ["express 4", express4 as unknown as typeof express],
@@ -98,12 +98,31 @@ export async function listen(app: express.Express) {
   };
 }
 
-// Bytes on the wire exactly as written, so no client normalizes the target or fixes the Host lines.
+// Decodes a chunked body; `end` is the index just past the terminating chunk, or -1 while it is incomplete. A body
+// cut short (a stream that errored) yields what arrived, so callers can still assert on it.
+function dechunk(text: string): { body: string; end: number } {
+  let body = "";
+  let i = 0;
+  for (;;) {
+    const eol = text.indexOf("\r\n", i);
+    const size = eol < 0 ? Number.NaN : Number.parseInt(text.slice(i, eol), 16);
+    if (Number.isNaN(size)) return { body, end: -1 };
+    if (size === 0) return { body, end: text.indexOf("\r\n", eol + 2) < 0 ? -1 : eol + 4 };
+    body += text.slice(eol + 2, eol + 2 + size);
+    if (text.length < eol + 4 + size) return { body, end: -1 };
+    i = eol + 4 + size;
+  }
+}
+const isChunked = (head: string) => /^transfer-encoding:\s*chunked/im.test(head);
+
+// Bytes on the wire exactly as written, so no client normalizes the target or fixes the Host lines. `body` is
+// de-chunked; `wire` is the undecoded bytes for tests that assert on chunk framing.
 export function raw(
   port: number,
   lines: string[],
   tail = "",
-): Promise<{ status: number; head: string; body: string }> {
+  ms = 5000,
+): Promise<{ status: number; head: string; body: string; wire: string }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     const sock = connect(port, "127.0.0.1", () =>
@@ -112,13 +131,61 @@ export function raw(
     sock.on("data", (d) => chunks.push(d));
     sock.on("error", reject);
     // A server that never closes fails the test instead of hanging it.
-    sock.setTimeout(5000, () => sock.destroy(new Error("no response within 5 s")));
+    sock.setTimeout(ms, () => sock.destroy(new Error(`no response within ${ms} ms`)));
     sock.on("close", () => {
       const text = Buffer.concat(chunks).toString("latin1");
       const [head = "", ...rest] = text.split("\r\n\r\n");
       const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(head)?.[1]);
       if (!(status > 0)) return reject(new Error(`no HTTP status line in: ${text}`));
-      resolve({ status, head, body: rest.join("\r\n\r\n") });
+      const wire = rest.join("\r\n\r\n");
+      resolve({ status, head, body: isChunked(head) ? dechunk(wire).body : wire, wire });
+    });
+  });
+}
+
+// Sends each request on ONE keep-alive socket, reading a whole response before the next goes out, so a leftover
+// byte of an earlier body would corrupt a later response.
+export function exchange(
+  port: number,
+  requests: (string | Buffer)[],
+  ms = 5000,
+): Promise<{ status: number; head: string; body: string }[]> {
+  return new Promise((resolve, reject) => {
+    const out: { status: number; head: string; body: string }[] = [];
+    let buf = "";
+    const sock = connect(port, "127.0.0.1", () => sock.write(requests[0] as string));
+    sock.setTimeout(ms, () => sock.destroy(new Error(`no response within ${ms} ms`)));
+    sock.on("error", reject);
+    sock.on(
+      "close",
+      () => out.length < requests.length && reject(new Error(`closed after ${out.length}`)),
+    );
+    sock.on("data", (d) => {
+      buf += d.toString("latin1");
+      const hend = buf.indexOf("\r\n\r\n");
+      if (hend < 0) return;
+      const head = buf.slice(0, hend);
+      const rest = buf.slice(hend + 4);
+      let body: string;
+      let used: number;
+      if (isChunked(head)) {
+        const d = dechunk(rest);
+        if (d.end < 0) return;
+        ({ body } = d);
+        used = d.end;
+      } else {
+        const len = Number(/^content-length:\s*(\d+)/im.exec(head)?.[1] ?? 0);
+        if (rest.length < len) return;
+        body = rest.slice(0, len);
+        used = len;
+      }
+      out.push({ status: Number(/^HTTP\/1\.[01] (\d{3})/.exec(head)?.[1]), head, body });
+      buf = rest.slice(used);
+      const next = requests[out.length];
+      if (next === undefined) {
+        sock.destroy();
+        resolve(out);
+      } else sock.write(next);
     });
   });
 }

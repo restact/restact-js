@@ -2,11 +2,32 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BASE, listen, MAJORS, problemCode, raw, rig } from "./harness.ts";
 
-// Only Express routes absolute-form targets, TRACE and sub-routers to the mount (probed on both majors, design D3).
+// Only Express routes absolute-form targets, TRACE and sub-routers to the mount (probed on both majors, ADR 0004).
 for (const [name, ex] of MAJORS) {
   describe(`${name}: Express-only request forms`, () => {
     const get = (port: number, target: string, host = `127.0.0.1:${port}`) =>
       raw(port, [`GET ${target} HTTP/1.1`, `Host: ${host}`, "Connection: close"]);
+
+    // Scheme comes from the socket, never X-Forwarded-Proto; a TLS socket must yield https links and checks.
+    it("a TLS socket makes the core see an https URL", async () => {
+      const r = rig(ex, "base", {
+        pre: (app) =>
+          app.use((req, _res, next) => {
+            (req.socket as { encrypted?: boolean }).encrypted = true;
+            next();
+          }),
+      });
+      const s = await listen(r.app);
+      try {
+        await get(s.port, `${BASE}/.well-known/restact`);
+        assert.ok(
+          r.fetched.at(-1)?.request.url.startsWith("https://"),
+          r.fetched.at(-1)?.request.url,
+        );
+      } finally {
+        await s.close();
+      }
+    });
 
     it("an absolute-form target is served", async () => {
       const r = rig(ex);

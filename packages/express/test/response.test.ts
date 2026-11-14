@@ -7,7 +7,7 @@ const DISCOVERY = `${BASE}/.well-known/restact`;
 const lineCount = (head: string, field: string) =>
   head.split("\r\n").filter((l) => l.toLowerCase().startsWith(`${field}:`)).length;
 
-// Design D6: the adapter writes the core's Response itself, never through res.send/json (no ETag, no 304 of
+// ADR 0004: the adapter writes the core's Response itself, never through res.send/json (no ETag, no 304 of
 // Express's own), keeps each Set-Cookie line, unions Vary, and lets the core's same-named fields win.
 for (const [name, ex] of MAJORS) {
   describe(`${name}: response path`, () => {
@@ -167,7 +167,7 @@ for (const [name, ex] of MAJORS) {
         const res = await get(s.port);
         assert.match(res.body, /hello/);
         assert.equal(
-          res.body.endsWith("0\r\n\r\n"),
+          res.wire.endsWith("0\r\n\r\n"),
           false,
           "a truncated body must not look complete",
         );

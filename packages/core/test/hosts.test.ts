@@ -153,6 +153,7 @@ describe("Host field (RFC 9112 §3.2)", () => {
     "[:]",
     "[...]",
     "[1:2]",
+    "[v1.x]",
   ];
 
   for (const h of invalid) {

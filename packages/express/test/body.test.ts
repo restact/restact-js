@@ -274,6 +274,7 @@ for (const [name, ex] of MAJORS) {
       try {
         const r = await stall(s.port, `127.0.0.1:${s.port}`, true);
         assert.ok(r.statusAt >= 0 && r.statusAt < 2000, `status ${r.status} at ${r.statusAt} ms`);
+        assert.equal(r.status, 500);
       } finally {
         await s.close();
       }

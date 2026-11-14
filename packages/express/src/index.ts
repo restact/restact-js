@@ -92,9 +92,9 @@ function discard(req: IncomingMessage): void {
   };
   const cut = () => {
     stop();
-    // finalhandler (no error middleware) answers only once req ends, so end it, then close after that write is
-    // queued. The no-op listener absorbs a late parser push after EOF.
-    req.on("error", () => {}).push(null);
+    // Ending req lets finalhandler (no error middleware) answer; Node then aborts the incomplete request and
+    // destroys the socket. destroySoon covers a req that something paused, which never emits end.
+    req.push(null);
     setImmediate(() => req.socket.destroySoon());
   };
   const count = (d: Uint8Array) => {

@@ -137,8 +137,11 @@ Request bodies:
 core wrapped so that the core's cancel (`415`, oversize) never destroys `req`, which would close the socket before
 the Problem is sent. On every exit, including the adapter's own `400` and an error passed to `next`, the adapter
 discards the rest of an unread body once the handler settles. The discard ends with the body; at 64 MiB or 500 ms,
-whichever comes first, it closes the socket with `destroySoon()`, as `@hono/node-server` does. So a client cannot
-hold the server reading an unbounded upload.
+whichever comes first, it ends `req`, so that Express's final handler, which answers only once the request ends, can
+still send its `500`; Node then aborts the incomplete request and destroys the socket. So a client cannot hold the
+server reading an unbounded upload. The cost: middleware that reads `req` after the adapter, such as an error
+handler, sees a cut body end as if complete (`req.complete` stays `false`). Where Node already discards an unread body
+itself (no stream was built, as for the adapter's own `400`), only the 500 ms bound applies.
 
 A parsed body is refused, not re-serialised, because re-serialising loses what the core must check.
 `JSON.parse` keeps the last of two members with the same name, so a duplicate name, which I-JSON (RFC 7493)

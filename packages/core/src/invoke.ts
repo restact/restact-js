@@ -1,5 +1,6 @@
 import {
   answered,
+  composeWithheld,
   entryView,
   type HttpOutcome,
   httpDecl,
@@ -155,12 +156,9 @@ function composeImport(
     );
     return edges;
   };
-  const grants = rec.declarations.grants as { compose?: unknown } | undefined;
   // Withheld before the declared edge: a verb denied compose learns nothing of which routes it declared.
   const check = (target: unknown) => {
-    // Any stored value withholds the grant: the deploy writes only "deny", so anything else came around it.
-    if (grants?.compose !== undefined)
-      throw refuse(403, "forbidden", "the verb is not granted compose");
+    if (composeWithheld(rec)) throw refuse(403, "forbidden", "the verb is not granted compose");
     // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
     const t = typeof target === "string" ? concreteRoute(target) : undefined;
     const key = t && routeKey(t);

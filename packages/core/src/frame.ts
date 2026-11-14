@@ -49,6 +49,11 @@ const LISTS = new Set([
 // Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
 export const isHttpVerb = (rec: Pick<VerbRecord, "declarations">) => httpDecl(rec) !== undefined;
 
+// Whether the compose grant is withheld. Any stored value withholds it: the deploy writes only "deny", so anything
+// else came around it. The invoke check and the discovery listing both read this, so neither can disagree.
+export const composeWithheld = (rec: Pick<VerbRecord, "declarations">) =>
+  (rec.declarations.grants as { compose?: unknown } | undefined)?.compose !== undefined;
+
 // The stored `httpVerb` declaration, read defensively: a record from another host may hold anything.
 export function httpDecl(rec: Pick<VerbRecord, "declarations">) {
   const h = rec.declarations.httpVerb as

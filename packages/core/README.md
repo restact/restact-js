@@ -70,7 +70,8 @@ URL parsing removes `.` and `..` segments, `%2e` forms included, so a parsed `Re
 argument of `core.fetch(request, host, target)` is the request-target as the server received it, and it is required:
 pass `null` where the runtime has no target. The core answers `400` (`invalid-input`) when the target's path, or with
 `null` the `Request`'s own `url`, has a `.` or `..` segment, literal or percent-encoded, right after the `hosts` check. A
-`\` separates segments as `/` does, and tab, CR and LF are removed first, as URL parsing does for `http` and `https`. On
+`\` anywhere in the path is refused the same way, since URL parsing reads it as `/` (`%5C` and a `\` in the query pass).
+Tab, CR and LF are removed first, as URL parsing does for `http` and `https`. On
 Node the target is `req.originalUrl` (Express) or the incoming request's `url`. Deno and workerd hand over `url` as
 received, so `null` still catches a dot segment there; where the runtime parsed it (Bun), the core serves the path as
 the runtime normalized it. A proxy or router in front of such a runtime that admits, refuses or routes requests by
@@ -197,7 +198,9 @@ Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or 
 `description` (at most 4096 characters), `lang`, `compose` and, where `composition` is advertised, `calls`. Any other
 parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`, `http_produces`,
 `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` takes `allow` or `deny`; any other value is `400`.
-`fuel`, a `requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is
+`requires` is a comma-separated list of lower kebab-case feature tokens (an entry of any other form, an empty one
+included, is `400`); a repeated token is stored once and the list is stored sorted.
+`fuel`, the first `requires` token (in sorted order) the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is
 the memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
 must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until
 the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8, are `415`. A name that is an
@@ -227,7 +230,10 @@ checked after every other `400`, `415` and `501`. Replacing the code keeps the g
 
 `compose=allow` is the default and stores nothing; redeploying with it lifts a stored `deny`. `compose=deny`
 withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`, checked before
-the declared edge. Discovery and `meta` show it as `grants: { "compose": "deny" }`. A call to a route that is
+the declared edge. Discovery and `meta` show no `grants`; each verb carries `capabilities.interfaces`, computed when
+the core answers (a stored `interfaces` is replaced), sorted: `rest-act:plugin/host` always, `rest-act:plugin/compose`
+while `composition` is advertised and the grant is not withheld, and `rest-act:plugin/request` and
+`rest-act:plugin/response` for an HTTP verb while `verb-http-handler` is advertised. A call to a route that is
 not a declared edge is `403` `not-declared`.
 
 A composed call runs the child as the tree's principal, through the same path as a root and on the same runner. A call

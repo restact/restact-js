@@ -2,7 +2,7 @@
 // is its, not a code the verb returned.
 export type Settled = { status: number; code: string; detail: string };
 
-const TOKEN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const TOKEN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 // The codes only the server attests (draft §errors, plus the ones restact-js uses for its own conditions).
 const SERVER_ONLY = new Set([
   "timeout",

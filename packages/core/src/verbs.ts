@@ -1,4 +1,4 @@
-import { isHttpVerb } from "./frame.ts";
+import { composeWithheld, isHttpVerb } from "./frame.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
   bestHead,
@@ -29,6 +29,7 @@ import {
 import { concreteRoute, type ObjectRoute, parseRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
+import { TOKEN } from "./settle.ts";
 import type {
   Json,
   ObjectPolicy,
@@ -56,7 +57,6 @@ type Rec = Omit<VerbRecord, "version">;
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
 type Decision = Response | { write: Rec | "delete"; status: number; body?: unknown };
 
-const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // Only declarations this core implements; anything else is refused (§deployment).
 const PARAMS = new Set([
   "verb",
@@ -94,15 +94,38 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
-const entryOf = (h: Head) => {
+// What the verb is granted, computed from the record and this core's features, never read from storage (ADR 0010
+// section 7). Sorted, so the order does not depend on how the record was written.
+const interfacesOf = (h: Head, features: readonly string[]) =>
+  [
+    "rest-act:plugin/host",
+    ...(features.includes("composition") && !composeWithheld(h) ? ["rest-act:plugin/compose"] : []),
+    ...(isHttpVerb(h) && features.includes("verb-http-handler")
+      ? ["rest-act:plugin/request", "rest-act:plugin/response"]
+      : []),
+  ].sort();
+const entryOf = (h: Head, features: readonly string[]) => {
   // A stored httpVerb that is not a declaration is no HTTP verb, so it emits no member (H§http-features).
-  const { httpVerb, ...rest } = h.declarations;
+  // `grants` is the deploy's own record of a withheld grant; discovery shows it as `interfaces`.
+  const { httpVerb, grants: _grants, capabilities, ...rest } = h.declarations;
+  const limits =
+    capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)
+      ? capabilities
+      : {};
   return {
     route: routeKey(h),
-    verb: { name: h.name, ...rest, ...(isHttpVerb(h) ? { httpVerb } : {}) },
+    verb: {
+      name: h.name,
+      ...rest,
+      ...(isHttpVerb(h) ? { httpVerb } : {}),
+      capabilities: { ...limits, interfaces: interfacesOf(h, features) },
+    },
   };
 };
-const metaOf = (h: Head) => ({ ...entryOf(h), ...(h.owner === null ? {} : { owner: h.owner }) });
+const metaOf = (h: Head, features: readonly string[]) => ({
+  ...entryOf(h, features),
+  ...(h.owner === null ? {} : { owner: h.owner }),
+});
 const policyOf = (h: Head) => ({
   ...(h.owner === null ? {} : { owner: h.owner }),
   read: h.policy?.read ?? "public",
@@ -127,7 +150,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
         !!r && (h.owner === p.sub || admits(r.read, p, h.owner) || admits(r.execute, p, h.owner))
       );
     })
-    .map(entryOf);
+    .map((h) => entryOf(h, ctx.features));
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
@@ -306,10 +329,12 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   }
   if (description) decl.description = description;
   const requires = q.get("requires");
-  const tokens = requires ? requires.split(",") : [];
-  if (tokens.some((t) => !TOKEN.test(t))) {
+  const listed = requires ? requires.split(",") : [];
+  if (listed.some((t) => !TOKEN.test(t))) {
     return bad("requires", "parameter requires must be a comma-separated list of feature tokens");
   }
+  // Each token once, sorted: the stored list is a set (the schema's uniqueItems).
+  const tokens = [...new Set(listed)].sort();
   if (tokens.length) decl.requiresFeatures = tokens;
   const compose = q.get("compose");
   if (compose !== null && compose !== "deny" && compose !== "allow")
@@ -405,7 +430,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       lang,
       code,
     };
-    return { write: rec, status: cur ? 200 : 201, body: metaOf(rec) };
+    return { write: rec, status: cur ? 200 : 201, body: metaOf(rec, ctx.features) };
   });
 }
 
@@ -475,7 +500,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
             lang,
             code,
           };
-      return { write: rec, status: cur ? 200 : 201, body: metaOf(rec) };
+      return { write: rec, status: cur ? 200 : 201, body: metaOf(rec, ctx.features) };
     });
   }
 
@@ -538,5 +563,5 @@ async function read(
       headers: { ...outputHeaders(cur.lang), ...h },
     });
   }
-  return json(prop === "meta" ? metaOf(cur) : policyOf(cur), 200, h);
+  return json(prop === "meta" ? metaOf(cur, ctx.features) : policyOf(cur), 200, h);
 }

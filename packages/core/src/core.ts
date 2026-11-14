@@ -324,7 +324,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 function hasDotSegment(target: string): boolean {
   // URL parsing also strips tab, CR and LF anywhere, so `.<TAB>.` is `..` to it.
   const path = target.replace(/[\t\n\r]/g, "").split(/[?#]/, 1)[0] ?? "";
-  return path.split(/[/\\]/).some((seg) => /^(?:\.|%2e){1,2}$/i.test(seg));
+  // A `\` is no URI character and URL parsing reads it as `/`, so a proxy in front can see another path (ADR 0004).
+  return path.includes("\\") || path.split("/").some((seg) => /^(?:\.|%2e){1,2}$/i.test(seg));
 }
 
 async function authenticate<H>(

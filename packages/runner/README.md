@@ -173,7 +173,7 @@ Deno needs two permissions:
 - `--allow-env=JCO_DEBUG`: jco's glue reads that variable on every call, and without the permission every call
   resolves `host-error`. Keep `JCO_DEBUG` unset in production, since it logs past the `onLog` caps.
 - `--allow-read` on `gen/`, with the default source, which fetches those files next to the module. Without it every
-  call resolves `unavailable`. A `bytes` or `modules` source needs no read permission.
+  call resolves `unavailable`. With a `bytes` or `modules` source the runner itself reads no files.
 
 ## Limits and memory
 

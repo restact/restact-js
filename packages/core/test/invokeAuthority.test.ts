@@ -216,14 +216,25 @@ describe("core.invoke (ADR 0009 section 3)", () => {
 });
 
 describe("what the runner is handed", () => {
-  // ADRs 0010 and 0011 section 8: every invocation carries compose, request and response, and nothing else
+  // ADRs 0010 and 0011 section 8: every invocation carries compose, object, request and response, and nothing else
   // reaches the runner.
-  it("only the compose, request and response imports, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
+  it("only the compose, object, request and response imports, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
     const r = rig();
     await put(r, "a:v");
     await r.call("POST", "/a:v", { as: "alice", body: "x" });
     const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
-    assert.deepEqual(Object.keys(imports ?? {}), ["compose", "request", "response"]);
+    assert.deepEqual(Object.keys(imports ?? {}).sort(), [
+      "compose",
+      "object",
+      "request",
+      "response",
+    ]);
+    // ADR 0013: the object import carries the reads, and none of the five functions that stay refused
+    const obj = Object.keys((imports?.object as object) ?? {});
+    for (const f of ["path", "get", "getAt"]) assert.ok(obj.includes(f), f);
+    for (const f of ["shape", "shapeAt", "query", "getBytes", "getBytesAt"]) {
+      assert.ok(!obj.includes(f), f);
+    }
     assert.deepEqual(Object.keys((imports?.compose as object) ?? {}), ["invoke"]);
     assert.deepEqual(Object.keys((imports?.request as object) ?? {}), ["method", "header"]);
     assert.deepEqual(Object.keys((imports?.response as object) ?? {}), [

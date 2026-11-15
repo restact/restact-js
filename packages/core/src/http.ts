@@ -178,8 +178,16 @@ function contentDisposition(value: string, f: string): Checked<string> {
   }
   const name = star ?? plain;
   if (name === undefined) return ok(type);
-  if (name === "" || bytes(name) > 255 || /[/\\"%\p{Cc}]/u.test(name)) {
-    return bad('file name is empty, over 255 bytes, or holds / \\ " % or a control character');
+  // restact#134: Cc, Cf, Cn, Co, Zl, Zp, and every Zs but U+0020, so a name cannot hide or reorder what it shows.
+  if (
+    name === "" ||
+    bytes(name) > 255 ||
+    /[/\\"%\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zl}\p{Zp}]|[^\P{Zs} ]/u.test(name)
+  ) {
+    return bad(
+      'file name is empty, over 255 bytes, or holds / \\ " %, ' +
+        "a control or format character, or a space other than U+0020",
+    );
   }
   return ok(
     /^[\x20-\x7e]+$/.test(name)

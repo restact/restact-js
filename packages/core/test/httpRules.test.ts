@@ -217,6 +217,9 @@ describe("Content-Disposition (H§http-headers, l.463-472)", () => {
       "attachment; filename*=UTF-8''%C3%A9.txt",
     );
   });
+  t("keeps a plain space in a file name", () => {
+    assert.equal(ok(cd('attachment; filename="a b.txt"')).value, 'attachment; filename="a b.txt"');
+  });
   t("takes filename* when both are present", () => {
     const v = ok(cd(`attachment; filename="a.txt"; filename*=UTF-8''%C3%A9.txt`)).value;
     assert.equal(v, "attachment; filename*=UTF-8''%C3%A9.txt");
@@ -235,6 +238,15 @@ describe("Content-Disposition (H§http-headers, l.463-472)", () => {
     ["a name with %", 'attachment; filename="a%b"'],
     ["a decoded %", "attachment; filename*=UTF-8''a%25b"],
     ["a decoded control character", "attachment; filename*=UTF-8''a%01b"],
+    // restact#134: Cf, Cn, Co, Zl, Zp and a Zs other than U+0020 are refused too (#147).
+    ["a right-to-left override (Cf)", "attachment; filename*=UTF-8''invoice%E2%80%AEgpj.exe"],
+    ["a zero-width space (Cf)", "attachment; filename*=UTF-8''a%E2%80%8Bb"],
+    ["a line separator (Zl)", "attachment; filename*=UTF-8''a%E2%80%A8b"],
+    ["a paragraph separator (Zp)", "attachment; filename*=UTF-8''a%E2%80%A9b"],
+    ["a no-break space (Zs)", "attachment; filename*=UTF-8''a%C2%A0b"],
+    ["an ideographic space (Zs)", "attachment; filename*=UTF-8''a%E3%80%80b"],
+    ["a private-use code point (Co)", "attachment; filename*=UTF-8''a%EE%80%80b"],
+    ["an unassigned code point (Cn)", "attachment; filename*=UTF-8''a%F0%AF%A8%A0b"],
     ["a 256-byte name", `attachment; filename="${"a".repeat(256)}"`],
     [
       "a decoded name over 255 bytes of UTF-8",

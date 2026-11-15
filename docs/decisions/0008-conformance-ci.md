@@ -119,7 +119,7 @@ Section references are to `draft-byrd-restact-protocol-00.md` at stackumi/restac
 are those of `restact-conformance --profile core` at restactd 3f510bd, from a run against the core on 2026-11-12.
 
 Amendment line, 2026-11-12 (#59): the job runs the pinned nightly asset of stackumi/restactd#1445, release
-`nightly-20261112`, checked by the sha256 in the workflow `env`. `restactd-asset` replaces `restactd-source`: it
+`nightly-20261114`, checked by the sha256 in the workflow `env`. `restactd-asset` replaces `restactd-source`: it
 holds the token and runs `gh release download`, `sha256sum -c` and `tar`, then uploads the extracted directory.
 `conformance` downloads it, restores the execute bit and runs `pnpm conformance` with `RESTACT_CONFORMANCE_BIN` and
 `RESTACT_CONFORMANCE_FIXTURES`, the real wasm files and `counter.js` of the asset. `RESTACTD_DIR` stays for a

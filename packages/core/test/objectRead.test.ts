@@ -8,9 +8,9 @@ import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem, who } from "./invoke.helpers.ts";
 import { asyncStore, json, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
 
-const CALLS = ["path", "get", "getAt", "set", "setAt"] as const;
+const CALLS = ["path", "get", "getAt", "set", "setAt", "setAtIf"] as const;
 // Not supplied yet: the runner refuses them.
-const LATER = ["setAtIf", "remove", "removeAt"] as const;
+const LATER = ["remove", "removeAt"] as const;
 // object-policy is advertised already; these four wait for shape and shapeAt (Q1).
 const OBJECT_TOKENS = ["object-data-access", "object-self-path", "object-cas", "object-remove"];
 const OTHERS = ["shape", "shapeAt", "query", "getBytes", "getBytesAt"] as const;
@@ -78,7 +78,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
     ["an async store in process", IN_PROCESS, asyncStore, false],
   ] as const;
   for (const [name, flags, objects, full] of cases) {
-    it(`${name}: ${full ? "path, get, getAt, set and setAt, and none of the unsupplied" : "path alone"}`, async () => {
+    it(`${name}: ${full ? "path, get, getAt, set, setAt and setAtIf, and none of the unsupplied" : "path alone"}`, async () => {
       const r = objectRig({ ...(flags ? { flags } : {}), ...(objects ? { objects } : {}) });
       r.use(() => "ok");
       await put(r, "a/b:v");

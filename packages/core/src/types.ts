@@ -21,6 +21,8 @@ export interface ObjectStore {
     ifVersion: string | null,
   ): MaybePromise<string | false>;
   deleteObject?(path: string, ifVersion: string): MaybePromise<boolean>;
+  // Direct children of `path` (one segment deeper) that have stored data, each once across pages, in an order stable
+  // across pages; `next` is set while more remain. Optional: only a store with it can serve `shape`.
   children?(path: string, cursor?: string): MaybePromise<Page<string>>;
   query?(q: Query): MaybePromise<QueryPage>;
 }
@@ -117,6 +119,8 @@ export type CoreOptions<H = unknown> = {
   log?: VerbLog;
   // Cap in bytes on one object's data, a verb's code or a policy body (the request body); larger is 413. Default 1 MiB.
   maxObjectBytes?: number;
+  // Most child keys one `shape` call examines. Default 1000.
+  maxShapeChildren?: number;
   // Secret for object ETags (HMAC key; a string is its UTF-8 bytes). Instances sharing a store must share it.
   // Absent, a random key per core is used and tags change on restart.
   etagKey?: string | Uint8Array;

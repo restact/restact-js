@@ -1,7 +1,6 @@
-import { composeWithheld, isHttpVerb } from "./frame.ts";
+import { composeWithheld, isHttpVerb, listedTo } from "./frame.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
-  bestHead,
   HEAP,
   MAX_SOURCE,
   MAX_WALL_MS,
@@ -26,7 +25,7 @@ import {
   utf8,
   utf8Only,
 } from "./objects.ts";
-import { concreteRoute, type ObjectRoute, parseRoute, routeKey } from "./path.ts";
+import { bestHead, concreteRoute, type ObjectRoute, parseRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { TOKEN } from "./settle.ts";
@@ -164,16 +163,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
   } catch {
     return unavailable();
   }
-  return all
-    .filter((h) => {
-      // An HTTP verb is not listed where the token is not advertised (H§http-features).
-      if (isHttpVerb(h) && !ctx.features.includes("verb-http-handler")) return false;
-      const r = parseVerbStored(h.policy);
-      return (
-        !!r && (h.owner === p.sub || admits(r.read, p, h.owner) || admits(r.execute, p, h.owner))
-      );
-    })
-    .map((h) => entryOf(h, ctx.features));
+  return all.filter((h) => listedTo(h, p, ctx.features)).map((h) => entryOf(h, ctx.features));
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });

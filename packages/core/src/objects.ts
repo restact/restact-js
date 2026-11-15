@@ -16,6 +16,7 @@ export type ObjectsCtx = {
   store: ObjectStore;
   provider: PrincipalProvider;
   maxBytes: number;
+  maxShapeChildren: number;
   writable: boolean;
   vary: string;
   etag: ReturnType<typeof etagMaker>;

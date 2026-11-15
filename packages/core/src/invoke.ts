@@ -23,7 +23,7 @@ import {
   utf8,
   weak,
 } from "./objects.ts";
-import { concreteRoute, routeKey } from "./path.ts";
+import { bestHead, concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
@@ -71,34 +71,6 @@ export function outputHeaders(contentType: string): Record<string, string> {
 
 type Route = { pattern: string; name: string };
 type Done = { rec: VerbRecord; output: Uint8Array; http?: HttpOutcome } | Response;
-
-// The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
-// (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
-export function bestHead(
-  heads: readonly VerbHeader[],
-  pattern: string,
-  name: string,
-): VerbHeader | undefined {
-  const segs = pattern === "" ? [] : pattern.split("/");
-  let best: VerbHeader | undefined;
-  let bs: string[] = [];
-  for (let k = segs.length; k >= 0 && !best; k--) {
-    for (const h of heads) {
-      if (h.name !== name) continue;
-      const c = h.pattern === "" ? [] : h.pattern.split("/");
-      if (c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) {
-        continue;
-      }
-      // Both match the same path, so where they differ one is the literal and the other `{id}`.
-      const i = best ? c.findIndex((s, j) => s !== bs[j]) : -1;
-      if (!best || (i >= 0 && c[i] !== "{id}")) {
-        best = h;
-        bs = c;
-      }
-    }
-  }
-  return best;
-}
 
 export async function resolve(
   ctx: VerbsCtx,

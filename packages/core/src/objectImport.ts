@@ -1,4 +1,4 @@
-import { isHttpVerb } from "./frame.ts";
+import { isHttpVerb, objectWithheld } from "./frame.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
   ATTEMPTS,
@@ -78,8 +78,7 @@ export function objectImport(
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
     return { code, message };
   };
-  const denied =
-    (rec.declarations.grants as { object?: unknown } | undefined)?.object !== undefined;
+  const denied = objectWithheld(rec);
   const path = () => (denied || bound === "" ? undefined : bound);
   // The frame's writes to its own object wait here until the verb returns (section 7).
   const buffer = new Map<string, Held>();

@@ -299,7 +299,7 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
 });
 
 describe("discovery says nothing of objects yet (ADR 0013 Q1)", () => {
-  // Guards, green today: the imports are supplied before `shape` is, so no token may be advertised.
+  // The imports are supplied before `shape` is, so no token is advertised.
   for (const [name, flags] of [
     ["the pool", undefined],
     ["in process", IN_PROCESS],

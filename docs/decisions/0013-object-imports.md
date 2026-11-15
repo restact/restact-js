@@ -117,9 +117,9 @@ for `remove`:
 14. The write: into the frame's buffer for the bound path, else `putObject(path, next, version or null)`. `false` is a
     lost race, back to step 7, and the third is `conflict`. A throw is `unavailable`.
 
-A value or a name longer than `maxObjectBytes` UTF-16 units is never parsed, since a UTF-16 length never exceeds the
-UTF-8 byte count and it can never fit: it carries to step 13 as `object-too-large`, after authority, like the data
-plane's raw-body cap before parse.
+A value or a name longer than `maxObjectBytes` UTF-16 units is never parsed. It carries to step 13 as
+`object-too-large`, after authority, as a raw `PUT` body over the cap is refused before parse. A `json` value whose
+compact form would fit is refused too: the cap applies to the text the verb sent, as to a request body.
 
 Steps 1 to 6 call no store. Authority comes before every check on stored state (l.968-974).
 
@@ -247,7 +247,8 @@ quotas govern (l.1871-1875).
   record that adds it. The comment on #43 confirmed that `setAtIf` answers `unsupported-feature` before this change.
 - A path holding a brace can be written through `set` when it is the bound path, and never named by a verb (#45).
 - On the pool, a write at the call can land in the store after its frame timed out; at the `conditional` level that is
-  the outcome of a write followed by a trap.
+  the outcome of a write followed by a trap. A composed child's commit that starts before the tree deadline can also
+  land after the parent has answered `504`; one that would start after it is skipped.
 - Follow-up issues: `shape` and `shapeAt` with the four tokens; writes from an HTTP action; `data-properties` with
   #43's remaining cases; `query`, `getBytes` and `getBytesAt`.
 

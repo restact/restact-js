@@ -91,7 +91,7 @@ function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
     });
 
     for (const f of ["shape()", "shapeAt('/p')", "query({})", "getBytes()", "getBytesAt('/p')"]) {
-      // Guards: these refuse today and must keep refusing until their own record (ADR 0013 section 1).
+      // These refuse until their own record (ADR 0013 section 1).
       it(`obj.${f} still ends 501 unsupported-feature`, async () => {
         const r = rig({ runner: mk().runner() as never });
         await put(r, "a/b:v", { src: verb(`try { obj.${f}; } catch (e) {} return 'x'`) });

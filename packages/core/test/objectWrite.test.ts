@@ -613,7 +613,7 @@ describe("the size cap applies to the whole object after the write (section 6 st
     assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, "not-found");
   });
 
-  // Longer than the cap in UTF-16 units, so it can never fit and is never parsed (it would stall the shared loop).
+  // Longer than the cap in UTF-16 units, so it is refused unparsed (parsing it would stall the shared loop).
   const bad = `{${"x".repeat(CAP * 2)}`;
 
   it("an over-cap value that is not JSON is object-too-large for a writer and not-found for a non-reader without write", async () => {

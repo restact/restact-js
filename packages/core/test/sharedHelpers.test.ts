@@ -52,6 +52,25 @@ describe("bestHead on a long path", () => {
     // one pass for the depth, then at most one per level from the deepest pattern (2) down to 0
     assert.ok(seen <= heads.length * 4, `${seen} headers looked at`);
   });
+
+  it("splits a long path only as deep as the deepest pattern", (t) => {
+    const heads = [head("a/{id}", "x")];
+    let parts = 0;
+    const split = String.prototype.split;
+    t.mock.method(
+      String.prototype,
+      "split",
+      function (this: string, ...a: Parameters<typeof split>) {
+        const r = split.apply(this, a);
+        parts += r.length;
+        return r;
+      },
+    );
+    const path = Array.from({ length: 100_000 }, () => "a").join("/");
+    assert.equal(bestHead(heads, path, "x")?.pattern, "a/{id}");
+    t.mock.restoreAll();
+    assert.ok(parts <= 20, `${parts} segments split`);
+  });
 });
 
 describe("listedTo", () => {

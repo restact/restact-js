@@ -29,7 +29,7 @@ export type PropertyValue = { tag: "text"; val: string } | { tag: "json"; val: s
 // Imports are synchronous in process. To refuse, throw a plain `{code, message}`; any other throw is host-error.
 // Every embedder-suppliable function of the WIT interfaces, typed from the generated declarations (`host` is
 // the runner's own). compose.invoke is the exception: it takes the tree's remaining time as a third argument.
-type Plugin<K extends "event" | "identity" | "llm" | "object"> = Partial<
+type Plugin<K extends "event" | "identity" | "llm" | "object" | "request" | "response"> = Partial<
   ImportObject[`rest-act:plugin/${K}@0.1.0` & keyof ImportObject]
 >;
 export type Imports = {
@@ -41,6 +41,8 @@ export type Imports = {
   llm?: Plugin<"llm">;
   identity?: Plugin<"identity">;
   object?: Plugin<"object">;
+  request?: Plugin<"request">;
+  response?: Plugin<"response">;
 };
 
 // `onLog` replaces the runner-level sink for this call only.

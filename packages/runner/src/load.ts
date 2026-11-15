@@ -61,7 +61,8 @@ export type PluginImports = Record<string, Record<string, (...args: never[]) => 
 
 // Until the embedder supplies the rest-act:plugin imports, every call is refused. jco lowers a thrown plain
 // object to `err` only for functions whose WIT type has a result (compose.invoke, event.publish,
-// llm.complete, object.set/setAt/setAtIf/remove/removeAt); in the others the throw aborts the invocation.
+// llm.complete, object.set/setAt/setAtIf/remove/removeAt, request.header, response.set*); in the others
+// (request.method among them) the throw aborts the invocation.
 const refuse = (fn: string) => () => {
   throw { code: "unsupported-feature", message: `${fn} is not supplied` };
 };

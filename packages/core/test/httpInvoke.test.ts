@@ -314,6 +314,14 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
       assert.equal(seenOf(r).length, 1, "the call was reached");
     });
   }
+  // A trap is recorded before the deadline (the call is checked first), so it outranks a timeout settled after it.
+  it("a recorded trap followed by a minted timeout is 500 trap", async () => {
+    const r = httpRig();
+    const { deploy } = await import("./deploy.helpers.ts");
+    const src = prog(["req", "method"], ["err", "timeout", "t", true]);
+    assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
+    await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
+  });
   it("in a core without the token method() and the setters throw unsupported-feature, and returning it is 501", async () => {
     const r = httpRig({ httpVerbs: null });
     const { deploy } = await import("./deploy.helpers.ts");

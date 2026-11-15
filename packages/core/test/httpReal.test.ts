@@ -96,8 +96,8 @@ for (const d of drivers) {
       assert.equal(await res.text(), "caught");
     });
 
-    // A recorded trap outranks the deadline: the call came before it, the loop after.
-    it("a verb that calls response.setStatus then spins past wall_ms is 500 trap", async () => {
+    // The trap ends the verb at the call, so the loop after it never spins.
+    it("a verb that calls response.setStatus before a loop is 500 trap, not a timeout", async () => {
       const r = mk();
       await put(r, "a:v", {
         src: verb("try { response.setStatus(201) } catch (e) {} for (;;) {}"),

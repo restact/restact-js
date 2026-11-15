@@ -4,7 +4,7 @@ import { memoryStore } from "../src/index.ts";
 import { objectStoreContract } from "./contract/objectStore.ts";
 import { verbStoreContract } from "./contract/verbStore.ts";
 
-objectStoreContract("memoryStore().objects", () => memoryStore().objects);
+objectStoreContract("memoryStore().objects", () => memoryStore().objects, { children: true });
 verbStoreContract("memoryStore().verbs", () => memoryStore().verbs);
 
 describe("memoryStore()", () => {
@@ -25,6 +25,16 @@ describe("memoryStore()", () => {
 
   it("implements getAccess so a non-reader's refusal does not scale with object size", () => {
     assert.equal(typeof memoryStore().objects.getAccess, "function");
+  });
+
+  it("children: every direct child in one page with no next, sorted by code unit", async () => {
+    const { objects } = memoryStore();
+    assert.equal(typeof objects.children, "function");
+    // Inserted out of order; "B" < "a" < "é" by code unit, not by locale.
+    for (const k of ["/p/é", "/p/a", "/p/B", "/p/a/deep", "/q/z"]) {
+      await objects.putObject?.(k, { owner: "a", members: {} }, null);
+    }
+    assert.deepEqual(await objects.children?.("/p"), { items: ["/p/B", "/p/a", "/p/é"] });
   });
 
   it("keeps stores independent between calls", async () => {

@@ -48,6 +48,18 @@ describe("createCore construction", () => {
     assert.throws(() => makeCore({ principal: p as never }), /await/);
   });
 
+  it("refuses a maxShapeChildren that is not a positive integer (ADR 0014)", () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, "10", Number.POSITIVE_INFINITY]) {
+      assert.throws(() => makeCore({ maxShapeChildren: bad } as never), TypeError, String(bad));
+    }
+  });
+
+  it("accepts the default and a positive integer maxShapeChildren", () => {
+    assert.doesNotThrow(() => makeCore());
+    assert.doesNotThrow(() => makeCore({ maxShapeChildren: 1 } as never));
+    assert.doesNotThrow(() => makeCore({ maxShapeChildren: 5000 } as never));
+  });
+
   it("accepts a well-formed configuration", () => {
     assert.doesNotThrow(() => makeCore());
   });

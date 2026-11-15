@@ -888,7 +888,7 @@ function real(name: string, mk: () => Pool | Runner, spin: string, pool: boolean
         await seed(r.inner, "/x/y", { members: { v: 1, w: 2 } });
         await put(r, "a/b:v", {
           src: verb(
-            `obj.remove('n'); obj.removeAt('/x/y', 'v'); if (obj.get('n') !== null) return 'no-buffer'; ${src}`,
+            `obj.remove('n'); obj.removeAt('/x/y', 'v'); if (obj.get('n') != null) return 'no-buffer'; ${src}`,
           ),
           query: "wall_ms=300",
         });

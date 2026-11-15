@@ -141,6 +141,20 @@ The bearer provider:
   a string as it is, a number or a boolean as its RFC 8785 JSON text (`42`, `true`). So
   `claim:email_verified=true` matches the boolean an OpenID provider sends, and the string `"true"` as well.
   A `null`, an array or an object is not a scalar claim: it gets no entry, and no `claim:` matcher matches it.
+- `claims` renames the claims the provider reads, for an identity provider that does not use `roles`, `groups`
+  and `scope` (§authz allows mapping a differently-named claim at the authentication boundary). A claim is named by
+  a `ClaimPath`: a string is one top-level claim name taken exactly, never split on dots (`"cognito:groups"`,
+  `"https://example.com/roles"`), and an array of strings is a nested path (`["realm_access", "roles"]`)
+  (Nathan, 2026-11-15). Paths walk own properties only, so `["constructor", "name"]` reads nothing. A missing
+  step is an absent claim, an empty list. An intermediate step that is present and not an object, `null`
+  included, is `refuse`, `401` (Nathan, 2026-11-15). A mapping replaces the default name: with `roles` mapped, the
+  top-level `roles` claim is not read or validated. A mapped value takes the forms above, and a claim named
+  through `claims.scopes` may also be an array of strings (Okta `scp`); without a `scopes` mapping the `scope`
+  claim is a string (Nathan, 2026-11-15). Each array element is one RFC 6749 §3.3 scope-token, so an element
+  containing whitespace is `refuse`, `401` (Nathan, 2026-11-15).
+  Construction throws on a `claims` that is not a plain object, an unknown key, an empty string, an empty array,
+  or a segment that is not a non-empty string; an `undefined` value is absent. The `claims` map used by `claim:`
+  holds top-level scalars only.
 - Its `challenge` is `Bearer`. A refused credential of the `Bearer` scheme carries
   `Bearer error="invalid_token"` (RFC 6750 §3.1), and a credential of another scheme the bare `Bearer`, since
   RFC 6750 §3.1 sends no error code to a request that used another method.
@@ -165,12 +179,14 @@ becomes anonymous, so breaking the identity backend cannot turn a caller into a 
 whose claims do not have the forms §authz binds is refused, so a `roles` string cannot be read as a list. An
 anonymous caller cannot deploy or write on a configured server. A cross-site unsafe request is refused `403`
 before any policy runs, whatever the provider. Claims live in a `Map`, so a claim name cannot reach an
-object's prototype. A verb reads identity only from the frozen copy through the `identity` imports and cannot
-change it. Host code names principals through `invoke` by design: the host is the identity chain, and neither
-verbs nor callers can reach `invoke`.
+object's prototype, and a mapped path walks own properties only. A verb reads identity only from the frozen
+copy through the `identity` imports and cannot change it. Host code names principals through `invoke` by
+design: the host is the identity chain, and neither verbs nor callers can reach `invoke`.
 
 ## Alternatives considered
 
+- A dotted-path syntax for `claims` (`"realm_access.roles"`): Auth0 names claims by URL, so real claim names contain
+  dots, and a string would have to be both a name and a path. An array is a path; a string is a name.
 - JWT verification written here on WebCrypto: no dependency, but algorithm confusion, `alg: none`, `crit`
   headers and JWK parsing are where JWT libraries have had their vulnerabilities, and it would be a few
   hundred lines of security code to own.

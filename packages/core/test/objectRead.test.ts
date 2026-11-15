@@ -8,7 +8,9 @@ import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem, who } from "./invoke.helpers.ts";
 import { asyncStore, json, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
 
-const CALLS = ["path", "get", "getAt"] as const;
+const CALLS = ["path", "get", "getAt", "set", "setAt"] as const;
+// Later dispatches (setAtIf: D3, remove and removeAt: D4): still refused by the runner until then.
+const LATER = ["setAtIf", "remove", "removeAt"] as const;
 // object-policy is advertised already; these four wait for shape and shapeAt (Q1).
 const OBJECT_TOKENS = ["object-data-access", "object-self-path", "object-cas", "object-remove"];
 const OTHERS = ["shape", "shapeAt", "query", "getBytes", "getBytesAt"] as const;
@@ -76,7 +78,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
     ["an async store in process", IN_PROCESS, asyncStore, false],
   ] as const;
   for (const [name, flags, objects, full] of cases) {
-    it(`${name}: ${full ? "path, get and getAt, and none of the five unsupplied" : "path alone"}`, async () => {
+    it(`${name}: ${full ? "path, get, getAt, set and setAt, and none of the unsupplied" : "path alone"}`, async () => {
       const r = objectRig({ ...(flags ? { flags } : {}), ...(objects ? { objects } : {}) });
       r.use(() => "ok");
       await put(r, "a/b:v");
@@ -88,7 +90,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
         assert.deepEqual(Object.keys(o), ["path"]);
       }
       // shape, shapeAt, query, getBytes and getBytesAt stay refused by the runner (no result type, 501)
-      for (const f of OTHERS) assert.equal(o[f], undefined, f);
+      for (const f of [...OTHERS, ...LATER]) assert.equal(o[f], undefined, f);
     });
   }
 

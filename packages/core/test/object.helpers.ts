@@ -1,6 +1,7 @@
 // Shared rig for the object-import tests (ADR 0013). A stub runner whose handler is plain JS calling
 // `opts.imports.object.*`, as the real runner's bridge does, over a real core and `memoryStore()`.
-import type { ObjectStore } from "../src/index.ts";
+import assert from "node:assert/strict";
+import type { ObjectStore, Stored } from "../src/index.ts";
 import { type Flags, IN_PROCESS } from "./compose.helpers.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { outErr, outOk, type StubCall, stubRunner } from "./helpers.ts";
@@ -16,10 +17,22 @@ export type Obj = Record<string, ((...a: unknown[]) => unknown) | undefined> & {
 };
 export type Fn = (o: Obj, c: StubCall) => unknown | Promise<unknown>;
 
+// Returned by a stub verb to end the invocation with this error, as a trap or an error return does.
+export type Fail = { fail: { code: string; message: string; minted: boolean } };
+export const fail = (code: string, message = "m", minted = false): Fail => ({
+  fail: { code, message, minted },
+});
+
 export type ORig = Rig & { use(fn: Fn): void; imports: () => Record<string, unknown>[] };
 
 export function objectRig(
-  o: { flags?: Flags; objects?: (inner: ObjectStore) => ObjectStore; maxObjectBytes?: number } = {},
+  o: {
+    flags?: Flags;
+    objects?: (inner: ObjectStore) => ObjectStore;
+    maxObjectBytes?: number;
+    configured?: boolean;
+    http?: true; // the runner reports HTTP frames and the core opts in, so `http=true` deploys
+  } = {},
 ): ORig {
   const flags = o.flags ?? { asyncImports: true, preempts: true };
   let fn: Fn = () => "unset";
@@ -38,6 +51,8 @@ export function objectRig(
           },
         });
         const v = await fn(strict, c);
+        const f = (v as Fail | undefined)?.fail;
+        if (f && typeof f === "object") return outErr(f.code, f.message, f.minted);
         return outOk(JSON.stringify(v, (_k, x) => (x === undefined ? NONE : x)));
       } catch (e) {
         const x = e as { code?: unknown; message?: unknown };
@@ -50,7 +65,9 @@ export function objectRig(
     }),
     flags,
   );
-  const r = rig({ ...o, runner: stub });
+  if (o.http) Object.assign(stub, { httpFrames: true });
+  const { http, ...rest } = o;
+  const r = rig({ ...rest, runner: stub, ...(http ? { httpVerbs: {} } : {}) });
   return Object.assign(r, {
     use(f: Fn) {
       fn = f;
@@ -72,6 +89,51 @@ export const asyncStore = (i: ObjectStore): ObjectStore => {
   if (w) o.putObject = (p, n, v) => Promise.resolve(w(p, n, v));
   return o;
 };
+
+// Runs a call the verb may catch and returns the refusal it raised; "ok" when none.
+export async function refusal(f: () => unknown): Promise<{ code: string; message: string }> {
+  try {
+    await f();
+    return { code: "ok", message: "" };
+  } catch (e) {
+    const x = e as { code?: unknown; message?: unknown };
+    // A plain Error is a missing import or a harness fault: keep its text so the failure says why.
+    return typeof x?.code === "string"
+      ? { code: x.code, message: String(x.message) }
+      : { code: `harness: ${String(x?.message ?? e)}`, message: "" };
+  }
+}
+
+// The store loses its first `n` conditional writes (answers false) and runs `onLose` at each, so a test can
+// change the stored state under the call being decided. Synchronous, like memoryStore().
+export const losing =
+  (n: number, onLose?: (inner: ObjectStore) => void) =>
+  (i: ObjectStore): ObjectStore => {
+    let left = n;
+    return {
+      ...i,
+      putObject: (p, next, v) => {
+        if (left > 0) {
+          left--;
+          onLose?.(i);
+          return false;
+        }
+        return i.putObject?.(p, next, v) ?? false;
+      },
+    };
+  };
+
+// The object as it is stored, rewritten with `over` (a policy change, growth) at its current version.
+export async function rewrite(
+  s: ObjectStore,
+  path: string,
+  over: Partial<Pick<Stored, "owner" | "policy" | "members">>,
+) {
+  const o = await s.getObject(path);
+  assert.ok(o, `${path} must exist to be rewritten`);
+  const { version, ...rest } = o;
+  assert.equal(typeof (await s.putObject?.(path, { ...rest, ...over }, version)), "string");
+}
 
 export const text = (val: string) => ({ tag: "text", val });
 export const json = (val: string) => ({ tag: "json", val });

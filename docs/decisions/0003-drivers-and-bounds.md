@@ -153,7 +153,8 @@ Across a tree the core settles codes at each frame's boundary and keeps no recor
 A verb can burn CPU until the deadline (in process, the deadline at the next tick), fill 24 MiB of heap, recurse
 into a trap, crash a worker, and call the imports wired for its caller with data it chose. Its forged codes carry
 `minted: false`, its hash seeds are random, and nothing survives into the next call. The caller's input is
-capped before framing, and a child never outlives its parent's deadline. The worst either gets is lost availability, never authority.
+capped before framing, and a child never outlives its parent's deadline. The worst either gets is lost
+availability, never authority.
 
 ## Alternatives considered
 

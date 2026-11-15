@@ -130,25 +130,6 @@ The provider is asked once per request and its answer never falls back to the an
 `createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
 Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation.
 
-Identity providers name roles, groups and scopes differently, and `claims` maps them. This accepts a Keycloak token
-(`realm_access.roles`) and an Entra ID scope claim (`scp`, a space-delimited string):
-
-```ts
-bearerProvider({
-  issuer: "https://idp.example.com/realms/acme",
-  audience: "my-api",
-  algorithms: ["RS256"],
-  jwksUrl: new URL("https://idp.example.com/realms/acme/protocol/openid-connect/certs"),
-  claims: { roles: ["realm_access", "roles"], scopes: "scp" },
-});
-```
-
-A string names one top-level claim exactly, dots included (`"cognito:groups"`, `"https://example.com/roles"`). An array
-is a nested path. `scopes` may be a space-delimited string or an array of strings (Okta `scp`); the default `scope`
-claim must be a string. A mapping replaces the default name, so the top-level `roles` claim is ignored once `roles` is
-mapped. A missing claim is an empty list; a claim of the wrong form, or a path through a value that is not an object,
-is `401`. Construction throws on a `claims` that is not an object, an unknown key, or an empty name or path.
-
 `bearerProvider` verifies a JWT with `jose` and needs the issuer, the audience, an algorithm allowlist (never `none`)
 and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*` algorithms.
 Every HMAC key, bytes or `CryptoKey`, must be at least as long as the hash output (RFC 7518 §3.2: 32, 48 or 64 bytes),
@@ -161,6 +142,39 @@ timeout, a network error, a non-200 response or an invalid key set is `503`; an 
 `Authorization` field is the anonymous principal. Any field it cannot verify is a `401`: another scheme, an empty or
 malformed token, a repeated field, a failed signature, an expired token, or an `aud` that contains `restact-delegated`
 (which is also refused as the provider's own `audience`).
+
+Identity providers name roles, groups and scopes differently, and `claims` maps them. This accepts a Keycloak token
+(`realm_access.roles`), with scopes from the default `scope` string:
+
+```ts
+bearerProvider({
+  issuer: "https://idp.example.com/realms/acme",
+  audience: "my-api",
+  algorithms: ["RS256"],
+  jwksUrl: new URL("https://idp.example.com/realms/acme/protocol/openid-connect/certs"),
+  claims: { roles: ["realm_access", "roles"] },
+});
+```
+
+An Okta token carries scopes in `scp` as an array (Entra ID sends `scp` as a space-delimited string, which the same
+mapping reads):
+
+```ts
+bearerProvider({
+  issuer: "https://acme.okta.com/oauth2/default",
+  audience: "my-api",
+  algorithms: ["RS256"],
+  jwksUrl: new URL("https://acme.okta.com/oauth2/default/v1/keys"),
+  claims: { scopes: "scp" },
+});
+```
+
+A string names one top-level claim exactly, dots included (`"cognito:groups"`, `"https://example.com/roles"`). An array
+is a nested path. A claim named through `claims.scopes`, including `"scope"` itself, may be an array; with no `scopes`
+mapping the `scope` claim must be a string. A mapping replaces the default name, so the top-level `roles` claim is
+ignored once `roles` is mapped. A missing claim is an empty list; a claim of the wrong form, or a path through a value
+that is not an object, is `401`. Construction throws on a `claims` that is not a plain object, an unknown key, an empty
+string, an empty array, or a segment that is not a non-empty string; a value of `undefined` is absent.
 
 ## Object data and policy
 

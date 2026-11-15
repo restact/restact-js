@@ -157,7 +157,7 @@ for (const d of drivers) {
       assert.ok(!text.includes("evil.example"), "the refusal never repeats the value");
     });
 
-    it("X-GitHub-Event on two field lines over a raw socket is 400", async () => {
+    it("X-GitHub-Event on two field lines over a raw socket reaches the verb combined", async () => {
       const r = await raw(server.port, [
         `GET ${BASE}/v1/a:event HTTP/1.1`,
         `Host: 127.0.0.1:${server.port}`,
@@ -165,8 +165,8 @@ for (const d of drivers) {
         "X-GitHub-Event: ping",
         "Connection: close",
       ]);
-      assert.equal(r.status, 400, r.body);
-      assert.equal(problemCode(r.body), "invalid-input");
+      assert.equal(r.status, 200, r.body);
+      assert.equal(r.body, "push, ping");
     });
 
     it("X-GitHub-Event on one field line is echoed by the verb", async () => {

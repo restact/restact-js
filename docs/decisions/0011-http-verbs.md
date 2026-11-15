@@ -189,20 +189,13 @@ input is read (step 7):
    verb runs. The detail names the field and `httpVerbs.requestHeaders`, unless the name is on the deny, when it names
    neither. The verb stays in discovery with its descriptor unchanged.
 2. For each declared name the request carries, the core reads `request.headers.get(name)`, which Fetch has already
-   trimmed. A character other than visible ASCII, space and tab is `400` `invalid-input`. A value of a field that is not
-   a list and that contains `, ` is `400` `invalid-input`, as a field on more than one field line (N6, Q1).
+   trimmed. A character other than visible ASCII, space and tab is `400` `invalid-input`. A value holding `, ` passes
+   as it is: a repeated field reaches the verb combined (H§http-request "Values", stackumi/restact#131).
 3. The values become the root's view.
 
-The list fields are a fixed table from RFC 9110 and RFC 9111: `accept`, `accept-charset`, `accept-encoding`,
-`accept-language`, `cache-control`, `content-encoding`, `content-language`, `if-match`, `if-none-match`, `pragma`,
-`trailer`, `vary` and `via`. Their combined value is returned as Fetch gives it. Every other field, every field a
-scheme names included, is not a list (H§http-request).
-
-`, ` is the only trace a second field line leaves on a Fetch runtime: the Fetch standard combines lines with `, `,
-`@hono/node-server` appends each raw line to a `Headers`, and ADR 0004's Express conversion joins `req.rawHeaders` the
-same way. Of the default ceiling's non-list fields, only `content-type` (inside a quoted parameter) and `webhook-id`
-(whose grammar is open) can hold `, ` on one line, and the senders this ceiling serves do not write it there. The cost
-is that such a single line is refused too, which H§http-request does not ask for; Q1 asks the spec to allow it.
+A server that sees only combined field lines cannot refuse a repeated non-list field, so every declared field passes
+as Fetch gives it: a verb reads `push, ping`. W4 must still refuse a repeated field that a webhook scheme names
+(H§http-verify-order step 4), counting a scheme field whose value before trimming contains `, ` as repeated.
 
 These checks come after authority, so a caller who may not run the verb learns nothing of the names it declared. A
 composed call and `core.invoke` read no request and run none of them.
@@ -441,9 +434,8 @@ Node, a Durable Object on workerd, nothing on the in-memory store.
 - Patching the wasm: ADR 0002 forbids it.
 - Exact field-line counts from the adapters that have them (Express's `rawHeaders`, `@hono/node-server`'s
   `incoming.rawHeaders`) and the `, ` rule elsewhere: one request would be answered differently by runtime, which ADR
-  0009 rejected for `GET` content, and the seam of ADR 0004 would change. Kept as the fallback if Q1 is refused.
-- Accepting combined values on Fetch runtimes: a duplicated non-list field would reach the verb as one value, against
-  the MUST of H§http-request.
+  0009 rejected for `GET` content, and the seam of ADR 0004 would change. Not needed now that Q1 is answered.
+- Refusing combined values on Fetch runtimes (N6): superseded 2026-11-15, see section 5.
 - Resolving `Location` against the origin built from `Host`: the result would depend on a field the caller sends, and
   H§http-location gives the same answer for any fixed origin.
 - Sending the verb's `Location` text: the value checked would not be the value sent.
@@ -461,7 +453,6 @@ Node, a Durable Object on workerd, nothing on the in-memory store.
 - `@restact/runner` gains a frame mode, two interfaces, an `http` call option and the `httpFrames` flag. `@restact/core`
   gains `http.ts`, a `createCore` option, four deploy parameters, two descriptor members and two interfaces per frame.
   No dependency is added: the WHATWG URL parser and WebCrypto are platform APIs.
-- A single field line holding `, ` in a declared non-list field is refused `400` until Q1 is answered.
 - A verb that calls a setter on a core without the token gets `unsupported-feature`, and on a core with it, if it is
   not an HTTP verb, `500` `invalid-verb-response`.
 - Every frame on the new pin receives two more interfaces, one closure each.
@@ -479,9 +470,8 @@ All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14.
 - N5: `verb-http-handler` is off unless the host passes `httpVerbs` to `createCore`. Turning it on lets every deployer
   redirect within the origin, offer downloads under any file name and read the ceiling's fields, and the host chooses
   that.
-- N6: a declared non-list field whose combined value contains `, ` counts as repeated (section 5) until
-  stackumi/restact#131 is answered: it fails closed and answers the same on every runtime, and a rare single-line value
-  is refused.
+- N6 (superseded 2026-11-15 by stackumi/restact#131): a declared non-list field whose combined value contains `, `
+  counted as repeated and was refused. The draft now has such a server pass the combined value; see section 5.
 - N7: `webhook-verification` is its own issue, #76 (post-release, blocked by #4). #74 keeps `verb-http-handler`.
 - N8: tasks T1 to T4 start now against a stub runner, with nothing advertised until T0 (the re-pin, #17, which must
   carry stackumi/restactd#975 task T12).
@@ -498,13 +488,10 @@ All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14.
 Filed on stackumi/restact as #131 (Q1), #132 (Q2) and #133 (Q3). N12 raised #142 (`method()` in a verb that is
 not an HTTP verb).
 
-Q1. Field lines on a server that sees combined fields. H§http-request "Values" requires refusing a non-list field on
-more than one field line, and step 4 of H§http-verify-order calls such a scheme field malformed. A server built on the
-Fetch API receives the lines already combined with `, ` and cannot tell them from one line. Proposed text for
-H§http-request "Values", after the second bullet: "A server that receives header fields only after its platform has
-combined their field lines, as the Fetch API combines them with a comma and a space, treats a value of a field that is
-not a list as occurring on more than one field line when the value contains a comma followed by a space. Such a server
-therefore also refuses a single field line holding that sequence." The same sentence applies to step 4.
+Q1 (answered 2026-11-15, stackumi/restact#131). Field lines on a server that sees combined fields. H§http-request
+"Values" requires refusing a non-list field on more than one field line, but a server built on the Fetch API receives
+the lines already combined with `, ` and cannot tell them from one line. The draft now has such a server pass the
+combined value, and step 4 of H§http-verify-order still refuses a repeated field that a registered scheme names.
 
 Q2. `Location` under a base URL with a path prefix. H§http-location resolves a path against the server's origin, and
 §base-url puts a prefixed server's resources under its prefix, but a verb has no way to learn the prefix. A verb
@@ -567,8 +554,8 @@ Invocation, stub:
 - The root reads a declared field; `header("Accept")` matches `accept`; an undeclared name is `invalid-input` naming
   `request_headers`; an absent field is none; `method()` is `GET`, `HEAD` or `POST` as sent.
 - A composed child and a `core.invoke` call of an HTTP verb see no fields and `GET` or `POST` by kind.
-- `X-GitHub-Event` sent on two lines, or as `a, b`, is `400`; `Accept` on two lines reaches the verb combined; a value
-  with byte 0x01 or 0xE9 is `400`; the runner is not called in any of these.
+- `X-GitHub-Event` sent on two lines, or as `a, b`, reaches the verb as `a, b`; `Accept` on two lines reaches the verb
+  combined; a value with byte 0x01 or 0xE9 is `400`, and the runner is not called in those two cases.
 - A declared name removed from the ceiling is `501` naming the field and `httpVerbs.requestHeaders`; one now in the
   provider's `identityFields` is `501` naming neither; both after `execute`, so a caller without it gets `403`.
 - `setStatus(201)` with `setHeader("Location", "/x")` answers `201` with `Location: /x`; the default status is `200`.

@@ -30,23 +30,6 @@ export type HttpOutcome = {
   contentType: string | undefined;
 };
 
-// RFC 9110 and 9111 list fields (ADR 0011 section 5); every other field is a single value.
-const LISTS = new Set([
-  "accept",
-  "accept-charset",
-  "accept-encoding",
-  "accept-language",
-  "cache-control",
-  "content-encoding",
-  "content-language",
-  "if-match",
-  "if-none-match",
-  "pragma",
-  "trailer",
-  "vary",
-  "via",
-]);
-
 // Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
 export const isHttpVerb = (rec: Pick<VerbRecord, "declarations">) => httpDecl(rec) !== undefined;
 
@@ -84,7 +67,7 @@ export function httpDecl(rec: Pick<VerbRecord, "declarations">) {
 }
 
 // Section 5, run once at the root's entry: a declared name the server no longer allows is 501, and a value that is not
-// one visible-ASCII single value is 400, so the verb never reads "absent" for a field the caller did send.
+// visible ASCII, space and tab is 400, so the verb never reads "absent" for a field the caller did send.
 export function entryView(
   ctx: VerbsCtx,
   rec: VerbRecord,
@@ -112,13 +95,15 @@ export function entryView(
   for (const n of decl?.names ?? []) {
     const v = headers.get(n);
     if (v === null) continue;
-    const why = !VALUE.test(v)
-      ? "holds a byte outside visible ASCII, space and tab"
-      : !LISTS.has(n) && v.includes(", ")
-        ? "is not a list field and was sent more than once"
-        : undefined;
-    if (why) {
-      return problem(400, "invalid-input", {}, { detail: `request field ${label(n)} ${why}` });
+    // A repeated field arrives as its lines joined by ", "; a server that sees only that cannot refuse it, so the verb
+    // reads it.
+    if (!VALUE.test(v)) {
+      return problem(
+        400,
+        "invalid-input",
+        {},
+        { detail: `request field ${label(n)} holds a byte outside visible ASCII, space and tab` },
+      );
     }
     fields.set(n, v);
   }

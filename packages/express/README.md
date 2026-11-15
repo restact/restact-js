@@ -69,6 +69,8 @@ works within the same bound. Middleware before the adapter that listens for `dat
   no `Host` (HTTP/1.0) or an empty one, a URL that does not parse, or a header value Fetch refuses. Unlike
   `@hono/node-server`, an HTTP/1.0 request without `Host` is answered by the adapter. Node answers an HTTP/1.1
   request without `Host` with its own empty `400`.
+- A header sent on more than one line reaches the core joined by `, ` (from `req.rawHeaders`), so an HTTP verb reads
+  a repeated field combined.
 - `TRACE` reaches the core as `TRACE` and is answered `405` with the resource's `Allow`.
 - The principal provider receives the Express `req` as `host`.
 

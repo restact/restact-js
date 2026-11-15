@@ -75,7 +75,7 @@ describe("the request view of the root (H§http-request l.368-383, ADR section 4
   });
 });
 
-describe("request header values (H§http-request l.392-399, ADR section 5, N6)", () => {
+describe("request header values (H§http-request l.392-399, ADR section 5)", () => {
   const events = async () => {
     const r = httpRig();
     await hput(
@@ -86,23 +86,24 @@ describe("request header values (H§http-request l.392-399, ADR section 5, N6)",
     );
     return r;
   };
-  it("X-GitHub-Event on two field lines is 400 invalid-input and the runner is not called", async () => {
+  it("X-GitHub-Event on two field lines reaches the verb combined", async () => {
     const r = await events();
-    const res = await send(r, "POST", "/a:v", [
+    await send(r, "POST", "/a:v", [
       ["x-github-event", "a"],
       ["x-github-event", "b"],
     ]);
-    await assertProblem(res, 400, "invalid-input");
-    none(r);
-  });
-  it("X-GitHub-Event holding `a, b` on one line is 400 too (Q1)", async () => {
-    const r = await events();
-    await assertProblem(
-      await send(r, "POST", "/a:v", [["x-github-event", "a, b"]]),
-      400,
-      "invalid-input",
+    assert.deepEqual(
+      seenOf(r).map((s) => s.value),
+      ["a, b"],
     );
-    none(r);
+  });
+  it("X-GitHub-Event holding `a, b` on one line reaches the verb as it is", async () => {
+    const r = await events();
+    await send(r, "POST", "/a:v", [["x-github-event", "a, b"]]);
+    assert.deepEqual(
+      seenOf(r).map((s) => s.value),
+      ["a, b"],
+    );
   });
   it("Accept on two lines reaches the verb combined", async () => {
     const r = httpRig();

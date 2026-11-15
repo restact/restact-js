@@ -365,8 +365,8 @@ remove and removeAt:
   succeeds and changes nothing (O l.533-538).
 - stub: `removeAt` of a free path is `not-found` before authority; a non-reader without `write` gets the same
   `not-found`; a reader without it `forbidden` (O l.624-655).
-- stub: `remove` with nothing stored or buffered is `not-found`; after a buffered `set` on a free path it succeeds, and
-  the commit creates an object with no members.
+- stub: `remove` with nothing stored or buffered is `not-found`; after a buffered `set` on a free path it succeeds; a
+  `set` and then a `remove` of the same name leave only the removal, so the commit writes nothing (section 7).
 - stub: an object deleted during the verb with only removals buffered commits nothing and the verb succeeds
   (O l.886-889); of a `set` and a `remove` of one property the later wins.
 - stub: `removeAt` of a foreign path commits at the call; `$policy` is `forbidden`.

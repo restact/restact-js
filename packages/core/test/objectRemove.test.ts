@@ -218,7 +218,8 @@ describe("the frame's buffer and committed state (section 7, 8)", () => {
     assert.deepEqual([s?.owner, s?.members], ["bob", { a: 1 }]);
   });
 
-  it("on a free path set then remove of the same name succeeds and the commit creates the object with no members (Tests line)", async () => {
+  // The later call wins (O l.886), so only a removal is left at commit and nothing is stored: nothing is written (§7).
+  it("on a free path set then remove of the same name succeeds and the commit writes nothing", async () => {
     const r = objectRig();
     r.use(async (o) => {
       await o.set?.("n", json("1"));
@@ -226,8 +227,7 @@ describe("the frame's buffer and committed state (section 7, 8)", () => {
     });
     await put(r, "a/b:v");
     assert.equal((await run(r, "a/b:v", "bob")).out, "ok");
-    const s = await r.inner.getObject("/a/b");
-    assert.deepEqual([s?.owner, s?.members], ["bob", {}]);
+    assert.equal(await r.inner.getObject("/a/b"), undefined);
   });
 });
 

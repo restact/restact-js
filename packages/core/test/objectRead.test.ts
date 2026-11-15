@@ -1,4 +1,4 @@
-// ADR 0013 D1: the `object` import's reads and plumbing (path, get, getAt), on a stub runner over a real core and
+// ADR 0013: the `object` import's reads and plumbing (path, get, getAt), on a stub runner over a real core and
 // `memoryStore()`. Line numbers are in the drafts the ADR cites; the real runner is objectReal.test.ts.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -133,7 +133,8 @@ describe("get (O l.490-497)", () => {
     await seed(r.inner, "/a/b", {
       owner: "alice",
       policy: { read: ["public"] },
-      members: { n: 1 },
+      // a store shared with another writer may hold such members; they stay unreadable
+      members: { n: 1, $policy: "m", $owner: "m", "@x": "m" },
     });
     r.use((o) => ["$policy", "$owner", "@x"].flatMap((k) => [o.get?.(k), o.getAt?.("a/b", k)]));
     await put(r, "a/b:v");
@@ -234,6 +235,9 @@ describe("getAt paths (O l.544-545, l.589)", () => {
       "a:b",
       "a/{id}",
       "a/}",
+      "//a/b",
+      "a/b/",
+      "/a/b/",
     ];
     r.use((o) => bad.map((p) => o.getAt?.(p, "v")));
     await put(r, "z:v");

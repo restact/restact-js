@@ -229,7 +229,7 @@ describe("what the runner is handed", () => {
       "request",
       "response",
     ]);
-    // ADR 0013 D1: the object import carries the reads, and none of the five functions that stay refused
+    // ADR 0013: the object import carries the reads, and none of the five functions that stay refused
     const obj = Object.keys((imports?.object as object) ?? {});
     for (const f of ["path", "get", "getAt"]) assert.ok(obj.includes(f), f);
     for (const f of ["shape", "shapeAt", "query", "getBytes", "getBytesAt"]) {

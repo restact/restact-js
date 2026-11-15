@@ -1,6 +1,6 @@
 // Shared rig for the object-import tests (ADR 0013). A stub runner whose handler is plain JS calling
 // `opts.imports.object.*`, as the real runner's bridge does, over a real core and `memoryStore()`.
-import type { ObjectStore, Stored } from "../src/index.ts";
+import type { ObjectStore } from "../src/index.ts";
 import { type Flags, IN_PROCESS } from "./compose.helpers.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { outErr, outOk, type StubCall, stubRunner } from "./helpers.ts";

@@ -353,10 +353,10 @@ remove and removeAt:
 Each step is test-engineer's failing tests, then ts-engineer, then code-reviewer, and each lands green before the next.
 
 - D1, reads and plumbing: `objectImport.ts` with `path`, `get`, `getAt` and the supply condition, `runVerb`'s import,
-  the shared decision and value-returning reads in `objects.ts`, `parseJson`, the `object` grant in `verbs.ts`. Tests:
+  the shared decision in `objects.ts`, the `object` grant in `verbs.ts`. Tests:
   new `objectRead.test.ts` and `objectReal.test.ts`, the import-set test in `composeRun.test.ts`, the grant in
   `deploy.test.ts`.
-- D2, `set` and `setAt`: the order of section 6, the buffer, the commit in `runVerb`, the record entries. Tests: new
+- D2, `set` and `setAt`: the value-returning `readAccess` and `membersAt` in `objects.ts`, `parseJson` in `json.ts`, the order of section 6, the buffer, the commit in `runVerb`, the record entries. Tests: new
   `objectWrite.test.ts` and `objectCommit.test.ts`.
 - D3, `setAtIf`: section 8. Tests: new `objectCas.test.ts`. Closes #43.
 - D4, `remove` and `removeAt` (Q4). Tests: new `objectRemove.test.ts`.

@@ -1,4 +1,4 @@
-// ADR 0013 D1 against the real, vendored js_runner.wasm: `obj.path`, `obj.get` and `obj.getAt` in deployed JavaScript
+// ADR 0013 against the real, vendored js_runner.wasm: `obj.path`, `obj.get` and `obj.getAt` in deployed JavaScript
 // on the Node pool and in process, the supply condition, and the functions that still refuse. Kept apart from the
 // stub tests (objectRead.test.ts) so those stay fast.
 import assert from "node:assert/strict";

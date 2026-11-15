@@ -19,7 +19,7 @@ function pathOf(raw: unknown): string | undefined {
     : undefined;
 }
 
-// The `object` import of one frame, reads only (ADR 0013 D1). One implementation: it awaits only a promise, so a
+// The `object` import of one frame (ADR 0013). One implementation: it awaits only a promise, so a
 // `sync` store gives a synchronous import. A store failure ends the invocation 503, recorded like compose's refusals.
 export function objectImport(
   ctx: VerbsCtx,

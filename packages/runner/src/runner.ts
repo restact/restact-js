@@ -88,11 +88,10 @@ class PluginAbort extends Error {
 }
 
 // Codes the runner raises itself; it turns a verb's forged tag of one into invalid-input.
-const RUNNER_CODES = new Set([
+export const RUNNER_CODES = new Set([
   "cpu-budget",
   "memory-limit",
-  "script-runtime",
-  "script-frame",
+  "internal",
   "invalid-verb-response",
 ]);
 

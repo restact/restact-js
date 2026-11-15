@@ -164,11 +164,12 @@ export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
       // A verb that is not an HTTP verb is refused as if the runner had not imported request (protocol §languages).
       method() {
         if (!on) throw unsupported();
-        if (!decl)
-          throw {
-            code: "invalid-input",
-            message: "the verb is not an HTTP verb; deploy it with http=true",
-          };
+        // The runner ends the invocation on this throw, so the refusal is recorded as the frame's answer.
+        if (!decl) {
+          const detail = "the verb is not an HTTP verb; deploy it with http=true";
+          st.refused ??= detail;
+          throw { code: "invalid-input", message: detail };
+        }
         return view.method;
       },
       header(name: unknown) {

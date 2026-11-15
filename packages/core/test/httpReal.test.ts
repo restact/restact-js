@@ -1,0 +1,71 @@
+// ADR 0011 sections 1 and 4 against the real, vendored js_runner.wasm, in process and on the Node pool: what the runner's
+// own errors and a verb's refused import become as answers.
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
+import { makePool } from "../../runner/test/pool-helpers.ts";
+import type { Runner } from "../src/index.ts";
+import { rig } from "./deploy.helpers.ts";
+import { put, verbProblem } from "./invoke.helpers.ts";
+
+type Driver = { name: string; make: () => Promise<Runner & { close(): Promise<void> }> };
+const drivers: Driver[] = [
+  { name: "in process", make: () => makeRunner() as never },
+  { name: "pool", make: () => makePool() as never },
+];
+
+for (const d of drivers) {
+  describe(`real runner and HTTP frames, ${d.name}`, () => {
+    let runner: Awaited<ReturnType<Driver["make"]>>;
+    before(async () => {
+      runner = await d.make();
+    });
+    after(() => runner.close());
+    const mk = () => rig({ runner, httpVerbs: {} });
+    const post = (r: ReturnType<typeof mk>, route: string) =>
+      r.call("POST", `/${route}`, { as: "alice", body: "x" });
+
+    it("a handle returning {statusCode: 201} is 500 invalid-verb-response", async () => {
+      const r = mk();
+      await put(r, "a:v", {
+        src: "function handle(i){ return { statusCode: 201 }; }",
+        query: "http=true",
+      });
+      await verbProblem(await post(r, "a:v"), 500, "invalid-verb-response");
+    });
+
+    // The runner's wire tag from a verb is only ever the verb's own; none of these is the host speaking.
+    for (const code of [
+      "script-runtime",
+      "script-frame",
+      "internal",
+      "cpu-budget",
+      "memory-limit",
+      "invalid-verb-response",
+    ]) {
+      it(`a verb forging ${code} is never taken for the host`, async () => {
+        const r = mk();
+        await put(r, "a:v", { src: verb(forge(code, "fake")) });
+        const res = await post(r, "a:v");
+        assert.equal(res.status, 422, await res.clone().text());
+      });
+      it(`a verb whose setter was refused and then forges ${code} is 500 invalid-verb-response`, async () => {
+        const r = mk();
+        await put(r, "a:v", {
+          src: verb(`try { response.setStatus(299) } catch (e) {} ${forge(code, "fake")}`),
+          query: "http=true",
+        });
+        await verbProblem(await post(r, "a:v"), 500, "invalid-verb-response");
+      });
+    }
+
+    it("method() in a verb that is not an HTTP verb answers with its refusal, and the verb's catch does not run", async () => {
+      const r = mk();
+      await put(r, "a:v", {
+        src: verb("try { request.method() } catch (e) { return 'caught' } return 'ran'"),
+      });
+      const b = await verbProblem(await post(r, "a:v"), 500, "invalid-verb-response");
+      assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
+    });
+  });
+}

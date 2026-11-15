@@ -357,6 +357,7 @@ const HARD = new Set([
   "memory-limit",
   "unavailable",
   "host-error",
+  "internal",
   "script-runtime",
   "script-frame",
 ]);

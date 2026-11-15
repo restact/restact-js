@@ -219,6 +219,45 @@ for (const d of drivers) {
     assert.equal(text(ok(o)), "refused");
   });
 
+  // Each of these is refused by the import and the guest catches it: the four functions have a WIT result.
+  for (const [name, call, iface, fn] of [
+    ["request.header", "request.header('x')", "request", "header"],
+    ["response.setStatus", "response.setStatus(200)", "response", "setStatus"],
+    ["response.setHeader", "response.setHeader('a', 'b')", "response", "setHeader"],
+    [
+      "response.setContentType",
+      "response.setContentType('text/plain')",
+      "response",
+      "setContentType",
+    ],
+  ] as const) {
+    T(`${name} refused by the import is a catchable error`, async (c) => {
+      const o = await c(
+        verb(
+          `try { ${call} } catch (e) { return String(e.message).indexOf('nope') >= 0 ? 'refused' : e.message } return 'ran'`,
+        ),
+        { imports: { [iface]: { [fn]: () => refuse("invalid-verb-response", "nope") } } },
+      );
+      assert.equal(text(ok(o)), "refused");
+    });
+  }
+
+  // The runner's own list at the pin (restactd examples/js-runner/src/lib.rs:249). A verb forging any code the runner
+  // ever raised, current or earlier, is never minted.
+  for (const code of [
+    "script-runtime",
+    "script-frame",
+    "internal",
+    "cpu-budget",
+    "memory-limit",
+    "invalid-verb-response",
+  ]) {
+    T(`a verb forging ${code} is not minted`, async (c) => {
+      const e = fail(await c(verb(forge(code, "fake"))));
+      assert.equal(e.minted, false);
+    });
+  }
+
   for (const [name, call] of [
     ["request.header", "request.header('x')"],
     ["response.setStatus", "response.setStatus(200)"],
@@ -264,4 +303,14 @@ test("in process: invokeSync carries http to frame mode 0x03", async () => {
   } finally {
     await r.close();
   }
+});
+
+test("RUNNER_CODES is the runner's own list (restactd examples/js-runner/src/lib.rs:249)", async () => {
+  const { RUNNER_CODES } = await import("../src/runner.ts");
+  assert.deepEqual([...RUNNER_CODES].sort(), [
+    "cpu-budget",
+    "internal",
+    "invalid-verb-response",
+    "memory-limit",
+  ]);
 });

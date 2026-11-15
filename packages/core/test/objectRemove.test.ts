@@ -143,6 +143,17 @@ describe("remove and removeAt delete a property (section 7)", () => {
     });
   }
 
+  it("an unset removal on a stored object leaves the data-plane ETag as it was", async () => {
+    const r = objectRig();
+    await seed(r.inner, "/x/y", { owner: "alice", policy: OPEN, members: { n: 1 } });
+    r.use(async (o) => (await call(o, "removeAt", "absent")).code);
+    await put(r, "z:v");
+    const tag = (await r.call("GET", "/x/y", { as: "alice" })).headers.get("etag");
+    assert.ok(tag);
+    assert.equal((await run(r, "z:v")).out, "ok");
+    assert.equal((await r.call("GET", "/x/y", { as: "alice" })).headers.get("etag"), tag);
+  });
+
   it("__proto__ is an ordinary name: removing it takes only the own member", async () => {
     const r = objectRig();
     const m = JSON.parse('{"__proto__":{"p":1},"n":1}') as Record<string, unknown>;
@@ -228,6 +239,40 @@ describe("the frame's buffer and committed state (section 7, 8)", () => {
     await put(r, "a/b:v");
     assert.equal((await run(r, "a/b:v", "bob")).out, "ok");
     assert.equal(await r.inner.getObject("/a/b"), undefined);
+  });
+
+  it("on a free path a second remove after set and remove of one name is not-found and nothing is stored", async () => {
+    const r = objectRig();
+    r.use(async (o) => {
+      await o.set?.("n", json("1"));
+      await o.remove?.("n");
+      return [(await refusal(() => o.remove?.("n"))).code, o.get?.("n")];
+    });
+    await put(r, "a/b:v");
+    assert.deepEqual((await run(r, "a/b:v", "bob")).out, ["not-found", NONE]);
+    assert.equal(await r.inner.getObject("/a/b"), undefined);
+  });
+
+  // Step 8 judges the path the call names: the bound buffer does not make another free path an object (O l.542-543).
+  it("a foreign removeAt of a free path is not-found while the bound path holds buffered sets", async () => {
+    const r = objectRig();
+    r.use(async (o) => {
+      await o.set?.("a", json("1"));
+      return (await refusal(() => o.removeAt?.("x/free", "n"))).code;
+    });
+    await put(r, "a/b:v");
+    assert.deepEqual((await run(r, "a/b:v", "bob")).out, "not-found");
+    assert.equal(await r.inner.getObject("/x/free"), undefined);
+    assert.deepEqual(await members(r, "/a/b"), { a: 1 });
+  });
+
+  it("a removal is never refused as too large: removeAt shrinks a stored object that is over the cap", async () => {
+    const r = objectRig({ maxObjectBytes: 100 });
+    await seed(r.inner, "/x/y", { members: { big: "x".repeat(150), n: 1 } });
+    r.use(async (o) => (await call(o, "removeAt", "n")).code);
+    await put(r, "z:v");
+    assert.equal((await run(r, "z:v")).out, "ok");
+    assert.deepEqual(Object.keys((await members(r)) ?? {}), ["big"]);
   });
 });
 

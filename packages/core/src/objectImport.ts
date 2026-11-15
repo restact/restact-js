@@ -171,7 +171,10 @@ export function objectImport(
             configurable: true,
           });
         }
-        if (new TextEncoder().encode(JSON.stringify(next)).length > ctx.maxBytes) {
+        // A removal only shrinks the object; a bound one is checked again at the commit, with its sets.
+        const grows =
+          !remove && (at !== bound || cas || [...buffer, ...add].some(([, v]) => v !== REMOVED));
+        if (grows && new TextEncoder().encode(JSON.stringify(next)).length > ctx.maxBytes) {
           throw refuse("object-too-large");
         }
         if (hold) {
@@ -212,18 +215,24 @@ export function objectImport(
     return { parsed: parsed === null ? undefined : parsed, long };
   };
 
-  // Steps 1 to 6: nothing here reaches a store. `cond` is a setAtIf's `expected`, absent for the other writes.
-  const write = (
-    at: string | undefined,
-    name: unknown,
-    value: unknown,
-    cond?: { expected: unknown },
-  ): MaybePromise<void> => {
+  // Steps 1 to 5, shared by every write: nothing here reaches a store.
+  const gate = (at: string | undefined, name: unknown) => {
     if (denied) throw refuse("forbidden");
     if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
     if (isHttpVerb(rec) || !ctx.writable) throw refuse("unsupported-feature");
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");
+    return { at, name };
+  };
+
+  // Steps 1 to 6: nothing here reaches a store. `cond` is a setAtIf's `expected`, absent for the other writes.
+  const write = (
+    at0: string | undefined,
+    name0: unknown,
+    value: unknown,
+    cond?: { expected: unknown },
+  ): MaybePromise<void> => {
+    const { at, name } = gate(at0, name0);
     // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: answer object-too-large at
     // step 13, after authority.
     const { parsed, long } = parse(value);
@@ -241,12 +250,8 @@ export function objectImport(
   };
 
   // A removal has no value: only the path and the name are checked, and it is held like a set for the bound path.
-  const unset = (at: string | undefined, name: unknown): MaybePromise<void> => {
-    if (denied) throw refuse("forbidden");
-    if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
-    if (isHttpVerb(rec) || !ctx.writable) throw refuse("unsupported-feature");
-    if (refuseAnon(ctx, p)) throw refuse("unauthorized");
-    if (at === undefined || !readable(name)) throw refuse("forbidden");
+  const unset = (at0: string | undefined, name0: unknown): MaybePromise<void> => {
+    const { at, name } = gate(at0, name0);
     return go(at, new Map([[name, REMOVED]]), { hold: at === bound, remove: true });
   };
 

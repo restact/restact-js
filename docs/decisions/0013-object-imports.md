@@ -115,7 +115,8 @@ for `remove`:
 11. The members at the access read's version (`membersAt`). A moved version is a lost race: back to step 7.
 12. `setAtIf` only: the comparison, `precondition-failed`.
 13. The members after the write, with the frame's buffer for the bound path, as compact JSON, over `maxObjectBytes`:
-    `object-too-large`.
+    `object-too-large`. Skipped for `remove` and `removeAt`, which only shrink the object, and at the commit when only
+    removals are buffered; a bound removal is checked again at the commit with the sets buffered beside it.
 14. The write: into the frame's buffer for the bound path, else `putObject(path, next, version or null)`. `false` is a
     lost race, back to step 7, and the third is `conflict`. A throw is `unavailable`.
 
@@ -134,13 +135,15 @@ Steps 1 to 6 call no store. Authority comes before every check on stored state (
 - The commit is one `putObject` of the object as it then stands with the buffer applied, run through steps 7, 9, 11, 13
   and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed child's refusal
   reaches its parent's `compose` call. Two invocations that write one property race, and the later commit wins (O
-  l.603-605). With no object stored at commit and only removals buffered, nothing is written (O l.886-889).
+  l.603-605). With no object stored at commit and only removals buffered, nothing is written (O l.886-889); after a set and a
+  remove of one name on a free path the frame sees no object, so a further `remove` is `not-found`.
 - `setAt` and `removeAt` of any other path, and every `setAtIf`, commit at the call and are not rolled back when the
   verb later fails (O l.605-609, O l.618-621). A buffered write of a property a `setAtIf` wrote commits after it and
   wins.
 - A write needs a writable store, and a writable store has `atomicConditional` (ADR 0005), so every version check and
   its write are one step. On a store whose `consistency` is `eventual` a read can be stale; a write decided on a stale
-  read fails its version check and is decided again. No consistency claim changes, and `atomic-invocation` is never
+  read fails its version check and is decided again. The removal-only no-op writes nothing, so it checks no version: on
+  an eventually consistent writable store a stale absent read can drop the frame's removals. No consistency claim changes, and `atomic-invocation` is never
   advertised, so the refusal of O l.618-621 does not arise.
 
 ### 8. setAtIf and #43

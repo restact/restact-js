@@ -86,6 +86,16 @@ Node 22 and 24, over `node:http` and `node:https` (HTTP/1.x). Express 4.22.3 and
 test suite, under the peer range `^4.22.3 || ^5.3.0`. Bun, Deno and HTTP/2 are not tested. `express` and
 `@restact/core` are peer dependencies, and the published types need no `@types/express`.
 
+## HTTP verbs
+
+Nothing in the adapter is specific to them. With `httpVerbs` on the core ([HTTP verbs](../core/README.md#http-verbs)),
+the adapter hands the core a `Request` whose fields come from `req.rawHeaders`, each line appended to a `Headers`, so a
+declared field sent on two lines arrives combined with `, ` and reaches the verb so (the core README has the rule). The
+response write copies the status and every field the core built (`Location`, `Content-Disposition`, `Cache-Control`,
+`Vary`, the entity tag) and the body, so a `201`, `302` or a verb's own `404` leaves as the core made it, except that
+`Vary` is the union of the core's fields and any that middleware (`cors`, for one) already set. There is no Express test
+with an HTTP verb; the hono black-box tests cover the core's answers.
+
 ## Conformance
 
 The Express adapter is not under restact-conformance; its black-box tests are its gate

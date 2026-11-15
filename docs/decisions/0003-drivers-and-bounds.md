@@ -48,6 +48,15 @@ the verb catches or returns, and later imports are refused. A failure recorded a
 `timeout`; one recorded inside it stays `host-error`. A `deadlineMs` that is missing, NaN or negative, like a
 missing `opts` or a non-`Uint8Array` input, is an embedder bug and resolves `host-error` before the verb runs.
 
+Amendment, 2026-11-15 (#140): a host failure now ends the invocation for every import, those whose WIT function
+returns a result included. Before, such an import handed the verb an `err` it could catch, though the driver had
+recorded the failure. An embedder throw that is not a `{code, message}` refusal, a deadline and a stack overflow end
+the call through the runner's `HostAbort`, and the recorded failure decides the outcome. A `{code, message}` refusal
+and `unsupported-feature` reach the verb as a catchable `err` only where the WIT function returns a result
+(`compose.invoke`, `event.publish`, `llm.complete`, `object.set`, `setAt`, `setAtIf`, `remove`, `removeAt`,
+`request.header`, `response.set*`); for the others (`request.method`, `identity.*`, `object.get` and the other
+`object` reads) they end the invocation.
+
 A trailing partial stderr line is emitted when `createRunner` calls `end()` on the WASI stubs after the invocation,
 not on flush: Rust's `eprintln` flushes between its writes.
 

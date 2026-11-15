@@ -31,23 +31,6 @@ export type HttpOutcome = {
   contentType: string | undefined;
 };
 
-// RFC 9110 and 9111 list fields (ADR 0011 section 5); every other field is a single value.
-const LISTS = new Set([
-  "accept",
-  "accept-charset",
-  "accept-encoding",
-  "accept-language",
-  "cache-control",
-  "content-encoding",
-  "content-language",
-  "if-match",
-  "if-none-match",
-  "pragma",
-  "trailer",
-  "vary",
-  "via",
-]);
-
 // Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
 export const isHttpVerb = (rec: Pick<VerbRecord, "declarations">) => httpDecl(rec) !== undefined;
 
@@ -95,7 +78,7 @@ export function httpDecl(rec: Pick<VerbRecord, "declarations">) {
 }
 
 // Section 5, run once at the root's entry: a declared name the server no longer allows is 501, and a value that is not
-// one visible-ASCII single value is 400, so the verb never reads "absent" for a field the caller did send.
+// visible ASCII is 400, so the verb never reads "absent" for a field the caller did send.
 export function entryView(
   ctx: VerbsCtx,
   rec: VerbRecord,
@@ -123,13 +106,14 @@ export function entryView(
   for (const n of decl?.names ?? []) {
     const v = headers.get(n);
     if (v === null) continue;
-    const why = !VALUE.test(v)
-      ? "holds a byte outside visible ASCII, space and tab"
-      : !LISTS.has(n) && v.includes(", ")
-        ? "is not a list field and was sent more than once"
-        : undefined;
-    if (why) {
-      return problem(400, "invalid-input", {}, { detail: `request field ${label(n)} ${why}` });
+    // A repeated field arrives combined with `, `; the verb reads the combined value.
+    if (!VALUE.test(v)) {
+      return problem(
+        400,
+        "invalid-input",
+        {},
+        { detail: `request field ${label(n)} holds a byte outside visible ASCII, space and tab` },
+      );
     }
     fields.set(n, v);
   }
@@ -155,6 +139,7 @@ export function httpFrame(
     sent: Map<string, [string, string]>;
     given: Map<string, [string, string]>;
     refused?: string;
+    trap?: string;
   } = { sent: new Map(), given: new Map() };
   // A refused capability call raises its refusal's code in the tree (protocol §errors): the pair is recorded as the
   // frame's answer, read only if it is the verb's final outcome, so a verb that catches it carries on.
@@ -176,25 +161,32 @@ export function httpFrame(
     st.refused ??= detail;
     return { code: "invalid-verb-response", message: detail };
   };
-  const setter = <T>(f: () => Checked<T>, use: (v: T) => void) => {
+  // A source-only verb holds neither `request` nor `response`: any call ends the invocation (H§http-guest). A plain
+  // Error is no refusal: the runner records it as a host failure, which ends the invocation whatever the import's
+  // WIT type, so the guest cannot catch it; runVerb answers the recorded trap.
+  const trap = () => {
+    st.trap ??= "the verb is not an HTTP verb; deploy it with http=true";
+    return new Error(st.trap);
+  };
+  const setter = <T>(f: (d: NonNullable<typeof decl>) => Checked<T>, use: (v: T) => void) => {
     if (!on) throw unsupported();
-    if (!decl) throw refuse("the verb is not an HTTP verb; deploy it with http=true");
-    const r = f();
+    if (!decl) throw trap();
+    const r = f(decl);
     if (!r.ok) throw refuse(r.detail);
     use(r.value);
   };
   const imports = {
     request: {
-      // A verb that is not an HTTP verb is refused as if the runner had not imported request (protocol §languages).
       method() {
         if (!on) throw unsupported();
-        if (!decl) throw refuseInput("the verb is not an HTTP verb; deploy it with http=true");
+        if (!decl) throw trap();
         return view.method;
       },
       header(name: unknown) {
         if (!on) throw unsupported();
+        if (!decl) throw trap();
         const k = String(name).toLowerCase();
-        if (!decl?.names.includes(k)) throw notDeclared();
+        if (!decl.names.includes(k)) throw notDeclared();
         return view.fields?.get(k);
       },
     },
@@ -243,7 +235,7 @@ export function httpFrame(
         ),
       setContentType: (t: unknown) =>
         setter(
-          () => checkContentType(t as string, decl?.produces ?? []),
+          (d) => checkContentType(t as string, d.produces),
           (v) => {
             st.contentType = v;
           },

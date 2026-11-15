@@ -8,17 +8,19 @@ import type { Runner } from "../src/index.ts";
 import { rig } from "./deploy.helpers.ts";
 import { put, verbProblem } from "./invoke.helpers.ts";
 
-type Driver = { name: string; make: () => Promise<Runner & { close(): Promise<void> }> };
+type Sink = (e: { line: string }) => void;
+type Driver = { name: string; make: (onLog: Sink) => Promise<Runner & { close(): Promise<void> }> };
 const drivers: Driver[] = [
-  { name: "in process", make: () => makeRunner() as never },
-  { name: "pool", make: () => makePool() as never },
+  { name: "in process", make: (onLog) => makeRunner({ onLog }) as never },
+  { name: "pool", make: (onLog) => makePool({ onLog }) as never },
 ];
 
 for (const d of drivers) {
   describe(`real runner and HTTP frames, ${d.name}`, () => {
     let runner: Awaited<ReturnType<Driver["make"]>>;
+    const lines: string[] = [];
     before(async () => {
-      runner = await d.make();
+      runner = await d.make((e) => lines.push(e.line));
     });
     after(() => runner.close());
     const mk = () => rig({ runner, httpVerbs: {} });
@@ -59,14 +61,49 @@ for (const d of drivers) {
       });
     }
 
-    // The catch returns 'caught': a catch that ran would answer 200, so the 422 decides that it did not run.
-    it("method() in a plain verb is 422 invalid-input, and the verb's catch does not run", async () => {
+    // H§http-guest: a verb without http holds neither object, so any call of either is a trap. The catch returns
+    // 'caught': a catch that ran would answer 200, so the 500 decides that it did not run.
+    for (const call of [
+      "request.method()",
+      "request.header('x')",
+      "response.setStatus(201)",
+      "response.setHeader('Content-Language', 'en')",
+      "response.setContentType('text/plain')",
+    ]) {
+      it(`${call} in a plain verb is 500 trap, and the verb's catch does not run`, async () => {
+        const r = mk();
+        await put(r, "a:v", {
+          src: verb(`try { ${call} } catch (e) { log('caught'); return 'caught' } return 'ran'`),
+        });
+        lines.length = 0;
+        await verbProblem(await post(r, "a:v"), 500, "trap");
+        assert.ok(
+          !lines.some((l) => l.includes("caught")),
+          `the catch ran: ${JSON.stringify(lines)}`,
+        );
+      });
+    }
+
+    // An HTTP verb's undeclared header() is a refusal the verb may catch, unlike the trap of a plain verb.
+    it("a caught undeclared header('x') in an HTTP verb answers 200 caught", async () => {
       const r = mk();
       await put(r, "a:v", {
-        src: verb("try { request.method() } catch (e) { return 'caught' } return 'ran'"),
+        src: verb("try { request.header('x') } catch (e) { return 'caught' } return 'ran'"),
+        query: "http=true",
       });
-      const b = await verbProblem(await post(r, "a:v"), 422, "invalid-input");
-      assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
+      const res = await post(r, "a:v");
+      assert.equal(res.status, 200);
+      assert.equal(await res.text(), "caught");
+    });
+
+    // The trap ends the verb at the call, so the loop after it never spins.
+    it("a verb that calls response.setStatus before a loop is 500 trap, not a timeout", async () => {
+      const r = mk();
+      await put(r, "a:v", {
+        src: verb("try { response.setStatus(201) } catch (e) {} for (;;) {}"),
+        query: "wall_ms=1000",
+      });
+      await verbProblem(await post(r, "a:v"), 500, "trap");
     });
 
     // header() has a result type, so a verb can catch its refusal; uncaught, the refusal is the answer.

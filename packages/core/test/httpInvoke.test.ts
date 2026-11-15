@@ -43,6 +43,20 @@ describe("the request view of the root (H§http-request l.368-383, ADR section 4
     assert.match(msg(s?.error), /request_headers/);
   });
 
+  it("an undeclared header() the verb catches is no failure: the verb goes on and answers 200", async () => {
+    const r = httpRig();
+    await hput(
+      r,
+      "a:v",
+      [
+        ["req", "header", "x"],
+        ["out", "x"],
+      ],
+      "request_headers=accept",
+    );
+    assert.equal((await send(r, "POST", "/a:v")).status, 200);
+  });
+
   it("method() is GET, HEAD or POST as sent", async () => {
     const r = httpRig();
     await hput(r, "f:v", [["req", "method"]], "", "function");
@@ -75,7 +89,7 @@ describe("the request view of the root (H§http-request l.368-383, ADR section 4
   });
 });
 
-describe("request header values (H§http-request l.392-399, ADR section 5, N6)", () => {
+describe("request header values (H§http-request l.392-407, ADR section 5)", () => {
   const events = async () => {
     const r = httpRig();
     await hput(
@@ -86,23 +100,26 @@ describe("request header values (H§http-request l.392-399, ADR section 5, N6)",
     );
     return r;
   };
-  it("X-GitHub-Event on two field lines is 400 invalid-input and the runner is not called", async () => {
+  // H§http-request "Values": Fetch has already combined the field lines, so the repeated-field refusal cannot apply.
+  it("X-GitHub-Event on two field lines reaches the verb combined", async () => {
     const r = await events();
-    const res = await send(r, "POST", "/a:v", [
+    await send(r, "POST", "/a:v", [
       ["x-github-event", "a"],
       ["x-github-event", "b"],
     ]);
-    await assertProblem(res, 400, "invalid-input");
-    none(r);
-  });
-  it("X-GitHub-Event holding `a, b` on one line is 400 too (Q1)", async () => {
-    const r = await events();
-    await assertProblem(
-      await send(r, "POST", "/a:v", [["x-github-event", "a, b"]]),
-      400,
-      "invalid-input",
+    assert.deepEqual(
+      seenOf(r).map((s) => s.value),
+      ["a, b"],
     );
-    none(r);
+  });
+  it("X-GitHub-Event holding `a, b` on one line reaches the verb as sent", async () => {
+    const r = await events();
+    const res = await send(r, "POST", "/a:v", [["x-github-event", "a, b"]]);
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      seenOf(r).map((s) => s.value),
+      ["a, b"],
+    );
   });
   it("Accept on two lines reaches the verb combined", async () => {
     const r = httpRig();
@@ -279,39 +296,31 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal(code(seenOf(r)[0]?.error), "invalid-verb-response", "the setter threw");
   });
 
-  it("a setter in a verb that is not an HTTP verb is 500 invalid-verb-response", async () => {
-    const r = httpRig();
-    const { deploy } = await import("./deploy.helpers.ts");
-    const res = await deploy(r, "n:v", {
-      as: "alice",
-      src: prog(["res", "status", 200], ["out", "x"]),
+  // H§http-guest: a verb without http holds neither request nor response, so any call of either ends the invocation
+  // (trap), whether or not the verb then returns normally.
+  for (const [name, step] of [
+    ["setStatus", ["res", "status", 200]],
+    ["setHeader", ["res", "field", "Content-Language", "en"]],
+    ["setContentType", ["res", "type", "text/plain"]],
+    ["method", ["req", "method"]],
+    ["header", ["req", "header", "accept"]],
+  ] as [string, Step][]) {
+    it(`${name}() in a verb that is not an HTTP verb is 500 trap, even if the verb returns`, async () => {
+      const r = httpRig();
+      const { deploy } = await import("./deploy.helpers.ts");
+      const src = prog(step, ["out", "x"]);
+      assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
+      await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
+      assert.equal(seenOf(r).length, 1, "the call was reached");
     });
-    assert.equal(res.status, 201);
-    const b = await assertProblem(await send(r, "POST", "/n:v"), 500, "invalid-verb-response");
-    assert.match(String(b.detail), /not an HTTP verb/);
-  });
-  it("method() throws in a verb that is not an HTTP verb, as header() does (N11)", async () => {
+  }
+  // A trap is recorded before the deadline (the call is checked first), so it outranks a timeout settled after it.
+  it("a recorded trap followed by a minted timeout is 500 trap", async () => {
     const r = httpRig();
     const { deploy } = await import("./deploy.helpers.ts");
-    const src = prog(["req", "method"], ["req", "header", "accept"], ["out", "x"]);
+    const src = prog(["req", "method"], ["err", "timeout", "t", true]);
     assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
-    await send(r, "POST", "/n:v");
-    const s = seenOf(r);
-    assert.equal(code(s[0]?.error), "invalid-input");
-    assert.match(
-      msg(s[0]?.error),
-      /http=true/,
-      "method() names the deploy flag, not a request field",
-    );
-    assert.equal(s[0]?.value, undefined);
-    assert.equal(code(s[1]?.error), "invalid-input");
-  });
-  it("a refusal the verb caught is not sticky: the verb's own return is the answer", async () => {
-    const r = httpRig();
-    const { deploy } = await import("./deploy.helpers.ts");
-    const src = prog(["req", "method"], ["req", "header", "accept"], ["out", "x"]);
-    assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
-    assert.equal((await send(r, "POST", "/n:v")).status, 200);
+    await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
   });
   it("in a core without the token method() and the setters throw unsupported-feature, and returning it is 501", async () => {
     const r = httpRig({ httpVerbs: null });

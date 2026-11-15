@@ -337,7 +337,8 @@ runs under the smaller of its own limit and the time left.
 The parent receives the child's output, or a refusal `{ code, message }` settled at the child's boundary: a child's
 own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
-child's status; a parent that catches it and returns output answers `200`. Child log lines reach the sink with
+child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
+stackumi/restact#147). Child log lines reach the sink with
 `{ route, depth }` of the child, and `core.invoke`'s `onLog` receives every frame's lines. A full pool queues the
 child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` at about 8 per
 concurrent tree.
@@ -360,39 +361,97 @@ described below. A registry without `put` and `delete` is read-only: writes are 
 
 ## HTTP verbs
 
-Off unless `createCore` gets `httpVerbs`, and not usable until the runner is re-pinned (#17): `createCore` throws a
-`TypeError` when the option is set and `runner.httpFrames` is not `true`. With both, the core advertises
-`verb-http-handler` and `service.httpVerbs.requestHeaders`, and `POST /v1/modules` accepts `http`, `request_headers`,
-`http_produces` and `redirects` (stored as `declarations.httpVerb`). Without them each is an unrecognized parameter
-(`400`), and a stored HTTP verb is `501` on invocation and left out of discovery. With them a stored HTTP verb runs in
-an HTTP frame: the runner call carries `http: true`. Every frame, HTTP or not and with the token or without it, gets
-the `request` and `response` imports beside `compose`; where the token is off or the verb is not an HTTP verb,
-`request.method()`, `request.header()` and the setters refuse.
+A verb deployed with `http=true` reads the request header fields it declared and sets its own status, four response
+header fields and a content type. The feature is off unless `createCore` gets `httpVerbs`:
 
 ```ts
 createCore({
   // ...
+  runner, // createRunner() or createPool() from @restact/runner/node: both have httpFrames
   httpVerbs: {
-    requestHeaders: ["x-my-signature"], // added to the reference ceiling; never authorization, cookies or identity fields
+    requestHeaders: ["x-my-signature"], // added to the reference ceiling
     redirectOrigins: ["https://partner.example"], // https origins for the listed-origins grant; empty by default
   },
 });
 ```
 
-The ceiling is the reference default of the draft plus `requestHeaders`. A name on the fixed deny (credentials, proxy
-token fields, connection-specific fields) or in the provider's `identityFields` makes `createCore` throw. A verb that
-returns `invalid-verb-response` or `signature-invalid` itself is `422`. The response rules are in `src/http.ts`; the
-design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md).
+```sh
+# Deploy a function that echoes one declared field, then call it. BASE is the server's base URL and TOKEN a bearer
+# token that may deploy.
+BASE=http://localhost:8787
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function handle(i) { return { body: String(request.header("x-github-event")) }; }' \
+  "$BASE/v1/modules?verb=a:event&kind=function&http=true&produces=text/plain&request_headers=x-github-event"
+curl -H 'X-GitHub-Event: push' "$BASE/v1/a:event"   # 200, body "push"
+```
 
-At the root of a request the verb reads the declared `request_headers` fields (`400` for a value that is not visible
-ASCII or that arrives as a repeated single-value field). Every declared name is checked first: `501` when the ceiling
-has since dropped it, or when it became an identity or deny field, whatever the values. Its status, `Location`,
-`Content-Disposition`, `Cache-Control` and `Content-Language` go out after the response rules, with `nosniff` and the
-policy. A function's answer carries `Cache-Control: private, no-cache` and `Vary` at every status, and an entity tag on
-a `200`; an action's answer is `Cache-Control: no-store`. A status of 400 or more is the verb's own answer, body
-included. A composed call and `core.invoke` see no request fields; an HTTP verb composes functions only, and as a child
-its `4xx` reaches the parent as the matching code (`the verb answered NNN`). `core.invoke` returns `status` on `ok:
-true` for an HTTP verb.
+`handle` returns the answer as `{ status?, headers?, body? }`. An action that returns
+`{ status: 201, headers: { Location: "/pets/1" }, body: "made" }` answers `201` with that `Location`.
+
+Without the option the core advertises neither `verb-http-handler` nor `service.httpVerbs`, the four deploy parameters
+below are `400` unrecognized parameters, and a stored HTTP verb is `501` on invocation and left out of discovery.
+`createCore` throws a `TypeError` when the option is set and `runner.httpFrames` is not `true`; both drivers of
+[`@restact/runner`](../runner) at the current pin set it.
+
+Deploy parameters of an HTTP verb (stored as `declarations.httpVerb`, shown in discovery and `meta`):
+
+| Parameter         | Value                                                                                  |
+| ----------------- | -------------------------------------------------------------------------------------- |
+| `http`            | `true` or `false`, exactly                                                             |
+| `request_headers` | comma-separated field names the verb may read, at most 16; each must be in the ceiling |
+| `http_produces`   | comma-separated extra media types the verb may set, at most 16                         |
+| `redirects`       | `none` (default), `same-origin` or `listed-origins` (the host's `redirectOrigins`)     |
+
+The last three without `http=true` are `400`. `http_produces`, and `produces` of an HTTP verb, may not name
+`application/problem+json`, `application/problem+xml` or `text/event-stream`. An HTTP verb's `calls` edges are recorded
+as a function's; an edge to a deployed action is `400` `invalid-call-graph`.
+
+The ceiling is the reference default (`accept`, `accept-language`, `content-type`, the GitHub, Stripe, Slack and
+Standard Webhooks signature and delivery fields; the list is `DEFAULT_CEILING` in `src/http.ts`) plus `requestHeaders`.
+`service.httpVerbs.requestHeaders` lists it, lowercase and sorted. A name on the fixed deny (credentials, the proxy
+token fields, connection-specific fields) or in the principal provider's `identityFields` makes `createCore` throw when
+it is in `requestHeaders`, and leaves the default ceiling quietly. A deploy that declares a name outside the ceiling is
+`400` naming `request_headers`; `authorization` is refused the same way.
+
+At the root of a request the verb reads its declared fields, after `execute` and `requires` and before the input. Every
+declared name is checked first: `501` when the ceiling has since dropped it, or when it became an identity or deny
+field, whatever the values. A value with a byte other than visible ASCII, space or tab is `400`. A field sent on more
+than one field line reaches the verb as the Fetch API combines the lines, joined with `, `, on every runtime
+(H§http-request "Values"; the Express adapter joins `req.rawHeaders` the same way, see
+[ADR 0011](../../docs/decisions/0011-http-verbs.md) section 5). There is no `400` for it, and a verb that needs the
+lines apart cannot have them.
+
+A verb that is not an HTTP verb holds neither `request` nor `response`: a call of `request.method()`,
+`request.header()` or any setter ends the invocation with `500` `trap` and the detail "the verb is not an HTTP verb;
+deploy it with http=true". The verb's `catch` does not run, and this wins over a later timeout. In an HTTP verb,
+`request.header()` of a name it did not declare throws `invalid-input` ("the field is not declared in
+request_headers"); the verb can catch it, and uncaught it answers `422` `invalid-input` with that detail. A refused
+setter answers `500` `invalid-verb-response` even when the verb catches the throw. A verb that returns
+`invalid-verb-response` or `signature-invalid` itself is `422` `invalid-input`.
+
+The response rules are in `src/http.ts`: baseline statuses per kind (`302` from a function and `303` from an action,
+each only under a redirect grant), `Location`, `Content-Disposition` (an empty file name is dropped, pending
+stackumi/restact#149; a file name is refused when it is over 255 bytes or holds `/ \ " %`, a Cc, Cf, Cn, Co, Zl or Zp
+character, or a Zs character other than U+0020), `Cache-Control` (functions only, `no-store` and `must-revalidate`) and
+`Content-Language` as the only fields, a content type matching a declared type, and 8192 bytes of fields. A refusal is
+`500` `invalid-verb-response` whose detail names the rule and never repeats the value. The verb's fields go out with
+`nosniff` and the `Content-Security-Policy`. A function's answer carries `Cache-Control: private, no-cache` (a directive
+the verb set is appended) and `Vary` at every status the verb sets and on the `304`, and an entity tag on a `200`; the
+core's own `412` is `Cache-Control: private`. An action's answer is `Cache-Control: no-store`. A status of 400 or more
+is the verb's own answer, body included. A composed call and `core.invoke` see no request fields; an HTTP verb composes
+functions only, and as a child its `4xx` reaches the parent as the matching code (`the verb answered NNN`).
+`core.invoke` returns `status` on `ok: true` for an HTTP verb.
+
+CORS stays the host's. A host that exposes response fields to cross-origin scripts through
+`Access-Control-Expose-Headers` should expose `Content-Disposition` and `Location`, and must not vary the list by verb
+(H§http-caching); the core sends no CORS field.
+
+Every frame, HTTP or not and with the token or without it, gets the `request` and `response` imports beside `compose`;
+where the token is off they throw `unsupported-feature`, and where the verb is not an HTTP verb they end the invocation
+as above. The runner calls `handle` only for an HTTP verb; a verb that does not define it, or any other verb, runs
+`invoke`, which can call `response.setStatus`, `response.setHeader` and `response.setContentType` itself.
+The design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md); the black-box tests are
+`packages/hono/test/httpVerbs.test.ts`.
 
 ## Verbs: resolution and invocation
 

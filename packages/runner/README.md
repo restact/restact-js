@@ -71,9 +71,11 @@ Node's `fetch` cannot read `file:` URLs, so the default source fails there; use 
 - `invoke(source, input, { deadlineMs, imports?, onLog?, http? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
   `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function. A missing or
   malformed argument resolves `host-error` before the verb runs. `http: true` runs the verb in an HTTP frame (mode
-  `0x03`), where it may call `request.header`, `request.method`, `response.setContentType`, `response.setHeader` and
-  `response.setStatus`; the pool carries the flag to its worker. A verb that returns a forged `invalid-verb-response`
-  is reported as `invalid-input`.
+  `0x03`); the pool carries the flag to its worker. The `request` and `response` functions can be called in any
+  frame; what a frame's embedder does with them is its own. In mode `0x03` the runner calls the script's
+  `handle(input)` when it defines one and applies the `{status, headers, body}` it returns through `setStatus`,
+  `setHeader` and, for the content type, `setContentType`; with no `handle` it calls `invoke(input)`, as mode `0x01`
+  does. A verb that returns a forged `invalid-verb-response` is reported as `invalid-input`.
 - `invokeSync(source, input, { deadlineMs, imports?, onLog?, http? })`: `Outcome<Uint8Array>`, on the in-process runner
   only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on the same thread.
   Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from `@restact/runner`);
@@ -106,13 +108,17 @@ A verb that returns `forbidden` of its own accord is therefore distinguishable f
 turns a verb's forged reserved code into `invalid-input`. A core that wants to trust a code should act on it only
 when `minted` is `true`.
 
-`imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each
-maps the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions. To refuse,
-throw a plain `{ code, message }`
-object; any other throw is `host-error`. Functions you do not supply are refused with
-`unsupported-feature`. In process the functions must be synchronous; one that returns a promise gives `host-error`.
-`compose.invoke(verb, input, { remainingMs })` also receives the time left on the tree's deadline, and the child
-should run under the smaller of its own limit and `remainingMs`.
+`imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each maps
+the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions (`request`:
+`method`, `header`; `response`: `setStatus`, `setHeader`, `setContentType`). To refuse, throw a plain `{ code, message
+}` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`, `llm.complete`, `object.set`,
+`setAt`, `setAtIf`, `remove`, `removeAt`, `request.header`, `response.set*`) the verb receives it as an `err` it can
+catch; for the others (`request.method`, `identity.*`, `object.get` and the other `object` reads) it ends the
+invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
+`catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
+In process the functions must be synchronous; one that returns a promise gives `host-error`. `compose.invoke(verb,
+input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
+of its own limit and `remainingMs`.
 
 `createPool` options: `size` (default 2) caps how many workers run a verb at once. A worker waiting on an import
 is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can be in flight. A call over that

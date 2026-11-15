@@ -89,6 +89,10 @@ class PluginAbort extends Error {
   }
 }
 
+// A host failure ends the invocation for every import: with no `payload` jco does not lower it to `err` where the
+// WIT function has a result, so the verb's catch never sees it. The failure itself is kept on the Call.
+class HostAbort extends Error {}
+
 // Codes the runner raises itself; it turns a verb's forged tag of one into invalid-input.
 export const RUNNER_CODES = new Set([
   "cpu-budget",
@@ -175,7 +179,7 @@ class Call {
       this.failure = { code, message };
       this.failedAt = performance.now();
     }
-    throw this.hand(code, message);
+    throw new HostAbort(message);
   }
 
   private hand(code: string, message: string) {
@@ -185,7 +189,7 @@ class Call {
 
   dispatch(iface: string, fn: string, args: unknown[]): unknown {
     // After a recorded failure nothing may reach the embedder, whatever the verb does next.
-    if (this.failure) throw this.hand(this.failure.code, this.failure.message);
+    if (this.failure) throw new HostAbort(this.failure.message);
     this.check();
     const target = this.imports[iface];
     const f = target?.[fn];
@@ -200,7 +204,7 @@ class Call {
       }
       result = f.apply(target, args);
     } catch (e) {
-      if (e instanceof PluginAbort) throw e;
+      if (e instanceof PluginAbort || e instanceof HostAbort) throw e;
       // A guest that recursed until a callback ran out of stack is the guest's overflow, not the host's bug.
       if (isOverflow(e)) return this.fail("memory-limit", "call stack exhausted");
       if (isRefusal(e)) throw this.hand(e.code, e.message);

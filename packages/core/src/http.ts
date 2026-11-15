@@ -136,7 +136,8 @@ function pctDecode(v: string): string | undefined {
     else for (const c of p) b.push(c.charCodeAt(0));
   }
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(b));
+    // ignoreBOM keeps a leading U+FEFF, so the file-name check sees it.
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(b));
   } catch {
     return undefined;
   }
@@ -176,11 +177,20 @@ function contentDisposition(value: string, f: string): Checked<string> {
       star = u;
     } else return bad("only filename and filename* are allowed");
   }
-  const name = star ?? plain;
-  if (name === undefined) return ok(type);
-  if (name === "" || bytes(name) > 255 || /[/\\"%\p{Cc}]/u.test(name)) {
-    return bad('file name is empty, over 255 bytes, or holds / \\ " % or a control character');
+  // restact#134: Cc, Cf, Cn, Co, Zl, Zp, and every Zs but U+0020, so a name cannot hide or reorder what it shows.
+  // Both names are checked, though only one is sent.
+  const refused = (n: string | undefined) =>
+    n !== undefined &&
+    (bytes(n) > 255 || /[/\\"%\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zl}\p{Zp}]|[^\P{Zs} ]/u.test(n));
+  if (refused(star) || refused(plain)) {
+    return bad(
+      'file name is over 255 bytes, or holds / \\ " %, ' +
+        "a control or format character, or a space other than U+0020",
+    );
   }
+  // N13: an empty name is dropped, as restactd does, until stackumi/restact answers whether to refuse it.
+  const name = star || plain || undefined;
+  if (name === undefined) return ok(type);
   return ok(
     /^[\x20-\x7e]+$/.test(name)
       ? `${type}; filename="${name}"`

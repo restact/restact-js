@@ -307,8 +307,9 @@ the core advertises no composition and a verb cannot compose on any store in thi
 way: on the pool a verb composes over a synchronous or an async store, and in process it composes over neither until
 JSPI (#15) and the preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold.
 
-Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose, form-decoded once and split on
-`,`. An entry is a concrete route in the form a composed call names it: a verb name, no empty, `.`, `..` or
+Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose. The raw value is split on `,`
+before each entry is form-decoded once, so a `,` inside a route is written `%2C` and the separator is a raw `,`. An
+entry is a concrete route in the form a composed call names it: a verb name, no empty, `.`, `..` or
 `@`-prefixed segment, no `{` or `}` (the literal `{id}` included) and no `*`. Entries are never decoded again, equal
 entries merge, an empty value declares none, and more than 256 entries, or any bad one, is `400` naming `calls`. The
 deploy stores `callGraph: [{ verb, kind }]` sorted by `verb`, which discovery and `meta` serve. An edge of an action

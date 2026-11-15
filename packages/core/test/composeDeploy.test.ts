@@ -87,7 +87,7 @@ describe("calls: declared edges are recorded at deploy", () => {
       const r = composeRig();
       await refusedDeploy(
         r,
-        await dep(r, "r:v", `calls=${encodeURIComponent(bad)}`),
+        await dep(r, "r:v", calls(...bad.split(","))),
         400,
         "invalid-input",
         "calls",
@@ -99,6 +99,15 @@ describe("calls: declared edges are recorded at deploy", () => {
     const r = composeRig();
     assert.equal((await dep(r, "r:v", "calls=a%252Fb%3Av")).status, 201);
     assert.deepEqual(await graphOf(r, "r:v"), [{ verb: "a%2Fb:v", kind: "action" }]);
+  });
+
+  it("splits the list before it decodes an entry, so %2C stays inside a route (§deployment)", async () => {
+    const r = composeRig();
+    assert.equal((await dep(r, "r:v", "calls=a%2Cb%3Av,c%3Av")).status, 201);
+    assert.deepEqual(await graphOf(r, "r:v"), [
+      { verb: "a,b:v", kind: "action" },
+      { verb: "c:v", kind: "action" },
+    ]);
   });
 
   it("accepts 256 entries and refuses 257 (stackumi/restact#87)", async () => {

@@ -326,7 +326,7 @@ describe("deployment: http, redirects, and the parameters that need http=true (l
 });
 
 describe("deployment: calls of an HTTP verb (H§http-deploy l.341-344, ADR 0010 section 1)", () => {
-  const calls = (...r: string[]) => `calls=${encodeURIComponent(r.join(","))}`;
+  const calls = (...r: string[]) => `calls=${r.map(encodeURIComponent).join(",")}`;
   it("an HTTP action that calls a deployed action is 400 invalid-call-graph naming calls", async () => {
     const r = httpRig();
     await put(r, "t:v");

@@ -21,8 +21,9 @@ export interface ObjectStore {
     ifVersion: string | null,
   ): MaybePromise<string | false>;
   deleteObject?(path: string, ifVersion: string): MaybePromise<boolean>;
-  // Direct children of `path` (one segment deeper) that have stored data, each once across pages, in an order stable
-  // across pages; `next` is set while more remain. Optional: only a store with it can serve `shape`.
+  // Direct children of `path` (one segment deeper, keys of the form `/a/b`; the root is never a parent) that have
+  // stored data, each once across pages, in an order stable across pages; `next` is set while more remain, and a page
+  // is never empty while it is. Optional: only a store with it can serve `shape`.
   children?(path: string, cursor?: string): MaybePromise<Page<string>>;
   query?(q: Query): MaybePromise<QueryPage>;
 }

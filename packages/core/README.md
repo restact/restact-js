@@ -162,7 +162,8 @@ gives each isolate its own tags; set `etagKey` there.
 on the Node pool (`createPool`), or make the verb store read-only.
 
 `maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
-`maxShapeChildren` (default 1000) caps the child keys one `shape` call examines; it is used by `shape`.
+`maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
+`createCore` throws a `TypeError` unless it is a positive integer.
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.

@@ -51,32 +51,21 @@ const LISTS = new Set([
 // Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
 export const isHttpVerb = (rec: Pick<VerbRecord, "declarations">) => httpDecl(rec) !== undefined;
 
-// Whether the compose grant is withheld. Any stored `grants.compose` withholds it, and so does a `grants` that is no
-// object, which only a record written around the deploy holds; an object without `compose` grants it. The invoke
-// check and the discovery listing both read this, so neither can disagree.
-export const composeWithheld = (rec: Pick<VerbRecord, "declarations">) => {
+// Whether a grant is withheld. Any stored `grants.<name>` withholds it, and so does a `grants` that is no object, which
+// only a record written around the deploy holds; an object without it grants it. One rule per grant, read by both the
+// check and the discovery listing, so neither can disagree.
+const withheld = (rec: Pick<VerbRecord, "declarations">, name: string) => {
   const g = rec.declarations.grants;
   if (g === undefined) return false;
   return (
     typeof g !== "object" ||
     g === null ||
     Array.isArray(g) ||
-    (g as { compose?: unknown }).compose !== undefined
+    (g as Record<string, unknown>)[name] !== undefined
   );
 };
-
-// Whether the object grant is withheld: any stored `grants.object` withholds it, and so does a `grants` that is no
-// object. One rule for the `object` import and for `shape`.
-export const objectWithheld = (rec: Pick<VerbRecord, "declarations">) => {
-  const g = rec.declarations.grants;
-  if (g === undefined) return false;
-  return (
-    typeof g !== "object" ||
-    g === null ||
-    Array.isArray(g) ||
-    (g as { object?: unknown }).object !== undefined
-  );
-};
+export const composeWithheld = (rec: Pick<VerbRecord, "declarations">) => withheld(rec, "compose");
+export const objectWithheld = (rec: Pick<VerbRecord, "declarations">) => withheld(rec, "object");
 
 // Discovery's predicate: a verb is listed to its owner and to whoever may read or execute it.
 export const listedTo = (h: VerbHeader, p: Principal, features: readonly string[]) => {

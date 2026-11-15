@@ -4,7 +4,7 @@ import { memoryStore } from "../src/index.ts";
 import { objectStoreContract } from "./contract/objectStore.ts";
 import { verbStoreContract } from "./contract/verbStore.ts";
 
-objectStoreContract("memoryStore().objects", () => memoryStore().objects, { children: true });
+objectStoreContract("memoryStore().objects", () => memoryStore().objects);
 verbStoreContract("memoryStore().verbs", () => memoryStore().verbs);
 
 describe("memoryStore()", () => {

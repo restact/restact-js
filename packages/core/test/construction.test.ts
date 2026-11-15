@@ -49,7 +49,7 @@ describe("createCore construction", () => {
   });
 
   it("refuses a maxShapeChildren that is not a positive integer (ADR 0014)", () => {
-    for (const bad of [0, -1, 1.5, Number.NaN, "10", Number.POSITIVE_INFINITY]) {
+    for (const bad of [0, -1, 1.5, Number.NaN, "10", Number.POSITIVE_INFINITY, 2 ** 53]) {
       assert.throws(() => makeCore({ maxShapeChildren: bad } as never), TypeError, String(bad));
     }
   });

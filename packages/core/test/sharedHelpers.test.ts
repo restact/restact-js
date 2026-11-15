@@ -15,8 +15,8 @@ const head = (pattern: string, name: string, extra: Partial<VerbHeader> = {}): V
 });
 const who = (sub: string | null): Principal => ({ ...ANON, sub });
 
-// Moved from invoke.ts so objectImport can use it without a module cycle; the resolution suites cover it end to end.
-describe("bestHead (in path.ts, behaviour unchanged)", () => {
+// The resolution suites cover bestHead end to end.
+describe("bestHead", () => {
   it("picks the deepest matching pattern, a root definition last", () => {
     const heads = [head("", "x"), head("a", "x"), head("a/{id}", "x")];
     assert.equal(bestHead(heads, "a/b", "x")?.pattern, "a/{id}");
@@ -36,7 +36,7 @@ describe("bestHead (in path.ts, behaviour unchanged)", () => {
 });
 
 describe("listedTo", () => {
-  const priv = { read: ["owner"], execute: ["owner"] };
+  const priv = { read: ["sub:carol"], execute: ["sub:carol"] };
 
   it("lists to the owner whatever the policy says", () => {
     assert.equal(listedTo(head("p", "x", { policy: priv }), who("alice"), []), true);
@@ -77,7 +77,7 @@ describe("objectWithheld", () => {
     assert.equal(objectWithheld(rec({ object: null })), true);
   });
 
-  it("withholds when grants is not an object (the one behaviour change)", () => {
+  it("withholds when grants is not an object ", () => {
     for (const g of ["x", 1, true, null, ["object"]]) {
       assert.equal(objectWithheld(rec(g)), true, JSON.stringify(g));
     }

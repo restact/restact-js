@@ -83,24 +83,25 @@ export function bearerProvider(
 
 // A typo such as `role` would silently leave the default claim in force, so unknown keys are refused.
 function checkClaims(claims: BearerOptions["claims"]): Mapping {
-  if (claims === undefined) return { roles: "roles", groups: "groups" };
-  if (typeof claims !== "object" || claims === null || Array.isArray(claims)) {
+  const m: Mapping = { roles: "roles", groups: "groups" };
+  if (claims === undefined) return m;
+  const proto = typeof claims === "object" && claims !== null ? Object.getPrototypeOf(claims) : 0;
+  if (proto !== Object.prototype && proto !== null) {
     throw new Error("bearerProvider: claims must be an object");
   }
+  const ok = (s: unknown) => typeof s === "string" && s !== "";
   for (const [k, v] of Object.entries(claims)) {
     if (k !== "roles" && k !== "groups" && k !== "scopes") {
       throw new Error(`bearerProvider: unknown claims key ${k}`);
     }
-    const ok = (s: unknown) => typeof s === "string" && s !== "";
+    if (v === undefined) continue;
     if (!(Array.isArray(v) ? v.length > 0 && v.every(ok) : ok(v))) {
       throw new Error(`bearerProvider: claims.${k} must be a non-empty string or array of strings`);
     }
+    // Copied from the value read once, so a getter or a later mutation cannot change the mapping.
+    m[k] = Array.isArray(v) ? [...v] : v;
   }
-  return {
-    roles: claims.roles ?? "roles",
-    groups: claims.groups ?? "groups",
-    scopes: claims.scopes,
-  };
+  return m;
 }
 
 // Resolved per header.alg; jose has already checked the allowlist, so a miss is not reachable.

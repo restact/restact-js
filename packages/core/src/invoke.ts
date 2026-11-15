@@ -308,6 +308,15 @@ async function runVerb(
       imports: {
         compose: composeImport(ctx, rec, record, at, p, sink),
         object: objects.imports,
+        // Read-only view of the frame's frozen principal; lists are copies so guest code cannot change it.
+        identity: {
+          subject: () => p.sub ?? undefined,
+          isAnonymous: () => p.sub === null,
+          roles: () => [...p.roles],
+          scopes: () => [...p.scopes],
+          groups: () => [...p.groups],
+          claim: (name: string) => p.claims.get(name),
+        },
         ...fr.imports,
       },
       // A throwing log sink must not fail the verb.

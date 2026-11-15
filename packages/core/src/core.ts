@@ -211,6 +211,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   }
   const features = [
     "query-input",
+    "caller-identity",
+    "caller-groups",
     ...(objectsCtx.writable ? ["conditional-requests"] : []),
     ...(objectsCtx.writable
       ? ["data-plane", "atomic-conditional", "typed-values", "object-policy"]

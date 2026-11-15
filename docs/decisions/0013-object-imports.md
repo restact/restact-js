@@ -26,9 +26,9 @@ is trusted.
 ### 1. Functions, tokens and the grant
 
 - The core supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
-- `shape`, `shapeAt`, `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the
-  invocation `501` `unsupported-feature`.
-- No object token is advertised yet; ADR 0014 supplies `shape` and `shapeAt` and advertises the tokens. `shape` and
+- `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the invocation `501`
+  `unsupported-feature`. ADR 0014 supplies `shape` and `shapeAt`.
+- ADR 0014 advertises the object tokens. `shape` and
   `shapeAt` carry no token of their own (O l.546-549), so they belong to `object-data-access`, and discovery lists
   only the tokens a server supports (l.1878). `object-data-access`,
   `object-self-path`, `object-cas` and `object-remove` are advertised together once `shape` and `shapeAt` are supplied

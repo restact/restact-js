@@ -91,9 +91,10 @@ parent, and the child is one its `GET` would return.
 ### 5. Where the changes land
 
 - `@restact/core`: `children` in `memory.ts` and its contract on `ObjectStore` in `types.ts`; `shapeOf`, `shape`,
-  `shapeAt` in `objectImport.ts`, the `maxShapeChildren` option in `types.ts` and `core.ts`; `bestHead` moved unchanged from `invoke.ts` to `path.ts`, so the
-  import uses it without a module cycle; `listedTo` and `objectWithheld` in `frame.ts`, `verbEntries` filtering with
-  `listedTo`; the tokens in `core.ts`; `interfacesOf` in `verbs.ts`; the core README.
+  `shapeAt` in `objectImport.ts`, the `maxShapeChildren` option in `types.ts` and `core.ts`; `bestHead` moved from
+  `invoke.ts` to `path.ts`, so the import uses it without a module cycle, and bounded by the deepest stored pattern
+  of the name, so a long `shapeAt` path costs no more than that depth; `listedTo` and `objectWithheld` in `frame.ts`,
+  `verbEntries` filtering with `listedTo`; the tokens in `core.ts`; `interfacesOf` in `verbs.ts`; the core README.
 - `@restact/runner`: no change. It bridges `shape` and `shapeAt` on both drivers and lowers the record jco expects.
 - `@restact/hono`: the conformance expectations only. `@restact/express`: no change.
 
@@ -158,8 +159,8 @@ call takes longer for a larger object, as `get` does (ADR 0013).
 - Under the bound, a verb cannot tell a truncated `children` from a complete one; it needs `query` for every child,
   which this core does not supply.
 - A record whose `grants` is no object now withholds the object grant, as it withholds `compose`.
-- Conformance at nightly-20261114 runs three checks it skipped. CORE/METH-06 and OPT/JS-OBJECT-DENY should pass;
-  OPT/PRODUCES-01 deploys a wasm fixture and should fail under #27. The counts and `REQUIRED_FEATURES` move with them.
+- Conformance at nightly-20261114 runs three checks it skipped: CORE/METH-06, OPT/JS-OBJECT-DENY and OPT/PRODUCES-01,
+  and all three pass. The counts and `REQUIRED_FEATURES` move with them.
 - Follow-up issues: the spec change below; `query` stays the paged axis.
 
 ## Spec change

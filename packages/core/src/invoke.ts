@@ -310,6 +310,8 @@ async function runVerb(
         HARD.has(e.code) &&
         // A child's failure passed up is the verb's own outcome, not the frame's.
         !record.has(JSON.stringify([e.code, e.message]))));
+  const lostRead = objects.lostAnswer();
+  if (lostRead) return lostRead;
   if (fr.st.refused !== undefined && !hard) {
     return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
   }

@@ -222,7 +222,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       : []),
     // shape calls `verbs.list()` inside a synchronous import in process, so both stores must answer synchronously there.
     ...(objectsCtx.writable &&
-    opts.objects.children &&
+    hasWrites(opts.objects, "children") &&
     (opts.runner.asyncImports === true || (opts.objects.sync === true && opts.verbs.sync === true))
       ? ["object-data-access", "object-self-path", "object-cas", "object-remove"]
       : []),

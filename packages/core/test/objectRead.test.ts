@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery } from "./deploy.helpers.ts";
 import { put, putFn, putRaw, verbProblem, who } from "./invoke.helpers.ts";
-import { asyncStore, json, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
+import { asyncStore, fail, json, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
 
 const CALLS = [
   "path",
@@ -300,6 +300,37 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
       });
     }
   }
+
+  it("a caught failed read stops later writes and outranks the verb's own error", async () => {
+    const r = objectRig({
+      objects: ((inner: { getObject(k: string): unknown } & object) => ({
+        ...inner,
+        getObject: (k: string) =>
+          k === "/a/b" ? Promise.reject(new Error("db down")) : inner.getObject(k),
+      })) as never,
+    });
+    let write = "";
+    r.use(async (o) => {
+      try {
+        await o.get?.("n");
+      } catch {}
+      try {
+        await o.setAt?.("c/d", "n", text("x"));
+        write = "landed";
+      } catch (e) {
+        write = String((e as { code?: unknown }).code);
+      }
+      return fail("app-error", "mine");
+    });
+    await put(r, "a/b:v");
+    await verbProblem(
+      await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
+      503,
+      "unavailable",
+    );
+    assert.equal(write, "unavailable");
+    assert.equal(await r.inner.getObject("/c/d"), undefined, "nothing written after the lost read");
+  });
 
   it("an unparseable stored policy is 503 for a non-reader too, never allow and never none", async () => {
     const r = objectRig();

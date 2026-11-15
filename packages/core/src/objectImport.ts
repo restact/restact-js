@@ -137,6 +137,8 @@ export function objectImport(
     o: Opts,
     tries = 0,
   ): MaybePromise<void> => {
+    // No write follows a read that failed: the verb may be acting on what it could not read.
+    if (readLost) throw refuse("unavailable");
     const { hold, big, cas, remove } = o;
     const key = `/${at}`;
     const again = () => {
@@ -267,7 +269,6 @@ export function objectImport(
 
   // The bound path's buffer, decided again on a fresh read; a refusal is the frame's answer.
   const commit = async (): Promise<Response | undefined> => {
-    if (readLost) return problem(503, "unavailable", {}, { detail: SAY.unavailable[1] });
     if (buffer.size === 0) return undefined;
     try {
       await go(bound, new Map(), {});
@@ -388,5 +389,8 @@ export function objectImport(
             : {}),
         }
       : { path };
-  return { imports, commit, pending: () => buffer.size > 0 };
+  // The frame's answer once a read failed, whatever the verb did after (checked before any other outcome).
+  const lostAnswer = () =>
+    readLost ? problem(503, "unavailable", {}, { detail: SAY.unavailable[1] }) : undefined;
+  return { imports, commit, lostAnswer, pending: () => buffer.size > 0 };
 }

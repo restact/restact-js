@@ -17,6 +17,7 @@ import {
   VALUE,
 } from "./http.ts";
 import { problem } from "./problem.ts";
+import type { Settled } from "./settle.ts";
 import type { VerbRecord } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
@@ -48,6 +49,20 @@ const LISTS = new Set([
 
 // Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
 export const isHttpVerb = (rec: Pick<VerbRecord, "declarations">) => httpDecl(rec) !== undefined;
+
+// Whether the compose grant is withheld. Any stored `grants.compose` withholds it, and so does a `grants` that is no
+// object, which only a record written around the deploy holds; an object without `compose` grants it. The invoke
+// check and the discovery listing both read this, so neither can disagree.
+export const composeWithheld = (rec: Pick<VerbRecord, "declarations">) => {
+  const g = rec.declarations.grants;
+  if (g === undefined) return false;
+  return (
+    typeof g !== "object" ||
+    g === null ||
+    Array.isArray(g) ||
+    (g as { compose?: unknown }).compose !== undefined
+  );
+};
 
 // The stored `httpVerb` declaration, read defensively: a record from another host may hold anything.
 export function httpDecl(rec: Pick<VerbRecord, "declarations">) {
@@ -112,7 +127,12 @@ export function entryView(
 
 // The import objects of one frame and the response state they fill. A thrown `{ code, message }` is how an import
 // refuses; the runner marks the pair it hands to the verb as minted.
-export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
+export function httpFrame(
+  ctx: VerbsCtx,
+  rec: VerbRecord,
+  view: View,
+  record: Map<string, Settled>,
+) {
   const decl = httpDecl(rec);
   const on = ctx.http !== undefined;
   const kind: Kind = rec.declarations.kind === "function" ? "function" : "action";
@@ -125,6 +145,17 @@ export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
     given: Map<string, [string, string]>;
     refused?: string;
   } = { sent: new Map(), given: new Map() };
+  // A refused capability call raises its refusal's code in the tree (protocol §errors): the pair is recorded as the
+  // frame's answer, read only if it is the verb's final outcome, so a verb that catches it carries on.
+  const refuseInput = (message: string) => {
+    record.set(JSON.stringify(["invalid-input", message]), {
+      status: 422,
+      code: "invalid-input",
+      detail: message,
+    });
+    return { code: "invalid-input", message };
+  };
+  const notDeclared = () => refuseInput("the field is not declared in request_headers");
   const unsupported = () => ({
     code: "unsupported-feature",
     message: "verb-http-handler is not advertised here",
@@ -143,13 +174,16 @@ export function httpFrame(ctx: VerbsCtx, rec: VerbRecord, view: View) {
   };
   const imports = {
     request: {
-      method: () => view.method,
+      // A verb that is not an HTTP verb is refused as if the runner had not imported request (protocol §languages).
+      method() {
+        if (!on) throw unsupported();
+        if (!decl) throw refuseInput("the verb is not an HTTP verb; deploy it with http=true");
+        return view.method;
+      },
       header(name: unknown) {
         if (!on) throw unsupported();
         const k = String(name).toLowerCase();
-        if (!decl?.names.includes(k)) {
-          throw { code: "invalid-input", message: "the field is not declared in request_headers" };
-        }
+        if (!decl?.names.includes(k)) throw notDeclared();
         return view.fields?.get(k);
       },
     },

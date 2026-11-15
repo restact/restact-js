@@ -40,7 +40,7 @@ Composed children:
 - In process a child runs through the runner's `invokeSync` (#20), on the same thread inside the parent's
   import call. jco's generated `instantiate` returns synchronously when `instantiateCore` does, so calling
   `new WebAssembly.Instance` on the compiled modules needs no second `gen/` build. Nothing preempts it, so a
-  tree can overrun by up to depth + 1 tick caps (ADR 0003). JSPI (#15) is the later async path.
+  tree can overrun by one native builtin call per running frame (ADR 0003). JSPI (#15) is the later async path.
 - A child runs as the tree's principal, the same frozen copy its root was given: composition never changes the
   principal (§composition rule 2, §exec-identity), and restact-js offers no `runs-as-owner`. The child's
   `execute` policy is evaluated against that principal, and a refusal is `403` (`forbidden`), never the answer
@@ -102,13 +102,13 @@ Per-call logs:
 
 ## Threat model
 
-A verb controls its code, the input it gives each child, the codes it returns and its log lines. It spends CPU
-up to the deadline, or in process the tick cap. A forged reserved code settles to `invalid-input` at its own
-boundary, so it cannot reach a parent or a client as a host condition. A child runs as the same principal as
-its root, under its own `execute` policy, memory limit and grants, and never gets a fresh deadline; a call off
-the declared graph is refused before it runs, and a function cannot reach an action. Log lines cannot break
-out of their string or reach a caller. Host code names principals through `invoke` and is trusted; a verb or
-caller has no path to it. A verb gains nothing beyond the caller's authority.
+A verb controls its code, the input it gives each child, the codes it returns and its log lines. It spends CPU up to the
+deadline, plus in process one native builtin call that runs past it. A forged reserved code settles to `invalid-input`
+at its own boundary, so it cannot reach a parent or a client as a host condition. A child runs as the same principal as
+its root, under its own `execute` policy, memory limit and grants, and never gets a fresh deadline; a call off the
+declared graph is refused before it runs, and a function cannot reach an action. Log lines cannot break out of their
+string or reach a caller. Host code names principals through `invoke` and is trusted; a verb or caller has no path to
+it. A verb gains nothing beyond the caller's authority.
 
 ## Alternatives considered
 
@@ -130,9 +130,9 @@ caller has no path to it. A verb gains nothing beyond the caller's authority.
 ## Consequences
 
 - One tree gives the same result on both drivers; the tests for #32 run each case on both.
-- In process, a tree can overrun its deadline by up to depth + 1 tick caps (ADR 0003). Composition rule 3
-  (§composition at stackumi/restact be1b753) allows that per-invocation cap only where the deadline terminates
-  a running invocation (Open, above).
+- In process, a tree can overrun its deadline by one native builtin call per running frame (ADR 0003).
+  Composition rule 3 (§composition at stackumi/restact be1b753) allows that per-invocation cap only where the deadline
+  terminates a running invocation (Open, above).
 - A server-attested code a verb returns without having been handed it reads as `invalid-input` on restact-js
   and restactd alike; one raised elsewhere in its tree, or handed with another message, keeps its code on
   restactd only.

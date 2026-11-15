@@ -105,7 +105,7 @@ describe("discovery: the service object (draft Discovery)", () => {
 
   it("does not advertise what it refuses", async () => {
     const f = (await doc(rig())).service.features as string[];
-    // composition only for a runner with asyncImports and preempts, which the default stub lacks (ADR 0010); deny rules 400 (ADR 0006); verb-schemas parameters are unrecognized
+    // composition only for a runner with asyncImports and preempts, and the default stub lacks asyncImports (ADR 0010); deny rules 400 (ADR 0006); verb-schemas parameters are unrecognized
     for (const t of ["composition", "policy-deny-rules", "verb-schemas", "verb-private-default"]) {
       assert.ok(!f.includes(t), t);
     }
@@ -130,6 +130,21 @@ describe("discovery: the verbs array", () => {
     assert.equal(e?.verb.name, "noise");
     assert.equal(e?.verb.kind, "function");
     assert.equal(member(e, "callGraph"), undefined, "no call graph was declared");
+  });
+
+  // #52 (ADR 0010 section 7): the plain rig advertises no composition and no HTTP verbs, so a verb is granted the host
+  // interface only. Every verb carries the list, whoever may see it.
+  it("gives every verb capabilities.interfaces: host alone where nothing else is advertised, and no world or grants", async () => {
+    const r = rig();
+    await deploy(r, "a:v", { as: "alice" });
+    await deploy(r, "f:fn", { as: "alice", kind: "function" });
+    for (const route of ["a:v", "f:fn"]) {
+      const e = await entryFor(r, route, "alice");
+      const caps = member(e, "capabilities") as { interfaces?: unknown } | undefined;
+      assert.deepEqual(caps?.interfaces, ["rest-act:plugin/host"], route);
+      assert.equal(member(e, "world"), undefined);
+      assert.equal(member(e, "grants"), undefined);
+    }
   });
 
   it("is empty when nothing is deployed", async () => {

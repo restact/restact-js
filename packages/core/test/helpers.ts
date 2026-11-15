@@ -38,7 +38,8 @@ export function makeCore(over: Partial<CoreOptions> = {}): Core {
   const m = memoryStore();
   return createCore({
     basePath: BASE,
-    runner: stubRunner(),
+    runner: Object.assign(stubRunner(), { preempts: true }),
+    etagKey: "helpers-key-padded-to-32-bytes-or-more",
     objects: m.objects,
     verbs: m.verbs,
     artifacts: m.artifacts,

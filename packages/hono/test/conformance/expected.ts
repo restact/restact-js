@@ -1,6 +1,6 @@
-// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261112 (ADR 0008, "Expected
-// reds"), and the features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG
-// in ci.yml re-checks both.
+// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261114 (ADR 0008,
+// "Expected reds"), and the features the core advertises, which the binary must find or fail. A bump of
+// RESTACT_CONFORMANCE_TAG in ci.yml re-checks both.
 export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
 
 const R = "stackumi/restactd#1446";
@@ -49,6 +49,10 @@ export const EXPECTED: Expected[] = [
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
 export const EXPECTED_PASSES = 64;
+
+// SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
+// moves the count. A pin bump (ADR 0008) updates it in the same PR.
+export const EXPECTED_SKIPS = 53;
 
 export const REQUIRED_FEATURES: string[] = [
   "atomic-conditional",

@@ -202,6 +202,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   const verbsWritable =
     opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
+  // An uploaded verb can run past the deadline inside a native builtin; only a preempting runner bounds it.
+  if (verbsWritable && opts.runner.preempts !== true) {
+    console.warn(
+      "restact: the verb store is writable and the runner cannot preempt a running verb; " +
+        "run untrusted verbs on the Node pool (createPool), or make the verb store read-only",
+    );
+  }
   const features = [
     "query-input",
     ...(objectsCtx.writable ? ["conditional-requests"] : []),

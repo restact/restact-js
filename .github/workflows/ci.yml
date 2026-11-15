@@ -20,9 +20,9 @@ permissions:
 env:
   # The restactd nightly prerelease the conformance binary comes from, its asset and the asset's sha256 (from the
   # release's checksums.txt). A bump changes all three and the expected-red list in the same PR (ADR 0008).
-  RESTACT_CONFORMANCE_TAG: nightly-20261112
-  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261112-x86_64-unknown-linux-gnu.tar.gz
-  RESTACT_CONFORMANCE_SHA256: 4fdca2402a96321945173f18b392e8245e8194777fbc36ecb1f5dd5b69d1b139
+  RESTACT_CONFORMANCE_TAG: nightly-20261114
+  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261114-x86_64-unknown-linux-gnu.tar.gz
+  RESTACT_CONFORMANCE_SHA256: 76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593
 
 # No cache of any kind, enforced by GitHub rather than by each step's settings: a later run must never read a
 # cache a pull request could have written.
@@ -49,8 +49,9 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
-      # The in-process runner on the runtimes the tests above do not cover (#11): one validate, one invoke and a
-      # stack-overflow verb each. Steps in this job, not a job of their own, for the billing reason in ADR 0001.
+      # The runtimes the tests above do not cover: the in-process runner (#11: one validate, one invoke and a
+      # stack-overflow verb) and core.fetch behind each real server (#95: discovery, dot segments, `\`, no Host).
+      # Steps in this job, not a job of their own, for the billing reason in ADR 0001.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: 2.9.7 # matches mise.toml
@@ -58,13 +59,13 @@ jobs:
         with:
           bun-version: 1.4.4 # matches mise.toml
           no-cache: true
-      - run: pnpm --filter @restact/runner smoke:deno
-        timeout-minutes: 3
+      - run: pnpm -r smoke:deno
+        timeout-minutes: 5
       # Bun's expected failure (#80) is encoded in the smoke itself; it goes red if that changes.
-      - run: pnpm --filter @restact/runner smoke:bun
-        timeout-minutes: 3
-      - run: pnpm --filter @restact/runner smoke:workerd
-        timeout-minutes: 3
+      - run: pnpm -r smoke:bun
+        timeout-minutes: 5
+      - run: pnpm -r smoke:workerd
+        timeout-minutes: 5
       # Same build under Node 24 (ADR 0001); engine behaviour differs between majors.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

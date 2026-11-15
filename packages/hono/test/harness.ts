@@ -21,6 +21,7 @@ const ALICE: Principal = {
 
 // A runner that echoes its input bytes, so a body's journey through the adapter is visible in the verb's output.
 const echoRunner = {
+  preempts: true,
   invoke: (_src: string, input: Uint8Array) => Promise.resolve({ ok: true as const, value: input }),
 };
 
@@ -43,6 +44,7 @@ export function rig(mount: "base" | "all" = "base") {
   const real = createCore({
     basePath: BASE,
     runner: echoRunner,
+    etagKey: "k".repeat(32),
     objects: m.objects,
     verbs: m.verbs,
     artifacts: m.artifacts,

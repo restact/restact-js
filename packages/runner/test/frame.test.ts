@@ -98,9 +98,9 @@ test("PayloadTooLargeError is exported from the package root and the oversize er
   }
 });
 
-test("a mode other than FRAME_RUN or FRAME_VALIDATE is a TypeError", () => {
+test("a mode other than FRAME_RUN, FRAME_VALIDATE or FRAME_HTTP is a TypeError", () => {
   // 0x101 would silently wrap to FRAME_RUN in the byte array.
-  for (const mode of [0, 3, 0xff, 0x101, -1, 1.5, Number.NaN]) {
+  for (const mode of [0, 4, 0xff, 0x101, -1, 1.5, Number.NaN]) {
     assert.throws(() => encodeFrame(mode, enc("x")), TypeError, String(mode));
   }
 });

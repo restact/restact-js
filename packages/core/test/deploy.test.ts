@@ -244,6 +244,24 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
     assert.equal(res.status, 201);
   });
 
+  it("refuses a description over 4096 characters 400, names it, and deploys nothing", async () => {
+    const r = rig();
+    const query = `description=${"a".repeat(4097)}`;
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", query }),
+      400,
+      "invalid-input",
+      "description",
+    );
+  });
+
+  it("accepts a description of exactly 4096 characters", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, { as: "alice", query: `description=${"a".repeat(4096)}` });
+    assert.equal(res.status, 201);
+  });
+
   it("refuses fuel 501 unsupported-feature naming it, deploys nothing, and does not 400 it (restact#97)", async () => {
     const r = rig();
     // the core sets no per-verb compute limit; draft l.980
@@ -390,7 +408,7 @@ describe("POST /v1/modules: requires (draft Required features)", () => {
     assert.match(String((b as { detail?: string }).detail), /x-no-such-feature/);
   });
 
-  it("refuses composition 501 where it is unadvertised: the default stub runner has no asyncImports or preempts (ADR 0010 section 7)", async () => {
+  it("refuses composition 501 where it is unadvertised: the default stub runner has no asyncImports (ADR 0010 section 7)", async () => {
     const r = rig();
     await refused(
       r,
@@ -398,6 +416,90 @@ describe("POST /v1/modules: requires (draft Required features)", () => {
       501,
       "unsupported-feature",
     );
+  });
+
+  // ADR 0009 section 6 (#47): split on `,`, merged and sorted, so a token is stored once.
+  it("stores a repeated token once and the list sorted, whatever the order sent", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, {
+      as: "alice",
+      query: "requires=data-plane,code-management,data-plane,code-management",
+    });
+    assert.equal(res.status, 201, await res.clone().text());
+    const want = ["code-management", "data-plane"];
+    assert.deepEqual(member(await entryFor(r, ROUTE, "alice"), "requiresFeatures"), want);
+    const meta = (await (await r.call("GET", `${VERB}/meta`, { as: "alice" })).json()) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(member(meta, "requiresFeatures"), want);
+    assert.deepEqual((await stored(r))[0]?.declarations.requiresFeatures, want);
+  });
+
+  it("a value of more than 256 entries deploys here and stores each token once (restactd caps the count, ADR 0009 section 6)", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, {
+      as: "alice",
+      query: `requires=${Array(300).fill("code-management").join(",")}`,
+    });
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.deepEqual((await stored(r))[0]?.declarations.requiresFeatures, ["code-management"]);
+  });
+
+  it("names the first unadvertised token in sorted order, a repeat included, 501", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, {
+      as: "alice",
+      query: "requires=x-b-none,code-management,x-a-none,x-b-none",
+    });
+    const b = await assertProblem(res, 501, "unsupported-feature");
+    assert.match(String(b.detail), /x-a-none/);
+    assert.doesNotMatch(String(b.detail), /x-b-none/);
+    assert.deepEqual(await stored(r), []);
+  });
+
+  // The draft's `400` for a value that is not a list of token names; the feature-token form is lower kebab case
+  // (registries/feature-tokens.md), so upper case, `.` and `_` are `400`, not `501`.
+  for (const bad of [
+    "Data-Plane",
+    "data_plane",
+    "data.plane",
+    "-data",
+    "data-",
+    "data--plane",
+    "code-management,Data-Plane",
+  ]) {
+    it(`${JSON.stringify(bad)} is not a feature-token name: 400 naming requires, never 501, nothing stored`, async () => {
+      const r = rig();
+      await refused(
+        r,
+        await deploy(r, ROUTE, { as: "alice", query: `requires=${bad}` }),
+        400,
+        "invalid-input",
+        "requires",
+      );
+    });
+  }
+
+  it("an empty entry is 400 naming requires, so a repeat is accepted and a hole is not", async () => {
+    const r = rig();
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", query: "requires=code-management,,code-management" }),
+      400,
+      "invalid-input",
+      "requires",
+    );
+  });
+
+  it("a repeated requires key stays 400, as for every parameter (pin)", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, {
+      as: "alice",
+      query: "requires=code-management&requires=code-management",
+    });
+    await assertProblem(res, 400, "invalid-input");
+    assert.deepEqual(await stored(r), []);
   });
 
   it("PUT .../code preserves the list and the description, a profile deploy re-declares them", async () => {
@@ -704,16 +806,17 @@ describe("object=deny and object=allow (ADR 0013)", () => {
   const dep = (r: ReturnType<typeof rig>, query: string) =>
     deploy(r, "r:v", { as: "alice", kind: "action", query });
 
-  it("object=deny deploys 201 and discovery and meta show grants.object", async () => {
+  // Discovery and meta never show `grants`; the object interface is listed once its tokens are (#129).
+  it("object=deny deploys 201, stores grants.object, and discovery and meta show no grants", async () => {
     const r = rig();
     const res = await dep(r, "object=deny");
     assert.equal(res.status, 201, await res.clone().text());
-    assert.deepEqual(member(await entryFor(r, "r:v", "alice"), "grants"), { object: "deny" });
+    assert.equal(member(await entryFor(r, "r:v", "alice"), "grants"), undefined);
     const meta = (await (await r.call("GET", "/r:v/meta", { as: "alice" })).json()) as Record<
       string,
       unknown
     >;
-    assert.deepEqual(member(meta, "grants"), { object: "deny" });
+    assert.equal(member(meta, "grants"), undefined);
     assert.deepEqual((await stored(r))[0]?.declarations.grants, { object: "deny" });
   });
 

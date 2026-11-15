@@ -2,8 +2,10 @@
 
 The REST:ACT core profile as a function from a Fetch `Request` to a `Response`. The package imports nothing from
 `node:`, so it loads on Node, Deno, Bun and workerd; the Hono and Express adapters only convert requests and mount
-the core. Private and pre-release. Express and the wasm runner (#27) are not there yet. Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the
-seam), [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
+the core. CI runs `core.fetch` behind Deno.serve, Bun.serve and workerd (`test/smoke`, #95). Private and
+pre-release. The wasm runner (#27) is not there yet.
+Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the seam),
+[ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 [ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals),
 [ADR 0009](../../docs/decisions/0009-invocation.md) (invocation) and
 [ADR 0010](../../docs/decisions/0010-composition.md) (composition).
@@ -55,6 +57,12 @@ console.log(res.status); // 200, as the anonymous principal
 The second argument of `core.fetch` is the adapter's host value (Hono's context, Express's `req`). The core passes it
 to the principal provider and reads nothing from it.
 
+## Problem Details
+
+`problem(status, code, headers?, extra?)` builds the `application/problem+json` `Response` the core uses for its own
+refusals. Adapters use it for the refusals they make before a request reaches `fetch`, so those bodies match the
+core's.
+
 ## Base path
 
 `basePath` is the path prefix the server is mounted at: empty, or one or more `/segment`s with no trailing `/` and no
@@ -72,10 +80,14 @@ pass `null` where the runtime has no target. The core answers `400` (`invalid-in
 `null` the `Request`'s own `url`, has a `.` or `..` segment, literal or percent-encoded, or a `\`, right after the
 `hosts` check. A `\` is not a `pchar`, but URL parsing turns it into `/` for `http` and `https`. Tab, CR and LF are
 removed first, as URL parsing does. On Node the target is `req.originalUrl` (Express) or the incoming request's `url`.
-Deno and workerd hand over `url` as received, so `null` still catches a dot segment there; where the runtime parsed it
-(Bun), the core serves the path as the runtime normalized it. A proxy or router in front of such a runtime that admits, refuses or routes requests by
-path should decide on the normalized path, or refuse a `.` or `..` segment (literal or percent-encoded) and a `\`, or
-it can admit one path while the core serves another (draft §security, "Paths a platform normalizes").
+Deno and workerd hand over `url` as received, so `null` still catches a dot segment and a `\` there; where the runtime
+parsed it (Bun), the core serves the path as the runtime normalized it. The smokes assert this: `..` and `\` get
+`400` on Deno and workerd and `200` on Bun, where Bun normalizes before the core sees the URL. A Worker on
+`workers.dev` got `url` as sent too, over HTTP/1.1 and HTTP/2, in a check by hand (#120, 2026-11-14); no smoke
+covers it, and a custom-domain zone with Cloudflare's URL normalization is not checked. A proxy or router in
+front of such a runtime that admits, refuses or routes requests by path should decide on the normalized path, or
+refuse a `.` or `..` segment (literal or percent-encoded) and a `\`, or it can admit one path while the core serves
+another (draft §security, "Paths a platform normalizes").
 
 ## Host allowlist
 
@@ -143,8 +155,13 @@ bytes; `createCore` throws a `TypeError` for any other key. Instances that serve
 each store should have its own. Without the option, and with a writable object store, `createCore` logs a warning
 once. The core then draws a random key on its first tag, so tags change on restart: an old `If-Match` gets `412` and
 an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its own instance, so the random default
-gives each isolate its own tags; set `etagKey` there. `maxObjectBytes` (default 1 MiB) caps a request body; larger is
-`413` (`object-too-large`).
+gives each isolate its own tags; set `etagKey` there.
+
+`createCore` also logs one warning when it serves the verb store writable and the runner does not report
+`preempts: true`: an uploaded verb could then run past the deadline inside a native builtin call. Run untrusted verbs
+on the Node pool (`createPool`), or make the verb store read-only.
+
+`maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.
@@ -195,19 +212,19 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
 `description` (at most 4096 characters), `lang`, `compose`, `object` and, where `composition` is advertised, `calls`.
-Any other parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`, `http_produces`,
-`redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` and `object` take
-`allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path`, and `get` and `getAt`
-where they are supplied, return none (shown as `grants: { "object": "deny" }`).
-
-`fuel`, a `requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is
-the memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
-must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until
-the wasm runner lands; other languages, and JavaScript in a charset other than UTF-8, are `415`. A name that is an
-accessor or a lifecycle hook
-(`get`, `list`, `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid
-UTF-8 is `400`; source over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the
-verb `x` on `a`, in paths and in `verb=`.
+Any other parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`,
+`http_produces`, `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` and
+`object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
+reads return none and writes are `forbidden`; discovery and `meta` show no `grants`. `requires` is a comma-separated
+list of lower kebab-case feature tokens (an entry of any other form, an empty one included, is `400`); a repeated token
+is stored once and the list is stored sorted. `fuel`, the first `requires` token (in sorted order) the core does not
+advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the memory limit on every call, so `mem_mb` of
+24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces` must be one media type that is a legal header
+value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until the wasm runner lands; other languages, and
+JavaScript in a charset other than UTF-8, are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`,
+`set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid UTF-8 is `400`; source
+over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths
+and in `verb=`.
 
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
@@ -249,7 +266,10 @@ checked after every other `400`, `415` and `501`. Replacing the code keeps the g
 
 `compose=allow` is the default and stores nothing; redeploying with it lifts a stored `deny`. `compose=deny`
 withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`, checked before
-the declared edge. Discovery and `meta` show it as `grants: { "compose": "deny" }`. A call to a route that is
+the declared edge. Discovery and `meta` show no `grants`; each verb carries `capabilities.interfaces`, computed when
+the core answers (a stored `interfaces` is replaced), sorted: `rest-act:plugin/host` always, `rest-act:plugin/compose`
+while `composition` is advertised and the grant is not withheld, and `rest-act:plugin/request` and
+`rest-act:plugin/response` for an HTTP verb while `verb-http-handler` is advertised. A call to a route that is
 not a declared edge is `403` `not-declared`.
 
 A composed call runs the child as the tree's principal, through the same path as a root and on the same runner. A call
@@ -294,8 +314,8 @@ Off unless `createCore` gets `httpVerbs`, and not usable until the runner is re-
 `http_produces` and `redirects` (stored as `declarations.httpVerb`). Without them each is an unrecognized parameter
 (`400`), and a stored HTTP verb is `501` on invocation and left out of discovery. With them a stored HTTP verb runs in
 an HTTP frame: the runner call carries `http: true`. Every frame, HTTP or not and with the token or without it, gets
-the `request` and `response` imports beside `compose`; where the token is off or the verb is not an HTTP verb, the
-setters refuse.
+the `request` and `response` imports beside `compose`; where the token is off or the verb is not an HTTP verb,
+`request.method()`, `request.header()` and the setters refuse.
 
 ```ts
 createCore({
@@ -333,7 +353,10 @@ resolves is `405` with `Allow`;
 The core resolves over the request's path: the deepest pattern that matches wins (`{id}` matches any one segment), and
 at the same depth the more literal pattern wins. Resolution ignores policy: a more specific definition the caller may
 not execute is `401`/`403`, never skipped. Reads of `:verb/code`, `/meta` and `/policy` resolve the same way and name
-an ancestor's definition in `Content-Location`; writes keep targeting the exact pattern.
+an ancestor's definition in `Content-Location`; writes keep targeting the exact pattern. On these property paths a
+segment that decodes to `{id}` names the wildcard however it was sent, so `PUT /pets/%7Bid%7D:feed/code` replaces the
+code of `pets/{id}:feed`, which serves every pet. A client that builds a verb-property path from a name it did not
+choose refuses the name `{id}`.
 
 The verb's stored `execute` policy decides, then `requires` (`501` for an unadvertised token), then the 12 MiB input cap
 (`413`). The runner's deadline is the verb's `wall_ms`, 2000 ms when it declares none. A success is `200` with the

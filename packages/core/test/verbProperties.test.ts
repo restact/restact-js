@@ -291,6 +291,7 @@ describe("PUT /v1/<verb>/policy (draft Simple profile)", () => {
   for (const [name, body] of [
     ["an unknown matcher", { execute: ["frob:x"] }],
     ["an empty matcher value", { execute: ["role:"] }],
+    ["a claim matcher with an empty name", { execute: ["claim:=x"] }],
     [
       "a deny rule, which the core does not enforce (draft l.1432-1437)",
       { deny: { read: ["sub:bob"] } },
@@ -501,7 +502,13 @@ describe("an authorized verb act proceeds though the caller may not read the obj
     });
     assert.ok(ok(made), "bob created the literal {id} object");
     assert.ok(ok(await putPolicy(r, "/pets/%7Bid%7D:feed", { execute: "owner" }, "alice")));
-    assert.ok(ok(await putCode(r, "/pets/%7Bid%7D:feed", { as: "alice", src: SRC2 })));
+    assert.equal((await putCode(r, "/pets/%7Bid%7D:feed", { as: "alice", src: SRC2 })).status, 200);
+    assert.deepEqual(
+      (await r.innerVerbs.list()).map((h) => h.pattern),
+      ["pets/{id}"],
+      "one definition, the wildcard",
+    );
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC2);
     assert.ok(ok(await r.call("DELETE", "/pets/%7Bid%7D:feed/code", { as: "alice" })));
   });
 

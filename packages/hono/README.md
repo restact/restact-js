@@ -27,6 +27,8 @@ app.all("/restact/*", restact(core));
 On Cloudflare Workers there is no `process.env` without `nodejs_compat`. Secrets arrive as bindings on `c.env`, which
 exist only inside a request, so build the core on the first request and keep it for the life of the isolate. Set the
 key with `wrangler secret put ETAG_KEY`. A Worker also needs a store that outlives an isolate; `memoryStore` does not.
+A Worker runs the runner in process, which cannot preempt a verb, so `createCore` logs a warning when the verb store
+is writable. Make the verb store read-only there; untrusted verbs belong on the Node pool.
 
 ```ts
 type Env = { Bindings: { ETAG_KEY: string } };
@@ -63,6 +65,7 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
   HTTP/2 or `app.request()`, is decided by its URL.
 - On Deno 2.9.7 and 2.9.8, an HTTP/1.1 request without `Host` arrives as `http://localhost:<port>` with no `Host` field,
   as an HTTP/2 request does, so it cannot be refused as RFC 9112 §3.2 requires, and the default `hosts` accept it (#56).
+  The core's Deno smoke pins this in CI.
   Any caller can send `Host: localhost` anyway; list your real names in `hosts`, without the loopback names, to refuse
   it with `403`.
 - `core.fetch` receives `c.req.raw` unread, the Hono context as `host`, and the request target as `target`.
@@ -78,14 +81,15 @@ itself and answers `404` for a path outside it, so a handler mounted at `*` is s
 ## Runtimes
 
 The adapter has no `node:` import. It runs on Node through `@hono/node-server`, and on Deno, Bun and workerd, where
-the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies. Not there yet: an Express adapter (#67).
+the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies.
 
 ## Conformance run
 
 `pnpm conformance` (from the repository root) serves the core through this adapter on Node and runs restactd's
 `restact-conformance --profile core` against it. It exits 0 only when the run matches the expected-red list in
 `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass count other than
-`EXPECTED_PASSES`, or a harness fault each fail it. Design: [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
+`EXPECTED_PASSES`, a skip count other than `EXPECTED_SKIPS`, or a harness fault each fail it. Design:
+[ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
 Configure exactly one mode, or it exits 2 with a message. CI mode uses the pinned restactd nightly asset
 (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and `RESTACT_CONFORMANCE_SHA256` in `.github/workflows/ci.yml`),

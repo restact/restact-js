@@ -7,8 +7,11 @@
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "typecheck": "node ../runner/scripts/ensure-gen.ts && tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "smoke:deno": "node ../runner/scripts/ensure-gen.ts && deno run --allow-net=127.0.0.1 test/smoke/deno.ts",
+    "smoke:bun": "node ../runner/scripts/ensure-gen.ts && bun test/smoke/bun.ts",
+    "smoke:workerd": "node ../runner/scripts/ensure-gen.ts && node --disable-warning=ExperimentalWarning test/smoke/workerd.ts"
   },
   "dependencies": {
     "jose": "6.2.15"

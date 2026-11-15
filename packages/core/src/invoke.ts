@@ -1,5 +1,6 @@
 import {
   answered,
+  composeWithheld,
   entryView,
   type HttpOutcome,
   httpDecl,
@@ -156,12 +157,9 @@ function composeImport(
     );
     return edges;
   };
-  const grants = rec.declarations.grants as { compose?: unknown } | undefined;
   // Withheld before the declared edge: a verb denied compose learns nothing of which routes it declared.
   const check = (target: unknown) => {
-    // Any stored value withholds the grant: the deploy writes only "deny", so anything else came around it.
-    if (grants?.compose !== undefined)
-      throw refuse(403, "forbidden", "the verb is not granted compose");
+    if (composeWithheld(rec)) throw refuse(403, "forbidden", "the verb is not granted compose");
     // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
     const t = typeof target === "string" ? concreteRoute(target) : undefined;
     const key = t && routeKey(t);
@@ -276,10 +274,9 @@ async function runVerb(
   }
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   let view: View = { method: rec.declarations.kind === "function" ? "GET" : "POST", fields: null };
-  if (o.request) {
-    const v = isHttpVerb(rec)
-      ? entryView(ctx, rec, o.request.method, o.request.headers)
-      : { method: o.request.method, fields: null };
+  // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
+  if (o.request && isHttpVerb(rec)) {
+    const v = entryView(ctx, rec, o.request.method, o.request.headers);
     if (v instanceof Response) return v;
     view = v;
   }
@@ -301,7 +298,7 @@ async function runVerb(
   const at = o.at ?? { depth: 0, ancestors: [key] };
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
-  const fr = httpFrame(ctx, rec, view);
+  const fr = httpFrame(ctx, rec, view, record);
   const objects = objectImport(ctx, rec, record, route.pattern, p);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   try {
@@ -372,8 +369,7 @@ const HARD = new Set([
   "memory-limit",
   "unavailable",
   "host-error",
-  "script-runtime",
-  "script-frame",
+  "internal",
 ]);
 
 const contentTypeOf = (rec: VerbRecord) =>

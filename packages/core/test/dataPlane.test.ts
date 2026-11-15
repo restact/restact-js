@@ -708,6 +708,9 @@ describe("object path grammar is refused 400 before any store call", () => {
     "/pets/..:verb",
     "/pets/.:verb",
     "/..:verb",
+    // a segment that does not percent-decode
+    "/pets/%zz",
+    "/pets/%E0%A4",
   ];
   for (const path of bad) {
     for (const method of ["GET", "HEAD", "PUT", "DELETE"]) {

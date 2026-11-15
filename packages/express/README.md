@@ -1,0 +1,93 @@
+# @restact/express
+
+Mounts a `@restact/core` instance in an [Express](https://expressjs.com) 4 or 5 app on Node. `restact(core)` is a
+middleware that turns the request into a Fetch `Request`, calls `core.fetch` and writes the `Response`. Private and
+pre-release.
+
+```ts
+import express from "express";
+import { createCore, memoryStore } from "@restact/core";
+import { restact } from "@restact/express";
+
+// `runner` and `principal` as in the root README.
+const { objects, verbs, artifacts } = memoryStore();
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  objects,
+  verbs,
+  artifacts,
+  principal,
+  etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
+});
+const app = express();
+app.use("/restact", restact(core));
+app.listen(8787);
+```
+
+## Mount rule
+
+Mount the middleware at the core's `basePath` with `app.use(basePath, restact(core))`. `basePath` is the full path
+from the origin: under `app.use("/api", router)`, a router that mounts the core at `/restact` needs a core with
+`basePath: "/api/restact"`. The adapter never calls `next()` to fall through, so a request that reaches it is the
+core's. Mounted at the root it answers every path, and the core answers `404` outside its base. Two mounts are two
+cores, with two discovery documents and two sets of stores.
+
+## Request bodies
+
+Mount the adapter before body parsers. The core needs the bytes the caller sent, so the adapter uses, in this order:
+the `Buffer` that `express.raw()` leaves in `req.body`; a `Buffer` in `req.rawBody` (for example from the `verify`
+hook of `express.json()`); the request stream, when nothing has read it. A parsed body (`express.json()`,
+`express.urlencoded()`, `express.text()`) is never re-serialised, and a stream that was read is never taken as empty:
+the request gets `500` `internal`, with a detail naming the fix. A `Buffer` is also refused when the request has a
+`Content-Encoding`, since a parser has decoded it.
+
+If the app needs a body parser ahead of the core, mount this on the base:
+
+```ts
+app.use("/restact", express.raw({ type: () => true, inflate: false, limit: "16mb" }));
+```
+
+`type: () => true` reads every body whatever its `Content-Type`; `inflate: false` keeps the bytes as sent; `limit`
+must be above 12 MiB and above the core's `maxObjectBytes`, so the core's own `413` answers. A body over that `limit`
+gets body-parser's error, not Problem Details.
+
+`GET`, `HEAD` and `TRACE` carry no body. When the core answers without reading the whole body (`415`, `413`, any
+refusal, or an error passed to `next`), the adapter drains the rest once the handler settles, up to 64 MiB or 500 ms.
+Past that it destroys the socket. Express's final handler answers an error only once the request ends, so a client still
+uploading at that point gets a closed connection instead of the `500`. An error handler that reads or waits on the body
+works within the same bound. Middleware before the adapter that listens for `data` keeps receiving the body.
+
+## Host and target
+
+- The URL is the scheme, the `Host` field and `req.originalUrl`. The scheme is `https` when the socket is TLS.
+  `req.protocol`, `req.host` and `X-Forwarded-*` are never read.
+- An absolute-form target (`GET http://host/path`) is the URL itself, matched case-insensitively. The core checks
+  the target's host against `hosts`, not against the `Host` field, so a target host outside `hosts` is `403`.
+- The core gets `req.originalUrl` as `target`, so it sees dot segments and refuses them.
+- A request the adapter cannot turn into a `Request` gets `400` `invalid-input` before the principal provider runs:
+  no `Host` (HTTP/1.0) or an empty one, a URL that does not parse, or a header value Fetch refuses. Unlike
+  `@hono/node-server`, an HTTP/1.0 request without `Host` is answered by the adapter. Node answers an HTTP/1.1
+  request without `Host` with its own empty `400`.
+- `TRACE` reaches the core as `TRACE` and is answered `405` with the resource's `Allow`.
+- The principal provider receives the Express `req` as `host`.
+
+## Response
+
+The adapter sets the status and fields from the core's `Response` and streams the body. It never calls `res.send`,
+`res.json` or `res.status().send`, whose `ETag` and freshness check could answer `304` where the core must not.
+A field of another name that earlier middleware set stays. A same-named one is replaced, so middleware cannot weaken
+the core's `Cache-Control`, `Content-Type` or Content-Security-Policy; `Vary` is the union of both values. A
+`core.fetch` that rejects goes to `next(err)`. A failure while writing destroys the response.
+
+## Runtimes and versions
+
+Node 22 and 24, over `node:http` and `node:https` (HTTP/1.x). Express 4.22.3 and 5.3.0 are tested, both in the
+test suite, under the peer range `^4.22.3 || ^5.3.0`. Bun, Deno and HTTP/2 are not tested. `express` and
+`@restact/core` are peer dependencies, and the published types need no `@types/express`.
+
+## Conformance
+
+The Express adapter is not under restact-conformance; its black-box tests are its gate
+([ADR 0008](../../docs/decisions/0008-conformance-ci.md)). The conformance run covers the core through the Hono
+adapter.

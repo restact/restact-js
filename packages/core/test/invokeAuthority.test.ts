@@ -1,6 +1,6 @@
 // ADR 0009 section 3: authority, core.invoke and its parity with HTTP. Line numbers are the draft's.
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { putPolicy, rig } from "./deploy.helpers.ts";
 import { assertProblem, makeCore, outErr, outOk } from "./helpers.ts";
@@ -282,6 +282,15 @@ describe("createCore refuses a runner without an invoke function", () => {
     });
   }
   it("a runner with invoke is accepted", () => {
-    assert.doesNotThrow(() => makeCore({ runner: { invoke: () => Promise.resolve(outOk("")) } }));
+    const warn = mock.method(console, "warn", () => {}); // a writable store and no preempts warn (#94)
+    try {
+      assert.doesNotThrow(() => makeCore({ runner: { invoke: () => Promise.resolve(outOk("")) } }));
+      assert.deepEqual(
+        warn.mock.calls.map((c) => /cannot preempt/.test(String(c.arguments[0]))),
+        [true],
+      );
+    } finally {
+      warn.mock.restore();
+    }
   });
 });

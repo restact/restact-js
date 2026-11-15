@@ -1,6 +1,6 @@
 # 0008. Conformance in CI
 
-Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33), and for the pinned nightly asset (#59), below.
+Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33), and for the pinned nightly asset (#59), and 2026-11-15 for the skip count (#99), below.
 
 ## Context
 
@@ -131,14 +131,22 @@ retired cargo job, not of the local mode or the asset job; "The stopgap binary" 
 The asset job's threat model: the job that holds the token runs the runner image's `gh`, `sha256sum` and `tar`, then
 `actions/upload-artifact`; the bytes are restactd's own build, pinned by sha256.
 
+Amendment line, 2026-11-14 (#74, #70): the asset job pins release `nightly-20261114`, asset
+`restact-conformance-v0.0.0-nightly.20261114-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593`, in the workflow `env`.
+
+Amendment line, 2026-11-15 (#99): the judge also fails a run whose SKIP count differs from `EXPECTED_SKIPS`
+(`expected.ts`, 53 at the pin), beside the pass-count rule; a pin bump updates it with `EXPECTED_PASSES`. Test 18b
+covers it.
+
 ### The stopgap binary
 
 - The pin is restactd `3f510bdec90d492510d00cf65883f347bcf1fe78`, main on 2026-11-12, held once as `RESTACTD_REF`
   in the workflow `env` of `.github/workflows/ci.yml`. At that commit the binary sends a function's
   input in `?input=`, where older commits sent it as `GET` content, which the core refuses as §taxonomy allows,
   and it expects `504` for a verb's timeout (restactd#1149). A bump is a PR that changes `RESTACTD_REF` and, in
-  the same PR, the expected-red list and `EXPECTED_PASSES` as the run reports them. It is bumped by hand when a
-  restactd fix the list waits on lands; nothing bumps it automatically.
+  the same PR, the expected-red list, `EXPECTED_PASSES` and `EXPECTED_SKIPS` as the run reports them. It is bumped
+  by hand when a restactd fix the list waits on lands; nothing bumps it automatically.
 - The crate is `restact-conformance` (`conformance/`), which declares no features, built with
   `cargo build --locked -p restact-conformance` in the debug profile, as restactd's `scripts/conformance-test.sh`
   builds it. `--locked` holds every crate to restactd's `Cargo.lock` at the pin.
@@ -228,6 +236,9 @@ The run, in order:
    - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (64 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
+   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (53 at the pin). A check that starts or
+     stops being skipped, such as a feature newly advertised or a fixture gone, moves the count, so it moves with the
+     list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
      the server.
 
@@ -425,6 +436,7 @@ Pass count and `main.ts`, run against a stand-in binary (a shell script at the p
 
 18. The judge fails a run whose PASS count is below or above `EXPECTED_PASSES`, and a pinned run with one PASS turned
     into a SKIP.
+    Test 18b does the same for a SKIP count below or above `EXPECTED_SKIPS`.
 19. `main.ts` exits 0 on the pinned table and non-zero when the run has problems, the binary cannot be spawned or the
     table arrives on stderr; it passes the binary's stderr through, leaves its temporary directory empty, and exits 2
     with a message, no stack, for a `RESTACTD_DIR` without the binary. The eight spawned runs cost a process each;

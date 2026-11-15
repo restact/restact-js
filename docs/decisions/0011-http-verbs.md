@@ -1,6 +1,7 @@
 # 0011. HTTP verbs and webhook verification
 
-Status: Accepted, 2026-11-12, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12).
+Status: Accepted, 2026-11-12, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12). Amended 2026-11-14 for
+`interfaces` (#52, section 10), N11 and N12. T0 landed 2026-11-14, pin nightly-20261114 (ADR 0002).
 
 ## Context
 
@@ -54,6 +55,11 @@ superset world `plugin-object-compose-event-llm-http-handler` with no script sur
 On 2026-11-12 T12 has no pull request. restact-js needs a `runners` artifact built at or after T12's merge, pinned by
 the ADR 0002 process (task T0 below). No restactd issue is filed for it: restactd#975 tracks T12.
 
+Amendment line, 2026-11-14 (T0): `RUNNER_CODES` is the runner's list at `1f40d0d`, `cpu-budget`, `memory-limit`,
+`internal` and `invalid-verb-response` (`script-runtime` and `script-frame` became `internal`), and `internal` joins
+the frame's hard failures in section 4. `settle`'s minted table gains `invalid-verb-response`: `500`. N12 records the
+refusals `method()` and `header()` throw as the frame's answer.
+
 At the re-pin, `@restact/runner` changes in these places and nowhere else:
 
 - `pluginFunctions` gains `request: ["method", "header"]` and `response: ["setStatus", "setHeader",
@@ -62,7 +68,7 @@ At the re-pin, `@restact/runner` changes in these places and nowhere else:
 - `invoke` and `invokeSync` take `http?: boolean` and frame the call with `0x03` when it is `true`; the pool posts it
   to the worker. Both drivers set `readonly httpFrames = true`.
 - jco lowers a thrown `{ code, message }` to `err` only for a function with a `result` type. `method()` has none, so a
-  throw there ends the invocation. The core's `method()` never throws (section 4).
+  throw there ends the invocation. The core's `method()` throws only where the verb is not an HTTP verb (section 4).
 - If the T12 runner reports a malformed `handle` return as its own tagged `invalid-verb-response`, that code joins
   `RUNNER_CODES` and `settle`'s minted table answers it `500`. The re-pin checks first that a verb returning
   `{ code: "invalid-verb-response" }` itself is not marked minted.
@@ -143,7 +149,10 @@ type HttpState = {
   fields it read at entry (section 5). Every other frame, a composed child or a `core.invoke` call, gets the synthetic
   view: no fields, and `GET` for a function or `POST` for an action. The view is a parameter of that one `runVerb`
   call and never shared state, so no frame reads another's.
-- `request.method()` returns the view's method and never throws.
+- `request.method()` returns the view's method in a frame of an HTTP verb. In a frame of a verb that is not an HTTP verb
+  it throws `invalid-input` with its own detail (N11, N12), as if the runner had not imported it (protocol draft
+  §languages: a capability the record withholds is denied exactly as if the runner had not imported it). The import
+  object stays, because the frame's import set is fixed (N11).
 - `request.header(name)` matches `name` lowercase against the declared names. A declared name returns its value or
   `undefined` (none), always `undefined` in the synthetic view. Any other name throws `invalid-input` naming
   `request_headers`.
@@ -151,16 +160,19 @@ type HttpState = {
   and throws `invalid-verb-response` with the refusal's detail. A later call replaces an earlier value.
 - A frame of a verb that is not an HTTP verb gets the same imports. Its setters refuse with the detail "the verb is
   not an HTTP verb; deploy it with http=true", and it has no declared names.
-- While the token is not advertised, `request.method()` still answers, and `header` and the setters throw
-  `unsupported-feature`, so no code the token covers is emitted (H§http-features).
+- While the token is not advertised, `method`, `header` and the setters throw `unsupported-feature`, so no code the
+  token covers is emitted (H§http-features).
 - The runner call carries `http: true` for an HTTP verb's frame (mode `0x03`) and nothing otherwise (mode `0x01`).
 
 At the frame's boundary the outcome is decided in this order:
 
 1. A trap or limit failure (`trap`, `timeout`, `cpu-budget`, `memory-limit`) or a runner failure (`unavailable`,
-   `host-error`, `script-runtime`, `script-frame`), minted: settled as ADR 0009 section 5. H§http-guest lets a trap or
+   `host-error`, `internal`), minted: settled as ADR 0009 section 5. H§http-guest lets a trap or
    limit failure outrank a refused setter; the runner's own failures are not the verb's either.
 2. A refused setter: `500` `invalid-verb-response` with the first refusal as its detail, whatever the verb returned.
+   The refusals of `method()` and `header()` are not setters (N12): each is recorded as the pair it throws, `422`
+   `invalid-input` with its detail, and answers only when that pair is the verb's final error. A verb that catches
+   it carries on, and its own return is the answer.
 3. Any other error return: settled as today, a Problem Details response.
 4. A success of an HTTP verb: the assembled checks of section 6. A refusal there is `500` `invalid-verb-response`;
    otherwise the frame's outcome is `{ status, fields, contentType, body }`.
@@ -309,8 +321,11 @@ H§http-discovery, H§http-codes, §errors.
 - The core serves no OpenAPI document, so the OpenAPI SHOULD has nothing to describe.
 - `settle`'s server-only set gains `invalid-verb-response` and `signature-invalid`. A verb that returns either itself
   is `422` `invalid-input` naming it, on every server.
-- A descriptor's `interfaces` and `world` are #52's. When they land, an HTTP verb lists `request` and `response` and
-  names its `-http-handler` world (H§http-guest).
+- An HTTP verb's `capabilities.interfaces` lists `rest-act:plugin/request` and `rest-act:plugin/response` while the
+  token is advertised, and a verb that is not an HTTP verb lists neither (ADR 0010 section 7, #52): for a source-only
+  verb the declaration alone decides (H§http-guest). `request.method()` answers only in the frame of an HTTP verb
+  (section 4); it returns the method of the request that started the frame, or the synthetic one, and carries no
+  authority. No `world` is emitted (ADR 0010 section 7).
 
 ### 11. Adapters
 
@@ -459,7 +474,7 @@ Revisit when restactd's T12 runner is pinned, when Q1, Q2 or Q3 is answered, whe
 
 ## Rulings
 
-All by Nathan, 2026-11-12.
+All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14.
 
 - N5: `verb-http-handler` is off unless the host passes `httpVerbs` to `createCore`. Turning it on lets every deployer
   redirect within the origin, offer downloads under any file name and read the ceiling's fields, and the host chooses
@@ -470,10 +485,18 @@ All by Nathan, 2026-11-12.
 - N7: `webhook-verification` is its own issue, #76 (post-release, blocked by #4). #74 keeps `verb-http-handler`.
 - N8: tasks T1 to T4 start now against a stub runner, with nothing advertised until T0 (the re-pin, #17, which must
   carry stackumi/restactd#975 task T12).
+- N11 (Nathan, 2026-11-14): `request.method()` throws in a frame of a verb that is not an HTTP verb, as an absent import
+  would (section 4).
+- N12 (Nathan, 2026-11-14, two rulings): a verb that is not an HTTP verb and calls `request.method()` keeps N11's
+  refusal detail, and the refusal is the frame's answer. Second ruling: that answer is `422` `invalid-input`, not `500`
+  `invalid-verb-response`, because protocol §errors has a refused capability call raise its refusal's code in the tree
+  (stackumi/restact#142). `header()` of an undeclared name is the same, so uncaught it answers `422` `invalid-input`
+  with its detail.
 
 ## Spec questions
 
-Filed on stackumi/restact as #131 (Q1), #132 (Q2) and #133 (Q3).
+Filed on stackumi/restact as #131 (Q1), #132 (Q2) and #133 (Q3). N12 raised #142 (`method()` in a verb that is
+not an HTTP verb).
 
 Q1. Field lines on a server that sees combined fields. H§http-request "Values" requires refusing a non-list field on
 more than one field line, and step 4 of H§http-verify-order calls such a scheme field malformed. A server built on the
@@ -543,7 +566,7 @@ Invocation, stub:
 
 - The root reads a declared field; `header("Accept")` matches `accept`; an undeclared name is `invalid-input` naming
   `request_headers`; an absent field is none; `method()` is `GET`, `HEAD` or `POST` as sent.
-- A composed child and a `core.invoke` call see no fields and `GET` or `POST` by kind.
+- A composed child and a `core.invoke` call of an HTTP verb see no fields and `GET` or `POST` by kind.
 - `X-GitHub-Event` sent on two lines, or as `a, b`, is `400`; `Accept` on two lines reaches the verb combined; a value
   with byte 0x01 or 0xE9 is `400`; the runner is not called in any of these.
 - A declared name removed from the ceiling is `501` naming the field and `httpVerbs.requestHeaders`; one now in the
@@ -552,7 +575,10 @@ Invocation, stub:
 - A refused setter followed by a valid return is `500` `invalid-verb-response` whose detail is the first refusal; the
   same followed by a `timeout` is `504`; followed by the verb's own `conflict` is `500` `invalid-verb-response`.
 - A setter in a verb that is not an HTTP verb is `500` `invalid-verb-response`. In a core without the token the setter
-  throws `unsupported-feature`, and a verb that returns it answers `501`.
+  throws `unsupported-feature`, as does `method()`, and a verb that returns it answers `501`. `method()` in a verb
+  that is not an HTTP verb throws `invalid-input` (N11) and, uncaught, answers `422` `invalid-input` with the detail
+  "the verb is not an HTTP verb; deploy it with http=true" (N12); so does `header()` of an undeclared name. A verb
+  that catches either returns its own answer.
 - The runner call has `http: true` for an HTTP verb and no `http` otherwise, and its imports are exactly `compose`,
   `request` and `response` (section 8).
 - A function's `200` carries `private, no-cache, no-store` when the verb set `no-store`, and `Vary` with the declared

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { Core, CoreOptions, ObjectStore, Principal, Stored, VerbStore } from "../src/index.ts";
 import { createCore, memoryStore } from "../src/index.ts";
-import { ANON, BASE, fakeProvider, spyStore, stubRunner } from "./helpers.ts";
+import { ANON, BASE, fakeProvider, type Stub, spyStore, stubRunner } from "./helpers.ts";
 
 export type Who = string | null;
 export type Spec = Partial<{
@@ -35,6 +35,7 @@ function principalFor(who: string | null): Principal {
 // A body of exactly `n` bytes: the 8 bytes of JSON framing plus padding.
 export const bodyOf = (n: number) => `{"s":"${"x".repeat(n - 8)}"}`;
 
+const RIG_KEY = "rig-key-padded-to-32-bytes-or-more";
 export const PATH = "/pets/fido";
 
 export type CallInit = {
@@ -57,11 +58,13 @@ export function rig(
     runner?: CoreOptions["runner"];
     log?: CoreOptions["log"];
     httpVerbs?: CoreOptions["httpVerbs"];
-    // Server secret for the entity tag (#48); left out entirely when unset so the default is exercised.
+    // Server secret for the entity tag (#48). Defaults to a fixed key to keep the unset-key warning out of the output.
     etagKey?: string | Uint8Array;
+    // Leaves etagKey unset, for the tests that exercise the random per-core key.
+    noEtagKey?: boolean;
   } = {},
 ) {
-  const stub = stubRunner();
+  const stub: Stub = Object.assign(stubRunner(), { preempts: true });
   const m = memoryStore();
   const objects = over.objects ? over.objects(m.objects) : m.objects;
   const spy = spyStore(objects);
@@ -70,19 +73,40 @@ export function rig(
     ...(over.configured === undefined ? {} : { configured: over.configured }),
     ...(over.identityFields ? { identityFields: over.identityFields } : {}),
   });
-  const core: Core = createCore({
-    basePath: BASE,
-    runner: over.runner ?? stub,
-    ...(over.log ? { log: over.log } : {}),
-    ...(over.httpVerbs ? { httpVerbs: over.httpVerbs } : {}),
-    ...(over.etagKey === undefined ? {} : { etagKey: over.etagKey }),
-    objects: spy,
-    verbs,
-    artifacts: m.artifacts,
-    principal: provider,
-    // spread: leave the option out entirely, not undefined, when the test sets no cap
-    ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
-  });
+  // Tests that need a runner that cannot preempt (a flag set without it, the real in-process runner) get the #94
+  // warning at construction. It is swallowed here and asserted to fire, so a reworded warning breaks this loudly;
+  // any other warning still reaches the output.
+  const realWarn = console.warn;
+  const preemptWarnings: unknown[] = [];
+  console.warn = (...a: unknown[]) =>
+    /cannot preempt/.test(String(a[0])) ? preemptWarnings.push(a) : realWarn(...a);
+  let core: Core;
+  try {
+    core = createCore({
+      basePath: BASE,
+      runner: over.runner ?? stub,
+      ...(over.log ? { log: over.log } : {}),
+      ...(over.httpVerbs ? { httpVerbs: over.httpVerbs } : {}),
+      ...(over.noEtagKey ? {} : { etagKey: over.etagKey === undefined ? RIG_KEY : over.etagKey }),
+      objects: spy,
+      verbs,
+      artifacts: m.artifacts,
+      principal: provider,
+      // spread: leave the option out entirely, not undefined, when the test sets no cap
+      ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
+    });
+  } finally {
+    console.warn = realWarn;
+  }
+  const runnerPreempts = ((over.runner ?? stub) as { preempts?: boolean }).preempts === true;
+  // The condition core.ts warns on: a verb store it serves writable and a runner that cannot preempt.
+  const fn = (k: string) => typeof (verbs as unknown as Record<string, unknown>)[k] === "function";
+  const writable = verbs.atomicConditional === true && fn("put") && fn("delete");
+  assert.equal(
+    preemptWarnings.length,
+    writable && !runnerPreempts ? 1 : 0,
+    "rig: the #94 warning fires once exactly when the verb store is writable and the runner cannot preempt",
+  );
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
     const target = `${BASE}/v1${path}`;
     const headers: Record<string, string> = { ...init.headers };

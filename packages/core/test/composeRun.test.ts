@@ -377,8 +377,8 @@ describe("tree limits (section 3)", () => {
     assert.equal(s.stub.calls.length, 1);
   });
 
-  // The store reads sleep, so the arithmetic is on margins of hundreds of milliseconds.
-  it("the child's deadlineMs is the smaller of its wall limit and remainingMs less the store reads (l.1202-1207)", async () => {
+  // For the third call the clock is frozen and each store read moves it on 200 ms, so the arithmetic is exact.
+  it("the child's deadlineMs is the smaller of its wall limit and remainingMs less the store reads (l.1202-1207)", async (t) => {
     const { f, wrap } = flakyVerbs();
     const r = composeRig({ verbs: wrap });
     await put(r, "c:v", { src: prog(["out", "ok"]) });
@@ -392,11 +392,13 @@ describe("tree limits (section 3)", () => {
     await post(r, "q:v");
     assert.equal(r.stub.calls[1]?.opts.deadlineMs, 300, "its own declared wall limit");
     r.stub.calls.length = 0;
-    f.delay = 200; // two reads, about 400 ms
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
+    f.onRead = () => {
+      now += 200;
+    };
     await post(r, "s:v");
-    const d = r.stub.calls[1]?.opts.deadlineMs as number;
-    // setTimeout can fire a fraction of a millisecond under its delay on the performance.now() clock (#89).
-    assert.ok(d > 0 && d <= 601, `deadlineMs ${d} is remainingMs less the reads`);
+    assert.equal(r.stub.calls[1]?.opts.deadlineMs, 600, "remainingMs less two reads");
   });
 
   it("with nothing left after the reads the child is 504 timeout and the runner is not called (l.1202-1207)", async () => {

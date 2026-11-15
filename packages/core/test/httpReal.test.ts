@@ -59,15 +59,23 @@ for (const d of drivers) {
       });
     }
 
-    // The catch returns 'caught': a catch that ran would answer 200, so the 422 decides that it did not run.
-    it("method() in a plain verb is 422 invalid-input, and the verb's catch does not run", async () => {
-      const r = mk();
-      await put(r, "a:v", {
-        src: verb("try { request.method() } catch (e) { return 'caught' } return 'ran'"),
+    // H§http-guest: a verb without http holds neither object, so any call of either is a trap. The catch returns
+    // 'caught': a catch that ran would answer 200, so the 500 decides that it did not run.
+    for (const call of [
+      "request.method()",
+      "request.header('x')",
+      "response.setStatus(201)",
+      "response.setHeader('Content-Language', 'en')",
+      "response.setContentType('text/plain')",
+    ]) {
+      it(`${call} in a plain verb is 500 trap, and the verb's catch does not run`, async () => {
+        const r = mk();
+        await put(r, "a:v", {
+          src: verb(`try { ${call} } catch (e) { return 'caught' } return 'ran'`),
+        });
+        await verbProblem(await post(r, "a:v"), 500, "trap");
       });
-      const b = await verbProblem(await post(r, "a:v"), 422, "invalid-input");
-      assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
-    });
+    }
 
     // header() has a result type, so a verb can catch its refusal; uncaught, the refusal is the answer.
     it("an uncaught undeclared header('x') is 422 invalid-input with its detail", async () => {

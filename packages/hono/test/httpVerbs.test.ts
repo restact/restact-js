@@ -59,11 +59,23 @@ const VERBS: Record<string, { kind: "action" | "function"; query: string; src: s
     query: "http=true&produces=text/plain",
     src: `function handle(i) { return { body: String(request.header("authorization")) }; }`,
   },
-  method: {
-    kind: "action",
-    query: "produces=text/plain",
-    src: `function invoke(i) { return String(request.method()); }`,
-  },
+  // Plain verbs (no http): each calls one import inside a try whose catch would answer 200 if it ran.
+  ...Object.fromEntries(
+    [
+      ["method", "request.method()"],
+      ["header", "request.header('x')"],
+      ["status", "response.setStatus(201)"],
+      ["field", "response.setHeader('Content-Language', 'en')"],
+      ["type", "response.setContentType('text/plain')"],
+    ].map(([n, c]) => [
+      `plain${n}`,
+      {
+        kind: "action" as const,
+        query: "produces=text/plain",
+        src: `function invoke(i) { try { ${c} } catch (e) { return 'caught' } return 'ran'; }`,
+      },
+    ]),
+  ),
   malformed: {
     kind: "function",
     query: "http=true",
@@ -157,7 +169,8 @@ for (const d of drivers) {
       assert.ok(!text.includes("evil.example"), "the refusal never repeats the value");
     });
 
-    it("X-GitHub-Event on two field lines over a raw socket is 400", async () => {
+    // H§http-request "Values": Fetch combines the field lines before the core sees them, so the verb reads both.
+    it("X-GitHub-Event on two field lines over a raw socket: the verb reads `push, ping`", async () => {
       const r = await raw(server.port, [
         `GET ${BASE}/v1/a:event HTTP/1.1`,
         `Host: 127.0.0.1:${server.port}`,
@@ -165,8 +178,8 @@ for (const d of drivers) {
         "X-GitHub-Event: ping",
         "Connection: close",
       ]);
-      assert.equal(r.status, 400, r.body);
-      assert.equal(problemCode(r.body), "invalid-input");
+      assert.equal(r.status, 200, r.body);
+      assert.equal(r.body, "push, ping");
     });
 
     it("X-GitHub-Event on one field line is echoed by the verb", async () => {
@@ -215,14 +228,15 @@ for (const d of drivers) {
       assert.ok(!text.includes("secret-token"));
     });
 
-    // N12: a plain verb's request.method() throws invalid-input, uncaught 422.
-    it("a plain verb calling request.method() is 422 invalid-input", async () => {
-      const res = await call("method", "POST");
-      assert.equal(res.status, 422);
-      const text = await res.text();
-      assert.equal(problemCode(text), "invalid-input");
-      assert.ok(text.includes("the verb is not an HTTP verb; deploy it with http=true"), text);
-    });
+    // H§http-guest: a verb deployed without http holds neither request nor response; any call is a trap, and the
+    // verb's catch does not run (it would answer 200 'caught').
+    for (const n of ["method", "header", "status", "field", "type"]) {
+      it(`a plain verb calling ${n} is 500 trap, and its catch does not run`, async () => {
+        const res = await call(`plain${n}`, "POST");
+        assert.equal(res.status, 500);
+        assert.equal(problemCode(await res.text()), "trap");
+      });
+    }
 
     it("a handle returning {statusCode: 201} is 500 invalid-verb-response", async () => {
       const res = await call("malformed");

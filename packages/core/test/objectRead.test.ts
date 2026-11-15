@@ -4,14 +4,25 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery } from "./deploy.helpers.ts";
-import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem, who } from "./invoke.helpers.ts";
 import { asyncStore, json, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
 
-const CALLS = ["path", "get", "getAt", "set", "setAt", "setAtIf", "remove", "removeAt"] as const;
-// object-policy is advertised already; these four wait for shape and shapeAt (Q1).
+const CALLS = [
+  "path",
+  "get",
+  "getAt",
+  "set",
+  "setAt",
+  "setAtIf",
+  "remove",
+  "removeAt",
+  "shape",
+  "shapeAt",
+] as const;
+const OTHERS = ["query", "getBytes", "getBytesAt"] as const;
+
+// The four tokens shape and shapeAt carry (ADR 0013 Q1, ADR 0014).
 const OBJECT_TOKENS = ["object-data-access", "object-self-path", "object-cas", "object-remove"];
-const OTHERS = ["shape", "shapeAt", "query", "getBytes", "getBytesAt"] as const;
 
 describe("path (O l.477-489)", () => {
   it("is the concrete object of the route: a POST, a GET on a function, core.invoke, and a pattern invoked on a/x", async () => {
@@ -76,7 +87,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
     ["an async store in process", IN_PROCESS, asyncStore, false],
   ] as const;
   for (const [name, flags, objects, full] of cases) {
-    it(`${name}: ${full ? "path, get, getAt, set, setAt, setAtIf, remove and removeAt, and none of the unsupplied" : "path alone"}`, async () => {
+    it(`${name}: ${full ? "path, get, getAt, set, setAt, setAtIf, remove, removeAt, shape and shapeAt, and none of the unsupplied" : "path alone"}`, async () => {
       const r = objectRig({ ...(flags ? { flags } : {}), ...(objects ? { objects } : {}) });
       r.use(() => "ok");
       await put(r, "a/b:v");
@@ -87,7 +98,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
       } else {
         assert.deepEqual(Object.keys(o), ["path"]);
       }
-      // shape, shapeAt, query, getBytes and getBytesAt stay refused by the runner (no result type, 501)
+      // query, getBytes and getBytesAt stay refused by the runner (no result type, 501)
       for (const f of OTHERS) assert.equal(o[f], undefined, f);
     });
   }
@@ -296,26 +307,26 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
   });
 });
 
-describe("discovery says nothing of objects yet (ADR 0013 Q1)", () => {
-  // The imports are supplied before `shape` is, so no token is advertised.
+describe("discovery advertises the object tokens (ADR 0014)", () => {
+  // shape and shapeAt are supplied, so the four tokens are advertised together (ADR 0013 Q1).
   for (const [name, flags] of [
     ["the pool", undefined],
     ["in process", IN_PROCESS],
   ] as const) {
-    it(`${name}: none of the four object tokens, and requires=object-data-access is 501`, async () => {
+    it(`${name}: the four object tokens, and requires=object-data-access deploys 201 and the verb runs`, async () => {
       const r = objectRig(flags ? { flags } : {});
       r.use(() => "ran");
       const doc = (await (await discovery(r, "alice")).json()) as {
         service: { features: string[] };
       };
       assert.deepEqual(
-        doc.service.features.filter((t) => OBJECT_TOKENS.includes(t)),
-        [],
+        doc.service.features.filter((t) => OBJECT_TOKENS.includes(t)).sort(),
+        [...OBJECT_TOKENS].sort(),
       );
-      // the deploy refuses the token, so the verb is never stored and never runs
       const res = await deploy(r, "a/b:v", { as: "alice", query: "requires=object-data-access" });
-      await assertProblem(res, 501, "unsupported-feature");
-      assert.equal(r.imports().length, 0, "the verb never ran");
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.equal((await run(r, "a/b:v")).out, "ran");
+      assert.equal(r.imports().length, 1, "the verb ran");
     });
   }
 });

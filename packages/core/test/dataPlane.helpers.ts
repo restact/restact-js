@@ -54,6 +54,7 @@ export function rig(
     configured?: boolean;
     identityFields?: string[];
     maxObjectBytes?: number;
+    maxShapeChildren?: number;
     // The runner the core calls; the default is a stub that answers "out" and records its calls.
     runner?: CoreOptions["runner"];
     log?: CoreOptions["log"];
@@ -94,6 +95,7 @@ export function rig(
       principal: provider,
       // spread: leave the option out entirely, not undefined, when the test sets no cap
       ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
+      ...(over.maxShapeChildren === undefined ? {} : { maxShapeChildren: over.maxShapeChildren }),
     });
   } finally {
     console.warn = realWarn;

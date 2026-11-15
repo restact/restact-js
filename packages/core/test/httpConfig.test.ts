@@ -476,6 +476,7 @@ describe("a stored HTTP verb in a core that does not advertise the token (H§htt
 describe("capabilities.interfaces of an HTTP verb (ADR 0011 section 10, #52)", () => {
   const HOST = "rest-act:plugin/host";
   const COMPOSE = "rest-act:plugin/compose";
+  const OBJECT = "rest-act:plugin/object";
   const REQUEST = "rest-act:plugin/request";
   const RESPONSE = "rest-act:plugin/response";
   const listed = async (r: ReturnType<typeof httpRig>, route: string) => {
@@ -493,21 +494,21 @@ describe("capabilities.interfaces of an HTTP verb (ADR 0011 section 10, #52)", (
   it("an HTTP verb lists request and response beside host and compose, sorted", async () => {
     const r = httpRig();
     assert.equal((await dep(r, "h:v", "http=true")).status, 201);
-    assert.deepEqual(await listed(r, "h:v"), [COMPOSE, HOST, REQUEST, RESPONSE]);
+    assert.deepEqual(await listed(r, "h:v"), [COMPOSE, HOST, OBJECT, REQUEST, RESPONSE]);
   });
 
   it("without composition it lists host, request and response", async () => {
     const r = httpRig({ flags: IN_PROCESS });
     await dep(r, "h:v", "http=true");
-    assert.deepEqual(await listed(r, "h:v"), [HOST, REQUEST, RESPONSE]);
+    assert.deepEqual(await listed(r, "h:v"), [HOST, OBJECT, REQUEST, RESPONSE]);
   });
 
   it("a verb that is not an HTTP verb lists neither request nor response, with the token advertised", async () => {
     const r = httpRig();
     await dep(r, "p:v", "");
     await dep(r, "q:v", "http=false");
-    assert.deepEqual(await listed(r, "p:v"), [COMPOSE, HOST]);
-    assert.deepEqual(await listed(r, "q:v"), [COMPOSE, HOST]);
+    assert.deepEqual(await listed(r, "p:v"), [COMPOSE, HOST, OBJECT]);
+    assert.deepEqual(await listed(r, "q:v"), [COMPOSE, HOST, OBJECT]);
   });
 
   // Negative: a record written around the deploy cannot buy the two interfaces for a verb the core does not serve as
@@ -518,7 +519,7 @@ describe("capabilities.interfaces of an HTTP verb (ADR 0011 section 10, #52)", (
       declarations: { kind: "action", capabilities: { interfaces: [REQUEST, RESPONSE] } },
       src: prog(["out", "x"]),
     });
-    assert.deepEqual(await listed(r, "p:v"), [COMPOSE, HOST]);
+    assert.deepEqual(await listed(r, "p:v"), [COMPOSE, HOST, OBJECT]);
   });
 
   it("a stored HTTP verb lists neither where the token is not advertised (no httpVerbs option)", async () => {
@@ -535,6 +536,6 @@ describe("capabilities.interfaces of an HTTP verb (ADR 0011 section 10, #52)", (
       unknown
     >;
     const caps = member(meta, "capabilities") as { interfaces?: unknown } | undefined;
-    assert.deepEqual(caps?.interfaces, [COMPOSE, HOST]);
+    assert.deepEqual(caps?.interfaces, [COMPOSE, HOST, OBJECT]);
   });
 });

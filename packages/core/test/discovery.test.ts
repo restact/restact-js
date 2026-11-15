@@ -133,15 +133,15 @@ describe("discovery: the verbs array", () => {
   });
 
   // #52 (ADR 0010 section 7): the plain rig advertises no composition and no HTTP verbs, so a verb is granted the host
-  // interface only. Every verb carries the list, whoever may see it.
-  it("gives every verb capabilities.interfaces: host alone where nothing else is advertised, and no world or grants", async () => {
+  // and object interfaces (ADR 0014). Every verb carries the list, whoever may see it.
+  it("gives every verb capabilities.interfaces: host and object where nothing else is advertised, and no world or grants", async () => {
     const r = rig();
     await deploy(r, "a:v", { as: "alice" });
     await deploy(r, "f:fn", { as: "alice", kind: "function" });
     for (const route of ["a:v", "f:fn"]) {
       const e = await entryFor(r, route, "alice");
       const caps = member(e, "capabilities") as { interfaces?: unknown } | undefined;
-      assert.deepEqual(caps?.interfaces, ["rest-act:plugin/host"], route);
+      assert.deepEqual(caps?.interfaces, ["rest-act:plugin/host", "rest-act:plugin/object"], route);
       assert.equal(member(e, "world"), undefined);
       assert.equal(member(e, "grants"), undefined);
     }

@@ -26,6 +26,12 @@ for (const d of drivers) {
     after(() => runner.close());
     const mk = () => rig({ runner });
 
+    // ADR 0011 section 1: the re-pinned runner reports the HTTP interfaces, which createCore's httpVerbs needs.
+    it("reports httpFrames, so createCore accepts httpVerbs on it", () => {
+      assert.equal((runner as { httpFrames?: boolean }).httpFrames, true);
+      rig({ runner, httpVerbs: {} });
+    });
+
     it("a JavaScript echo action answers through core.fetch", async () => {
       const r = mk();
       await put(r, "a:echo", { src: verb("return input") });

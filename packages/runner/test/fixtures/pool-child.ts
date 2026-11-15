@@ -240,7 +240,7 @@ if (scenario === "tooLarge") {
     last = now;
   }, 10);
   const t0 = performance.now();
-  const o = await pool.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 300 });
+  const o = await pool.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 1_000 });
   const ms = performance.now() - t0;
   clearInterval(timer);
   const next = await quick();

@@ -136,10 +136,18 @@ export function composeStub(flags: Flags = BOTH) {
 }
 
 // A VerbStore wrapper that can be armed after the deploys: `list`/`get` throw once that many calls have passed, and
-// each waits `delay` ms first.
+// each calls `onRead` and waits `delay` ms first.
 export function flakyVerbs() {
-  const f = { list: Number.POSITIVE_INFINITY, get: Number.POSITIVE_INFINITY, delay: 0 };
-  const wait = () => (f.delay ? new Promise((r) => setTimeout(r, f.delay)) : undefined);
+  const f = {
+    list: Number.POSITIVE_INFINITY,
+    get: Number.POSITIVE_INFINITY,
+    delay: 0,
+    onRead: () => {},
+  };
+  const wait = () => {
+    f.onRead();
+    return f.delay ? new Promise((r) => setTimeout(r, f.delay)) : undefined;
+  };
   const wrap = (v: VerbStore): VerbStore => ({
     atomicConditional: v.atomicConditional,
     async list(...a) {

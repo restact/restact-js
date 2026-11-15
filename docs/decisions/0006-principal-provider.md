@@ -145,14 +145,14 @@ The bearer provider:
   and `scope` (§authz allows mapping a differently-named claim at the authentication boundary). A claim is named by
   a `ClaimPath`: a string is one top-level claim name taken exactly, never split on dots (`"cognito:groups"`,
   `"https://example.com/roles"`), and an array of strings is a nested path (`["realm_access", "roles"]`)
-  (Nathan, 2026-11-15). Paths
-  walk own properties only, so `["constructor", "name"]` reads nothing. A missing step is an absent claim, an
-  empty list. An intermediate step that is present and not an object is `refuse`, `401`. A mapping replaces the
-  default name: with `roles` mapped, the top-level `roles` claim is not read or validated. A mapped value takes
-  the forms above, and a mapped `scopes` claim may also be an array of strings (Okta `scp`); the default `scope`
-  claim stays a string. Construction throws on a `claims` that is not an object, an unknown key, and an empty
-  string, an empty array or a non-string segment. The `claims` map used by `claim:` is unchanged. Nathan ruled
-  both the `ClaimPath` form and the scope form on 2026-11-15.
+  (Nathan, 2026-11-15). Paths walk own properties only, so `["constructor", "name"]` reads nothing. A missing
+  step is an absent claim, an empty list. An intermediate step that is present and not an object is `refuse`,
+  `401`. A mapping replaces the default name: with `roles` mapped, the top-level `roles` claim is not read or
+  validated. A mapped value takes the forms above, and a claim named through `claims.scopes` may also be an array
+  of strings (Okta `scp`); without a `scopes` mapping the `scope` claim is a string (Nathan, 2026-11-15).
+  Construction throws on a `claims` that is not a plain object, an unknown key, an empty string, an empty array,
+  or a segment that is not a non-empty string; an `undefined` value is absent. The `claims` map used by `claim:`
+  holds top-level scalars only.
 - Its `challenge` is `Bearer`. A refused credential of the `Bearer` scheme carries
   `Bearer error="invalid_token"` (RFC 6750 §3.1), and a credential of another scheme the bare `Bearer`, since
   RFC 6750 §3.1 sends no error code to a request that used another method.
@@ -177,8 +177,8 @@ becomes anonymous, so breaking the identity backend cannot turn a caller into a 
 whose claims do not have the forms §authz binds is refused, so a `roles` string cannot be read as a list. An
 anonymous caller cannot deploy or write on a configured server. A cross-site unsafe request is refused `403`
 before any policy runs, whatever the provider. Claims live in a `Map`, so a claim name cannot reach an
-object's prototype, and a mapped path walks own properties only. A verb reads identity only from the frozen copy through the `identity` imports and cannot
-change it. Host code names principals through `invoke` by design: the host is the identity chain, and neither
+object's prototype, and a mapped path walks own properties only. A verb reads identity only from the frozen
+copy through the `identity` imports and cannot change it. Host code names principals through `invoke` by design: the host is the identity chain, and neither
 verbs nor callers can reach `invoke`.
 
 ## Alternatives considered

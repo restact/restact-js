@@ -686,6 +686,12 @@ describe("bearerProvider claim mapping", () => {
       ["an empty segment", { scopes: ["a", ""] }, /claims\.scopes must be/],
       ["a non-string segment", { roles: ["a", 1] }, /claims\.roles must be/],
       ["a non-string non-array path", { roles: 5 }, /claims\.roles must be/],
+      // A hole is skipped by every(), so the check must run on the copy.
+      [
+        "a sparse array",
+        { roles: Object.assign(new Array(2), { 1: "roles" }) },
+        /claims\.roles must be/,
+      ],
     ];
     for (const [what, claims, msg] of bad) {
       it(`refuses claims as ${what}`, () => {
@@ -701,10 +707,7 @@ describe("bearerProvider claim mapping", () => {
       const a = ["realm_access", "roles"];
       const p = withClaims({ roles: a });
       a[1] = "other";
-      const out = await principalOf(p, {
-        realm_access: { roles: ["admin"] },
-        realm_access_other: 1,
-      });
+      const out = await principalOf(p, { realm_access: { roles: ["admin"] } });
       assert.deepEqual(out.roles, ["admin"]);
     });
     it("reads a getter once: never sees the later empty value", async () => {

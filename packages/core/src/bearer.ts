@@ -95,11 +95,12 @@ function checkClaims(claims: BearerOptions["claims"]): Mapping {
       throw new Error(`bearerProvider: unknown claims key ${k}`);
     }
     if (v === undefined) continue;
-    if (!(Array.isArray(v) ? v.length > 0 && v.every(ok) : ok(v))) {
+    // Checked on a copy: each element is read once, a hole becomes undefined, and a later mutation is not seen.
+    const p = Array.isArray(v) ? [...v] : v;
+    if (!(Array.isArray(p) ? p.length > 0 && p.every(ok) : ok(p))) {
       throw new Error(`bearerProvider: claims.${k} must be a non-empty string or array of strings`);
     }
-    // Copied from the value read once, so a getter or a later mutation cannot change the mapping.
-    m[k] = Array.isArray(v) ? [...v] : v;
+    m[k] = p;
   }
   return m;
 }

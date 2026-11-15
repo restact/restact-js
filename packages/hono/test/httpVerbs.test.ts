@@ -1,5 +1,5 @@
 // ADR 0011, "Black box, hono, after T0": HTTP verbs deployed and called over HTTP through restact(core) on a Hono app,
-// on the real js_runner.wasm, in process (createRunner) and on the Node pool (createPool). H§ names the HTTP verbs draft.
+// on the real js_runner.wasm, in process (createRunner) and on the Node pool (createPool).
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { Core, Principal, PrincipalProvider } from "@restact/core";
@@ -184,7 +184,7 @@ for (const d of drivers) {
       const res = await call("missing");
       assert.equal(res.status, 404);
       assert.equal(res.headers.get("content-type"), "text/plain");
-      assert.match(res.headers.get("cache-control") ?? "", /^private, no-cache/);
+      assert.equal(res.headers.get("cache-control"), "private, no-cache");
       assert.equal(res.headers.get("etag"), null);
       assert.equal(await res.text(), "no such pet");
     });
@@ -195,7 +195,9 @@ for (const d of drivers) {
         { method: "POST", headers: { "content-type": "text/javascript" }, body: VERBS.auth?.src },
       );
       assert.equal(res.status, 400);
-      const b = (await res.json()) as { errors?: { source?: { parameter?: string } }[] };
+      const raw = await res.text();
+      assert.equal(problemCode(raw), "invalid-input");
+      const b = JSON.parse(raw) as { errors?: { source?: { parameter?: string } }[] };
       assert.ok(
         b.errors?.some((e) => e.source?.parameter === "request_headers"),
         JSON.stringify(b),
@@ -209,6 +211,7 @@ for (const d of drivers) {
       assert.equal(res.status, 422);
       const text = await res.text();
       assert.equal(problemCode(text), "invalid-input");
+      assert.ok(text.includes("request_headers"), text);
       assert.ok(!text.includes("secret-token"));
     });
 
@@ -216,7 +219,9 @@ for (const d of drivers) {
     it("a plain verb calling request.method() is 422 invalid-input", async () => {
       const res = await call("method", "POST");
       assert.equal(res.status, 422);
-      assert.equal(problemCode(await res.text()), "invalid-input");
+      const text = await res.text();
+      assert.equal(problemCode(text), "invalid-input");
+      assert.ok(text.includes("the verb is not an HTTP verb; deploy it with http=true"), text);
     });
 
     it("a handle returning {statusCode: 201} is 500 invalid-verb-response", async () => {
@@ -269,7 +274,7 @@ describe("the same HTTP verbs on createRunner and on createPool", () => {
             }),
           );
         }
-        assert.equal(out.made?.status, 201, "the table is not empty answers");
+        assert.equal(out.made?.status, 201, "the table holds real answers");
         answers.set(d.name, out);
       } finally {
         await server.close();

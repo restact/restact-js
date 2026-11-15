@@ -2,7 +2,7 @@
 
 Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings"). Amended
 2026-11-14 for repeated `requires` tokens (#47, section 6), and 2026-11-15 for `{id}` in verb-property writes
-(#45, section 1).
+(#45, section 1), and 2026-11-15 for the identity imports (#100, "Identity imports").
 
 ## Context
 
@@ -184,8 +184,8 @@ never tagged.
   since only then is a language accepted on upload (l.299-301, l.1791-1792). `application/wasm` joins the list
   with #27.
 - `caller-identity` and `caller-groups`, always: the `identity` import reads the frame's principal (the last section).
-- Not advertised: `composition` (T5, the pool only, ADR 0007), `verb-not-deployed`, `object-data-access`, `runs-as-owner`, `verb-private-default` (the born
-  policy is the simple profile's default), `operations`, `verb-conditional-requests`, `verb-schemas`. `Idempotency-Key`
+- Not advertised: `composition` (T5, the pool only, ADR 0007), `verb-not-deployed`, `object-data-access`,
+  `runs-as-owner`, `verb-private-default` (the born policy is the simple profile's default), `operations`, `verb-conditional-requests`, `verb-schemas`. `Idempotency-Key`
   and `Prefer: respond-async` are ignored, as l.704-705 and l.1589-1590 allow a server that does not honor them.
 - A deploy's `requires` (§deployment "Required features" at stackumi/restact 254f20b) is split on `,`, and an empty
   value declares none. Any entry that is not a feature-token name, an empty one included, is `400` naming `requires`.

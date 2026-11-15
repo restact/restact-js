@@ -14,9 +14,8 @@ The core applies the request checks below, serves the object data plane, deploy 
 `<base>/.well-known/restact`.
 
 The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the
-version of the companion extension the document targets), `features` (`query-input`, `caller-identity` and `caller-groups` always; `data-plane`,
-`atomic-conditional`,
-`typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable; `code-management`,
+version of the companion extension the document targets), `features` (`query-input`, `caller-identity` and
+`caller-groups` always; `data-plane`, `atomic-conditional`, `typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable; `code-management`,
 `verb-reference-deployment` and `source-languages` while the VerbStore is writable; `verb-http-handler` with the
 `httpVerbs` option; nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
@@ -280,6 +279,22 @@ removal is never refused for size. An HTTP verb reads and cannot write, so that 
 more. `shape`, `shapeAt`, `query`, `getBytes` and `getBytesAt` are not supplied (`501`), and no `object-*` token is
 advertised. See [ADR 0013](../../docs/decisions/0013-object-imports.md).
 
+A verb reads who called it through the `identity` import:
+
+```js
+function invoke(input) {
+  return caller.isAnonymous() ? "hello, stranger" : `hello, ${caller.subject()}`;
+}
+```
+
+`subject()`, `isAnonymous()`, `roles()`, `scopes()`, `groups()` and `claim(name)` read the principal the request runs
+as, the same one policy checks, on every frame of a composition. `subject()` and `claim(name)` return `undefined` when
+there is none; `claim` reads one top-level scalar claim, a number or boolean as its JSON text. The lists are copies, so a
+verb cannot change the principal. `invoker()` and `actor()` are not supplied and end `501` `unsupported-feature`. A
+function that reads identity is answered `Cache-Control: private` with `Vary` naming the provider's identity fields, as
+every function is. The tokens are `caller-identity` and `caller-groups`; see
+[ADR 0009](../../docs/decisions/0009-invocation.md), "Identity imports".
+
 ### Composition
 
 `composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the Node pool of
@@ -407,7 +422,7 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
 the same path, so it refuses exactly as HTTP does for that principal. It returns
 `{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or `{ ok: false, status, code, detail? }`. The
-runner gets the `compose`, `object`, `request` and `response` imports and nothing else.
+runner gets the `compose`, `identity`, `object`, `request` and `response` imports and nothing else.
 
 A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `core.invoke` call, as
 `(entry, { route, depth })`. `entry.line` is the runner's JSON string literal. `route` is the invoked route with

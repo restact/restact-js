@@ -216,7 +216,8 @@ describe("core.invoke (ADR 0009 section 3)", () => {
 });
 
 describe("what the runner is handed", () => {
-  // ADRs 0010 and 0011 section 8: every invocation carries compose, identity, object, request and response, and
+  // ADRs 0009 ("Identity imports"), 0010 and 0011 section 8: every invocation carries compose, identity, object,
+  // request and response, and
   // nothing else reaches the runner.
   it("only the compose, identity, object, request and response imports, so a verb reaches the caller's own identity through the ambient identity import (draft caller-identity) and nothing else that carries a principal", async () => {
     const r = rig();

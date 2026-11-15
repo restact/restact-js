@@ -1,0 +1,287 @@
+// ADR 0011, "Black box, hono, after T0": HTTP verbs deployed and called over HTTP through restact(core) on a Hono app,
+// on the real js_runner.wasm, in process (createRunner) and on the Node pool (createPool). H§ names the HTTP verbs draft.
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import type { Core, Principal, PrincipalProvider } from "@restact/core";
+import { Hono } from "hono";
+import { createCore, memoryStore } from "../../core/src/index.ts";
+import { makeRunner } from "../../runner/test/invoke-helpers.ts";
+import { makePool } from "../../runner/test/pool-helpers.ts";
+import { restact } from "../src/index.ts";
+import { BASE, listen, problemCode, raw } from "./harness.ts";
+
+const ALICE: Principal = { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map() };
+
+type Closable = { close(): Promise<void> };
+const drivers = [
+  { name: "createRunner", make: () => makeRunner() as Promise<unknown> as Promise<Closable> },
+  { name: "createPool", make: () => makePool() as Promise<unknown> as Promise<Closable> },
+] as const;
+
+// Every field of the answer that a verb or the core decides, so two drivers are compared on all of it.
+const SKIP = new Set(["date", "connection", "keep-alive", "transfer-encoding", "content-length"]);
+const seen = async (res: Response) => ({
+  status: res.status,
+  fields: [...res.headers].filter(([k]) => !SKIP.has(k)).sort(),
+  body: await res.text(),
+});
+
+// source, deploy query: each verb the group exercises, by route.
+const VERBS: Record<string, { kind: "action" | "function"; query: string; src: string }> = {
+  made: {
+    kind: "action",
+    query: "http=true&produces=text/plain",
+    src: `function handle(i) { return { status: 201, headers: { Location: "/pets/1",
+      "Content-Disposition": 'attachment; filename="pet.txt"' }, body: "made" }; }`,
+  },
+  moved: {
+    kind: "function",
+    query: "http=true&redirects=same-origin",
+    src: `function handle(i) { return { status: 302, headers: { Location: "/pets/1" } }; }`,
+  },
+  evil: {
+    kind: "function",
+    query: "http=true&redirects=same-origin",
+    src: `function handle(i) { return { status: 302, headers: { Location: "//evil.example/" } }; }`,
+  },
+  event: {
+    kind: "function",
+    query: "http=true&produces=text/plain&request_headers=x-github-event",
+    src: `function handle(i) { return { body: String(request.header("x-github-event")) }; }`,
+  },
+  missing: {
+    kind: "function",
+    query: "http=true&produces=text/plain",
+    src: `function handle(i) { return { status: 404, body: "no such pet" }; }`,
+  },
+  auth: {
+    kind: "function",
+    query: "http=true&produces=text/plain",
+    src: `function handle(i) { return { body: String(request.header("authorization")) }; }`,
+  },
+  method: {
+    kind: "action",
+    query: "produces=text/plain",
+    src: `function invoke(i) { return String(request.method()); }`,
+  },
+  malformed: {
+    kind: "function",
+    query: "http=true",
+    src: `function handle(i) { return { statusCode: 201 }; }`,
+  },
+};
+
+for (const d of drivers) {
+  describe(`HTTP verbs over Hono on the real runner, ${d.name}`, () => {
+    let runner: Closable;
+    let server: Awaited<ReturnType<typeof listen>>;
+    let served = 0;
+
+    before(async () => {
+      runner = await d.make();
+      const m = memoryStore();
+      const principal: PrincipalProvider = {
+        configured: true,
+        identityFields: ["authorization"],
+        challenge: 'Bearer realm="restact"',
+        authenticate: () => Promise.resolve({ principal: ALICE }),
+      };
+      const real = createCore({
+        basePath: BASE,
+        runner: runner as never,
+        etagKey: "k".repeat(32),
+        objects: m.objects,
+        verbs: m.verbs,
+        artifacts: m.artifacts,
+        principal,
+        httpVerbs: {},
+      });
+      // Counts what reached the core, so a rename of the seam fails the tests that assert it.
+      const core: Core = {
+        ...real,
+        fetch(request, host, target) {
+          served++;
+          return real.fetch(request, host, target);
+        },
+      };
+      const app = new Hono();
+      app.all(`${BASE}/*`, restact(core));
+      server = await listen(app);
+      for (const [name, v] of Object.entries(VERBS)) {
+        const res = await fetch(
+          `${server.origin}${BASE}/v1/modules?verb=${encodeURIComponent(`a:${name}`)}&kind=${v.kind}&${v.query}`,
+          { method: "POST", headers: { "content-type": "text/javascript" }, body: v.src },
+        );
+        assert.equal(res.status, 201, `deploying ${name}: ${await res.text()}`);
+      }
+    });
+    after(async () => {
+      await server.close();
+      await runner.close();
+    });
+
+    const url = (name: string) => `${server.origin}${BASE}/v1/a:${name}`;
+    const call = (name: string, method = "GET", init: RequestInit = {}) =>
+      fetch(url(name), {
+        method,
+        redirect: "manual",
+        body: method === "POST" ? "x" : null,
+        ...init,
+      });
+
+    it("an action answers 201 with Location, Content-Disposition and its body", async () => {
+      const before = served;
+      const res = await call("made", "POST");
+      assert.equal(res.status, 201);
+      assert.equal(res.headers.get("location"), "/pets/1");
+      assert.equal(res.headers.get("content-disposition"), 'attachment; filename="pet.txt"');
+      assert.equal(res.headers.get("content-type"), "text/plain");
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      assert.equal(await res.text(), "made");
+      assert.equal(served, before + 1, "the request reached core.fetch");
+    });
+
+    it("a function answers 302 under same-origin", async () => {
+      const res = await call("moved");
+      assert.equal(res.status, 302);
+      assert.equal(res.headers.get("location"), "/pets/1");
+    });
+
+    // The verb is attacker-supplied code: a redirect off the server's origin must never leave as a Location.
+    it("a function redirecting to //evil.example/ is 500 invalid-verb-response, with no Location", async () => {
+      const res = await call("evil");
+      assert.equal(res.status, 500);
+      assert.equal(res.headers.get("location"), null);
+      const text = await res.text();
+      assert.equal(problemCode(text), "invalid-verb-response");
+      assert.ok(!text.includes("evil.example"), "the refusal never repeats the value");
+    });
+
+    it("X-GitHub-Event on two field lines over a raw socket is 400", async () => {
+      const r = await raw(server.port, [
+        `GET ${BASE}/v1/a:event HTTP/1.1`,
+        `Host: 127.0.0.1:${server.port}`,
+        "X-GitHub-Event: push",
+        "X-GitHub-Event: ping",
+        "Connection: close",
+      ]);
+      assert.equal(r.status, 400, r.body);
+      assert.equal(problemCode(r.body), "invalid-input");
+    });
+
+    it("X-GitHub-Event on one field line is echoed by the verb", async () => {
+      const r = await raw(server.port, [
+        `GET ${BASE}/v1/a:event HTTP/1.1`,
+        `Host: 127.0.0.1:${server.port}`,
+        "X-GitHub-Event: push",
+        "Connection: close",
+      ]);
+      assert.equal(r.status, 200, r.body);
+      assert.equal(r.body, "push");
+    });
+
+    it("a function answering 404 text/plain is served as content, private, no-cache, with no ETag", async () => {
+      const res = await call("missing");
+      assert.equal(res.status, 404);
+      assert.equal(res.headers.get("content-type"), "text/plain");
+      assert.match(res.headers.get("cache-control") ?? "", /^private, no-cache/);
+      assert.equal(res.headers.get("etag"), null);
+      assert.equal(await res.text(), "no such pet");
+    });
+
+    it("Authorization cannot be declared: the deploy is 400 naming request_headers", async () => {
+      const res = await fetch(
+        `${server.origin}${BASE}/v1/modules?verb=a:nope&kind=function&http=true&request_headers=authorization`,
+        { method: "POST", headers: { "content-type": "text/javascript" }, body: VERBS.auth?.src },
+      );
+      assert.equal(res.status, 400);
+      const b = (await res.json()) as { errors?: { source?: { parameter?: string } }[] };
+      assert.ok(
+        b.errors?.some((e) => e.source?.parameter === "request_headers"),
+        JSON.stringify(b),
+      );
+    });
+
+    // N12: header("authorization") is an undeclared name, so it throws; uncaught it is the answer, and the caller's
+    // credential is not echoed back.
+    it("a verb asking header('authorization') is 422 invalid-input and never sees the credential", async () => {
+      const res = await call("auth", "GET", { headers: { authorization: "Bearer secret-token" } });
+      assert.equal(res.status, 422);
+      const text = await res.text();
+      assert.equal(problemCode(text), "invalid-input");
+      assert.ok(!text.includes("secret-token"));
+    });
+
+    // N12: a plain verb's request.method() throws invalid-input, uncaught 422.
+    it("a plain verb calling request.method() is 422 invalid-input", async () => {
+      const res = await call("method", "POST");
+      assert.equal(res.status, 422);
+      assert.equal(problemCode(await res.text()), "invalid-input");
+    });
+
+    it("a handle returning {statusCode: 201} is 500 invalid-verb-response", async () => {
+      const res = await call("malformed");
+      assert.equal(res.status, 500);
+      assert.equal(problemCode(await res.text()), "invalid-verb-response");
+    });
+  });
+}
+
+// Both drivers on one scenario table; each fills `answers` for its own server, then the tables are compared.
+const answers = new Map<string, Record<string, Awaited<ReturnType<typeof seen>>>>();
+describe("the same HTTP verbs on createRunner and on createPool", () => {
+  for (const d of drivers) {
+    it(`${d.name} answers the table`, async () => {
+      const runner = await d.make();
+      const m = memoryStore();
+      const real = createCore({
+        basePath: BASE,
+        runner: runner as never,
+        etagKey: "k".repeat(32),
+        objects: m.objects,
+        verbs: m.verbs,
+        artifacts: m.artifacts,
+        principal: {
+          configured: true,
+          identityFields: ["authorization"],
+          challenge: 'Bearer realm="restact"',
+          authenticate: () => Promise.resolve({ principal: ALICE }),
+        },
+        httpVerbs: {},
+      });
+      const app = new Hono();
+      app.all(`${BASE}/*`, restact(real));
+      const server = await listen(app);
+      try {
+        const out: Record<string, Awaited<ReturnType<typeof seen>>> = {};
+        for (const [name, v] of Object.entries(VERBS)) {
+          const dep = await fetch(
+            `${server.origin}${BASE}/v1/modules?verb=a:${name}&kind=${v.kind}&${v.query}`,
+            { method: "POST", headers: { "content-type": "text/javascript" }, body: v.src },
+          );
+          assert.equal(dep.status, 201, await dep.text());
+          const post = v.kind === "action";
+          out[name] = await seen(
+            await fetch(`${server.origin}${BASE}/v1/a:${name}`, {
+              method: post ? "POST" : "GET",
+              redirect: "manual",
+              body: post ? "x" : null,
+            }),
+          );
+        }
+        assert.equal(out.made?.status, 201, "the table is not empty answers");
+        answers.set(d.name, out);
+      } finally {
+        await server.close();
+        await runner.close();
+      }
+    });
+  }
+
+  it("gives the same status, fields and body", () => {
+    const a = answers.get("createRunner");
+    const b = answers.get("createPool");
+    assert.ok(a && b, "both drivers filled their tables");
+    assert.deepEqual(b, a);
+  });
+});

@@ -32,10 +32,16 @@ Already decided, and cited here as given:
   `SHA256SUMS`; grants come from the envelope's import list and restact-js parses no component; memory defaults to
   32 MiB with a ceiling of 32 MiB on workerd and 512 MiB on Node; VALIDATE runs on a pool worker on Node under the
   pool's validate limit and in the request isolate on workerd; `vendor/wasm-runner/` holds restactd's directory
-  unchanged; the docs name Pulley as Wasmtime Tier 2 and the outer component as the boundary. Section 9 re-checks
-  the size caps against the calibration and changes one.
+  unchanged; the docs name Pulley as Wasmtime Tier 2 and the outer component as the boundary.
 - The pin comes from restactd release `nightly-20261115`, whose `restactd-runners` tarball carries
   `share/restactd/runners/wasm-runner/{wasm_compiler.wasm,wasm_runner.wasm,wasm-runner.json,SHA256SUMS}`.
+- Answers of Nathan, 2026-11-15, on this record's first draft:
+  - The component size cap is configurable, with a lower default, and so is the pool's validate limit (section 9).
+  - HTTP verbs as components wait on stackumi/restactd#1494 (section 10).
+  - The fuel cap's figures are checked (section 8).
+- Section 9's memory ceiling is proposed, pending Nathan's approval of this record.
+- Four points are the coordinator's calls on review, each marked where it applies: the deploy order (section 5), the
+  restated contract (section 3), the recompile's answers and queue (section 6) and the open questions list.
 
 ## Decision
 
@@ -46,8 +52,21 @@ Already decided, and cited here as given:
 - `packages/runner/vendor/wasm-runner.pin.json`, beside the directory, records the provenance as `js_runner.json` does
   (ADR 0002): `repo`, `commit`, `workflowRun`, `release` (`nightly-20261115`), `asset`, `assetSha256` (from the
   release's `checksums.txt`), `dir` (`share/restactd/runners/wasm-runner`), `pin`, `files` (the three sha256s of
-  `SHA256SUMS`), `retrieved` and `evidence` (a provenance comment on #27). The implementer fills every hash at
-  vendoring time from the downloaded asset; this record names none of them.
+  `SHA256SUMS`), `retrieved` and `evidence` (a provenance comment on #27).
+- The `nightly-20261115` pair, as the coordinator read it from the asset:
+
+  | File | sha256 |
+  | --- | --- |
+  | `wasm_compiler.wasm` | `a5d0a175bc801b77d3e94a488d3a42ef4ddbf30454b7c63759370ba321404333` |
+  | `wasm_runner.wasm` | `0d783b62fce866d69a65dc2ae34bb14f099cdf95f23e8df1d58fc7c4b832d39a` |
+  | `wasm-runner.json` | `2c5aee6d3ff05854a87a686d38b8933f1008771cc35b827e067ff04cda79a1d5` |
+  | `SHA256SUMS` (the pin) | `d66f46a2dbf3a7ee6d902e7e1973022502f6bb8500fef598e3b4ccd4d9546c2c` |
+
+  The calibration's `pair_sha256` is compiler `4a08d35c78ab911e4758f540b20ea556d4838a938ce6f385c59acb9ed1e42b51` and
+  runner `0d783b62…`, and its figures were measured on compilers `aa2e7355…` and `ec07f886…` with runner `23c72244…`
+  (restactd "What was measured"). The released compiler matches none of them. W1 does not vendor until
+  stackumi/restactd#1493 says which figures hold for this pair. W1 also stops if the downloaded asset's hashes differ
+  from this table.
 - `pin` is the sha256 of `SHA256SUMS` (restactd "Pinning"). `SHA256SUMS` must be exactly three lines of
   `<64 lowercase hex>  <name>` with the bare names `wasm-runner.json`, `wasm_compiler.wasm`, `wasm_runner.wasm` in that
   order (restactd "SHA256SUMS").
@@ -89,21 +108,80 @@ Already decided, and cited here as given:
 
 ### 3. The frame
 
-`src/frame.ts` and a new `src/wasm.ts`, pure functions:
+The pair's contract, restated from `docs/reference/wasm-runner.md` at restactd
+`12f3070665d3ace9c6ff992be5685965fc8421d5` so the implementer can code against it without that repository (the
+coordinator's call). Where this restatement and the pinned reference differ, the reference wins and this record is
+corrected.
+
+Both builds take the script runners' outer frame ("The frame"):
+
+```text
+0x52 0x41 | mode u8 | script length u32 LE | script | input
+```
+
+VALIDATE is mode `0x02`, to the compiler build. The script is the component and the input is empty. The answer is
+one buffer, the envelope ("VALIDATE"):
+
+```text
+0x01                    envelope version
+32 bytes                sha256 of the artifact
+u32 LE                  import count
+per import              u16 LE length, then that many bytes of UTF-8: the full name as declared,
+                        version included (wasi:random/random@0.2.12), in declaration order, not de-duplicated
+the rest                the artifact
+```
+
+RUN is mode `0x01`, to the runtime build. The script is a 52-byte header and then the artifact; the input is the
+verb's input ("RUN"):
+
+```text
+0x01                    header version
+3 bytes                 reserved, all zero
+32 bytes                expected sha256 of the artifact
+u64 LE                  fuel, in [1, 100,000,000,000]
+u64 LE                  memory in bytes, in [65,536, 536,870,912]
+the rest                the artifact
+```
+
+The codes a frame answers ("Errors"):
+
+| Code | When |
+| --- | --- |
+| `internal` | a malformed frame or header, the other build's mode, VALIDATE with input, an artifact hash mismatch ("artifact integrity check failed"), an incompatible artifact ("artifact incompatible with this runner"), an artifact that cannot be loaded, an engine that cannot be set up |
+| `invalid-component` | over 10 MiB; over 50,000 compiled units or 2048 instances; not a valid component; over restactd's pool limits; not the verb world; or over the compiler's 1024 MiB to compile, with the memory text below |
+| `disallowed-import` | an import restactd refuses, or one the runtime build's world lacks, `request` and `response` among them: "module imports forbidden interface '<name>'" |
+| `cpu-budget` | the inner verb ran out of fuel |
+| `memory-limit` | the inner verb's memory or table growth was refused, or its wasm stack overflowed; outranks fuel |
+| `trap` | any other trap of the inner verb |
+| `invalid-input` | the inner verb returned `cpu-budget`, `memory-limit`, `trap` or `internal` that no forwarded import handed it in this frame: "the verb raised '<code>', a code only the host may raise: <message>" |
+
+The runner mints `cpu-budget`, `memory-limit`, `trap` and `internal`; any other code a verb returns passes through
+unchanged.
+
+A VALIDATE that traps ("VALIDATE that traps", H14): the host captures the compiler's `wasi:cli/stderr`, at least the
+first 4096 bytes, and never fails a write. The markers are `memory allocation of `, `out of memory` and
+`capacity overflow`. The memory text is "compiling the component needs more memory than this host allows
+(RESTACT_COMPILE_MAX_MEMORY_MB = 1024)" and the crash text is "the host could not compile the component".
+
+| Outcome | At deploy | At a recompile of a stored component |
+| --- | --- | --- |
+| a frame (envelope or refusal) | as returned | as returned |
+| a trap, and the capture holds a marker | `400` `invalid-component`, the memory text | `500` `internal`, the crash text |
+| a trap with no marker, or nothing captured | `500` `internal`, the crash text | `500` `internal`, the crash text |
+| the host's deadline or a platform kill | the host's own answer | the host's own answer |
+
+`src/frame.ts` and a new `src/wasm.ts` implement it as pure functions:
 
 - `encodeFrame(mode, script, input, maxScript = MAX_SOURCE_BYTES)`. js_runner calls are unchanged. The wasm drivers pass
   `MAX_COMPONENT_BYTES` (10 MiB, the pair's `max_component_bytes`) for VALIDATE and `52 + MAX_ARTIFACT_BYTES` for RUN.
   `MAX_ARTIFACT_BYTES` is 32 MiB: the calibration's largest artifact is 17.2 MB, for a component at the pair's own
-  10 MiB limit, and the core's caps (section 9) keep artifacts under 4 MiB. VALIDATE's input is always empty.
-- `encodeRunHeader({ sha256, fuel, memory })` returns 52 bytes: `0x01`, three zero bytes, the 32 bytes of `sha256`,
-  `fuel` as u64 LE, `memory` as u64 LE (restactd "RUN"). It throws `TypeError` unless `sha256` is 64 lowercase hex
+  10 MiB limit, which is also the highest cap `wasmVerbs` admits (section 4). VALIDATE's input is always empty.
+- `encodeRunHeader({ sha256, fuel, memory })` returns the 52-byte header above. It throws `TypeError` unless `sha256` is 64 lowercase hex
   digits, `fuel` is an integer in [1, 100,000,000,000] and `memory` an integer in [65,536, 536,870,912], so the driver
   never sends a header the runner would answer `internal`.
-- `decodeEnvelope(buf)` returns `{ sha256, imports, artifact }` or throws: version byte `0x01`, 32 hash bytes, a u32 LE
-  count, each name a u16 LE length and UTF-8 decoded with `fatal: true`, the artifact the rest (restactd "VALIDATE").
-  It refuses a short buffer, a count the remaining bytes cannot hold, a name past the end and an empty artifact. The
+- `decodeEnvelope(buf)` returns `{ sha256, imports, artifact }` or throws, decoding names with `fatal: true`. It refuses a short buffer, a count the remaining bytes cannot hold, a name past the end and an empty artifact. The
   artifact is a copy, not a view of the frame result.
-- `validateTrapAnswer(captured: Uint8Array)` maps a trapped VALIDATE to its deploy answer (H14, section 5).
+- `validateTrapAnswer(captured: Uint8Array)` maps a trapped VALIDATE to its deploy answer, the middle column above.
 
 ### 4. Package and core surfaces
 
@@ -113,8 +191,8 @@ Both package drivers gain a `wasm` member. Illustrative, not the implementation:
 type WasmFailure = { code: string; message: string; minted: boolean };
 type WasmDriver = {
   readonly pin: string; // sha256 of SHA256SUMS, from gen/integrity.js
-  readonly maxComponentBytes: number; // section 9
-  readonly maxMemoryBytes: number; // the RUN header's ceiling: 32 MiB in process, 512 MiB on the pool
+  readonly maxComponentBytes: number; // the option below, or its default (section 9)
+  readonly maxMemoryBytes: number; // the RUN header's ceiling, the option below or its default (section 9)
   validate(component: Uint8Array): Promise<
     | { ok: true; value: { sha256: string; imports: string[]; artifact: Uint8Array } }
     | { ok: false; error: WasmFailure }
@@ -127,6 +205,18 @@ type WasmDriver = {
 };
 ```
 
+- Both drivers take a `wasmVerbs` option (Nathan, 2026-11-15), named so because `wasm` already names the byte source of
+  `createRunner` and `createPool`:
+  - `maxComponentBytes`: default 1 MiB in process, 2 MiB on the pool; an integer in [1, 10,485,760], the runner's own
+    refusal above 10 MiB.
+  - `maxMemoryBytes`: default 32 MiB in process, 512 MiB on the pool; an integer in [65,536, 536,870,912], the RUN
+    header's range.
+  - `validateMs`, on the pool only: default 10,000; an integer in [1, 2,147,483,647], the timer's clamp. It bounds wasm
+    VALIDATE and recompiles. The JavaScript `validate` keeps ADR 0003's fixed 10 s.
+
+  A value outside its range or not an integer throws `TypeError` from `createRunner` or `createPool`, as `createCore`
+  does for `basePath`. The options live on the driver alone and reach the core through `runner.wasm`, so the core and
+  the runner never disagree about a cap.
 - The core's structural `Runner` in `packages/core/src/types.ts` gains `readonly wasm?: { …the same shape… }`, typed
   structurally as the rest of it is, so the core still imports nothing from the runner. A runner without `wasm`, every
   test fake among them, keeps today's behaviour: `application/wasm` is `501`.
@@ -143,43 +233,49 @@ type WasmDriver = {
 
 ### 5. Deploy
 
-`POST /v1/modules` and `PUT …:verb/code` with `Content-Type: application/wasm`, in `verbs.ts`:
+`POST /v1/modules` and `PUT …:verb/code` with `Content-Type: application/wasm`, in `verbs.ts`. The answers come in
+the order a JavaScript deploy gives them, and VALIDATE runs only for a caller who may write the route (the
+coordinator's call):
 
 1. Every refusal of today that depends on the request alone, in today's order (ADR 0009, ADR 0010, ADR 0011). For a
    wasm upload two refusals join the `501`s: `http=true` is `501` (`unsupported-feature`) naming `http` (section 10),
    and `mem_mb` is never `501`: any positive integer is accepted and clamped to `runner.wasm.maxMemoryBytes`, stored as
    `capabilities.maxMemoryBytes`, since the RUN header enforces any value from 64 KiB up. `fuel` stays `501` naming it
-   (section 8).
-2. The body is read with the cap `min(maxObjectBytes, runner.wasm.maxComponentBytes)`. Over the cap it is not
-   validated; the registration answers `413` after the authority decision, as an oversized JavaScript source does today
-   (ADR 0009 section 4).
-3. VALIDATE, once, before the store is read and outside `register`'s retry loop, since its outcome depends on the bytes
-   alone (ADR 0005, step 1). The outcomes:
+   (section 8). The body is read with the cap `min(maxObjectBytes, runner.wasm.maxComponentBytes)`; nothing is decided
+   on it yet.
+2. One `get` of the definition at the route, and the authority decision against it, as `register` makes it today
+   (ADR 0005 steps 2 and 3): `403` for a caller the existing verb's policy refuses, `404` where a property write finds
+   nothing. A refused caller's request never reaches VALIDATE.
+3. A body over the cap is `413`, as an oversized JavaScript source is (ADR 0009 section 4). It is not validated.
+4. VALIDATE, at most once per request: the first attempt that passes 2 and 3 runs it, and a later attempt reuses its
+   outcome. The outcomes:
 
    | VALIDATE outcome | Deploy answer |
    | --- | --- |
-   | an envelope | continue at 4 |
+   | an envelope | continue at 5 |
    | `disallowed-import` | `403` `disallowed-import`, the runner's detail (§capabilities, l.1202-1206) |
    | `invalid-component` | `400` `invalid-component`, the runner's detail (l.1805) |
    | `internal`, or any other code | `500` `internal`, fixed detail |
    | a trap whose stderr capture holds a marker | `400` `invalid-component`, restactd's memory text (H14) |
    | a trap with no marker, or nothing captured | `500` `internal`, "the host could not compile the component" (H14) |
-   | the pool's validate limit | `504` `timeout`: the server's own deadline for the request passed (l.1272-1273) |
-   | the pool at capacity, closed, or a load failure | `503` `unavailable`, or `500` for an integrity failure (`loadFailure`) |
+   | the pool's `validateMs` | `504` `timeout`: the server's own deadline for the request passed (l.1272-1273) |
+   | the VALIDATE queue full, the pool closed, or a load failure | `503` `unavailable`, or `500` for an integrity failure (`loadFailure`) |
    | workerd's platform limit | the platform's answer; nothing reaches the core |
 
    The runner's detail is kept to 1024 characters: it can quote an import name from the component.
-4. The host's own checks on the import list (H8). The core implements `host`, `compose`, `object` and `types` of
+5. The host's own checks on the import list (H8). The core implements `host`, `compose`, `object` and `types` of
    `rest-act:plugin@0.1.0`, and `request` and `response` for JavaScript verbs only. It does not implement `identity`
    (no `caller-identity`), `event`, or `llm` (no connector). A component that imports any of those three, at any
    version, is refused `403` `disallowed-import` with the runner's wording, "module imports forbidden interface
    '<name>'" (l.1202-1206). `wasi:` imports are the compiler's to judge. A `compose` import on a core that does not
    advertise `composition` is accepted, as l.1204-1206 allows, and its calls answer as ADR 0010 section 6 says.
-5. The component's sha256, computed by the core with WebCrypto on its own copy of the bytes.
-6. `artifacts.put("<componentSha256>:<pin>", artifact)`, before the registration. A failure is `503` and deploys
-   nothing: a verb whose artifact never reached the cache would compile on its first invocation, which on workerd is
-   the cost section 7 avoids at deploy.
-7. The registration (ADR 0005). The record holds `lang: "application/wasm"`, `code` (the component), `componentSha256`,
+6. The component's sha256, computed by the core with WebCrypto on its own copy of the bytes.
+7. `artifacts.put("<componentSha256>:<pin>", artifact)`, once per request. A failure is `503` and deploys nothing: a
+   verb whose artifact never reached the cache would compile on its first invocation, which on workerd is the cost
+   section 7 avoids at deploy.
+8. The conditional write at the version step 2 read (ADR 0005 steps 4 and 5). `false` means the definition moved: the
+   core reads it again and decides authority again from step 2, without validating or putting again, and after three
+   attempts answers `409`. The record holds `lang: "application/wasm"`, `code` (the component), `componentSha256`,
    `artifactSha256` from the envelope, `runnerPin` from `runner.wasm.pin`, and in its declarations
    `imports`: the sorted, unversioned `rest-act:plugin/<name>` ids the component imports, `types` excluded. The other
    declarations are those of a JavaScript deploy.
@@ -214,9 +310,13 @@ In `runVerb`, after authority, `requires`, the tree admission and the input read
   `runnerPin` equals the pin and it holds `artifactSha256` and `componentSha256`. A store failure is `503`.
 - Recompile, when the pin differs, a hash is missing or the read misses:
   - One VALIDATE per key per process at a time: concurrent invocations of the same key await one promise.
-  - Every failure answers `500`. A refusal (`disallowed-import`, `invalid-component`) is `verb-unlinkable`: the stored
-    verb no longer links against this host and nothing ran (l.1806). A trap, either kind, and any other failure is
-    `internal` (H14's recompile column). A validate timeout is `504`.
+  - On the pool a recompile waits in the deploy VALIDATE queue, with the same bound: one running, eight waiting (the
+    coordinator's call). A flood of deploys can therefore make an invocation that needs a recompile answer `503`, and a
+    flood of recompiles can do the same to deploys; neither touches invocations whose artifact is cached.
+  - The answers. A refusal (`disallowed-import`, `invalid-component`) is `500` `verb-unlinkable`: the stored verb no
+    longer links against this host and nothing ran (l.1806). A trap, either kind, is `500` `internal` (the recompile
+    column of section 3). The queue full, the pool closed, or a load failure that may pass is `503` `unavailable`, as at
+    deploy; an integrity failure of the pair is `500`. `validateMs` is `504`. Any other failure is `500` `internal`.
   - The artifact is put under the key. A put failure is ignored: the run uses the fresh artifact, and the next
     invocation recompiles.
   - On a writable VerbStore the core writes the record back with `put(rec', rec.version)`, where `rec'` is the record
@@ -248,7 +348,7 @@ In `runVerb`, after authority, `requires`, the tree admission and the input read
 
 | Runtime | Driver | VALIDATE runs | RUN runs | What preempts (H6) |
 | --- | --- | --- | --- | --- |
-| Node 22 and 24 | pool | a dedicated worker, terminated after | a pool worker, as a JavaScript verb | the 10 s validate limit; the verb deadline by `terminate()`; fuel |
+| Node 22 and 24 | pool | a dedicated worker, terminated after | a pool worker, as a JavaScript verb | `validateMs`; the verb deadline by `terminate()`; fuel |
 | workerd | in process | the request isolate | the request isolate | the platform CPU limit; fuel |
 | Node without the pool, Deno, Bun | in process | the calling thread | the calling thread | fuel only; nothing preempts the compile |
 
@@ -258,7 +358,8 @@ The pool:
 
 - `wasm.validate` spawns a worker for the one call and terminates it when the call settles, so a compile that reached
   the compiler's 1024 MiB maximum returns its memory and the compiler never shares a thread with a verb. At most one
-  wasm VALIDATE runs per pool, with up to eight waiting in their own queue; a ninth is `unavailable`. That worker is the
+  wasm VALIDATE, deploy or recompile, runs per pool under `validateMs`, with up to eight waiting in their own queue; a
+  ninth is `unavailable`. That worker is the
   one above `maxWorkers`, so a deepest tree still fits (ADR 0003).
 - `wasm.invoke` is a job like a JavaScript call, on any worker. The main thread compiles each component's modules once
   and posts them with the first job that needs them; a worker keeps them.
@@ -289,10 +390,14 @@ restact-js enforces a compute limit only as composition rule 3 allows a sequenti
 inside the runner for each invocation, no `maxComputeUnits` anywhere (l.1946-1951), and `fuel` refused `501` at deploy
 (l.1085-1089), since the cap is not one a deployer sets.
 
-- `WASM_FUEL = 2,880,000,000`, a constant of `src/wasm.ts` that every wasm RUN carries. It is the lowest published fuel
-  rate, 1.92e8 per second (workerd, a verb that branches to itself, restactd "The cost of a RUN"), times 30 s, times
-  one half. 30 s is the core's wall-limit ceiling and Workers' default CPU limit on a paid plan, so on workerd a loop
-  that calls nothing ends `cpu-budget` after at most 15 s of measured-rate CPU, before the platform's kill (H6).
+- `WASM_FUEL = 2,880,000,000`, a constant of `src/wasm.ts` that every wasm RUN carries (checked, Nathan, 2026-11-15).
+  It is the lowest published fuel rate, 1.92e8 per second (workerd, a verb that branches to itself; restactd "The cost
+  of a RUN", `published.fuel_per_second`), times 30 s, times one half. 30 s is the core's wall-limit ceiling and
+  Workers' default CPU limit on a paid plan, 30,000 ms, configurable up to 300,000 through `limits.cpu_ms`, with 10 ms
+  on the free plan (<https://developers.cloudflare.com/workers/platform/limits/>). On workerd a loop that calls nothing
+  therefore ends `cpu-budget` after at most 15 s of measured-rate CPU, before the platform's kill (H6).
+- The rates were measured on runner build `23c72244…`, not on the released `0d783b62…`. The figure is checked again
+  when stackumi/restactd#1493 is answered, before W1 vendors the pair.
 - On the pool the verb deadline fires first for any wall limit up to about 13 s at Node's slowest measured rate, so a
   loop under the 2 s default ends `504`, as today. `CORE/LIM-02` stays a WARN, and `CORE/LIM-04` keeps its `504`.
 - A re-pin re-reads the calibration (restactd D13). A host-import-heavy loop burns less fuel per second than was
@@ -302,22 +407,29 @@ inside the runner for each invocation, no `maxComputeUnits` anywhere (l.1946-195
 
 ### 9. Size and memory
 
-The calibration (restactd "Compiling ordinary code", "Size caps and function caps") re-checks the caps of the
-2026-11-11 comment:
+The component size cap is configurable, with a lower default (Nathan, 2026-11-15), through `wasmVerbs` (section 4).
+The defaults, against the calibration (restactd "Compiling ordinary code", "Size caps and function caps"):
 
-- workerd and every in-process driver: 1 MiB stands. An ordinary 1 MiB component peaks at 20.2 MiB and the 990 KB
-  js_runner at 35.6 MiB, in 2.26 s and 3.11 s on workerd: inside a 128 MB isolate with the 13 MiB baseline, and inside
-  a 30 s CPU limit. The 16 KiB budget pair for adversarial shapes is not adopted: over every count-accepted shape "no
-  size cap fits" any budget below 2 GiB, so a cap cannot buy that bound (H12).
-- Node pool: 4 MiB changes to 2 MiB. An ordinary 4 MiB component compiles in 9.57 s on Node on the calibration's
-  machine against a 10 s validate limit, and the fitted line gives 9.65 s before Node's slowdown; 2 MiB takes 4.75 s.
-  The other way to keep 4 MiB, a 30 s validate limit, holds a worker for up to half a minute per deploy. Open question
-  1 asks the maintainers to confirm.
+- In process, workerd included: 1 MiB. An ordinary 1 MiB component peaks at 20.2 MiB and the 990 KB js_runner at
+  35.6 MiB, in 2.26 s and 3.11 s on workerd: inside a 128 MB isolate with the 13 MiB baseline, and inside a 30 s CPU
+  limit. The 16 KiB budget pair for adversarial shapes is not adopted: over every count-accepted shape "no size cap
+  fits" any budget below 2 GiB, so a cap cannot buy that bound (H12).
+- The Node pool: 2 MiB, in place of the 4 MiB of 2026-11-11. An ordinary 2 MiB component compiles in 4.75 s on Node
+  on the calibration's machine, half the 10 s `validateMs` default. A 4 MiB one takes 9.57 s, at the limit.
+- A raised cap needs a raised `validateMs`, sized from the published compile times: the fitted line is 1.5 ms plus
+  0.0023 ms per byte, native; Node took 1.25 to 1.51 times the native time on the code-heavy points. Twice the Node
+  time at the cap is a fair limit, so 4 MiB wants about 20,000 ms and the runner's own 10 MiB about 50,000 ms. The
+  runner README carries the table. The option cannot go above 10 MiB, where VALIDATE refuses the component anyway.
 - `maxObjectBytes` still caps the body, so with its 1 MiB default both caps are 1 MiB until an operator raises it
   (section 5).
-- Memory: the header carries 32 MiB unless the verb declared another `mem_mb` (H13). The pool's ceiling is 512 MiB and
-  the in-process driver's is 32 MiB, on workerd, Deno, Bun and Node alike. Open question 2 asks whether Node without the
-  pool should get 512 MiB.
+
+Memory, proposed and pending Nathan's approval of this record: the header carries 32 MiB unless the verb declared
+another `mem_mb` (H13). The ceiling is 512 MiB on the pool and 32 MiB in process, on workerd, Deno, Bun and Node
+without the pool alike, configurable through `wasmVerbs.maxMemoryBytes` up to the header's 512 MiB. The "512 MiB on
+Node" of the 2026-11-11 comment and restactd#1262 sat next to "restact-js can meet H6 only on the Node pool", so it
+means the pool. The in-process default is low because the outer runner instance can need about four times the cap
+plus three copies of the artifact (restactd "Memory"), on the thread that serves every other request, with nothing to
+preempt it.
 
 ### 10. HTTP verbs
 
@@ -328,8 +440,10 @@ verb: `http=true` with `application/wasm` is `501` naming `http`, and frame mode
 Without `httpVerbs`, `verb-http-handler` is not advertised and the `403` is what H l.224-226 requires. With it, the HTTP
 Verbs draft expects a server that advertises the token to accept a component HTTP verb, and to refuse a component that
 imports `request` or `response` without `http` with `400` naming `http` (H l.299-301). restact-js answers `403`
-`disallowed-import` in both cases. That is a deviation from a MUST on a core configured with `httpVerbs`; open question
-3 takes it to the maintainers rather than working around it here.
+`disallowed-import` in both cases. That is a known gap on a core configured with `httpVerbs`, tracked by
+stackumi/restactd#1494, which asks restactd to serve the `-http-handler` worlds on a frame mode of their own (Nathan,
+2026-11-15). Until a pinned release carries that, `http=true` with `application/wasm` stays `501` naming `http`, and
+the core does not remap the runner's refusal.
 
 ### 11. WASI and plugin imports
 
@@ -352,11 +466,11 @@ imports `request` or `response` without `http` with `400` naming `http` (H l.299
 
 | Attacker controls | Gains | Why it stays within the caller's authority |
 | --- | --- | --- |
-| an uploaded component, as an authenticated deployer | seconds of compile CPU and up to 1024 MiB in one compiler instance; on workerd, an isolate killed by its memory limit | the compiler instance is fresh (H4), has inert WASI and no plugin imports, and on the pool runs in a worker that is terminated after the call; deploys need the authority a JavaScript deploy needs |
+| an uploaded component, as an authenticated deployer | seconds of compile CPU and up to 1024 MiB in one compiler instance; on workerd, an isolate killed by its memory limit | VALIDATE runs only after the write decision admits the caller at that route, as for a JavaScript deploy, so a caller refused at an existing verb compiles nothing there; an empty route admits any authenticated caller, as it does today; the compiler instance is fresh (H4), has inert WASI and no plugin imports, and on the pool runs in a worker terminated after the call, one at a time |
 | the same component, if it subverts the compiler | an envelope of its choice, so its artifact is deserialized | the import list can only name what a deployer could import; the core refuses `identity`, `event` and `llm` and supplies only `host`, `compose` and `object`, each decided for the caller; the result is the escaped-verb row below |
 | a verb at run time | its own fuel up to the cap, its memory up to the header's cap, forged codes | imports are forwarded as the caller with the recorded grants (H5); a forged runner code becomes `invalid-input` in the runner; nothing survives the instance |
 | a verb that escapes Pulley (Tier 2) | one runner instance: CPU to the deadline on the pool, to the platform limit on workerd, unbounded in process; up to the runner's 2112 MiB maximum; forged runner codes | it still reaches the host only through the forwarded imports, decided for the caller; a forged `cpu-budget` or `internal` changes only its own answer |
-| a request | the input, and which verb runs | the input is capped at 12 MiB; a recompile happens only after the execute decision, once per key per process at a time |
+| a request | the input, and which verb runs | the input is capped at 12 MiB; a recompile happens only after the execute decision, once per key per process at a time, in the bounded VALIDATE queue |
 | whoever can write the ArtifactStore | misses, and `500` until a redeploy rewrites the entry | the runner hashes its own copy of the bytes before it deserializes them, against the hash the VerbStore records |
 | whoever can write the VerbStore | everything, as today | it already holds every verb's code, owner and policy (ADR 0005) |
 
@@ -393,7 +507,13 @@ modules. Browsers are untested. The workerd bundle grows by about 6 MB of module
 - Generating the `wasm-runner.json` facts into `gen/`: a changed marker or limit would reach the deploy mapping without
   review.
 - VALIDATE on any pool worker: a 1 GiB compile peak stays in a worker that later runs verbs.
-- 4 MiB on Node with a 30 s validate limit: section 9.
+- VALIDATE before the store read, as a refusal that depends on the bytes alone: any
+  authenticated caller could make the server compile at a route it may not write, and its answers would come in
+  another order than a JavaScript deploy's.
+- Fixed caps, 4 MiB on Node under a 10 s validate limit (the 2026-11-11 plan): the calibration puts an ordinary 4 MiB
+  compile at the limit. Configurable caps with lower defaults replaced it (Nathan, 2026-11-15).
+- A separate queue for recompiles: a flood of deploys could not delay a recompile, but two compiles could then run at
+  once and the pool's compile memory would double.
 - A per-isolate artifact cache when no ArtifactStore is given: ADR 0005 rejected it; such a core refuses wasm instead.
 - Refusing to run a verb whose pin is stale on a read-only VerbStore: every verb would answer `500` at each re-pin until
   the tooling caught up.
@@ -415,7 +535,11 @@ modules. Browsers are untested. The workerd bundle grows by about 6 MB of module
 - After a re-pin, each verb's first invocation compiles in the request; on a read-only VerbStore every invocation does
   until its records are rewritten.
 - `fuel` stays `501`, no `maxComputeUnits` is advertised, and a deployer cannot change a wasm verb's compute cap.
-- Wasm verbs are never HTTP verbs (section 10).
+- Wasm verbs are never HTTP verbs. On a core configured with `httpVerbs` a component that imports `request` or
+  `response` is answered `403` where H l.299-301 wants `400` naming `http`, and a component HTTP verb cannot be
+  deployed: a known gap, tracked by stackumi/restactd#1494 (section 10).
+- The caps and the memory ceiling are the operator's to raise through `wasmVerbs`, and a raised component cap needs a
+  raised `validateMs` (section 9).
 - The ArtifactStore keeps orphaned artifacts after a delete or a redeploy; eviction is the store's.
 - `VerbRecord.componentSha256` is new, so the store of #6 persists it.
 - Conformance: the fifteen `#27` entries and `CORE/LIM-01` leave the expected-red list, `OPT/COND-02` and
@@ -424,8 +548,9 @@ modules. Browsers are untested. The workerd bundle grows by about 6 MB of module
 
 Revisit when:
 
-- restactd's runner gains the `-http-handler` worlds, or the HTTP Verbs draft changes (open question 3).
-- A re-pin brings a new calibration: section 8's fuel and section 9's caps.
+- A pinned release carries stackumi/restactd#1494: component HTTP verbs, and the gap closes.
+- stackumi/restactd#1493 is answered, and whenever a re-pin brings a new calibration: section 8's fuel and section 9's
+  defaults.
 - In-process composition is advertised (ADR 0007, #15): a `sync` ArtifactStore and a synchronous `wasm` entry.
 - An operator runs workerd with a CPU limit under 30 s: the fuel cap then needs an option.
 
@@ -479,21 +604,26 @@ Runner, on the real pair, in process and on the pool:
   `imports.compose.invoke` with `remainingMs`; inner `host.log` reaches `onLog`.
 - Lazy loading: a source spy shows RUN alone never asks for the compiler's modules. A `{modules}` record with part of
   the pair throws `RunnerIntegrityError`; a corrupted pair module gives `host-error`.
-- Pool: one VALIDATE at a time, the ninth waiting one `unavailable`, its worker terminated after; the validate limit
-  gives `timeout`.
+- Pool: one VALIDATE at a time, the ninth waiting one `unavailable`, its worker terminated after; `validateMs` gives
+  `timeout`; a recompile waits in the same queue.
+- `wasmVerbs`: each default per driver; `TypeError` at construction for a non-integer, 0, 10 MiB + 1 bytes, memory
+  outside [65,536, 536,870,912] and `validateMs` outside its range; a set cap reaches `runner.wasm`.
 - One slow test, run with the others, compiles a generated nested-`br_table` component past 1024 MiB and expects the
   memory text: H14 on the real pair.
 
 Core, black-box through `@restact/hono`, with a fake `wasm` that records calls and with the real pool:
 
-- Deploy: `201` with `interfaces` and `maxMemoryBytes` in `meta`; `413` over the cap with no VALIDATE call; `403`, `400`,
-  `500` and `504` per section 5; `identity`, `event` and `llm` imports `403`; `http=true` `501`; `fuel` `501`;
+- Deploy order: a caller the existing verb's policy refuses gets `403` and the fake records no VALIDATE call, whatever
+  the bytes; an oversized body from a refused caller is `403`, from an admitted one `413` with no VALIDATE call; a
+  write that loses its race re-decides authority and writes, or refuses, with one VALIDATE call and one put in all.
+- Deploy: `201` with `interfaces` and `maxMemoryBytes` in `meta`; `403`, `400`, `500`, `503` and `504` per section 5; `identity`, `event` and `llm` imports `403`; `http=true` `501`; `fuel` `501`;
   `mem_mb` clamped; no ArtifactStore or no `wasm` gives `501`; an artifact put failure is `503` and stores nothing;
   `PUT …:verb/code` from JavaScript to wasm and back keeps declarations and drops `imports`; `GET …:verb/code` returns
   the bytes as `application/wasm`; `acceptedSourceLanguages`.
 - Invoke: `echo`; each runner code's status; a pin change recompiles once for ten concurrent calls and writes the record
   once at its version; a miss recompiles; a lost write to a redeploy writes nothing; a read-only VerbStore recompiles
-  each call and writes nothing; a recompile refusal is `500` `verb-unlinkable`, a trap `500` `internal`; the header's
+  each call and writes nothing; a recompile refusal is `500` `verb-unlinkable`, a trap `500` `internal`, a full queue
+  or a closed pool `503`; the header's
   memory is clamped; only the imported interfaces are supplied.
 - Composition on the pool: a JavaScript parent into a wasm child, a wasm parent into a JavaScript child, a wasm `loop`
   child ending the tree `504`.
@@ -505,14 +635,16 @@ Core, black-box through `@restact/hono`, with a fake `wasm` that records calls a
 Each step is test-engineer's failing tests, then ts-engineer, then code-reviewer, and lands green before the next. Each
 is sized for one specialist run of about 150 turns.
 
-- W1, vendoring and build (`@restact/runner`): download and check the `nightly-20261115` asset, vendor the directory
-  and `wasm-runner.pin.json`, extend `transpile.ts`, `ensure-gen.ts`, `gen/integrity.js` and `files`. Stop and report
-  if jco 1.40.0 cannot transpile the pair, or if the pair's sha256s differ from the calibration's `pair_sha256`.
+- W1, vendoring and build (`@restact/runner`): starts only once stackumi/restactd#1493 is answered. Download and check
+  the `nightly-20261115` asset, vendor the directory and `wasm-runner.pin.json`, extend `transpile.ts`, `ensure-gen.ts`,
+  `gen/integrity.js` and `files`. Stop and report if a downloaded hash differs from section 1's table, if the answer to
+  restactd#1493 changes section 8's or section 9's figures, or if jco 1.40.0 cannot transpile the pair.
 - W2, codecs: `src/wasm.ts` and the `encodeFrame` cap, `validateTrapAnswer`, the stub additions, the constants test.
   Pure functions, no driver.
-- W3, the in-process driver: per-component loading, `createRunner`'s `wasm`, the minted set, the WAT fixture builder,
-  the runner tests in process, the Deno, Bun and workerd smoke.
-- W4, the pool: job kinds, module posting, the dedicated VALIDATE worker and its queue, the pool runner tests.
+- W3, the in-process driver: per-component loading, `createRunner`'s `wasm` and `wasmVerbs`, the minted set, the WAT
+  fixture builder, the runner tests in process, the Deno, Bun and workerd smoke.
+- W4, the pool: job kinds, module posting, the dedicated VALIDATE worker and its queue, `createPool`'s `wasmVerbs`
+  with `validateMs`, the pool runner tests.
 - W5, core deploy: `types.ts`, `verbs.ts` (sections 5 and 9), discovery, `acceptedSourceLanguages`, the black-box
   deploy tests on a fake and on the pool.
 - W6, core invoke: `invoke.ts` (section 6), the recompile and its write, the composition tests.
@@ -525,7 +657,18 @@ W2 can run beside W1 once W1's vendored JSON is committed. W5 needs W3; W6 needs
 
 ## Open questions
 
-1. Node's component cap: 2 MiB with the 10 s validate limit (section 9), in place of the 4 MiB of 2026-11-11.
-2. The in-process driver's memory ceiling: 32 MiB on every runtime, or 512 MiB on Node without the pool.
-3. HTTP verbs with `httpVerbs` configured (section 10): a change to the HTTP Verbs draft, `-http-handler` worlds in
-   restactd's runner, or accepting the deviation.
+Pending a maintainer:
+
+1. Nathan's approval of this record, which carries section 9's memory ceiling, proposed on his request.
+2. stackumi/restactd#1493: which calibration figures hold for the released compiler `a5d0a175…`. W1 waits on it.
+
+Builder settles:
+
+3. The pin hashes are in section 1. W1 checks that the downloaded asset matches them and fills
+   `wasm-runner.pin.json`'s `assetSha256`, `commit`, `workflowRun` and `evidence` from the release.
+4. jco 1.40.0 against the 1.41.0 the calibration used: W1 transpiles with 1.40.0, and a failure means a jco bump PR
+   first (ADR 0002).
+5. jco's WAT API: whether 1.40.0 exports `parse`, `componentEmbed` and `componentNew` as the Tests section assumes, and
+   in what form. W3 settles it; if they are missing, the fixture builder uses jco's CLI, still with no new dependency.
+6. `EXPECTED_PASSES` and `EXPECTED_SKIPS`: taken from the run that turns the wasm checks green, in W7.
+7. A spare runner-build instance: kept only if the instantiate bench of ADR 0003 misses its pass mark, in W3 or W4.

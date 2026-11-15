@@ -8,6 +8,7 @@ import {
   type View,
 } from "./frame.ts";
 import { sha256Hex } from "./json.ts";
+import { objectImport } from "./objectImport.ts";
 import {
   essence,
   legalHeader,
@@ -306,7 +307,11 @@ async function runVerb(
     out = await ctx.runner.invoke(source, input, {
       deadlineMs,
       ...(fr.isHttp ? { http: true } : {}),
-      imports: { compose: composeImport(ctx, rec, record, at, p, sink), ...fr.imports },
+      imports: {
+        compose: composeImport(ctx, rec, record, at, p, sink),
+        object: objectImport(ctx, rec, record, route.pattern, p),
+        ...fr.imports,
+      },
       // A throwing log sink must not fail the verb.
       ...(sink
         ? {

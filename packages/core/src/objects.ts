@@ -26,6 +26,20 @@ export const DEFAULT_RULES = parseStored(undefined) as Rules;
 export const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
 export const unavailable = () => problem(503, "unavailable");
 
+// The one read/write authority decision, shared by the data plane and the object imports. No access read is a
+// free path: the caller would own it, so both are admitted. undefined is an unparseable stored policy: fail closed.
+export function decide(acc: Pick<Access, "owner" | "policy"> | undefined, p: Principal) {
+  const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
+  if (!rules) return undefined;
+  const owner = acc ? acc.owner : p.sub;
+  return {
+    rules,
+    owner,
+    canRead: !acc || admits(rules.read, p, owner),
+    canWrite: !acc || admits(rules.write, p, owner),
+  };
+}
+
 // A tag that cannot be computed (key import failed) is a 503 like a store failure, never a partial answer.
 const tagOf = (
   ctx: ObjectsCtx,
@@ -116,9 +130,10 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
     return unavailable();
   }
   if (!o) return notFound(ctx);
-  const rules = parseStored(o.policy);
-  if (!rules) return unavailable();
-  if (!admits(rules.read, p, o.owner)) return notFound(ctx);
+  const d = decide(o, p);
+  if (!d) return unavailable();
+  const { rules } = d;
+  if (!d.canRead) return notFound(ctx);
   const etag = await tagOf(ctx, path, o.members, o.owner, o.policy);
   if (etag === FAIL) return unavailable();
   // An answer only some principals get must not be replayed to another from a shared cache.
@@ -280,11 +295,9 @@ async function put(
 ): Promise<Response | null> {
   const acc = await readAccess(ctx, path);
   if (acc === FAIL) return unavailable();
-  const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
-  if (!rules) return unavailable();
-  const owner = acc ? acc.owner : p.sub;
-  const canRead = !acc || admits(rules.read, p, owner);
-  const canWrite = !acc || admits(rules.write, p, owner);
+  const d = decide(acc, p);
+  if (!d) return unavailable();
+  const { owner, canRead, canWrite } = d;
   // An object with no recorded owner is owned by the anonymous identity, as for the `owner` matcher (§ownership).
   const isOwner = p.sub === owner;
   if (!body.tooLarge) {

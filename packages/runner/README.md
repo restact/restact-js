@@ -107,7 +107,8 @@ turns a verb's forged reserved code into `invalid-input`. A core that wants to t
 when `minted` is `true`.
 
 `imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each
-maps the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions. To refuse,
+maps the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions (`request`: `method`, `header`; `response`: `setStatus`, `setHeader`, `setContentType`, which a verb
+reaches only in an HTTP frame, see `http`). To refuse,
 throw a plain `{ code, message }`
 object; any other throw is `host-error`. Functions you do not supply are refused with
 `unsupported-feature`. In process the functions must be synchronous; one that returns a promise gives `host-error`.

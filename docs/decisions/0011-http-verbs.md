@@ -1,7 +1,9 @@
 # 0011. HTTP verbs and webhook verification
 
-Status: Accepted, 2026-11-12, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12). Amended 2026-11-14 for
-`interfaces` (#52, section 10), N11 and N12. T0 landed 2026-11-14, pin nightly-20261114 (ADR 0002).
+Status: Accepted, 2026-11-15, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12), N11 and N12 (Nathan,
+2026-11-14). Tasks T0 to T6 are done: T0 (PR #123, pin nightly-20261114, ADR 0002), T1 to T4 (PRs #77 and #78), T5
+(PR #144) and T6 (this record, the READMEs). Accepted first 2026-11-12; amended 2026-11-14 for `interfaces` (#52,
+section 10), N11 and N12.
 
 ## Context
 

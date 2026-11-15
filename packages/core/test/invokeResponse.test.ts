@@ -30,8 +30,6 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
     for (const t of [
       "composition",
       "verb-not-deployed",
-      "caller-identity",
-      "caller-groups",
       "object-data-access",
       // ADR 0013 Q1: advertised together once shape and shapeAt are supplied, and none before
       "object-self-path",

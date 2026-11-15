@@ -35,13 +35,14 @@ const PROBE = verb(
   "return JSON.stringify([obj.path(), obj.get('s'), obj.get('n'), obj.get('o'), obj.get('u'), obj.getAt('/a/b', 's'), obj.getAt('a%2Fb', 's')]);",
 );
 const MEMBERS = { s: "hi", n: 5, o: { b: 1, a: 2 } };
+// The guest's bindings decode the interface's property-value: plain strings and parsed json, undefined for none.
 const SEEN = [
   "a/b",
-  { tag: "text", val: "hi" },
-  { tag: "json", val: "5" },
-  { tag: "json", val: '{"a":2,"b":1}' },
+  "hi",
+  5,
+  { a: 2, b: 1 },
   null,
-  { tag: "text", val: "hi" },
+  "hi",
   null, // /a%2Fb holds no object: the path is never decoded
 ];
 
@@ -141,6 +142,7 @@ describe("object imports in process", () => {
       await r.call("POST", "/a/b:g", { as: "alice", body: "x" }),
       501,
       "unsupported-feature",
+      ":g",
     );
   });
 

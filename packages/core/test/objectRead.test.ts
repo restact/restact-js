@@ -2,7 +2,7 @@
 // `memoryStore()`. Line numbers are in the drafts the ADR cites; the real runner is objectReal.test.ts.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { act, IN_PROCESS } from "./compose.helpers.ts";
+import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem, who } from "./invoke.helpers.ts";
@@ -43,14 +43,14 @@ describe("path (O l.477-489)", () => {
       return [o.path?.(), JSON.parse(new TextDecoder().decode(kid))];
     });
     await put(r, "c/d:v", { src: "child" });
-    await act(r, "p/q:v", [], ["c/d:v"]);
+    await put(r, "p/q:v", { src: "parent", query: calls("c/d:v") });
     assert.deepEqual((await run(r, "p/q:v")).out, ["p/q", "c/d"]);
   });
 
   it("is none for an unbound verb and under object=deny, and a function may call it", async () => {
     const r = objectRig();
     r.use((o) => o.path?.());
-    await put(r);
+    await put(r, ":v");
     await putRaw(r, "a/b:d", {
       declarations: { kind: "action", grants: { object: "deny" } },
       src: "x",
@@ -114,7 +114,7 @@ describe("get (O l.490-497)", () => {
     r.use((o) => ["s", "q", "n", "t", "arr", "o", "unset"].map((k) => o.get?.(k)));
     await put(r, "a/b:v");
     await put(r, "x/y:v");
-    await put(r);
+    await put(r, ":v");
     assert.deepEqual((await run(r, "a/b:v")).out, [
       text("hi"),
       text('{"a":1}'),

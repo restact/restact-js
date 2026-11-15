@@ -89,7 +89,8 @@ process the deadline does not preempt a native builtin call: each invocation ins
 finish it, so the overrun is one such call per running frame (new children are refused), not depth times fan-out.
 Composition rule 3 (stackumi/restact be1b753, §composition) accepts a per-invocation cap only from a server that
 terminates a running invocation at the tree deadline: the pool does, the in-process driver cannot, so ADR 0007
-advertises composition only on the pool. The [package README](../../packages/runner/README.md) states the gap, the in-process one especially.
+advertises composition only on the pool. The [package README](../../packages/runner/README.md) states the gap, the
+in-process one especially.
 
 The tick cap is the runner's interrupt from restactd#818: 4 million ticks of 250,000 or more fuel units each,
 about 1e12, above restactd's own 100G fuel ceiling. Because the interrupt reads the clock too (restactd#1308), the
@@ -150,9 +151,9 @@ Across a tree the core settles codes at each frame's boundary and keeps no recor
 ## Threat model
 
 A verb can burn CPU until the deadline (in process, the deadline at the next tick), fill 24 MiB of heap, recurse
-into a trap, crash a worker, and call the imports wired for its caller with data it chose. Its forged codes carry `minted: false`, its
-hash seeds are random, and nothing survives into the next call. The caller's input is capped before framing, and a
-child never outlives its parent's deadline. The worst either gets is lost availability, never authority.
+into a trap, crash a worker, and call the imports wired for its caller with data it chose. Its forged codes carry
+`minted: false`, its hash seeds are random, and nothing survives into the next call. The caller's input is capped before framing,
+and a child never outlives its parent's deadline. The worst either gets is lost availability, never authority.
 
 ## Alternatives considered
 

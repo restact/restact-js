@@ -1,6 +1,6 @@
 # 0014. Object shape
 
-Status: Proposed, 2026-11-15, for #129. Q1 and Q2 under "Open questions" await a ruling.
+Status: Accepted, 2026-11-15, for #129. Rulings under "Rulings" (Nathan, 2026-11-15).
 
 ## Context
 
@@ -56,8 +56,9 @@ parent, and the child is one its `GET` would return.
   across pages. `next` is set while more remain and is passed back as `cursor`. A page is never empty while `next`
   is set; the core ends the walk at an empty page.
 - `memoryStore()` gains `children`: every direct child in one page, sorted by code unit. It scans every key per call.
-- The core examines at most `MAX_CHILDREN = 1000` keys per call, in the store's order, whatever the caller may read,
-  and lists the readable ones among them (Q1). A key other than the parent's key followed by `/` and one segment that
+- The core examines at most `maxShapeChildren` keys per call (a `createCore` option, default 1000; `createCore` throws
+  `TypeError` unless it is a positive integer), in the store's order, whatever the caller may read, and lists the
+  readable ones among them (Q1). A key other than the parent's key followed by `/` and one segment that
   `pathOf` accepts is skipped and still counts.
 - Each examined key costs one `readAccess`, run one at a time. On a store without `getAccess` that is a `getObject`
   per child. A child deleted between the listing and its read is skipped.
@@ -90,7 +91,7 @@ parent, and the child is one its `GET` would return.
 ### 5. Where the changes land
 
 - `@restact/core`: `children` in `memory.ts` and its contract on `ObjectStore` in `types.ts`; `shapeOf`, `shape`,
-  `shapeAt` and `MAX_CHILDREN` in `objectImport.ts`; `bestHead` moved unchanged from `invoke.ts` to `path.ts`, so the
+  `shapeAt` in `objectImport.ts`, the `maxShapeChildren` option in `types.ts` and `core.ts`; `bestHead` moved unchanged from `invoke.ts` to `path.ts`, so the
   import uses it without a module cycle; `listedTo` and `objectWithheld` in `frame.ts`, `verbEntries` filtering with
   `listedTo`; the tokens in `core.ts`; `interfacesOf` in `verbs.ts`; the core README.
 - `@restact/runner`: no change. It bridges `shape` and `shapeAt` on both drivers and lowers the record jco expects.
@@ -159,14 +160,14 @@ call takes longer for a larger object, as `get` does (ADR 0013).
 - A record whose `grants` is no object now withholds the object grant, as it withholds `compose`.
 - Conformance at nightly-20261114 runs three checks it skipped. CORE/METH-06 and OPT/JS-OBJECT-DENY should pass;
   OPT/PRODUCES-01 deploys a wasm fixture and should fail under #27. The counts and `REQUIRED_FEATURES` move with them.
-- Follow-up issues: the spec change below once Q1 is ruled; `query` stays the paged axis.
+- Follow-up issues: the spec change below; `query` stays the paged axis.
 
 ## Spec change
 
-Needed only if Q1 is (a). The core draft sets no bound on the work of a host call (l.1263-1274), and O l.546-549
+The core draft sets no bound on the work of a host call (l.1263-1274), and O l.546-549
 enumerates every child. Proposed text after O l.549, for stackumi/restact:
 
-> A server MAY bound the number of direct children one `shape` or `shape-at` call examines, whatever the principal may
+> A server MAY bound the number of direct children one `shape` or `shape-at` call examines, at a limit it chooses, whatever the principal may
 > read, and list the readable children among those it examined. A verb that must see every child pages them with
 > `query` (`verb-object-query`). The time a call takes, and whether a child the principal can read is missing, can
 > reveal roughly how many children a path holds.
@@ -174,14 +175,14 @@ enumerates every child. Proposed text after O l.549, for stackumi/restact:
 restactd examines up to 10,000 with the same silent truncation, so the text fits both servers. No other change is
 needed: every MUST used here fits a server without restactd's registry or store scan.
 
-## Open questions
+## Rulings
 
-- Q1. (a) Bound `children` by examining at most 1,000 direct children per call in the store's order and listing the
-  readable ones, accept the disclosure of the threat model, and file the spec change above (recommended); (b) set no
-  bound, so the walk ends only at the deadline and keeps running on the pool's main thread after it; or (c) fail the
-  invocation past the bound, which makes `shape` unusable on a large collection.
-- Q2. Advertise the four tokens only on a writable ObjectStore, as `data-plane` is (recommended); or wherever the
-  imports are supplied, with every write `unsupported-feature` on a read-only store.
+Nathan, 2026-11-15:
+
+- Q1. `children` is bounded: the core examines at most `maxShapeChildren` direct children per call, default 1000,
+  configurable per core because the cost of a read check per child depends on the store. The disclosure in the threat
+  model is accepted, and the spec change above goes to stackumi/restact.
+- Q2. The four tokens are advertised only on a writable ObjectStore, as `data-plane` is.
 
 ## Tests
 
@@ -208,6 +209,8 @@ Lists:
   `p` are `p/a` and alice's `p/a` and `p/b`; with `p` itself private to alice, bob still gets `p/a`.
 - stub: a spy store with 1,005 readable children: 1,000 are listed and 1,000 access reads run; with the first 1,000
   unreadable, none is listed and 1,000 access reads run.
+- stub: `maxShapeChildren: 3` lists 3 of 5 readable children with 3 access reads; `createCore` throws `TypeError` for
+  `0`, `-1`, `1.5`, `NaN` and `"10"`.
 - stub: a store paging two keys at a time is followed to the end; one that answers an empty page with `next` is not
   called again; a key that is not a direct child, or whose segment begins with `@`, is skipped.
 - stub: a child deleted between `children` and its access read is skipped.

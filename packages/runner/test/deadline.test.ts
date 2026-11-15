@@ -177,7 +177,7 @@ test("a compose call after the tree deadline is refused timeout before it starts
 });
 
 // The runner reads the clock on every interrupt tick (restactd#1308), so a pure-JS loop ends at the deadline in
-// process. Measured 301 to 304 ms for 300 ms (the previous pin took 210 s). The bound is generous to stay off load.
+// process. Measured 301 to 304 ms for 300 ms. The bound is generous to stay off load.
 test("a pure-JS loop with no import ends in timeout near the deadline, in process", async () => {
   const r = await makeRunner();
   await warm(r);
@@ -188,7 +188,7 @@ test("a pure-JS loop with no import ends in timeout near the deadline, in proces
   assert.ok(performance.now() - t0 < 2000, "ended near the deadline");
 });
 
-// Opt-in, not re-measured at nightly-20261114: the deadline is set far past the tick cap so only the runner's own
+// Opt-in. Measured: cpu-budget after 159.9 s (Node 22.23.4, arm64, nightly-20261114). The deadline is set far past the tick cap so only the runner's own
 // interrupt could end the loop. restactd#899's RESTACT_JS_MAX_TICKS has no effect here, since stubs.ts gives the
 // guest an empty WASI environment (containment). Timeout 15 min.
 test("slow: while(true){} ends in cpu-budget from the runner's interrupt", {

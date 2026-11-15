@@ -12,10 +12,10 @@ no fuel and no store limiter, and Node stops a running wasm loop only by termina
 
 ## Drivers
 
-| Driver                            | Runtimes                           | CPU bound                      | Async imports  |
-| --------------------------------- | ---------------------------------- | ------------------------------ | -------------- |
-| Node pool, `@restact/runner/node` | Node 22 and 24, tested in CI       | the deadline, by `terminate()` | yes, bridge    |
-| In process, `@restact/runner`     | Node, Deno, Bun, workerd, browsers | the deadline, at ticks         | no, until JSPI |
+| Driver                            | Runtimes                           | CPU bound                          | Async imports  |
+| --------------------------------- | ---------------------------------- | ---------------------------------- | -------------- |
+| Node pool, `@restact/runner/node` | Node 22 and 24, tested in CI       | the deadline, by `terminate()`     | yes, bridge    |
+| In process, `@restact/runner`     | Node, Deno, Bun, workerd, browsers | the deadline at ticks, not workerd | no, until JSPI |
 
 Both give `{validate, invoke, close, asyncImports}`; `invoke` takes a per-call `onLog` that replaces the
 driver-level sink for that call. `asyncImports` is `false` in process and `true` on the pool, the switch a core
@@ -87,9 +87,9 @@ restact-js has no compute meter to share across a tree, so rule 3 rests on an ar
 invocation at a time and the deadline preempts, so its compute is bounded by the tree deadline on one core. In
 process the deadline does not preempt a native builtin call: each invocation inside one when the deadline passes can
 finish it, so the overrun is one such call per running frame (new children are refused), not depth times fan-out.
-Composition rule 3 (stackumi/restact be1b753, §composition) accepts a per-invocation cap only from a server that terminates a running
-invocation at the tree deadline: the pool does, the in-process driver cannot, so ADR 0007 advertises composition
-only on the pool. The [package README](../../packages/runner/README.md) states the gap, the in-process one especially.
+Composition rule 3 (stackumi/restact be1b753, §composition) accepts a per-invocation cap only from a server that
+terminates a running invocation at the tree deadline: the pool does, the in-process driver cannot, so ADR 0007
+advertises composition only on the pool. The [package README](../../packages/runner/README.md) states the gap, the in-process one especially.
 
 The tick cap is the runner's interrupt from restactd#818: 4 million ticks of 250,000 or more fuel units each,
 about 1e12, above restactd's own 100G fuel ceiling. Because the interrupt reads the clock too (restactd#1308), the
@@ -149,8 +149,8 @@ Across a tree the core settles codes at each frame's boundary and keeps no recor
 
 ## Threat model
 
-A verb can burn CPU until the deadline (in process, the tick cap), fill 24 MiB of heap, recurse into a trap, crash
-a worker, and call the imports wired for its caller with data it chose. Its forged codes carry `minted: false`, its
+A verb can burn CPU until the deadline (in process, the deadline at the next tick), fill 24 MiB of heap, recurse
+into a trap, crash a worker, and call the imports wired for its caller with data it chose. Its forged codes carry `minted: false`, its
 hash seeds are random, and nothing survives into the next call. The caller's input is capped before framing, and a
 child never outlives its parent's deadline. The worst either gets is lost availability, never authority.
 
@@ -162,7 +162,8 @@ child never outlives its parent's deadline. The worst either gets is lost availa
 
 ## Consequences
 
-- Off Node only the coarse tick cap bounds a pure loop, and in process rule 3 can overrun by depth + 1 tick caps.
+- Off Node the deadline bounds a pure loop at its next interrupt tick, except on workerd, whose clocks are frozen. In
+  process rule 3 can overrun by one native builtin call per running frame.
 - Heap exhaustion reports `script-error` until restactd#1239 is fixed and re-pinned.
 - Revisit when restactd#899 or #1239 lands (re-pin), Chris rules on in-process composition (ADR 0007), the
   runner supports JSPI, or a Dynamic Workers driver gives workerd a deadline that preempts.

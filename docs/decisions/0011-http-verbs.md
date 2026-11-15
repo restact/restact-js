@@ -1,7 +1,7 @@
 # 0011. HTTP verbs and webhook verification
 
 Status: Accepted, 2026-11-12, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12). Amended 2026-11-14 for
-`interfaces` (#52, section 10) and N11. T0 landed 2026-11-14, pin nightly-20261114 (ADR 0002).
+`interfaces` (#52, section 10), N11 and N12. T0 landed 2026-11-14, pin nightly-20261114 (ADR 0002).
 
 ## Context
 
@@ -58,7 +58,7 @@ the ADR 0002 process (task T0 below). No restactd issue is filed for it: restact
 Amendment line, 2026-11-14 (T0): `RUNNER_CODES` is the runner's list at `1f40d0d`, `cpu-budget`, `memory-limit`,
 `internal` and `invalid-verb-response` (`script-runtime` and `script-frame` became `internal`), and `internal` joins
 the frame's hard failures in section 4. `settle`'s minted table gains `invalid-verb-response`: `500`. N12 records the
-refusal `method()` throws as the frame's answer.
+refusal `method()` and `header()` throw as the frame's answer.
 
 At the re-pin, `@restact/runner` changes in these places and nowhere else:
 
@@ -170,6 +170,9 @@ At the frame's boundary the outcome is decided in this order:
    `host-error`, `internal`), minted: settled as ADR 0009 section 5. H§http-guest lets a trap or
    limit failure outrank a refused setter; the runner's own failures are not the verb's either.
 2. A refused setter: `500` `invalid-verb-response` with the first refusal as its detail, whatever the verb returned.
+   The refusals of `method()` and `header()` are not setters (N12): each is recorded as the pair it throws, `422`
+   `invalid-input` with its detail, and answers only when that pair is the verb's final error. A verb that catches
+   it carries on, and its own return is the answer.
 3. Any other error return: settled as today, a Problem Details response.
 4. A success of an HTTP verb: the assembled checks of section 6. A refusal there is `500` `invalid-verb-response`;
    otherwise the frame's outcome is `{ status, fields, contentType, body }`.
@@ -471,7 +474,7 @@ Revisit when restactd's T12 runner is pinned, when Q1, Q2 or Q3 is answered, whe
 
 ## Rulings
 
-All by Nathan; N5 to N8 on 2026-11-12, N11 on 2026-11-14.
+All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14.
 
 - N5: `verb-http-handler` is off unless the host passes `httpVerbs` to `createCore`. Turning it on lets every deployer
   redirect within the origin, offer downloads under any file name and read the ceiling's fields, and the host chooses
@@ -484,8 +487,11 @@ All by Nathan; N5 to N8 on 2026-11-12, N11 on 2026-11-14.
   carry stackumi/restactd#975 task T12).
 - N11 (Nathan, 2026-11-14): `request.method()` throws in a frame of a verb that is not an HTTP verb, as an absent import
   would (section 4).
-- N12 (Nathan, 2026-11-14): a verb that is not an HTTP verb and calls `request.method()` keeps N11's refusal detail, and
-  the refusal is the frame's answer: `500` `invalid-verb-response` with that detail, as a refused setter is (section 4).
+- N12 (Nathan, 2026-11-14, two rulings): a verb that is not an HTTP verb and calls `request.method()` keeps N11's
+  refusal detail, and the refusal is the frame's answer. Second ruling: that answer is `422` `invalid-input`, not `500`
+  `invalid-verb-response`, because protocol §errors has a refused capability call raise its refusal's code in the tree
+  (stackumi/restact#142). `header()` of an undeclared name is the same, so uncaught it answers `422` `invalid-input`
+  with its detail.
 
 ## Spec questions
 
@@ -569,7 +575,9 @@ Invocation, stub:
   same followed by a `timeout` is `504`; followed by the verb's own `conflict` is `500` `invalid-verb-response`.
 - A setter in a verb that is not an HTTP verb is `500` `invalid-verb-response`. In a core without the token the setter
   throws `unsupported-feature`, as does `method()`, and a verb that returns it answers `501`. `method()` in a verb
-  that is not an HTTP verb throws `invalid-input` (N11).
+  that is not an HTTP verb throws `invalid-input` (N11) and, uncaught, answers `422` `invalid-input` with the detail
+  "the verb is not an HTTP verb; deploy it with http=true" (N12); so does `header()` of an undeclared name. A verb
+  that catches either returns its own answer.
 - The runner call has `http: true` for an HTTP verb and no `http` otherwise, and its imports are exactly `compose`,
   `request` and `response` (section 8).
 - A function's `200` carries `private, no-cache, no-store` when the verb set `no-store`, and `Vary` with the declared

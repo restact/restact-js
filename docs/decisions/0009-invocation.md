@@ -114,8 +114,8 @@ trusted.
   A deploy clamps `wall_ms` to a ceiling of 30000 ms, and meta and discovery show the clamped value (l.949-951: what
   is enforced). These are restactd's default and ceiling (`DEFAULT_MAX_VERB_WALL_MS`), and the conformance runner's
   JavaScript fixtures declare `wall_ms=30000`. The deadline counts from the runner call; the store reads before it do
-  not (ADR 0003). The pool preempts at the deadline. In process a pure loop runs to the tick cap and workerd's clock
-  does not advance, so there the wall limit holds only at imports, clock reads and return (ADR 0003, unchanged).
+  not (ADR 0003). The pool preempts at the deadline. In process the deadline ends a pure loop at the next interrupt tick, and workerd's
+  clock does not advance, so there the wall limit holds only at imports, clock reads and return (ADR 0003).
 - Memory: the runner's 24 MiB QuickJS heap is the memory limit on every call (l.1158), and the runner takes no
   memory option. A deploy with `mem_mb` of 24 or more stores `maxMemoryBytes: 25165824`, clamped as `wall_ms` is. A
   `mem_mb` below 24 asks for a limit the core cannot enforce and is refused `501` (`unsupported-feature`) naming the
@@ -158,8 +158,8 @@ A code the verb returns, `minted` false, is answered by these rules, in order:
    64 bytes) is `invalid-input`, its message kept, as restactd's `guest_error` does.
 2. `verb-not-deployed`, minted or not, is `404` `not-found` (l.1233-1235).
 3. `forbidden`, `not-found`, `conflict` and `invalid-input` are the verb's: `403`, `404`, `409`, `422` (l.1704-1706).
-4. Any other code in the §errors table, and `host-error`, `internal`, `script-runtime` and `script-frame`, the unregistered codes
-   restact-js uses for its own conditions, is `422` `invalid-input` with the detail
+4. Any other code in the §errors table (`internal` among them), and `host-error`, `script-runtime` and `script-frame`,
+   the unregistered codes restact-js uses for its own conditions, is `422` `invalid-input` with the detail
    `the verb returned <code>, a code only the server attests: <message>`, and none of the header fields the code's
    condition carries (l.1710-1719).
 5. Any other code is the verb's own, answered `422` with that code and its message (l.1696-1699, l.1723-1725).

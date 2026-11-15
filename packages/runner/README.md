@@ -108,8 +108,8 @@ when `minted` is `true`.
 
 `imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each
 maps the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions. To refuse,
-throw a plain
-`{ code, message }` object; any other throw is `host-error`. Functions you do not supply are refused with
+throw a plain `{ code, message }`
+object; any other throw is `host-error`. Functions you do not supply are refused with
 `unsupported-feature`. In process the functions must be synchronous; one that returns a promise gives `host-error`.
 `compose.invoke(verb, input, { remainingMs })` also receives the time left on the tree's deadline, and the child
 should run under the smaller of its own limit and `remainingMs`.
@@ -154,10 +154,12 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 | --------------- | ----------------------------- | ----------------------- | ----------------- | ---------------------- |
 | Node pool       | `terminate()` at the deadline | yes, through the bridge | yes               | Node 22 and 24         |
 | Node in process | deadline at interrupt ticks   | no                      | yes               | Node 22 and 24         |
-| Deno            | tick cap                      | no                      | yes               | smoke                  |
-| Bun             | tick cap                      | no                      | yes               | smoke, known gap (#80) |
-| workerd         | tick cap, platform CPU limit  | no                      | module names only | smoke                  |
-| browser         | tick cap                      | no                      | yes               | no                     |
+| Deno            | deadline at interrupt ticks   | no                      | yes               | smoke                  |
+| Bun             | deadline at interrupt ticks   | no                      | yes               | smoke, known gap (#80) |
+| workerd         | platform CPU limit            | no                      | module names only | smoke                  |
+| browser         | deadline at interrupt ticks   | no                      | yes               | no                     |
+
+Deno, Bun and browsers use the same clock stubs, so the deadline bounds them too; it is unmeasured there.
 
 Each instance has a 24 MiB QuickJS heap (workerd also has its isolate limit). The pool adds a worker per
 nested level; the in-process runner keeps every level in one thread, so a nested tree multiplies the heap there

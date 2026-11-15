@@ -151,7 +151,8 @@ export function httpFrame(
     return { code: "invalid-verb-response", message: detail };
   };
   // A source-only verb holds neither `request` nor `response`: any call ends the invocation (H§http-guest). A plain
-  // Error is no refusal, so the runner aborts and the guest cannot catch it; runVerb answers the recorded trap.
+  // Error is no refusal: the runner records it as a host failure, which ends the invocation whatever the import's
+  // WIT type, so the guest cannot catch it; runVerb answers the recorded trap.
   const trap = () => {
     st.trap ??= "the verb is not an HTTP verb; deploy it with http=true";
     return new Error(st.trap);

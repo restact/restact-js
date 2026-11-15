@@ -13,9 +13,16 @@ import { BASE, listen, problemCode, raw } from "./harness.ts";
 const ALICE: Principal = { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map() };
 
 type Closable = { close(): Promise<void> };
+type Sink = (e: { line: string }) => void;
 const drivers = [
-  { name: "createRunner", make: () => makeRunner() as Promise<unknown> as Promise<Closable> },
-  { name: "createPool", make: () => makePool() as Promise<unknown> as Promise<Closable> },
+  {
+    name: "createRunner",
+    make: (onLog?: Sink) => makeRunner({ onLog }) as Promise<unknown> as Promise<Closable>,
+  },
+  {
+    name: "createPool",
+    make: (onLog?: Sink) => makePool({ onLog }) as Promise<unknown> as Promise<Closable>,
+  },
 ] as const;
 
 // Every field of the answer that a verb or the core decides, so two drivers are compared on all of it.
@@ -72,7 +79,7 @@ const VERBS: Record<string, { kind: "action" | "function"; query: string; src: s
       {
         kind: "action" as const,
         query: "produces=text/plain",
-        src: `function invoke(i) { try { ${c} } catch (e) { return 'caught' } return 'ran'; }`,
+        src: `function invoke(i) { try { ${c} } catch (e) { log('caught'); return 'caught' } return 'ran'; }`,
       },
     ]),
   ),
@@ -88,9 +95,10 @@ for (const d of drivers) {
     let runner: Closable;
     let server: Awaited<ReturnType<typeof listen>>;
     let served = 0;
+    const lines: string[] = [];
 
     before(async () => {
-      runner = await d.make();
+      runner = await d.make((e) => lines.push(e.line));
       const m = memoryStore();
       const principal: PrincipalProvider = {
         configured: true,
@@ -232,9 +240,14 @@ for (const d of drivers) {
     // verb's catch does not run (it would answer 200 'caught').
     for (const n of ["method", "header", "status", "field", "type"]) {
       it(`a plain verb calling ${n} is 500 trap, and its catch does not run`, async () => {
+        lines.length = 0;
         const res = await call(`plain${n}`, "POST");
         assert.equal(res.status, 500);
         assert.equal(problemCode(await res.text()), "trap");
+        assert.ok(
+          !lines.some((l) => l.includes("caught")),
+          `the catch ran: ${JSON.stringify(lines)}`,
+        );
       });
     }
 

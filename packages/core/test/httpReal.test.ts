@@ -8,17 +8,19 @@ import type { Runner } from "../src/index.ts";
 import { rig } from "./deploy.helpers.ts";
 import { put, verbProblem } from "./invoke.helpers.ts";
 
-type Driver = { name: string; make: () => Promise<Runner & { close(): Promise<void> }> };
+type Sink = (e: { line: string }) => void;
+type Driver = { name: string; make: (onLog: Sink) => Promise<Runner & { close(): Promise<void> }> };
 const drivers: Driver[] = [
-  { name: "in process", make: () => makeRunner() as never },
-  { name: "pool", make: () => makePool() as never },
+  { name: "in process", make: (onLog) => makeRunner({ onLog }) as never },
+  { name: "pool", make: (onLog) => makePool({ onLog }) as never },
 ];
 
 for (const d of drivers) {
   describe(`real runner and HTTP frames, ${d.name}`, () => {
     let runner: Awaited<ReturnType<Driver["make"]>>;
+    const lines: string[] = [];
     before(async () => {
-      runner = await d.make();
+      runner = await d.make((e) => lines.push(e.line));
     });
     after(() => runner.close());
     const mk = () => rig({ runner, httpVerbs: {} });
@@ -71,11 +73,38 @@ for (const d of drivers) {
       it(`${call} in a plain verb is 500 trap, and the verb's catch does not run`, async () => {
         const r = mk();
         await put(r, "a:v", {
-          src: verb(`try { ${call} } catch (e) { return 'caught' } return 'ran'`),
+          src: verb(`try { ${call} } catch (e) { log('caught'); return 'caught' } return 'ran'`),
         });
+        lines.length = 0;
         await verbProblem(await post(r, "a:v"), 500, "trap");
+        assert.ok(
+          !lines.some((l) => l.includes("caught")),
+          `the catch ran: ${JSON.stringify(lines)}`,
+        );
       });
     }
+
+    // An HTTP verb's undeclared header() is a refusal the verb may catch, unlike the trap of a plain verb.
+    it("a caught undeclared header('x') in an HTTP verb answers 200 caught", async () => {
+      const r = mk();
+      await put(r, "a:v", {
+        src: verb("try { request.header('x') } catch (e) { return 'caught' } return 'ran'"),
+        query: "http=true",
+      });
+      const res = await post(r, "a:v");
+      assert.equal(res.status, 200);
+      assert.equal(await res.text(), "caught");
+    });
+
+    // A recorded trap outranks the deadline: the call came before it, the loop after.
+    it("a verb that calls response.setStatus then spins past wall_ms is 500 trap", async () => {
+      const r = mk();
+      await put(r, "a:v", {
+        src: verb("try { response.setStatus(201) } catch (e) {} for (;;) {}"),
+        query: "wall_ms=1000",
+      });
+      await verbProblem(await post(r, "a:v"), 500, "trap");
+    });
 
     // header() has a result type, so a verb can catch its refusal; uncaught, the refusal is the answer.
     it("an uncaught undeclared header('x') is 422 invalid-input with its detail", async () => {

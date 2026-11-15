@@ -43,6 +43,20 @@ describe("the request view of the root (H§http-request l.368-383, ADR section 4
     assert.match(msg(s?.error), /request_headers/);
   });
 
+  it("an undeclared header() the verb catches is no failure: the verb goes on and answers 200", async () => {
+    const r = httpRig();
+    await hput(
+      r,
+      "a:v",
+      [
+        ["req", "header", "x"],
+        ["out", "x"],
+      ],
+      "request_headers=accept",
+    );
+    assert.equal((await send(r, "POST", "/a:v")).status, 200);
+  });
+
   it("method() is GET, HEAD or POST as sent", async () => {
     const r = httpRig();
     await hput(r, "f:v", [["req", "method"]], "", "function");

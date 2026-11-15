@@ -28,6 +28,14 @@ describe("composition on the Node pool", () => {
     await verbProblem(await post(r, "p:v"), 422, "invalid-input");
   });
 
+  it("a parent passing up a plain child's method() trap answers 500 trap with the child's detail", async () => {
+    const r = rig({ runner: pool as never, httpVerbs: {} });
+    await put(r, "c:v", { src: verb("request.method(); return 'c'") });
+    await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
+    const b = await verbProblem(await post(r, "p:v"), 500, "trap");
+    assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
+  });
+
   it("a chain of 8 frames completes on the default pool (size 2, maxWorkers 9)", async () => {
     const r = pr(pool);
     for (let i = 0; i < 8; i++) {

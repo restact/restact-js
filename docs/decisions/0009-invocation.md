@@ -39,8 +39,9 @@ trusted.
   as the concrete path, and the effective definition's `read` action decides them (l.795-796; restactd decides the
   three reads on the resolved definition too). When the definition's pattern is not the request's own path, the
   answer carries `Content-Location: <base>/v1/<pattern>:<v>/<property>`, each pattern segment percent-encoded as a
-  path segment (`{id}` as `%7Bid%7D`). Writes keep targeting the exact pattern (l.789-790); #45 tracks how a
-  `%7Bid%7D` in a write's path is read.
+  path segment (`{id}` as `%7Bid%7D`). Writes keep targeting the exact pattern (l.789-790). On the verb-property
+  plane a segment whose decoded text is `{id}` names the wildcard, however it was spelled (§grammar), so
+  `PUT …/pets/%7Bid%7D:feed/code` writes the `pets/{id}` definition.
 
 ### 2. Method taxonomy and input
 

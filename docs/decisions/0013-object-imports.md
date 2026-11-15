@@ -1,6 +1,6 @@
 # 0013. Object imports
 
-Status: Proposed, 2026-11-14, for #101. Q1 to Q4 under "Open questions" await a ruling.
+Status: Accepted, 2026-11-14, for #101. Rulings under "Rulings" (Nathan, 2026-11-14).
 
 ## Context
 
@@ -65,7 +65,7 @@ is trusted.
 - A function's frame reads and never writes: every write is `forbidden-side-effect` and nothing is written
   (l.732-737). A frame is a function's when its record's `kind` is `function`; a function composes only functions.
 - An HTTP verb's frame reads, and every write is `unsupported-feature`, so no write can outlive a status of `400` or
-  more (H l.585-606, ADR 0011 section 8). Q2 asks whether HTTP actions should write in this increment.
+  more (H l.585-606, ADR 0011 section 8). HTTP actions writing is a follow-up (Q2).
 - The anonymous principal writes nothing on a server with authentication configured: `unauthorized` (l.1451-1454),
   answered `401` with the provider's challenge as `runVerb` already does. Reads follow the policy.
 
@@ -247,15 +247,15 @@ quotas govern (l.1871-1875).
 - Follow-up issues: `shape` and `shapeAt` with the four tokens; writes from an HTTP action; `data-properties` with
   #43's remaining cases; `query`, `getBytes` and `getBytesAt`.
 
-## Open questions
+## Rulings
 
-- Q1. Advertise the four tokens only once `shape` and `shapeAt` are supplied (recommended), or advertise
-  `object-self-path`, `object-cas` and `object-remove` now without `object-data-access`.
-- Q2. HTTP verbs read and never write in this increment (recommended), or HTTP actions hold their bound-object writes
-  until the status and refuse foreign writes now.
-- Q3. Accept the size disclosure of the threat model and file the question at stackumi/restact (recommended), or check
-  the cap against the value alone for a principal who may not read, which lets a stored object grow past the cap.
-- Q4. Ship `remove` and `removeAt` in this increment as dispatch D4 (recommended), or leave them to a follow-up.
+Nathan, 2026-11-14:
+
+- Q1. The four tokens are advertised together once `shape` and `shapeAt` are supplied, and none before.
+- Q2. HTTP verbs read and never write in this increment.
+- Q3. The size disclosure of the threat model is accepted, and the question goes to stackumi/restact.
+- Q4. `remove` and `removeAt` ship in this increment as dispatch D4.
+- #43 closes with D3. Its `final` and per-property `acl` cases move to the `data-properties` follow-up.
 
 No spec change is needed: every MUST used here fits a server without restactd's write lock or transactions.
 

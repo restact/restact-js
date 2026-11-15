@@ -9,7 +9,7 @@ import { put, putFn, putRaw, verbProblem, who } from "./invoke.helpers.ts";
 import { asyncStore, json, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
 
 const CALLS = ["path", "get", "getAt", "set", "setAt"] as const;
-// Later dispatches (setAtIf: D3, remove and removeAt: D4): still refused by the runner until then.
+// Not supplied yet: the runner refuses them.
 const LATER = ["setAtIf", "remove", "removeAt"] as const;
 // object-policy is advertised already; these four wait for shape and shapeAt (Q1).
 const OBJECT_TOKENS = ["object-data-access", "object-self-path", "object-cas", "object-remove"];

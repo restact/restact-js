@@ -22,7 +22,7 @@ export type ObjectsCtx = {
 };
 
 export const FAIL = Symbol("store failure");
-const ATTEMPTS = 3;
+export const ATTEMPTS = 3;
 export const DEFAULT_RULES = parseStored(undefined) as Rules;
 export const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
 export const unavailable = () => problem(503, "unavailable");

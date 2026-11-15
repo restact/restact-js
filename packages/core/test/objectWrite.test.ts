@@ -1,13 +1,13 @@
-// ADR 0013 dispatch D2: the `object` import's writes (`set`, `setAt`), their checks and their refusals, on a stub
+// ADR 0013: the `object` import's writes (`set`, `setAt`), their checks and their refusals, on a stub
 // runner over a real core and `memoryStore()`. Commit, races and rollback are objectCommit.test.ts; the real
 // runner is there too. The stub hands a write's value in the tagged form the runner's bridge produces.
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
-import { json, NONE, objectRig, refusal, run, seed, text } from "./object.helpers.ts";
+import { json, NONE, objectRig, refusal, rewrite, run, seed, text } from "./object.helpers.ts";
 
 const WRITES = ["set", "setAt"] as const;
 const HIDDEN = { read: ["owner"], write: ["owner"] };
@@ -611,6 +611,44 @@ describe("the size cap applies to the whole object after the write (section 6 st
     r.use((o) => refusal(() => o.setAt?.("x/y", "s", text(over))));
     await putRaw(r, "z:v");
     assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, "not-found");
+  });
+
+  // Longer than the cap in UTF-16 units, so it can never fit and is never parsed (it would stall the shared loop).
+  const bad = `{${"x".repeat(CAP * 2)}`;
+
+  it("an over-cap value that is not JSON is object-too-large for a writer and not-found for a non-reader without write", async () => {
+    const r = objectRig({ maxObjectBytes: CAP });
+    await seed(r.inner, "/x/y", { owner: "carol", policy: HIDDEN, members: { n: 1 } });
+    await seed(r.inner, "/a/b", { members: { n: 1 } });
+    r.use(async (o) => [
+      (await refusal(() => o.setAt?.("x/y", "s", json(bad)))).code,
+      (await refusal(() => o.setAt?.("a/b", "s", json(bad)))).code,
+    ]);
+    await putRaw(r, "z:v");
+    assert.deepEqual((await run(r, "z:v", "bob")).out, ["not-found", "forbidden"]);
+    await rewrite(r.inner, "/a/b", { owner: "bob" });
+    assert.deepEqual((await run(r, "z:v", "bob")).out, ["not-found", "object-too-large"]);
+    assert.deepEqual(await members(r), { n: 1 });
+  });
+
+  it("an over-cap value is not parsed, an in-cap one is", async () => {
+    const r = objectRig({ maxObjectBytes: CAP });
+    await seed(r.inner, "/a/b", { owner: "bob", members: { n: 1 } });
+    r.use((o) => refusal(() => o.setAt?.("a/b", "s", json(bad))));
+    await putRaw(r, "z:v");
+    const parse = mock.method(JSON, "parse");
+    try {
+      assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, "object-too-large");
+      assert.ok(!parse.mock.calls.some((c) => c.arguments[0] === bad), "the value was parsed");
+      r.use((o) => refusal(() => o.setAt?.("a/b", "s", json("{x"))));
+      assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, "invalid-input");
+      assert.ok(
+        parse.mock.calls.some((c) => c.arguments[0] === "{x"),
+        "the spy sees parses",
+      );
+    } finally {
+      parse.mock.restore();
+    }
   });
 
   it("a free path is checked on the members the write would create", async () => {

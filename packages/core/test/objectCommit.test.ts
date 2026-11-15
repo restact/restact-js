@@ -1,4 +1,4 @@
-// ADR 0013 dispatch D2, section 7: when a write lands. Writes to the verb's own object wait in the frame's buffer and
+// ADR 0013 section 7: when a write lands. Writes to the verb's own object wait in the frame's buffer and
 // commit once, decided again on a fresh read, only if the verb returns successfully; a write to another object commits
 // at the call; a lost race is decided again and the third loss is `conflict`. Stub tests first, then the real,
 // vendored js_runner.wasm on the Node pool and in process (a trap, a loop and a heap bomb leave the store unchanged
@@ -16,6 +16,7 @@ import {
   fail,
   json,
   losing,
+  moving,
   NONE,
   objectRig,
   refusal,
@@ -273,6 +274,41 @@ describe("a lost race is decided again, and the third loss is conflict (section 
     });
   }
 
+  const sent = [
+    ["a reader who may no longer write", NO_WRITE, "forbidden"],
+    ["a principal who may no longer read either", HIDDEN, "not-found"],
+  ] as const;
+  for (const [name, policy, want] of sent) {
+    it(`a foreign setAt sends the version its decision read: ${name} gets ${want}, the new policy stays`, async () => {
+      const r = objectRig({ objects: moving("/x/y", policy) });
+      await seed(r.inner, "/x/y", { owner: "carol", policy: OPEN, members: { n: 1 } });
+      r.use((o) => refusal(() => o.setAt?.("x/y", "n", json("2"))));
+      await put(r, "z:v");
+      assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, want);
+      const o = await r.inner.getObject("/x/y");
+      assert.deepEqual(o?.members, { n: 1 });
+      assert.deepEqual(o?.policy, policy);
+    });
+
+    it(`the bound commit sends the version its decision read: ${name} gets ${want}, the new policy stays`, async () => {
+      const r = objectRig({ objects: moving("/a/b", policy) });
+      await seed(r.inner, "/a/b", { owner: "carol", policy: OPEN, members: { n: 1 } });
+      r.use(async (o) => {
+        await o.set?.("n", json("2"));
+        return "done";
+      });
+      await put(r, "a/b:v");
+      await verbProblem(
+        await r.call("POST", "/a/b:v", { as: "bob", body: "x" }),
+        want === "forbidden" ? 403 : 404,
+        want,
+      );
+      const o = await r.inner.getObject("/a/b");
+      assert.deepEqual(o?.members, { n: 1 });
+      assert.deepEqual(o?.policy, policy);
+    });
+  }
+
   it("at the commit: two lost writes then success; three are 409 conflict with the output dropped", async () => {
     const r2 = objectRig({ objects: losing(2) });
     await seed(r2.inner, "/a/b", { members: { n: 1 } });
@@ -338,6 +374,23 @@ describe("a composed child's write (section 7)", () => {
     await put(r, "c/d:v", { src: "child" });
     await put(r, "p/q:v", { src: "parent", query: calls("c/d:v") });
     assert.equal((await run(r, "p/q:v", "bob")).out, "forbidden");
+    assert.deepEqual(await members(r, "/c/d"), { n: 1 });
+  });
+
+  it("a child that returns after the tree's deadline commits nothing and reaches the parent as a timeout", async () => {
+    const r = objectRig();
+    await seed(r.inner, "/c/d", { members: { n: 1 } });
+    r.use(async (o, c) => {
+      if (c.source === "child") {
+        await o.set?.("n", json("7"));
+        await new Promise((res) => setTimeout(res, c.opts.deadlineMs + 20));
+        return "kid";
+      }
+      return (await refusal(() => invoke(c))).code;
+    });
+    await put(r, "c/d:v", { src: "child" });
+    await put(r, "p/q:v", { src: "parent", query: calls("c/d:v") });
+    assert.equal((await run(r, "p/q:v")).out, "timeout");
     assert.deepEqual(await members(r, "/c/d"), { n: 1 });
   });
 });
@@ -487,6 +540,25 @@ describe("object writes on the Node pool", () => {
     assert.deepEqual([res.status, res.out], [200, ["kid", 7]]);
     assert.deepEqual(await members(r, "/c/d"), { n: 7 });
   });
+
+  it("a child's commit refusal reaches the parent as a refusal: the grandchild grew the child's object past the cap after the child's set fit", async () => {
+    const r = rig({ runner: p as never, maxObjectBytes: 2000 });
+    await put(r, "e/f:v", {
+      src: verb(`obj.setAt('/c/d', 'big', '${"x".repeat(1500)}'); return 'g'`),
+    });
+    await put(r, "c/d:v", {
+      src: verb(`obj.set('n', '${"y".repeat(600)}'); compose('e/f:v', ''); return 'kid'`),
+      query: calls("e/f:v"),
+    });
+    await put(r, "p/q:v", {
+      src: verb("try { return compose('c/d:v', ''); } catch (e) { return e.message; }"),
+      query: calls("c/d:v"),
+    });
+    const res = await run(r, "p/q:v");
+    assert.equal(res.status, 200);
+    assert.ok(String(res.out).includes(CODE("object-too-large")), String(res.out));
+    assert.deepEqual(Object.keys((await members(r, "/c/d")) ?? {}), ["big"]);
+  });
 });
 
 describe("object writes in process", () => {
@@ -498,7 +570,7 @@ describe("object writes in process", () => {
   writes("in process", () => runner, "for (;;) Date.now()", false);
 
   it("on a store that is not sync a write returns unsupported-feature the verb can catch, and stores nothing", async () => {
-    // Guard, green today: the runner's own refusal until the core supplies the import on a sync store only.
+    // Writes are supplied on a sync store only; elsewhere the runner's own refusal answers.
     const r = rig({ runner: runner as never, objects: asyncStore });
     await put(r, "a/b:v", {
       src: verb(

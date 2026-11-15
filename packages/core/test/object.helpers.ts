@@ -125,6 +125,39 @@ export const losing =
     };
   };
 
+// Moves `path` to `policy` once, between the decision's reads and the write, then lets the write through with
+// whatever version it was given. A write that sends the version its decision read is refused as a lost race and
+// decided again (against the new policy); one that fetched a fresh version would overwrite it. The move happens
+// at the first putObject, or earlier at a getObject beyond the one that reads the members at the access version.
+export const moving =
+  (path: string, policy: Record<string, unknown>) =>
+  (i: ObjectStore): ObjectStore => {
+    let moved = false;
+    let reads = 0;
+    const move = () => {
+      if (moved) return;
+      moved = true;
+      const o = i.getObject(path) as Stored;
+      const { version, ...rest } = o;
+      i.putObject?.(path, { ...rest, policy }, version);
+    };
+    return {
+      ...i,
+      getAccess: (p) => {
+        reads = 0;
+        return (i.getAccess ?? i.getObject).call(i, p);
+      },
+      getObject: (p) => {
+        if (p === path && ++reads > 1) move();
+        return i.getObject(p);
+      },
+      putObject: (p, next, v) => {
+        if (p === path) move();
+        return i.putObject?.(p, next, v) ?? false;
+      },
+    };
+  };
+
 // The object as it is stored, rewritten with `over` (a policy change, growth) at its current version.
 export async function rewrite(
   s: ObjectStore,

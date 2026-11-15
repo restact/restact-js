@@ -1,6 +1,15 @@
 import { isHttpVerb } from "./frame.ts";
 import { jcs, parseJson } from "./json.ts";
-import { after, decide, FAIL, guard, membersAt, readAccess, refuseAnon } from "./objects.ts";
+import {
+  ATTEMPTS,
+  after,
+  decide,
+  FAIL,
+  guard,
+  membersAt,
+  readAccess,
+  refuseAnon,
+} from "./objects.ts";
 import { problem } from "./problem.ts";
 import type { Settled } from "./settle.ts";
 import type { Json, MaybePromise, Principal, VerbRecord } from "./types.ts";
@@ -31,7 +40,6 @@ const SAY = {
   unavailable: [503, "the object store is unavailable"],
 } as const;
 type Code = keyof typeof SAY;
-const ATTEMPTS = 3;
 
 // The `object` import of one frame (ADR 0013), and the commit of its bound-path writes. One implementation: it awaits
 // only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like compose's, so the frame
@@ -77,12 +85,13 @@ export function objectImport(
     at: string,
     add: ReadonlyMap<string, Json>,
     hold: boolean,
+    big = false,
     tries = 0,
   ): MaybePromise<void> => {
     const key = `/${at}`;
     const again = () => {
       if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
-      return go(at, add, hold, tries + 1);
+      return go(at, add, hold, big, tries + 1);
     };
     return after(readAccess(ctx, key), (acc) => {
       if (acc === FAIL) throw refuse("unavailable");
@@ -93,6 +102,7 @@ export function objectImport(
       return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
         if (stored === FAIL) throw refuse("unavailable");
         if (stored === null) return again();
+        if (big) throw refuse("object-too-large");
         const next: Record<string, Json> = { ...stored };
         for (const [k, v] of at === bound ? [...buffer, ...add] : add) {
           Object.defineProperty(next, k, {
@@ -133,16 +143,22 @@ export function objectImport(
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");
     const v = value as { tag?: unknown; val?: unknown } | null;
+    // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: skip the parse (it would stall
+    // the shared loop) and answer object-too-large at step 13, after authority.
+    const big =
+      typeof v?.val === "string" && (v.val.length > ctx.maxBytes || name.length > ctx.maxBytes);
     const parsed =
       typeof v?.val !== "string"
         ? undefined
         : v.tag === "text"
           ? v.val
           : v.tag === "json"
-            ? parseJson(v.val)
+            ? big
+              ? ""
+              : parseJson(v.val)
             : undefined;
     if (parsed === undefined || parsed === null) throw refuse("invalid-input");
-    return go(at, new Map([[name, parsed]]), at === bound);
+    return go(at, new Map([[name, parsed]]), at === bound, big);
   };
 
   // The bound path's buffer, decided again on a fresh read; a refusal is the frame's answer.
@@ -152,7 +168,8 @@ export function objectImport(
       await go(bound, new Map(), false);
     } catch (e) {
       const code = (e as { code?: unknown }).code;
-      const c: Code = typeof code === "string" && code in SAY ? (code as Code) : "unavailable";
+      const c: Code =
+        typeof code === "string" && Object.hasOwn(SAY, code) ? (code as Code) : "unavailable";
       return problem(SAY[c][0], c, {}, { detail: SAY[c][1] });
     }
     return undefined;

@@ -200,13 +200,6 @@ Any other parameter, `calls` elsewhere included, is `400`. The four HTTP paramet
 `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path`, and `get` and `getAt`
 where they are supplied, return none (shown as `grants: { "object": "deny" }`).
 
-A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set` and `setAt`. Every call is decided for the
-caller's principal by the data plane's policy, so a verb never exceeds what the caller could do with `GET` and `PUT`. A
-verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer that `get` reads back and that commits as one
-conditional write, decided again, when the verb returns successfully; a `setAt` of another path commits at the call. A
-write refused returns a catchable `forbidden`, `not-found`, `invalid-input`, `object-too-large`, `conflict` (the third lost
-race) or `unavailable`; a function's write is `forbidden-side-effect`, and an HTTP verb's or a read-only store's is
-`unsupported-feature`. The writes are supplied on the pool and, in process, on a store marked `sync`.
 `fuel`, a `requires` token the core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is
 the memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces`
 must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until
@@ -215,6 +208,14 @@ accessor or a lifecycle hook
 (`get`, `list`, `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid
 UTF-8 is `400`; source over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the
 verb `x` on `a`, in paths and in `verb=`.
+
+A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set` and `setAt`. Every call is decided for the
+caller's principal by the data plane's policy, so a verb never exceeds what the caller could do with `GET` and `PUT`. A
+verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer that `get` reads back and that commits as one
+conditional write, decided again, when the verb returns successfully; a `setAt` of another path commits at the call. A
+write refused returns a catchable `forbidden`, `unauthorized`, `not-found`, `invalid-input`, `object-too-large`, `conflict` (the third lost
+race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, and an HTTP verb's or a read-only store's is
+`unsupported-feature`. The writes are supplied on the pool and, in process, on a store marked `sync`.
 
 ### Composition
 

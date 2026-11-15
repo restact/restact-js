@@ -117,6 +117,10 @@ for `remove`:
 14. The write: into the frame's buffer for the bound path, else `putObject(path, next, version or null)`. `false` is a
     lost race, back to step 7, and the third is `conflict`. A throw is `unavailable`.
 
+A value or a name longer than `maxObjectBytes` UTF-16 units is never parsed, since a UTF-16 length never exceeds the
+UTF-8 byte count and it can never fit: it carries to step 13 as `object-too-large`, after authority, like the data
+plane's raw-body cap before parse.
+
 Steps 1 to 6 call no store. Authority comes before every check on stored state (l.968-974).
 
 ### 7. Commit

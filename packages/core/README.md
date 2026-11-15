@@ -224,7 +224,8 @@ value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until the wasm runn
 JavaScript in a charset other than UTF-8, are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid UTF-8 is `400`; source
 over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths
-and in `verb=`.
+and in `verb=`. `verb=` is form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x`
+name the same verb on the object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%2B`.
 
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what

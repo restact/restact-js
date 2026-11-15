@@ -217,6 +217,19 @@ describe("Content-Disposition (H§http-headers, l.463-472)", () => {
       "attachment; filename*=UTF-8''%C3%A9.txt",
     );
   });
+  // N13: an empty name is dropped, as restactd does, until stackumi/restact answers.
+  t("drops an empty file name and falls back to the other one, or to none", () => {
+    assert.equal(ok(cd('attachment; filename=""')).value, "attachment");
+    assert.equal(ok(cd("attachment; filename*=UTF-8''")).value, "attachment");
+    assert.equal(
+      ok(cd(`attachment; filename="a.txt"; filename*=UTF-8''`)).value,
+      'attachment; filename="a.txt"',
+    );
+    assert.equal(
+      ok(cd(`attachment; filename=""; filename*=UTF-8''%C3%A9.txt`)).value,
+      "attachment; filename*=UTF-8''%C3%A9.txt",
+    );
+  });
   t("keeps a plain space in a file name", () => {
     assert.equal(ok(cd('attachment; filename="a b.txt"')).value, 'attachment; filename="a b.txt"');
   });

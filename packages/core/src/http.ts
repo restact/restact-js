@@ -177,21 +177,20 @@ function contentDisposition(value: string, f: string): Checked<string> {
       star = u;
     } else return bad("only filename and filename* are allowed");
   }
-  const name = star ?? plain;
-  if (name === undefined) return ok(type);
   // restact#134: Cc, Cf, Cn, Co, Zl, Zp, and every Zs but U+0020, so a name cannot hide or reorder what it shows.
   // Both names are checked, though only one is sent.
   const refused = (n: string | undefined) =>
     n !== undefined &&
-    (n === "" ||
-      bytes(n) > 255 ||
-      /[/\\"%\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zl}\p{Zp}]|[^\P{Zs} ]/u.test(n));
+    (bytes(n) > 255 || /[/\\"%\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zl}\p{Zp}]|[^\P{Zs} ]/u.test(n));
   if (refused(star) || refused(plain)) {
     return bad(
-      'file name is empty, over 255 bytes, or holds / \\ " %, ' +
+      'file name is over 255 bytes, or holds / \\ " %, ' +
         "a control or format character, or a space other than U+0020",
     );
   }
+  // N13: an empty name is dropped, as restactd does, until stackumi/restact answers whether to refuse it.
+  const name = star || plain || undefined;
+  if (name === undefined) return ok(type);
   return ok(
     /^[\x20-\x7e]+$/.test(name)
       ? `${type}; filename="${name}"`

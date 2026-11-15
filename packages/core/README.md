@@ -413,16 +413,17 @@ setter answers `500` `invalid-verb-response` even when the verb catches the thro
 `invalid-verb-response` or `signature-invalid` itself is `422` `invalid-input`.
 
 The response rules are in `src/http.ts`: baseline statuses per kind (`302` from a function and `303` from an action,
-each only under a redirect grant), `Location`, `Content-Disposition` (a file name is refused when it is empty, over 255
-bytes or holds `/ \ " %`, a Cc, Cf, Cn, Co, Zl or Zp character, or a Zs character other than U+0020), `Cache-Control`
-(functions only, `no-store` and `must-revalidate`) and `Content-Language` as the only fields, a content type matching a
-declared type, and 8192 bytes of fields. A refusal is `500` `invalid-verb-response` whose detail names the rule and
-never repeats the value. The verb's fields go out with `nosniff` and the `Content-Security-Policy`. A function's answer
-carries `Cache-Control: private, no-cache` (a directive the verb set is appended) and `Vary` at every status the verb
-sets and on the `304`, and an entity tag on a `200`; the core's own `412` is `Cache-Control: private`. An action's
-answer is `Cache-Control: no-store`. A status of 400 or more is the verb's own answer, body included. A composed call
-and `core.invoke` see no request fields; an HTTP verb composes functions only, and as a child its `4xx` reaches the
-parent as the matching code (`the verb answered NNN`). `core.invoke` returns `status` on `ok: true` for an HTTP verb.
+each only under a redirect grant), `Location`, `Content-Disposition` (an empty file name is dropped, pending
+stackumi/restact#149; a file name is refused when it is over 255 bytes or holds `/ \ " %`, a Cc, Cf, Cn, Co, Zl or Zp
+character, or a Zs character other than U+0020), `Cache-Control` (functions only, `no-store` and `must-revalidate`) and
+`Content-Language` as the only fields, a content type matching a declared type, and 8192 bytes of fields. A refusal is
+`500` `invalid-verb-response` whose detail names the rule and never repeats the value. The verb's fields go out with
+`nosniff` and the `Content-Security-Policy`. A function's answer carries `Cache-Control: private, no-cache` (a directive
+the verb set is appended) and `Vary` at every status the verb sets and on the `304`, and an entity tag on a `200`; the
+core's own `412` is `Cache-Control: private`. An action's answer is `Cache-Control: no-store`. A status of 400 or more
+is the verb's own answer, body included. A composed call and `core.invoke` see no request fields; an HTTP verb composes
+functions only, and as a child its `4xx` reaches the parent as the matching code (`the verb answered NNN`).
+`core.invoke` returns `status` on `ok: true` for an HTTP verb.
 
 CORS stays the host's. A host that exposes response fields to cross-origin scripts through
 `Access-Control-Expose-Headers` should expose `Content-Disposition` and `Location`, and must not vary the list by verb

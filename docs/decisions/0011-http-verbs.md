@@ -243,9 +243,10 @@ Fields:
   again on the values the server will send.
 - `Content-Disposition` is parsed into `inline` or `attachment` and an optional file name from `filename` (token or
   quoted string) or `filename*` (RFC 8187, `UTF-8` only; it wins when both are present). Any other or repeated parameter
-  is refused, and so is a decoded name that is empty, over 255 bytes of UTF-8 or holding `/`, `\`, `"`, `%`, a character
-  of category Cc, Cf, Cn, Co, Zl or Zp, or a Zs character other than U+0020 (restact#134). The server sends its own
-  build: the type, then `; filename="<name>"` when the name is printable ASCII, or `;
+  is refused, and so is a decoded name over 255 bytes of UTF-8 or holding `/`, `\`, `"`, `%`, a character of category
+  Cc, Cf, Cn, Co, Zl or Zp, or a Zs character other than U+0020 (restact#134). Both names are checked. An empty name is
+  dropped: the server sends `filename*` when it is non-empty, else `filename`, else no file name (N13). The server sends
+  its own build: the type, then `; filename="<name>"` when the name is printable ASCII, or `;
   filename*=UTF-8''<percent-encoded>` otherwise.
 - `Cache-Control` from a function only: a comma-separated list of `no-store` and `must-revalidate`, case-insensitive.
   The refusal's detail names the two directives.
@@ -485,7 +486,7 @@ Revisit when an import that writes arrives
 
 ## Rulings
 
-All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14.
+All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14, N13 on 2026-11-15.
 
 - N5: `verb-http-handler` is off unless the host passes `httpVerbs` to `createCore`. Turning it on lets every deployer
   redirect within the origin, offer downloads under any file name and read the ceiling's fields, and the host chooses
@@ -503,6 +504,8 @@ All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14.
   is `422` `invalid-input`, not `500` `invalid-verb-response`, because protocol §errors has a refused capability call
   raise its refusal's code in the tree (stackumi/restact#142). `header()` of an undeclared name is the same, so uncaught
   it answers `422` `invalid-input` with its detail.
+- N13 (Nathan, 2026-11-15): an empty `Content-Disposition` file name is dropped, as restactd does, until
+  stackumi/restact#149 answers whether the draft refuses or drops it.
 
 ## Amendment, 2026-11-15
 

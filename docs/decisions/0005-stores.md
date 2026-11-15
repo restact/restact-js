@@ -1,6 +1,7 @@
 # 0005. Stores
 
-Status: Accepted, 2026-11-10.
+Status: Accepted, 2026-11-10. Amended 2026-11-15 for uploaded components (ADR 0015): the hash check moves into the
+runner, and the re-pin path is decided.
 
 ## Context
 
@@ -62,8 +63,9 @@ interface VerbStore {
 type VerbRecord = VerbHeader & {
   lang: string;
   code: Uint8Array; // JavaScript source, or the uploaded component for application/wasm
-  artifactSha256?: string; // application/wasm only
-  runnerPin?: string; // application/wasm only
+  componentSha256?: string; // application/wasm only: the cache key's first half, computed at deploy
+  artifactSha256?: string; // application/wasm only: from the VALIDATE envelope
+  runnerPin?: string; // application/wasm only: sha256 of the pair's SHA256SUMS
 };
 
 interface ArtifactStore {
@@ -205,7 +207,7 @@ What runs where:
 
 Composition is advertised only on the Node pool for now (ADR 0007: the in-process driver cannot end a running invocation
 at the tree deadline). Once it can, it is advertised in process only when the VerbStore and the ObjectStore are both
-`sync`. Where it is not advertised, discovery omits the token, a deploy that carries `calls` is refused `400`
+`sync`, and the ArtifactStore too where wasm verbs are served (ADR 0015 section 7). Where it is not advertised, discovery omits the token, a deploy that carries `calls` is refused `400`
 (`invalid-input`) naming it, and one whose `requires` names `composition` is refused `501` (`unsupported-feature`)
 (ADR 0007). The ObjectStore is in the condition because a composed child's object imports, once the Objects draft's
 `object-data-access` arrives, run inside the same synchronous call; advertising composition and then withdrawing it
@@ -219,19 +221,24 @@ Uploaded components:
   `GET …:verb/code` serves (§languages).
 - At deploy, the compiler build checks the component's imports and refuses a disallowed one with `403`
   (`disallowed-import`, §capabilities), and bytes that are not a component with `400`
-  (`invalid-component`). It returns the artifact. The core records the artifact's SHA-256 as
-  `artifactSha256` and the pin of the runner build it was compiled for as `runnerPin`, in the VerbRecord.
+  (`invalid-component`). It returns an envelope holding the artifact, its SHA-256 and the component's import list.
+  The core records the SHA-256 the envelope carries as `artifactSha256`, never one it computed, and as `runnerPin`
+  the sha256 of the release's `SHA256SUMS` for the pair, which fixes the compiler build, the runner build and
+  `wasm-runner.json` at once. It records the component's own SHA-256 as `componentSha256`.
 - The artifact is a cache, kept in the ArtifactStore under a key made of the component's SHA-256 and the
-  runner pin. Losing an entry costs a recompile from the component, never a wrong result. A missing entry is
-  recompiled and put back.
-- The cache and the hash check depend on deterministic compilation: a recompile after a miss must produce the
-  bytes whose hash the VerbRecord holds. restactd#1262 (item 5) requires byte-identical artifacts across
-  hosts and keeps that as a test. A compiler build that breaks it fails closed here: every recompiled artifact
-  mismatches, and its verb answers `500` until it is redeployed.
-- Before every run frame the core copies the artifact bytes once into a buffer it owns, hashes that copy,
-  compares the result with `artifactSha256`, and passes the same copy to the runner, so nothing that holds the
-  store's buffer can change the bytes between the check and the run. On a mismatch nothing runs and the call
-  fails closed with `500` (`internal`).
+  runner pin. Losing an entry costs a recompile from the component, never a wrong result.
+- Re-pin (Nathan, 2026-11-15): an invocation whose record's `runnerPin` differs from the current pin, or whose
+  artifact is missing, recompiles from the stored component, puts the artifact back and rewrites `artifactSha256` and
+  `runnerPin` with a conditional write keyed on the component being unchanged. There is no migration step. A
+  VerbStore without conditional writes is not written, and its verbs recompile on every invocation until their records
+  are rewritten out of band (ADR 0015 section 6).
+- The rewrite and the cache depend on deterministic compilation: concurrent recompiles of one component must agree
+  on the bytes and the hash they write. restactd's ADR-0162 (D10) keeps byte-identical artifacts as a test. A compiler
+  build that breaks it leaves a record and the cached bytes disagreeing, and its verb answers `500` until a recompile or
+  a redeploy writes both again.
+- The run header carries the recorded `artifactSha256` as the expected hash, never a hash computed from the bytes
+  the core loaded (restactd H3). The runner hashes its own copy of the bytes before it deserializes them, on every
+  run frame. On a mismatch nothing runs and the call fails closed with `500` (`internal`), raised by the runner.
 - The ArtifactStore is shared across isolates. A per-isolate map misses on every new workerd isolate, which
   would then load the compiler build (5.2 MB, restactd#1262) on the invocation path.
 - No artifact is ever accepted from a client: `PUT …:verb/code` and `POST /v1/modules` take a component.
@@ -253,9 +260,10 @@ Uploaded components:
 - A verb: it reaches a store only through imports the core gates on the caller's policy decision, and
   resolving a child reads the VerbStore and writes nothing.
 - Whoever can write the ArtifactStore, such as another tenant of a shared KV namespace: the hash recorded in
-  the VerbStore stops a planted artifact before Wasmtime deserializes it, and the core hashes the copy it
-  passes. They can cause misses, which cost recompiles, and failed calls, but their bytes never run. The trust
-  sits in the VerbStore, which already holds every verb's code and policy.
+  the VerbStore stops a planted artifact before Wasmtime deserializes it, because the runner hashes its own copy
+  of the bytes against the hash the run header carries. They can cause misses, which cost recompiles, and failed
+  calls until a redeploy rewrites the entry, but their bytes never run. The trust sits in the VerbStore, which
+  already holds every verb's code and policy.
 - `version` never leaves the core, so a caller cannot learn a store's internal identifiers or forge a token.
 
 None of these gives a verb, a value or a caller authority beyond the caller's.
@@ -288,7 +296,9 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   recompile.
 - Cached artifacts trusted without the hash: Wasmtime would deserialize bytes chosen by anyone who can write
   the cache.
-- Hashing the store's buffer and passing it: whoever holds that buffer could change it after the check.
+- A hash check by the core before each run frame, on a copy of the store's buffer: WebCrypto's `digest` cannot
+  run in a synchronous in-process child, it costs a copy and a digest per run, and the runner's own check already
+  covers it, since the runner hashes the copy it deserializes (restactd ADR-0162 D5).
 - A per-isolate artifact cache: misses on every new workerd isolate.
 
 ## Consequences
@@ -303,19 +313,17 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - A Workers deployment on KV or D1 gets no composition until JSPI (#15). The README states the cost.
 - A composite store (#6) can declare no more consistency than its weakest mount provides, and atomic
   conditional writes only when every mount it writes through has them.
-- A wasm verb costs its component in the VerbStore, its artifact in the ArtifactStore, and a copy and a
-  SHA-256 of the artifact on every run frame.
-- The check uses WebCrypto, whose `digest` returns a promise. That works on the HTTP path and on the pool,
-  where the main thread checks the artifact before posting it, but a synchronous in-process child cannot
-  await it. #27's record decides how such a child is checked.
-- `artifactSha256` and `runnerPin` describe one runner pin. After a re-pin of the wasm runner every key
-  misses, and the recorded hash belongs to the old pin. #27's record decides how a record moves to the new
-  pin, whether on its next invocation or in a migration at the re-pin.
+- A wasm verb costs its component in the VerbStore, its artifact in the ArtifactStore, and the runner's
+  SHA-256 of the artifact on every run frame, 6 to 7 ms per MiB outside fuel (restactd's calibration), which the CPU
+  deadline covers.
+- The runner checks the hash, so a synchronous in-process child needs no synchronous SHA-256. Composing into a
+  wasm verb in process still needs a `sync` ArtifactStore (ADR 0015 section 7).
+- After a re-pin each verb's first invocation recompiles in the request and rewrites its record (Nathan,
+  2026-11-15); on a read-only VerbStore every invocation recompiles until the record is rewritten.
 
 Revisit when:
 
 - JSPI lands (#15): in-process composition, over sync or async stores alike. The pool already composes over any
   store (ADR 0010).
-- #27's record is written: the synchronous hash check and the re-pin path.
 - The core serves the Objects draft's listing or query: `children` and `query` get callers.
 - #6 builds the composite store.

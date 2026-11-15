@@ -338,6 +338,10 @@ async function runVerb(
         HARD.has(e.code) &&
         // A child's failure passed up is the verb's own outcome, not the frame's.
         !record.has(JSON.stringify([e.code, e.message]))));
+  // A trap the verb's own call recorded decides first, whatever it returned; only a passed deadline outranks it.
+  if (fr.st.trap !== undefined && !(e?.minted === true && e.code === "timeout")) {
+    return problem(500, "trap", {}, { detail: fr.st.trap });
+  }
   if (fr.st.refused !== undefined && !hard) {
     return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
   }

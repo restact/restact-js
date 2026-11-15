@@ -4,7 +4,9 @@ import type { AddressInfo } from "node:net";
 import { after, describe, it } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { bearerProvider } from "../src/bearer.ts";
-import { assertProblem, DISCOVERY, get, makeCore } from "./helpers.ts";
+import { memoryStore } from "../src/index.ts";
+import { PATH, seed } from "./dataPlane.helpers.ts";
+import { assertProblem, BASE, DISCOVERY, get, makeCore } from "./helpers.ts";
 
 const ISS = "https://issuer.example";
 const AUD = "restact";
@@ -648,5 +650,218 @@ describe("bearerProvider JWK alg and use", () => {
     const { publicKey } = await generateKeyPair("RS256", { extractable: true });
     const jwk = { ...(await exportJWK(publicKey)), use: "enc" };
     await refusesConstruction({ ...base, algorithms: ["RS256"], key: jwk }, /use is not sig/);
+  });
+});
+
+// #105: claims.roles/groups/scopes map an identity provider's claim names onto the principal.
+describe("bearerProvider claim mapping", () => {
+  const withClaims = (claims: object) => bearerProvider({ ...opts, claims } as never);
+  const principalOf = async (p: ReturnType<typeof withClaims>, c: Claims) => {
+    const out = await auth(p as never)(withAuth(`Bearer ${await mint(c)}`));
+    assert.ok("principal" in out, "must authenticate");
+    return out.principal;
+  };
+  const lists = (p: {
+    roles: readonly string[];
+    groups: readonly string[];
+    scopes: readonly string[];
+  }) => [p.roles, p.groups, p.scopes];
+  const inv = async (p: ReturnType<typeof withClaims>, c: Claims) =>
+    refused(withAuth(`Bearer ${await mint(c)}`), INVALID, p as never);
+
+  describe("construction", () => {
+    const bad: [string, unknown][] = [
+      ["a string", "roles"],
+      ["null", null],
+      ["an array", []],
+      ["a number", 1],
+      ["an unknown key (typo)", { role: "r" }],
+      ["an empty string", { roles: "" }],
+      ["an empty array", { groups: [] }],
+      ["an empty segment", { scopes: ["a", ""] }],
+      ["a non-string segment", { roles: ["a", 1] }],
+      ["a non-string non-array path", { roles: 5 }],
+    ];
+    for (const [what, claims] of bad) {
+      it(`refuses claims as ${what}`, () => {
+        assert.throws(() => bearerProvider({ ...opts, claims } as never), /bearerProvider: /);
+      });
+    }
+    it("accepts every key with a string or array path", () => {
+      assert.doesNotThrow(() =>
+        withClaims({ roles: ["realm_access", "roles"], groups: "cognito:groups", scopes: "scp" }),
+      );
+    });
+  });
+
+  it("omitted claims keeps roles, groups and scope", async () => {
+    const p = await principalOf(bearerProvider(opts), {
+      roles: ["a"],
+      groups: ["g"],
+      scope: "x y",
+    });
+    assert.deepEqual(lists(p), [["a"], ["g"], ["x", "y"]]);
+  });
+
+  it("reads Keycloak roles from realm_access.roles", async () => {
+    const p = await principalOf(withClaims({ roles: ["realm_access", "roles"] }), {
+      realm_access: { roles: ["admin", "dev"] },
+    });
+    assert.deepEqual(p.roles, ["admin", "dev"]);
+  });
+
+  it("reads Cognito groups from the colon-named claim", async () => {
+    const p = await principalOf(withClaims({ groups: "cognito:groups" }), {
+      "cognito:groups": ["eng"],
+    });
+    assert.deepEqual(p.groups, ["eng"]);
+  });
+
+  describe("a string path is one claim name, never split on dots", () => {
+    const name = "https://example.com/roles";
+    it("reads an Auth0 URL claim", async () => {
+      const p = await principalOf(withClaims({ roles: name }), { [name]: ["admin"] });
+      assert.deepEqual(p.roles, ["admin"]);
+    });
+    it("does not match a nested token that a split would reach", async () => {
+      const p = await principalOf(withClaims({ roles: name }), {
+        https: { "//example": { com: { "/roles": ["admin"] } } },
+        "https://example": { "com/roles": ["admin"] },
+      });
+      assert.deepEqual(p.roles, []);
+    });
+    it("a dotted string is not a nested path", async () => {
+      const p = await principalOf(withClaims({ roles: "realm_access.roles" }), {
+        realm_access: { roles: ["admin"] },
+      });
+      assert.deepEqual(p.roles, []);
+    });
+  });
+
+  it("scopes: Entra scp string is split on spaces", async () => {
+    const p = await principalOf(withClaims({ scopes: "scp" }), { scp: "read  write" });
+    assert.deepEqual(p.scopes, ["read", "write"]);
+  });
+  it("scopes: Okta scp array is taken as is, empties dropped", async () => {
+    const p = await principalOf(withClaims({ scopes: "scp" }), { scp: ["read", "", "write"] });
+    assert.deepEqual(p.scopes, ["read", "write"]);
+  });
+  it("scopes: a nested path takes an array too", async () => {
+    const p = await principalOf(withClaims({ scopes: ["a", "scp"] }), { a: { scp: ["r"] } });
+    assert.deepEqual(p.scopes, ["r"]);
+  });
+
+  it("the default scope claim stays string-only: an array is 401", async () => {
+    await inv(withClaims({ roles: "r" }), { scope: ["read"] });
+    await inv(bearerProvider(opts), { scope: ["read"] });
+  });
+
+  describe("a mapped claim of the wrong form is 401", () => {
+    const wrong: [string, object, Claims][] = [
+      ["roles a string", { roles: "r" }, { r: "admin" }],
+      ["roles an object", { roles: "r" }, { r: { a: 1 } }],
+      ["roles with a non-string", { roles: "r" }, { r: ["a", 1] }],
+      ["groups a string", { groups: "g" }, { g: "eng" }],
+      ["groups with a non-string", { groups: "g" }, { g: [null] }],
+      ["scopes a number", { scopes: "s" }, { s: 1 }],
+      ["scopes an object", { scopes: "s" }, { s: { a: 1 } }],
+      ["scopes with a non-string", { scopes: "s" }, { s: ["a", 2] }],
+      ["nested roles a string", { roles: ["a", "r"] }, { a: { r: "admin" } }],
+    ];
+    for (const [name, claims, token] of wrong) {
+      it(name, () => inv(withClaims(claims), token));
+    }
+  });
+
+  describe("an intermediate step that is not an object is 401", () => {
+    const mid: [string, unknown][] = [
+      ["a string", "x"],
+      ["a number", 1],
+      ["an array", ["roles"]],
+      ["null", null],
+    ];
+    for (const [name, v] of mid) {
+      it(name, () => inv(withClaims({ roles: ["a", "roles"] }), { a: v }));
+    }
+  });
+
+  it("a missing path at any depth is empty and still authenticates", async () => {
+    const p = await principalOf(
+      withClaims({ roles: ["realm_access", "roles"], groups: ["x", "y", "z"], scopes: "scp" }),
+      { realm_access: {}, x: { y: {} } },
+    );
+    assert.deepEqual(lists(p), [[], [], []]);
+    assert.equal(p.sub, "alice");
+  });
+
+  describe("prototype paths are absent, never read", () => {
+    const paths: [string, string[]][] = [
+      ["constructor.name", ["constructor", "name"]],
+      ["__proto__.x", ["__proto__", "x"]],
+      ["toString.length", ["toString", "length"]],
+    ];
+    for (const [name, path] of paths) {
+      it(name, async () => {
+        const p = await principalOf(withClaims({ roles: path, scopes: path }), {});
+        assert.deepEqual(lists(p), [[], [], []]);
+      });
+    }
+    it("a top-level inherited name is absent", async () => {
+      const p = await principalOf(withClaims({ roles: "constructor" }), {});
+      assert.deepEqual(p.roles, []);
+    });
+  });
+
+  it("a mapping replaces the default: a malformed top-level roles is ignored", async () => {
+    const p = await principalOf(withClaims({ roles: ["realm_access", "roles"] }), {
+      roles: "not-an-array",
+      realm_access: { roles: ["admin"] },
+    });
+    assert.deepEqual(p.roles, ["admin"]);
+  });
+  it("a mapping replaces the default: a well-formed top-level roles is not read", async () => {
+    const p = await principalOf(withClaims({ roles: "r" }), { roles: ["top"] });
+    assert.deepEqual(p.roles, []);
+  });
+  it("a mapping of one key leaves the others on their defaults", async () => {
+    const p = await principalOf(withClaims({ roles: "r" }), {
+      r: ["x"],
+      groups: ["g"],
+      scope: "s",
+    });
+    assert.deepEqual(lists(p), [["x"], ["g"], ["s"]]);
+  });
+
+  it("sub and the claim: map are unchanged by a mapping", async () => {
+    const p = await principalOf(withClaims({ roles: ["a", "r"] }), {
+      a: { r: ["x"] },
+      tier: "gold",
+      scope: "s",
+    });
+    assert.equal(p.sub, "alice");
+    assert.equal(p.claims.get("tier"), "gold");
+    assert.equal(p.claims.has("a"), false);
+  });
+
+  it("through the core, a role: policy admits a Keycloak-shaped token and refuses one without the role", async () => {
+    const m = memoryStore();
+    await seed(m.objects, PATH, { owner: "zed", policy: { read: ["role:admin"] } });
+    const core = makeCore({
+      principal: withClaims({ roles: ["realm_access", "roles"] }) as never,
+      objects: m.objects,
+      verbs: m.verbs,
+      artifacts: m.artifacts,
+    });
+    const read = async (c: Claims) =>
+      core.fetch(
+        get(`${BASE}/v1${PATH}`, "localhost", {
+          headers: { authorization: `Bearer ${await mint(c)}` },
+        }),
+        {},
+        `${BASE}/v1${PATH}`,
+      );
+    assert.equal((await read({ realm_access: { roles: ["admin"] } })).status, 200);
+    // Same role under the default name must not count once roles is mapped.
+    assert.equal((await read({ roles: ["admin"] })).status, 404);
   });
 });

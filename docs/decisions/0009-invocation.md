@@ -1,7 +1,8 @@
 # 0009. Invocation
 
 Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings"). Amended
-2026-11-14 for repeated `requires` tokens (#47, section 6).
+2026-11-14 for repeated `requires` tokens (#47, section 6), and 2026-11-15 for `{id}` in verb-property writes
+(#45, section 1).
 
 ## Context
 
@@ -40,8 +41,8 @@ trusted.
   three reads on the resolved definition too). When the definition's pattern is not the request's own path, the
   answer carries `Content-Location: <base>/v1/<pattern>:<v>/<property>`, each pattern segment percent-encoded as a
   path segment (`{id}` as `%7Bid%7D`). Writes keep targeting the exact pattern (l.789-790). On the verb-property
-  plane a segment whose decoded text is `{id}` names the wildcard, however it was spelled (§grammar), so
-  `PUT …/pets/%7Bid%7D:feed/code` writes the `pets/{id}` definition.
+  plane a segment whose decoded text is `{id}` names the wildcard, however it was spelled (§grammar at
+  stackumi/restact 69adc27, stackumi/restact#141), so `PUT …/pets/%7Bid%7D:feed/code` writes `pets/{id}:feed`.
 
 ### 2. Method taxonomy and input
 

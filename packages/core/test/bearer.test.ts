@@ -670,23 +670,58 @@ describe("bearerProvider claim mapping", () => {
     refused(withAuth(`Bearer ${await mint(c)}`), INVALID, p as never);
 
   describe("construction", () => {
-    const bad: [string, unknown][] = [
-      ["a string", "roles"],
-      ["null", null],
-      ["an array", []],
-      ["a number", 1],
-      ["an unknown key (typo)", { role: "r" }],
-      ["an empty string", { roles: "" }],
-      ["an empty array", { groups: [] }],
-      ["an empty segment", { scopes: ["a", ""] }],
-      ["a non-string segment", { roles: ["a", 1] }],
-      ["a non-string non-array path", { roles: 5 }],
+    const OBJ = /claims must be an object/;
+    const bad: [string, unknown, RegExp][] = [
+      ["a string", "a string", OBJ],
+      ["null", null, OBJ],
+      ["an array", [], OBJ],
+      ["a number", 1, OBJ],
+      // A non-plain object would let inherited or exotic state steer the claim read.
+      ["a Map", new Map([["role", "r"]]), OBJ],
+      ["an object inheriting roles", Object.create({ roles: "r" }), OBJ],
+      ["a Date", new Date(), OBJ],
+      ["an unknown key (typo)", { role: "r" }, /unknown claims key role/],
+      ["an empty string", { roles: "" }, /claims\.roles must be/],
+      ["an empty array", { groups: [] }, /claims\.groups must be/],
+      ["an empty segment", { scopes: ["a", ""] }, /claims\.scopes must be/],
+      ["a non-string segment", { roles: ["a", 1] }, /claims\.roles must be/],
+      ["a non-string non-array path", { roles: 5 }, /claims\.roles must be/],
     ];
-    for (const [what, claims] of bad) {
+    for (const [what, claims, msg] of bad) {
       it(`refuses claims as ${what}`, () => {
-        assert.throws(() => bearerProvider({ ...opts, claims } as never), /bearerProvider: /);
+        assert.throws(() => bearerProvider({ ...opts, claims } as never), msg);
       });
     }
+    it("accepts a null-prototype object", async () => {
+      const claims = Object.assign(Object.create(null), { roles: "r" });
+      const p = await principalOf(withClaims(claims), { r: ["x"] });
+      assert.deepEqual(p.roles, ["x"]);
+    });
+    it("copies a path array at construction: later caller mutation is ignored", async () => {
+      const a = ["realm_access", "roles"];
+      const p = withClaims({ roles: a });
+      a[1] = "other";
+      const out = await principalOf(p, {
+        realm_access: { roles: ["admin"] },
+        realm_access_other: 1,
+      });
+      assert.deepEqual(out.roles, ["admin"]);
+    });
+    it("reads a getter once: never sees the later empty value", async () => {
+      let n = 0;
+      const claims = {
+        get roles() {
+          return n++ === 0 ? "r" : "";
+        },
+      };
+      const p = withClaims(claims);
+      const out = await principalOf(p, { r: ["x"] });
+      assert.deepEqual(out.roles, ["x"]);
+    });
+    it("treats an undefined value as absent: the default claim stays", async () => {
+      const p = await principalOf(withClaims({ roles: undefined }), { roles: ["a"] });
+      assert.deepEqual(p.roles, ["a"]);
+    });
     it("accepts every key with a string or array path", () => {
       assert.doesNotThrow(() =>
         withClaims({ roles: ["realm_access", "roles"], groups: "cognito:groups", scopes: "scp" }),
@@ -751,6 +786,10 @@ describe("bearerProvider claim mapping", () => {
     assert.deepEqual(p.scopes, ["r"]);
   });
 
+  it("scopes: 'scope' as an explicit mapping accepts an array", async () => {
+    const p = await principalOf(withClaims({ scopes: "scope" }), { scope: ["a", "b"] });
+    assert.deepEqual(p.scopes, ["a", "b"]);
+  });
   it("the default scope claim stays string-only: an array is 401", async () => {
     await inv(withClaims({ roles: "r" }), { scope: ["read"] });
     await inv(bearerProvider(opts), { scope: ["read"] });

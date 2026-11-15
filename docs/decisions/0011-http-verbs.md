@@ -58,7 +58,7 @@ the ADR 0002 process (task T0 below). No restactd issue is filed for it: restact
 Amendment line, 2026-11-14 (T0): `RUNNER_CODES` is the runner's list at `1f40d0d`, `cpu-budget`, `memory-limit`,
 `internal` and `invalid-verb-response` (`script-runtime` and `script-frame` became `internal`), and `internal` joins
 the frame's hard failures in section 4. `settle`'s minted table gains `invalid-verb-response`: `500`. N12 records the
-refusal `method()` and `header()` throw as the frame's answer.
+refusals `method()` and `header()` throw as the frame's answer.
 
 At the re-pin, `@restact/runner` changes in these places and nowhere else:
 
@@ -150,9 +150,9 @@ type HttpState = {
   view: no fields, and `GET` for a function or `POST` for an action. The view is a parameter of that one `runVerb`
   call and never shared state, so no frame reads another's.
 - `request.method()` returns the view's method in a frame of an HTTP verb. In a frame of a verb that is not an HTTP verb
-  it throws what `request.header()` throws there, as if the runner had not imported it (protocol draft §languages: a
-  capability the record withholds is denied exactly as if the runner had not imported it). The import object stays,
-  because the frame's import set is fixed (N11).
+  it throws `invalid-input` with its own detail (N11, N12), as if the runner had not imported it (protocol draft
+  §languages: a capability the record withholds is denied exactly as if the runner had not imported it). The import
+  object stays, because the frame's import set is fixed (N11).
 - `request.header(name)` matches `name` lowercase against the declared names. A declared name returns its value or
   `undefined` (none), always `undefined` in the synthetic view. Any other name throws `invalid-input` naming
   `request_headers`.
@@ -495,7 +495,8 @@ All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14.
 
 ## Spec questions
 
-Filed on stackumi/restact as #131 (Q1), #132 (Q2) and #133 (Q3).
+Filed on stackumi/restact as #131 (Q1), #132 (Q2) and #133 (Q3). N12 raised #142 (`method()` in a verb that is
+not an HTTP verb).
 
 Q1. Field lines on a server that sees combined fields. H§http-request "Values" requires refusing a non-list field on
 more than one field line, and step 4 of H§http-verify-order calls such a scheme field malformed. A server built on the

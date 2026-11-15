@@ -137,7 +137,7 @@ describe("a runaway verb ends in a structured 504 (l.1163-1165) and the host ans
     }
   });
 
-  // A pure loop in process runs to the tick cap (ADR 0003), minutes long; one that reads the clock ends at the deadline.
+  // In process a loop ends at the deadline at its next interrupt tick or clock read (ADR 0003).
   it("in process: a clock-reading loop with wall_ms=300 is 504 timeout and the next call works", async () => {
     const runner = await makeRunner();
     try {

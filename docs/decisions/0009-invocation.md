@@ -111,11 +111,12 @@ trusted.
 ### 4. Limits
 
 - Wall clock: the runner's `deadlineMs` is the verb's wall limit: `wall_ms` as declared, or 2000 ms when it is not.
-  A deploy clamps `wall_ms` to a ceiling of 30000 ms, and meta and discovery show the clamped value (l.949-951: what
-  is enforced). These are restactd's default and ceiling (`DEFAULT_MAX_VERB_WALL_MS`), and the conformance runner's
+  A deploy clamps `wall_ms` to a ceiling of 30000 ms, and meta and discovery show the clamped value (l.949-951: what is
+  enforced). These are restactd's default and ceiling (`DEFAULT_MAX_VERB_WALL_MS`), and the conformance runner's
   JavaScript fixtures declare `wall_ms=30000`. The deadline counts from the runner call; the store reads before it do
-  not (ADR 0003). The pool preempts at the deadline. In process the deadline ends a pure loop at the next interrupt tick, and workerd's
-  clock does not advance, so there the wall limit holds only at imports, clock reads and return (ADR 0003).
+  not (ADR 0003). The pool preempts at the deadline. In process the deadline ends a pure loop at the next interrupt
+  tick, and workerd's clock does not advance, so there the wall limit holds only at imports, clock reads and
+  return (ADR 0003).
 - Memory: the runner's 24 MiB QuickJS heap is the memory limit on every call (l.1158), and the runner takes no
   memory option. A deploy with `mem_mb` of 24 or more stores `maxMemoryBytes: 25165824`, clamped as `wall_ms` is. A
   `mem_mb` below 24 asks for a limit the core cannot enforce and is refused `501` (`unsupported-feature`) naming the
@@ -229,11 +230,11 @@ never tagged.
 ## Threat model
 
 - A verb controls its output bytes, its error code and message, its log lines and its CPU up to the deadline (in
-  process, the tick cap) and the 24 MiB heap. Its output is served with `nosniff`, a policy that runs no script, and
-  `attachment` for a script-capable type, so it cannot run script as the server's origin. Its codes pass `settle`: a
-  server-attested code it was not handed becomes `invalid-input` with no `WWW-Authenticate` or `Retry-After`, a
-  malformed code becomes `invalid-input`, and a message reaches only the problem's `detail`, a JSON string. It gets
-  no imports in T4, so it can reach no store and no identity.
+  process, plus one native builtin call past it) and the 24 MiB heap. Its output is served with `nosniff`, a policy that
+  runs no script, and `attachment` for a script-capable type, so it cannot run script as the server's origin. Its codes
+  pass `settle`: a server-attested code it was not handed becomes `invalid-input` with no `WWW-Authenticate` or
+  `Retry-After`, a malformed code becomes `invalid-input`, and a message reaches only the problem's `detail`, a JSON
+  string. It gets no imports in T4, so it can reach no store and no identity.
 - A deployer chooses `wall_ms` (clamped to 30 s), `mem_mb` (24 MiB or refused), `produces` (one media type, a legal
   header value) and source up to 256 KiB. It cannot raise a limit past the ceiling or choose a header the core sets.
 - A caller chooses the route, the method, the input (12 MiB, or what the URL holds), the preconditions and the

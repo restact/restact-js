@@ -3,7 +3,8 @@
 // function runs, (2) when an import returns, (3) in the WASI clock stubs (now, subscribeDuration),
 // since a `for(;;) Date.now()` loop spends host time the opcode tick cap does not count, and (4)
 // when the call returns. A miss gives `timeout` (minted). The in-process driver cannot preempt wasm,
-// so a verb that touches none of those runs on to the tick cap; that is the documented gap.
+// but the runner reads the clock at each interrupt tick, so a pure loop still ends at the deadline;
+// one native builtin call can run past it (the documented gap).
 // An import that returns a Promise gives `host-error` (minted): in process imports are synchronous.
 // compose.invoke is an embedder callback `(verb, input, {remainingMs})`: `remainingMs` is the tree's
 // remaining time, so the child's deadline is min(its own wall limit, remainingMs). A compose call
@@ -188,9 +189,9 @@ test("a pure-JS loop with no import ends in timeout near the deadline, in proces
   assert.ok(performance.now() - t0 < 2000, "ended near the deadline");
 });
 
-// Opt-in. Measured: cpu-budget after 159.9 s (Node 22.23.4, arm64, nightly-20261114). The deadline is set far past the tick cap so only the runner's own
-// interrupt could end the loop. restactd#899's RESTACT_JS_MAX_TICKS has no effect here, since stubs.ts gives the
-// guest an empty WASI environment (containment). Timeout 15 min.
+// Opt-in. Measured: cpu-budget after 159.9 s (Node 22.23.4, arm64, nightly-20261114). The deadline is set far past the
+// tick cap so only the runner's own interrupt could end the loop. restactd#899's RESTACT_JS_MAX_TICKS has no effect
+// here, since stubs.ts gives the guest an empty WASI environment (containment). Timeout 15 min.
 test("slow: while(true){} ends in cpu-budget from the runner's interrupt", {
   skip: process.env.RESTACT_SLOW !== "1" && "set RESTACT_SLOW=1",
   timeout: 15 * 60_000,

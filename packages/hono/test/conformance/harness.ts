@@ -9,7 +9,13 @@ import { createCore, memoryStore } from "../../../core/src/index.ts";
 import { createPool } from "../../../runner/src/node/index.ts";
 import { restact } from "../../src/index.ts";
 import { listen } from "../harness.ts";
-import { EXPECTED, EXPECTED_PASSES, type Expected, REQUIRED_FEATURES } from "./expected.ts";
+import {
+  EXPECTED,
+  EXPECTED_PASSES,
+  EXPECTED_SKIPS,
+  type Expected,
+  REQUIRED_FEATURES,
+} from "./expected.ts";
 
 export const ISSUER = "restact-conformance";
 export const AUDIENCE = "restact-js";
@@ -115,6 +121,7 @@ export const judge = (
   exit: Exit,
   expected: readonly Expected[] = EXPECTED,
   passes: number = EXPECTED_PASSES,
+  skips: number = EXPECTED_SKIPS,
 ): string[] => {
   const out: string[] = [];
   const count = (o: Outcome) => p.results.filter((r) => r.outcome === o).length;
@@ -153,6 +160,8 @@ export const judge = (
   // A passing check that turns into a SKIP or vanishes leaves no FAIL to catch it; more passes means the list is stale.
   if (count("PASS") !== passes)
     out.push(`${count("PASS")} checks passed, expected ${passes} (update EXPECTED_PASSES)`);
+  if (count("SKIP") !== skips)
+    out.push(`${count("SKIP")} checks skipped, expected ${skips} (update EXPECTED_SKIPS)`);
   for (const [id, outcome] of want) {
     const got = p.results.find((r) => r.id === id)?.outcome;
     if (got !== outcome)

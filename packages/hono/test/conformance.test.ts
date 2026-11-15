@@ -62,7 +62,8 @@ const run = (
   e: Expected[] = [],
 ) => {
   const p = parseOutput(text);
-  return judge(p, exit, e, p.results.filter((r) => r.outcome === "PASS").length);
+  const n = (o: string) => p.results.filter((r) => r.outcome === o).length;
+  return judge(p, exit, e, n("PASS"), n("SKIP"));
 };
 
 const b64 = (b: Uint8Array | string) =>
@@ -146,14 +147,37 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   test("18: fewer or more passes than expected is an error, so the count moves with the list", () => {
     const text = table([line("PASS", "A/1")], "1 passed, 0 failed, 0 warned, 0 skipped");
     const exit = { code: 0, signal: null };
-    assert.deepEqual(judge(parseOutput(text), exit, [], 1), []);
-    assert.match(judge(parseOutput(text), exit, [], 2).join("\n"), /1 checks passed, expected 2/);
-    assert.match(judge(parseOutput(text), exit, [], 0).join("\n"), /expected 0/);
+    assert.deepEqual(judge(parseOutput(text), exit, [], 1, 0), []);
+    assert.match(
+      judge(parseOutput(text), exit, [], 2, 0).join("\n"),
+      /1 checks passed, expected 2/,
+    );
+    assert.match(judge(parseOutput(text), exit, [], 0, 0).join("\n"), /expected 0/);
     // A pass that turned into a SKIP in the pinned run.
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
       /63 checks passed, expected 64/,
+    );
+  });
+
+  test("18b: fewer or more skips than expected is an error", () => {
+    const text = table([line("SKIP", "A/1")], "0 passed, 0 failed, 0 warned, 1 skipped");
+    const exit = { code: 0, signal: null };
+    assert.deepEqual(judge(parseOutput(text), exit, [], 0, 1), []);
+    assert.match(
+      judge(parseOutput(text), exit, [], 0, 2).join("\n"),
+      /1 checks skipped, expected 2 \(update EXPECTED_SKIPS\)/,
+    );
+    assert.match(
+      judge(parseOutput(text), exit, [], 0, 0).join("\n"),
+      /1 checks skipped, expected 0/,
+    );
+    // A SKIP that turned into a PASS in the pinned run.
+    const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
+    assert.match(
+      judge(parseOutput(passed), ok, EXPECTED).join("\n"),
+      /52 checks skipped, expected 53/,
     );
   });
 

@@ -244,6 +244,24 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
     assert.equal(res.status, 201);
   });
 
+  it("refuses a description over 4096 characters 400, names it, and deploys nothing", async () => {
+    const r = rig();
+    const query = `description=${"a".repeat(4097)}`;
+    await refused(
+      r,
+      await deploy(r, ROUTE, { as: "alice", query }),
+      400,
+      "invalid-input",
+      "description",
+    );
+  });
+
+  it("accepts a description of exactly 4096 characters", async () => {
+    const r = rig();
+    const res = await deploy(r, ROUTE, { as: "alice", query: `description=${"a".repeat(4096)}` });
+    assert.equal(res.status, 201);
+  });
+
   it("refuses fuel 501 unsupported-feature naming it, deploys nothing, and does not 400 it (restact#97)", async () => {
     const r = rig();
     // the core sets no per-verb compute limit; draft l.980

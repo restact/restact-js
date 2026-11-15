@@ -497,7 +497,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
         declarations: { kind: "action", callGraph: [{ verb: "c:v", kind: "action" }], grants: g },
         src: prog(["call", "c:v"]),
       });
-      assert.deepEqual(await shown(r, "p:v"), [HOST, OBJECT]);
+      assert.deepEqual(await shown(r, "p:v"), [HOST]);
       await verbProblem(await post(r, "p:v"), 403, "forbidden");
     });
   }

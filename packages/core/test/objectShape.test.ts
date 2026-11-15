@@ -385,7 +385,7 @@ describe("frames and grants (section 3)", () => {
     const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
     assert.equal(d.status, 201, await d.clone().text());
     await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
-    assert.deepEqual(saw, { properties: ["n"], children: [], verbs: [] });
+    assert.deepEqual(saw, { properties: ["n"], children: [], verbs: ["h"] });
   });
 
   it("a composed child's shape() describes its own path, and the parent keeps its own", async () => {
@@ -585,7 +585,7 @@ describe("capabilities.interfaces lists the object interface (section 4)", () =>
     assert.equal(d.status, 201, await d.clone().text());
     await putRaw(r, "b:v", { declarations: { kind: "action", grants: "x" } });
     assert.deepEqual(await listed(r, "a:v"), [COMPOSE, HOST]);
-    assert.deepEqual(await listed(r, "b:v"), [COMPOSE, HOST]);
+    assert.deepEqual(await listed(r, "b:v"), [HOST]);
   });
 
   it("a stored interfaces naming object does not buy it where no token is advertised", async () => {

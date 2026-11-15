@@ -41,9 +41,8 @@ trusted.
   three reads on the resolved definition too). When the definition's pattern is not the request's own path, the
   answer carries `Content-Location: <base>/v1/<pattern>:<v>/<property>`, each pattern segment percent-encoded as a
   path segment (`{id}` as `%7Bid%7D`). Writes keep targeting the exact pattern (l.789-790). On the verb-property
-  plane a segment whose decoded text is `{id}` names the wildcard, however it was spelled (§grammar at stackumi/restact 69adc27,
-  stackumi/restact#141), so
-  `PUT …/pets/%7Bid%7D:feed/code` writes `pets/{id}:feed`.
+  plane a segment whose decoded text is `{id}` names the wildcard, however it was spelled (§grammar at
+  stackumi/restact 69adc27, stackumi/restact#141), so `PUT …/pets/%7Bid%7D:feed/code` writes `pets/{id}:feed`.
 
 ### 2. Method taxonomy and input
 

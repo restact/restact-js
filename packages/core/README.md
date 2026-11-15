@@ -16,7 +16,8 @@ The core applies the request checks below, serves the object data plane, deploy 
 The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the
 version of the companion extension the document targets), `features` (`query-input` always; `data-plane`,
 `atomic-conditional`,
-`typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable; `code-management`,
+`typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable (and the four
+`object-*` tokens, under the conditions in the object-import paragraph below); `code-management`,
 `verb-reference-deployment` and `source-languages` while the VerbStore is writable; `verb-http-handler` with the
 `httpVerbs` option; nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
@@ -244,8 +245,22 @@ supplied on the pool and, in process, on a store marked `sync`; elsewhere only `
 who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals nothing
 stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
 removal is never refused for size. An HTTP verb reads and cannot write, so that no write outlives a status of `400` or
-more. `shape`, `shapeAt`, `query`, `getBytes` and `getBytesAt` are not supplied (`501`), and no `object-*` token is
-advertised. See [ADR 0013](../../docs/decisions/0013-object-imports.md).
+more. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
+
+`shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
+`properties` are the readable member names in `GET` order. `children` are the direct child paths (no leading `/`) the
+caller may read, from the ObjectStore's `children`; the core examines at most `maxShapeChildren` keys per call, readable
+or not, and lists the readable ones among them. `verbs` are the names of the verbs invokable on the object that
+discovery lists to the caller. A caller who may not read an object gets the shape of a path with none: no properties,
+the same children and verbs. An invalid path, `object=deny` and a verb with no bound path give the empty shape. A store
+failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, even where the verb catches
+it.
+
+The tokens `object-data-access`, `object-self-path`, `object-cas` and `object-remove` are advertised together when the
+ObjectStore is writable and has `children`, and the runner has `asyncImports` or both the ObjectStore and the VerbStore
+are `sync`; `shape` and `shapeAt` are supplied exactly then. Where they are, each verb's `capabilities.interfaces` lists
+`rest-act:plugin/object` unless it was deployed with `object=deny`. See [ADR
+0013](../../docs/decisions/0013-object-imports.md) and [ADR 0014](../../docs/decisions/0014-object-shape.md).
 
 ### Composition
 

@@ -89,7 +89,7 @@ export async function retrying(attempt: () => Promise<Response | null>): Promise
   return problem(409, "conflict");
 }
 
-const isThenable = (v: unknown): v is PromiseLike<unknown> =>
+export const isThenable = (v: unknown): v is PromiseLike<unknown> =>
   typeof (v as { then?: unknown } | null)?.then === "function";
 
 // Continues on a value at once and on a promise when it settles, so a `sync` store gives a synchronous import.

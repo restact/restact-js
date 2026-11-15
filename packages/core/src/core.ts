@@ -220,6 +220,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(objectsCtx.writable
       ? ["data-plane", "atomic-conditional", "typed-values", "object-policy"]
       : []),
+    // shape calls `verbs.list()` inside a synchronous import in process, so both stores must answer synchronously there.
+    ...(objectsCtx.writable &&
+    opts.objects.children &&
+    (opts.runner.asyncImports === true || (opts.objects.sync === true && opts.verbs.sync === true))
+      ? ["object-data-access", "object-self-path", "object-cas", "object-remove"]
+      : []),
     ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
     // A child must run on a worker the deadline can terminate, or a loop in one frame outlives the tree.
     ...(opts.runner.asyncImports === true && opts.runner.preempts === true ? ["composition"] : []),

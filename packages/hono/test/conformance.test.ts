@@ -44,7 +44,11 @@ const FEATURES = [
   "composition",
   "conditional-requests",
   "data-plane",
+  "object-cas",
+  "object-data-access",
   "object-policy",
+  "object-remove",
+  "object-self-path",
   "query-input",
   "source-languages",
   "typed-values",
@@ -292,7 +296,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: the required features are the ten the core advertises", () => {
+  test("8: the required features are the fourteen the core advertises", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });

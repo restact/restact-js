@@ -1,4 +1,4 @@
-import { composeWithheld, isHttpVerb, listedTo } from "./frame.ts";
+import { composeWithheld, isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
   HEAP,
@@ -101,6 +101,9 @@ const interfacesOf = (h: Head, features: readonly string[]) =>
   [
     "rest-act:plugin/host",
     ...(features.includes("composition") && !composeWithheld(h) ? ["rest-act:plugin/compose"] : []),
+    ...(features.includes("object-data-access") && !objectWithheld(h)
+      ? ["rest-act:plugin/object"]
+      : []),
     ...(isHttpVerb(h) && features.includes("verb-http-handler")
       ? ["rest-act:plugin/request", "rest-act:plugin/response"]
       : []),

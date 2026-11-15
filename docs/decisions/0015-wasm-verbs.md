@@ -1,6 +1,6 @@
 # 0015. Uploaded WebAssembly verbs
 
-Status: Proposed, 2026-11-15, for #27. Questions for the maintainers are under "Open questions".
+Status: Accepted, 2026-11-15, for #27, approved by Nathan. Open points are under "Open questions".
 
 ## Context
 
@@ -39,7 +39,7 @@ Already decided, and cited here as given:
   - The component size cap is configurable, with a lower default, and so is the pool's validate limit (section 9).
   - HTTP verbs as components wait on stackumi/restactd#1494 (section 10).
   - The fuel cap's figures are checked (section 8).
-- Section 9's memory ceiling is proposed, pending Nathan's approval of this record.
+  - The memory ceiling is 512 MiB on the pool and 32 MiB in process, configurable (section 9).
 - Four points are the coordinator's calls on review, each marked where it applies: the deploy order (section 5), the
   restated contract (section 3), the recompile's answers and queue (section 6) and the open questions list.
 
@@ -423,7 +423,7 @@ The defaults, against the calibration (restactd "Compiling ordinary code", "Size
 - `maxObjectBytes` still caps the body, so with its 1 MiB default both caps are 1 MiB until an operator raises it
   (section 5).
 
-Memory, proposed and pending Nathan's approval of this record: the header carries 32 MiB unless the verb declared
+Memory (Nathan, 2026-11-15): the header carries 32 MiB unless the verb declared
 another `mem_mb` (H13). The ceiling is 512 MiB on the pool and 32 MiB in process, on workerd, Deno, Bun and Node
 without the pool alike, configurable through `wasmVerbs.maxMemoryBytes` up to the header's 512 MiB. The "512 MiB on
 Node" of the 2026-11-11 comment and restactd#1262 sat next to "restact-js can meet H6 only on the Node pool", so it
@@ -657,18 +657,17 @@ W2 can run beside W1 once W1's vendored JSON is committed. W5 needs W3; W6 needs
 
 ## Open questions
 
-Pending a maintainer:
+Pending restactd:
 
-1. Nathan's approval of this record, which carries section 9's memory ceiling, proposed on his request.
-2. stackumi/restactd#1493: which calibration figures hold for the released compiler `a5d0a175…`. W1 waits on it.
+1. stackumi/restactd#1493: which calibration figures hold for the released compiler `a5d0a175…`. W1 waits on it.
 
 Builder settles:
 
-3. The pin hashes are in section 1. W1 checks that the downloaded asset matches them and fills
+2. The pin hashes are in section 1. W1 checks that the downloaded asset matches them and fills
    `wasm-runner.pin.json`'s `assetSha256`, `commit`, `workflowRun` and `evidence` from the release.
-4. jco 1.40.0 against the 1.41.0 the calibration used: W1 transpiles with 1.40.0, and a failure means a jco bump PR
+3. jco 1.40.0 against the 1.41.0 the calibration used: W1 transpiles with 1.40.0, and a failure means a jco bump PR
    first (ADR 0002).
-5. jco's WAT API: whether 1.40.0 exports `parse`, `componentEmbed` and `componentNew` as the Tests section assumes, and
+4. jco's WAT API: whether 1.40.0 exports `parse`, `componentEmbed` and `componentNew` as the Tests section assumes, and
    in what form. W3 settles it; if they are missing, the fixture builder uses jco's CLI, still with no new dependency.
-6. `EXPECTED_PASSES` and `EXPECTED_SKIPS`: taken from the run that turns the wasm checks green, in W7.
-7. A spare runner-build instance: kept only if the instantiate bench of ADR 0003 misses its pass mark, in W3 or W4.
+5. `EXPECTED_PASSES` and `EXPECTED_SKIPS`: taken from the run that turns the wasm checks green, in W7.
+6. A spare runner-build instance: kept only if the instantiate bench of ADR 0003 misses its pass mark, in W3 or W4.

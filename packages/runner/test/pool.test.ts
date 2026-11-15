@@ -145,12 +145,14 @@ test("pool: a pure loop is killed at the deadline, the main thread keeps ticking
   const out = child("loop");
   assert.equal(out.code, "timeout");
   assert.equal(out.minted, true);
-  assert.ok(out.ms < 5_000, `took ${out.ms} ms; it must end near the 300 ms deadline`);
+  assert.ok(out.ms < 5_000, `took ${out.ms} ms; it must end near the 1 s deadline`);
+  // A loop on the main thread allows at most one tick, after it ends, and that gap spans the whole call.
+  // A stall inside the call does not move the wall-clock deadline; the ratio allows one of up to about 0.8 s.
+  assert.ok(out.ticks >= 3, `the timer ticked ${out.ticks} times; the main thread was blocked`);
   assert.ok(
-    out.ticks >= 8,
-    `the timer ticked ${out.ticks} times in ~300 ms; the main thread was blocked`,
+    out.maxGap < out.ms * 0.8,
+    `the main thread stalled ${out.maxGap} ms of a ${out.ms} ms call`,
   );
-  assert.ok(out.maxGap < 250, `the main thread stalled ${out.maxGap} ms`);
   assert.equal(out.nextOk, true, "the worker was not replaced");
 });
 
@@ -398,7 +400,7 @@ test("pool: only WIT names the guest calls are dispatched; extra embedder keys a
 // Nothing reaches the embedder after the deadline, even when its event loop was busy past it so the
 // guest's request is only read after the deadline passed. 1 s lets spare workers build.
 const settle = () => new Promise((r) => setTimeout(r, 1000));
-const guestSpin = "var t=Date.now(); while(Date.now()-t<50){} ";
+const guestSpin = "var t=Date.now(); while(Date.now()-t<200){} ";
 
 test("pool: an import requested before the deadline but read after it is never called; the call is timeout", async () => {
   await withPool({ size: 1 }, async (p) => {
@@ -414,16 +416,23 @@ test("pool: an import requested before the deadline but read after it is never c
         imports: { object: { set: () => void called++ } },
       },
     );
-    setTimeout(() => busy(400), 30); // runs inside the timers phase, so the request waits in the queue
+    // The pool posts the job in a microtask, so this timer fires after the post and long before the guest's
+    // 200 ms spin ends. It spins in the timers phase: the request is read in the poll phase that follows,
+    // after the deadline but before the deadline timer has run.
+    let spunTo = 0;
+    setTimeout(() => {
+      busy(400);
+      spunTo = performance.now() - t0;
+    }, 1);
     const e = fail(await pending);
     await new Promise((r) => setTimeout(r, 300));
-    assert.ok(performance.now() - t0 > 400, "the spin did not run; the test proved nothing");
+    assert.ok(spunTo > 300, "the spin did not run past the deadline; the test proved nothing");
     assert.equal(e.code, "timeout");
     assert.equal(called, 0, "object.set reached the embedder after the deadline");
   });
 });
 
-test("pool: compose is not called after the tree deadline, and never with more time than is left", async () => {
+test("pool: compose is not called after the tree deadline", async () => {
   await withPool({ size: 1 }, async (p) => {
     ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
     await settle();
@@ -434,18 +443,14 @@ test("pool: compose is not called after the tree deadline, and never with more t
       imports: {
         compose: {
           invoke: (_v: string, _i: Uint8Array, c: { remainingMs: number }) => {
-            const now = performance.now();
-            // 20 ms of slack for the clock read order
-            if (c.remainingMs > t0 + 300 - now + 20) {
-              seen.push(`remainingMs ${Math.round(c.remainingMs)} at ${Math.round(now - t0)} ms`);
-            }
-            seen.push("called");
+            const at = Math.round(performance.now() - t0);
+            seen.push(`called at ${at} ms with remainingMs ${Math.round(c.remainingMs)}`);
             return bytes("");
           },
         },
       },
     });
-    setTimeout(() => busy(400), 30);
+    setTimeout(() => busy(400), 1); // as above
     const e = fail(await pending);
     assert.equal(e.code, "timeout");
     assert.deepEqual(seen, [], "compose ran after the tree deadline");

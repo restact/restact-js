@@ -46,10 +46,22 @@ export type Imports = {
     set?(name: string, value: PropertyValue): void;
     setAt?(path: string, name: string, value: PropertyValue): void;
   };
+  // ADR 0011 section 1: the HTTP view of a frame (restactd T12).
+  request?: { method?(): string; header?(name: string): string | undefined };
+  response?: {
+    setStatus?(status: number): void;
+    setHeader?(name: string, value: string): void;
+    setContentType?(value: string): void;
+  };
 };
 
 // #21: `onLog` per call; a call's lines reach only its own sink, which replaces the runner-level one.
-export type CallOpts = { deadlineMs: number; imports?: Imports; onLog?: (e: LogEntry) => void };
+export type CallOpts = {
+  deadlineMs: number;
+  imports?: Imports;
+  onLog?: (e: LogEntry) => void;
+  http?: boolean; // frame mode 0x03: `handle` is looked for and its return applied
+};
 export type Runner = {
   validate(source: string): Promise<Outcome<void>>;
   invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome<Uint8Array>>;
@@ -57,6 +69,7 @@ export type Runner = {
   // modules have loaded (after an invoke/validate that loaded them); never rejects, returns the Outcome.
   invokeSync(source: string, input: Uint8Array, opts: CallOpts): Outcome<Uint8Array>;
   readonly asyncImports: false;
+  readonly httpFrames: true;
   close(): Promise<void>;
 };
 

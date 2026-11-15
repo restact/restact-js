@@ -111,11 +111,12 @@ trusted.
 ### 4. Limits
 
 - Wall clock: the runner's `deadlineMs` is the verb's wall limit: `wall_ms` as declared, or 2000 ms when it is not.
-  A deploy clamps `wall_ms` to a ceiling of 30000 ms, and meta and discovery show the clamped value (l.949-951: what
-  is enforced). These are restactd's default and ceiling (`DEFAULT_MAX_VERB_WALL_MS`), and the conformance runner's
+  A deploy clamps `wall_ms` to a ceiling of 30000 ms, and meta and discovery show the clamped value (l.949-951: what is
+  enforced). These are restactd's default and ceiling (`DEFAULT_MAX_VERB_WALL_MS`), and the conformance runner's
   JavaScript fixtures declare `wall_ms=30000`. The deadline counts from the runner call; the store reads before it do
-  not (ADR 0003). The pool preempts at the deadline. In process a pure loop runs to the tick cap and workerd's clock
-  does not advance, so there the wall limit holds only at imports, clock reads and return (ADR 0003, unchanged).
+  not (ADR 0003). The pool preempts at the deadline. In process the deadline ends a pure loop at the next interrupt
+  tick, and workerd's clock does not advance, so there the wall limit holds only at imports, clock reads and
+  return (ADR 0003).
 - Memory: the runner's 24 MiB QuickJS heap is the memory limit on every call (l.1158), and the runner takes no
   memory option. A deploy with `mem_mb` of 24 or more stores `maxMemoryBytes: 25165824`, clamped as `wall_ms` is. A
   `mem_mb` below 24 asks for a limit the core cannot enforce and is refused `501` (`unsupported-feature`) naming the
@@ -147,7 +148,7 @@ the same function, and #19 closes with T5's forging-child test.
 | `invalid-input` (a forged runner tag, or no `invoke` function) | false    | `422` `invalid-input`                                                            |
 | `unsupported-feature` (an import T4 does not supply)           | true     | `501` `unsupported-feature`                                                      |
 | `unavailable` (closed, pool full, build failed)                | true     | `503` `unavailable`, fixed detail                                                |
-| `host-error`, `script-runtime`, `script-frame`                 | true     | `500` `internal`, fixed detail (restactd ADR-0150 D1)                            |
+| `host-error`, `internal`                                       | true     | `500` `internal`, fixed detail (restactd ADR-0150 D1)                            |
 | `payload-too-large`                                            | true     | `500` `internal`: the core capped the input, so the stored source failed the cap |
 | `syntax-error`                                                 |          | from `validate` only, never from `invoke`                                        |
 | any other minted code                                          | true     | `500` `internal`; T4 supplies no import that could hand one                      |
@@ -158,8 +159,8 @@ A code the verb returns, `minted` false, is answered by these rules, in order:
    64 bytes) is `invalid-input`, its message kept, as restactd's `guest_error` does.
 2. `verb-not-deployed`, minted or not, is `404` `not-found` (l.1233-1235).
 3. `forbidden`, `not-found`, `conflict` and `invalid-input` are the verb's: `403`, `404`, `409`, `422` (l.1704-1706).
-4. Any other code in the §errors table, and `host-error`, `script-runtime` and `script-frame`, the unregistered codes
-   restact-js uses for its own conditions, is `422` `invalid-input` with the detail
+4. Any other code in the §errors table (`internal` among them), and `host-error`, `script-runtime` and `script-frame`,
+   the unregistered codes restact-js uses for its own conditions, is `422` `invalid-input` with the detail
    `the verb returned <code>, a code only the server attests: <message>`, and none of the header fields the code's
    condition carries (l.1710-1719).
 5. Any other code is the verb's own, answered `422` with that code and its message (l.1696-1699, l.1723-1725).
@@ -229,11 +230,11 @@ never tagged.
 ## Threat model
 
 - A verb controls its output bytes, its error code and message, its log lines and its CPU up to the deadline (in
-  process, the tick cap) and the 24 MiB heap. Its output is served with `nosniff`, a policy that runs no script, and
-  `attachment` for a script-capable type, so it cannot run script as the server's origin. Its codes pass `settle`: a
-  server-attested code it was not handed becomes `invalid-input` with no `WWW-Authenticate` or `Retry-After`, a
-  malformed code becomes `invalid-input`, and a message reaches only the problem's `detail`, a JSON string. It gets
-  no imports in T4, so it can reach no store and no identity.
+  process, plus one native builtin call past it) and the 24 MiB heap. Its output is served with `nosniff`, a policy that
+  runs no script, and `attachment` for a script-capable type, so it cannot run script as the server's origin. Its codes
+  pass `settle`: a server-attested code it was not handed becomes `invalid-input` with no `WWW-Authenticate` or
+  `Retry-After`, a malformed code becomes `invalid-input`, and a message reaches only the problem's `detail`, a JSON
+  string. It gets no imports in T4, so it can reach no store and no identity.
 - A deployer chooses `wall_ms` (clamped to 30 s), `mem_mb` (24 MiB or refused), `produces` (one media type, a legal
   header value) and source up to 256 KiB. It cannot raise a limit past the ceiling or choose a header the core sets.
 - A caller chooses the route, the method, the input (12 MiB, or what the URL holds), the preconditions and the

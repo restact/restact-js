@@ -26,6 +26,12 @@ for (const d of drivers) {
     after(() => runner.close());
     const mk = () => rig({ runner });
 
+    // ADR 0011 section 1: the re-pinned runner reports the HTTP interfaces, which createCore's httpVerbs needs.
+    it("reports httpFrames, so createCore accepts httpVerbs on it", () => {
+      assert.equal((runner as { httpFrames?: boolean }).httpFrames, true);
+      rig({ runner, httpVerbs: {} });
+    });
+
     it("a JavaScript echo action answers through core.fetch", async () => {
       const r = mk();
       await put(r, "a:echo", { src: verb("return input") });
@@ -131,7 +137,7 @@ describe("a runaway verb ends in a structured 504 (l.1163-1165) and the host ans
     }
   });
 
-  // A pure loop in process runs to the tick cap (ADR 0003), minutes long; one that reads the clock ends at the deadline.
+  // In process a loop ends at the deadline at its next interrupt tick or clock read (ADR 0003).
   it("in process: a clock-reading loop with wall_ms=300 is 504 timeout and the next call works", async () => {
     const runner = await makeRunner();
     try {

@@ -12,9 +12,15 @@ export type Pool = {
   invoke(
     source: string,
     input: Uint8Array,
-    opts: { deadlineMs: number; imports?: PoolImports; onLog?: (e: LogEntry) => void },
+    opts: {
+      deadlineMs: number;
+      imports?: PoolImports;
+      onLog?: (e: LogEntry) => void;
+      http?: boolean;
+    },
   ): Promise<Outcome<Uint8Array>>;
   readonly asyncImports: true; // #20: the pool awaits promise-returning imports
+  readonly httpFrames: true;
   close(): Promise<void>;
 };
 export type PoolOpts = {

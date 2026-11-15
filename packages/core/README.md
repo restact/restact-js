@@ -158,8 +158,8 @@ an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its o
 gives each isolate its own tags; set `etagKey` there.
 
 `createCore` also logs one warning when it serves the verb store writable and the runner does not report
-`preempts: true`: an uploaded verb could then run to the tick cap. Run untrusted verbs on the Node pool
-(`createPool`), or make the verb store read-only.
+`preempts: true`: an uploaded verb could then run past the deadline inside a native builtin call. Run untrusted verbs
+on the Node pool (`createPool`), or make the verb store read-only.
 
 `maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
 

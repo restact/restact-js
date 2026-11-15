@@ -54,7 +54,14 @@ const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
 
 port0.on(
   "message",
-  async (m: { kind: string; source: string; input: Uint8Array; log: boolean; ms: number }) => {
+  async (m: {
+    kind: string;
+    source: string;
+    input: Uint8Array;
+    log: boolean;
+    ms: number;
+    http?: boolean;
+  }) => {
     if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
     let outcome: unknown;
     try {
@@ -64,6 +71,7 @@ port0.on(
               deadlineMs: m.ms,
               imports,
               onLog: m.log ? sink : undefined,
+              http: m.http,
             })
           : await runner.validate(m.source);
     } catch {

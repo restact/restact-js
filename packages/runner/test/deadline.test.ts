@@ -3,7 +3,8 @@
 // function runs, (2) when an import returns, (3) in the WASI clock stubs (now, subscribeDuration),
 // since a `for(;;) Date.now()` loop spends host time the opcode tick cap does not count, and (4)
 // when the call returns. A miss gives `timeout` (minted). The in-process driver cannot preempt wasm,
-// so a verb that touches none of those runs on to the tick cap; that is the documented gap.
+// but the runner reads the clock at each interrupt tick, so a pure loop still ends at the deadline;
+// one native builtin call can run past it (the documented gap).
 // An import that returns a Promise gives `host-error` (minted): in process imports are synchronous.
 // compose.invoke is an embedder callback `(verb, input, {remainingMs})`: `remainingMs` is the tree's
 // remaining time, so the child's deadline is min(its own wall limit, remainingMs). A compose call
@@ -176,9 +177,21 @@ test("a compose call after the tree deadline is refused timeout before it starts
   assert.equal(called, 0, "no child may start after the tree deadline");
 });
 
-// Opt-in: under jco the runner's tick cap takes minutes to trip (measured 210.3 s, Node 22.21.1,
-// Apple Silicon; restactd#818, a tight bound needs restactd#899). The deadline is far past it so
-// only the runner's own interrupt can end the loop. Timeout 15 min for slower CI hardware.
+// The runner reads the clock on every interrupt tick (restactd#1308), so a pure-JS loop ends at the deadline in
+// process. Measured 301 to 304 ms for 300 ms. The bound is generous to stay off load.
+test("a pure-JS loop with no import ends in timeout near the deadline, in process", async () => {
+  const r = await makeRunner();
+  await warm(r);
+  const t0 = performance.now();
+  const e = fail(await r.invoke(verb("while (true) {}"), bytes(""), { deadlineMs: 300 }));
+  assert.equal(e.code, "timeout");
+  assert.equal(e.minted, true);
+  assert.ok(performance.now() - t0 < 2000, "ended near the deadline");
+});
+
+// Opt-in. Measured: cpu-budget after 159.9 s (Node 22.23.4, arm64, nightly-20261114). The deadline is set far past the
+// tick cap so only the runner's own interrupt could end the loop. restactd#899's RESTACT_JS_MAX_TICKS has no effect
+// here, since stubs.ts gives the guest an empty WASI environment (containment). Timeout 15 min.
 test("slow: while(true){} ends in cpu-budget from the runner's interrupt", {
   skip: process.env.RESTACT_SLOW !== "1" && "set RESTACT_SLOW=1",
   timeout: 15 * 60_000,

@@ -146,10 +146,12 @@ The bearer provider:
   a `ClaimPath`: a string is one top-level claim name taken exactly, never split on dots (`"cognito:groups"`,
   `"https://example.com/roles"`), and an array of strings is a nested path (`["realm_access", "roles"]`)
   (Nathan, 2026-11-15). Paths walk own properties only, so `["constructor", "name"]` reads nothing. A missing
-  step is an absent claim, an empty list. An intermediate step that is present and not an object is `refuse`,
-  `401`. A mapping replaces the default name: with `roles` mapped, the top-level `roles` claim is not read or
-  validated. A mapped value takes the forms above, and a claim named through `claims.scopes` may also be an array
-  of strings (Okta `scp`); without a `scopes` mapping the `scope` claim is a string (Nathan, 2026-11-15).
+  step is an absent claim, an empty list. An intermediate step that is present and not an object, `null`
+  included, is `refuse`, `401` (Nathan, 2026-11-15). A mapping replaces the default name: with `roles` mapped, the
+  top-level `roles` claim is not read or validated. A mapped value takes the forms above, and a claim named
+  through `claims.scopes` may also be an array of strings (Okta `scp`); without a `scopes` mapping the `scope`
+  claim is a string (Nathan, 2026-11-15). Each array element is one RFC 6749 §3.3 scope-token, so an element
+  containing whitespace is `refuse`, `401` (Nathan, 2026-11-15).
   Construction throws on a `claims` that is not a plain object, an unknown key, an empty string, an empty array,
   or a segment that is not a non-empty string; an `undefined` value is absent. The `claims` map used by `claim:`
   holds top-level scalars only.

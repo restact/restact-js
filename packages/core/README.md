@@ -171,7 +171,8 @@ bearerProvider({
 
 A string names one top-level claim exactly, dots included (`"cognito:groups"`, `"https://example.com/roles"`). An array
 is a nested path. A claim named through `claims.scopes`, including `"scope"` itself, may be an array; with no `scopes`
-mapping the `scope` claim must be a string. A mapping replaces the default name, so the top-level `roles` claim is
+mapping the `scope` claim must be a string. Each array element is one scope, and an element containing whitespace
+is `401`. A mapping replaces the default name, so the top-level `roles` claim is
 ignored once `roles` is mapped. A missing claim is an empty list; a claim of the wrong form, or a path through a value
 that is not an object, is `401`. Construction throws on a `claims` that is not a plain object, an unknown key, an empty
 string, an empty array, or a segment that is not a non-empty string; a value of `undefined` is absent.

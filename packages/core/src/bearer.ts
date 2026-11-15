@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, errors, importJWK, type JWTVerifyGetKey, jwtVerify } from "jose";
+import { isPlain } from "./policy.ts";
 import type { Principal, PrincipalProvider } from "./types.ts";
 
 // A string is one top-level claim name taken exactly (dots included); an array is a nested path.
@@ -222,8 +223,7 @@ function walk(c: Record<string, unknown>, path: ClaimPath): { ok: boolean; value
     if (!Object.hasOwn(cur as object, step)) return { ok: true };
     cur = (cur as Record<string, unknown>)[step];
     const inner = i < steps.length - 1;
-    if (inner && (typeof cur !== "object" || cur === null || Array.isArray(cur)))
-      return { ok: false };
+    if (inner && !isPlain(cur)) return { ok: false };
   }
   return { ok: true, value: cur };
 }
@@ -240,8 +240,10 @@ function toPrincipal(c: Record<string, unknown>, m: Mapping): Principal | undefi
   const scope = s.value as string | string[] | undefined;
   if (roles !== undefined && !isStrings(roles)) return undefined;
   if (groups !== undefined && !isStrings(groups)) return undefined;
-  // The default scope claim is a string; only a mapped one may be an array (an Okta scp).
-  if (scope !== undefined && typeof scope !== "string" && !(m.scopes && isStrings(scope))) {
+  // The default scope claim is a string; only a mapped one may be an array (an Okta scp), and each
+  // element is one RFC 6749 scope-token, so whitespace in it is a malformed token.
+  const tokens = (v: unknown) => isStrings(v) && !v.some((x) => /\s/.test(x));
+  if (scope !== undefined && typeof scope !== "string" && !(m.scopes && tokens(scope))) {
     return undefined;
   }
   const claims = new Map<string, string>();

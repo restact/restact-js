@@ -784,6 +784,9 @@ describe("bearerProvider claim mapping", () => {
     const p = await principalOf(withClaims({ scopes: "scp" }), { scp: ["read", "", "write"] });
     assert.deepEqual(p.scopes, ["read", "write"]);
   });
+  // RFC 6749 3.3: a scope-token has no whitespace (Nathan, 2026-11-15).
+  it("scopes: an array element with whitespace is 401", () =>
+    inv(withClaims({ scopes: "scp" }), { scp: ["read write"] }));
   it("scopes: a nested path takes an array too", async () => {
     const p = await principalOf(withClaims({ scopes: ["a", "scp"] }), { a: { scp: ["r"] } });
     assert.deepEqual(p.scopes, ["r"]);

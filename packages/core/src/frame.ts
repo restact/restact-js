@@ -157,10 +157,10 @@ export function httpFrame(
     st.trap ??= "the verb is not an HTTP verb; deploy it with http=true";
     return new Error(st.trap);
   };
-  const setter = <T>(f: () => Checked<T>, use: (v: T) => void) => {
+  const setter = <T>(f: (d: NonNullable<typeof decl>) => Checked<T>, use: (v: T) => void) => {
     if (!on) throw unsupported();
     if (!decl) throw trap();
-    const r = f();
+    const r = f(decl);
     if (!r.ok) throw refuse(r.detail);
     use(r.value);
   };
@@ -224,7 +224,7 @@ export function httpFrame(
         ),
       setContentType: (t: unknown) =>
         setter(
-          () => checkContentType(t as string, decl?.produces ?? []),
+          (d) => checkContentType(t as string, d.produces),
           (v) => {
             st.contentType = v;
           },

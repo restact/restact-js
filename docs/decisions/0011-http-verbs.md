@@ -1,12 +1,13 @@
 # 0011. HTTP verbs and webhook verification
 
 Status: Accepted, 2026-11-15, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12), N11 and N12 (Nathan,
-2026-11-14). Tasks T0 to T6 are done: T0 (PR #123, pin nightly-20261114, ADR 0002), T1 and T2 (PR #77), T3 and T4
-(PR #78), T5 (PR #144) and T6 (this record, the READMEs). Accepted first 2026-11-12; amended 2026-11-14 for
-`interfaces` (#52, section 10), N11 and N12. T0 landed 2026-11-14, pin nightly-20261114 (ADR 0002).
+2026-11-14). Tasks T0 to T6 are done: T0 (PR #123, pin nightly-20261114, ADR 0002), T1 and T2 (PR #77), T3 and T4 (PR
+#78), T5 (PR #144) and T6 (this record's close: the READMEs, which also closes #140, #146 and #147). Accepted first
+2026-11-12; amended 2026-11-14 for `interfaces` (#52, section 10), N11 and N12. T0 landed 2026-11-14, pin
+nightly-20261114 (ADR 0002).
 
-Amended 2026-11-15: stackumi/restact#131 and #142 were answered (restact#135 and #145), which supersedes N6 and the
-non-HTTP part of N11 and N12. Sections 4, 5 and 11, the rulings and the tests below describe the answered state; the
+Amended 2026-11-15: stackumi/restact#131, #134 and #142 were answered (restact#135 and #145), which supersedes N6 and
+the non-HTTP part of N11 and N12. Sections 4, 5 and 11, the rulings and the tests below describe the answered state; the
 rulings keep their words and are marked. See "Amendment, 2026-11-15" before the tests.
 
 ## Context
@@ -74,7 +75,8 @@ At the re-pin, `@restact/runner` changes in these places and nowhere else:
 - `invoke` and `invokeSync` take `http?: boolean` and frame the call with `0x03` when it is `true`; the pool posts it
   to the worker. Both drivers set `readonly httpFrames = true`.
 - jco lowers a thrown `{ code, message }` to `err` only for a function with a `result` type. `method()` has none, so a
-  throw there ends the invocation. The core's `method()` throws only where the verb is not an HTTP verb (section 4).
+  throw there ends the invocation. In a core without the token the core's `method()` throws `unsupported-feature`
+  (checked first); in a verb that is not an HTTP verb it records the trap and throws a plain `Error` (section 4).
 - If the T12 runner reports a malformed `handle` return as its own tagged `invalid-verb-response`, that code joins
   `RUNNER_CODES` and `settle`'s minted table answers it `500`. The re-pin checks first that a verb returning
   `{ code: "invalid-verb-response" }` itself is not marked minted.
@@ -209,7 +211,8 @@ that sees the lines apart combines them the same way: `@hono/node-server` append
 ADR 0004's Express conversion joins `req.rawHeaders` the same way, so one request is answered alike on every runtime.
 The table of list fields (RFC 9110 and 9111: `accept`, `accept-charset`, `accept-encoding`, `accept-language`,
 `cache-control`, `content-encoding`, `content-language`, `if-match`, `if-none-match`, `pragma`, `trailer`, `vary`,
-`via`) no longer decides anything and is gone from `frame.ts`. A verb that needs the lines apart cannot have them.
+`via`) need no special handling: every field is combined the same way. A verb that needs the lines apart cannot have
+them.
 
 These checks come after authority, so a caller who may not run the verb learns nothing of the names it declared. A
 composed call and `core.invoke` read no request and run none of them.
@@ -239,10 +242,11 @@ Fields:
   is visible ASCII, space and tab. The names and values set total at most 8192 bytes, counted on the verb's values and
   again on the values the server will send.
 - `Content-Disposition` is parsed into `inline` or `attachment` and an optional file name from `filename` (token or
-  quoted string) or `filename*` (RFC 8187, `UTF-8` only; it wins when both are present). Any other or repeated
-  parameter is refused, and so is a decoded name over 255 bytes of UTF-8 or holding `/`, `\`, `"`, `%` or a control
-  character. The server sends its own build: the type, then `; filename="<name>"` when the name is printable ASCII, or
-  `; filename*=UTF-8''<percent-encoded>` otherwise.
+  quoted string) or `filename*` (RFC 8187, `UTF-8` only; it wins when both are present). Any other or repeated parameter
+  is refused, and so is a decoded name that is empty, over 255 bytes of UTF-8 or holding `/`, `\`, `"`, `%`, a character
+  of category Cc, Cf, Cn, Co, Zl or Zp, or a Zs character other than U+0020 (restact#134). The server sends its own
+  build: the type, then `; filename="<name>"` when the name is printable ASCII, or `;
+  filename*=UTF-8''<percent-encoded>` otherwise.
 - `Cache-Control` from a function only: a comma-separated list of `no-store` and `must-revalidate`, case-insensitive.
   The refusal's detail names the two directives.
 - `Content-Language`: a comma-separated list of language tags, each `alpha{1,8}` followed by `-alphanum{1,8}` parts.
@@ -448,7 +452,8 @@ Node, a Durable Object on workerd, nothing on the in-memory store.
 - Patching the wasm: ADR 0002 forbids it.
 - Exact field-line counts from the adapters that have them (Express's `rawHeaders`, `@hono/node-server`'s
   `incoming.rawHeaders`) and the `, ` rule elsewhere: one request would be answered differently by runtime, which ADR
-  0009 rejected for `GET` content, and the seam of ADR 0004 would change. Not needed, because Q1 was answered to match the Fetch combination.
+  0009 rejected for `GET` content, and the seam of ADR 0004 would change. Not needed, because Q1 was
+  answered to match the Fetch combination.
 - Accepting combined values on Fetch runtimes: rejected on 2026-11-12 as against the MUST of H§http-request, and taken
   after the spec's answer of 2026-11-15 (Amendment).
 - Resolving `Location` against the origin built from `Host`: the result would depend on a field the caller sends, and
@@ -486,23 +491,23 @@ All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14.
   redirect within the origin, offer downloads under any file name and read the ceiling's fields, and the host chooses
   that.
 - N6 (superseded 2026-11-15, see the amendment): a declared non-list field whose combined value contains `, ` counts
-  as repeated (section 5) until stackumi/restact#131 is answered: it fails closed and answers the same on every runtime, and a rare single-line value
-  is refused.
+  as repeated (section 5) until stackumi/restact#131 is answered: it fails closed and answers the same on every runtime,
+  and a rare single-line value is refused.
 - N7: `webhook-verification` is its own issue, #76 (post-release, blocked by #4). #74 keeps `verb-http-handler`.
 - N8: tasks T1 to T4 start now against a stub runner, with nothing advertised until T0 (the re-pin, #17, which must
   carry stackumi/restactd#975 task T12).
-- N11 (Nathan, 2026-11-14; the non-HTTP part superseded 2026-11-15): `request.method()` throws in a frame of a verb that is not an HTTP verb, as an absent import
-  would (section 4).
-- N12 (Nathan, 2026-11-14, two rulings; the non-HTTP part superseded 2026-11-15): a verb that is not an HTTP verb and calls `request.method()` keeps N11's
-  refusal detail, and the refusal is the frame's answer. Second ruling: that answer is `422` `invalid-input`, not `500`
-  `invalid-verb-response`, because protocol §errors has a refused capability call raise its refusal's code in the tree
-  (stackumi/restact#142). `header()` of an undeclared name is the same, so uncaught it answers `422` `invalid-input`
-  with its detail.
+- N11 (Nathan, 2026-11-14; the non-HTTP part superseded 2026-11-15): `request.method()` throws in a frame of a verb
+  that is not an HTTP verb, as an absent import would (section 4).
+- N12 (Nathan, 2026-11-14, two rulings; the non-HTTP part superseded 2026-11-15): a verb that is not an HTTP verb and
+  calls `request.method()` keeps N11's refusal detail, and the refusal is the frame's answer. Second ruling: that answer
+  is `422` `invalid-input`, not `500` `invalid-verb-response`, because protocol §errors has a refused capability call
+  raise its refusal's code in the tree (stackumi/restact#142). `header()` of an undeclared name is the same, so uncaught
+  it answers `422` `invalid-input` with its detail.
 
 ## Amendment, 2026-11-15
 
-Nathan's rulings of 2026-11-14 held until the spec answered. It answered on 2026-11-15, and the code follows it
-(restact-js #140 and #146):
+Rulings N6, N11 and N12 held until the spec answered. It answered on 2026-11-15, and the code follows it
+(restact-js #140, #146 and #147):
 
 - #131 (Q1), answered by restact#135 (H§http-request "Values"): a field sent on two lines reaches the verb combined
   with `, `, as the Fetch API combines them. No `400`, no list table. N6 is superseded.
@@ -516,6 +521,9 @@ Nathan's rulings of 2026-11-14 held until the spec answered. It answered on 2026
   deadline, an overflow) ends the invocation for result-typed imports too, because jco lowers an error to the guest's
   `err` only for a refusal that carries a payload. `{code, message}` refusals and `unsupported-feature` stay catchable
   `err`. `HostAbort` in `packages/runner/src/runner.ts` is that path.
+- #134, answered by restact#135 as well (H§http-headers): a `Content-Disposition` file name is refused when it holds
+  `/`, `\`, `"`, `%`, a character of category Cc, Cf, Cn, Co, Zl or Zp, or a Zs character other than U+0020. restact-js
+  #147 follows it in `packages/core/src/http.ts`.
 
 ## Spec questions
 
@@ -589,8 +597,8 @@ Deployment and configuration, stub:
 
 Invocation, stub:
 
-- The root reads a declared field; `header("Accept")` matches `accept`; an undeclared name is `invalid-input` ("the field is not declared in
-  `request_headers`"); an absent field is none; `method()` is `GET`, `HEAD` or `POST` as sent.
+- The root reads a declared field; `header("Accept")` matches `accept`; an undeclared name is `invalid-input` ("the
+  field is not declared in request_headers"); an absent field is none; `method()` is `GET`, `HEAD` or `POST` as sent.
 - A composed child and a `core.invoke` call of an HTTP verb see no fields and `GET` or `POST` by kind.
 - `X-GitHub-Event` sent on two lines reaches the verb as `a, b`, as does `Accept`; a value with byte 0x01 or 0xE9 is
   `400` and the runner is not called.
@@ -672,8 +680,8 @@ ts-engineer makes them pass; code-reviewer reviews against this record and the d
   "Composition". Depends on T3.
 - T5. Black box through Hono on the real runner. Tests first: "Black box". Depends on T0, T3 and T4. Done when the
   group passes on Node 22 and 24.
-- T6. Docs (docs-keeper): the core and runner READMEs (the option, the ceiling, the CORS note, the combined-value rule), this
-  record to Accepted with the rulings, the Express note on #67. Depends on T5.
+- T6. Docs (docs-keeper): the core and runner READMEs (the option, the ceiling, the CORS note, the combined-value
+  rule), this record to Accepted with the rulings, the Express note on #67. Depends on T5.
 
 `webhook-verification`, after N7 and #4, each blocked on the one before unless stated: W1, a record for the
 `WebhookStore` seam and the verification pipeline (architect); W2, the schemes and the MAC, pure, against the registry

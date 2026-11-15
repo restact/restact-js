@@ -92,8 +92,9 @@ Nothing in the adapter is specific to them. With `httpVerbs` on the core ([HTTP 
 the adapter hands the core a `Request` whose fields come from `req.rawHeaders`, each line appended to a `Headers`, so a
 declared field sent on two lines arrives combined with `, ` and reaches the verb so (the core README has the rule). The
 response write copies the status and every field the core built (`Location`, `Content-Disposition`, `Cache-Control`,
-`Vary`, the entity tag) and the body, so a `201`, `302` or a verb's own `404` leaves as the core made it, except that `Vary` is the union of the core's fields and any
-that middleware (`cors`, for one) already set. There is no Express test with an HTTP verb; the hono black-box tests cover the core's answers.
+`Vary`, the entity tag) and the body, so a `201`, `302` or a verb's own `404` leaves as the core made it, except that
+`Vary` is the union of the core's fields and any that middleware (`cors`, for one) already set. There is no Express test
+with an HTTP verb; the hono black-box tests cover the core's answers.
 
 ## Conformance
 

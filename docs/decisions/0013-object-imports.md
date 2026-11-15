@@ -318,8 +318,8 @@ Writes:
 - stub: a policy change between the call and the return answers the frame `forbidden` or `not-found` and drops the
   output; a delete in between makes the commit create the object; growth past the cap in between is
   `object-too-large`.
-- stub: each code of section 9 returned unchanged by the verb answers its status; an unhanded `precondition-failed`
-  is `422` `invalid-input` naming it; no message holds the path or the name.
+- stub: each code of section 9 returned unchanged by the verb answers its status; an unhandled `precondition-failed`
+  is `412` `precondition-failed`; no message holds the path or the name.
 - pool: a child's `set` commits at the child's return and the parent's later `get` sees it; a child's commit refusal
   reaches the parent as a refusal.
 

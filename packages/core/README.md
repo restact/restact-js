@@ -209,14 +209,17 @@ accessor or a lifecycle hook
 UTF-8 is `400`; source over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the
 verb `x` on `a`, in paths and in `verb=`.
 
-A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set` and `setAt`. Every call is decided for
-the caller's principal by the data plane's policy, so a verb never exceeds what the caller could do with `GET` and
-`PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer that `get` reads back and that
-commits as one conditional write, decided again, when the verb returns successfully; a `setAt` of another path commits
-at the call. A write refused returns a catchable `forbidden`, `unauthorized`, `not-found`, `invalid-input`,
-`object-too-large`, `conflict` (the third lost race) or `unavailable`; a function's write is `forbidden-side-effect`, a
-write under `object=deny` is `forbidden`, and an HTTP verb's or a read-only store's is `unsupported-feature`. The writes
-are supplied on the pool and, in process, on a store marked `sync`.
+A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt` and `setAtIf`. Every call is
+decided for the caller's principal by the data plane's policy, so a verb never exceeds what the caller could do with
+`GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer that `get` reads back and
+that commits as one conditional write, decided again, when the verb returns successfully; a `setAt` of another path
+commits at the call, and `setAtIf`, a compare-and-set of one property that reads committed state and never the buffer,
+always commits at the call. A caller who may write but not read never has `expected` compared: its `setAtIf` is
+`precondition-failed` whatever `expected` is. A write refused returns a catchable `forbidden`, `unauthorized`,
+`not-found`, `invalid-input`, `precondition-failed`, `object-too-large`, `conflict` (the third lost race) or
+`unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, and an HTTP
+verb's or a read-only store's is `unsupported-feature`. The writes are supplied on the pool and, in process, on a store
+marked `sync`.
 
 ### Composition
 

@@ -27,6 +27,18 @@ function pathOf(raw: unknown): string | undefined {
     : undefined;
 }
 
+// Stored form (ADR 0013 section 8): a string byte for byte, anything else by its `jcs` form, a string never a
+// non-string, none (undefined) only an unset property. NEVER equals nothing stored.
+const NEVER = Symbol("never") as unknown as Json;
+const same = (a: Json | undefined, b: Json | undefined) =>
+  a === undefined ||
+  b === undefined ||
+  b === NEVER ||
+  typeof a === "string" ||
+  typeof b === "string"
+    ? a === b
+    : jcs(a) === jcs(b);
+
 // One sentence per code, never naming the path or the property, so a non-reader's answers equal the free path's.
 const SAY = {
   forbidden: [403, "the object call is not permitted"],
@@ -35,6 +47,7 @@ const SAY = {
   unauthorized: [401, "authentication is required to write"],
   "not-found": [404, "no such object"],
   "invalid-input": [422, "the value is malformed"],
+  "precondition-failed": [412, "the precondition failed"],
   "object-too-large": [413, "the object would be too large"],
   conflict: [409, "the object changed during the write"],
   unavailable: [503, "the object store is unavailable"],
@@ -81,17 +94,19 @@ export function objectImport(
 
   // Steps 7 to 14 of section 6 for the object at `at`: its stored members, the buffer if `at` is the bound path, and
   // `add`, written by one conditional putObject, or held in the buffer when `hold`. A lost race is decided again.
+  // `cas` is a setAtIf: it compares committed members only, so it never merges the buffer.
   const go = (
     at: string,
     add: ReadonlyMap<string, Json>,
     hold: boolean,
     big = false,
+    cas?: { name: string; expected: Json | undefined },
     tries = 0,
   ): MaybePromise<void> => {
     const key = `/${at}`;
     const again = () => {
       if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
-      return go(at, add, hold, big, tries + 1);
+      return go(at, add, hold, big, cas, tries + 1);
     };
     return after(readAccess(ctx, key), (acc) => {
       if (acc === FAIL) throw refuse("unavailable");
@@ -99,12 +114,19 @@ export function objectImport(
       if (!d) throw refuse("unavailable");
       // Authority comes before any read of stored state; a non-reader gets the answer a free path would give.
       if (acc && !d.canWrite) throw refuse(d.canRead ? "forbidden" : "not-found");
+      // A non-reader's `expected` is never compared, so a mismatch cannot reveal the stored value. Decided on this
+      // access read, before the members are read at its version.
+      if (cas && acc && !d.canRead) throw refuse("precondition-failed");
       return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
         if (stored === FAIL) throw refuse("unavailable");
         if (stored === null) return again();
+        if (cas) {
+          const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
+          if (!same(cur, cas.expected)) throw refuse("precondition-failed");
+        }
         if (big) throw refuse("object-too-large");
         const next: Record<string, Json> = { ...stored };
-        for (const [k, v] of at === bound ? [...buffer, ...add] : add) {
+        for (const [k, v] of at === bound && !cas ? [...buffer, ...add] : add) {
           Object.defineProperty(next, k, {
             value: v,
             enumerable: true,
@@ -135,30 +157,50 @@ export function objectImport(
     });
   };
 
-  // Steps 1 to 6: nothing here reaches a store.
-  const write = (at: string | undefined, name: unknown, value: unknown): MaybePromise<void> => {
-    if (denied) throw refuse("forbidden");
-    if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
-    if (isHttpVerb(rec) || !ctx.writable) throw refuse("unsupported-feature");
-    if (refuseAnon(ctx, p)) throw refuse("unauthorized");
-    if (at === undefined || !readable(name)) throw refuse("forbidden");
+  // A property value from the wire: text is a string, json is parsed. Over the cap it is never parsed (it would stall
+  // the shared loop); `big` tells the caller. undefined is malformed.
+  const parse = (value: unknown) => {
     const v = value as { tag?: unknown; val?: unknown } | null;
-    // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: skip the parse (it would stall
-    // the shared loop) and answer object-too-large at step 13, after authority.
-    const big =
-      typeof v?.val === "string" && (v.val.length > ctx.maxBytes || name.length > ctx.maxBytes);
+    const long = typeof v?.val === "string" && v.val.length > ctx.maxBytes;
     const parsed =
       typeof v?.val !== "string"
         ? undefined
         : v.tag === "text"
           ? v.val
           : v.tag === "json"
-            ? big
+            ? long
               ? ""
               : parseJson(v.val)
             : undefined;
-    if (parsed === undefined || parsed === null) throw refuse("invalid-input");
-    return go(at, new Map([[name, parsed]]), at === bound, big);
+    return { parsed: parsed === null ? undefined : parsed, long };
+  };
+
+  // Steps 1 to 6: nothing here reaches a store. `cond` is a setAtIf's `expected`, absent for the other writes.
+  const write = (
+    at: string | undefined,
+    name: unknown,
+    value: unknown,
+    cond?: { expected: unknown },
+  ): MaybePromise<void> => {
+    if (denied) throw refuse("forbidden");
+    if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
+    if (isHttpVerb(rec) || !ctx.writable) throw refuse("unsupported-feature");
+    if (refuseAnon(ctx, p)) throw refuse("unauthorized");
+    if (at === undefined || !readable(name)) throw refuse("forbidden");
+    // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: answer object-too-large at
+    // step 13, after authority.
+    const { parsed, long } = parse(value);
+    const big = long || name.length > ctx.maxBytes;
+    if (parsed === undefined) throw refuse("invalid-input");
+    let cas: { name: string; expected: Json | undefined } | undefined;
+    if (cond) {
+      // none arrives as undefined from the stub and null from the real runner
+      const e = cond.expected == null ? undefined : parse(cond.expected);
+      // An `expected` over the cap equals nothing stored, so it is a mismatch without a parse.
+      if (e && e.parsed === undefined) throw refuse("invalid-input");
+      cas = { name, expected: e ? (e.long ? NEVER : (e.parsed as Json)) : undefined };
+    }
+    return go(at, new Map([[name, parsed]]), !cas && at === bound, big, cas);
   };
 
   // The bound path's buffer, decided again on a fresh read; a refusal is the frame's answer.
@@ -184,6 +226,8 @@ export function objectImport(
           getAt: (at: unknown, name: unknown) => read(pathOf(at), name),
           set: (name: unknown, value: unknown) => write(path(), name, value),
           setAt: (at: unknown, name: unknown, value: unknown) => write(pathOf(at), name, value),
+          setAtIf: (at: unknown, name: unknown, value: unknown, expected: unknown) =>
+            write(pathOf(at), name, value, { expected }),
         }
       : { path };
   return { imports, commit };

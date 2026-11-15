@@ -93,7 +93,7 @@ export function objectImport(
   };
 
   // What the same call answers at a path holding no object (core non-reader): the answer a caller who may neither read
-  // nor write must get, so it reveals nothing. Computed from the call's own arguments on empty state, no stored read.
+  // nor write must get, so it reveals nothing. Computed from the call's arguments and the frame's buffer on empty state, no stored read.
   const freePathCode = (
     at: string,
     add: ReadonlyMap<string, Json>,

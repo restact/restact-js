@@ -168,6 +168,12 @@ describe("a non-reader without write gets the answer the same call gets at a fre
     ],
     ["setAtIf with none and a small value", (o, at) => o.setAtIf?.(at, "n", text("z")), "ok"],
     ["setAtIf with none and a long value", (o, at) => o.setAtIf?.(at, "n", long), "same"],
+    // A set expected is a mismatch before the size is looked at, at both paths.
+    [
+      "setAtIf with a set expected and a long value",
+      (o, at) => o.setAtIf?.(at, "n", long, text("x")),
+      "same",
+    ],
     [
       "setAtIf with none and a value that fits only alone",
       (o, at) => o.setAtIf?.(at, "n", wide),
@@ -210,6 +216,37 @@ describe("a non-reader without write gets the answer the same call gets at a fre
       assert.deepEqual(await members(r), { n: "x" });
     });
   }
+});
+
+describe("the free-path answer counts the frame's buffer as the free path would (core non-reader)", () => {
+  // CAP 20: `{"a":"1"}` is 9 bytes; adding "12345" under a second name makes 21, alone it is 13.
+  it("set counts the buffer, setAtIf does not: a hidden bound path answers as its free twin", async () => {
+    const r = objectRig({ maxObjectBytes: 20 });
+    const seen: Record<string, string[]> = {};
+    const go = (who: string, hide: boolean) => {
+      r.use(async (o) => {
+        const got: string[] = [];
+        await o.set?.("a", text("1"));
+        if (hide) {
+          await seed(r.inner, "/x/y", { owner: "carol", policy: HIDDEN, members: { n: "x" } });
+        }
+        got.push((await refusal(() => o.set?.("b", text("12345")))).code);
+        got.push(
+          (await refusal(() => o.setAtIf?.(hide ? "x/y" : "x/free", "c", text("12345")))).code,
+        );
+        seen[who] = got;
+        return "x";
+      });
+    };
+    await putRaw(r, "x/y:v");
+    await putRaw(r, "x/free:v");
+    go("hidden", true);
+    await run(r, "x/y:v", "bob"); // the commit may be refused; the answers above are what is pinned
+    go("free", false);
+    await run(r, "x/free:v", "carol");
+    assert.deepEqual(seen.free, ["object-too-large", "ok"]);
+    assert.deepEqual(seen.hidden, ["object-too-large", "not-found"]);
+  });
 });
 
 describe("an expected over the cap is never parsed and never matches (section 8)", () => {

@@ -60,7 +60,7 @@ is trusted.
 - At a free path a write creates the object with the caller as owner and no policy (first-writer-owns, l.961, ADR
   0005). On an existing object a principal the `write` policy admits writes whether or not it may read (l.938-939). One
   who may read and may not write gets `forbidden`. One who may do neither gets the answer the same call gets at a path
-  holding no object (core §non-reader, l.955-972): `not-found` only where that call would succeed there, else the
+  holding no object (core §non-reader, l.952-967): `not-found` only where that call would succeed there, else the
   free-path error (section 8).
 - A read the `read` policy refuses returns none, the answer for an absent property (O l.490-492, O l.502-504).
 - A function's frame reads and never writes: every write is `forbidden-side-effect` and nothing is written
@@ -109,7 +109,8 @@ for `remove`:
 6. The value and `expected` (section 4): `invalid-input`.
 7. The access read. A store failure or an unparseable policy: `unavailable`.
 8. `remove` and `removeAt` only: no object stored, as the frame sees it with its buffer applied: `not-found`.
-9. Authority (section 3): `forbidden` or `not-found`.
+9. Authority (section 3): `forbidden` or `not-found`, or, for a caller who may neither read nor write, the free-path
+   answer (section 8).
 10. `setAtIf` only: the rule of section 8.
 11. The members at the access read's version (`membersAt`). A moved version is a lost race: back to step 7.
 12. `setAtIf` only: the comparison, `precondition-failed`.
@@ -155,11 +156,12 @@ or any other bound on what the principal or its credential may read):
 - decide whether the principal may read on the state the comparison would be made against, in the same atomic step.
 
 The "`forbidden` / `not-found`" above holds only where the same call at a free path would succeed. A caller who may
-neither read nor write gets exactly what the call gets at a path holding no object (core §non-reader, l.955-972; O
-l.655-661), computed from the call's own arguments on empty state with no stored read: `precondition-failed` for a
+neither read nor write gets exactly what the call gets at a path holding no object (core §non-reader, l.952-967; O
+l.657-661), computed from the call's own arguments on empty state with no stored read: `precondition-failed` for a
 `setAtIf` whose `expected` is not none (a free path's empty state never matches it), `object-too-large` where the new
-object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), else `not-found`. Corrected to
-the draft's free-path rule (core §non-reader), 2026-11-15.
+object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), else `not-found`. The size counts
+the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling recorded under
+Rulings (Nathan, 2026-11-15), which corrects the earlier `not-found`-always reading.
 
 An `expected` whose raw text is over the cap is never parsed and never matches, even where its compact form would equal
 a stored value; that is the same raw-text cap as for values.
@@ -181,18 +183,18 @@ Each refusal is a fixed sentence per code that never names the path or the prope
 the `compose` import records its own (ADR 0010 section 5), since a refused capability call raises its code in the tree
 (l.1792-1803). One sentence per code keeps a non-reader's answer equal to the free-path answer.
 
-| Code                    | Status | Raised by                                                                                           |
-| ----------------------- | ------ | --------------------------------------------------------------------------------------------------- |
-| `forbidden`             | 403    | the grant, a path or name, a reader without `write`                                                 |
-| `forbidden-side-effect` | 403    | a write in a function's frame                                                                       |
-| `unsupported-feature`   | 501    | a write in an HTTP verb's frame or to a read-only store                                             |
-| `unauthorized`          | 401    | an anonymous write on a server with authentication configured                                       |
-| `not-found`             | 404    | a non-reader without `write` where the free-path call succeeds, a removal where no object is stored |
-| `invalid-input`         | 422    | a malformed value or `expected`                                                                     |
-| `precondition-failed`   | 412    | a `setAtIf` mismatch; any `setAtIf` by a writer who may not read; the free-path answer              |
-| `object-too-large`      | 413    | the members after the write over `maxObjectBytes`                                                   |
-| `conflict`              | 409    | a third lost race                                                                                   |
-| `unavailable`           | 503    | a store failure or an unparseable stored policy                                                     |
+| Code                    | Status | Raised by                                                        |
+| ----------------------- | ------ | ---------------------------------------------------------------- |
+| `forbidden`             | 403    | the grant, a path or name, a reader without `write`              |
+| `forbidden-side-effect` | 403    | a write in a function's frame                                    |
+| `unsupported-feature`   | 501    | a write in an HTTP verb's frame or to a read-only store          |
+| `unauthorized`          | 401    | an anonymous write on a server with authentication configured    |
+| `not-found`             | 404    | the free-path answer where that call succeeds; nothing to remove |
+| `invalid-input`         | 422    | a malformed value or `expected`                                  |
+| `precondition-failed`   | 412    | a `setAtIf` mismatch; any `setAtIf` by a writer who may not read |
+| `object-too-large`      | 413    | the members after the write over `maxObjectBytes`                |
+| `conflict`              | 409    | a third lost race                                                |
+| `unavailable`           | 503    | a store failure or an unparseable stored policy                  |
 
 ### 10. Where the changes land
 
@@ -203,13 +205,13 @@ the `compose` import records its own (ADR 0010 section 5), since a refused capab
 
 ## Threat model
 
-| Attacker controls         | Gains                                                     | Why it stays within the caller's authority                                                                                                                                                                                                                                                      |
-| ------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| a verb's code             | any path, name, value and `expected`, within its deadline | each call is decided by the data plane's function for the frame's principal; a function writes nothing; a refused non-reader gets the free-path answer of core §non-reader, never one that depends on what is stored; a writer who may not read gets `precondition-failed` from every `setAtIf` |
-| a verb, as deployer       | its kind and `object=deny`                                | a kind of `function` only removes writes; a grant only withholds                                                                                                                                                                                                                                |
-| an object value or policy | what a verb reads back                                    | a value reaches only a principal the `read` policy admits; an unparseable policy fails closed `503`, never allow                                                                                                                                                                                |
-| a request                 | the bound object, the input and the credential            | `path` returns the object the caller named; the principal comes from the provider; the anonymous principal writes nothing where authentication is configured                                                                                                                                    |
-| a concurrent writer       | races with a verb's writes                                | every write carries the version its decision read; a moved version is decided again; a `setAtIf`'s read decision, comparison and write hold at one version                                                                                                                                      |
+| Attacker controls         | Gains                                                     | Why it stays within the caller's authority                                                                                                                                                                                        |
+| ------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a verb's code             | any path, name, value and `expected`, within its deadline | each call is decided by the data plane's function for the frame's principal; a function writes nothing; a refused non-reader gets the free-path answer; a writer who may not read gets `precondition-failed` from every `setAtIf` |
+| a verb, as deployer       | its kind and `object=deny`                                | a kind of `function` only removes writes; a grant only withholds                                                                                                                                                                  |
+| an object value or policy | what a verb reads back                                    | a value reaches only a principal the `read` policy admits; an unparseable policy fails closed `503`, never allow                                                                                                                  |
+| a request                 | the bound object, the input and the credential            | `path` returns the object the caller named; the principal comes from the provider; the anonymous principal writes nothing where authentication is configured                                                                      |
+| a concurrent writer       | races with a verb's writes                                | every write carries the version its decision read; a moved version is decided again; a `setAtIf`'s read decision, comparison and write hold at one version                                                                        |
 
 A verb running for alice reads and writes what alice could through `GET` and `PUT` on the data plane, one property at
 a time, and never touches `$policy` or `$owner`. Two disclosures remain. `object-too-large` tells a principal who may
@@ -270,6 +272,8 @@ Nathan, 2026-11-14:
 - Q2. HTTP verbs read and never write in this increment.
 - Q3. The size disclosure of the threat model is accepted, and the question goes to stackumi/restact.
 - Q4. `remove` and `removeAt` ship in this increment as dispatch D4.
+- Nathan, 2026-11-15: a caller who may neither read nor write gets the free-path answer of core §non-reader (l.952-967);
+  #43's "forbidden / not-found" holds only where the free-path call would succeed.
 - #43 closes with D3. Its `final` and per-property `acl` cases move to the `data-properties` follow-up.
 
 No spec change is needed: every MUST used here fits a server without restactd's write lock or transactions.
@@ -345,7 +349,7 @@ setAtIf, #43:
   code and message for `setAtIf` match, mismatch and none, and `set` and `setAt` in and over the cap.
 - stub, #43: an `expected` whose raw text is over the cap is `precondition-failed` for a writer without read and for a
   non-reader, `forbidden` for a reader without write, and never matches for a reader with write; nothing is written.
-- stub, #43: a non-reader with an oversize value gets `precondition-failed`; a reader with a match and an oversize
+- stub, #43: a writer who may not read, with an oversize value gets `precondition-failed`; a reader with a match and an oversize
   value gets `object-too-large`, and with a mismatch `precondition-failed`.
 - stub: stored `"5"` does not match `json` `5`; stored `5` matches `json` `5.0`; stored `{"b":1,"a":2}` matches
   `json` `{"a":2,"b":1}`; stored `"x"` matches `text` `x` and `json` `"x"` (O l.514-516).

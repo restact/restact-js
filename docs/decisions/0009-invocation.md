@@ -183,8 +183,8 @@ never tagged.
 - `source-languages`, and `service.acceptedSourceLanguages: ["text/javascript"]`, whenever the VerbStore is writable,
   since only then is a language accepted on upload (l.299-301, l.1791-1792). `application/wasm` joins the list
   with #27.
-- Not advertised: `composition` (T5, the pool only, ADR 0007), `verb-not-deployed`, `caller-identity` and
-  `caller-groups` (no `identity` import), `object-data-access`, `runs-as-owner`, `verb-private-default` (the born
+- `caller-identity` and `caller-groups`, always: the `identity` import reads the frame's principal (the last section).
+- Not advertised: `composition` (T5, the pool only, ADR 0007), `verb-not-deployed`, `object-data-access`, `runs-as-owner`, `verb-private-default` (the born
   policy is the simple profile's default), `operations`, `verb-conditional-requests`, `verb-schemas`. `Idempotency-Key`
   and `Prefer: respond-async` are ignored, as l.704-705 and l.1589-1590 allow a server that does not honor them.
 - A deploy's `requires` (§deployment "Required features" at stackumi/restact 254f20b) is split on `,`, and an empty
@@ -387,7 +387,7 @@ Settlement:
 - stub: codes `Bad`, `a--b`, `-a`, an empty code and a 65-byte code are `422` `invalid-input` with the message kept.
 - stub: `out-of-stock` is `422` `out-of-stock` (l.1723-1725).
 - runner: a verb that throws is `422` `script-error` with its message.
-- runner: a verb that calls an `identity` function and returns the refusal is `501` `unsupported-feature`.
+- runner: a verb that calls `identity.invoker` or `identity.actor` and returns the refusal is `501` `unsupported-feature`.
 - stub: every problem on a bare verb path carries `restact_verb: ":v"`, the `404` for an unresolved route included
   (l.1658-1660); on a property path it is `:v/code`, `:v/meta` or `:v/policy`.
 - stub: a verb whose `produces` is `application/problem+json` has its output passed on unchanged, JSON or not, and
@@ -400,7 +400,7 @@ Features:
 
 - stub: discovery lists `query-input` always, `conditional-requests` with `data-plane`, `source-languages` with
   `code-management` and `acceptedSourceLanguages: ["text/javascript"]`, and none of `composition`,
-  `verb-not-deployed`, `caller-identity`, `runs-as-owner` or `verb-private-default` (l.699-700, l.306).
+  `verb-not-deployed`, `runs-as-owner` or `verb-private-default` (l.699-700, l.306).
 - stub: with a read-only VerbStore, neither `source-languages` nor `acceptedSourceLanguages`, and `query-input` still.
 
 Grammar:
@@ -422,3 +422,12 @@ Response:
 - stub: `GET …:v/code` carries `nosniff` and the policy (l.2022-2023).
 - runner: a JavaScript echo action and word-count function answer through `core.fetch` on `createRunner` and on the
   pool.
+
+## Identity imports (decided 2026-11-15, #100)
+
+A verb frame gets the `identity` import, built from that frame's principal (the frozen copy, ADR 0006), for the root
+verb and for every composed child. `subject` is the principal's `sub` (none when anonymous), `isAnonymous` is
+`sub === null`, `roles`, `scopes` and `groups` return copies of the principal's lists, and `claim` reads the claims
+`Map`. Both `caller-identity` and `caller-groups` are advertised unconditionally: an unconfigured server's callers are
+anonymous, and the import answers for them too. `invoker` and `actor` are unsupplied, so the runner refuses them with
+`unsupported-feature`. There is no `runs-as-owner`, so the principal is always the runs-as-caller one.

@@ -14,7 +14,7 @@ The core applies the request checks below, serves the object data plane, deploy 
 `<base>/.well-known/restact`.
 
 The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the
-version of the companion extension the document targets), `features` (`query-input` always; `data-plane`,
+version of the companion extension the document targets), `features` (`query-input`, `caller-identity` and `caller-groups` always; `data-plane`,
 `atomic-conditional`,
 `typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable; `code-management`,
 `verb-reference-deployment` and `source-languages` while the VerbStore is writable; `verb-http-handler` with the

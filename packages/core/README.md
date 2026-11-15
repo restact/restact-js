@@ -15,11 +15,11 @@ The core applies the request checks below, serves the object data plane, deploy 
 
 The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the
 version of the companion extension the document targets), `features` (`query-input`, `caller-identity` and
-`caller-groups` always; `data-plane`, `atomic-conditional`, `typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable; `code-management`,
-`verb-reference-deployment` and `source-languages` while the VerbStore is writable; `verb-http-handler` with the
-`httpVerbs` option; nothing the core refuses),
-`acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
-declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
+`caller-groups` always; `data-plane`, `atomic-conditional`, `typed-values`, `object-policy` and
+`conditional-requests` while the ObjectStore is writable; `code-management`, `verb-reference-deployment` and
+`source-languages` while the VerbStore is writable; `verb-http-handler` with the `httpVerbs` option; nothing the core
+refuses), `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the
+ObjectStore's declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
 `maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the
 caller may read or execute, or owns. Every discovery response, the anonymous one included, is `Cache-Control: private`
 and varies on `Authorization` and the provider's identity fields.
@@ -289,10 +289,10 @@ function invoke(input) {
 
 `subject()`, `isAnonymous()`, `roles()`, `scopes()`, `groups()` and `claim(name)` read the principal the request runs
 as, the same one policy checks, on every frame of a composition. `subject()` and `claim(name)` return `undefined` when
-there is none; `claim` reads one top-level scalar claim, a number or boolean as its JSON text. The lists are copies, so a
-verb cannot change the principal. `invoker()` and `actor()` are not supplied and end `501` `unsupported-feature`. A
-function that reads identity is answered `Cache-Control: private` with `Vary` naming the provider's identity fields, as
-every function is. The tokens are `caller-identity` and `caller-groups`; see
+there is none; `claim` reads one top-level scalar claim, a number or boolean as its JSON text. The lists are copies, so
+a verb cannot change the principal. `invoker()` and `actor()` are not supplied and end `501` `unsupported-feature`. A
+function that reads identity is answered `Cache-Control: private, no-cache` with `Vary` naming `Authorization` and the
+provider's identity fields, as every function is. The tokens are `caller-identity` and `caller-groups`; see
 [ADR 0009](../../docs/decisions/0009-invocation.md), "Identity imports".
 
 ### Composition

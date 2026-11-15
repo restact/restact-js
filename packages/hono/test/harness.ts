@@ -44,6 +44,7 @@ export function rig(mount: "base" | "all" = "base") {
   const real = createCore({
     basePath: BASE,
     runner: echoRunner,
+    etagKey: "k".repeat(32),
     objects: m.objects,
     verbs: m.verbs,
     artifacts: m.artifacts,

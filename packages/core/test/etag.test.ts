@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, it, mock } from "node:test";
 import { memoryStore } from "../src/index.ts";
 import { etagMaker } from "../src/json.ts";
-import { etagOf, jcs, ok, PATH, rig, seed, tagNow } from "./dataPlane.helpers.ts";
+import { etagOf, jcs, ok, PATH, type Rig, rig, seed, tagNow } from "./dataPlane.helpers.ts";
 
 // #48: the entity tag is a keyed MAC (bound to the path) over members, $owner and $policy.
 // It must move when any of them moves, and reveal nothing about owner or policy beyond that.
@@ -110,8 +110,20 @@ describe("entity tag stability", () => {
 
   it("differs between two cores with no etagKey (random key per core)", async () => {
     const shared = memoryStore().objects;
-    const a = rig({ objects: () => shared });
-    const b = rig({ objects: () => shared });
+    const warn = mock.method(console, "warn", () => {});
+    let a: Rig;
+    let b: Rig;
+    try {
+      a = rig({ noEtagKey: true, objects: () => shared });
+      b = rig({ noEtagKey: true, objects: () => shared });
+      // Asserted so a reworded warning fails here rather than leaving the capture vacuous.
+      assert.equal(
+        warn.mock.calls.filter((c) => /no etagKey/.test(String(c.arguments[0]))).length,
+        2,
+      );
+    } finally {
+      warn.mock.restore();
+    }
     await seed(shared, PATH, { owner: "alice", members, policy });
     const ta = await tagNow(a);
     assert.equal(ta, await tagNow(a), "stable within a core");
@@ -271,7 +283,7 @@ describe("entity tag key import failure", () => {
       if (n++ === 0) throw new Error("no randomness outside a request");
       return real(a);
     });
-    const r = rig();
+    const r = rig({ noEtagKey: true });
     assert.equal(rnd.mock.callCount(), 0);
     await seed(r.inner, PATH, { owner: "alice", members, policy });
     assert.equal((await r.call("GET", PATH, { as: "alice" })).status, 503);

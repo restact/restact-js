@@ -284,6 +284,7 @@ export const startServer = async (): Promise<Server> => {
   const core = createCore({
     basePath: BASE,
     runner: pool,
+    etagKey: "k".repeat(32),
     objects,
     verbs,
     artifacts,

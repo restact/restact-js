@@ -302,6 +302,7 @@ async function runVerb(
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
   const fr = httpFrame(ctx, rec, view);
+  const objects = objectImport(ctx, rec, record, route.pattern, p);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   try {
     out = await ctx.runner.invoke(source, input, {
@@ -309,7 +310,7 @@ async function runVerb(
       ...(fr.isHttp ? { http: true } : {}),
       imports: {
         compose: composeImport(ctx, rec, record, at, p, sink),
-        object: objectImport(ctx, rec, record, route.pattern, p),
+        object: objects.imports,
         ...fr.imports,
       },
       // A throwing log sink must not fail the verb.
@@ -344,6 +345,9 @@ async function runVerb(
     return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
   }
   if (out.ok) {
+    // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
+    const refusedCommit = await objects.commit();
+    if (refusedCommit) return refusedCommit;
     if (!fr.isHttp) return { rec, output: out.value };
     const h = fr.outcome(out.value.length);
     return h instanceof Response ? h : { rec, output: out.value, http: h };

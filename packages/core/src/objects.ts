@@ -4,6 +4,7 @@ import { problem } from "./problem.ts";
 import type {
   Access,
   Json,
+  MaybePromise,
   ObjectPolicy,
   ObjectStore,
   Principal,
@@ -20,7 +21,7 @@ export type ObjectsCtx = {
   etag: ReturnType<typeof etagMaker>;
 };
 
-const FAIL = Symbol("store failure");
+export const FAIL = Symbol("store failure");
 const ATTEMPTS = 3;
 export const DEFAULT_RULES = parseStored(undefined) as Rules;
 export const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
@@ -87,16 +88,30 @@ export async function retrying(attempt: () => Promise<Response | null>): Promise
   return problem(409, "conflict");
 }
 
-async function readAccess(
-  ctx: ObjectsCtx,
-  path: string,
-): Promise<Access | Stored | undefined | typeof FAIL> {
+const isThenable = (v: unknown): v is PromiseLike<unknown> =>
+  typeof (v as { then?: unknown } | null)?.then === "function";
+
+// Continues on a value at once and on a promise when it settles, so a `sync` store gives a synchronous import.
+export const after = <T, R>(v: MaybePromise<T>, f: (t: T) => MaybePromise<R>): MaybePromise<R> =>
+  isThenable(v) ? Promise.resolve(v as Promise<T>).then(f) : f(v as T);
+
+// A store call that throws or rejects is FAIL: never allow, never the non-reader answer.
+export function guard<T>(call: () => MaybePromise<T>): MaybePromise<T | typeof FAIL> {
   try {
-    return await (ctx.store.getAccess ?? ctx.store.getObject).call(ctx.store, path);
+    const v = call();
+    return isThenable(v)
+      ? Promise.resolve(v as Promise<T>).then(
+          (x) => x,
+          () => FAIL,
+        )
+      : v;
   } catch {
-    return FAIL; // never allow, never the non-reader answer
+    return FAIL;
   }
 }
+
+export const readAccess = (ctx: ObjectsCtx, path: string) =>
+  guard(() => (ctx.store.getAccess ?? ctx.store.getObject).call(ctx.store, path));
 
 export const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
 
@@ -260,20 +275,17 @@ async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
 }
 
 // The stored members at the access read's version; null when the object moved since.
-async function membersAt(
+export function membersAt(
   ctx: ObjectsCtx,
   path: string,
   acc: Access | Stored,
-): Promise<Record<string, Json> | null | typeof FAIL> {
+): MaybePromise<Record<string, Json> | null | typeof FAIL> {
   const held = (acc as Partial<Stored>).members;
   if (held) return held;
-  let o: Stored | undefined;
-  try {
-    o = await ctx.store.getObject(path);
-  } catch {
-    return FAIL;
-  }
-  return o?.version === acc.version ? o.members : null;
+  return after(
+    guard(() => ctx.store.getObject(path)),
+    (o) => (o === FAIL ? FAIL : o?.version === acc.version ? o.members : null),
+  );
 }
 
 // The current ETag when a precondition needs it; null when the object moved since the access read.

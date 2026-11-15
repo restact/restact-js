@@ -1,11 +1,10 @@
-import { jcs } from "./json.ts";
-import { decide } from "./objects.ts";
+import { isHttpVerb } from "./frame.ts";
+import { jcs, parseJson } from "./json.ts";
+import { after, decide, FAIL, guard, membersAt, readAccess, refuseAnon } from "./objects.ts";
+import { problem } from "./problem.ts";
 import type { Settled } from "./settle.ts";
-import type { Json, Principal, VerbRecord } from "./types.ts";
+import type { Json, MaybePromise, Principal, VerbRecord } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
-
-const isThenable = (v: unknown): v is PromiseLike<unknown> =>
-  typeof (v as { then?: unknown } | null)?.then === "function";
 
 // A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
 const readable = (n: unknown): n is string => typeof n === "string" && !/^[$@]/.test(n);
@@ -19,8 +18,24 @@ function pathOf(raw: unknown): string | undefined {
     : undefined;
 }
 
-// The `object` import of one frame (ADR 0013). One implementation: it awaits only a promise, so a
-// `sync` store gives a synchronous import. A store failure ends the invocation 503, recorded like compose's refusals.
+// One sentence per code, never naming the path or the property, so a non-reader's answers equal the free path's.
+const SAY = {
+  forbidden: [403, "the object call is not permitted"],
+  "forbidden-side-effect": [403, "a function may not write"],
+  "unsupported-feature": [501, "object writes are not available here"],
+  unauthorized: [401, "authentication is required to write"],
+  "not-found": [404, "no such object"],
+  "invalid-input": [422, "the value is malformed"],
+  "object-too-large": [413, "the object would be too large"],
+  conflict: [409, "the object changed during the write"],
+  unavailable: [503, "the object store is unavailable"],
+} as const;
+type Code = keyof typeof SAY;
+const ATTEMPTS = 3;
+
+// The `object` import of one frame (ADR 0013), and the commit of its bound-path writes. One implementation: it awaits
+// only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like compose's, so the frame
+// answers it when the verb lets it out.
 export function objectImport(
   ctx: VerbsCtx,
   rec: VerbRecord,
@@ -28,45 +43,131 @@ export function objectImport(
   bound: string,
   p: Principal,
 ) {
-  const down = () => {
-    const message = "the object store is unavailable";
-    record.set(JSON.stringify(["unavailable", message]), {
-      status: 503,
-      code: "unavailable",
-      detail: message,
-    });
-    return { code: "unavailable", message };
+  const refuse = (code: Code) => {
+    const [status, message] = SAY[code];
+    record.set(JSON.stringify([code, message]), { status, code, detail: message });
+    return { code, message };
   };
   const denied =
     (rec.declarations.grants as { object?: unknown } | undefined)?.object !== undefined;
   const path = () => (denied || bound === "" ? undefined : bound);
+  // The frame's writes to its own object wait here until the verb returns (section 7).
+  const buffer = new Map<string, Json>();
   const read = (at: string | undefined, name: unknown) => {
     if (denied || at === undefined || !readable(name)) return undefined;
-    const done = (o: Awaited<ReturnType<typeof ctx.store.getObject>>) => {
+    const done = (o: Awaited<ReturnType<typeof ctx.store.getObject>> | typeof FAIL) => {
+      if (o === FAIL) throw refuse("unavailable");
       const d = decide(o, p);
-      if (!d) throw down(); // an unparseable policy is never allow and never none
-      if (!o || !d.canRead || !Object.hasOwn(o.members, name)) return undefined;
-      const v = o.members[name] as Json;
+      if (!d) throw refuse("unavailable"); // an unparseable policy is never allow and never none
+      if (o && !d.canRead) return undefined;
+      const held = at === bound && buffer.has(name);
+      if (!held && !(o && Object.hasOwn(o.members, name))) return undefined;
+      const v = (held ? buffer.get(name) : o?.members[name]) as Json;
       return typeof v === "string" ? { tag: "text", val: v } : { tag: "json", val: jcs(v) };
     };
-    let o: ReturnType<typeof ctx.store.getObject>;
-    try {
-      o = ctx.store.getObject(`/${at}`);
-    } catch {
-      throw down();
-    }
-    return isThenable(o)
-      ? o.then(done, () => {
-          throw down();
-        })
-      : done(o);
+    return after(
+      guard(() => ctx.store.getObject(`/${at}`)),
+      done,
+    );
   };
+
+  // Steps 7 to 14 of section 6 for the object at `at`: its stored members, the buffer if `at` is the bound path, and
+  // `add`, written by one conditional putObject, or held in the buffer when `hold`. A lost race is decided again.
+  const go = (
+    at: string,
+    add: ReadonlyMap<string, Json>,
+    hold: boolean,
+    tries = 0,
+  ): MaybePromise<void> => {
+    const key = `/${at}`;
+    const again = () => {
+      if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
+      return go(at, add, hold, tries + 1);
+    };
+    return after(readAccess(ctx, key), (acc) => {
+      if (acc === FAIL) throw refuse("unavailable");
+      const d = decide(acc, p);
+      if (!d) throw refuse("unavailable");
+      // Authority comes before any read of stored state; a non-reader gets the answer a free path would give.
+      if (acc && !d.canWrite) throw refuse(d.canRead ? "forbidden" : "not-found");
+      return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
+        if (stored === FAIL) throw refuse("unavailable");
+        if (stored === null) return again();
+        const next: Record<string, Json> = { ...stored };
+        for (const [k, v] of at === bound ? [...buffer, ...add] : add) {
+          Object.defineProperty(next, k, {
+            value: v,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        if (new TextEncoder().encode(JSON.stringify(next)).length > ctx.maxBytes) {
+          throw refuse("object-too-large");
+        }
+        if (hold) {
+          for (const [k, v] of add) buffer.set(k, v);
+          return;
+        }
+        const body = {
+          owner: d.owner,
+          members: next,
+          ...(acc?.policy ? { policy: acc.policy } : {}),
+        };
+        return after(
+          guard(() => ctx.store.putObject?.(key, body, acc ? acc.version : null) ?? false),
+          (v) => {
+            if (v === FAIL) throw refuse("unavailable");
+            if (v === false) return again();
+          },
+        );
+      });
+    });
+  };
+
+  // Steps 1 to 6: nothing here reaches a store.
+  const write = (at: string | undefined, name: unknown, value: unknown): MaybePromise<void> => {
+    if (denied) throw refuse("forbidden");
+    if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
+    if (isHttpVerb(rec) || !ctx.writable) throw refuse("unsupported-feature");
+    if (refuseAnon(ctx, p)) throw refuse("unauthorized");
+    if (at === undefined || !readable(name)) throw refuse("forbidden");
+    const v = value as { tag?: unknown; val?: unknown } | null;
+    const parsed =
+      typeof v?.val !== "string"
+        ? undefined
+        : v.tag === "text"
+          ? v.val
+          : v.tag === "json"
+            ? parseJson(v.val)
+            : undefined;
+    if (parsed === undefined || parsed === null) throw refuse("invalid-input");
+    return go(at, new Map([[name, parsed]]), at === bound);
+  };
+
+  // The bound path's buffer, decided again on a fresh read; a refusal is the frame's answer.
+  const commit = async (): Promise<Response | undefined> => {
+    if (buffer.size === 0) return undefined;
+    try {
+      await go(bound, new Map(), false);
+    } catch (e) {
+      const code = (e as { code?: unknown }).code;
+      const c: Code = typeof code === "string" && code in SAY ? (code as Code) : "unavailable";
+      return problem(SAY[c][0], c, {}, { detail: SAY[c][1] });
+    }
+    return undefined;
+  };
+
   // On the pool the other functions run on the main thread and may await; in process only a sync store answers.
-  return ctx.runner.asyncImports === true || ctx.store.sync === true
-    ? {
-        path,
-        get: (name: unknown) => read(path(), name),
-        getAt: (at: unknown, name: unknown) => read(pathOf(at), name),
-      }
-    : { path };
+  const imports =
+    ctx.runner.asyncImports === true || ctx.store.sync === true
+      ? {
+          path,
+          get: (name: unknown) => read(path(), name),
+          getAt: (at: unknown, name: unknown) => read(pathOf(at), name),
+          set: (name: unknown, value: unknown) => write(path(), name, value),
+          setAt: (at: unknown, name: unknown, value: unknown) => write(pathOf(at), name, value),
+        }
+      : { path };
+  return { imports, commit };
 }

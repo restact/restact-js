@@ -164,7 +164,8 @@ type HttpState = {
   token covers is emitted (H§http-features).
 - The runner call carries `http: true` for an HTTP verb's frame (mode `0x03`) and nothing otherwise (mode `0x01`).
 
-At the frame's boundary the outcome is decided in this order:
+At the frame's boundary the outcome is decided in this order, after a failed object read, which outranks all of
+them (ADR 0013 section 5):
 
 1. A trap or limit failure (`trap`, `timeout`, `cpu-budget`, `memory-limit`) or a runner failure (`unavailable`,
    `host-error`, `internal`), minted: settled as ADR 0009 section 5. H§http-guest lets a trap or

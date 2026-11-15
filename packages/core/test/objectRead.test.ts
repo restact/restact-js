@@ -332,6 +332,99 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
     assert.equal(await r.inner.getObject("/c/d"), undefined, "nothing written after the lost read");
   });
 
+  // The store fails only once the verb sets `down`, so deploys and seeds still read it.
+  const flaky = () => {
+    const s = { down: false };
+    const objects = (inner: { getObject(k: string): unknown } & object) => ({
+      ...inner,
+      getObject: (k: string) =>
+        s.down ? Promise.reject(new Error("db down")) : inner.getObject(k),
+    });
+    return { s, objects: objects as never };
+  };
+  const loseRead = async (o: { get?: (n: string) => unknown }, s: { down: boolean }) => {
+    s.down = true;
+    try {
+      await o.get?.("n");
+    } catch {}
+    s.down = false;
+  };
+
+  for (const [name, end] of [
+    ["a trap", fail("script-runtime", "boom", true)],
+    ["a limit", fail("cpu-budget", "spent", true)],
+  ] as const) {
+    it(`${name} after a caught failed read is still 503`, async () => {
+      const { s, objects } = flaky();
+      const r = objectRig({ objects });
+      r.use(async (o) => {
+        await loseRead(o, s);
+        return end;
+      });
+      await put(r, "a/b:v");
+      await verbProblem(
+        await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
+        503,
+        "unavailable",
+      );
+    });
+  }
+
+  it("a refused HTTP setter after a caught failed read is still 503", async () => {
+    const { s, objects } = flaky();
+    const r = objectRig({ objects, http: true });
+    r.use(async (o, c) => {
+      await loseRead(o, s);
+      const res = (c.opts.imports as { response: { setStatus(n: number): unknown } }).response;
+      try {
+        res.setStatus(1);
+      } catch {}
+      return "x";
+    });
+    const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
+    assert.equal(d.status, 201, await d.clone().text());
+    await verbProblem(
+      await r.call("POST", "/a/b:h", { as: "alice", body: "x" }),
+      503,
+      "unavailable",
+      ":h",
+    );
+  });
+
+  it("a composed call after a caught failed read is refused, and the child never runs", async () => {
+    const { s, objects } = flaky();
+    const r = objectRig({ objects });
+    let code: unknown;
+    let childRan = false;
+    r.use(async (o, c) => {
+      if (c.source === "child") {
+        childRan = true;
+        await o.setAt?.("x/y", "n", text("from-child"));
+        return "kid";
+      }
+      await loseRead(o, s);
+      const compose = (
+        c.opts.imports as { compose: { invoke: (...a: unknown[]) => Promise<Uint8Array> } }
+      ).compose;
+      try {
+        await compose.invoke("c/d:v", new Uint8Array(), { remainingMs: c.opts.deadlineMs });
+      } catch (e) {
+        code = (e as { code?: unknown }).code;
+      }
+      return "parent";
+    });
+    await put(r, "c/d:v", { src: "child" });
+    await put(r, "p/q:v", { src: "parent", query: calls("c/d:v") });
+    await verbProblem(
+      await r.call("POST", "/p/q:v", { as: "alice", body: "x" }),
+      503,
+      "unavailable",
+    );
+    assert.equal(code, "unavailable");
+    assert.equal(childRan, false);
+    assert.equal(await r.inner.getObject("/x/y"), undefined);
+  });
+
   it("an unparseable stored policy is 503 for a non-reader too, never allow and never none", async () => {
     const r = objectRig();
     await seed(r.inner, "/a/b", { policy: { read: [42] } });

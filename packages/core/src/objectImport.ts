@@ -89,6 +89,10 @@ export function objectImport(
     readLost = true;
     return refuse("unavailable");
   };
+  // No write and no composed call follows a read that failed: the verb may be acting on what it could not read.
+  const stop = () => {
+    if (readLost) throw refuse("unavailable");
+  };
   const denied = objectWithheld(rec);
   const path = () => (denied || bound === "" ? undefined : bound);
   // The frame's writes to its own object wait here until the verb returns (section 7).
@@ -137,8 +141,7 @@ export function objectImport(
     o: Opts,
     tries = 0,
   ): MaybePromise<void> => {
-    // No write follows a read that failed: the verb may be acting on what it could not read.
-    if (readLost) throw refuse("unavailable");
+    stop();
     const { hold, big, cas, remove } = o;
     const key = `/${at}`;
     const again = () => {
@@ -392,5 +395,5 @@ export function objectImport(
   // The frame's answer once a read failed, whatever the verb did after (checked before any other outcome).
   const lostAnswer = () =>
     readLost ? problem(503, "unavailable", {}, { detail: SAY.unavailable[1] }) : undefined;
-  return { imports, commit, lostAnswer, pending: () => buffer.size > 0 };
+  return { imports, commit, lostAnswer, stop, pending: () => buffer.size > 0 };
 }

@@ -289,7 +289,7 @@ or not, and lists the readable ones among them. `verbs` are the names of the ver
 discovery lists to the caller. A caller who may not read an object gets the shape of a path with none: no properties,
 the same children and verbs. An invalid path, `object=deny` and `shape()` of a verb with no bound path give the empty
 shape. A store failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, even where
-the verb catches it.
+the verb catches it, and no later write or composed call runs.
 
 The tokens `object-data-access`, `object-self-path`, `object-cas` and `object-remove` are advertised together when the
 ObjectStore is writable and has `children`, and the runner has `asyncImports` or both the ObjectStore and the VerbStore

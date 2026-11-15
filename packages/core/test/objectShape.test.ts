@@ -553,6 +553,11 @@ describe("supply and tokens (section 4)", () => {
 
   const withheld: [string, () => ORig, string | undefined][] = [
     ["the pool over a store without children", () => objectRig({ objects: noChildren }), "get"],
+    [
+      "the pool over a store whose children is not a function",
+      () => objectRig({ objects: (i) => ({ ...noChildren(i), children: true }) as never }),
+      "get",
+    ],
     ["the pool over a read-only store", () => objectRig({ objects: readOnly }), undefined],
     [
       "in process over a store that is not sync",

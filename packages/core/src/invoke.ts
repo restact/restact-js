@@ -108,6 +108,7 @@ function composeImport(
   at: Place,
   p: Principal,
   sink: VerbLog | undefined,
+  stop: () => void,
 ) {
   const refuse = (status: number, code: string, message: string) => {
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
@@ -158,6 +159,7 @@ function composeImport(
   return {
     async invoke(target: unknown, input: unknown, call: unknown): Promise<Uint8Array> {
       const { t, key, kind } = check(target);
+      stop();
       const entry = performance.now();
       if (++admitted > MAX_FANOUT) {
         throw refuse(508, "composition-cycle", "the frame made too many composed calls");
@@ -278,7 +280,7 @@ async function runVerb(
       deadlineMs,
       ...(fr.isHttp ? { http: true } : {}),
       imports: {
-        compose: composeImport(ctx, rec, record, at, p, sink),
+        compose: composeImport(ctx, rec, record, at, p, sink, objects.stop),
         object: objects.imports,
         ...fr.imports,
       },
@@ -300,6 +302,9 @@ async function runVerb(
   const e = out.ok
     ? undefined
     : (out.error as { code?: unknown; message?: unknown; minted?: unknown } | undefined);
+  // A failed read outranks every other outcome (ADR 0013 section 5).
+  const lostRead = objects.lostAnswer();
+  if (lostRead) return lostRead;
   // ADR 0011 section 4: a trap, a limit or a runner failure outranks a refused setter; otherwise the first refusal
   // is the answer, whatever the verb returned.
   const hard =
@@ -310,8 +315,6 @@ async function runVerb(
         HARD.has(e.code) &&
         // A child's failure passed up is the verb's own outcome, not the frame's.
         !record.has(JSON.stringify([e.code, e.message]))));
-  const lostRead = objects.lostAnswer();
-  if (lostRead) return lostRead;
   if (fr.st.refused !== undefined && !hard) {
     return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
   }

@@ -1,6 +1,7 @@
 # 0013. Object imports
 
-Status: Accepted, 2026-11-14, for #101. Rulings under "Rulings" (Nathan, 2026-11-14).
+Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Rulings under "Rulings" (Nathan,
+2026-11-14 and 2026-11-15).
 
 ## Context
 
@@ -135,16 +136,16 @@ Steps 1 to 6 call no store. Authority comes before every check on stored state (
 - The commit is one `putObject` of the object as it then stands with the buffer applied, run through steps 7, 9, 11, 13
   and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed child's refusal
   reaches its parent's `compose` call. Two invocations that write one property race, and the later commit wins (O
-  l.603-605). With no object stored at commit and only removals buffered, nothing is written (O l.886-889); after a set and a
-  remove of one name on a free path the frame sees no object, so a further `remove` is `not-found`.
+  l.603-605). With no object stored at commit and only removals buffered, nothing is written (O l.886-889); after a set
+  and a remove of one name on a free path the frame sees no object, so a further `remove` is `not-found`.
 - `setAt` and `removeAt` of any other path, and every `setAtIf`, commit at the call and are not rolled back when the
   verb later fails (O l.605-609, O l.618-621). A buffered write of a property a `setAtIf` wrote commits after it and
   wins.
 - A write needs a writable store, and a writable store has `atomicConditional` (ADR 0005), so every version check and
   its write are one step. On a store whose `consistency` is `eventual` a read can be stale; a write decided on a stale
   read fails its version check and is decided again. The removal-only no-op writes nothing, so it checks no version: on
-  an eventually consistent writable store a stale absent read can drop the frame's removals. No consistency claim changes, and `atomic-invocation` is never
-  advertised, so the refusal of O l.618-621 does not arise.
+  an eventually consistent writable store a stale absent read can drop the frame's removals. No consistency claim
+  changes, and `atomic-invocation` is never advertised, so the refusal of O l.618-621 does not arise.
 
 ### 8. setAtIf and #43
 
@@ -163,8 +164,8 @@ neither read nor write gets exactly what the call gets at a path holding no obje
 l.657-661), computed from the call's own arguments on empty state with no stored read: `precondition-failed` for a
 `setAtIf` whose `expected` is not none (a free path's empty state never matches it), `object-too-large` where the new
 object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), else `not-found`. The size counts
-the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling recorded under
-Rulings (Nathan, 2026-11-15), which corrects the earlier `not-found`-always reading.
+the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling of Nathan,
+2026-11-15, under "Rulings".
 
 An `expected` whose raw text is over the cap is never parsed and never matches, even where its compact form would equal
 a stored value; that is the same raw-text cap as for values.
@@ -174,8 +175,8 @@ object under the usual creation rules.
 
 Here the only read bound is the object's `read` policy. Step 10 decides it on the access read of step 7, at version V,
 and refuses before `membersAt` runs, so the stored members are never compared for such a principal, and on a store
-with `getAccess` never read. A principal who may
-read gets its members at V (step 11), its comparison against them (step 12), and a write that carries V (step 14). A
+with `getAccess` never read. A principal who may read gets its members at V (step 11), its comparison against
+them (step 12), and a write that carries V (step 14). A
 policy change between the read and the write moves the version, so the write fails and the call is decided again from
 step 7. `expected` matches by stored form: a string byte for byte, any other value by its `jcs` form, a string never a
 non-string, and none only an unset property (O l.514-516). `setAtIf` always reads committed state, never the buffer.
@@ -202,8 +203,9 @@ the `compose` import records its own (ADR 0010 section 5), since a refused capab
 ### 10. Where the changes land
 
 - `@restact/core`: a new `objectImport.ts` beside `composeImport`, built per frame in `runVerb` with the frame's
-  refusal record, its route, its principal and the verb's kind; the commit in `runVerb`; the shared decision and the value-returning
-  store reads in `objects.ts`; `parseJson` in `json.ts`; the `object` grant in `verbs.ts`; the core README.
+  refusal record, its route, its principal and the verb's kind; the commit in `runVerb`; the shared decision and the
+  value-returning store reads in `objects.ts`; `parseJson` in `json.ts`; the `object` grant in `verbs.ts`; the core
+  README.
 - `@restact/runner`, `@restact/hono` and `@restact/express`: no change.
 
 ## Threat model
@@ -254,12 +256,12 @@ quotas govern (l.1871-1875).
 
 - A verb bound to an object reads and writes it with the caller's authority on the pool, and in process on a `sync`
   store. Discovery does not say so until `shape` lands (Q1).
-- Every frame now carries an `object` import, so the test that pins an HTTP frame's imports to `compose`, `request`
-  and `response` (ADR 0011 section 8) gains `object`, whose writes refuse there.
+- Every frame carries an `object` import, so the test that pins an HTTP frame's imports lists `compose`, `object`,
+  `request` and `response` (ADR 0011 section 8); its writes refuse there.
 - The data-plane `put` and `get` call the shared decision; their behaviour does not change, and `dataPlane`,
   `dataPlaneOrder` and `nonReader` tests stay green unchanged.
 - #43's cases for a `final` property and a member `acl` cannot be built without `data-properties`; they move to the
-  record that adds it. The comment on #43 confirmed that `setAtIf` answers `unsupported-feature` before this change.
+  record that adds it.
 - A path holding a brace can be written through `set` when it is the bound path, and never named by a verb (#45).
 - On the pool, a write at the call can land in the store after its frame timed out; at the `conditional` level that is
   the outcome of a write followed by a trap. A composed child's commit that starts before the tree deadline can also
@@ -275,9 +277,12 @@ Nathan, 2026-11-14:
 - Q2. HTTP verbs read and never write in this increment.
 - Q3. The size disclosure of the threat model is accepted, and the question goes to stackumi/restact.
 - Q4. `remove` and `removeAt` ship in this increment as dispatch D4.
-- Nathan, 2026-11-15: a caller who may neither read nor write gets the free-path answer of core §non-reader (l.952-967);
-  #43's "forbidden / not-found" holds only where the free-path call would succeed.
 - #43 closes with D3. Its `final` and per-property `acl` cases move to the `data-properties` follow-up.
+
+Nathan, 2026-11-15:
+
+- A caller who may neither read nor write gets the free-path answer of core §non-reader (l.952-967); #43's
+  "forbidden / not-found" holds only where the free-path call would succeed.
 
 No spec change is needed: every MUST used here fits a server without restactd's write lock or transactions.
 
@@ -352,8 +357,8 @@ setAtIf, #43:
   code and message for `setAtIf` match, mismatch and none, and `set` and `setAt` in and over the cap.
 - stub, #43: an `expected` whose raw text is over the cap is `precondition-failed` for a writer without read and for a
   non-reader, `forbidden` for a reader without write, and never matches for a reader with write; nothing is written.
-- stub, #43: a writer who may not read, with an oversize value gets `precondition-failed`; a reader with a match and an oversize
-  value gets `object-too-large`, and with a mismatch `precondition-failed`.
+- stub, #43: a writer who may not read, with an oversize value, gets `precondition-failed`; a reader with a match and
+  an oversize value gets `object-too-large`, and with a mismatch `precondition-failed`.
 - stub: stored `"5"` does not match `json` `5`; stored `5` matches `json` `5.0`; stored `{"b":1,"a":2}` matches
   `json` `{"a":2,"b":1}`; stored `"x"` matches `text` `x` and `json` `"x"` (O l.514-516).
 - stub, #43: a store that sets `read: "owner"` between the access read and the write fails the write on its version,
@@ -376,15 +381,17 @@ remove and removeAt:
 
 ## Dispatch
 
-Each step is test-engineer's failing tests, then ts-engineer, then code-reviewer, and each lands green before the next.
+The work landed in five steps. Each was test-engineer's failing tests, then ts-engineer, then code-reviewer, and each
+landed green before the next.
 
 - D1, reads and plumbing: `objectImport.ts` with `path`, `get`, `getAt` and the supply condition, `runVerb`'s import,
   the shared decision in `objects.ts`, the `object` grant in `verbs.ts`. Tests:
   new `objectRead.test.ts` and `objectReal.test.ts`, the import-set test in `composeRun.test.ts`, the grant in
   `deploy.test.ts`.
-- D2, `set` and `setAt`: the value-returning `readAccess` and `membersAt` in `objects.ts`, `parseJson` in `json.ts`, the order of section 6, the buffer, the commit in `runVerb`, the record entries. Tests: new
-  `objectWrite.test.ts` and `objectCommit.test.ts`.
+- D2, `set` and `setAt`: the value-returning `readAccess` and `membersAt` in `objects.ts`, `parseJson` in `json.ts`,
+  the order of section 6, the buffer, the commit in `runVerb`, the record entries. Tests: new `objectWrite.test.ts` and
+  `objectCommit.test.ts`.
 - D3, `setAtIf`: section 8. Tests: new `objectCas.test.ts`. Closes #43.
 - D4, `remove` and `removeAt` (Q4). Tests: new `objectRemove.test.ts`.
-- D5, docs-keeper: the index row for this record, the core README's object section, the follow-up issues of
-  "Consequences".
+- D5, docs-keeper: the index row for this record, the core and root READMEs, and a pointer from ADR 0005. The follow-up
+  issues are those of "Consequences".

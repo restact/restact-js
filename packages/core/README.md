@@ -221,7 +221,12 @@ race) or `unavailable`; a function's write is `forbidden-side-effect`, a write u
 an HTTP verb's or a read-only store's is `unsupported-feature`. `remove` and `removeAt` delete one property: removing an
 unset property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's
 own object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
-supplied on the pool and, in process, on a store marked `sync`.
+supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A caller
+who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals nothing
+stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
+removal is never refused for size. An HTTP verb reads and cannot write, so that no write outlives a status of `400` or
+more. `shape`, `shapeAt`, `query`, `getBytes` and `getBytesAt` are not supplied (`501`), and no `object-*` token is
+advertised. See [ADR 0013](../../docs/decisions/0013-object-imports.md).
 
 ### Composition
 

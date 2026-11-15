@@ -1,13 +1,20 @@
 import { createRemoteJWKSet, errors, importJWK, type JWTVerifyGetKey, jwtVerify } from "jose";
 import type { Principal, PrincipalProvider } from "./types.ts";
 
+// A string is one top-level claim name taken exactly (dots included); an array is a nested path.
+export type ClaimPath = string | readonly string[];
+
 export type BearerOptions = {
   issuer: string;
   audience: string;
   algorithms: readonly string[];
   key?: CryptoKey | Uint8Array | JsonWebKey;
   jwksUrl?: URL;
+  // Maps an identity provider's claim names onto roles, groups and scopes; a mapping replaces the default name.
+  claims?: { roles?: ClaimPath; groups?: ClaimPath; scopes?: ClaimPath };
 };
+
+type Mapping = { roles: ClaimPath; groups: ClaimPath; scopes?: ClaimPath };
 
 const DELEGATED = "restact-delegated";
 const INVALID = 'Bearer error="invalid_token"';
@@ -45,10 +52,11 @@ export function bearerProvider(
   if (!key && !jwksUrl) throw new Error("bearerProvider: a key or a jwksUrl is required");
   if (key && jwksUrl) throw new Error("bearerProvider: key and jwksUrl are mutually exclusive");
 
+  const mapping = checkClaims(opts.claims);
   const remote = jwksUrl && createRemoteJWKSet(jwksUrl);
-  if (!key) return build(opts, remote as JWTVerifyGetKey, true);
+  if (!key) return build(opts, mapping, remote as JWTVerifyGetKey, true);
   if (key instanceof Uint8Array || !("kty" in key)) {
-    return build(opts, resolver(fitKey(key as CryptoKey | Uint8Array, algorithms)), false);
+    return build(opts, mapping, resolver(fitKey(key as CryptoKey | Uint8Array, algorithms)), false);
   }
   // The JWK's own alg and use bind it: importJWK(key, a) would override alg for each listed algorithm.
   const jwk = key as JsonWebKey & { use?: string };
@@ -62,7 +70,7 @@ export function bearerProvider(
     // importJWK returns raw bytes for kty "oct" whatever alg it gets, so fit is checked on the result.
     (ks) => {
       const keys = algorithms.flatMap((a, i) => [...fitKey(ks[i] as CryptoKey | Uint8Array, [a])]);
-      return build(opts, resolver(new Map(keys)), false);
+      return build(opts, mapping, resolver(new Map(keys)), false);
     },
     (e) => {
       throw new Error(
@@ -71,6 +79,28 @@ export function bearerProvider(
       );
     },
   );
+}
+
+// A typo such as `role` would silently leave the default claim in force, so unknown keys are refused.
+function checkClaims(claims: BearerOptions["claims"]): Mapping {
+  if (claims === undefined) return { roles: "roles", groups: "groups" };
+  if (typeof claims !== "object" || claims === null || Array.isArray(claims)) {
+    throw new Error("bearerProvider: claims must be an object");
+  }
+  for (const [k, v] of Object.entries(claims)) {
+    if (k !== "roles" && k !== "groups" && k !== "scopes") {
+      throw new Error(`bearerProvider: unknown claims key ${k}`);
+    }
+    const ok = (s: unknown) => typeof s === "string" && s !== "";
+    if (!(Array.isArray(v) ? v.length > 0 && v.every(ok) : ok(v))) {
+      throw new Error(`bearerProvider: claims.${k} must be a non-empty string or array of strings`);
+    }
+  }
+  return {
+    roles: claims.roles ?? "roles",
+    groups: claims.groups ?? "groups",
+    scopes: claims.scopes,
+  };
 }
 
 // Resolved per header.alg; jose has already checked the allowlist, so a miss is not reachable.
@@ -130,6 +160,7 @@ function fitKey(key: CryptoKey | Uint8Array, algorithms: readonly string[]): Key
 
 function build(
   { issuer, audience, algorithms }: BearerOptions,
+  mapping: Mapping,
   verifyKey: JWTVerifyGetKey,
   isRemote: boolean,
 ): PrincipalProvider {
@@ -156,7 +187,7 @@ function build(
         const aud = payload.aud;
         // Without delegated-tokens, a delegated token is no credential here, even if our own audience is it.
         if ((Array.isArray(aud) ? aud : [aud]).includes(DELEGATED)) return bad;
-        const p = toPrincipal(payload);
+        const p = toPrincipal(payload, mapping);
         return p ? { principal: p } : bad;
       } catch (e) {
         // A bad token is the caller's fault; a key-set outage (timeout, non-200, invalid set) is ours (503).
@@ -180,12 +211,37 @@ const anonymous = (): Principal => ({
   claims: new Map(),
 });
 
-function toPrincipal(c: Record<string, unknown>): Principal | undefined {
-  const { sub, roles, groups, scope } = c;
+// Own properties only, so a path like ["constructor", "name"] never reads the prototype.
+// Returns undefined when absent; ok is false when a step is present but not an object.
+function walk(c: Record<string, unknown>, path: ClaimPath): { ok: boolean; value?: unknown } {
+  const steps = typeof path === "string" ? [path] : path;
+  let cur: unknown = c;
+  for (const [i, step] of steps.entries()) {
+    if (!Object.hasOwn(cur as object, step)) return { ok: true };
+    cur = (cur as Record<string, unknown>)[step];
+    const inner = i < steps.length - 1;
+    if (inner && (typeof cur !== "object" || cur === null || Array.isArray(cur)))
+      return { ok: false };
+  }
+  return { ok: true, value: cur };
+}
+
+function toPrincipal(c: Record<string, unknown>, m: Mapping): Principal | undefined {
+  const { sub } = c;
   if (typeof sub !== "string" || sub === "") return undefined;
+  const r = walk(c, m.roles);
+  const g = walk(c, m.groups);
+  const s = walk(c, m.scopes ?? "scope");
+  if (!r.ok || !g.ok || !s.ok) return undefined;
+  const roles = r.value;
+  const groups = g.value;
+  const scope = s.value as string | string[] | undefined;
   if (roles !== undefined && !isStrings(roles)) return undefined;
   if (groups !== undefined && !isStrings(groups)) return undefined;
-  if (scope !== undefined && typeof scope !== "string") return undefined;
+  // The default scope claim is a string; only a mapped one may be an array (an Okta scp).
+  if (scope !== undefined && typeof scope !== "string" && !(m.scopes && isStrings(scope))) {
+    return undefined;
+  }
   const claims = new Map<string, string>();
   for (const [k, v] of Object.entries(c)) {
     // JSON.stringify of a number is its RFC 8785 text.
@@ -196,7 +252,7 @@ function toPrincipal(c: Record<string, unknown>): Principal | undefined {
     sub,
     roles: roles ?? [],
     groups: groups ?? [],
-    scopes: scope ? scope.split(" ").filter(Boolean) : [],
+    scopes: (typeof scope === "string" ? scope.split(" ") : (scope ?? [])).filter(Boolean),
     claims,
   };
 }

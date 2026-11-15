@@ -2,7 +2,7 @@
 
 Status: Accepted, 2026-11-12, for #32 (task T5). Rulings N3 and N4: Nathan, 2026-11-12. Amended 2026-11-14 for
 `capabilities.interfaces` in place of `grants` (#52, section 7), and 2026-11-15 for the order of splitting and
-decoding `calls` (#139, Context).
+decoding `calls` (#139, section 1).
 
 ## Context
 

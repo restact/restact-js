@@ -82,7 +82,7 @@ function rawParam(url: string, name: string): string | undefined {
   for (const pair of new URL(url).search.slice(1).split("&")) {
     const eq = pair.indexOf("=");
     const key = eq < 0 ? pair : pair.slice(0, eq);
-    if (new URLSearchParams(`${key}=`).has(name)) return eq < 0 ? "" : pair.slice(eq + 1);
+    if (formDecode(key) === name) return eq < 0 ? "" : pair.slice(eq + 1);
   }
   return undefined;
 }

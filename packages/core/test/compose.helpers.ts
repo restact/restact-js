@@ -175,8 +175,7 @@ export function composeRig(o: Omit<RigOpts, "runner"> & { flags?: Flags } = {}) 
 }
 export type CRig = ReturnType<typeof composeRig>;
 
-// `calls=` as the profile's query carries it: one list, form-encoded once.
-// Each route is encoded and the list separator stays a raw `,`, since a server splits before it decodes.
+// `calls=` as the profile's query carries it: each route encoded, the separator a raw `,`.
 export const calls = (...routes: string[]) => `calls=${routes.map(encodeURIComponent).join(",")}`;
 
 // Deploys an action or function running `steps`, with the declared edges.

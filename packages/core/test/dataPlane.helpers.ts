@@ -75,8 +75,7 @@ export function rig(
   });
   // Tests that need a runner that cannot preempt (a flag set without it, the real in-process runner) get the #94
   // warning at construction. It is swallowed here and asserted to fire, so a reworded warning breaks this loudly;
-  // any other warning still reaches the output. A test's own `verbs` wrapper may make the store read-only, so the
-  // count is checked only without one.
+  // any other warning still reaches the output.
   const realWarn = console.warn;
   const preemptWarnings: unknown[] = [];
   console.warn = (...a: unknown[]) =>
@@ -100,8 +99,14 @@ export function rig(
     console.warn = realWarn;
   }
   const runnerPreempts = ((over.runner ?? stub) as { preempts?: boolean }).preempts === true;
-  if (runnerPreempts) assert.equal(preemptWarnings.length, 0);
-  else if (!over.verbs) assert.equal(preemptWarnings.length, 1);
+  // The condition core.ts warns on: a verb store it serves writable and a runner that cannot preempt.
+  const fn = (k: string) => typeof (verbs as unknown as Record<string, unknown>)[k] === "function";
+  const writable = verbs.atomicConditional === true && fn("put") && fn("delete");
+  assert.equal(
+    preemptWarnings.length,
+    writable && !runnerPreempts ? 1 : 0,
+    "rig: the #94 warning fires once exactly when the verb store is writable and the runner cannot preempt",
+  );
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
     const target = `${BASE}/v1${path}`;
     const headers: Record<string, string> = { ...init.headers };

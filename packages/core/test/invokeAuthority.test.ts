@@ -274,6 +274,10 @@ describe("createCore refuses a runner without an invoke function", () => {
     const warn = mock.method(console, "warn", () => {}); // a writable store and no preempts warn (#94)
     try {
       assert.doesNotThrow(() => makeCore({ runner: { invoke: () => Promise.resolve(outOk("")) } }));
+      assert.deepEqual(
+        warn.mock.calls.map((c) => /cannot preempt/.test(String(c.arguments[0]))),
+        [true],
+      );
     } finally {
       warn.mock.restore();
     }

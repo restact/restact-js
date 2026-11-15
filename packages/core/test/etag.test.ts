@@ -118,6 +118,7 @@ describe("entity tag stability", () => {
       warn.mock.calls.filter((c) => /no etagKey/.test(String(c.arguments[0]))).length,
       2,
     );
+    warn.mock.restore();
     await seed(shared, PATH, { owner: "alice", members, policy });
     const ta = await tagNow(a);
     assert.equal(ta, await tagNow(a), "stable within a core");

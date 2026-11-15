@@ -1,5 +1,5 @@
-// ADR 0011 sections 1 and 4 against the real, vendored js_runner.wasm, in process and on the Node pool: what the runner's
-// own errors and a verb's refused import become as answers.
+// ADR 0011 sections 1 and 4 against the real, vendored js_runner.wasm, in process and on the Node pool: what the
+// runner's own errors and a verb's refused import become as answers.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
@@ -59,13 +59,25 @@ for (const d of drivers) {
       });
     }
 
-    it("method() in a verb that is not an HTTP verb answers with its refusal, and the verb's catch does not run", async () => {
+    // The catch returns 'caught': a catch that ran would answer 200, so the 422 decides that it did not run.
+    it("method() in a plain verb is 422 invalid-input, and the verb's catch does not run", async () => {
       const r = mk();
       await put(r, "a:v", {
         src: verb("try { request.method() } catch (e) { return 'caught' } return 'ran'"),
       });
-      const b = await verbProblem(await post(r, "a:v"), 500, "invalid-verb-response");
+      const b = await verbProblem(await post(r, "a:v"), 422, "invalid-input");
       assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
+    });
+
+    // header() has a result type, so a verb can catch its refusal; uncaught, the refusal is the answer.
+    it("an uncaught undeclared header('x') is 422 invalid-input with its detail", async () => {
+      const r = mk();
+      await put(r, "a:v", {
+        src: verb("request.header('x'); return 'ran'"),
+        query: "http=true",
+      });
+      const b = await verbProblem(await post(r, "a:v"), 422, "invalid-input");
+      assert.equal(b.detail, "the field is not declared in request_headers");
     });
   });
 }

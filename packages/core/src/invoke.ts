@@ -297,7 +297,7 @@ async function runVerb(
   const at = o.at ?? { depth: 0, ancestors: [key] };
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
-  const fr = httpFrame(ctx, rec, view);
+  const fr = httpFrame(ctx, rec, view, record);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   try {
     out = await ctx.runner.invoke(source, input, {
@@ -358,8 +358,6 @@ const HARD = new Set([
   "unavailable",
   "host-error",
   "internal",
-  "script-runtime",
-  "script-frame",
 ]);
 
 const contentTypeOf = (rec: VerbRecord) =>

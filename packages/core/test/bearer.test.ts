@@ -46,22 +46,29 @@ async function refused(r: Request, challenge: string, p = bearerProvider(opts)) 
 const INVALID = 'Bearer error="invalid_token"';
 
 describe("bearerProvider construction", () => {
-  const missing: [string, object][] = [
-    ["issuer", { ...opts, issuer: undefined }],
-    ["audience", { ...opts, audience: undefined }],
-    ["algorithms", { ...opts, algorithms: undefined }],
-    ["an empty algorithm allowlist", { ...opts, algorithms: [] }],
-    ["a key or JWKS URL", { issuer: ISS, audience: AUD, algorithms: ["HS256"] }],
-    ["an empty issuer", { ...opts, issuer: "" }],
-    ["an empty audience", { ...opts, audience: "" }],
+  const missing: [string, object, RegExp][] = [
+    ["issuer", { ...opts, issuer: undefined }, /issuer is required/],
+    ["audience", { ...opts, audience: undefined }, /audience is required/],
+    ["algorithms", { ...opts, algorithms: undefined }, /non-empty algorithm allowlist/],
+    ["an empty algorithm allowlist", { ...opts, algorithms: [] }, /non-empty algorithm allowlist/],
+    [
+      "a key or JWKS URL",
+      { issuer: ISS, audience: AUD, algorithms: ["HS256"] },
+      /a key or a jwksUrl is required/,
+    ],
+    ["an empty issuer", { ...opts, issuer: "" }, /issuer is required/],
+    ["an empty audience", { ...opts, audience: "" }, /audience is required/],
   ];
-  for (const [what, o] of missing) {
+  for (const [what, o, msg] of missing) {
     it(`refuses to construct without ${what}`, () => {
-      assert.throws(() => bearerProvider(o as never));
+      assert.throws(() => bearerProvider(o as never), msg);
     });
   }
   it("refuses the none algorithm in the allowlist", () => {
-    assert.throws(() => bearerProvider({ ...opts, algorithms: ["none"] }));
+    assert.throws(
+      () => bearerProvider({ ...opts, algorithms: ["none"] }),
+      /the none algorithm is not allowed/,
+    );
   });
   it("constructs with all four", () => {
     assert.doesNotThrow(() => bearerProvider(opts));

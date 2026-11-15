@@ -291,6 +291,7 @@ describe("PUT /v1/<verb>/policy (draft Simple profile)", () => {
   for (const [name, body] of [
     ["an unknown matcher", { execute: ["frob:x"] }],
     ["an empty matcher value", { execute: ["role:"] }],
+    ["a claim matcher with an empty name", { execute: ["claim:=x"] }],
     [
       "a deny rule, which the core does not enforce (draft l.1432-1437)",
       { deny: { read: ["sub:bob"] } },

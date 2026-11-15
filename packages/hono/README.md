@@ -88,7 +88,8 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 `pnpm conformance` (from the repository root) serves the core through this adapter on Node and runs restactd's
 `restact-conformance --profile core` against it. It exits 0 only when the run matches the expected-red list in
 `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass count other than
-`EXPECTED_PASSES`, or a harness fault each fail it. Design: [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
+`EXPECTED_PASSES`, a skip count other than `EXPECTED_SKIPS`, or a harness fault each fail it. Design:
+[ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
 Configure exactly one mode, or it exits 2 with a message. CI mode uses the pinned restactd nightly asset
 (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and `RESTACT_CONFORMANCE_SHA256` in `.github/workflows/ci.yml`),

@@ -92,6 +92,21 @@ export function objectImport(
     );
   };
 
+  // What the same call answers at a path holding no object (core non-reader): the answer a caller who may neither read
+  // nor write must get, so it reveals nothing. Computed from the call's own arguments on empty state, no stored read.
+  const freePathCode = (
+    at: string,
+    add: ReadonlyMap<string, Json>,
+    big: boolean,
+    cas?: { expected: Json | undefined },
+  ): Code => {
+    if (cas && cas.expected !== undefined) return "precondition-failed";
+    if (big) return "object-too-large";
+    const all = at === bound && !cas ? [...buffer, ...add] : [...add];
+    const size = new TextEncoder().encode(JSON.stringify(Object.fromEntries(all))).length;
+    return size > ctx.maxBytes ? "object-too-large" : "not-found";
+  };
+
   // Steps 7 to 14 of section 6 for the object at `at`: its stored members, the buffer if `at` is the bound path, and
   // `add`, written by one conditional putObject, or held in the buffer when `hold`. A lost race is decided again.
   // `cas` is a setAtIf: it compares committed members only, so it never merges the buffer.
@@ -113,7 +128,9 @@ export function objectImport(
       const d = decide(acc, p);
       if (!d) throw refuse("unavailable");
       // Authority comes before any read of stored state; a non-reader gets the answer a free path would give.
-      if (acc && !d.canWrite) throw refuse(d.canRead ? "forbidden" : "not-found");
+      if (acc && !d.canWrite) {
+        throw refuse(d.canRead ? "forbidden" : freePathCode(at, add, big, cas));
+      }
       // A non-reader's `expected` is never compared, so a mismatch cannot reveal the stored value. Decided on this
       // access read, before the members are read at its version.
       if (cas && acc && !d.canRead) throw refuse("precondition-failed");
@@ -158,7 +175,7 @@ export function objectImport(
   };
 
   // A property value from the wire: text is a string, json is parsed. Over the cap it is never parsed (it would stall
-  // the shared loop); `big` tells the caller. undefined is malformed.
+  // the shared loop); `long` tells the caller. undefined is malformed.
   const parse = (value: unknown) => {
     const v = value as { tag?: unknown; val?: unknown } | null;
     const long = typeof v?.val === "string" && v.val.length > ctx.maxBytes;
@@ -194,9 +211,9 @@ export function objectImport(
     if (parsed === undefined) throw refuse("invalid-input");
     let cas: { name: string; expected: Json | undefined } | undefined;
     if (cond) {
-      // none arrives as undefined from the stub and null from the real runner
+      // none arrives as undefined (jco lifts none as undefined); == null also takes null
       const e = cond.expected == null ? undefined : parse(cond.expected);
-      // An `expected` over the cap equals nothing stored, so it is a mismatch without a parse.
+      // Over the cap it is never parsed and never matches.
       if (e && e.parsed === undefined) throw refuse("invalid-input");
       cas = { name, expected: e ? (e.long ? NEVER : (e.parsed as Json)) : undefined };
     }

@@ -605,18 +605,21 @@ describe("the size cap applies to the whole object after the write (section 6 st
     assert.equal(((await run(r, "a/b:v")).out as { code: string }).code, "object-too-large");
   });
 
-  it("a non-reader without write and an oversize value gets not-found, not object-too-large", async () => {
+  it("a non-reader without write and an oversize value gets the free path's object-too-large", async () => {
     const r = objectRig({ maxObjectBytes: CAP });
     await seed(r.inner, "/x/y", { owner: "carol", policy: HIDDEN, members: { n: 1 } });
-    r.use((o) => refusal(() => o.setAt?.("x/y", "s", text(over))));
+    r.use(async (o) => [
+      (await refusal(() => o.setAt?.("x/y", "s", text(`${over}${over}`)))).code, // over the cap alone
+      (await refusal(() => o.setAt?.("x/y", "s", text(over)))).code, // over only with the stored members: not known
+    ]);
     await putRaw(r, "z:v");
-    assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, "not-found");
+    assert.deepEqual((await run(r, "z:v", "bob")).out, ["object-too-large", "not-found"]);
   });
 
   // Longer than the cap in UTF-16 units, so it is refused unparsed (parsing it would stall the shared loop).
   const bad = `{${"x".repeat(CAP * 2)}`;
 
-  it("an over-cap value that is not JSON is object-too-large for a writer and not-found for a non-reader without write", async () => {
+  it("an over-cap value that is not JSON is object-too-large for a writer and for a non-reader without write (the free path's answer)", async () => {
     const r = objectRig({ maxObjectBytes: CAP });
     await seed(r.inner, "/x/y", { owner: "carol", policy: HIDDEN, members: { n: 1 } });
     await seed(r.inner, "/a/b", { members: { n: 1 } });
@@ -625,9 +628,9 @@ describe("the size cap applies to the whole object after the write (section 6 st
       (await refusal(() => o.setAt?.("a/b", "s", json(bad)))).code,
     ]);
     await putRaw(r, "z:v");
-    assert.deepEqual((await run(r, "z:v", "bob")).out, ["not-found", "forbidden"]);
+    assert.deepEqual((await run(r, "z:v", "bob")).out, ["object-too-large", "forbidden"]);
     await rewrite(r.inner, "/a/b", { owner: "bob" });
-    assert.deepEqual((await run(r, "z:v", "bob")).out, ["not-found", "object-too-large"]);
+    assert.deepEqual((await run(r, "z:v", "bob")).out, ["object-too-large", "object-too-large"]);
     assert.deepEqual(await members(r), { n: 1 });
   });
 

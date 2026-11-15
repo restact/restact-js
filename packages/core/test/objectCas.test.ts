@@ -1,7 +1,6 @@
-// ADR 0013 section 8 (#43, D3): `setAtIf`, the per-property compare-and-set, and its one security rule: where the
-// caller may not read the object, `expected` is never compared. Stub runner over a real core and `memoryStore()`,
-// then the real js_runner.wasm on the pool and in process. Written before the import exists: each stub case fails
-// until `setAtIf` is supplied, because the stub's strict proxy throws on a function the core does not hand over.
+// ADR 0013 section 8 (#43): `setAtIf`, the per-property compare-and-set, and its one security rule: where the caller
+// may not read the object, `expected` is never compared. Stub runner over a real core and `memoryStore()`, then the
+// real js_runner.wasm on the pool and in process.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
@@ -125,12 +124,14 @@ describe("write authority is decided before the rule (section 6 steps 9 and 10)"
     ["neither read nor write", HIDDEN, "not-found"],
     ["read without write", NO_WRITE, "forbidden"],
   ] as const;
-  for (const [name, policy, want] of cases) {
+  for (const [name, policy, plain] of cases) {
     for (const [what, exp] of [
       ["a match", text("x")],
       ["a mismatch", text("y")],
       ["none", undefined],
     ] as const) {
+      // A free path's empty state never matches an expected that is set (core non-reader).
+      const want = policy === HIDDEN && exp ? "precondition-failed" : plain;
       it(`a caller with ${name} gets ${want} for ${what}, as set does, with no member read`, async () => {
         const r = objectRig();
         await seed(r.inner, "/x/y", { owner: "carol", policy, members: { n: "x" } });
@@ -145,6 +146,95 @@ describe("write authority is decided before the rule (section 6 steps 9 and 10)"
         assert.equal(puts(r), 0);
       });
     }
+  }
+});
+
+describe("a non-reader without write gets the answer the same call gets at a free path (core non-reader)", () => {
+  const CAP = 20;
+  const bad = `{${"x".repeat(CAP * 2)}`; // raw text over the cap, never parsed
+  const wide = text("v".repeat(19)); // fits the cap alone, not inside {"s":"..."}
+  const long = text("v".repeat(25));
+  // [what, the call at `at`, what a free path answers: "same" is an error both callers get, "ok" is a success there]
+  const calls: [string, (o: Obj, at: string) => unknown, "same" | "ok"][] = [
+    [
+      "setAtIf with a matching expected",
+      (o, at) => o.setAtIf?.(at, "n", text("z"), text("x")),
+      "same",
+    ],
+    [
+      "setAtIf with a wrong expected",
+      (o, at) => o.setAtIf?.(at, "n", text("z"), text("y")),
+      "same",
+    ],
+    ["setAtIf with none and a small value", (o, at) => o.setAtIf?.(at, "n", text("z")), "ok"],
+    ["setAtIf with none and a long value", (o, at) => o.setAtIf?.(at, "n", long), "same"],
+    [
+      "setAtIf with none and a value that fits only alone",
+      (o, at) => o.setAtIf?.(at, "n", wide),
+      "same",
+    ],
+    [
+      "setAtIf with none and an over-cap non-JSON",
+      (o, at) => o.setAtIf?.(at, "n", json(bad)),
+      "same",
+    ],
+    ["setAt of a small value", (o, at) => o.setAt?.(at, "n", text("z")), "ok"],
+    ["setAt of a long value", (o, at) => o.setAt?.(at, "n", long), "same"],
+    ["setAt of a value that fits only alone", (o, at) => o.setAt?.(at, "n", wide), "same"],
+    ["setAt of an over-cap non-JSON", (o, at) => o.setAt?.(at, "n", json(bad)), "same"],
+    ["set of a small value", (o) => o.set?.("n", text("z")), "ok"],
+    ["set of a long value", (o) => o.set?.("n", long), "same"],
+    ["set of a value that fits only alone", (o) => o.set?.("n", wide), "same"],
+    ["set of an over-cap name", (o) => o.set?.("n".repeat(25), text("z")), "same"],
+  ];
+  for (const [what, call, free] of calls) {
+    it(`${what}: bob at a hidden object gets ${free === "ok" ? "not-found" : "carol's free-path error"}, code and message`, async () => {
+      const r = objectRig({ maxObjectBytes: CAP });
+      await seed(r.inner, "/x/y", { owner: "carol", policy: HIDDEN, members: { n: "x" } });
+      let at = "x/y";
+      r.use((o) => refusal(() => call(o, at)));
+      await putRaw(r, "x/y:v");
+      await putRaw(r, "x/free:v");
+      r.spy.calls.length = 0;
+      const hidden = (await run(r, "x/y:v", "bob")).out as { code: string; message: string };
+      assert.ok(!r.spy.calls.includes("getObject"), "no stored member is read");
+      at = "x/free";
+      const open = (await run(r, "x/free:v", "carol")).out as { code: string; message: string };
+      if (free === "ok") {
+        assert.equal(open.code, "ok");
+        assert.equal(hidden.code, "not-found");
+      } else {
+        assert.notEqual(open.code, "ok");
+        assert.deepEqual(hidden, open);
+      }
+      assert.deepEqual(await members(r), { n: "x" });
+    });
+  }
+});
+
+describe("an expected over the cap is never parsed and never matches (section 8)", () => {
+  // `"x"` padded past the cap: its compact form equals the stored `x`, and the raw text is still refused.
+  const NEVER = json(`"x"${" ".repeat(60)}`);
+  // [who, policy, what bob gets]
+  const rows = [
+    ["a drop-box writer", BOX, "precondition-failed"],
+    ["a reader without write", NO_WRITE, "forbidden"],
+    ["a caller who may neither read nor write", HIDDEN, "precondition-failed"],
+    ["a reader with write", OPEN, "precondition-failed"],
+  ] as const;
+  for (const [who, policy, want] of rows) {
+    it(`${who} gets ${want}, nothing is written${policy === BOX ? " and no getObject runs" : ""}`, async () => {
+      const r = objectRig({ maxObjectBytes: 40 });
+      await seed(r.inner, "/x/y", { owner: "carol", policy, members: { n: "x" } });
+      r.use((o) => cas(o, "x/y", "n", text("z"), NEVER));
+      await putRaw(r, "z:v");
+      r.spy.calls.length = 0;
+      const res = await run(r, "z:v", "bob");
+      assert.deepEqual([res.status, (res.out as { code: string }).code], [200, want]);
+      if (policy === BOX) assert.ok(!r.spy.calls.includes("getObject"));
+      assert.equal(puts(r), 0);
+      assert.deepEqual(await members(r), { n: "x" });
+    });
   }
 });
 
@@ -355,12 +445,16 @@ describe("the read decision and the write share one store version (section 6 ste
     assert.deepEqual(o?.policy, BOX);
   });
 
-  it("a policy that takes read and write both is not-found on the retry", async () => {
+  it("a policy that takes read and write both gives the free-path precondition-failed on the retry", async () => {
     const r = objectRig({ objects: moving("/x/y", HIDDEN) });
     await seed(r.inner, "/x/y", next(OPEN));
     r.use((o) => cas(o, "x/y", "n", text("z"), text("x")));
     await put(r, "z:v");
-    assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, "not-found");
+    // The free path's empty state never matches an expected that is set.
+    assert.equal(
+      ((await run(r, "z:v", "bob")).out as { code: string }).code,
+      "precondition-failed",
+    );
     assert.deepEqual(await members(r), { n: "x" });
     assert.deepEqual((await r.inner.getObject("/x/y"))?.policy, HIDDEN);
   });
@@ -590,7 +684,7 @@ function real(name: string, mk: () => Pool | Runner) {
       assert.deepEqual(await members(r), { n: "z", c: 6, fresh: "f" });
     });
 
-    it("a non-writer who may read gets forbidden, one who may not gets not-found", async () => {
+    it("a non-writer who may read gets forbidden, one who may not gets the free path's precondition-failed", async () => {
       const r = R();
       await seed(r.inner, "/x/shown", { owner: "carol", policy: NO_WRITE });
       await seed(r.inner, "/x/hidden", { owner: "carol", policy: HIDDEN });
@@ -601,7 +695,7 @@ function real(name: string, mk: () => Pool | Runner) {
       });
       const out = (await run(r, "a/b:v", "bob")).out as string[];
       assert.ok(out[0]?.includes(CODE("forbidden")), out[0]);
-      assert.ok(out[1]?.includes(CODE("not-found")), out[1]);
+      assert.ok(out[1]?.includes(CODE("precondition-failed")), out[1]);
     });
   });
 }

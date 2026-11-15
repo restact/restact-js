@@ -1,7 +1,8 @@
 # 0010. Composition
 
 Status: Accepted, 2026-11-12, for #32 (task T5). Rulings N3 and N4: Nathan, 2026-11-12. Amended 2026-11-14 for
-`capabilities.interfaces` in place of `grants` (#52, section 7).
+`capabilities.interfaces` in place of `grants` (#52, section 7), and 2026-11-15 for the order of splitting and
+decoding `calls` (#139, Context).
 
 ## Context
 
@@ -28,15 +29,16 @@ object value and a request are untrusted; host code is trusted.
 
 - `calls` is a recognised parameter of `POST /v1/modules` only where `composition` is advertised (section 7). Elsewhere
   it stays an unrecognised parameter, `400` naming it (l.973-979).
-- The value is form-decoded once, as `verb` is, and split on `,`. An empty value declares no edge. Each entry must be a
-  concrete route: the parse `core.invoke` already uses (`parseRoute`: a leading `/` dropped, `a/:x` normalized to
-  `a:x`, a verb name per l.521 and not reserved, no empty, `.`, `..` or `@`-prefixed segment), and in addition no `{`
-  or `}` anywhere in the object path, the literal `{id}` included, since a concrete name never holds an unescaped
-  brace (l.542-543), and no `*`, the `compose-patterns` form this server does not advertise (l.1184-1191). Entries are
-  never trimmed or decoded again. Any entry that fails, an empty one included (`a:v,,b:w`, a trailing comma), refuses
-  the deploy `400` `invalid-input` naming `calls`, deploying nothing (l.973-976). More than 256 entries is refused the
-  same way: restactd's `MAX_DECLARED_CALLS`, and stackumi/restact#87 proposes the MAY. Entries equal after
-  normalization are merged.
+- The raw value is split on `,`, then each entry is form-decoded once, as `verb` is, so a `,` inside a route is written
+  `%2C` (§deployment "The `calls` parameter" at stackumi/restact ea71135). An empty value declares no edge. Each entry
+  must be a concrete route: the parse `core.invoke` already uses (`parseRoute`: a leading `/` dropped, `a/:x` normalized
+  to `a:x`, a verb name per l.521 and not reserved, no empty, `.`, `..` or `@`-prefixed segment), and in addition no `{`
+  or `}` anywhere in the object path, the literal `{id}` included, since a concrete name never holds an unescaped brace
+  (l.542-543), and no `*`, the `compose-patterns` form this server does not advertise (l.1184-1191). Entries are never
+  trimmed or decoded again. Any entry that fails, an empty one included (`a:v,,b:w`, a trailing comma), refuses the
+  deploy `400` `invalid-input` naming `calls`, deploying nothing (l.973-976). More than 256 entries is refused the same
+  way: restactd's `MAX_DECLARED_CALLS`, and stackumi/restact#87 proposes the MAY. Entries equal after normalization are
+  merged.
 - Each edge gets its kind when the verb is deployed (l.946, l.1219-1221). Every edge of a function is `function`. An
   edge of an action takes the kind of the definition its route resolves to at deploy (ADR 0009 section 1, over one
   `verbs.list()`), and `action` when none resolves. A function with an edge that resolves to a deployed action is

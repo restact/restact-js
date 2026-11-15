@@ -73,6 +73,19 @@ const PARAMS = new Set([
 ]);
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
 const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
+
+// Form-decoding as URLSearchParams does it, so one entry decodes exactly as a whole parameter would.
+const formDecode = (raw: string) => new URLSearchParams(`x=${raw}`).get("x") as string;
+
+// A parameter's value still percent-encoded; the caller has refused a repeated name already.
+function rawParam(url: string, name: string): string | undefined {
+  for (const pair of new URL(url).search.slice(1).split("&")) {
+    const eq = pair.indexOf("=");
+    const key = eq < 0 ? pair : pair.slice(0, eq);
+    if (new URLSearchParams(`${key}=`).has(name)) return eq < 0 ? "" : pair.slice(eq + 1);
+  }
+  return undefined;
+}
 const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "text/event-stream"];
 const MAX_HTTP_LIST = 16;
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
@@ -372,9 +385,10 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       ...(object === "deny" ? { object } : {}),
     };
   }
-  // Entries are form-decoded once already and never decoded again (draft l.539-540); an empty value declares none.
-  const rawCalls = q.get("calls");
-  const entries = rawCalls ? rawCalls.split(",") : [];
+  // The raw value is split on `,` before each entry is form-decoded once, so `%2C` stays inside a route
+  // (§deployment, "The `calls` parameter"); an empty value declares none.
+  const rawCalls = rawParam(req.url, "calls");
+  const entries = rawCalls ? rawCalls.split(",").map(formDecode) : [];
   const edges = new Map<string, { pattern: string; name: string }>();
   for (const e of entries) {
     const r = e.includes("*") ? undefined : concreteRoute(e);

@@ -1,7 +1,7 @@
 // Shared rig for the object-import tests (ADR 0013). A stub runner whose handler is plain JS calling
 // `opts.imports.object.*`, as the real runner's bridge does, over a real core and `memoryStore()`.
 import assert from "node:assert/strict";
-import type { ObjectStore, Stored } from "../src/index.ts";
+import type { ObjectStore, Stored, VerbStore } from "../src/index.ts";
 import { type Flags, IN_PROCESS } from "./compose.helpers.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { outErr, outOk, type StubCall, stubRunner } from "./helpers.ts";
@@ -30,6 +30,8 @@ export function objectRig(
     flags?: Flags;
     objects?: (inner: ObjectStore) => ObjectStore;
     maxObjectBytes?: number;
+    maxShapeChildren?: number;
+    verbs?: (inner: VerbStore) => VerbStore;
     configured?: boolean;
     http?: true; // the runner reports HTTP frames and the core opts in, so `http=true` deploys
   } = {},
@@ -85,6 +87,8 @@ export const asyncStore = (i: ObjectStore): ObjectStore => {
   };
   const a = i.getAccess?.bind(i);
   if (a) o.getAccess = (p) => Promise.resolve(a(p));
+  const c = i.children?.bind(i);
+  if (c) o.children = (p, k) => Promise.resolve(c(p, k));
   const w = i.putObject?.bind(i);
   if (w) o.putObject = (p, n, v) => Promise.resolve(w(p, n, v));
   const d = i.deleteObject?.bind(i);

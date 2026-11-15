@@ -26,10 +26,10 @@ is trusted.
 ### 1. Functions, tokens and the grant
 
 - The core supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
-- `shape`, `shapeAt`, `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the
-  invocation `501` `unsupported-feature`.
-- No object token is advertised yet. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they belong to
-  `object-data-access`, and discovery lists only the tokens a server supports (l.1878). `object-data-access`,
+- `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the invocation `501`
+  `unsupported-feature`. ADR 0014 supplies `shape` and `shapeAt`.
+- ADR 0014 advertises the object tokens. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they
+  belong to `object-data-access`, and discovery lists only the tokens a server supports (l.1878). `object-data-access`,
   `object-self-path`, `object-cas` and `object-remove` are advertised together once `shape` and `shapeAt` are supplied
   (Q1). Until then the supplied imports behave as their section says (l.1176-1178), and `requires=object-data-access`
   stays `501`.
@@ -47,7 +47,8 @@ is trusted.
   the verb may catch (#15 tracks JSPI).
 - One implementation serves both. It never awaits a value that is not a promise, so a `sync` store gives a synchronous
   import. A synchronous throw and a rejection both count as a store failure. A `sync` store that returns a promise
-  makes the import return one, which the in-process runner fails as `host-error`, answered `500` (ADR 0005).
+  makes the import return one, which the in-process runner fails as `host-error`, answered `500` (ADR 0005); when that
+  promise rejects before the frame is settled, the failed read answers `503` (section 5).
 
 ### 3. Authority
 
@@ -96,6 +97,10 @@ result type: a failed read is never none (ADR 0006). A read of the bound path ap
 the stored members, and it is still gated by the `read` decision on what is stored: a principal who may not read the
 stored object reads none, even for a property it set. With nothing stored, the buffer is the frame's own creation and
 reads back.
+
+Once a read fails, every later write and composed call is refused `unavailable` at its first store step, and the
+frame answers `503` over any other outcome, a trap, a limit failure and a refused setter included. `shape` and
+`shapeAt` follow the same rule (ADR 0014).
 
 ### 6. Writes: the order of checks
 
@@ -232,7 +237,8 @@ quotas govern (l.1871-1875).
   any other.
 - workerd: as in process. Durable Object SQL storage is synchronous and untested; KV and D1 get `path` alone until
   JSPI (#15). No Dynamic Workers driver exists.
-- Node runs the full suite; Deno, Bun and workerd run a smoke of `path`, `get` and `set` on `memoryStore()`.
+- Node runs the full suite. The Deno, Bun and workerd smokes invoke no verb, so the object imports run under test on
+  Node only.
 
 ## Alternatives considered
 

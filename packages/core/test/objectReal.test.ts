@@ -6,6 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
+import { calls } from "./compose.helpers.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
 import { put, putFn, verbProblem } from "./invoke.helpers.ts";
 import { asyncStore, run } from "./object.helpers.ts";
@@ -45,6 +46,19 @@ const SEEN = [
   "hi",
   null, // /a%2Fb holds no object: the path is never decoded
 ];
+
+const SHAPES = verb("return JSON.stringify([obj.shape(), obj.shapeAt('/p')]);");
+const PUB = { read: ["public"] };
+// A tree for `a/b:v` to describe: its own object and child, and /p with a child alice alone may read.
+async function tree(r: ReturnType<typeof rig>) {
+  await seed(r.inner, "/a/b", { policy: PUB, members: MEMBERS });
+  await seed(r.inner, "/a/b/c", { policy: PUB });
+  await seed(r.inner, "/p", { policy: PUB, members: { x: 1, y: 2 } });
+  await seed(r.inner, "/p/q", { policy: PUB });
+  await seed(r.inner, "/p/r", { owner: "alice", policy: { read: ["owner"] } });
+  await put(r, "a/b:v", { src: SHAPES });
+  await put(r, "p:x");
+}
 
 // What a verb sees, as the same cases run on each driver.
 function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
@@ -90,8 +104,47 @@ function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
       assert.equal((await run(r, "ok:v")).out, "up");
     });
 
-    for (const f of ["shape()", "shapeAt('/p')", "query({})", "getBytes()", "getBytesAt('/p')"]) {
-      // These refuse until their own record (ADR 0013 section 1).
+    for (const [label, objects] of [
+      ["memoryStore", undefined],
+      ["an async store (pool only)", delayed],
+    ] as const) {
+      if (objects && !name.includes("pool")) continue;
+      // The guest sees the record as plain {properties, children, verbs} arrays of strings.
+      it(`shape and shapeAt return {properties, children, verbs} on ${label}, filtered for the caller`, async () => {
+        const r = rig({ runner: mk().runner() as never, ...(objects ? { objects } : {}) });
+        await tree(r);
+        const alice = await run(r, "a/b:v");
+        assert.deepEqual(
+          [alice.status, alice.out],
+          [
+            200,
+            [
+              { properties: ["s", "n", "o"], children: ["a/b/c"], verbs: ["v"] },
+              { properties: ["x", "y"], children: ["p/q", "p/r"], verbs: ["x"] },
+            ],
+          ],
+        );
+        const bob = (await run(r, "a/b:v", "bob")).out as { children: string[] }[];
+        assert.deepEqual(bob[1]?.children, ["p/q"], "bob may not read /p/r");
+      });
+    }
+
+    it("a shape the verb wraps in try still ends 503 when the store fails, and the host answers the next call", async () => {
+      const r = rig({ runner: mk().runner() as never, objects: failing });
+      await put(r, "a/b:v", {
+        src: verb("try { return JSON.stringify(obj.shape()); } catch (e) { return 'caught'; }"),
+      });
+      await put(r, "ok:v", { src: verb("return 'up'") });
+      await verbProblem(
+        await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
+        503,
+        "unavailable",
+      );
+      assert.equal((await run(r, "ok:v")).out, "up");
+    });
+
+    for (const f of ["query({})", "getBytes()", "getBytesAt('/p')"]) {
+      // These refuse until their own record (ADR 0013 section 1); shape and shapeAt are supplied (ADR 0014).
       it(`obj.${f} still ends 501 unsupported-feature`, async () => {
         const r = rig({ runner: mk().runner() as never });
         await put(r, "a/b:v", { src: verb(`try { obj.${f}; } catch (e) {} return 'x'`) });
@@ -112,6 +165,20 @@ describe("object imports on the Node pool", () => {
   });
   after(() => pool.close());
   reads("the pool", () => ({ runner: () => pool }));
+
+  it("a composed child's shape() describes its own path", async () => {
+    const r = rig({ runner: pool as never });
+    await seed(r.inner, "/p/q", { policy: PUB, members: { parent: 1 } });
+    await seed(r.inner, "/c/d", { policy: PUB, members: { child: 1 } });
+    await put(r, "c/d:v", { src: verb("return JSON.stringify(obj.shape().properties)") });
+    await put(r, "p/q:v", {
+      src: verb(
+        "return JSON.stringify([obj.shape().properties, JSON.parse(compose('c/d:v', ''))])",
+      ),
+      query: calls("c/d:v"),
+    });
+    assert.deepEqual((await run(r, "p/q:v")).out, [["parent"], ["child"]]);
+  });
 
   it("a get on a delaying store does not block the host: other calls are answered meanwhile", async () => {
     const r = rig({ runner: pool as never, objects: delayed });

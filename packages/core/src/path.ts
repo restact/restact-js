@@ -1,3 +1,5 @@
+import type { VerbHeader } from "./types.ts";
+
 export type ObjectRoute =
   | { kind: "object"; path: string }
   // `pattern` has no leading slash; `prop` is the one /name after the verb, `extra` any segment after that.
@@ -77,3 +79,37 @@ export function concreteRoute(raw: string): { pattern: string; name: string } | 
 
 // One spelling of a route as text, shared by deploy edges, run-time edge checks and the cycle check.
 export const routeKey = (r: { pattern: string; name: string }) => `${r.pattern}:${r.name}`;
+
+// The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
+// (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
+export function bestHead(
+  heads: readonly VerbHeader[],
+  pattern: string,
+  name: string,
+): VerbHeader | undefined {
+  let best: VerbHeader | undefined;
+  let bs: string[] = [];
+  // No pattern is deeper than the deepest one stored, so a long path costs no more than that depth.
+  let deepest = 0;
+  for (const h of heads) {
+    if (h.name === name)
+      deepest = Math.max(deepest, h.pattern === "" ? 0 : h.pattern.split("/").length);
+  }
+  const segs = pattern === "" ? [] : pattern.split("/", deepest);
+  for (let k = segs.length; k >= 0 && !best; k--) {
+    for (const h of heads) {
+      if (h.name !== name) continue;
+      const c = h.pattern === "" ? [] : h.pattern.split("/");
+      if (c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) {
+        continue;
+      }
+      // Both match the same path, so where they differ one is the literal and the other `{id}`.
+      const i = best ? c.findIndex((s, j) => s !== bs[j]) : -1;
+      if (!best || (i >= 0 && c[i] !== "{id}")) {
+        best = h;
+        bs = c;
+      }
+    }
+  }
+  return best;
+}

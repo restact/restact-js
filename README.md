@@ -73,9 +73,11 @@ pnpm build
 pnpm test
 ```
 
-`pnpm conformance` runs restactd's conformance binary against the core; see [packages/hono/README.md](packages/hono/README.md).
+`pnpm conformance` runs restactd's conformance binary against the core; see
+[packages/hono/README.md](packages/hono/README.md).
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and [SECURITY.md](SECURITY.md) to report a
+vulnerability.
 
 ## Licence
 

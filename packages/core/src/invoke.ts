@@ -23,7 +23,7 @@ import {
   utf8,
   weak,
 } from "./objects.ts";
-import { concreteRoute, routeKey } from "./path.ts";
+import { bestHead, concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
@@ -72,34 +72,6 @@ export function outputHeaders(contentType: string): Record<string, string> {
 type Route = { pattern: string; name: string };
 type Done = { rec: VerbRecord; output: Uint8Array; http?: HttpOutcome } | Response;
 
-// The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
-// (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
-export function bestHead(
-  heads: readonly VerbHeader[],
-  pattern: string,
-  name: string,
-): VerbHeader | undefined {
-  const segs = pattern === "" ? [] : pattern.split("/");
-  let best: VerbHeader | undefined;
-  let bs: string[] = [];
-  for (let k = segs.length; k >= 0 && !best; k--) {
-    for (const h of heads) {
-      if (h.name !== name) continue;
-      const c = h.pattern === "" ? [] : h.pattern.split("/");
-      if (c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) {
-        continue;
-      }
-      // Both match the same path, so where they differ one is the literal and the other `{id}`.
-      const i = best ? c.findIndex((s, j) => s !== bs[j]) : -1;
-      if (!best || (i >= 0 && c[i] !== "{id}")) {
-        best = h;
-        bs = c;
-      }
-    }
-  }
-  return best;
-}
-
 export async function resolve(
   ctx: VerbsCtx,
   pattern: string,
@@ -136,6 +108,7 @@ function composeImport(
   at: Place,
   p: Principal,
   sink: VerbLog | undefined,
+  stop: () => void,
 ) {
   const refuse = (status: number, code: string, message: string) => {
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
@@ -186,6 +159,7 @@ function composeImport(
   return {
     async invoke(target: unknown, input: unknown, call: unknown): Promise<Uint8Array> {
       const { t, key, kind } = check(target);
+      stop();
       const entry = performance.now();
       if (++admitted > MAX_FANOUT) {
         throw refuse(508, "composition-cycle", "the frame made too many composed calls");
@@ -306,7 +280,7 @@ async function runVerb(
       deadlineMs,
       ...(fr.isHttp ? { http: true } : {}),
       imports: {
-        compose: composeImport(ctx, rec, record, at, p, sink),
+        compose: composeImport(ctx, rec, record, at, p, sink, objects.stop),
         object: objects.imports,
         ...fr.imports,
       },
@@ -328,6 +302,9 @@ async function runVerb(
   const e = out.ok
     ? undefined
     : (out.error as { code?: unknown; message?: unknown; minted?: unknown } | undefined);
+  // A failed read outranks every other outcome (ADR 0013 section 5).
+  const lostRead = objects.lostAnswer();
+  if (lostRead) return lostRead;
   // ADR 0011 section 4: a trap, a limit or a runner failure outranks a refused setter; otherwise the first refusal
   // is the answer, whatever the verb returned.
   const hard =

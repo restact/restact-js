@@ -27,6 +27,16 @@ describe("memoryStore()", () => {
     assert.equal(typeof memoryStore().objects.getAccess, "function");
   });
 
+  it("children: every direct child in one page with no next, sorted by code unit", async () => {
+    const { objects } = memoryStore();
+    assert.equal(typeof objects.children, "function");
+    // Inserted out of order; "B" < "a" < "é" by code unit, not by locale.
+    for (const k of ["/p/é", "/p/a", "/p/B", "/p/a/deep", "/q/z"]) {
+      await objects.putObject?.(k, { owner: "a", members: {} }, null);
+    }
+    assert.deepEqual(await objects.children?.("/p"), { items: ["/p/B", "/p/a", "/p/é"] });
+  });
+
   it("keeps stores independent between calls", async () => {
     const a = memoryStore();
     const b = memoryStore();

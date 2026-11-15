@@ -498,6 +498,30 @@ describe("a frame that may not write (section 3)", () => {
   });
 });
 
+describe("a stored grants that is no object withholds the object grant", () => {
+  const trial = async (g: unknown) => {
+    const r = objectRig();
+    r.use(async (o) => [o.path?.(), await refusal(() => o.set?.("n", json("1")))]);
+    await putRaw(r, "a/b:d", { declarations: { kind: "action", grants: g }, src: "x" });
+    return (await run(r, "a/b:d")).out as [string | undefined, { code: string } | undefined];
+  };
+
+  for (const g of [null, "x", 0, true, ["object"]]) {
+    it(`grants of ${JSON.stringify(g)}: path() is none and set is forbidden`, async () => {
+      const [path, err] = await trial(g);
+      assert.equal(path === undefined || path === NONE, true, String(path));
+      assert.equal(err?.code, "forbidden");
+    });
+  }
+
+  for (const g of [{}, { compose: "deny" }]) {
+    it(`grants of ${JSON.stringify(g)} still gets the object grant`, async () => {
+      const [path] = await trial(g);
+      assert.equal(path, "/a/b".slice(1));
+    });
+  }
+});
+
 describe("the order of section 6, steps 1 to 6, each with no store call", () => {
   // Each case refuses by two steps at once; the earlier step's code must win.
   type Case = {

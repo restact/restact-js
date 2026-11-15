@@ -4,14 +4,25 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery } from "./deploy.helpers.ts";
-import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem, who } from "./invoke.helpers.ts";
-import { asyncStore, json, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
+import { asyncStore, fail, json, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
 
-const CALLS = ["path", "get", "getAt", "set", "setAt", "setAtIf", "remove", "removeAt"] as const;
-// object-policy is advertised already; these four wait for shape and shapeAt (Q1).
+const CALLS = [
+  "path",
+  "get",
+  "getAt",
+  "set",
+  "setAt",
+  "setAtIf",
+  "remove",
+  "removeAt",
+  "shape",
+  "shapeAt",
+] as const;
+const OTHERS = ["query", "getBytes", "getBytesAt"] as const;
+
+// The four tokens shape and shapeAt carry (ADR 0013 Q1, ADR 0014).
 const OBJECT_TOKENS = ["object-data-access", "object-self-path", "object-cas", "object-remove"];
-const OTHERS = ["shape", "shapeAt", "query", "getBytes", "getBytesAt"] as const;
 
 describe("path (O l.477-489)", () => {
   it("is the concrete object of the route: a POST, a GET on a function, core.invoke, and a pattern invoked on a/x", async () => {
@@ -76,7 +87,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
     ["an async store in process", IN_PROCESS, asyncStore, false],
   ] as const;
   for (const [name, flags, objects, full] of cases) {
-    it(`${name}: ${full ? "path, get, getAt, set, setAt, setAtIf, remove and removeAt, and none of the unsupplied" : "path alone"}`, async () => {
+    it(`${name}: ${full ? "path, get, getAt, set, setAt, setAtIf, remove, removeAt, shape and shapeAt, and none of the unsupplied" : "path alone"}`, async () => {
       const r = objectRig({ ...(flags ? { flags } : {}), ...(objects ? { objects } : {}) });
       r.use(() => "ok");
       await put(r, "a/b:v");
@@ -87,7 +98,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
       } else {
         assert.deepEqual(Object.keys(o), ["path"]);
       }
-      // shape, shapeAt, query, getBytes and getBytesAt stay refused by the runner (no result type, 501)
+      // query, getBytes and getBytesAt stay refused by the runner (no result type, 501)
       for (const f of OTHERS) assert.equal(o[f], undefined, f);
     });
   }
@@ -271,9 +282,15 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
     for (const f of ["get", "getAt"] as const) {
       it(`${f}: getObject that ${how}s ends the invocation 503 unavailable`, async () => {
         const r = objectRig({ objects: failing(how) as never });
-        r.use((o) => (f === "get" ? o.get?.("n") : o.getAt?.("a/b", "n")));
+        // the verb catches the refusal: the frame still answers 503, never a value from a read that failed
+        r.use(async (o) => {
+          try {
+            return await (f === "get" ? o.get?.("n") : o.getAt?.("a/b", "n"));
+          } catch {
+            return "caught";
+          }
+        });
         await put(r, "a/b:v");
-        // refuses before the stub can answer, so the stub's refusal handler is what carries the 503
         await verbProblem(
           await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
           503,
@@ -283,6 +300,130 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
       });
     }
   }
+
+  it("a caught failed read stops later writes and outranks the verb's own error", async () => {
+    const r = objectRig({
+      objects: ((inner: { getObject(k: string): unknown } & object) => ({
+        ...inner,
+        getObject: (k: string) =>
+          k === "/a/b" ? Promise.reject(new Error("db down")) : inner.getObject(k),
+      })) as never,
+    });
+    let write = "";
+    r.use(async (o) => {
+      try {
+        await o.get?.("n");
+      } catch {}
+      try {
+        await o.setAt?.("c/d", "n", text("x"));
+        write = "landed";
+      } catch (e) {
+        write = String((e as { code?: unknown }).code);
+      }
+      return fail("app-error", "mine");
+    });
+    await put(r, "a/b:v");
+    await verbProblem(
+      await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
+      503,
+      "unavailable",
+    );
+    assert.equal(write, "unavailable");
+    assert.equal(await r.inner.getObject("/c/d"), undefined, "nothing written after the lost read");
+  });
+
+  // The store fails only once the verb sets `down`, so deploys and seeds still read it.
+  const flaky = () => {
+    const s = { down: false };
+    const objects = (inner: { getObject(k: string): unknown } & object) => ({
+      ...inner,
+      getObject: (k: string) =>
+        s.down ? Promise.reject(new Error("db down")) : inner.getObject(k),
+    });
+    return { s, objects: objects as never };
+  };
+  const loseRead = async (o: { get?: (n: string) => unknown }, s: { down: boolean }) => {
+    s.down = true;
+    try {
+      await o.get?.("n");
+    } catch {}
+    s.down = false;
+  };
+
+  for (const [name, end] of [
+    ["a runtime error", fail("script-runtime", "boom", true)],
+    ["a limit", fail("cpu-budget", "spent", true)],
+  ] as const) {
+    it(`${name} after a caught failed read is still 503`, async () => {
+      const { s, objects } = flaky();
+      const r = objectRig({ objects });
+      r.use(async (o) => {
+        await loseRead(o, s);
+        return end;
+      });
+      await put(r, "a/b:v");
+      await verbProblem(
+        await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
+        503,
+        "unavailable",
+      );
+    });
+  }
+
+  it("a refused HTTP setter after a caught failed read is still 503", async () => {
+    const { s, objects } = flaky();
+    const r = objectRig({ objects, http: true });
+    r.use(async (o, c) => {
+      await loseRead(o, s);
+      const res = (c.opts.imports as { response: { setStatus(n: number): unknown } }).response;
+      try {
+        res.setStatus(1);
+      } catch {}
+      return "x";
+    });
+    const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
+    assert.equal(d.status, 201, await d.clone().text());
+    await verbProblem(
+      await r.call("POST", "/a/b:h", { as: "alice", body: "x" }),
+      503,
+      "unavailable",
+      ":h",
+    );
+  });
+
+  it("a composed call after a caught failed read is refused, and the child never runs", async () => {
+    const { s, objects } = flaky();
+    const r = objectRig({ objects });
+    let code: unknown;
+    let childRan = false;
+    r.use(async (o, c) => {
+      if (c.source === "child") {
+        childRan = true;
+        await o.setAt?.("x/y", "n", text("from-child"));
+        return "kid";
+      }
+      await loseRead(o, s);
+      const compose = (
+        c.opts.imports as { compose: { invoke: (...a: unknown[]) => Promise<Uint8Array> } }
+      ).compose;
+      try {
+        await compose.invoke("c/d:v", new Uint8Array(), { remainingMs: c.opts.deadlineMs });
+      } catch (e) {
+        code = (e as { code?: unknown }).code;
+      }
+      return "parent";
+    });
+    await put(r, "c/d:v", { src: "child" });
+    await put(r, "p/q:v", { src: "parent", query: calls("c/d:v") });
+    await verbProblem(
+      await r.call("POST", "/p/q:v", { as: "alice", body: "x" }),
+      503,
+      "unavailable",
+    );
+    assert.equal(code, "unavailable");
+    assert.equal(childRan, false);
+    assert.equal(await r.inner.getObject("/x/y"), undefined);
+  });
 
   it("an unparseable stored policy is 503 for a non-reader too, never allow and never none", async () => {
     const r = objectRig();
@@ -296,26 +437,26 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
   });
 });
 
-describe("discovery says nothing of objects yet (ADR 0013 Q1)", () => {
-  // The imports are supplied before `shape` is, so no token is advertised.
+describe("discovery advertises the object tokens (ADR 0014)", () => {
+  // shape and shapeAt are supplied, so the four tokens are advertised together (ADR 0013 Q1).
   for (const [name, flags] of [
     ["the pool", undefined],
     ["in process", IN_PROCESS],
   ] as const) {
-    it(`${name}: none of the four object tokens, and requires=object-data-access is 501`, async () => {
+    it(`${name}: the four object tokens, and requires=object-data-access deploys 201 and the verb runs`, async () => {
       const r = objectRig(flags ? { flags } : {});
       r.use(() => "ran");
       const doc = (await (await discovery(r, "alice")).json()) as {
         service: { features: string[] };
       };
       assert.deepEqual(
-        doc.service.features.filter((t) => OBJECT_TOKENS.includes(t)),
-        [],
+        doc.service.features.filter((t) => OBJECT_TOKENS.includes(t)).sort(),
+        [...OBJECT_TOKENS].sort(),
       );
-      // the deploy refuses the token, so the verb is never stored and never runs
       const res = await deploy(r, "a/b:v", { as: "alice", query: "requires=object-data-access" });
-      await assertProblem(res, 501, "unsupported-feature");
-      assert.equal(r.imports().length, 0, "the verb never ran");
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.equal((await run(r, "a/b:v")).out, "ran");
+      assert.equal(r.imports().length, 1, "the verb ran");
     });
   }
 });

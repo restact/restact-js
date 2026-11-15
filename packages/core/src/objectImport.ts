@@ -1,4 +1,4 @@
-import { isHttpVerb } from "./frame.ts";
+import { isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
   ATTEMPTS,
@@ -6,13 +6,15 @@ import {
   decide,
   FAIL,
   guard,
+  isThenable,
   membersAt,
   readAccess,
   refuseAnon,
 } from "./objects.ts";
+import { bestHead } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Settled } from "./settle.ts";
-import type { Json, MaybePromise, Principal, VerbRecord } from "./types.ts";
+import type { Json, MaybePromise, Principal, VerbHeader, VerbRecord } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
@@ -48,6 +50,8 @@ const same = (a: Json | undefined, b: Json | undefined) =>
     ? a === b
     : jcs(a) === jcs(b);
 
+type Shape = { properties: string[]; children: string[]; verbs: string[] };
+
 // One sentence per code, never naming the path or the property, so a non-reader's answers equal the free path's.
 const SAY = {
   forbidden: [403, "the object call is not permitted"],
@@ -78,17 +82,27 @@ export function objectImport(
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
     return { code, message };
   };
-  const denied =
-    (rec.declarations.grants as { object?: unknown } | undefined)?.object !== undefined;
+  // A failed read (get, getAt, shape) is the frame's answer even if the verb catches the refusal: a verb must never
+  // act on a value it could not read.
+  let readLost = false;
+  const lost = () => {
+    readLost = true;
+    return refuse("unavailable");
+  };
+  // No write and no composed call follows a read that failed: the verb may be acting on what it could not read.
+  const stop = () => {
+    if (readLost) throw refuse("unavailable");
+  };
+  const denied = objectWithheld(rec);
   const path = () => (denied || bound === "" ? undefined : bound);
   // The frame's writes to its own object wait here until the verb returns (section 7).
   const buffer = new Map<string, Held>();
   const read = (at: string | undefined, name: unknown) => {
     if (denied || at === undefined || !readable(name)) return undefined;
     const done = (o: Awaited<ReturnType<typeof ctx.store.getObject>> | typeof FAIL) => {
-      if (o === FAIL) throw refuse("unavailable");
+      if (o === FAIL) throw lost();
       const d = decide(o, p);
-      if (!d) throw refuse("unavailable"); // an unparseable policy is never allow and never none
+      if (!d) throw lost(); // an unparseable policy is never allow and never none
       if (o && !d.canRead) return undefined;
       const held = at === bound && buffer.has(name);
       if (!held && !(o && Object.hasOwn(o.members, name))) return undefined;
@@ -127,6 +141,7 @@ export function objectImport(
     o: Opts,
     tries = 0,
   ): MaybePromise<void> => {
+    stop();
     const { hold, big, cas, remove } = o;
     const key = `/${at}`;
     const again = () => {
@@ -269,6 +284,91 @@ export function objectImport(
     return undefined;
   };
 
+  // The shape of the object at `at` for the caller, from committed state (ADR 0014). Each list is decided on its own:
+  // a non-reader and a missing object differ only in `properties`, which both leave empty.
+  const shapeOf = (at: string | undefined): MaybePromise<Shape> => {
+    if (at === undefined) return { properties: [], children: [], verbs: [] };
+    const key = `/${at}`;
+    const properties = (): MaybePromise<string[]> =>
+      after(
+        guard(() => ctx.store.getObject(key)),
+        (o) => {
+          if (o === FAIL) throw lost();
+          const d = decide(o, p);
+          if (!d) throw lost(); // an unparseable policy is never readable
+          return o && d.canRead ? Object.keys(o.members).filter(readable) : [];
+        },
+      );
+    // At most maxShapeChildren keys are examined across all pages, readable or not, so a caller cannot make one call
+    // walk an unbounded store. A key that is no direct child still counts.
+    const children = (): MaybePromise<string[]> => {
+      const out: string[] = [];
+      let seen = 0;
+      const examine = (items: readonly string[], i: number): MaybePromise<void> => {
+        for (; i < items.length && seen < ctx.maxShapeChildren; i++) {
+          const k = items[i] as string;
+          seen++;
+          const rest = k.startsWith(`${key}/`) ? k.slice(key.length + 1) : "";
+          if (rest.includes("/") || pathOf(rest) === undefined) continue;
+          const keep = (acc: Awaited<ReturnType<typeof readAccess>>) => {
+            if (acc === FAIL) throw lost();
+            if (!acc) return; // deleted since the listing
+            const d = decide(acc, p);
+            if (!d) throw lost();
+            if (d.canRead) out.push(k.slice(1));
+          };
+          const r = readAccess(ctx, k);
+          if (isThenable(r)) {
+            const next = i + 1;
+            return r.then((acc) => {
+              keep(acc);
+              return examine(items, next);
+            });
+          }
+          keep(r);
+        }
+      };
+      const page = (cursor?: string): MaybePromise<string[]> =>
+        after(
+          guard(() => (ctx.store.children as NonNullable<typeof ctx.store.children>)(key, cursor)),
+          (pg) => {
+            if (pg === FAIL) throw lost();
+            if (pg.items.length === 0) return out;
+            return after(examine(pg.items, 0), () =>
+              seen >= ctx.maxShapeChildren || pg.next === undefined ? out : page(pg.next),
+            );
+          },
+        );
+      return page();
+    };
+    // A name is listed when the definition an invocation here would run is listed to the caller.
+    const verbs = (): MaybePromise<string[]> =>
+      after(
+        guard(() => ctx.verbs.list()),
+        (all: VerbHeader[] | typeof FAIL) => {
+          if (all === FAIL) throw lost();
+          // Grouped once: bestHead over every header per name would cost names times headers on a long path.
+          const byName = new Map<string, VerbHeader[]>();
+          for (const h of all) {
+            const g = byName.get(h.name);
+            if (g) g.push(h);
+            else byName.set(h.name, [h]);
+          }
+          const out: string[] = [];
+          for (const [n, g] of byName) {
+            const h = bestHead(g, at, n);
+            if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
+          }
+          return out.sort();
+        },
+      );
+    return after(properties(), (pr) =>
+      after(children(), (ch) =>
+        after(verbs(), (vs) => ({ properties: pr, children: ch, verbs: vs })),
+      ),
+    );
+  };
+
   // On the pool the other functions run on the main thread and may await; in process only a sync store answers.
   const imports =
     ctx.runner.asyncImports === true || ctx.store.sync === true
@@ -282,7 +382,18 @@ export function objectImport(
             write(pathOf(at), name, value, { expected }),
           remove: (name: unknown) => unset(path(), name),
           removeAt: (at: unknown, name: unknown) => unset(pathOf(at), name),
+          // Only where the tokens are advertised, which is where `children` exists and no read can return a promise
+          // into a synchronous import.
+          ...(ctx.features.includes("object-data-access")
+            ? {
+                shape: () => shapeOf(path()),
+                shapeAt: (at: unknown) => shapeOf(denied ? undefined : pathOf(at)),
+              }
+            : {}),
         }
       : { path };
-  return { imports, commit, pending: () => buffer.size > 0 };
+  // The frame's answer once a read failed, whatever the verb did after (checked before any other outcome).
+  const lostAnswer = () =>
+    readLost ? problem(503, "unavailable", {}, { detail: SAY.unavailable[1] }) : undefined;
+  return { imports, commit, lostAnswer, stop, pending: () => buffer.size > 0 };
 }

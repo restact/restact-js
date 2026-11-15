@@ -30,6 +30,7 @@ const dep = (r: CRig, route: string, query: string, kind = "action") =>
 // capabilities.interfaces as discovery and meta show it (ADR 0010 section 7, #52); the two must agree.
 const HOST = "rest-act:plugin/host";
 const COMPOSE = "rest-act:plugin/compose";
+const OBJECT = "rest-act:plugin/object";
 const interfacesOf = (o: Record<string, unknown> | undefined) =>
   (member(o, "capabilities") as { interfaces?: unknown } | undefined)?.interfaces;
 async function shown(r: CRig, route: string) {
@@ -293,7 +294,7 @@ describe("compose=allow (#72)", () => {
     it(`lists compose on ${name} exactly when composition is advertised`, async () => {
       const r = composeRig(flags ? { flags } : {});
       await dep(r, "r:v", "compose=allow");
-      assert.deepEqual(await shown(r, "r:v"), flags ? [HOST] : [COMPOSE, HOST]);
+      assert.deepEqual(await shown(r, "r:v"), flags ? [HOST, OBJECT] : [COMPOSE, HOST, OBJECT]);
     });
   }
 
@@ -314,7 +315,7 @@ describe("compose=allow (#72)", () => {
     await put(r, "b:v", { src: prog(["out", "child"]) });
     await act(r, "a:v", [["call", "b:v"]], ["b:v"], "compose=deny");
     await verbProblem(await post(r, "a:v"), 403, "forbidden");
-    assert.deepEqual(await shown(r, "a:v"), [HOST], "control: withheld, so not listed");
+    assert.deepEqual(await shown(r, "a:v"), [HOST, OBJECT], "control: withheld, so not listed");
     // A redeploy replaces the verb, so it answers 200, not the 201 the act helper insists on.
     const again = await deploy(r, "a:v", {
       as: "alice",
@@ -324,7 +325,7 @@ describe("compose=allow (#72)", () => {
     });
     assert.equal(again.status, 200, await again.clone().text());
     assert.equal(member(await entryFor(r, "a:v", "alice"), "grants"), undefined);
-    assert.deepEqual(await shown(r, "a:v"), [COMPOSE, HOST], "lifted, so listed again");
+    assert.deepEqual(await shown(r, "a:v"), [COMPOSE, HOST, OBJECT], "lifted, so listed again");
     assert.equal((await post(r, "a:v")).status, 200);
   });
 
@@ -352,7 +353,7 @@ describe("compose=deny (ruling N4, l.954)", () => {
       assert.equal(member(await entryFor(r, "r:v", "alice"), "grants"), undefined);
       const meta = await (await r.call("GET", "/r:v/meta", { as: "alice" })).json();
       assert.equal(member(meta as Record<string, unknown>, "grants"), undefined);
-      assert.deepEqual(await shown(r, "r:v"), [HOST]);
+      assert.deepEqual(await shown(r, "r:v"), [HOST, OBJECT]);
     });
   }
 
@@ -432,7 +433,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
     await dep(r, "f:fn", "", "function");
     for (const route of ["a:v", "f:fn"]) {
       const list = await shown(r, route);
-      assert.deepEqual(list, [COMPOSE, HOST], route);
+      assert.deepEqual(list, [COMPOSE, HOST, OBJECT], route);
       for (const id of list as string[]) assert.doesNotMatch(id, /@/, "no version in the id");
     }
   });
@@ -459,7 +460,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
       },
       src: prog(["out", "x"]),
     });
-    assert.deepEqual(await shown(r, "r:v"), [COMPOSE, HOST]);
+    assert.deepEqual(await shown(r, "r:v"), [COMPOSE, HOST, OBJECT]);
     const caps = member(await entryFor(r, "r:v", "alice"), "capabilities") as Record<
       string,
       unknown
@@ -481,7 +482,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
         },
         src: prog(["call", "c:v"]),
       });
-      assert.deepEqual(await shown(r, "p:v"), [HOST]);
+      assert.deepEqual(await shown(r, "p:v"), [HOST, OBJECT]);
       assert.equal(member(await entryFor(r, "p:v", "alice"), "grants"), undefined);
       await verbProblem(await post(r, "p:v"), 403, "forbidden");
     });
@@ -509,7 +510,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
         declarations: { kind: "action", callGraph: [{ verb: "c:v", kind: "action" }], grants: g },
         src: prog(["call", "c:v"]),
       });
-      assert.deepEqual(await shown(r, "p:v"), [COMPOSE, HOST]);
+      assert.deepEqual(await shown(r, "p:v"), [COMPOSE, HOST, OBJECT]);
       assert.equal((await post(r, "p:v")).status, 200);
     });
   }
@@ -536,7 +537,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
       maxDurationSeconds: 5,
       maxInputBytes: 7,
       maxMemoryBytes: 9,
-      interfaces: [COMPOSE, HOST],
+      interfaces: [COMPOSE, HOST, OBJECT],
     });
     assert.equal(member(entry, "world"), undefined);
   });
@@ -553,7 +554,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
     const entry = await entryFor(r, "p:v", "alice");
     assert.deepEqual(member(entry, "capabilities"), {
       maxMemoryBytes: 9,
-      interfaces: [COMPOSE, HOST],
+      interfaces: [COMPOSE, HOST, OBJECT],
     });
   });
 
@@ -578,7 +579,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
         src: prog(["out", "x"]),
       });
       assert.deepEqual(member(await entryFor(r, "p:v", "alice"), "capabilities"), {
-        interfaces: [COMPOSE, HOST],
+        interfaces: [COMPOSE, HOST, OBJECT],
       });
     });
   }
@@ -586,12 +587,12 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
   it("a deploy 201 body and a pool PUT .../code create body state the interfaces", async () => {
     const r = composeRig();
     const res = await dep(r, "r:v", "compose=deny");
-    assert.deepEqual(verbOf(await res.json()).capabilities.interfaces, [HOST]);
+    assert.deepEqual(verbOf(await res.json()).capabilities.interfaces, [HOST, OBJECT]);
     const allowed = await dep(r, "s:v", "compose=allow");
-    assert.deepEqual(verbOf(await allowed.json()).capabilities.interfaces, [COMPOSE, HOST]);
+    assert.deepEqual(verbOf(await allowed.json()).capabilities.interfaces, [COMPOSE, HOST, OBJECT]);
     const created = await putCode(r, "/n:v", { as: "alice", src: prog(["out", "x"]) });
     assert.equal(created.status, 201);
-    assert.deepEqual(verbOf(await created.json()).capabilities.interfaces, [COMPOSE, HOST]);
+    assert.deepEqual(verbOf(await created.json()).capabilities.interfaces, [COMPOSE, HOST, OBJECT]);
   });
 
   it("no deploy parameter adds an interface or a world: both are unrecognized, 400, nothing stored", async () => {
@@ -610,19 +611,20 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
     };
     const pool = composeRig();
     await putRaw(pool, "a:v", record);
-    assert.deepEqual(await shown(pool, "a:v"), [COMPOSE, HOST]);
+    assert.deepEqual(await shown(pool, "a:v"), [COMPOSE, HOST, OBJECT]);
     for (const flags of [IN_PROCESS, { asyncImports: true }, { preempts: true }]) {
       const r = composeRig({ flags });
       await putRaw(r, "a:v", record);
-      assert.deepEqual(await shown(r, "a:v"), [HOST], JSON.stringify(flags));
+      assert.deepEqual(await shown(r, "a:v"), [HOST, OBJECT], JSON.stringify(flags));
     }
   });
 
-  it("lists nothing the runner only stands in for: no identity, object, event, llm or types", async () => {
+  // The object interface is real (ADR 0014); the others are still the runner's stand-ins.
+  it("lists nothing the runner only stands in for: no identity, event, llm or types", async () => {
     const r = composeRig();
     await dep(r, "r:v", "");
     const list = await shown(r, "r:v");
     assert.ok(Array.isArray(list), "the list exists");
-    assert.doesNotMatch(list.join(), /identity|object|event|llm|types/);
+    assert.doesNotMatch(list.join(), /identity|event|llm|types/);
   });
 });

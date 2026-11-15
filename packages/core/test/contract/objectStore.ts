@@ -5,7 +5,8 @@ import type { ObjectStore } from "../../src/index.ts";
 type Factory = () => ObjectStore | Promise<ObjectStore>;
 const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
 
-// Runs against any ObjectStore so a host's store (#6) is held to the same contract.
+// Runs against any ObjectStore so a host's store (#6) is held to the same contract. `children` is optional on the
+// interface, so its cases skip on a store without it.
 export function objectStoreContract(name: string, make: Factory) {
   describe(`ObjectStore contract: ${name}`, () => {
     it("declares what it guarantees", async () => {
@@ -159,6 +160,60 @@ export function objectStoreContract(name: string, make: Factory) {
         ((await s.getAccess("/a"))?.policy?.read as string[] | undefined)?.push("evil");
         assert.deepEqual((await s.getObject("/a"))?.policy, { read: ["public"] });
       }
+    });
+
+    // Follows `next` to the end; a page is never empty while `next` is set (ADR 0014 section 2).
+    const walk = async (s: ObjectStore, parent: string) => {
+      assert.ok(s.children, "the store has children");
+      const keys: string[] = [];
+      let cursor: string | undefined;
+      for (let i = 0; i < 100; i++) {
+        const page = await s.children(parent, cursor);
+        if (page.next !== undefined) assert.ok(page.items.length > 0, "empty page with next");
+        keys.push(...page.items);
+        if (page.next === undefined) return keys;
+        cursor = page.next;
+      }
+      return assert.fail("children never ended");
+    };
+    const seed = async (s: ObjectStore, paths: string[]) => {
+      for (const p of paths) await s.putObject?.(p, body("alice"), null);
+    };
+
+    it("children lists direct children with stored data once each, not deeper or sibling keys", async (t) => {
+      const s = await make();
+      if (!s.children) return t.skip("no children");
+      await seed(s, ["/a", "/a/b", "/a/b/c", "/a/d", "/ab", "/a/e/f"]);
+      const keys = await walk(s, "/a");
+      assert.deepEqual([...keys].sort(), ["/a/b", "/a/d"]);
+      assert.equal(new Set(keys).size, keys.length, "each once");
+    });
+
+    it("children of a parent with none gives no items and no next", async (t) => {
+      const s = await make();
+      if (!s.children) return t.skip("no children");
+      await seed(s, ["/a"]);
+      for (const parent of ["/a", "/nothing"]) {
+        const page = await s.children(parent);
+        assert.deepEqual(page.items, []);
+        assert.equal(page.next, undefined);
+      }
+    });
+
+    it("children lists a child whether or not the parent is stored", async (t) => {
+      const s = await make();
+      if (!s.children) return t.skip("no children");
+      await seed(s, ["/p/x"]);
+      assert.deepEqual(await walk(s, "/p"), ["/p/x"]);
+    });
+
+    it("children no longer lists a deleted child", async (t) => {
+      const s = await make();
+      if (!s.children) return t.skip("no children");
+      await seed(s, ["/a/b", "/a/d"]);
+      const v = (await s.getObject("/a/b"))?.version as string;
+      await s.deleteObject?.("/a/b", v);
+      assert.deepEqual(await walk(s, "/a"), ["/a/d"]);
     });
   });
 }

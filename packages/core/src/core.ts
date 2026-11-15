@@ -153,6 +153,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
     throw new TypeError("createCore: maxObjectBytes must be a positive integer");
   }
+  const maxShapeChildren = opts.maxShapeChildren ?? 1000;
+  if (!Number.isSafeInteger(maxShapeChildren) || maxShapeChildren < 1) {
+    throw new TypeError("createCore: maxShapeChildren must be a positive integer");
+  }
   const k = opts.etagKey;
   // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
   // guessable, and an empty one cannot be imported.
@@ -170,6 +174,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     store: opts.objects,
     provider,
     maxBytes,
+    maxShapeChildren,
     writable:
       opts.objects.atomicConditional &&
       hasWrites(opts.objects, "putObject") &&
@@ -214,6 +219,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(objectsCtx.writable ? ["conditional-requests"] : []),
     ...(objectsCtx.writable
       ? ["data-plane", "atomic-conditional", "typed-values", "object-policy"]
+      : []),
+    // shape calls `verbs.list()` inside a synchronous import in process, so both stores must answer synchronously there.
+    ...(objectsCtx.writable &&
+    hasWrites(opts.objects, "children") &&
+    (opts.runner.asyncImports === true || (opts.objects.sync === true && opts.verbs.sync === true))
+      ? ["object-data-access", "object-self-path", "object-cas", "object-remove"]
       : []),
     ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
     // A child must run on a worker the deadline can terminate, or a loop in one frame outlives the tree.

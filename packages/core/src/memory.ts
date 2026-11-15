@@ -45,6 +45,12 @@ export function memoryStore(): {
       if (objs.get(path)?.version !== ifVersion) return false;
       return objs.delete(path);
     },
+    // A scan of every key; fine for the in-memory store.
+    children: (path) => ({
+      items: [...objs.keys()]
+        .filter((k) => k.startsWith(`${path}/`) && !k.includes("/", path.length + 1))
+        .sort(),
+    }),
   };
 
   const recs = new Map<string, VerbRecord>();

@@ -106,7 +106,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(by.get("REC/IDEM-01")?.outcome, "WARN");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 64, failed: 25, warned: 2, skipped: 53 });
+    assert.deepEqual(p.summary, { passed: 67, failed: 25, warned: 2, skipped: 50 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
@@ -161,7 +161,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /63 checks passed, expected 64/,
+      /66 checks passed, expected 67/,
     );
   });
 
@@ -181,7 +181,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /52 checks skipped, expected 53/,
+      /49 checks skipped, expected 50/,
     );
   });
 

@@ -1,0 +1,288 @@
+import { isHttpVerb } from "./frame.ts";
+import { jcs, parseJson } from "./json.ts";
+import {
+  ATTEMPTS,
+  after,
+  decide,
+  FAIL,
+  guard,
+  membersAt,
+  readAccess,
+  refuseAnon,
+} from "./objects.ts";
+import { problem } from "./problem.ts";
+import type { Settled } from "./settle.ts";
+import type { Json, MaybePromise, Principal, VerbRecord } from "./types.ts";
+import type { VerbsCtx } from "./verbs.ts";
+
+// A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
+const readable = (n: unknown): n is string => typeof n === "string" && !/^[$@]/.test(n);
+
+// The object half of a route (ADR 0013 section 4): one leading `/` dropped, never percent-decoded.
+function pathOf(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const s = raw.replace(/^\//, "");
+  return s.split("/").every((g) => g !== "" && g !== "." && g !== ".." && !/^@|[:{}]/.test(g))
+    ? s
+    : undefined;
+}
+
+// Stored form (ADR 0013 section 8): a string byte for byte, anything else by its `jcs` form, a string never a
+// non-string, none (undefined) only an unset property. NEVER equals nothing stored.
+const NEVER = Symbol("never") as unknown as Json;
+// A removal in the buffer or in `add`: it wins over an earlier set and is dropped when the members are built.
+const REMOVED: unique symbol = Symbol("removed");
+type Held = Json | typeof REMOVED;
+type Opts = {
+  hold?: boolean;
+  big?: boolean;
+  cas?: { name: string; expected: Json | undefined };
+  remove?: boolean;
+};
+const same = (a: Json | undefined, b: Json | undefined) =>
+  a === undefined ||
+  b === undefined ||
+  b === NEVER ||
+  typeof a === "string" ||
+  typeof b === "string"
+    ? a === b
+    : jcs(a) === jcs(b);
+
+// One sentence per code, never naming the path or the property, so a non-reader's answers equal the free path's.
+const SAY = {
+  forbidden: [403, "the object call is not permitted"],
+  "forbidden-side-effect": [403, "a function may not write"],
+  "unsupported-feature": [501, "object writes are not available here"],
+  unauthorized: [401, "authentication is required to write"],
+  "not-found": [404, "no such object"],
+  "invalid-input": [422, "the value is malformed"],
+  "precondition-failed": [412, "the precondition failed"],
+  "object-too-large": [413, "the object would be too large"],
+  conflict: [409, "the object changed during the write"],
+  unavailable: [503, "the object store is unavailable"],
+} as const;
+type Code = keyof typeof SAY;
+
+// The `object` import of one frame (ADR 0013), and the commit of its bound-path writes. One implementation: it awaits
+// only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like compose's, so the frame
+// answers it when the verb lets it out.
+export function objectImport(
+  ctx: VerbsCtx,
+  rec: VerbRecord,
+  record: Map<string, Settled>,
+  bound: string,
+  p: Principal,
+) {
+  const refuse = (code: Code) => {
+    const [status, message] = SAY[code];
+    record.set(JSON.stringify([code, message]), { status, code, detail: message });
+    return { code, message };
+  };
+  const denied =
+    (rec.declarations.grants as { object?: unknown } | undefined)?.object !== undefined;
+  const path = () => (denied || bound === "" ? undefined : bound);
+  // The frame's writes to its own object wait here until the verb returns (section 7).
+  const buffer = new Map<string, Held>();
+  const read = (at: string | undefined, name: unknown) => {
+    if (denied || at === undefined || !readable(name)) return undefined;
+    const done = (o: Awaited<ReturnType<typeof ctx.store.getObject>> | typeof FAIL) => {
+      if (o === FAIL) throw refuse("unavailable");
+      const d = decide(o, p);
+      if (!d) throw refuse("unavailable"); // an unparseable policy is never allow and never none
+      if (o && !d.canRead) return undefined;
+      const held = at === bound && buffer.has(name);
+      if (!held && !(o && Object.hasOwn(o.members, name))) return undefined;
+      const v = held ? buffer.get(name) : o?.members[name];
+      if (v === REMOVED) return undefined;
+      return typeof v === "string" ? { tag: "text", val: v } : { tag: "json", val: jcs(v as Json) };
+    };
+    return after(
+      guard(() => ctx.store.getObject(`/${at}`)),
+      done,
+    );
+  };
+
+  // What the same call answers at a path holding no object (core non-reader): the answer a caller who may neither read
+  // nor write must get, so it reveals nothing. Computed from the call's arguments and the frame's buffer on empty state, no stored read.
+  const freePathCode = (
+    at: string,
+    add: ReadonlyMap<string, Held>,
+    { big, cas, remove }: Opts,
+  ): Code => {
+    // A removal carries no value and a free path holds nothing to remove.
+    if (remove) return "not-found";
+    if (cas && cas.expected !== undefined) return "precondition-failed";
+    if (big) return "object-too-large";
+    const all = at === bound && !cas ? [...buffer, ...add] : [...add];
+    const size = new TextEncoder().encode(JSON.stringify(Object.fromEntries(all))).length;
+    return size > ctx.maxBytes ? "object-too-large" : "not-found";
+  };
+
+  // Steps 7 to 14 of section 6 for the object at `at`: its stored members, the buffer if `at` is the bound path, and
+  // `add`, written by one conditional putObject, or held in the buffer when `hold`. A lost race is decided again.
+  // `cas` is a setAtIf: it compares committed members only, so it never merges the buffer.
+  const go = (
+    at: string,
+    add: ReadonlyMap<string, Held>,
+    o: Opts,
+    tries = 0,
+  ): MaybePromise<void> => {
+    const { hold, big, cas, remove } = o;
+    const key = `/${at}`;
+    const again = () => {
+      if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
+      return go(at, add, o, tries + 1);
+    };
+    return after(readAccess(ctx, key), (acc) => {
+      if (acc === FAIL) throw refuse("unavailable");
+      // Judged on stored state with the buffer applied, before authority: a free path with buffered sets holds an
+      // object. A removal finding none is not-found; the commit, with only removals left, writes nothing.
+      if (!acc && !(at === bound && [...buffer.values()].some((v) => v !== REMOVED))) {
+        if (remove) throw refuse("not-found");
+        if (add.size === 0) return;
+      }
+      const d = decide(acc, p);
+      if (!d) throw refuse("unavailable");
+      // Authority comes before any read of stored state; a non-reader gets the answer a free path would give.
+      if (acc && !d.canWrite) {
+        throw refuse(d.canRead ? "forbidden" : freePathCode(at, add, o));
+      }
+      // A non-reader's `expected` is never compared, so a mismatch cannot reveal the stored value. Decided on this
+      // access read, before the members are read at its version.
+      if (cas && acc && !d.canRead) throw refuse("precondition-failed");
+      return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
+        if (stored === FAIL) throw refuse("unavailable");
+        if (stored === null) return again();
+        if (cas) {
+          const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
+          if (!same(cur, cas.expected)) throw refuse("precondition-failed");
+        }
+        if (big) throw refuse("object-too-large");
+        const next: Record<string, Json> = { ...stored };
+        for (const [k, v] of at === bound && !cas ? [...buffer, ...add] : add) {
+          if (v === REMOVED) {
+            delete next[k];
+            continue;
+          }
+          Object.defineProperty(next, k, {
+            value: v,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        // A removal only shrinks the object; a bound one is checked again at the commit, with its sets.
+        const grows =
+          !remove && (at !== bound || cas || [...buffer, ...add].some(([, v]) => v !== REMOVED));
+        if (grows && new TextEncoder().encode(JSON.stringify(next)).length > ctx.maxBytes) {
+          throw refuse("object-too-large");
+        }
+        if (hold) {
+          for (const [k, v] of add) buffer.set(k, v);
+          return;
+        }
+        const body = {
+          owner: d.owner,
+          members: next,
+          ...(acc?.policy ? { policy: acc.policy } : {}),
+        };
+        return after(
+          guard(() => ctx.store.putObject?.(key, body, acc ? acc.version : null) ?? false),
+          (v) => {
+            if (v === FAIL) throw refuse("unavailable");
+            if (v === false) return again();
+          },
+        );
+      });
+    });
+  };
+
+  // A property value from the wire: text is a string, json is parsed. Over the cap it is never parsed (it would stall
+  // the shared loop); `long` tells the caller. undefined is malformed.
+  const parse = (value: unknown) => {
+    const v = value as { tag?: unknown; val?: unknown } | null;
+    const long = typeof v?.val === "string" && v.val.length > ctx.maxBytes;
+    const parsed =
+      typeof v?.val !== "string"
+        ? undefined
+        : v.tag === "text"
+          ? v.val
+          : v.tag === "json"
+            ? long
+              ? ""
+              : parseJson(v.val)
+            : undefined;
+    return { parsed: parsed === null ? undefined : parsed, long };
+  };
+
+  // Steps 1 to 5, shared by every write: nothing here reaches a store.
+  const gate = (at: string | undefined, name: unknown) => {
+    if (denied) throw refuse("forbidden");
+    if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
+    if (isHttpVerb(rec) || !ctx.writable) throw refuse("unsupported-feature");
+    if (refuseAnon(ctx, p)) throw refuse("unauthorized");
+    if (at === undefined || !readable(name)) throw refuse("forbidden");
+    return { at, name };
+  };
+
+  // Steps 1 to 6: nothing here reaches a store. `cond` is a setAtIf's `expected`, absent for the other writes.
+  const write = (
+    at0: string | undefined,
+    name0: unknown,
+    value: unknown,
+    cond?: { expected: unknown },
+  ): MaybePromise<void> => {
+    const { at, name } = gate(at0, name0);
+    // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: answer object-too-large at
+    // step 13, after authority.
+    const { parsed, long } = parse(value);
+    const big = long || name.length > ctx.maxBytes;
+    if (parsed === undefined) throw refuse("invalid-input");
+    let cas: { name: string; expected: Json | undefined } | undefined;
+    if (cond) {
+      // none arrives as undefined (jco lifts none as undefined); == null also takes null
+      const e = cond.expected == null ? undefined : parse(cond.expected);
+      // Over the cap it is never parsed and never matches.
+      if (e && e.parsed === undefined) throw refuse("invalid-input");
+      cas = { name, expected: e ? (e.long ? NEVER : (e.parsed as Json)) : undefined };
+    }
+    return go(at, new Map([[name, parsed]]), { hold: !cas && at === bound, big, cas });
+  };
+
+  // A removal has no value: only the path and the name are checked, and it is held like a set for the bound path.
+  const unset = (at0: string | undefined, name0: unknown): MaybePromise<void> => {
+    const { at, name } = gate(at0, name0);
+    return go(at, new Map([[name, REMOVED]]), { hold: at === bound, remove: true });
+  };
+
+  // The bound path's buffer, decided again on a fresh read; a refusal is the frame's answer.
+  const commit = async (): Promise<Response | undefined> => {
+    if (buffer.size === 0) return undefined;
+    try {
+      await go(bound, new Map(), {});
+    } catch (e) {
+      const code = (e as { code?: unknown }).code;
+      const c: Code =
+        typeof code === "string" && Object.hasOwn(SAY, code) ? (code as Code) : "unavailable";
+      return problem(SAY[c][0], c, {}, { detail: SAY[c][1] });
+    }
+    return undefined;
+  };
+
+  // On the pool the other functions run on the main thread and may await; in process only a sync store answers.
+  const imports =
+    ctx.runner.asyncImports === true || ctx.store.sync === true
+      ? {
+          path,
+          get: (name: unknown) => read(path(), name),
+          getAt: (at: unknown, name: unknown) => read(pathOf(at), name),
+          set: (name: unknown, value: unknown) => write(path(), name, value),
+          setAt: (at: unknown, name: unknown, value: unknown) => write(pathOf(at), name, value),
+          setAtIf: (at: unknown, name: unknown, value: unknown, expected: unknown) =>
+            write(pathOf(at), name, value, { expected }),
+          remove: (name: unknown) => unset(path(), name),
+          removeAt: (at: unknown, name: unknown) => unset(pathOf(at), name),
+        }
+      : { path };
+  return { imports, commit, pending: () => buffer.size > 0 };
+}

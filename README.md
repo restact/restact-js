@@ -54,6 +54,9 @@ What is not there yet:
 - Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
   is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
   see [ADR 0010](docs/decisions/0010-composition.md).
+- Object imports beyond reads and writes of one property: `shape`, `shapeAt`, `query`, `getBytes` and `getBytesAt` are
+  not supplied, no `object-*` token is advertised, and an HTTP verb cannot write objects. In process, the imports that
+  read and write need a `sync` store. See [ADR 0013](docs/decisions/0013-object-imports.md).
 - Serving behind a proxy that strips the base path (#37) and discovery and links under a base path per the spec (#26).
 
 Design records are in [docs/decisions](docs/decisions/README.md).

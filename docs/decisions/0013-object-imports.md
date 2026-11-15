@@ -1,0 +1,397 @@
+# 0013. Object imports
+
+Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Rulings under "Rulings" (Nathan,
+2026-11-14 and 2026-11-15).
+
+## Context
+
+A verb reaches object data only through the `rest-act:plugin/object` interface (O l.471-601). The runner bridges every
+function of it on both drivers and refuses each one `unsupported-feature` until the embedder supplies it
+(`packages/runner/src/load.ts`, `runner.ts`). The core supplies `compose` and an HTTP frame's own imports (`invoke.ts`).
+ADR 0005 shaped the `ObjectStore` for these imports and notes that an in-process import is synchronous. ADR 0007 and
+ADR 0009 give a frame its principal, ADR 0010 the per-frame record of refusals, and ADR 0011 the rule that an HTTP
+verb's writes wait for its status. This record fixes which functions the core supplies first, how each call is
+authorized, how writes commit, and the `set-at-if` rule of #43.
+
+restact-js does not implement `data-properties` (O l.757-833), so every property is undeclared: instance scope, never
+`final`, and governed by the object's policy alone (O l.823-825). There is no property `acl`, `inherit` or `shared`
+scope.
+
+Line numbers are to the drafts at stackumi/restact 254f20b: `l.` for the core draft, `O l.` for the Objects draft and
+`H l.` for the HTTP Verbs draft. A verb, an object value and a request are untrusted. Host code, the stores among it,
+is trusted.
+
+## Decision
+
+### 1. Functions, tokens and the grant
+
+- The core supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
+- `shape`, `shapeAt`, `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the
+  invocation `501` `unsupported-feature`.
+- No object token is advertised yet. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they belong to
+  `object-data-access`, and discovery lists only the tokens a server supports (l.1878). `object-data-access`,
+  `object-self-path`, `object-cas` and `object-remove` are advertised together once `shape` and `shapeAt` are supplied
+  (Q1). Until then the supplied imports behave as their section says (l.1176-1178), and `requires=object-data-access`
+  stays `501`.
+- The reference profile's `object` grant flag (l.1029-1031) is accepted as `compose` is (ADR 0010 section 7, N4):
+  `object=deny` stores `grants.object: "deny"` beside any `grants.compose`, `allow` stores nothing, and any other value
+  is `400` naming `object`. Any stored `grants.object` withholds the grant. Without it `path`, `get` and `getAt` return
+  none and every write is `forbidden` (O l.480-482, O l.627).
+
+### 2. Drivers and stores
+
+- `path` reads no store and is supplied to every frame.
+- The other seven are supplied when `runner.asyncImports === true` or `objects.sync === true`. On the pool they run on
+  the main thread and may await (ADR 0003, ADR 0010 section 4). In process they run on a `sync` store only. Elsewhere
+  the runner's own refusal applies: a read ends the invocation `501`, and a write returns `unsupported-feature`, which
+  the verb may catch (#15 tracks JSPI).
+- One implementation serves both. It never awaits a value that is not a promise, so a `sync` store gives a synchronous
+  import. A synchronous throw and a rejection both count as a store failure. A `sync` store that returns a promise
+  makes the import return one, which the in-process runner fails as `host-error`, answered `500` (ADR 0005).
+
+### 3. Authority
+
+- Every call is decided for the frame's principal, the tree's frozen copy (ADR 0007, ADR 0009 section 3, l.1558-1561).
+- The decision is the data plane's. The part of `put` in `objects.ts` that decides a body with no `$policy` or `$owner`
+  (`parseStored` of the access read's policy, `admits` of `read` and `write` against the stored owner, `DEFAULT_RULES`
+  with the caller as owner at a free path) becomes one exported function that `put`, the data-plane `get` and the
+  imports call. Store reads go through `readAccess` (`getAccess` when the store has it, else `getObject`) and
+  `membersAt`, both changed to return a value when the store does. A lost race uses `ATTEMPTS` and ends `conflict`, as
+  `retrying` does. The anonymous test is `refuseAnon`'s condition.
+- At a free path a write creates the object with the caller as owner and no policy (first-writer-owns, l.961, ADR
+  0005). On an existing object a principal the `write` policy admits writes whether or not it may read (l.938-939). One
+  who may read and may not write gets `forbidden`. One who may do neither gets the answer the same call gets at a path
+  holding no object (core §non-reader, l.952-967): `not-found` only where that call would succeed there, else the
+  free-path error (section 8).
+- A read the `read` policy refuses returns none, the answer for an absent property (O l.490-492, O l.502-504).
+- A function's frame reads and never writes: every write is `forbidden-side-effect` and nothing is written
+  (l.732-737). A frame is a function's when its record's `kind` is `function`; a function composes only functions.
+- An HTTP verb's frame reads, and every write is `unsupported-feature`, so no write can outlive a status of `400` or
+  more (H l.585-606, ADR 0011 section 8). HTTP actions writing is a follow-up (Q2).
+- The anonymous principal writes nothing on a server with authentication configured: `unauthorized` (l.1451-1454),
+  answered `401` with the provider's challenge as `runVerb` already does. Reads follow the policy.
+
+### 4. Values, names and paths
+
+- A stored string reads as `text`; any other value reads as `json` in RFC 8785 form (`jcs`) (O l.492-496).
+- A `text` value is stored as its string. A `json` value is parsed with the data plane's checks, split out of
+  `parseObject` to accept any value: duplicate names, depth 64 and the number rule. A failure, or `null`, is
+  `invalid-input`; a result that is a string is stored as that string (O l.494-496). `expected` is checked the same way.
+- A name beginning with `$` or `@` is `forbidden` for a write (O l.509, O l.630-631) and none for a read. Members are
+  defined as own properties, as `readPut` does, so `__proto__` is an ordinary name.
+- A path a verb names (`getAt`, `setAt`, `setAtIf`, `removeAt`) loses one leading `/` and must pass the object half of
+  `concreteRoute`: no empty, `.` or `..` segment, no `@` prefix, no `:`, `{` or `}`. It is never percent-decoded
+  (l.589). The store key is `/` and the path, the key the data plane uses for the same object. A path that fails is
+  none for a read and `forbidden` for a write, before any store call.
+- The bound path is the concrete object of the route the frame was invoked on, never the definition's pattern
+  (O l.477-489). `path` returns it, or none for an unbound verb. An unbound verb's `get` is none, and its `set` and
+  `remove` are `forbidden`, since the root is no object.
+- `getAt`, `setAt` and `removeAt` that name the bound path are `get`, `set` and `remove` (O l.544-545, O l.605-607).
+
+### 5. Reads
+
+`get` and `getAt` read with `getObject`, as the data-plane `GET` does (ADR 0005). A store failure or an unparseable
+stored policy ends the invocation `503` `unavailable`, out of reach of the verb's `catch`, since neither function has a
+result type: a failed read is never none (ADR 0006). A read of the bound path applies the frame's buffer (section 7) to
+the stored members, and it is still gated by the `read` decision on what is stored: a principal who may not read the
+stored object reads none, even for a property it set. With nothing stored, the buffer is the frame's own creation and
+reads back.
+
+### 6. Writes: the order of checks
+
+Every write runs these steps and returns the error of the first that fails, generalizing the order O l.624-650 sets
+for `remove`:
+
+1. The `object` grant: `forbidden`.
+2. A function's frame: `forbidden-side-effect`.
+3. An HTTP verb's frame, or a store that is not writable (ADR 0005): `unsupported-feature`.
+4. The anonymous principal on a server with authentication configured: `unauthorized`.
+5. The path and the name (section 4): `forbidden`.
+6. The value and `expected` (section 4): `invalid-input`.
+7. The access read. A store failure or an unparseable policy: `unavailable`.
+8. `remove` and `removeAt` only: no object stored, as the frame sees it with its buffer applied: `not-found`.
+9. Authority (section 3): `forbidden` or `not-found`, or, for a caller who may neither read nor write, the free-path
+   answer (section 8).
+10. `setAtIf` only: the rule of section 8.
+11. The members at the access read's version (`membersAt`). A moved version is a lost race: back to step 7.
+12. `setAtIf` only: the comparison, `precondition-failed`.
+13. The members after the write, with the frame's buffer for the bound path, as compact JSON, over `maxObjectBytes`:
+    `object-too-large`. Skipped for `remove` and `removeAt`, which only shrink the object, and at the commit when only
+    removals are buffered; a bound removal is checked again at the commit with the sets buffered beside it.
+14. The write: into the frame's buffer for the bound path, else `putObject(path, next, version or null)`. `false` is a
+    lost race, back to step 7, and the third is `conflict`. A throw is `unavailable`.
+
+A value or a name longer than `maxObjectBytes` UTF-16 units is never parsed. It carries to step 13 as
+`object-too-large`, after authority, as a raw `PUT` body over the cap is refused before parse. A `json` value whose
+compact form would fit is refused too: the cap applies to the text the verb sent, as to a request body.
+
+Steps 1 to 6 call no store. Authority comes before every check on stored state (l.968-974).
+
+### 7. Commit
+
+- Writes to the bound path (`set`, `remove`, and `setAt` or `removeAt` naming it) wait in the frame's buffer: per name,
+  the last value or a removal, the later call winning (O l.886). They commit when the verb returns successfully, in
+  `runVerb` before its output goes anywhere. A trap, a limit, an error return or a host failure discards them
+  (O l.605-609, O l.646-647, l.983-985).
+- The commit is one `putObject` of the object as it then stands with the buffer applied, run through steps 7, 9, 11, 13
+  and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed child's refusal
+  reaches its parent's `compose` call. Two invocations that write one property race, and the later commit wins (O
+  l.603-605). With no object stored at commit and only removals buffered, nothing is written (O l.886-889); after a set
+  and a remove of one name on a free path the frame sees no object, so a further `remove` is `not-found`.
+- `setAt` and `removeAt` of any other path, and every `setAtIf`, commit at the call and are not rolled back when the
+  verb later fails (O l.605-609, O l.618-621). A buffered write of a property a `setAtIf` wrote commits after it and
+  wins.
+- A write needs a writable store, and a writable store has `atomicConditional` (ADR 0005), so every version check and
+  its write are one step. On a store whose `consistency` is `eventual` a read can be stale; a write decided on a stale
+  read fails its version check and is decided again. The removal-only no-op writes nothing, so it checks no version: on
+  an eventually consistent writable store a stale absent read can drop the frame's removals. No consistency claim
+  changes, and `atomic-invocation` is never advertised, so the refusal of O l.618-621 does not arise.
+
+### 8. setAtIf and #43
+
+Required, word for word from #43 (O l.517-532). Where an object is stored at the path and a `get-at` of the same path
+and name would withhold the property for want of read authority (the object's `read` policy, the property's read `acl`,
+or any other bound on what the principal or its credential may read):
+
+- do not compare `expected` with the stored value or with anything else stored with the object;
+- fail with `precondition-failed` and write nothing, whatever `expected` is, none (`null`/`undefined`) included;
+- decide this after the write-authority decision (a principal who also lacks write authority still gets `forbidden` /
+  `not-found`) and before `final`, the size caps or any other check on stored state;
+- decide whether the principal may read on the state the comparison would be made against, in the same atomic step.
+
+The "`forbidden` / `not-found`" above holds only where the same call at a free path would succeed. A caller who may
+neither read nor write gets exactly what the call gets at a path holding no object (core §non-reader, l.952-967; O
+l.657-661), computed from the call's own arguments on empty state with no stored read: `precondition-failed` for a
+`setAtIf` whose `expected` is not none (a free path's empty state never matches it), `object-too-large` where the new
+object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), else `not-found`. The size counts
+the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling of Nathan,
+2026-11-15, under "Rulings".
+
+An `expected` whose raw text is over the cap is never parsed and never matches, even where its compact form would equal
+a stored value; that is the same raw-text cap as for values.
+
+At a path that holds no object, `expected` is evaluated as for any caller: none matches and the write creates the
+object under the usual creation rules.
+
+Here the only read bound is the object's `read` policy. Step 10 decides it on the access read of step 7, at version V,
+and refuses before `membersAt` runs, so the stored members are never compared for such a principal, and on a store
+with `getAccess` never read. A principal who may read gets its members at V (step 11), its comparison against
+them (step 12), and a write that carries V (step 14). A
+policy change between the read and the write moves the version, so the write fails and the call is decided again from
+step 7. `expected` matches by stored form: a string byte for byte, any other value by its `jcs` form, a string never a
+non-string, and none only an unset property (O l.514-516). `setAtIf` always reads committed state, never the buffer.
+
+### 9. Settlement
+
+Each refusal is a fixed sentence per code that never names the path or the property, recorded in the frame's record as
+the `compose` import records its own (ADR 0010 section 5), since a refused capability call raises its code in the tree
+(l.1792-1803). One sentence per code keeps a non-reader's answer equal to the free-path answer.
+
+| Code                    | Status | Raised by                                                        |
+| ----------------------- | ------ | ---------------------------------------------------------------- |
+| `forbidden`             | 403    | the grant, a path or name, a reader without `write`              |
+| `forbidden-side-effect` | 403    | a write in a function's frame                                    |
+| `unsupported-feature`   | 501    | a write in an HTTP verb's frame or to a read-only store          |
+| `unauthorized`          | 401    | an anonymous write on a server with authentication configured    |
+| `not-found`             | 404    | the free-path answer where that call succeeds; nothing to remove |
+| `invalid-input`         | 422    | a malformed value or `expected`                                  |
+| `precondition-failed`   | 412    | a `setAtIf` mismatch; any `setAtIf` by a writer who may not read |
+| `object-too-large`      | 413    | the members after the write over `maxObjectBytes`                |
+| `conflict`              | 409    | a third lost race                                                |
+| `unavailable`           | 503    | a store failure or an unparseable stored policy                  |
+
+### 10. Where the changes land
+
+- `@restact/core`: a new `objectImport.ts` beside `composeImport`, built per frame in `runVerb` with the frame's
+  refusal record, its route, its principal and the verb's kind; the commit in `runVerb`; the shared decision and the
+  value-returning store reads in `objects.ts`; `parseJson` in `json.ts`; the `object` grant in `verbs.ts`; the core
+  README.
+- `@restact/runner`, `@restact/hono` and `@restact/express`: no change.
+
+## Threat model
+
+| Attacker controls         | Gains                                                     | Why it stays within the caller's authority                                                                                                                                                                                        |
+| ------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a verb's code             | any path, name, value and `expected`, within its deadline | each call is decided by the data plane's function for the frame's principal; a function writes nothing; a refused non-reader gets the free-path answer; a writer who may not read gets `precondition-failed` from every `setAtIf` |
+| a verb, as deployer       | its kind and `object=deny`                                | a kind of `function` only removes writes; a grant only withholds                                                                                                                                                                  |
+| an object value or policy | what a verb reads back                                    | a value reaches only a principal the `read` policy admits; an unparseable policy fails closed `503`, never allow                                                                                                                  |
+| a request                 | the bound object, the input and the credential            | `path` returns the object the caller named; the principal comes from the provider; the anonymous principal writes nothing where authentication is configured                                                                      |
+| a concurrent writer       | races with a verb's writes                                | every write carries the version its decision read; a moved version is decided again; a `setAtIf`'s read decision, comparison and write hold at one version                                                                        |
+
+A verb running for alice reads and writes what alice could through `GET` and `PUT` on the data plane, one property at
+a time, and never touches `$policy` or `$owner`. Two disclosures remain. `object-too-large` tells a principal who may
+write an object and may not read it whether the stored members and its value together exceed the cap (Q3). A read
+costs a `getObject`, as the data-plane `GET` does, so its time grows with the object (ADR 0005); a refusal reads with
+`getAccess`. One request can make many store calls within its deadline of at most 30 s: availability, which per-tenant
+quotas govern (l.1871-1875).
+
+## Runtimes
+
+- Node with the pool: every supplied function, on any store.
+- Node in process, Deno and Bun: every supplied function on a `sync` store, such as `memoryStore()`; `path` alone on
+  any other.
+- workerd: as in process. Durable Object SQL storage is synchronous and untested; KV and D1 get `path` alone until
+  JSPI (#15). No Dynamic Workers driver exists.
+- Node runs the full suite; Deno, Bun and workerd run a smoke of `path`, `get` and `set` on `memoryStore()`.
+
+## Alternatives considered
+
+- Commit every write at the call: no buffer, but a bound-object write then outlives a trap or an error return, against
+  O l.605-609, the order of O l.646-647 and the interface's contract that `set` persists only on success.
+- One atomic write set for the frame: a store gives conditional writes per object (ADR 0005), so writes to two objects
+  cannot commit as one at the `conditional` level.
+- A decision of the imports' own: two copies of the policy decision drift, and the confused-deputy bound of O
+  l.505-509 holds only while a call is decided exactly as a `PUT` is.
+- Reads through `getAccess` then `getObject`: a second read for every reader, unlike the data-plane `GET`.
+- The object import on every in-process store: an async store returns a promise, which the runner fails `500`, where
+  the runner's own refusal gives a clean `501`.
+- `object-data-access` advertised now with `shape` refused: a claim the server does not meet.
+- `shape` and `shapeAt` in this increment: `children` has no page in the interface and needs a store method
+  `memoryStore()` lacks, and `verbs` repeats discovery per path. They get their own record.
+- HTTP actions that hold every write until the status: writes to two objects cannot commit as one, so a frame could
+  answer `400` with some writes kept, which H l.601-602 forbids.
+- A cap on object calls per frame, like `compose`'s 16: the draft sets no number, and the deadline bounds the calls.
+
+## Consequences
+
+- A verb bound to an object reads and writes it with the caller's authority on the pool, and in process on a `sync`
+  store. Discovery does not say so until `shape` lands (Q1).
+- Every frame carries an `object` import, so the test that pins an HTTP frame's imports lists `compose`, `object`,
+  `request` and `response` (ADR 0011 section 8); its writes refuse there.
+- The data-plane `put` and `get` call the shared decision; their behaviour does not change, and `dataPlane`,
+  `dataPlaneOrder` and `nonReader` tests stay green unchanged.
+- #43's cases for a `final` property and a member `acl` cannot be built without `data-properties`; they move to the
+  record that adds it.
+- A path holding a brace can be written through `set` when it is the bound path, and never named by a verb (#45).
+- On the pool, a write at the call can land in the store after its frame timed out; at the `conditional` level that is
+  the outcome of a write followed by a trap. A composed child's commit that starts before the tree deadline can also
+  land after the parent has answered `504`; one that would start after it is skipped.
+- Follow-up issues: `shape` and `shapeAt` with the four tokens; writes from an HTTP action; `data-properties` with
+  #43's remaining cases; `query`, `getBytes` and `getBytesAt`.
+
+## Rulings
+
+Nathan, 2026-11-14:
+
+- Q1. The four tokens are advertised together once `shape` and `shapeAt` are supplied, and none before.
+- Q2. HTTP verbs read and never write in this increment.
+- Q3. The size disclosure of the threat model is accepted, and the question goes to stackumi/restact.
+- Q4. `remove` and `removeAt` ship in this increment as dispatch D4.
+- #43 closes with D3. Its `final` and per-property `acl` cases move to the `data-properties` follow-up.
+
+Nathan, 2026-11-15:
+
+- A caller who may neither read nor write gets the free-path answer of core §non-reader (l.952-967); #43's
+  "forbidden / not-found" holds only where the free-path call would succeed.
+
+No spec change is needed: every MUST used here fits a server without restactd's write lock or transactions.
+
+## Tests
+
+"stub" drives `core.fetch` or `core.invoke` with a stub runner whose commands call `opts.imports.object.*` and return
+or catch the result, over `memoryStore()` or a spy store that records calls, loses a set number of races, changes the
+policy between two calls, throws, or returns promises with `sync` absent. "pool" and "in process" run JavaScript verbs
+calling `obj.*` on the real runner.
+
+Reads and plumbing:
+
+- stub: `path` is `a/b` for `GET /v1/a/b:v` and `core.invoke("a/b:v")`, `a/x` for an `a/{id}` definition invoked on
+  `a/x`, a composed child's own path, and none for `:v` or under `object=deny`; a function may call it (O l.477-489).
+- stub: `get` of a stored string is `text`; of `5`, `true`, `[1]` and `{"b":1,"a":2}` it is `json` `5`, `true`, `[1]`,
+  `{"a":2,"b":1}`; of an unset property, an absent object or under `:v`, none (O l.490-497).
+- stub: with `read: "owner"` owned by alice, bob's `get` and `getAt` of a set property are none, as of an unset one.
+- stub: `getAt` of `a/b` and `/a/b` reads the object `GET /v1/a/b` serves; `a%2Fb` reads the one `/v1/a%252Fb`
+  serves (l.589); the paths `""`, `a//b`, `a/./b`, `@x`, `a:b` and `a/{id}` are none with no store call, and the names
+  `$policy` and `$owner` are none.
+- stub: a `get` the verb wraps in `try` ends `503` when `getObject` throws or the stored policy does not parse.
+- stub: `object=deny` deploys and shows `grants`; `object=Deny` and `object=` are `400` naming `object`.
+- in process: on `memoryStore()` `get` and `set` work; on a store without `sync`, `path` works, `get` ends `501` and
+  `set` returns `unsupported-feature` the verb can catch; the pool on that store runs both; a `sync` store returning a
+  promise answers `500`.
+- stub: discovery lists none of the four tokens and `requires=object-data-access` is `501`; the runner call carries
+  all eight functions on the pool and on a `sync` store, and `path` alone otherwise.
+
+Writes:
+
+- stub: `set` on a free path creates the object after the verb returns, owned by the caller with no policy; on
+  `{"a":1,"b":2}` it keeps `a`, the owner and the policy.
+- stub: `set` then a trap, or then an error return, leaves the object unchanged; `get` after `set` sees the value
+  before the commit, and a data-plane `GET` during the verb does not.
+- stub: `setAt` of a foreign path commits at the call and survives a later trap; `setAt` of the bound path, with or
+  without `/`, waits in the buffer (O l.605-609).
+- stub: a reader without `write` gets `forbidden`; a non-reader without it gets `not-found` with the message a
+  `removeAt` of a free path gets, and no `getObject` runs; a drop-box writer (`read: "owner"`, `write: "public"`)
+  writes (l.931-939).
+- stub: in a function every write is `forbidden-side-effect` and nothing is stored, a free path included; in an HTTP
+  action every write is `unsupported-feature`; reads work in both.
+- stub: an anonymous `set` with bearer authentication is `401` with `WWW-Authenticate`; on an open server it creates
+  an object owned by the anonymous identity (l.1446-1454).
+- stub: `$policy`, `$owner` and `@x` are `forbidden` with no store call; `__proto__` is stored as a member and
+  `Object.prototype` is untouched.
+- stub: `json` values `{`, `null`, `1e400`, `9007199254740993`, a duplicate name and depth 65 are `invalid-input`;
+  `json` `"s"` stores `s` and reads back as `text`; `text` `{"a":1}` stores a string.
+- stub: members after the write at exactly `maxObjectBytes` pass, one byte over is `object-too-large` and nothing is
+  buffered; a non-reader without `write` gets what the same call gets at a free path: `object-too-large` for an
+  oversize value or name, else `not-found`.
+- stub: a read-only store answers every write `unsupported-feature`; `object=deny` gives `forbidden` before
+  `forbidden-side-effect`.
+- stub: each of steps 1 to 6 refuses with no store call, in the order of section 6.
+- stub: two lost races then success writes; three are `conflict`; a race that changes the policy against the caller
+  ends `forbidden` or `not-found`.
+- stub: a policy change between the call and the return answers the frame `forbidden` or `not-found` and drops the
+  output; a delete in between makes the commit create the object; growth past the cap in between is
+  `object-too-large`.
+- stub: each code of section 9 returned unchanged by the verb answers its status; an unhandled `precondition-failed`
+  is `412` `precondition-failed`; no message holds the path or the name.
+- pool: a child's `set` commits at the child's return and the parent's later `get` sees it; a child's commit refusal
+  reaches the parent as a refusal.
+
+setAtIf, #43:
+
+- stub, #43: drop box with `x` stored: bob's `expected` `x`, `y` and none are `precondition-failed`, the value stays
+  `x`, and no `getObject` runs.
+- stub, #43: no object: `expected` none creates it, owned by the caller; the same call again is `precondition-failed`.
+- stub, #43: a principal who may read: a match writes, a mismatch is `precondition-failed` with nothing written, none
+  against a set property fails and against an unset one writes.
+- stub, #43: a reader without `write` gets `forbidden`; a non-reader without it gets the free-path answer, equal in
+  code and message for `setAtIf` match, mismatch and none, and `set` and `setAt` in and over the cap.
+- stub, #43: an `expected` whose raw text is over the cap is `precondition-failed` for a writer without read and for a
+  non-reader, `forbidden` for a reader without write, and never matches for a reader with write; nothing is written.
+- stub, #43: a writer who may not read, with an oversize value, gets `precondition-failed`; a reader with a match and
+  an oversize value gets `object-too-large`, and with a mismatch `precondition-failed`.
+- stub: stored `"5"` does not match `json` `5`; stored `5` matches `json` `5.0`; stored `{"b":1,"a":2}` matches
+  `json` `{"a":2,"b":1}`; stored `"x"` matches `text` `x` and `json` `"x"` (O l.514-516).
+- stub, #43: a store that sets `read: "owner"` between the access read and the write fails the write on its version,
+  and the retry answers `precondition-failed` with nothing written.
+- pool: two create-if-absent calls at once on a delaying store: one writes, the other is `precondition-failed`.
+- stub: a `setAtIf` of the bound path survives a later trap; a buffered `set` of the same property commits after it.
+- stub: in a function `forbidden-side-effect`, in an HTTP action `unsupported-feature`, nothing written (H l.604-606).
+
+remove and removeAt:
+
+- stub: `remove` of a set property commits at return and `get` in the frame then reads none; of an unset one it
+  succeeds and changes nothing (O l.533-538).
+- stub: `removeAt` of a free path is `not-found` before authority; a non-reader without `write` gets the same
+  `not-found`; a reader without it `forbidden` (O l.624-655).
+- stub: `remove` with nothing stored or buffered is `not-found`; after a buffered `set` on a free path it succeeds; a
+  `set` and then a `remove` of the same name leave only the removal, so the commit writes nothing (section 7).
+- stub: an object deleted during the verb with only removals buffered commits nothing and the verb succeeds
+  (O l.886-889); of a `set` and a `remove` of one property the later wins.
+- stub: `removeAt` of a foreign path commits at the call; `$policy` is `forbidden`.
+
+## Dispatch
+
+The work landed in five steps. Each was test-engineer's failing tests, then ts-engineer, then code-reviewer, and each
+landed green before the next.
+
+- D1, reads and plumbing: `objectImport.ts` with `path`, `get`, `getAt` and the supply condition, `runVerb`'s import,
+  the shared decision in `objects.ts`, the `object` grant in `verbs.ts`. Tests:
+  new `objectRead.test.ts` and `objectReal.test.ts`, the import-set test in `composeRun.test.ts`, the grant in
+  `deploy.test.ts`.
+- D2, `set` and `setAt`: the value-returning `readAccess` and `membersAt` in `objects.ts`, `parseJson` in `json.ts`,
+  the order of section 6, the buffer, the commit in `runVerb`, the record entries. Tests: new `objectWrite.test.ts` and
+  `objectCommit.test.ts`.
+- D3, `setAtIf`: section 8. Tests: new `objectCas.test.ts`. Closes #43.
+- D4, `remove` and `removeAt` (Q4). Tests: new `objectRemove.test.ts`.
+- D5, docs-keeper: the index row for this record, the core and root READMEs, and a pointer from ADR 0005. The follow-up
+  issues are those of "Consequences".

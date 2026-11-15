@@ -113,12 +113,12 @@ the interface's function names (`identity.subject`, `object.get`, `event.publish
 `method`, `header`; `response`: `setStatus`, `setHeader`, `setContentType`). To refuse, throw a plain `{ code, message
 }` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`, `llm.complete`, `object.set`,
 `setAt`, `setAtIf`, `remove`, `removeAt`, `request.header`, `response.set*`) the verb receives it as an `err` it can
-catch; for the others (`request.method`, `identity.*`, `object.get`, `getAt`, `path`) it ends the invocation. Any other
-throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's `catch` does not run.
-Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms. In process the
-functions must be synchronous; one that returns a promise gives `host-error`. `compose.invoke(verb, input, { remainingMs
-})` also receives the time left on the tree's deadline, and the child
-should run under the smaller of its own limit and `remainingMs`.
+catch; for the others (`request.method`, `identity.*`, `object.get` and the other `object` reads) it ends the
+invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
+`catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
+In process the functions must be synchronous; one that returns a promise gives `host-error`. `compose.invoke(verb,
+input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
+of its own limit and `remainingMs`.
 
 `createPool` options: `size` (default 2) caps how many workers run a verb at once. A worker waiting on an import
 is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can be in flight. A call over that

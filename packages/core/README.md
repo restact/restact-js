@@ -320,7 +320,8 @@ runs under the smaller of its own limit and the time left.
 The parent receives the child's output, or a refusal `{ code, message }` settled at the child's boundary: a child's
 own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
-child's status; a parent that catches it and returns output answers `200`. Child log lines reach the sink with
+child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
+stackumi/restact#147). Child log lines reach the sink with
 `{ route, depth }` of the child, and `core.invoke`'s `onLog` receives every frame's lines. A full pool queues the
 child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` at about 8 per
 concurrent tree.

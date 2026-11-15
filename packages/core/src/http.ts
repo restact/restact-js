@@ -136,7 +136,8 @@ function pctDecode(v: string): string | undefined {
     else for (const c of p) b.push(c.charCodeAt(0));
   }
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(b));
+    // ignoreBOM keeps a leading U+FEFF, so the file-name check sees it.
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(b));
   } catch {
     return undefined;
   }
@@ -179,11 +180,13 @@ function contentDisposition(value: string, f: string): Checked<string> {
   const name = star ?? plain;
   if (name === undefined) return ok(type);
   // restact#134: Cc, Cf, Cn, Co, Zl, Zp, and every Zs but U+0020, so a name cannot hide or reorder what it shows.
-  if (
-    name === "" ||
-    bytes(name) > 255 ||
-    /[/\\"%\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zl}\p{Zp}]|[^\P{Zs} ]/u.test(name)
-  ) {
+  // Both names are checked, though only one is sent.
+  const refused = (n: string | undefined) =>
+    n !== undefined &&
+    (n === "" ||
+      bytes(n) > 255 ||
+      /[/\\"%\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zl}\p{Zp}]|[^\P{Zs} ]/u.test(n));
+  if (refused(star) || refused(plain)) {
     return bad(
       'file name is empty, over 255 bytes, or holds / \\ " %, ' +
         "a control or format character, or a space other than U+0020",

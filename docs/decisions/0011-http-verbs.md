@@ -2,7 +2,7 @@
 
 Status: Accepted, 2026-11-15, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12), N11 and N12 (Nathan,
 2026-11-14). Tasks T0 to T6 are done: T0 (PR #123, pin nightly-20261114, ADR 0002), T1 and T2 (PR #77), T3 and T4 (PR
-#78), T5 (PR #144) and T6 (this record's close: the READMEs, which also closes #140, #146 and #147). Accepted first
+#78), T5 (PR #144) and T6 (this record's close and the READMEs; its PR also closes #140, #146 and #147). Accepted first
 2026-11-12; amended 2026-11-14 for `interfaces` (#52, section 10), N11 and N12. T0 landed 2026-11-14, pin
 nightly-20261114 (ADR 0002).
 
@@ -209,7 +209,7 @@ input is read (step 7):
 The combined value is what the Fetch API gives, whether the lines came from one list field or any other. A runtime
 that sees the lines apart combines them the same way: `@hono/node-server` appends each raw line to a `Headers`, and
 ADR 0004's Express conversion joins `req.rawHeaders` the same way, so one request is answered alike on every runtime.
-The table of list fields (RFC 9110 and 9111: `accept`, `accept-charset`, `accept-encoding`, `accept-language`,
+List fields (RFC 9110 and 9111: `accept`, `accept-charset`, `accept-encoding`, `accept-language`,
 `cache-control`, `content-encoding`, `content-language`, `if-match`, `if-none-match`, `pragma`, `trailer`, `vary`,
 `via`) need no special handling: every field is combined the same way. A verb that needs the lines apart cannot have
 them.

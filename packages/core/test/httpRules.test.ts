@@ -247,6 +247,11 @@ describe("Content-Disposition (H§http-headers, l.463-472)", () => {
     ["an ideographic space (Zs)", "attachment; filename*=UTF-8''a%E3%80%80b"],
     ["a private-use code point (Co)", "attachment; filename*=UTF-8''a%EE%80%80b"],
     ["an unassigned code point (Cn)", "attachment; filename*=UTF-8''a%F0%AF%A8%A0b"],
+    ["a leading byte-order mark (Cf)", "attachment; filename*=UTF-8''%EF%BB%BFa.txt"],
+    [
+      "a refused filename beside a valid filename*",
+      `attachment; filename="a/b"; filename*=UTF-8''a.txt`,
+    ],
     ["a 256-byte name", `attachment; filename="${"a".repeat(256)}"`],
     [
       "a decoded name over 255 bytes of UTF-8",

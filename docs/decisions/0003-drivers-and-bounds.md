@@ -54,8 +54,8 @@ recorded the failure. An embedder throw that is not a `{code, message}` refusal,
 the call through the runner's `HostAbort`, and the recorded failure decides the outcome. A `{code, message}` refusal
 and `unsupported-feature` reach the verb as a catchable `err` only where the WIT function returns a result
 (`compose.invoke`, `event.publish`, `llm.complete`, `object.set`, `setAt`, `setAtIf`, `remove`, `removeAt`,
-`request.header`, `response.set*`); for the others (`request.method`, `identity.*`, `object.get`, `getAt`, `path`) they
-end the invocation.
+`request.header`, `response.set*`); for the others (`request.method`, `identity.*`, `object.get` and the other
+`object` reads) they end the invocation.
 
 A trailing partial stderr line is emitted when `createRunner` calls `end()` on the WASI stubs after the invocation,
 not on flush: Rust's `eprintln` flushes between its writes.

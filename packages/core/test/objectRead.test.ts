@@ -351,7 +351,7 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
   };
 
   for (const [name, end] of [
-    ["a trap", fail("script-runtime", "boom", true)],
+    ["a runtime error", fail("script-runtime", "boom", true)],
     ["a limit", fail("cpu-budget", "spent", true)],
   ] as const) {
     it(`${name} after a caught failed read is still 503`, async () => {

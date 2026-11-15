@@ -98,9 +98,9 @@ the stored members, and it is still gated by the `read` decision on what is stor
 stored object reads none, even for a property it set. With nothing stored, the buffer is the frame's own creation and
 reads back.
 
-Once a read fails, every later write and composed call is refused `unavailable`, and the frame answers `503` over any
-other outcome, a trap, a limit failure and a refused setter included. `shape` and `shapeAt` follow the same rule
-(ADR 0014).
+Once a read fails, every later write and composed call is refused `unavailable` at its first store step, and the
+frame answers `503` over any other outcome, a trap, a limit failure and a refused setter included. `shape` and
+`shapeAt` follow the same rule (ADR 0014).
 
 ### 6. Writes: the order of checks
 

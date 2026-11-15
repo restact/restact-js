@@ -200,7 +200,11 @@ if (scenario === "tooLarge") {
   // The replacement spawned after a deadline kill throws: nothing escapes, later calls fail cleanly.
   const p = await makePool();
   ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: 20_000 })); // worker 1, built
-  const loop = await p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 500 });
+  // A hung import, not a loop: a loop ends itself at the deadline and can beat the main-thread kill and replacement.
+  const loop = await p.invoke(verb("return compose('v', '')"), bytes(""), {
+    deadlineMs: 500,
+    imports: { compose: { invoke: () => new Promise<Uint8Array>(() => {}) } },
+  });
   await new Promise((r) => setTimeout(r, 500));
   const next = await p.invoke(verb("return 1"), bytes(""), { deadlineMs: 5000 });
   console.log(

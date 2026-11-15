@@ -282,9 +282,15 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
     for (const f of ["get", "getAt"] as const) {
       it(`${f}: getObject that ${how}s ends the invocation 503 unavailable`, async () => {
         const r = objectRig({ objects: failing(how) as never });
-        r.use((o) => (f === "get" ? o.get?.("n") : o.getAt?.("a/b", "n")));
+        // the verb catches the refusal: the frame still answers 503, never a value from a read that failed
+        r.use(async (o) => {
+          try {
+            return await (f === "get" ? o.get?.("n") : o.getAt?.("a/b", "n"));
+          } catch {
+            return "caught";
+          }
+        });
         await put(r, "a/b:v");
-        // refuses before the stub can answer, so the stub's refusal handler is what carries the 503
         await verbProblem(
           await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
           503,

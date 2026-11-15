@@ -498,7 +498,7 @@ describe("a frame that may not write (section 3)", () => {
   });
 });
 
-describe("a stored grants that is no object withholds the object grant (ADR 0014 D2)", () => {
+describe("a stored grants that is no object withholds the object grant", () => {
   const trial = async (g: unknown) => {
     const r = objectRig();
     r.use(async (o) => [o.path?.(), await refusal(() => o.set?.("n", json("1")))]);

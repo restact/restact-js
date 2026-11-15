@@ -252,7 +252,7 @@ more. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
 caller may read, from the ObjectStore's `children`; the core examines at most `maxShapeChildren` keys per call, readable
 or not, and lists the readable ones among them. `verbs` are the names of the verbs invokable on the object that
 discovery lists to the caller. A caller who may not read an object gets the shape of a path with none: no properties,
-the same children and verbs. An invalid path, `object=deny` and a verb with no bound path give the empty shape. A store
+the same children and verbs. An invalid path, `object=deny` and `shape()` of a verb with no bound path give the empty shape. A store
 failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, even where the verb catches
 it.
 

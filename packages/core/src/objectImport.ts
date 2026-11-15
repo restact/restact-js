@@ -82,6 +82,13 @@ export function objectImport(
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
     return { code, message };
   };
+  // A failed read (get, getAt, shape) is the frame's answer even if the verb catches the refusal: a verb must never
+  // act on a value it could not read.
+  let readLost = false;
+  const lost = () => {
+    readLost = true;
+    return refuse("unavailable");
+  };
   const denied = objectWithheld(rec);
   const path = () => (denied || bound === "" ? undefined : bound);
   // The frame's writes to its own object wait here until the verb returns (section 7).
@@ -89,9 +96,9 @@ export function objectImport(
   const read = (at: string | undefined, name: unknown) => {
     if (denied || at === undefined || !readable(name)) return undefined;
     const done = (o: Awaited<ReturnType<typeof ctx.store.getObject>> | typeof FAIL) => {
-      if (o === FAIL) throw refuse("unavailable");
+      if (o === FAIL) throw lost();
       const d = decide(o, p);
-      if (!d) throw refuse("unavailable"); // an unparseable policy is never allow and never none
+      if (!d) throw lost(); // an unparseable policy is never allow and never none
       if (o && !d.canRead) return undefined;
       const held = at === bound && buffer.has(name);
       if (!held && !(o && Object.hasOwn(o.members, name))) return undefined;
@@ -258,17 +265,9 @@ export function objectImport(
     return go(at, new Map([[name, REMOVED]]), { hold: at === bound, remove: true });
   };
 
-  // A failed shape read is the frame's answer even if the verb catches the refusal: a verb must never act on a shape
-  // it could not read.
-  let shapeLost = false;
-  const lost = () => {
-    shapeLost = true;
-    return refuse("unavailable");
-  };
-
   // The bound path's buffer, decided again on a fresh read; a refusal is the frame's answer.
   const commit = async (): Promise<Response | undefined> => {
-    if (shapeLost) return problem(503, "unavailable", {}, { detail: SAY.unavailable[1] });
+    if (readLost) return problem(503, "unavailable", {}, { detail: SAY.unavailable[1] });
     if (buffer.size === 0) return undefined;
     try {
       await go(bound, new Map(), {});
@@ -344,12 +343,19 @@ export function objectImport(
         guard(() => ctx.verbs.list()),
         (all: VerbHeader[] | typeof FAIL) => {
           if (all === FAIL) throw lost();
-          return [...new Set(all.map((h) => h.name))]
-            .filter((n) => {
-              const h = bestHead(all, at, n);
-              return h !== undefined && listedTo(h, p, ctx.features);
-            })
-            .sort();
+          // Grouped once: bestHead over every header per name would cost names times headers on a long path.
+          const byName = new Map<string, VerbHeader[]>();
+          for (const h of all) {
+            const g = byName.get(h.name);
+            if (g) g.push(h);
+            else byName.set(h.name, [h]);
+          }
+          const out: string[] = [];
+          for (const [n, g] of byName) {
+            const h = bestHead(g, at, n);
+            if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
+          }
+          return out.sort();
         },
       );
     return after(properties(), (pr) =>

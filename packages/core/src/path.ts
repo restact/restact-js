@@ -90,7 +90,13 @@ export function bestHead(
   const segs = pattern === "" ? [] : pattern.split("/");
   let best: VerbHeader | undefined;
   let bs: string[] = [];
-  for (let k = segs.length; k >= 0 && !best; k--) {
+  // No pattern is deeper than the deepest one stored, so a long path costs no more than that depth.
+  let deepest = 0;
+  for (const h of heads) {
+    if (h.name === name)
+      deepest = Math.max(deepest, h.pattern === "" ? 0 : h.pattern.split("/").length);
+  }
+  for (let k = Math.min(segs.length, deepest); k >= 0 && !best; k--) {
     for (const h of heads) {
       if (h.name !== name) continue;
       const c = h.pattern === "" ? [] : h.pattern.split("/");

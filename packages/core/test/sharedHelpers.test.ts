@@ -35,6 +35,25 @@ describe("bestHead", () => {
   });
 });
 
+describe("bestHead on a long path", () => {
+  it("looks at a bounded number of headers, whatever the path's length", () => {
+    const heads = [head("", "x"), head("a", "x"), head("a/{id}", "x"), head("a/b/c", "y")];
+    let seen = 0;
+    const counted = Object.assign([...heads], {
+      [Symbol.iterator]: function* () {
+        for (let i = 0; i < heads.length; i++) {
+          seen++;
+          yield heads[i] as VerbHeader;
+        }
+      },
+    });
+    const path = Array.from({ length: 100_000 }, () => "a").join("/");
+    assert.equal(bestHead(counted, path, "x")?.pattern, "a/{id}");
+    // one pass for the depth, then at most one per level from the deepest pattern (2) down to 0
+    assert.ok(seen <= heads.length * 4, `${seen} headers looked at`);
+  });
+});
+
 describe("listedTo", () => {
   const priv = { read: ["sub:carol"], execute: ["sub:carol"] };
 
@@ -77,7 +96,7 @@ describe("objectWithheld", () => {
     assert.equal(objectWithheld(rec({ object: null })), true);
   });
 
-  it("withholds when grants is not an object ", () => {
+  it("withholds when grants is not an object", () => {
     for (const g of ["x", 1, true, null, ["object"]]) {
       assert.equal(objectWithheld(rec(g)), true, JSON.stringify(g));
     }

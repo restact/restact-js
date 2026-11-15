@@ -619,7 +619,7 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
     }
   });
 
-  // The object interface is real now (ADR 0014); the others are still the runner's stand-ins.
+  // The object interface is real (ADR 0014); the others are still the runner's stand-ins.
   it("lists nothing the runner only stands in for: no identity, event, llm or types", async () => {
     const r = composeRig();
     await dep(r, "r:v", "");

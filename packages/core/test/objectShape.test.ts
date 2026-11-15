@@ -1,4 +1,4 @@
-// ADR 0014 dispatch D3: the `object` import's `shape` and `shapeAt`, the four object tokens and the object interface.
+// ADR 0014: the `object` import's `shape` and `shapeAt`, the four object tokens and the object interface.
 // A stub runner over a real core and `memoryStore()` (or a store that pages, fails or lies), as object.helpers.ts
 // sets up. The real runner is objectReal.test.ts. Line numbers are in the drafts the ADR cites.
 import assert from "node:assert/strict";
@@ -104,11 +104,12 @@ describe("properties (section 1)", () => {
     await seed(r.inner, "/s/t", { policy: PUB, members: { a: 1, b: 2 } });
     r.use(async (o) => {
       await o.remove?.("a");
+      await o.set?.("z", json("1"));
       return [o.shape?.(), o.shapeAt?.("s/t")];
     });
     await put(r, "s/t:v");
     const held = (await run(r, "s/t:v")).out as Shape[];
-    assert.deepEqual(held[0]?.properties, ["a", "b"], "a buffered remove is not visible");
+    assert.deepEqual(held[0]?.properties, ["a", "b"], "a buffered remove and set are not visible");
     assert.deepEqual(held[0], held[1]);
   });
 });
@@ -213,6 +214,43 @@ describe("children (section 2)", () => {
     const s = await shapeFor(r, "p", "bob");
     assert.deepEqual(s.children, names(3));
     assert.equal(accessReads(r), 3);
+  });
+
+  it("the bound holds across pages: a store that always has a next is read exactly maxShapeChildren times", async () => {
+    let calls = 0;
+    const r = objectRig({
+      maxShapeChildren: 5,
+      // ends after 20 calls so a missing bound fails an assertion instead of hanging
+      objects: (i) => ({
+        ...i,
+        children: () => (++calls > 20 ? { items: [] } : { items: ["/p/a"], next: "more" }),
+      }),
+    });
+    await seed(r.inner, "/p/a", { policy: PUB });
+    assert.deepEqual((await shapeFor(r, "p")).children, ["p/a", "p/a", "p/a", "p/a", "p/a"]);
+    assert.equal(calls, 5);
+  });
+
+  it("one running count across pages: pages of two with a bound of 3 list 3 from 2 children calls", async () => {
+    const keys = ["a", "b", "c", "d", "e"].map((k) => `/p/${k}`);
+    const r = objectRig({ maxShapeChildren: 3, objects: listing(keys, 2) });
+    for (const k of keys) await seed(r.inner, k, { policy: PUB });
+    assert.deepEqual((await shapeFor(r, "p")).children, ["p/a", "p/b", "p/c"]);
+    assert.equal(r.spy.calls.filter((c) => c === "children").length, 2);
+  });
+
+  it("shapeAt of a 100000-segment path resolves the verbs without scanning every header per segment", async () => {
+    const r = objectRig();
+    await put(r, ":root");
+    await put(r, "a:x");
+    await put(r, "a/{id}:y");
+    await put(r, "a/b/c:z");
+    for (let i = 0; i < 50; i++) await put(r, `q${i}:v${i}`);
+    const deep = Array.from({ length: 100_000 }, () => "a").join("/");
+    const t = performance.now();
+    const s = await shapeFor(r, deep);
+    assert.deepEqual(s.verbs, ["root", "x", "y"]);
+    assert.ok(performance.now() - t < 5000, "the walk is bounded");
   });
 
   it("skips a child deleted between the listing and its read", async () => {

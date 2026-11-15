@@ -130,6 +130,25 @@ The provider is asked once per request and its answer never falls back to the an
 `createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
 Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation.
 
+Identity providers name roles, groups and scopes differently, and `claims` maps them. This accepts a Keycloak token
+(`realm_access.roles`) and an Entra ID scope claim (`scp`, a space-delimited string):
+
+```ts
+bearerProvider({
+  issuer: "https://idp.example.com/realms/acme",
+  audience: "my-api",
+  algorithms: ["RS256"],
+  jwksUrl: new URL("https://idp.example.com/realms/acme/protocol/openid-connect/certs"),
+  claims: { roles: ["realm_access", "roles"], scopes: "scp" },
+});
+```
+
+A string names one top-level claim exactly, dots included (`"cognito:groups"`, `"https://example.com/roles"`). An array
+is a nested path. `scopes` may be a space-delimited string or an array of strings (Okta `scp`); the default `scope`
+claim must be a string. A mapping replaces the default name, so the top-level `roles` claim is ignored once `roles` is
+mapped. A missing claim is an empty list; a claim of the wrong form, or a path through a value that is not an object,
+is `401`. Construction throws on a `claims` that is not an object, an unknown key, or an empty name or path.
+
 `bearerProvider` verifies a JWT with `jose` and needs the issuer, the audience, an algorithm allowlist (never `none`)
 and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*` algorithms.
 Every HMAC key, bytes or `CryptoKey`, must be at least as long as the hash output (RFC 7518 §3.2: 32, 48 or 64 bytes),

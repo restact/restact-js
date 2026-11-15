@@ -141,6 +141,17 @@ The bearer provider:
   a string as it is, a number or a boolean as its RFC 8785 JSON text (`42`, `true`). So
   `claim:email_verified=true` matches the boolean an OpenID provider sends, and the string `"true"` as well.
   A `null`, an array or an object is not a scalar claim: it gets no entry, and no `claim:` matcher matches it.
+- `claims` renames the claims the provider reads, for an identity provider that does not use `roles`, `groups`
+  and `scope` (§authz allows mapping a differently-named claim at the authentication boundary). A claim is named by
+  a `ClaimPath`: a string is one top-level claim name taken exactly, never split on dots (`"cognito:groups"`,
+  `"https://example.com/roles"`), and an array of strings is a nested path (`["realm_access", "roles"]`). Paths
+  walk own properties only, so `["constructor", "name"]` reads nothing. A missing step is an absent claim, an
+  empty list. An intermediate step that is present and not an object is `refuse`, `401`. A mapping replaces the
+  default name: with `roles` mapped, the top-level `roles` claim is not read or validated. A mapped value takes
+  the forms above, and a mapped `scopes` claim may also be an array of strings (Okta `scp`); the default `scope`
+  claim stays a string. Construction throws on a `claims` that is not an object, an unknown key, and an empty
+  string, an empty array or a non-string segment. The `claims` map used by `claim:` is unchanged. Nathan ruled
+  both the `ClaimPath` form and the scope form on 2026-11-15.
 - Its `challenge` is `Bearer`. A refused credential of the `Bearer` scheme carries
   `Bearer error="invalid_token"` (RFC 6750 §3.1), and a credential of another scheme the bare `Bearer`, since
   RFC 6750 §3.1 sends no error code to a request that used another method.

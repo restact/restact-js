@@ -284,5 +284,5 @@ export function objectImport(
           removeAt: (at: unknown, name: unknown) => unset(pathOf(at), name),
         }
       : { path };
-  return { imports, commit };
+  return { imports, commit, pending: () => buffer.size > 0 };
 }

@@ -346,8 +346,9 @@ async function runVerb(
   }
   if (out.ok) {
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
-    // A child past the tree's deadline writes nothing: its parent is already ended.
-    if (o.until !== undefined && performance.now() >= o.until) return problem(504, "timeout");
+    // A child past the tree's deadline commits nothing: its parent is already ended.
+    if (objects.pending() && o.until !== undefined && performance.now() >= o.until)
+      return problem(504, "timeout");
     const refusedCommit = await objects.commit();
     if (refusedCommit) return refusedCommit;
     if (!fr.isHttp) return { rec, output: out.value };

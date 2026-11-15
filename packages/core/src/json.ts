@@ -65,18 +65,23 @@ function norm(v: unknown): Json {
   return v;
 }
 
-// The parsed object with numbers checked, or undefined for anything that is not one JSON object.
-export function parseObject(text: string): Record<string, Json> | undefined {
+// Any JSON value with numbers checked, or undefined for text that is not one (null is a value here).
+export function parseJson(text: string): Json | undefined {
   if (tooDeep(text)) return undefined;
   try {
     const v: unknown = JSON.parse(text);
-    if (v === null || typeof v !== "object" || Array.isArray(v) || hasDuplicateName(text)) {
-      return undefined;
-    }
-    return norm(v) as Record<string, Json>;
+    return hasDuplicateName(text) ? undefined : norm(v);
   } catch {
     return undefined; // syntax error, bad number, or nesting too deep for the stack: all a refusal
   }
+}
+
+// The parsed object with numbers checked, or undefined for anything that is not one JSON object.
+export function parseObject(text: string): Record<string, Json> | undefined {
+  const v = parseJson(text);
+  return v !== null && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, Json>)
+    : undefined;
 }
 
 // RFC 8785 form of already-validated data: finite numbers print as ES Number#toString, which 8785 adopts.

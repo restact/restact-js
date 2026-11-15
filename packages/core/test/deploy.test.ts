@@ -800,3 +800,58 @@ describe("code that is not valid UTF-8 is refused 400 under text/javascript", ()
     assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
   });
 });
+
+// ADR 0013 section 1: the `object` grant flag, accepted as `compose` is (ADR 0010 section 7).
+describe("object=deny and object=allow (ADR 0013)", () => {
+  const dep = (r: ReturnType<typeof rig>, query: string) =>
+    deploy(r, "r:v", { as: "alice", kind: "action", query });
+
+  // Discovery and meta never show `grants`; the object interface is listed once its tokens are (#129).
+  it("object=deny deploys 201, stores grants.object, and discovery and meta show no grants", async () => {
+    const r = rig();
+    const res = await dep(r, "object=deny");
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(member(await entryFor(r, "r:v", "alice"), "grants"), undefined);
+    const meta = (await (await r.call("GET", "/r:v/meta", { as: "alice" })).json()) as Record<
+      string,
+      unknown
+    >;
+    assert.equal(member(meta, "grants"), undefined);
+    assert.deepEqual((await stored(r))[0]?.declarations.grants, { object: "deny" });
+  });
+
+  it("object=deny beside compose=deny stores both", async () => {
+    const r = rig();
+    // compose=deny is accepted wherever composition is, whether or not it is advertised
+    const res = await dep(r, "object=deny&compose=deny");
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.deepEqual((await stored(r))[0]?.declarations.grants, {
+      compose: "deny",
+      object: "deny",
+    });
+  });
+
+  it("object=allow deploys 201 and stores no grants", async () => {
+    const r = rig();
+    const res = await dep(r, "object=allow");
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal((await stored(r))[0]?.declarations.grants, undefined);
+    assert.equal(member(await entryFor(r, "r:v", "alice"), "grants"), undefined);
+  });
+
+  it("redeploying an object=deny verb with object=allow lifts the withholding", async () => {
+    const r = rig();
+    assert.equal((await dep(r, "object=deny")).status, 201);
+    const again = await dep(r, "object=allow");
+    assert.equal(again.status, 200, await again.clone().text());
+    assert.equal((await stored(r))[0]?.declarations.grants, undefined);
+  });
+
+  // Negative: only the exact values pass, and a refusal names the parameter and deploys nothing.
+  for (const v of ["Deny", "DENY", "Allow", "true", "deny,allow", "yes", ""]) {
+    it(`object=${JSON.stringify(v)} is 400 naming object and deploys nothing`, async () => {
+      const r = rig();
+      await refused(r, await dep(r, `object=${v}`), 400, "invalid-input", "object");
+    });
+  }
+});

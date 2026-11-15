@@ -559,8 +559,10 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
       });
       await post(r, "p:v");
       for (const c of r.stub.calls) {
-        assert.deepEqual(Object.keys((c.opts.imports ?? {}) as object), [
+        // ADR 0013: every frame also carries the `object` import (a sync store, so in process too).
+        assert.deepEqual(Object.keys((c.opts.imports ?? {}) as object).sort(), [
           "compose",
+          "object",
           "request",
           "response",
         ]);

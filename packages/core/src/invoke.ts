@@ -9,6 +9,7 @@ import {
   type View,
 } from "./frame.ts";
 import { sha256Hex } from "./json.ts";
+import { objectImport } from "./objectImport.ts";
 import {
   essence,
   legalHeader,
@@ -298,12 +299,17 @@ async function runVerb(
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
   const fr = httpFrame(ctx, rec, view, record);
+  const objects = objectImport(ctx, rec, record, route.pattern, p);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   try {
     out = await ctx.runner.invoke(source, input, {
       deadlineMs,
       ...(fr.isHttp ? { http: true } : {}),
-      imports: { compose: composeImport(ctx, rec, record, at, p, sink), ...fr.imports },
+      imports: {
+        compose: composeImport(ctx, rec, record, at, p, sink),
+        object: objects.imports,
+        ...fr.imports,
+      },
       // A throwing log sink must not fail the verb.
       ...(sink
         ? {
@@ -336,6 +342,12 @@ async function runVerb(
     return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
   }
   if (out.ok) {
+    // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
+    // A child past the tree's deadline commits nothing: its parent is already ended.
+    if (objects.pending() && o.until !== undefined && performance.now() >= o.until)
+      return problem(504, "timeout");
+    const refusedCommit = await objects.commit();
+    if (refusedCommit) return refusedCommit;
     if (!fr.isHttp) return { rec, output: out.value };
     const h = fr.outcome(out.value.length);
     return h instanceof Response ? h : { rec, output: out.value, http: h };

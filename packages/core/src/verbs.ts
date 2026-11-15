@@ -69,6 +69,7 @@ const PARAMS = new Set([
   "lang",
   "description",
   "compose",
+  "object",
 ]);
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
 const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
@@ -362,7 +363,15 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   if (compose !== null && compose !== "deny" && compose !== "allow")
     return bad("compose", "parameter compose must be allow or deny");
   // `allow` is the default, so it stores nothing: a verb with every grant has no `grants` member.
-  if (compose === "deny") decl.grants = { compose };
+  const object = q.get("object");
+  if (object !== null && object !== "deny" && object !== "allow")
+    return bad("object", "parameter object must be allow or deny");
+  if (compose === "deny" || object === "deny") {
+    decl.grants = {
+      ...(compose === "deny" ? { compose } : {}),
+      ...(object === "deny" ? { object } : {}),
+    };
+  }
   // Entries are form-decoded once already and never decoded again (draft l.539-540); an empty value declares none.
   const rawCalls = q.get("calls");
   const entries = rawCalls ? rawCalls.split(",") : [];

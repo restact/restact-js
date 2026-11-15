@@ -211,19 +211,39 @@ existing verb's `write` action and keeps its owner and policy; only the owner's 
 `exec` from anyone else is `400`.
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
-`description` (at most 4096 characters), `lang`, `compose` and, where `composition` is advertised, `calls`. Any other
-parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`, `http_produces`,
-`redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` takes `allow` or `deny`; any other value is `400`.
-`requires` is a comma-separated list of lower kebab-case feature tokens (an entry of any other form, an empty one
-included, is `400`); a repeated token is stored once and the list is stored sorted.
-`fuel`, the first `requires` token (in sorted order) the core does not advertise, and a `mem_mb` below 24 are `501`:
-the runner's 24 MiB heap is the memory limit on every call, so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is
-clamped to 30000. `produces` must be one media type that is a legal header value (ASCII 0x20-0x7E and tab).
-`application/wasm` is `501` until the wasm runner lands; other languages, and JavaScript in a charset other than
-UTF-8, are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`, `set`, `create`, `update`, `delete`,
-`on...`) is refused for every kind. Source that is not valid
-UTF-8 is `400`; source over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the
-verb `x` on `a`, in paths and in `verb=`.
+`description` (at most 4096 characters), `lang`, `compose`, `object` and, where `composition` is advertised, `calls`.
+Any other parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`,
+`http_produces`, `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` and
+`object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
+reads return none and writes are `forbidden`; discovery and `meta` show no `grants`. `requires` is a comma-separated
+list of lower kebab-case feature tokens (an entry of any other form, an empty one included, is `400`); a repeated token
+is stored once and the list is stored sorted. `fuel`, the first `requires` token (in sorted order) the core does not
+advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the memory limit on every call, so `mem_mb` of
+24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces` must be one media type that is a legal header
+value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until the wasm runner lands; other languages, and
+JavaScript in a charset other than UTF-8, are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`,
+`set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid UTF-8 is `400`; source
+over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths
+and in `verb=`.
+
+A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
+`removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
+the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
+that `get` reads back and that commits as one conditional write, decided again, when the verb returns successfully; a
+`setAt` of another path commits at the call, and `setAtIf`, a compare-and-set of one property that reads committed state
+and never the buffer, always commits at the call. A caller who may write but not read never has `expected` compared: its
+`setAtIf` is `precondition-failed` whatever `expected` is. A write refused returns a catchable `forbidden`,
+`unauthorized`, `not-found`, `invalid-input`, `precondition-failed`, `object-too-large`, `conflict` (the third lost
+race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, and
+an HTTP verb's or a read-only store's is `unsupported-feature`. `remove` and `removeAt` delete one property: removing an
+unset property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's
+own object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
+supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A caller
+who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals nothing
+stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
+removal is never refused for size. An HTTP verb reads and cannot write, so that no write outlives a status of `400` or
+more. `shape`, `shapeAt`, `query`, `getBytes` and `getBytesAt` are not supplied (`501`), and no `object-*` token is
+advertised. See [ADR 0013](../../docs/decisions/0013-object-imports.md).
 
 ### Composition
 
@@ -352,7 +372,7 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
 the same path, so it refuses exactly as HTTP does for that principal. It returns
 `{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or `{ ok: false, status, code, detail? }`. The
-runner gets the `compose`, `request` and `response` imports and nothing else.
+runner gets the `compose`, `object`, `request` and `response` imports and nothing else.
 
 A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `core.invoke` call, as
 `(entry, { route, depth })`. `entry.line` is the runner's JSON string literal. `route` is the invoked route with

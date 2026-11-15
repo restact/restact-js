@@ -33,6 +33,10 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
       "caller-identity",
       "caller-groups",
       "object-data-access",
+      // ADR 0013 Q1: advertised together once shape and shapeAt are supplied, and none before
+      "object-self-path",
+      "object-cas",
+      "object-remove",
       "runs-as-owner",
       "verb-private-default",
       "operations",

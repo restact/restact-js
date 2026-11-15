@@ -11,7 +11,7 @@ const ACTIONS = ["read", "write", "delete"] as const;
 
 const MEMBERS = new Set<string>(ACTIONS);
 
-const isPlain = (v: unknown): v is Record<string, unknown> =>
+export const isPlain = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 // `readers:` is a non-match in object policy however it got stored (§authz); a write refuses it instead.

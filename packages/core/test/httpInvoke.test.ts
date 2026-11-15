@@ -307,7 +307,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal(code(s[2]?.error), "unsupported-feature");
   });
 
-  it("the runner call has http: true for an HTTP verb and none otherwise, and exactly compose, request and response", async () => {
+  it("the runner call has http: true for an HTTP verb and none otherwise, and exactly compose, object, request and response", async () => {
     const r = httpRig();
     const { deploy } = await import("./deploy.helpers.ts");
     await hput(r, "a:v", [["out", "x"]]);
@@ -321,6 +321,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     for (const c of [h, n]) {
       assert.deepEqual(Object.keys(c?.opts.imports as object).sort(), [
         "compose",
+        "object",
         "request",
         "response",
       ]);

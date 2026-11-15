@@ -100,14 +100,15 @@ None of them rejects for a verb's, caller's or import's failure. An `Outcome<T>`
 `{ ok: true, value: T } | { ok: false, error: { code: string, message: string, minted: boolean } }`.
 
 `minted` is `true` when this package raised the code; when the runner returned `cpu-budget`, `memory-limit`,
-`script-runtime` or `script-frame`; or when the verb returned the exact code and message that one of your imports
+`internal` or `invalid-verb-response`; or when the verb returned the exact code and message that one of your imports
 handed it in this invocation. The runner's `syntax-error`, `script-error` and `invalid-input` are `minted: false`.
 A verb that returns `forbidden` of its own accord is therefore distinguishable from an import refusal. The runner
 turns a verb's forged reserved code into `invalid-input`. A core that wants to trust a code should act on it only
 when `minted` is `true`.
 
-`imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each maps the interface's
-function names (`identity.subject`, `object.get`, `event.publish`) to your functions. To refuse, throw a plain
+`imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each
+maps the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions. To refuse,
+throw a plain
 `{ code, message }` object; any other throw is `host-error`. Functions you do not supply are refused with
 `unsupported-feature`. In process the functions must be synchronous; one that returns a promise gives `host-error`.
 `compose.invoke(verb, input, { remainingMs })` also receives the time left on the tree's deadline, and the child
@@ -128,21 +129,21 @@ call `host-error` and no other.
 
 ## Error codes
 
-| Code                             | When                                                                                   |
-| -------------------------------- | -------------------------------------------------------------------------------------- |
-| `timeout`                        | The deadline passed.                                                                   |
-| `trap`                           | The wasm instance trapped.                                                             |
-| `memory-limit`                   | A stack overflow in the verb or in a callback it recursed into.                        |
-| `cpu-budget`                     | The runner's tick cap ran out.                                                         |
-| `syntax-error`                   | `validate` found a parse error. `invoke` reports unparseable source as `script-error`. |
-| `script-error`                   | The verb threw or failed to parse. Heap exhaustion is also `script-error`.             |
-| `script-runtime`, `script-frame` | The runner's own faults.                                                               |
-| `invalid-input`                  | The verb returned a forged reserved code, or the script has no `invoke` function.      |
-| `unsupported-feature`            | The verb called an import you did not supply.                                          |
-| `unavailable`                    | Closed, the pool is at capacity, or the runner could not be built.                     |
-| `host-error`                     | An import, `onLog` or a worker failed; bad arguments; a failed integrity check.        |
-| `payload-too-large`              | Source over 256 KiB or input over 12 MiB, refused before anything runs.                |
-| any other                        | The verb's own, or an import's refusal; check `minted`.                                |
+| Code                  | When                                                                                   |
+| --------------------- | -------------------------------------------------------------------------------------- |
+| `timeout`             | The deadline passed.                                                                   |
+| `trap`                | The wasm instance trapped.                                                             |
+| `memory-limit`        | A stack overflow in the verb or in a callback it recursed into.                        |
+| `cpu-budget`          | The runner's tick cap ran out.                                                         |
+| `syntax-error`        | `validate` found a parse error. `invoke` reports unparseable source as `script-error`. |
+| `script-error`        | The verb threw or failed to parse. Heap exhaustion is also `script-error`.             |
+| `internal`            | The runner's own fault.                                                                |
+| `invalid-input`       | The verb returned a forged reserved code, or the script has no `invoke` function.      |
+| `unsupported-feature` | The verb called an import you did not supply.                                          |
+| `unavailable`         | Closed, the pool is at capacity, or the runner could not be built.                     |
+| `host-error`          | An import, `onLog` or a worker failed; bad arguments; a failed integrity check.        |
+| `payload-too-large`   | Source over 256 KiB or input over 12 MiB, refused before anything runs.                |
+| any other             | The verb's own, or an import's refusal; check `minted`.                                |
 
 `payload-too-large` is in the draft's error table (413, "the request content exceeds a server size cap").
 Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
@@ -152,7 +153,7 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 | Driver          | CPU bound                     | Async imports           | Integrity at load | Tested in CI           |
 | --------------- | ----------------------------- | ----------------------- | ----------------- | ---------------------- |
 | Node pool       | `terminate()` at the deadline | yes, through the bridge | yes               | Node 22 and 24         |
-| Node in process | tick cap, deadline at imports | no                      | yes               | Node 22 and 24         |
+| Node in process | deadline at interrupt ticks   | no                      | yes               | Node 22 and 24         |
 | Deno            | tick cap                      | no                      | yes               | smoke                  |
 | Bun             | tick cap                      | no                      | yes               | smoke, known gap (#80) |
 | workerd         | tick cap, platform CPU limit  | no                      | module names only | smoke                  |
@@ -167,11 +168,14 @@ resolves `trap` ("Out of bounds memory access") instead of `memory-limit`, and t
 ([#80](https://github.com/stackumi/restact-js/issues/80)); its smoke passes only while that is the sole failure. The
 browser row has no test.
 
-In process, nothing preempts wasm. A verb that calls no import and no clock runs to the runner's tick cap, which
-took about 210 s measured. On workerd `performance.now()` and `Date.now()` are frozen during synchronous code, so
-the in-process deadline does not fire at all, and the platform's CPU limit ends the request with no `504`.
-Untrusted verbs belong on the pool, whose wall-clock deadline preempts a loop and a hung import alike. Across a
-composition tree in process the overrun is up to depth + 1 tick caps (ADR 0003).
+In process, nothing preempts wasm, but the runner reads the clock on every interrupt tick (restactd#1308), so a
+pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. Native builtins never poll the
+interrupt (restactd#906), so one long builtin call runs past the deadline. On workerd `performance.now()` and
+`Date.now()` are frozen during synchronous code, so the in-process deadline does not fire at all, and the platform's
+CPU limit ends the request with no `504`. `RESTACT_JS_MAX_TICKS` (restactd#899) has no effect, because the guest's
+WASI environment is empty. Untrusted verbs belong on the pool, whose wall-clock deadline preempts a native builtin
+call, a loop and a hung import alike. Across a composition tree in process the overrun is a native builtin call
+per frame (ADR 0003).
 
 Deno needs two permissions:
 
@@ -197,11 +201,13 @@ Deno needs two permissions:
 ## Provenance
 
 The package ships restactd's `js_runner.wasm` from restactd commit `1f40d0d3301eb9b8f55bc48501cc39fcb313203d`
-(release run 43654233518), sha256 `04c06be380d4c0ac0336032d988d555bd7b6cba35a78eb5d2641aaee858b80bb`. The evidence is
-the [`nightly-20261114` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261114), asset
-`restactd-runners-v0.0.0-nightly.20261114.tar.gz`. `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and
-the loader checks each core module's hash before compiling. See
-[ADR 0002](../../docs/decisions/0002-runner-provenance.md).
+(release run 43654233518), sha256
+`04c06be380d4c0ac0336032d988d555bd7b6cba35a78eb5d2641aaee858b80bb`. The bytes came from the
+[`nightly-20261114` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261114), asset
+`restactd-runners-v0.0.0-nightly.20261114.tar.gz`; the lasting record is the
+[provenance comment on #2](https://github.com/stackumi/restact-js/issues/2#issuecomment-6887150525).
+`vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
+checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 
 ## Status
 

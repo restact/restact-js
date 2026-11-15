@@ -7,5 +7,5 @@
   "file": "js_runner.wasm",
   "sha256": "04c06be380d4c0ac0336032d988d555bd7b6cba35a78eb5d2641aaee858b80bb",
   "retrieved": "2026-11-14",
-  "evidence": "https://github.com/stackumi/restactd/releases/tag/nightly-20261114"
+  "evidence": "https://github.com/stackumi/restact-js/issues/2#issuecomment-6887150525"
 }

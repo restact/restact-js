@@ -147,7 +147,7 @@ the same function, and #19 closes with T5's forging-child test.
 | `invalid-input` (a forged runner tag, or no `invoke` function) | false    | `422` `invalid-input`                                                            |
 | `unsupported-feature` (an import T4 does not supply)           | true     | `501` `unsupported-feature`                                                      |
 | `unavailable` (closed, pool full, build failed)                | true     | `503` `unavailable`, fixed detail                                                |
-| `host-error`, `script-runtime`, `script-frame`                 | true     | `500` `internal`, fixed detail (restactd ADR-0150 D1)                            |
+| `host-error`, `internal`                                       | true     | `500` `internal`, fixed detail (restactd ADR-0150 D1)                            |
 | `payload-too-large`                                            | true     | `500` `internal`: the core capped the input, so the stored source failed the cap |
 | `syntax-error`                                                 |          | from `validate` only, never from `invoke`                                        |
 | any other minted code                                          | true     | `500` `internal`; T4 supplies no import that could hand one                      |
@@ -158,7 +158,7 @@ A code the verb returns, `minted` false, is answered by these rules, in order:
    64 bytes) is `invalid-input`, its message kept, as restactd's `guest_error` does.
 2. `verb-not-deployed`, minted or not, is `404` `not-found` (l.1233-1235).
 3. `forbidden`, `not-found`, `conflict` and `invalid-input` are the verb's: `403`, `404`, `409`, `422` (l.1704-1706).
-4. Any other code in the §errors table, and `host-error`, `script-runtime` and `script-frame`, the unregistered codes
+4. Any other code in the §errors table, and `host-error`, `internal`, `script-runtime` and `script-frame`, the unregistered codes
    restact-js uses for its own conditions, is `422` `invalid-input` with the detail
    `the verb returned <code>, a code only the server attests: <message>`, and none of the header fields the code's
    condition carries (l.1710-1719).

@@ -15,17 +15,18 @@ no fuel and no store limiter, and Node stops a running wasm loop only by termina
 | Driver                            | Runtimes                           | CPU bound                      | Async imports  |
 | --------------------------------- | ---------------------------------- | ------------------------------ | -------------- |
 | Node pool, `@restact/runner/node` | Node 22 and 24, tested in CI       | the deadline, by `terminate()` | yes, bridge    |
-| In process, `@restact/runner`     | Node, Deno, Bun, workerd, browsers | the runner's tick cap          | no, until JSPI |
+| In process, `@restact/runner`     | Node, Deno, Bun, workerd, browsers | the deadline, at ticks         | no, until JSPI |
 
 Both give `{validate, invoke, close, asyncImports}`; `invoke` takes a per-call `onLog` that replaces the
 driver-level sink for that call. `asyncImports` is `false` in process and `true` on the pool, the switch a core
 reads to decide whether a compose import may return a promise. The package README holds the full runtime matrix,
 Deno, Bun, workerd and browsers included. The in-process driver has no `node:` imports and cannot preempt wasm. It
 checks the deadline at each `rest-act:plugin` import call, in the WASI clock stubs and after return, and a late
-result becomes `timeout`; an import that returns a promise gives `host-error`. The clock check matters because a
-loop that only reads the clock costs host time the tick cap does not count: measured at about 4.6 microseconds per
-call, it could otherwise run 50 to 100 times the cap. On workerd the platform CPU limit can end the request
-first, with no `504`.
+result becomes `timeout`; an import that returns a promise gives `host-error`. The runner also reads the clock on
+every interrupt tick (restactd#1308), so a pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms,
+measured in process. Native builtins never poll the interrupt (restactd#906), so `preempts` stays `false`. The
+clock stub check still matters: a loop that only reads the clock costs host time the tick cap does not count, measured
+at about 4.6 microseconds per call. On workerd the platform CPU limit can end the request first, with no `504`.
 
 The in-process runner also has `invokeSync`, which returns the `Outcome` directly so a `compose.invoke` import can
 run a child on the same thread. jco's `instantiate` is a generator driven to completion by `runNext`; with a
@@ -84,16 +85,17 @@ The deadline counts from the `invoke()` call, so instantiation, and on a runner'
 compile, count against it.
 restact-js has no compute meter to share across a tree, so rule 3 rests on an argument. On the pool a tree runs one
 invocation at a time and the deadline preempts, so its compute is bounded by the tree deadline on one core. In
-process the deadline does not preempt: each invocation running when it passes can go on to its own tick cap, so the
-overrun is up to depth + 1 tick caps (new children are refused), not depth times fan-out. Composition rule 3
-(stackumi/restact be1b753, §composition) accepts a per-invocation cap only from a server that terminates a running
+process the deadline does not preempt a native builtin call: each invocation inside one when the deadline passes can
+finish it, so the overrun is one such call per running frame (new children are refused), not depth times fan-out.
+Composition rule 3 (stackumi/restact be1b753, §composition) accepts a per-invocation cap only from a server that terminates a running
 invocation at the tree deadline: the pool does, the in-process driver cannot, so ADR 0007 advertises composition
 only on the pool. The [package README](../../packages/runner/README.md) states the gap, the in-process one especially.
 
 The tick cap is the runner's interrupt from restactd#818: 4 million ticks of 250,000 or more fuel units each,
-about 1e12, above restactd's own 100G fuel ceiling. Under jco, `while(true){}` reached `cpu-budget` after 210.3 s
-(dry run 42523296530, Node 22.21.1, Apple Silicon). Native array builtins never poll it (restactd#906), so one long
-builtin call runs past it. restactd#899 asks for a tight cap; the runner is re-pinned when it lands (ADR 0002).
+about 1e12, above restactd's own 100G fuel ceiling. Because the interrupt reads the clock too (restactd#1308), the
+deadline ends a pure-JS loop long before the cap. Native array builtins never poll the interrupt (restactd#906), so
+one long builtin call runs past both. `RESTACT_JS_MAX_TICKS` (restactd#899) has no effect: `stubs.ts` passes the guest
+an empty WASI environment, which containment wants.
 
 ## Memory
 
@@ -139,7 +141,7 @@ its first call; the environment is never read.
 WIT `invocation-error` is `{code, message}` with no minted bit, so this package sets `minted`. It is `true` when
 this package raised the code (`timeout`, `trap`, `memory-limit` for a stack overflow, `unsupported-feature`,
 `host-error`, `unavailable`, `payload-too-large`); when the runner returned `cpu-budget`, `memory-limit`,
-`script-runtime` or `script-frame`, which from `cbc0b19` it does only for codes it raised, turning a verb's forged
+`internal` or `invalid-verb-response`, which it does only for codes it raised, turning a verb's forged
 tag into `invalid-input`; or when the verb returned a code and message that an import handed it in this
 invocation, unchanged; the same code with another message is not minted. Otherwise it is `false`; for
 `syntax-error` and `script-error`, outside restactd's reserved codes, it does not matter.

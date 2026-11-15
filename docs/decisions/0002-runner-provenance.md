@@ -29,8 +29,10 @@ The current pin is the js runner of restactd prerelease `nightly-20261114`, buil
 `1a801edd3714513b00e7f0c491775dce90906794ec3a6502f2f9e261dfe8cb82`, from the release's `checksums.txt`).
 `packages/runner/vendor/js_runner.wasm` has sha256
 `04c06be380d4c0ac0336032d988d555bd7b6cba35a78eb5d2641aaee858b80bb`. `vendor/js_runner.json` records the
-repository, full commit, run URL, release, asset, file, sha256, retrieval date and an evidence link, the release
-page. The committed bytes are the pin; the release is the record of where they came from.
+repository, full commit, run URL, release, asset, file, sha256, retrieval date and an evidence link, the provenance
+comment on #2 (<https://github.com/stackumi/restact-js/issues/2#issuecomment-6887150525>). The committed bytes are
+the pin; the release page (<https://github.com/stackumi/restactd/releases/tag/nightly-20261114>) is where they came
+from, and the comment is the lasting record.
 
 The bytes are checked twice:
 
@@ -94,8 +96,8 @@ watched by hand; Dependabot gives no notice of them.
 
 ## Consequences
 
-- Anyone can hash the committed runner against the comment on #2. That comment can be edited, though GitHub keeps
-  its edit history; a release asset after restactd#485 is the stronger record.
+- Anyone can hash the committed runner against the comment on #2 (the `evidence` link). That comment can be edited,
+  though GitHub keeps its edit history; a release asset after restactd#485 is the stronger record.
 - A runner bug cannot be hotfixed here. It waits on restactd and a re-pin.
 - On workerd the load check is by name only, and the deployer's bundle is trusted as the rest of their code is.
 - Every jco bump costs its own PR and a manual `gen/` diff.

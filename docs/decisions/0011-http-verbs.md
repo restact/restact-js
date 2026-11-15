@@ -1,7 +1,7 @@
 # 0011. HTTP verbs and webhook verification
 
 Status: Accepted, 2026-11-12, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12). Amended 2026-11-14 for
-`interfaces` (#52, section 10) and N11.
+`interfaces` (#52, section 10) and N11. T0 landed 2026-11-14, pin nightly-20261114 (ADR 0002).
 
 ## Context
 
@@ -54,6 +54,11 @@ superset world `plugin-object-compose-event-llm-http-handler` with no script sur
 
 On 2026-11-12 T12 has no pull request. restact-js needs a `runners` artifact built at or after T12's merge, pinned by
 the ADR 0002 process (task T0 below). No restactd issue is filed for it: restactd#975 tracks T12.
+
+Amendment line, 2026-11-14 (T0): `RUNNER_CODES` is the runner's list at `1f40d0d`, `cpu-budget`, `memory-limit`,
+`internal` and `invalid-verb-response` (`script-runtime` and `script-frame` became `internal`), and `internal` joins
+the frame's hard failures in section 4. `settle`'s minted table gains `invalid-verb-response`: `500`. N12 records the
+refusal `method()` throws as the frame's answer.
 
 At the re-pin, `@restact/runner` changes in these places and nowhere else:
 
@@ -162,7 +167,7 @@ type HttpState = {
 At the frame's boundary the outcome is decided in this order:
 
 1. A trap or limit failure (`trap`, `timeout`, `cpu-budget`, `memory-limit`) or a runner failure (`unavailable`,
-   `host-error`, `script-runtime`, `script-frame`), minted: settled as ADR 0009 section 5. H§http-guest lets a trap or
+   `host-error`, `internal`), minted: settled as ADR 0009 section 5. H§http-guest lets a trap or
    limit failure outrank a refused setter; the runner's own failures are not the verb's either.
 2. A refused setter: `500` `invalid-verb-response` with the first refusal as its detail, whatever the verb returned.
 3. Any other error return: settled as today, a Problem Details response.
@@ -479,6 +484,8 @@ All by Nathan; N5 to N8 on 2026-11-12, N11 on 2026-11-14.
   carry stackumi/restactd#975 task T12).
 - N11 (Nathan, 2026-11-14): `request.method()` throws in a frame of a verb that is not an HTTP verb, as an absent import
   would (section 4).
+- N12 (Nathan, 2026-11-14): a verb that is not an HTTP verb and calls `request.method()` keeps N11's refusal detail, and
+  the refusal is the frame's answer: `500` `invalid-verb-response` with that detail, as a refused setter is (section 4).
 
 ## Spec questions
 

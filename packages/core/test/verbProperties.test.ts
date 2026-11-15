@@ -501,7 +501,9 @@ describe("an authorized verb act proceeds though the caller may not read the obj
     });
     assert.ok(ok(made), "bob created the literal {id} object");
     assert.ok(ok(await putPolicy(r, "/pets/%7Bid%7D:feed", { execute: "owner" }, "alice")));
-    assert.ok(ok(await putCode(r, "/pets/%7Bid%7D:feed", { as: "alice", src: SRC2 })));
+    assert.equal((await putCode(r, "/pets/%7Bid%7D:feed", { as: "alice", src: SRC2 })).status, 200);
+    assert.deepEqual((await r.innerVerbs.list()).map((h) => h.pattern), ["pets/{id}"], "one definition, the wildcard");
+    assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC2);
     assert.ok(ok(await r.call("DELETE", "/pets/%7Bid%7D:feed/code", { as: "alice" })));
   });
 

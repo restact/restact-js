@@ -178,8 +178,8 @@ whose claims do not have the forms §authz binds is refused, so a `roles` string
 anonymous caller cannot deploy or write on a configured server. A cross-site unsafe request is refused `403`
 before any policy runs, whatever the provider. Claims live in a `Map`, so a claim name cannot reach an
 object's prototype, and a mapped path walks own properties only. A verb reads identity only from the frozen
-copy through the `identity` imports and cannot change it. Host code names principals through `invoke` by design: the host is the identity chain, and neither
-verbs nor callers can reach `invoke`.
+copy through the `identity` imports and cannot change it. Host code names principals through `invoke` by
+design: the host is the identity chain, and neither verbs nor callers can reach `invoke`.
 
 ## Alternatives considered
 

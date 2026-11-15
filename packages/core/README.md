@@ -287,9 +287,9 @@ more. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
 caller may read, from the ObjectStore's `children`; the core examines at most `maxShapeChildren` keys per call, readable
 or not, and lists the readable ones among them. `verbs` are the names of the verbs invokable on the object that
 discovery lists to the caller. A caller who may not read an object gets the shape of a path with none: no properties,
-the same children and verbs. An invalid path, `object=deny` and `shape()` of a verb with no bound path give the empty shape. A store
-failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, even where the verb catches
-it.
+the same children and verbs. An invalid path, `object=deny` and `shape()` of a verb with no bound path give the empty
+shape. A store failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, even where
+the verb catches it.
 
 The tokens `object-data-access`, `object-self-path`, `object-cas` and `object-remove` are advertised together when the
 ObjectStore is writable and has `children`, and the runner has `asyncImports` or both the ObjectStore and the VerbStore
@@ -444,3 +444,8 @@ supplies.
 `getAccess` is optional. A store without it makes a non-reader's refusal read the whole object, so the refusal takes
 longer the larger the stored object. That timing signal is a known limit; a store that can read owner and policy
 without the members, such as a SQL table with columns for them, should implement it. `memoryStore()` does.
+
+`children` is optional. `children(path, cursor)` pages the direct children of `path` that have stored data (keys of the
+form `/a/b`, each once across pages, in an order stable across pages). A store without it cannot serve `shape` or
+`shapeAt`, and the core then advertises none of the four object tokens. `maxShapeChildren` bounds how many keys one
+call examines; see [Object data and policy](#object-data-and-policy).

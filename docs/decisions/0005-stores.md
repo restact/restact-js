@@ -211,7 +211,7 @@ at the tree deadline). Once it can, it is advertised in process only when the Ve
 `object-data-access` arrives, run inside the same synchronous call; advertising composition and then withdrawing it
 would break deployed verbs. A JSPI driver (#15) would make in-process imports async but would not let the driver end a
 running invocation, so it does not by itself enable composition (ADR 0007). The object imports of ADR 0013 are supplied
-in process on a `sync` ObjectStore only, and on the pool on any.
+in process on a `sync` ObjectStore only, and on the pool on any. `shape` and `shapeAt` follow ADR 0014.
 
 Uploaded components:
 

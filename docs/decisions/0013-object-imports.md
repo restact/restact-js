@@ -28,8 +28,9 @@ is trusted.
 - The core supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
 - `shape`, `shapeAt`, `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the
   invocation `501` `unsupported-feature`.
-- No object token is advertised yet. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they belong to
-  `object-data-access`, and discovery lists only the tokens a server supports (l.1878). `object-data-access`,
+- No object token is advertised yet; ADR 0014 supplies `shape` and `shapeAt` and advertises the tokens. `shape` and
+  `shapeAt` carry no token of their own (O l.546-549), so they belong to `object-data-access`, and discovery lists
+  only the tokens a server supports (l.1878). `object-data-access`,
   `object-self-path`, `object-cas` and `object-remove` are advertised together once `shape` and `shapeAt` are supplied
   (Q1). Until then the supplied imports behave as their section says (l.1176-1178), and `requires=object-data-access`
   stays `501`.
@@ -232,7 +233,8 @@ quotas govern (l.1871-1875).
   any other.
 - workerd: as in process. Durable Object SQL storage is synchronous and untested; KV and D1 get `path` alone until
   JSPI (#15). No Dynamic Workers driver exists.
-- Node runs the full suite; Deno, Bun and workerd run a smoke of `path`, `get` and `set` on `memoryStore()`.
+- Node runs the full suite. The Deno, Bun and workerd smokes invoke no verb, so the object imports run under test on
+  Node only.
 
 ## Alternatives considered
 

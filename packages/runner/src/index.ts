@@ -1,5 +1,6 @@
 export {
   encodeFrame,
+  FRAME_HTTP,
   FRAME_RUN,
   FRAME_VALIDATE,
   MAX_INPUT_BYTES,

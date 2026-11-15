@@ -158,8 +158,8 @@ an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its o
 gives each isolate its own tags; set `etagKey` there.
 
 `createCore` also logs one warning when it serves the verb store writable and the runner does not report
-`preempts: true`: an uploaded verb could then run to the tick cap. Run untrusted verbs on the Node pool
-(`createPool`), or make the verb store read-only.
+`preempts: true`: an uploaded verb could then run past the deadline inside a native builtin call. Run untrusted verbs
+on the Node pool (`createPool`), or make the verb store read-only.
 
 `maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
 
@@ -333,7 +333,10 @@ resolves is `405` with `Allow`;
 The core resolves over the request's path: the deepest pattern that matches wins (`{id}` matches any one segment), and
 at the same depth the more literal pattern wins. Resolution ignores policy: a more specific definition the caller may
 not execute is `401`/`403`, never skipped. Reads of `:verb/code`, `/meta` and `/policy` resolve the same way and name
-an ancestor's definition in `Content-Location`; writes keep targeting the exact pattern.
+an ancestor's definition in `Content-Location`; writes keep targeting the exact pattern. On these property paths a
+segment that decodes to `{id}` names the wildcard however it was sent, so `PUT /pets/%7Bid%7D:feed/code` replaces the
+code of `pets/{id}:feed`, which serves every pet. A client that builds a verb-property path from a name it did not
+choose must refuse the name `{id}`.
 
 The verb's stored `execute` policy decides, then `requires` (`501` for an unadvertised token), then the 12 MiB input cap
 (`413`). The runner's deadline is the verb's `wall_ms`, 2000 ms when it declares none. A success is `200` with the

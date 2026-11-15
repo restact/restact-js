@@ -306,6 +306,13 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal(s[0]?.value, undefined);
     assert.equal(code(s[1]?.error), "invalid-input");
   });
+  it("a refusal the verb caught is not sticky: the verb's own return is the answer", async () => {
+    const r = httpRig();
+    const { deploy } = await import("./deploy.helpers.ts");
+    const src = prog(["req", "method"], ["req", "header", "accept"], ["out", "x"]);
+    assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
+    assert.equal((await send(r, "POST", "/n:v")).status, 200);
+  });
   it("in a core without the token method() and the setters throw unsupported-feature, and returning it is 501", async () => {
     const r = httpRig({ httpVerbs: null });
     const { deploy } = await import("./deploy.helpers.ts");
@@ -709,6 +716,19 @@ describe("the answer's own fields at every status and tag input (ADR section 7)"
     const res = await send(r, "POST", "/a:v");
     assert.equal(res.headers.get("content-disposition"), 'inline; filename="a.txt"');
   });
+  for (const c of ["trap", "cpu-budget", "memory-limit", "unavailable", "host-error", "internal"]) {
+    // settle answers a minted host-error as `internal`; every other code answers as itself.
+    const want = c === "host-error" ? "internal" : c;
+    it(`a minted ${c} after a refused setter is ${want}, not invalid-verb-response`, async () => {
+      const r = httpRig();
+      await hput(r, "a:v", [
+        ["res", "status", 500],
+        ["err", c, "x", true],
+      ]);
+      const res = await send(r, "POST", "/a:v");
+      assert.equal(((await res.json()) as { restact_code?: string }).restact_code, want);
+    });
+  }
   it("an unminted hard code after a refused setter is the refusal, not the code", async () => {
     const r = httpRig();
     await hput(r, "a:v", [

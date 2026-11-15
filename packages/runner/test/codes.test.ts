@@ -1,15 +1,15 @@
 // CONTRACT, error codes and `minted` (ADR 0003, "Minted codes"). `minted` is true when
 //  (a) this package raised the code: timeout, trap, unsupported-feature (an unsupplied import),
 //      host-error, unavailable, payload-too-large, memory-limit for a wasm stack overflow;
-//  (b) the runner returned cpu-budget, memory-limit, script-runtime or script-frame (it does that
+//  (b) the runner returned cpu-budget, memory-limit, internal or invalid-verb-response (it does that
 //      only for codes it raised; a forged tag comes back as invalid-input, minted:false); or
 //  (c) the verb returned a code an import handed it in THIS invocation: the outcome then carries
 //      the recorded message, not the one the verb typed.
 // Anything else is false, so a verb that hand-tags any code (cpu-budget, unsupported-feature, ...)
 // is never taken for the host. A verb hand-tags with the runner's wire tag (TAG in the helpers).
 // Not covered here: `trap` (no verb can cause a non-overflow trap on this runner build),
-// script-runtime and script-frame (unreachable through invoke), and cpu-budget (deadline.test.ts,
-// the opt-in slow test). Heap exhaustion is `script-error` until restactd#1239 is re-pinned.
+// internal (unreachable through invoke), invalid-verb-response (http.test.ts), and cpu-budget
+// (deadline.test.ts, the opt-in slow test). Heap exhaustion is `script-error` until restactd#1239 is re-pinned.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bytes, fail, forge, makeRunner, ok, refuse, text, verb } from "./invoke-helpers.ts";

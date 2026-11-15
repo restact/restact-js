@@ -131,6 +131,10 @@ retired cargo job, not of the local mode or the asset job; "The stopgap binary" 
 The asset job's threat model: the job that holds the token runs the runner image's `gh`, `sha256sum` and `tar`, then
 `actions/upload-artifact`; the bytes are restactd's own build, pinned by sha256.
 
+Amendment line, 2026-11-14 (#74, #70): the asset job pins release `nightly-20261114`, asset
+`restact-conformance-v0.0.0-nightly.20261114-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593`, in the workflow `env`.
+
 Amendment line, 2026-11-15 (#99): the judge also fails a run whose SKIP count differs from `EXPECTED_SKIPS`
 (`expected.ts`, 53 at the pin), beside the pass-count rule; a pin bump updates it with `EXPECTED_PASSES`. Test 18b
 covers it.

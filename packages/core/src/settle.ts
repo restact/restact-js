@@ -42,6 +42,7 @@ const MINTED: Record<string, [number, string?]> = {
   "cpu-budget": [429, "the verb exhausted its compute budget"],
   "memory-limit": [507, "the verb exceeded its memory limit"],
   trap: [500],
+  "invalid-verb-response": [500],
   "unsupported-feature": [501],
   unavailable: [503, "the verb runner is unavailable"],
 };

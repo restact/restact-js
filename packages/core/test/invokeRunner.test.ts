@@ -71,16 +71,6 @@ for (const d of drivers) {
       assert.equal(res.headers.get("www-authenticate"), null);
     });
 
-    it("a verb that calls an identity function gets nothing, and the refusal is 501 unsupported-feature", async () => {
-      const r = mk();
-      await put(r, "a:v", { src: verb("return String(caller.subject())") });
-      await verbProblem(
-        await r.call("POST", "/a:v", { as: "alice", body: "x" }),
-        501,
-        "unsupported-feature",
-      );
-    });
-
     it("unbounded recursion is a structured error and the host stays responsive", async () => {
       const r = mk();
       await put(r, "a:v", { src: verb("function f() { return f() + 1 } return f()") });

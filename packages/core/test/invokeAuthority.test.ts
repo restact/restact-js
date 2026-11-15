@@ -216,15 +216,16 @@ describe("core.invoke (ADR 0009 section 3)", () => {
 });
 
 describe("what the runner is handed", () => {
-  // ADRs 0010 and 0011 section 8: every invocation carries compose, object, request and response, and nothing else
-  // reaches the runner.
-  it("only the compose, object, request and response imports, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
+  // ADRs 0010 and 0011 section 8: every invocation carries compose, identity, object, request and response, and
+  // nothing else reaches the runner.
+  it("only the compose, identity, object, request and response imports, so a verb reaches the caller's own identity through the ambient identity import (draft caller-identity) and nothing else that carries a principal", async () => {
     const r = rig();
     await put(r, "a:v");
     await r.call("POST", "/a:v", { as: "alice", body: "x" });
     const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
     assert.deepEqual(Object.keys(imports ?? {}).sort(), [
       "compose",
+      "identity",
       "object",
       "request",
       "response",

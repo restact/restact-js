@@ -1,5 +1,5 @@
 target: http://127.0.0.1:52712/restact
-advertised features: atomic-conditional, code-management, composition, conditional-requests, data-plane, object-policy, query-input, source-languages, typed-values, verb-reference-deployment
+advertised features: atomic-conditional, caller-groups, caller-identity, code-management, composition, conditional-requests, data-plane, object-policy, query-input, source-languages, typed-values, verb-reference-deployment
 
   [32mPASS[0m CORE/BASE-01  core §Base URL         [0 ms]
   [32mPASS[0m CORE/BASE-02  core §Base URL         [1 ms]
@@ -142,11 +142,11 @@ advertised features: atomic-conditional, code-management, composition, condition
   [90mSKIP[0m COMPOSE/PATTERN-RAO core §Composition      (feature 'compose-patterns' not advertised) [0 ms]
   [90mSKIP[0m AUTHZ/RUNS-AS-OWNER core §Execution identity (feature 'runs-as-owner' not advertised) [0 ms]
   [90mSKIP[0m AUTHZ/OWNER-GIVER-CODE core §Ownership is fixed (feature 'runs-as-owner' not advertised) [0 ms]
-  [90mSKIP[0m IDENT/GROUPS  core §Caller Identity  (feature 'caller-groups' not advertised) [0 ms]
+  [32mPASS[0m IDENT/GROUPS  core §Caller Identity  [4 ms]
   [90mSKIP[0m IDENT/INVOKER core §Caller Identity  (feature 'identity-invoker' not advertised) [0 ms]
   [90mSKIP[0m IDENT/INVOKER-PY core §Caller Identity  (text/x-python not advertised) [0 ms]
 
-64 passed, 25 failed, 2 warned, 53 skipped
+65 passed, 25 failed, 2 warned, 52 skipped
 
 slowest 10 checks:
   2003 ms  CORE/LIM-02

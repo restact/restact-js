@@ -31,8 +31,14 @@ export type Pool = {
   invoke(
     source: string,
     input: Uint8Array,
-    opts: { deadlineMs: number; imports?: PoolImports; onLog?: (e: LogEntry) => void },
+    opts: {
+      deadlineMs: number;
+      imports?: PoolImports;
+      onLog?: (e: LogEntry) => void;
+      http?: boolean;
+    },
   ): Promise<Outcome<Uint8Array>>;
+  readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly asyncImports: true; // imports may return promises: they run on the main thread
   readonly preempts: true; // terminate() ends a running invocation at its deadline
   close(): Promise<void>;
@@ -44,6 +50,7 @@ type Job = {
   input?: Uint8Array;
   imports?: PoolImports;
   onLog?: (e: LogEntry) => void; // replaces the pool-level sink for this job
+  http?: boolean;
   deadlineAt: number;
   settle(o: Outcome<Uint8Array>): void;
   done: boolean;
@@ -159,6 +166,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           kind: job.kind,
           source: job.source,
           input: job.input,
+          http: job.http,
           log: (job.onLog ?? opts.onLog) !== undefined,
           ms: Math.max(0, job.deadlineAt - performance.now()),
         });
@@ -259,6 +267,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     imports: PoolImports | undefined,
     ms: number,
     onLog?: (e: LogEntry) => void,
+    http?: boolean,
   ): Promise<Outcome<Uint8Array>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
     // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
@@ -281,6 +290,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         input: copy,
         imports,
         onLog,
+        http,
         deadlineAt: performance.now() + ms,
         done: false,
         logFailed: false,
@@ -332,6 +342,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   };
 
   return {
+    httpFrames: true,
     asyncImports: true,
     preempts: true,
     validate: async (source) => {
@@ -343,9 +354,10 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const ms = o?.deadlineMs; // read once
         const imports = o?.imports;
         const onLog = o?.onLog;
+        const http = o?.http === true;
         const bad = checkCallOptions(input, ms, onLog);
         if (bad) return bad;
-        return await submit("run", source, input as Uint8Array, imports, ms, onLog);
+        return await submit("run", source, input as Uint8Array, imports, ms, onLog, http);
       } catch {
         return failed("host-error", "the host failed during the call");
       }

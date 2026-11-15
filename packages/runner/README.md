@@ -68,10 +68,13 @@ Node's `fetch` cannot read `file:` URLs, so the default source fails there; use 
 ## API
 
 - `validate(source)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.
-- `invoke(source, input, { deadlineMs, imports?, onLog? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
+- `invoke(source, input, { deadlineMs, imports?, onLog?, http? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
   `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function. A missing or
-  malformed argument resolves `host-error` before the verb runs.
-- `invokeSync(source, input, { deadlineMs, imports?, onLog? })`: `Outcome<Uint8Array>`, on the in-process runner
+  malformed argument resolves `host-error` before the verb runs. `http: true` runs the verb in an HTTP frame (mode
+  `0x03`), where it may call `request.header`, `request.method`, `response.setContentType`, `response.setHeader` and
+  `response.setStatus`; the pool carries the flag to its worker. A verb that returns a forged `invalid-verb-response`
+  is reported as `invalid-input`.
+- `invokeSync(source, input, { deadlineMs, imports?, onLog?, http? })`: `Outcome<Uint8Array>`, on the in-process runner
   only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on the same thread.
   Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from `@restact/runner`);
   retry once the load lands, or await an `invoke` or `validate`. If the load has failed permanently (tampered bytes) it
@@ -83,6 +86,7 @@ Node's `fetch` cannot read `file:` URLs, so the default source fails there; use 
   base RSS on Node 22). On workerd's 128 MB isolate a deep tree can exceed the limit and end every request on that
   isolate. Browsers may refuse a synchronous `new WebAssembly.Instance` of a large module on the main thread, which ends
   `unavailable`; run `invokeSync` there inside a Web Worker.
+- `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.
 - `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a running
@@ -102,7 +106,7 @@ A verb that returns `forbidden` of its own accord is therefore distinguishable f
 turns a verb's forged reserved code into `invalid-input`. A core that wants to trust a code should act on it only
 when `minted` is `true`.
 
-`imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`. Each maps the interface's
+`imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each maps the interface's
 function names (`identity.subject`, `object.get`, `event.publish`) to your functions. To refuse, throw a plain
 `{ code, message }` object; any other throw is `host-error`. Functions you do not supply are refused with
 `unsupported-feature`. In process the functions must be synchronous; one that returns a promise gives `host-error`.
@@ -192,11 +196,10 @@ Deno needs two permissions:
 
 ## Provenance
 
-The package ships restactd's `js_runner.wasm` from `main` at `58c2d805bbeb16e470cacda174ca5a66a8857b4b` (release
-workflow dry run 42523296530), sha256 `927b480d8707e1d98ddaee0be559323c93f1a2ce1fc3ce51e419a937930e7564`. The
-evidence, the run's `SHA256SUMS`, is in an
-[issue comment](https://github.com/stackumi/restact-js/issues/2#issuecomment-6727675717), since the run's artifact
-expires. `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and
+The package ships restactd's `js_runner.wasm` from restactd commit `1f40d0d3301eb9b8f55bc48501cc39fcb313203d`
+(release run 43654233518), sha256 `04c06be380d4c0ac0336032d988d555bd7b6cba35a78eb5d2641aaee858b80bb`. The evidence is
+the [`nightly-20261114` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261114), asset
+`restactd-runners-v0.0.0-nightly.20261114.tar.gz`. `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and
 the loader checks each core module's hash before compiling. See
 [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

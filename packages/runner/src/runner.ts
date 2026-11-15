@@ -4,6 +4,7 @@
 import type { ImportObject } from "../gen/js_runner.js";
 import {
   encodeFrame,
+  FRAME_HTTP,
   FRAME_RUN,
   FRAME_VALIDATE,
   MAX_INPUT_BYTES,
@@ -43,7 +44,13 @@ export type Imports = {
 };
 
 // `onLog` replaces the runner-level sink for this call only.
-export type CallOptions = { deadlineMs: number; imports?: Imports; onLog?: (e: LogEntry) => void };
+// `http` runs the verb in HTTP mode (frame 0x03), where it may read the request and shape the response.
+export type CallOptions = {
+  deadlineMs: number;
+  imports?: Imports;
+  onLog?: (e: LogEntry) => void;
+  http?: boolean;
+};
 
 // Thrown by invokeSync until the modules have loaded: a synchronous caller cannot wait for them. The call
 // starts the load, so a retry after the load lands succeeds.
@@ -62,6 +69,7 @@ export type Runner = {
   // In process only, for composition where the import must return bytes. Blocks the thread and cannot be
   // preempted; the deadline is checked at imports. Instantiates synchronously from the compiled modules.
   invokeSync(source: string, input: Uint8Array, opts: CallOptions): Outcome<Uint8Array>;
+  readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly asyncImports: false; // imports must return synchronously; the pool's may be async
   readonly preempts: false; // a running invocation is not ended at the deadline in process (ADR 0010 section 7)
   close(): Promise<void>;
@@ -80,7 +88,13 @@ class PluginAbort extends Error {
 }
 
 // Codes the runner raises itself; it turns a verb's forged tag of one into invalid-input.
-const RUNNER_CODES = new Set(["cpu-budget", "memory-limit", "script-runtime", "script-frame"]);
+const RUNNER_CODES = new Set([
+  "cpu-budget",
+  "memory-limit",
+  "script-runtime",
+  "script-frame",
+  "invalid-verb-response",
+]);
 
 // Functions whose WIT type has a result. jco passes a returned `{tag:'ok'|'err'}` through as the result
 // itself, so the driver wraps every return: an embedder value shaped like that is data, never a forged err.
@@ -93,6 +107,10 @@ const RESULT_TYPED = new Set([
   "object.setAtIf",
   "object.remove",
   "object.removeAt",
+  "request.header",
+  "response.setContentType",
+  "response.setHeader",
+  "response.setStatus",
 ]);
 
 // This engine's own stack-overflow error, caught once: V8, JSC and SpiderMonkey word and type it differently,
@@ -401,6 +419,7 @@ export function createRunner(
     const deadlineMs = o?.deadlineMs;
     const imports = o?.imports;
     const sink = o?.onLog;
+    const mode = o?.http === true ? FRAME_HTTP : FRAME_RUN;
     const bad = checkCallOptions(input, deadlineMs, sink);
     if (bad) return bad;
     return {
@@ -408,7 +427,7 @@ export function createRunner(
         // byteLength works across realms; checked first so an oversized input is never copied.
         if ((input as Uint8Array).byteLength > MAX_INPUT_BYTES)
           throw new PayloadTooLargeError("input exceeds the input cap");
-        return encodeFrame(FRAME_RUN, encodeSource(source), new Uint8Array(input as Uint8Array));
+        return encodeFrame(mode, encodeSource(source), new Uint8Array(input as Uint8Array));
       },
       imports,
       sink,
@@ -457,6 +476,7 @@ export function createRunner(
         return failed("host-error", "the host failed during the call");
       }
     },
+    httpFrames: true,
     asyncImports: false,
     preempts: false,
     close: async () => {

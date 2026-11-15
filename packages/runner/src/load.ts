@@ -53,6 +53,8 @@ export const pluginFunctions = {
     "shape",
     "shapeAt",
   ],
+  request: ["header", "method"],
+  response: ["setContentType", "setHeader", "setStatus"],
 } as const;
 
 export type PluginImports = Record<string, Record<string, (...args: never[]) => unknown>>;

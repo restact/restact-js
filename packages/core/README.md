@@ -223,7 +223,8 @@ clamped to 30000. `produces` must be one media type that is a legal header value
 UTF-8, are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`, `set`, `create`, `update`, `delete`,
 `on...`) is refused for every kind. Source that is not valid
 UTF-8 is `400`; source over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the
-verb `x` on `a`, in paths and in `verb=`.
+verb `x` on `a`, in paths and in `verb=`. `verb=` is form-decoded once, as every query parameter is, so
+`verb=a%5Cb%3Ax` and the path `/a%5Cb:x` name the same verb on the object `a\b`.
 
 ### Composition
 

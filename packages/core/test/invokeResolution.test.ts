@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { VerbStore } from "../src/index.ts";
-import { putPolicy, rig, stored } from "./deploy.helpers.ts";
+import { deploy, putPolicy, rig, stored } from "./deploy.helpers.ts";
 import { put, putFn, verbProblem } from "./invoke.helpers.ts";
 
 const ran = (r: ReturnType<typeof rig>) => r.stub.calls.map((c) => c.source);
@@ -181,6 +181,16 @@ describe("reads of code, meta and policy resolve like an invocation (l.795-796)"
     const res = await r.call("GET", "/x/1:v/code", { as: "alice" });
     assert.equal(res.status, 200);
     assert.ok(res.headers.get("content-location")?.endsWith("/restact/v1/x/%7Bid%7D:v/code"));
+  });
+
+  // `verb=` is decoded once as a query value and a path once as a path, so both name the same `a\b`.
+  it("a verb deployed as verb=a%5Cb%3Av resolves at the path /a%5Cb and is named that way", async () => {
+    const r = rig();
+    assert.equal((await deploy(r, "a\\b:v", { as: "alice" })).status, 201);
+    assert.equal((await r.call("GET", "/a%5Cb:v/code", { as: "alice" })).status, 200);
+    const res = await r.call("GET", "/a%5Cb/c:v/code", { as: "alice" });
+    assert.equal(res.status, 200);
+    assert.ok(res.headers.get("content-location")?.endsWith("/restact/v1/a%5Cb:v/code"));
   });
 
   it("the ancestor's read action decides, so a stranger is 403 on the child path too", async () => {

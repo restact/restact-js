@@ -141,7 +141,7 @@ describe("component deploy: the order of refusals (ADR 0015 section 3)", () => {
       artifacts: (inner) => ({
         ...inner,
         put: async (k, b) => {
-          recordAtPut = await r.innerVerbs.get("/animals/dogs", "noise");
+          recordAtPut = await r.innerVerbs.get("animals/dogs/fido", "noise");
           return inner.put(k, b);
         },
       }),

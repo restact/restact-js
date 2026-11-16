@@ -257,7 +257,7 @@ list of lower kebab-case feature tokens (an entry of any other form, an empty on
 is stored once and the list is stored sorted. `fuel`, the first `requires` token (in sorted order) the core does not
 advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the memory limit on every call, so `mem_mb` of
 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces` must be one media type that is a legal header
-value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until the wasm runner lands; other languages, and
+value (ASCII 0x20-0x7E and tab). `application/wasm` deploys a component when the runner has `wasmVerbs` and the core has an `artifacts` store (it is then listed first in `acceptedSourceLanguages`; the component is validated, its imports checked, `fuel` and `mem_mb` are stored clamped to 1e11 and 512 MiB, `http=true` is `501`, and the body is capped at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`); otherwise it is `501`. Other languages, and
 JavaScript in a charset other than UTF-8, are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid UTF-8 is `400`; source
 over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths

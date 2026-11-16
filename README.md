@@ -51,7 +51,7 @@ when the verb store is writable and the runner does not preempt. Run untrusted v
 
 What is not there yet:
 
-- Uploaded WebAssembly components (#27); `application/wasm` is `501`.
+- Running uploaded WebAssembly components (#27): deploying one works, invoking one is not there yet.
 - Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
   is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
   see [ADR 0010](docs/decisions/0010-composition.md).

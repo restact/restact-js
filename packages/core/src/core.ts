@@ -238,6 +238,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features,
     base,
     runner: opts.runner,
+    // Components need both a driver to validate them and a store to keep what the driver built.
+    ...(opts.runner.wasmVerbs && opts.artifacts
+      ? { wasm: { driver: opts.runner.wasmVerbs, artifacts: opts.artifacts } }
+      : {}),
     ...(http ? { http } : {}),
     ...(opts.log ? { log: opts.log } : {}),
   };
@@ -247,7 +251,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features: verbsCtx.features,
     ...(http ? { httpVerbs: { requestHeaders: http.ceiling } } : {}),
     consistency: opts.objects.consistency,
-    ...(verbsWritable ? { acceptedSourceLanguages: ["text/javascript"] } : {}),
+    ...(verbsWritable
+      ? {
+          acceptedSourceLanguages: verbsCtx.wasm
+            ? ["application/wasm", "text/javascript"]
+            : ["text/javascript"],
+        }
+      : {}),
     // The runner's own limits; no compute limit, since the core sets none per verb. The WASI shim grants no network.
     defaultCapabilities: {
       networkAccess: "none",

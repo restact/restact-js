@@ -8,6 +8,7 @@ import {
   resolve,
   serveInvoke,
   tagged,
+  wasmLimits,
 } from "./invoke.ts";
 import { parseObject, sha256Hex } from "./json.ts";
 import {
@@ -107,7 +108,12 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
-const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
+const LIMITS = [
+  "maxDurationSeconds",
+  "maxInputBytes",
+  "maxMemoryBytes",
+  "maxComputeUnits",
+] as const;
 // What the verb is granted, computed from the record and this core's features, never read from storage (ADR 0010
 // section 7). The ADR asks for the list sorted, so its order does not depend on how the record was written.
 const interfacesOf = (h: Head, features: readonly string[]) =>
@@ -126,7 +132,8 @@ const interfacesOf = (h: Head, features: readonly string[]) =>
           ? ["rest-act:plugin/request", "rest-act:plugin/response"]
           : []),
       ].sort();
-const entryOf = (h: Head, features: readonly string[]) => {
+const entryOf = (h: Head, ctx: VerbsCtx) => {
+  const { features } = ctx;
   // A stored httpVerb that is not a declaration is no HTTP verb, so it emits no member (H§http-features).
   // `grants` is the deploy's own record of a withheld grant; discovery shows it as `interfaces`.
   // A stored `world` is dropped (ADR 0010 section 7); other stored declaration members pass through as stored.
@@ -147,6 +154,9 @@ const entryOf = (h: Head, features: readonly string[]) => {
   const limits = Object.fromEntries(
     LIMITS.flatMap((k) => (typeof stored[k] === "number" ? [[k, stored[k]]] : [])),
   );
+  // A component runs under the driver's own formula, not the stored numbers (ADR 0015 section 5).
+  if (ctx.wasm && Array.isArray(_imports))
+    Object.assign(limits, wasmLimits({ ...ctx, wasm: ctx.wasm }, stored));
   // A record written around the deploy may repeat a token; it is shown as the deploy stores it (#47).
   const req = Array.isArray(requiresFeatures)
     ? {
@@ -166,8 +176,8 @@ const entryOf = (h: Head, features: readonly string[]) => {
     },
   };
 };
-const metaOf = (h: Head, features: readonly string[]) => ({
-  ...entryOf(h, features),
+const metaOf = (h: Head, ctx: VerbsCtx) => ({
+  ...entryOf(h, ctx),
   ...(h.owner === null ? {} : { owner: h.owner }),
 });
 const policyOf = (h: Head) => ({
@@ -185,7 +195,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
   } catch {
     return unavailable();
   }
-  return all.filter((h) => listedTo(h, p, ctx.features)).map((h) => entryOf(h, ctx.features));
+  return all.filter((h) => listedTo(h, p, ctx.features)).map((h) => entryOf(h, ctx));
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
@@ -576,7 +586,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return {
       write: rec,
       status: cur ? 200 : 201,
-      body: metaOf(rec, ctx.features),
+      body: metaOf(rec, ctx),
       ...(built ? { afterWrite: built.put } : {}),
     };
   });
@@ -701,7 +711,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
       return {
         write: rec,
         status: cur ? 200 : 201,
-        body: metaOf(rec, ctx.features),
+        body: metaOf(rec, ctx),
         ...(built ? { afterWrite: built.put } : {}),
       };
     });
@@ -766,5 +776,5 @@ async function read(
       headers: { ...outputHeaders(cur.lang), ...h },
     });
   }
-  return json(prop === "meta" ? metaOf(cur, ctx.features) : policyOf(cur), 200, h);
+  return json(prop === "meta" ? metaOf(cur, ctx) : policyOf(cur), 200, h);
 }

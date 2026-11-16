@@ -42,7 +42,8 @@ Private and pre-release. Nothing is published on npm, and the packages have no s
 
 What exists: the runner (Node in process and pool; Deno, Bun and workerd in process, each with a smoke test), the
 core on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), with
-HTTP verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, the Hono and Express adapters, and
+HTTP verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, uploaded WebAssembly components when the runner
+has `wasmVerbs` and `createCore` gets an `artifacts` store (deployed and invoked, never as HTTP verbs), the Hono and Express adapters, and
 `pnpm conformance`, which runs restactd's `restact-conformance --profile core` against the core in CI. The
 expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
 
@@ -51,7 +52,6 @@ when the verb store is writable and the runner does not preempt. Run untrusted v
 
 What is not there yet:
 
-- Running uploaded WebAssembly components (#27): deploying one works, invoking one is not there yet.
 - Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
   is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
   see [ADR 0010](docs/decisions/0010-composition.md).

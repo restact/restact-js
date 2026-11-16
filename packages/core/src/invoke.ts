@@ -27,7 +27,14 @@ import { bestHead, concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
-import type { InvokeResult, Principal, VerbHeader, VerbLog, VerbRecord } from "./types.ts";
+import type {
+  InvokeResult,
+  Principal,
+  VerbHeader,
+  VerbLog,
+  VerbLogEntry,
+  VerbRecord,
+} from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
@@ -47,6 +54,56 @@ export const MAX_SOURCE = 256 * 1024;
 export const HEAP = 24 * 1024 * 1024;
 export const DEFAULT_WALL_MS = 2000;
 export const MAX_WALL_MS = 30000;
+const WASM = "application/wasm";
+// ADR 0015 section 5: the header's fuel ceiling and the default memory; in process one second of wall time buys at
+// most 1e8 fuel, since the driver cannot end a run at the deadline and the fuel must.
+const MAX_FUEL = 1e11;
+const WASM_MEMORY = 32 * 1024 * 1024;
+const FUEL_PER_SECOND = 1e8;
+type WasmCtx = VerbsCtx & { wasm: NonNullable<VerbsCtx["wasm"]> };
+
+// What a component's frame is given and what discovery shows: one formula, so they cannot disagree. Nothing on the
+// request reaches it.
+export function wasmLimits(
+  ctx: WasmCtx,
+  stored: { maxComputeUnits?: unknown; maxMemoryBytes?: unknown; maxDurationSeconds?: unknown },
+) {
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  const wall = num(stored.maxDurationSeconds);
+  const ownMs = wall === undefined ? DEFAULT_WALL_MS : Math.min(wall * 1000, MAX_WALL_MS);
+  let fuel = Math.min(num(stored.maxComputeUnits) ?? MAX_FUEL, MAX_FUEL);
+  if (ctx.runner.preempts !== true) fuel = Math.min(fuel, (ownMs / 1000) * FUEL_PER_SECOND);
+  const memoryBytes = Math.min(
+    num(stored.maxMemoryBytes) ?? WASM_MEMORY,
+    ctx.wasm.driver.maxMemoryBytes,
+  );
+  return { maxComputeUnits: Math.max(1, Math.floor(fuel)), maxMemoryBytes: memoryBytes };
+}
+
+// ADR 0015 section 4 steps 3 and 4: the artifact under the component's own hash and the pin, else a rebuild that must
+// reproduce the record's artifact hash before anything is stored or run.
+async function artifactOf(ctx: WasmCtx, rec: VerbRecord): Promise<Uint8Array | Response> {
+  const { driver, artifacts } = ctx.wasm;
+  const key = `${await sha256Hex(rec.code)}-${driver.pin}`;
+  let hit: Uint8Array | undefined;
+  try {
+    hit = await artifacts.get(key);
+  } catch {
+    return unavailable();
+  }
+  if (hit) return hit;
+  try {
+    const out = await driver.compile(rec.code, { recompile: true });
+    if (!out.ok || out.value.artifactSha256 !== rec.artifactSha256) return problem(500, "internal");
+    // The artifact is a cache of the record's build, so a failed put still runs.
+    try {
+      await artifacts.put(key, out.value.artifact);
+    } catch {}
+    return out.value.artifact;
+  } catch {
+    return problem(500, "internal");
+  }
+}
 // The draft's example policy (l.2001-2002): no script, no frames from elsewhere, no forms.
 const CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src http: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
@@ -248,21 +305,25 @@ async function runVerb(
   }
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   let view: View = { method: rec.declarations.kind === "function" ? "GET" : "POST", fields: null };
+  // A component needs the driver and the store; an HTTP component is not run (ADR 0015 section 4 step 1).
+  const wasm = rec.lang === WASM ? ctx.wasm : undefined;
+  if (rec.lang === WASM && (!wasm || isHttpVerb(rec))) return problem(501, "unsupported-feature");
   // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
   if (o.request && isHttpVerb(rec)) {
     const v = entryView(ctx, rec, o.request.method, o.request.headers);
     if (v instanceof Response) return v;
     view = v;
   }
-  const caps = rec.declarations.capabilities as { maxDurationSeconds?: unknown } | undefined;
+  const caps = rec.declarations.capabilities as Parameters<typeof wasmLimits>[1] | undefined;
   const wall = caps?.maxDurationSeconds;
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
   const input = await o.input();
   if (input === null) return problem(413, "payload-too-large");
-  const source = utf8(rec.code);
-  if (source === undefined) return problem(500, "internal");
+  const source = wasm ? "" : utf8(rec.code);
+  if (source === undefined || (wasm && typeof rec.artifactSha256 !== "string"))
+    return problem(500, "internal");
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
   const deadlineMs = o.until === undefined ? own : Math.min(own, o.until - performance.now());
   if (deadlineMs <= 0) return problem(504, "timeout");
@@ -275,26 +336,44 @@ async function runVerb(
   const fr = httpFrame(ctx, rec, view, record);
   const objects = objectImport(ctx, rec, record, route.pattern, p);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
+  // A throwing log sink must not fail the verb.
+  const onLog = sink
+    ? {
+        onLog: (e: VerbLogEntry) => {
+          try {
+            sink(e, frame);
+          } catch {}
+        },
+      }
+    : {};
+  const compose = composeImport(ctx, rec, record, at, p, sink, objects.stop);
   try {
-    out = await ctx.runner.invoke(source, input, {
-      deadlineMs,
-      ...(fr.isHttp ? { http: true } : {}),
-      imports: {
-        compose: composeImport(ctx, rec, record, at, p, sink, objects.stop),
-        object: objects.imports,
-        ...fr.imports,
-      },
-      // A throwing log sink must not fail the verb.
-      ...(sink
-        ? {
-            onLog: (e) => {
-              try {
-                sink(e, frame);
-              } catch {}
-            },
-          }
-        : {}),
-    });
+    if (wasm) {
+      const art = await artifactOf({ ...ctx, wasm }, rec);
+      if (art instanceof Response) return art;
+      // Only the interfaces the record imports; a withheld one answers its refusal inside the import.
+      const listed = rec.declarations.imports;
+      const has = (n: string) => Array.isArray(listed) && listed.includes(`rest-act:plugin/${n}`);
+      const lim = wasmLimits({ ...ctx, wasm }, caps ?? {});
+      out = await wasm.driver.invoke(art, input, {
+        expectedSha256: rec.artifactSha256 as string,
+        fuel: lim.maxComputeUnits,
+        memoryBytes: lim.maxMemoryBytes,
+        deadlineMs,
+        imports: {
+          ...(has("compose") ? { compose } : {}),
+          ...(has("object") ? { object: objects.imports } : {}),
+        },
+        ...onLog,
+      });
+    } else {
+      out = await ctx.runner.invoke(source, input, {
+        deadlineMs,
+        ...(fr.isHttp ? { http: true } : {}),
+        imports: { compose, object: objects.imports, ...fr.imports },
+        ...onLog,
+      });
+    }
   } catch {
     out = { ok: false, error: { code: "host-error", message: "", minted: true } };
   }

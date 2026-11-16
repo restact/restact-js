@@ -97,8 +97,18 @@ export type WasmVerbs = {
     component: Uint8Array,
     opts: { recompile: boolean },
   ): Promise<WasmOutcome<{ artifactSha256: string; imports: string[]; artifact: Uint8Array }>>;
-  // Running a component is not deployed here; never[] accepts the driver's own signature.
-  invoke(...args: never[]): unknown;
+  invoke(
+    artifact: Uint8Array,
+    input: Uint8Array,
+    opts: {
+      expectedSha256: string;
+      fuel: number;
+      memoryBytes: number;
+      deadlineMs: number;
+      imports?: unknown;
+      onLog?: (e: VerbLogEntry) => void;
+    },
+  ): Promise<WasmOutcome<Uint8Array>>;
 };
 
 // The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.

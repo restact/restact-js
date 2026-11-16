@@ -3,7 +3,7 @@
 The REST:ACT core profile as a function from a Fetch `Request` to a `Response`. The package imports nothing from
 `node:`, so it loads on Node, Deno, Bun and workerd; the Hono and Express adapters only convert requests and mount
 the core. CI runs `core.fetch` behind Deno.serve, Bun.serve and workerd (`test/smoke`, #95). Private and
-pre-release. The wasm runner (#27) is not there yet.
+pre-release.
 Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the seam),
 [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 [ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals),
@@ -268,6 +268,16 @@ carries fuel or a memory limit below 24 MiB (`501`). A name that is an accessor 
 over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths
 and in `verb=`. `verb=` is form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x`
 name the same verb on the object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%2B`.
+
+A component runs through the driver's `invoke` under the same checks as a script. The core reads its artifact from the
+`artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss it recompiles, and the build
+must hash to the record's `artifactSha256` or the call is `500` and nothing is stored or run. The run frame always
+expects the record's hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
+interfaces its record imports, and `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
+another value, clamped to the driver's ceiling. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
+preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxComputeUnits` and
+`maxMemoryBytes`. A component record on a core without a driver or an `artifacts` store, or a component HTTP verb, is
+`501`. Nothing on the request changes any of this.
 
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what

@@ -55,11 +55,11 @@ Already decided, and cited here as given:
   `SHA256SUMS`), `retrieved` and `evidence` (a provenance comment on #27).
 - The `nightly-20261115` pair, as the coordinator read it from the asset:
 
-  | File | sha256 |
-  | --- | --- |
-  | `wasm_compiler.wasm` | `a5d0a175bc801b77d3e94a488d3a42ef4ddbf30454b7c63759370ba321404333` |
-  | `wasm_runner.wasm` | `0d783b62fce866d69a65dc2ae34bb14f099cdf95f23e8df1d58fc7c4b832d39a` |
-  | `wasm-runner.json` | `2c5aee6d3ff05854a87a686d38b8933f1008771cc35b827e067ff04cda79a1d5` |
+  | File                   | sha256                                                             |
+  | ---------------------- | ------------------------------------------------------------------ |
+  | `wasm_compiler.wasm`   | `a5d0a175bc801b77d3e94a488d3a42ef4ddbf30454b7c63759370ba321404333` |
+  | `wasm_runner.wasm`     | `0d783b62fce866d69a65dc2ae34bb14f099cdf95f23e8df1d58fc7c4b832d39a` |
+  | `wasm-runner.json`     | `2c5aee6d3ff05854a87a686d38b8933f1008771cc35b827e067ff04cda79a1d5` |
   | `SHA256SUMS` (the pin) | `d66f46a2dbf3a7ee6d902e7e1973022502f6bb8500fef598e3b4ccd4d9546c2c` |
 
   The calibration's `pair_sha256` is compiler `4a08d35c78ab911e4758f540b20ea556d4838a938ce6f385c59acb9ed1e42b51` and
@@ -145,15 +145,15 @@ the rest                the artifact
 
 The codes a frame answers ("Errors"):
 
-| Code | When |
-| --- | --- |
-| `internal` | a malformed frame or header, the other build's mode, VALIDATE with input, an artifact hash mismatch ("artifact integrity check failed"), an incompatible artifact ("artifact incompatible with this runner"), an artifact that cannot be loaded, an engine that cannot be set up |
-| `invalid-component` | over 10 MiB; over 50,000 compiled units or 2048 instances; not a valid component; over restactd's pool limits; not the verb world; or over the compiler's 1024 MiB to compile, with the memory text below |
-| `disallowed-import` | an import restactd refuses, or one the runtime build's world lacks, `request` and `response` among them: "module imports forbidden interface '<name>'" |
-| `cpu-budget` | the inner verb ran out of fuel |
-| `memory-limit` | the inner verb's memory or table growth was refused, or its wasm stack overflowed; outranks fuel |
-| `trap` | any other trap of the inner verb |
-| `invalid-input` | the inner verb returned `cpu-budget`, `memory-limit`, `trap` or `internal` that no forwarded import handed it in this frame: "the verb raised '<code>', a code only the host may raise: <message>" |
+| Code                | When                                                                                                                                                                                                                                                                             |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `internal`          | a malformed frame or header, the other build's mode, VALIDATE with input, an artifact hash mismatch ("artifact integrity check failed"), an incompatible artifact ("artifact incompatible with this runner"), an artifact that cannot be loaded, an engine that cannot be set up |
+| `invalid-component` | over 10 MiB; over 50,000 compiled units or 2048 instances; not a valid component; over restactd's pool limits; not the verb world; or over the compiler's 1024 MiB to compile, with the memory text below                                                                        |
+| `disallowed-import` | an import restactd refuses, or one the runtime build's world lacks, `request` and `response` among them: "module imports forbidden interface '<name>'"                                                                                                                           |
+| `cpu-budget`        | the inner verb ran out of fuel                                                                                                                                                                                                                                                   |
+| `memory-limit`      | the inner verb's memory or table growth was refused, or its wasm stack overflowed; outranks fuel                                                                                                                                                                                 |
+| `trap`              | any other trap of the inner verb                                                                                                                                                                                                                                                 |
+| `invalid-input`     | the inner verb returned `cpu-budget`, `memory-limit`, `trap` or `internal` that no forwarded import handed it in this frame: "the verb raised '<code>', a code only the host may raise: <message>"                                                                               |
 
 The runner mints `cpu-budget`, `memory-limit`, `trap` and `internal`; any other code a verb returns passes through
 unchanged.
@@ -163,12 +163,12 @@ first 4096 bytes, and never fails a write. The markers are `memory allocation of
 `capacity overflow`. The memory text is "compiling the component needs more memory than this host allows
 (RESTACT_COMPILE_MAX_MEMORY_MB = 1024)" and the crash text is "the host could not compile the component".
 
-| Outcome | At deploy | At a recompile of a stored component |
-| --- | --- | --- |
-| a frame (envelope or refusal) | as returned | as returned |
-| a trap, and the capture holds a marker | `400` `invalid-component`, the memory text | `500` `internal`, the crash text |
-| a trap with no marker, or nothing captured | `500` `internal`, the crash text | `500` `internal`, the crash text |
-| the host's deadline or a platform kill | the host's own answer | the host's own answer |
+| Outcome                                    | At deploy                                  | At a recompile of a stored component |
+| ------------------------------------------ | ------------------------------------------ | ------------------------------------ |
+| a frame (envelope or refusal)              | as returned                                | as returned                          |
+| a trap, and the capture holds a marker     | `400` `invalid-component`, the memory text | `500` `internal`, the crash text     |
+| a trap with no marker, or nothing captured | `500` `internal`, the crash text           | `500` `internal`, the crash text     |
+| the host's deadline or a platform kill     | the host's own answer                      | the host's own answer                |
 
 `src/frame.ts` and a new `src/wasm.ts` implement it as pure functions:
 
@@ -193,7 +193,9 @@ type WasmDriver = {
   readonly pin: string; // sha256 of SHA256SUMS, from gen/integrity.js
   readonly maxComponentBytes: number; // the option below, or its default (section 9)
   readonly maxMemoryBytes: number; // the RUN header's ceiling, the option below or its default (section 9)
-  validate(component: Uint8Array): Promise<
+  validate(
+    component: Uint8Array,
+  ): Promise<
     | { ok: true; value: { sha256: string; imports: string[]; artifact: Uint8Array } }
     | { ok: false; error: WasmFailure }
   >;
@@ -250,17 +252,17 @@ coordinator's call):
 4. VALIDATE, at most once per request: the first attempt that passes 2 and 3 runs it, and a later attempt reuses its
    outcome. The outcomes:
 
-   | VALIDATE outcome | Deploy answer |
-   | --- | --- |
-   | an envelope | continue at 5 |
-   | `disallowed-import` | `403` `disallowed-import`, the runner's detail (§capabilities, l.1202-1206) |
-   | `invalid-component` | `400` `invalid-component`, the runner's detail (l.1805) |
-   | `internal`, or any other code | `500` `internal`, fixed detail |
-   | a trap whose stderr capture holds a marker | `400` `invalid-component`, restactd's memory text (H14) |
-   | a trap with no marker, or nothing captured | `500` `internal`, "the host could not compile the component" (H14) |
-   | the pool's `validateMs` | `504` `timeout`: the server's own deadline for the request passed (l.1272-1273) |
-   | the VALIDATE queue full, the pool closed, or a load failure | `503` `unavailable`, or `500` for an integrity failure (`loadFailure`) |
-   | workerd's platform limit | the platform's answer; nothing reaches the core |
+   | VALIDATE outcome                                            | Deploy answer                                                                   |
+   | ----------------------------------------------------------- | ------------------------------------------------------------------------------- |
+   | an envelope                                                 | continue at 5                                                                   |
+   | `disallowed-import`                                         | `403` `disallowed-import`, the runner's detail (§capabilities, l.1202-1206)     |
+   | `invalid-component`                                         | `400` `invalid-component`, the runner's detail (l.1805)                         |
+   | `internal`, or any other code                               | `500` `internal`, fixed detail                                                  |
+   | a trap whose stderr capture holds a marker                  | `400` `invalid-component`, restactd's memory text (H14)                         |
+   | a trap with no marker, or nothing captured                  | `500` `internal`, "the host could not compile the component" (H14)              |
+   | the pool's `validateMs`                                     | `504` `timeout`: the server's own deadline for the request passed (l.1272-1273) |
+   | the VALIDATE queue full, the pool closed, or a load failure | `503` `unavailable`, or `500` for an integrity failure (`loadFailure`)          |
+   | workerd's platform limit                                    | the platform's answer; nothing reaches the core                                 |
 
    The runner's detail is kept to 1024 characters: it can quote an import name from the component.
 5. The host's own checks on the import list (H8). The core implements `host`, `compose`, `object` and `types` of
@@ -346,11 +348,11 @@ In `runVerb`, after authority, `requires`, the tree admission and the input read
 
 ### 7. Drivers and composition
 
-| Runtime | Driver | VALIDATE runs | RUN runs | What preempts (H6) |
-| --- | --- | --- | --- | --- |
-| Node 22 and 24 | pool | a dedicated worker, terminated after | a pool worker, as a JavaScript verb | `validateMs`; the verb deadline by `terminate()`; fuel |
-| workerd | in process | the request isolate | the request isolate | the platform CPU limit; fuel |
-| Node without the pool, Deno, Bun | in process | the calling thread | the calling thread | fuel only; nothing preempts the compile |
+| Runtime                          | Driver     | VALIDATE runs                        | RUN runs                            | What preempts (H6)                                     |
+| -------------------------------- | ---------- | ------------------------------------ | ----------------------------------- | ------------------------------------------------------ |
+| Node 22 and 24                   | pool       | a dedicated worker, terminated after | a pool worker, as a JavaScript verb | `validateMs`; the verb deadline by `terminate()`; fuel |
+| workerd                          | in process | the request isolate                  | the request isolate                 | the platform CPU limit; fuel                           |
+| Node without the pool, Deno, Bun | in process | the calling thread                   | the calling thread                  | fuel only; nothing preempts the compile                |
 
 Browsers load the in-process driver too and are untested. No Dynamic Workers driver exists.
 
@@ -464,15 +466,15 @@ the core does not remap the runner's refusal.
 
 ## Threat model
 
-| Attacker controls | Gains | Why it stays within the caller's authority |
-| --- | --- | --- |
-| an uploaded component, as an authenticated deployer | seconds of compile CPU and up to 1024 MiB in one compiler instance; on workerd, an isolate killed by its memory limit | VALIDATE runs only after the write decision admits the caller at that route, as for a JavaScript deploy, so a caller refused at an existing verb compiles nothing there; an empty route admits any authenticated caller, as it does today; the compiler instance is fresh (H4), has inert WASI and no plugin imports, and on the pool runs in a worker terminated after the call, one at a time |
-| the same component, if it subverts the compiler | an envelope of its choice, so its artifact is deserialized | the import list can only name what a deployer could import; the core refuses `identity`, `event` and `llm` and supplies only `host`, `compose` and `object`, each decided for the caller; the result is the escaped-verb row below |
-| a verb at run time | its own fuel up to the cap, its memory up to the header's cap, forged codes | imports are forwarded as the caller with the recorded grants (H5); a forged runner code becomes `invalid-input` in the runner; nothing survives the instance |
-| a verb that escapes Pulley (Tier 2) | one runner instance: CPU to the deadline on the pool, to the platform limit on workerd, unbounded in process; up to the runner's 2112 MiB maximum; forged runner codes | it still reaches the host only through the forwarded imports, decided for the caller; a forged `cpu-budget` or `internal` changes only its own answer |
-| a request | the input, and which verb runs | the input is capped at 12 MiB; a recompile happens only after the execute decision, once per key per process at a time, in the bounded VALIDATE queue |
-| whoever can write the ArtifactStore | misses, and `500` until a redeploy rewrites the entry | the runner hashes its own copy of the bytes before it deserializes them, against the hash the VerbStore records |
-| whoever can write the VerbStore | everything, as today | it already holds every verb's code, owner and policy (ADR 0005) |
+| Attacker controls                                   | Gains                                                                                                                                                                  | Why it stays within the caller's authority                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| an uploaded component, as an authenticated deployer | seconds of compile CPU and up to 1024 MiB in one compiler instance; on workerd, an isolate killed by its memory limit                                                  | VALIDATE runs only after the write decision admits the caller at that route, as for a JavaScript deploy, so a caller refused at an existing verb compiles nothing there; an empty route admits any authenticated caller, as it does today; the compiler instance is fresh (H4), has inert WASI and no plugin imports, and on the pool runs in a worker terminated after the call, one at a time |
+| the same component, if it subverts the compiler     | an envelope of its choice, so its artifact is deserialized                                                                                                             | the import list can only name what a deployer could import; the core refuses `identity`, `event` and `llm` and supplies only `host`, `compose` and `object`, each decided for the caller; the result is the escaped-verb row below                                                                                                                                                              |
+| a verb at run time                                  | its own fuel up to the cap, its memory up to the header's cap, forged codes                                                                                            | imports are forwarded as the caller with the recorded grants (H5); a forged runner code becomes `invalid-input` in the runner; nothing survives the instance                                                                                                                                                                                                                                    |
+| a verb that escapes Pulley (Tier 2)                 | one runner instance: CPU to the deadline on the pool, to the platform limit on workerd, unbounded in process; up to the runner's 2112 MiB maximum; forged runner codes | it still reaches the host only through the forwarded imports, decided for the caller; a forged `cpu-budget` or `internal` changes only its own answer                                                                                                                                                                                                                                           |
+| a request                                           | the input, and which verb runs                                                                                                                                         | the input is capped at 12 MiB; a recompile happens only after the execute decision, once per key per process at a time, in the bounded VALIDATE queue                                                                                                                                                                                                                                           |
+| whoever can write the ArtifactStore                 | misses, and `500` until a redeploy rewrites the entry                                                                                                                  | the runner hashes its own copy of the bytes before it deserializes them, against the hash the VerbStore records                                                                                                                                                                                                                                                                                 |
+| whoever can write the VerbStore                     | everything, as today                                                                                                                                                   | it already holds every verb's code, owner and policy (ADR 0005)                                                                                                                                                                                                                                                                                                                                 |
 
 None of these gives a component, a verb, a value or a caller authority beyond the caller's. Most of what is left is
 availability, which the embedder's quotas govern (§security).

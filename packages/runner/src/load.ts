@@ -76,8 +76,9 @@ const pluginStandIns: PluginImports = Object.fromEntries(
 // Hash-checks (or name-checks) and compiles the core modules; the pool does this once and posts them to workers.
 export async function compileModules(
   source: RunnerSource = { bytes: fetchBytes },
+  integrityMap: Record<string, string> = integrity,
 ): Promise<Record<string, WebAssembly.Module>> {
-  const names = Object.keys(integrity).sort();
+  const names = Object.keys(integrityMap).sort();
   let modules: Record<string, WebAssembly.Module>;
   if ("modules" in source) {
     // Precompiled modules cannot be hashed; the names must at least be exactly the shipped set.
@@ -94,7 +95,7 @@ export async function compileModules(
         const b = new Uint8Array(await bytes(name));
         // Hash before compile: refused bytes never reach the WebAssembly compiler.
         const got = hex(await crypto.subtle.digest("SHA-256", b as BufferSource));
-        if (got !== integrity[name]) {
+        if (got !== integrityMap[name]) {
           throw new RunnerIntegrityError(`${name} does not match gen/integrity.js`);
         }
         return [name, b] as const;

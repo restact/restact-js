@@ -22,7 +22,8 @@
   "files": [
     "dist",
     "gen",
-    "vendor/js_runner.json"
+    "vendor/js_runner.json",
+    "vendor/wasm-runner.pin.json"
   ],
   "exports": {
     ".": {

@@ -17,6 +17,29 @@ if (actual !== pin) {
   console.error(`vendor/js_runner.wasm sha256 ${actual} does not match the pinned ${pin}`);
   process.exit(1);
 }
+// The pair is vendored bytes under its own pin: refuse, never rebuild, when SHA256SUMS or a listed file is off.
+const pairDir = join(pkg, "vendor", "wasm-runner");
+const pairPin = (
+  JSON.parse(readFileSync(join(pkg, "vendor", "wasm-runner.pin.json"), "utf8")) as {
+    sha256SUMS: string;
+  }
+).sha256SUMS;
+const sums = readFileSync(join(pairDir, "SHA256SUMS"));
+const pairBad = [
+  ["SHA256SUMS", sha256(sums), pairPin],
+  ...sums
+    .toString("utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => l.split("  ") as [string, string])
+    .map(([want, n]) => [n, sha256(readFileSync(join(pairDir, n))), want]),
+].find(([, got, want]) => got !== want);
+if (pairBad) {
+  console.error(
+    `vendor/wasm-runner/${pairBad[0]} sha256 ${pairBad[1]} does not match the pinned ${pairBad[2]}`,
+  );
+  process.exit(1);
+}
 const jco = json("node_modules", "@bytecodealliance", "jco", "package.json").version;
 
 const fresh = (() => {
@@ -34,9 +57,22 @@ const fresh = (() => {
       [...src.matchAll(/"(js_runner[^"]*\.wasm)":\s*"([0-9a-f]+)"/g)].every(
         (m) => sha256(readFileSync(join(pkg, "gen", m[1] as string))) === m[2],
       ) &&
-      [...cores, "js_runner.js", "js_runner.d.ts", "integrity.d.ts"].every((f) =>
-        existsSync(join(pkg, "gen", f)),
-      )
+      field("pin") === pairPin &&
+      // The pair's core modules, like js_runner's, must match their recorded hashes.
+      [...src.matchAll(/"(wasm_(?:compiler|runner)[^"]*\.wasm)":\s*"([0-9a-f]+)"/g)].every(
+        (m) => sha256(readFileSync(join(pkg, "gen", m[1] as string))) === m[2],
+      ) &&
+      ["wasm_compiler", "wasm_runner"].every((n) =>
+        new RegExp(`"${n}\\.core[^"]*\\.wasm":`).test(src),
+      ) &&
+      [
+        ...cores,
+        "js_runner.js",
+        "js_runner.d.ts",
+        "wasm_compiler.js",
+        "wasm_runner.js",
+        "integrity.d.ts",
+      ].every((f) => existsSync(join(pkg, "gen", f)))
     );
   } catch {
     return false;

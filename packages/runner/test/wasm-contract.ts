@@ -162,10 +162,17 @@ export function defineRunContract(label: string, make: () => Promise<WasmRunner>
     assert.deepEqual(value(await run(cat(b(0), utf8("ok")))), utf8("ok"));
   });
 
-  test(`${label}: growing past 1 MiB is memory-limit, minted`, async () => {
-    const e = err(await run(b(2), { memoryBytes: 1024 * 1024 }));
+  // The probe starts at 2 pages and catches a refused grow, and the pinned runner reports memory-limit only
+  // when the refusal is not handled (wasm-runner.md, Errors); so the cap is asserted where it is unhandled
+  // (below the initial memory, refused at instantiation) and, handled, as the grow loop ending cleanly.
+  test(`${label}: a cap below the verb's initial memory is memory-limit, minted`, async () => {
+    const e = err(await run(b(2), { memoryBytes: 65536 }));
     assert.equal(e.code, "memory-limit");
     assert.equal(e.minted, true);
+  });
+
+  test(`${label}: a grow refused at the cap ends the verb's loop; it does not hang or trap`, async () => {
+    assert.deepEqual(value(await run(b(2), { memoryBytes: 1024 * 1024 })), b());
   });
 
   test(`${label}: a trap is trap, minted`, async () => {

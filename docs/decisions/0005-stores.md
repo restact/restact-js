@@ -1,6 +1,6 @@
 # 0005. Stores
 
-Status: Accepted, 2026-11-10.
+Status: Accepted, 2026-11-10. "Uploaded components" follows [0015](0015-wasm-verbs.md).
 
 ## Context
 
@@ -11,11 +11,12 @@ and MUST NOT claim more (§consistency-txn). restact-js serves the object data p
 invocation, so the core reads and writes both objects and verb records.
 
 An uploaded `application/wasm` component runs on a second runner from restactd: Wasmtime with Pulley and
-fuel, built as a component (restactd#1262; the host side is #27, which gets its own record). Its compiler
-build turns a component into a precompiled artifact at deploy, and its runtime build runs that artifact on
-every invocation. Wasmtime's deserialize is unsafe on bytes it did not produce, and the draft lets a server
-use a cached precompiled artifact only if the server produced it and verifies its integrity before use
-(§security "Precompiled artifacts").
+fuel, built as a component (restactd#1262 and its ADR-0162; the host side is [ADR 0015](0015-wasm-verbs.md)).
+Its compiler build turns a component into a precompiled artifact at deploy, and its runtime build runs that
+artifact on every invocation. Wasmtime's deserialize is unsafe on bytes it did not produce, and the draft lets a
+server use a cached precompiled artifact only if the server produced it and verifies its integrity before use
+(§security "Precompiled artifacts"). The runtime build hashes its own copy of the artifact and deserializes it
+only when that hash equals the one in its run header.
 
 On the in-process driver a composed child runs inside a synchronous import call (ADR 0007), where nothing can
 await a promise.
@@ -219,8 +220,10 @@ Uploaded components:
   `GET …:verb/code` serves (§languages).
 - At deploy, the compiler build checks the component's imports and refuses a disallowed one with `403`
   (`disallowed-import`, §capabilities), and bytes that are not a component with `400`
-  (`invalid-component`). It returns the artifact. The core records the artifact's SHA-256 as
-  `artifactSha256` and the pin of the runner build it was compiled for as `runnerPin`, in the VerbRecord.
+  (`invalid-component`). It returns an envelope: the artifact's SHA-256, the component's import names and the
+  artifact. The core records the envelope's SHA-256 as `artifactSha256`, never one it computes, and as
+  `runnerPin` the sha256 of the release's `SHA256SUMS` for the pair, which fixes the compiler build, the runner
+  build and `wasm-runner.json` together.
 - The artifact is a cache, kept in the ArtifactStore under a key made of the component's SHA-256 and the
   runner pin. Losing an entry costs a recompile from the component, never a wrong result. A missing entry is
   recompiled and put back.
@@ -228,12 +231,13 @@ Uploaded components:
   bytes whose hash the VerbRecord holds. restactd#1262 (item 5) requires byte-identical artifacts across
   hosts and keeps that as a test. A compiler build that breaks it fails closed here: every recompiled artifact
   mismatches, and its verb answers `500` until it is redeployed.
-- Before every run frame the core copies the artifact bytes once into a buffer it owns, hashes that copy,
-  compares the result with `artifactSha256`, and passes the same copy to the runner, so nothing that holds the
-  store's buffer can change the bytes between the check and the run. On a mismatch nothing runs and the call
-  fails closed with `500` (`internal`).
+- The core passes the recorded `artifactSha256` as the run header's expected hash, never a hash computed from
+  the bytes it loaded. The runner hashes its own copy of the artifact, inside its instance, and deserializes it
+  only when the two agree, so nothing that holds the store's buffer can change the bytes between the check and
+  the deserialize. On a mismatch nothing runs, and the runner's `internal` makes the call fail closed with `500`
+  (`internal`).
 - The ArtifactStore is shared across isolates. A per-isolate map misses on every new workerd isolate, which
-  would then load the compiler build (5.2 MB, restactd#1262) on the invocation path.
+  would then load the compiler build (6.2 MiB) on the invocation path.
 - No artifact is ever accepted from a client: `PUT …:verb/code` and `POST /v1/modules` take a component.
 
 ## Threat model
@@ -253,9 +257,9 @@ Uploaded components:
 - A verb: it reaches a store only through imports the core gates on the caller's policy decision, and
   resolving a child reads the VerbStore and writes nothing.
 - Whoever can write the ArtifactStore, such as another tenant of a shared KV namespace: the hash recorded in
-  the VerbStore stops a planted artifact before Wasmtime deserializes it, and the core hashes the copy it
-  passes. They can cause misses, which cost recompiles, and failed calls, but their bytes never run. The trust
-  sits in the VerbStore, which already holds every verb's code and policy.
+  the VerbStore stops a planted artifact before Wasmtime deserializes it, because the runner checks its own
+  copy of the bytes against that hash. They can cause misses, which cost recompiles, and failed calls, but
+  their bytes never run. The trust sits in the VerbStore, which already holds every verb's code and policy.
 - `version` never leaves the core, so a caller cannot learn a store's internal identifiers or forge a token.
 
 None of these gives a verb, a value or a caller authority beyond the caller's.
@@ -288,7 +292,9 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   recompile.
 - Cached artifacts trusted without the hash: Wasmtime would deserialize bytes chosen by anyone who can write
   the cache.
-- Hashing the store's buffer and passing it: whoever holds that buffer could change it after the check.
+- A hash check in the core before each run frame, on a copy it owns: a second copy and SHA-256 of every
+  artifact on every run, which the runner already makes on its own copy next to the deserialize, and
+  WebCrypto's `digest` cannot be awaited in a synchronous in-process child.
 - A per-isolate artifact cache: misses on every new workerd isolate.
 
 ## Consequences
@@ -303,19 +309,16 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - A Workers deployment on KV or D1 gets no composition until JSPI (#15). The README states the cost.
 - A composite store (#6) can declare no more consistency than its weakest mount provides, and atomic
   conditional writes only when every mount it writes through has them.
-- A wasm verb costs its component in the VerbStore, its artifact in the ArtifactStore, and a copy and a
-  SHA-256 of the artifact on every run frame.
-- The check uses WebCrypto, whose `digest` returns a promise. That works on the HTTP path and on the pool,
-  where the main thread checks the artifact before posting it, but a synchronous in-process child cannot
-  await it. #27's record decides how such a child is checked.
-- `artifactSha256` and `runnerPin` describe one runner pin. After a re-pin of the wasm runner every key
-  misses, and the recorded hash belongs to the old pin. #27's record decides how a record moves to the new
-  pin, whether on its next invocation or in a migration at the re-pin.
+- A wasm verb costs its component in the VerbStore and its artifact in the ArtifactStore. The runner hashes the
+  artifact on every run frame, outside the verb's fuel (ADR 0015).
+- The hash check needs nothing synchronous from the core, since the runner makes it. Composing into a wasm verb
+  in process would still need a `sync` ArtifactStore, because the child runs inside a synchronous import call.
+- `artifactSha256` and `runnerPin` describe one runner pin. After a re-pin of the wasm runner every key misses,
+  and the recorded hash belongs to the old pin. ADR 0015 says how a record moves to the new pin.
 
 Revisit when:
 
 - JSPI lands (#15): in-process composition, over sync or async stores alike. The pool already composes over any
   store (ADR 0010).
-- #27's record is written: the synchronous hash check and the re-pin path.
 - The core serves the Objects draft's listing or query: `children` and `query` get callers.
 - #6 builds the composite store.

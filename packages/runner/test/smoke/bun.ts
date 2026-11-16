@@ -2,11 +2,17 @@
 // JavaScriptCore reports a guest stack overflow as a wasm trap, not memory-limit (#80). That one failure is
 // expected: exit 0 only when it is the sole failure, so CI also goes red when it starts passing. Drop the
 // exemption with the #80 fix.
+import { readFileSync } from "node:fs";
 import { createRunner } from "../../src/index.ts";
 import { smoke } from "./checks.ts";
 
 const r = createRunner();
-const log = await smoke(r);
+const log = await smoke(
+  r,
+  new Uint8Array(readFileSync(new URL("../fixtures/wasm/probe.wasm", import.meta.url))),
+  JSON.parse(readFileSync(new URL("../fixtures/wasm/artifacts.json", import.meta.url), "utf8"))
+    .probe,
+);
 r.close();
 console.log(log.join("\n"));
 const fails = log.filter((l) => l.startsWith("FAIL"));

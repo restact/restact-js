@@ -1,10 +1,16 @@
 // deno run --allow-read=<package>/gen --allow-env=JCO_DEBUG test/smoke/deno.ts
 // Default source: fetch of gen/ next to the module. This is the in-process path, not @restact/runner/node.
+import { readFileSync } from "node:fs";
 import { createRunner } from "../../src/index.ts";
 import { smoke } from "./checks.ts";
 
 const r = createRunner();
-const log = await smoke(r);
+const log = await smoke(
+  r,
+  new Uint8Array(readFileSync(new URL("../fixtures/wasm/probe.wasm", import.meta.url))),
+  JSON.parse(readFileSync(new URL("../fixtures/wasm/artifacts.json", import.meta.url), "utf8"))
+    .probe,
+);
 r.close();
 console.log(log.join("\n"));
 process.exit(log.some((l) => l.startsWith("FAIL")) ? 1 : 0);

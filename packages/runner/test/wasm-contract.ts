@@ -20,8 +20,7 @@ export type WasmRunner = { wasmVerbs?: WasmVerbs; close(): Promise<void> };
 
 const dir = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "wasm");
 export const fixture = (name: string) => new Uint8Array(readFileSync(join(dir, `${name}.wasm`)));
-// Fixture name -> the artifact sha256 a real compile gave. Written by the implementer from the compiler
-// itself (see the T4 seam brief); T6 and T7 check their drivers against it too.
+// Fixture name -> the artifact sha256 a real compile gave; the pool and smoke tests check against it too.
 export const recorded = (): Record<string, string> =>
   JSON.parse(readFileSync(join(dir, "artifacts.json"), "utf8"));
 

@@ -1,5 +1,7 @@
 // Deny-by-default WASI 0.2 imports for the runner: empty environment, no preopens, no cwd, no stdin,
 // stdout dropped, stderr to onLog. A verb gets no ambient authority from here; only clocks and randomness.
+import { VALIDATE_TRAP } from "./wasmFrame.ts";
+
 export type LogEntry = {
   stream: "log" | "stderr";
   level?: string;
@@ -9,7 +11,6 @@ export type LogEntry = {
 
 const MAX_LINE_BYTES = 4096;
 const MAX_LINES = 64;
-const CAPTURE_BYTES = 4096;
 const utf8 = new TextEncoder();
 
 // JSON.stringify per code point so the cut can never land inside an escape (`\"`, `\u009b`), then stop
@@ -77,7 +78,7 @@ export function createWasiStubs(
     onLog?: (e: LogEntry) => void;
     deadline?: () => void;
     wanted?: () => boolean;
-    capture?: boolean; // keep the first CAPTURE_BYTES of stderr for captured() (H14)
+    capture?: boolean; // keep the first VALIDATE_TRAP.captureBytes of stderr for captured() (H14)
   } = {},
 ) {
   const tick = () => opts.deadline?.();
@@ -128,8 +129,8 @@ export function createWasiStubs(
   let kept = new Uint8Array();
   const stderr = new OutputStream((bytes) => {
     tick();
-    if (opts.capture && kept.length < CAPTURE_BYTES) {
-      const room = bytes.subarray(0, CAPTURE_BYTES - kept.length);
+    if (opts.capture && kept.length < VALIDATE_TRAP.captureBytes) {
+      const room = bytes.subarray(0, VALIDATE_TRAP.captureBytes - kept.length);
       const next = new Uint8Array(kept.length + room.length);
       next.set(kept);
       next.set(room, kept.length);

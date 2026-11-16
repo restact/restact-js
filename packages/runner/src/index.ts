@@ -19,4 +19,5 @@ export type {
 } from "./runner.ts";
 export { createRunner, RunnerNotReadyError } from "./runner.ts";
 export type { LogEntry } from "./stubs.ts";
+export type { Envelope, WasmVerbs } from "./wasm.ts";
 export const PACKAGE = "@restact/runner";

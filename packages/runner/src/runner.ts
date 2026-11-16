@@ -21,7 +21,7 @@ import {
   type RunnerSource,
 } from "./load.ts";
 import type { LogEntry } from "./stubs.ts";
-import { createWasmVerbs } from "./wasm.ts";
+import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
 
 export type RunnerError = { code: string; message: string; minted: boolean };
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: RunnerError };
@@ -75,7 +75,7 @@ export type Runner = {
   readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly asyncImports: false; // imports must return synchronously; the pool's may be async
   readonly preempts: false; // a running invocation is not ended at the deadline in process (ADR 0010 section 7)
-  readonly wasmVerbs: ReturnType<typeof createWasmVerbs>;
+  readonly wasmVerbs: WasmVerbs;
   close(): Promise<void>;
 };
 

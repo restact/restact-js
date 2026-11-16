@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pin } from "../gen/integrity.js";
+import integrity, { pin, wasmCompiler } from "../gen/integrity.js";
 import { VALIDATE_TRAP } from "../src/wasmFrame.ts";
 import type { CreateRunner, Runner } from "./contract.ts";
 import { ensureGen } from "./helpers.ts";
@@ -84,13 +84,139 @@ test("a runner that only runs scripts never fetches a compiler module; compile f
   await r.close();
 });
 
-test("a {modules} source lacking the compiler's modules fails closed as host-error", async () => {
-  const r = await make({ modules: {} });
+// Precompiled modules for the named gen/ files, as a Worker would bundle them.
+async function mods(names: string[]) {
+  const gen = ensureGen();
+  return Object.fromEntries(
+    await Promise.all(
+      names.map(async (n) => [n, await WebAssembly.compile(readFileSync(join(gen, n)))] as const),
+    ),
+  );
+}
+const JS = Object.keys(integrity);
+const WC = Object.keys(wasmCompiler);
+
+test("a {modules} source with none of the compiler's modules answers compile unavailable", async () => {
+  const r = await make({ modules: await mods(JS) });
+  const o = await wasmVerbsOf(r).compile(fixture("identity"), { recompile: false });
+  assert.ok(!o.ok);
+  assert.equal(o.error.code, "unavailable");
+  assert.equal(o.error.minted, true);
+  ok(await r.invoke(verb("return input"), bytes("hi"), { deadlineMs: 20_000 })); // scripts unaffected
+  await r.close();
+});
+
+test("one {modules} source holding both builds serves a script and a compile", async () => {
+  const r = await make({ modules: await mods([...JS, ...WC]) });
+  ok(await r.invoke(verb("return input"), bytes("hi"), { deadlineMs: 20_000 }));
+  ok(await wasmVerbsOf(r).compile(fixture("identity"), { recompile: false }));
+  await r.close();
+});
+
+test("a partial compiler set, or a key that belongs to no build, is refused as host-error", async () => {
+  for (const names of [[...JS, ...WC.slice(1)], WC.slice(1)]) {
+    const r = await make({ modules: await mods(names) });
+    const o = await wasmVerbsOf(r).compile(fixture("identity"), { recompile: false });
+    assert.ok(!o.ok, "a partial compiler set must not compile");
+    assert.equal(o.error.code, "host-error");
+    await r.close();
+  }
+  const foreign = {
+    ...(await mods([...JS, ...WC])),
+    "extra.core.wasm": (await mods(JS))[JS[0] as string],
+  };
+  const r = await make({ modules: foreign as never });
+  const s = await r.invoke(verb("return input"), bytes("hi"), { deadlineMs: 20_000 });
+  assert.ok(!s.ok);
+  assert.equal(s.error.code, "host-error");
+  const c = await wasmVerbsOf(r).compile(fixture("identity"), { recompile: false });
+  assert.ok(!c.ok);
+  assert.equal(c.error.code, "host-error");
+  await r.close();
+});
+
+test("a load failure that is not a tamper is unavailable and retried", async () => {
+  const gen = ensureGen();
+  let fail = true;
+  const r = await make({
+    bytes: async (n) => {
+      if (fail) throw new Error("network down");
+      return new Uint8Array(readFileSync(join(gen, n)));
+    },
+  });
+  const v = wasmVerbsOf(r);
+  const o = await v.compile(fixture("identity"), { recompile: false });
+  assert.ok(!o.ok);
+  assert.equal(o.error.code, "unavailable");
+  fail = false;
+  ok(await v.compile(fixture("identity"), { recompile: false }));
+  await r.close();
+});
+
+test("a tampered load is cached: the second compile fetches nothing", async () => {
+  const c = counting((n, b) => {
+    if (n.startsWith("wasm_compiler/")) b[0] = (b[0] ?? 0) ^ 1;
+  });
+  const r = await make(c.wasm);
+  await wasmVerbsOf(r).compile(fixture("identity"), { recompile: false });
+  const before = c.names.length;
   const o = await wasmVerbsOf(r).compile(fixture("identity"), { recompile: false });
   assert.ok(!o.ok);
   assert.equal(o.error.code, "host-error");
-  assert.equal(o.error.minted, true);
+  assert.equal(c.names.length, before);
   await r.close();
+});
+
+test("compile after close, and a close during the load, are unavailable", async () => {
+  const gen = ensureGen();
+  const r = await make(counting().wasm);
+  await r.close();
+  const after = await wasmVerbsOf(r).compile(fixture("identity"), { recompile: false });
+  assert.ok(!after.ok);
+  assert.equal(after.error.code, "unavailable");
+
+  let release: () => void = () => {};
+  const gate = new Promise<void>((res) => {
+    release = res;
+  });
+  const r2 = await make({
+    bytes: async (n) => {
+      await gate;
+      return new Uint8Array(readFileSync(join(gen, n)));
+    },
+  });
+  const pending = wasmVerbsOf(r2).compile(fixture("identity"), { recompile: false });
+  await r2.close();
+  release();
+  const o = await pending;
+  assert.ok(!o.ok);
+  assert.equal(o.error.code, "unavailable");
+});
+
+// The seam: a hook that sees the compiler's stubs, so a test can make the real stderr sink receive a marker
+// and then trap, which no component can cause cheaply (the 1 GiB ceiling is the compiler's own).
+test("H14 end to end: a marker the compiler wrote to stderr before trapping is the memory refusal", async () => {
+  const { createWasmVerbs } = await import("../src/wasm.ts");
+  const gen = ensureGen();
+  const v = createWasmVerbs(
+    { bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))) },
+    () => false,
+    (stubs) => {
+      stubs["wasi:cli/environment"].getEnvironment = () => {
+        stubs["wasi:cli/stderr"]
+          .getStderr()
+          .blockingWriteAndFlush(new TextEncoder().encode(`${VALIDATE_TRAP.markers[0]}9 bytes\n`));
+        throw new WebAssembly.RuntimeError("unreachable");
+      };
+    },
+  );
+  const o = await v.compile(fixture("identity"), { recompile: false });
+  assert.ok(!o.ok);
+  assert.equal(o.error.code, "invalid-component");
+  assert.equal(o.error.message, VALIDATE_TRAP.outOfMemory.message);
+  const re = await v.compile(fixture("identity"), { recompile: true });
+  assert.ok(!re.ok);
+  assert.equal(re.error.code, "internal");
 });
 
 test("compiler bytes that fail the integrity check never compile: host-error, not unavailable", async () => {

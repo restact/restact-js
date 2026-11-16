@@ -1,4 +1,4 @@
-import integrity from "../gen/integrity.js";
+import integrity, { wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { instantiate, type Root } from "../gen/js_runner.js";
 import { createWasiStubs, type LogEntry } from "./stubs.ts";
 
@@ -81,11 +81,22 @@ export async function compileModules(
   const names = Object.keys(integrityMap).sort();
   let modules: Record<string, WebAssembly.Module>;
   if ("modules" in source) {
-    // Precompiled modules cannot be hashed; the names must at least be exactly the shipped set.
-    if (Object.keys(source.modules).sort().join() !== names.join()) {
+    // Precompiled modules cannot be hashed, so one source may hold several builds: each build needs every one of
+    // its names, and a key that belongs to no build is refused.
+    const known = new Set([
+      ...Object.keys(integrity),
+      ...Object.keys(wasmCompiler),
+      ...Object.keys(wasmRunner),
+    ]);
+    const have = (n: string) => Object.hasOwn(source.modules, n);
+    if (!Object.keys(source.modules).every((n) => known.has(n)) || !names.every(have)) {
       throw new RunnerIntegrityError("modules do not match the core modules in gen/integrity.js");
     }
-    modules = source.modules;
+    // Exactly this build's names: the map is used as given; a map that also holds other builds is narrowed to it.
+    modules =
+      Object.keys(source.modules).length === names.length
+        ? source.modules
+        : Object.fromEntries(names.map((n) => [n, source.modules[n] as WebAssembly.Module]));
   } else {
     const { bytes } = source;
     const entries = await Promise.all(

@@ -110,7 +110,7 @@ Revisit when:
 
 ## JCO_DEBUG
 
-jco's glue reads `globalThis?.process?.env?.JCO_DEBUG` and, when it is set, logs through `console.debug`, which
-bypasses the caps `onLog` applies to line length and count. We leave the generated glue as it is. `JCO_DEBUG` must
-stay unset in production. Deno embedders need `--allow-env=JCO_DEBUG`, or the read prompts or throws. The entry
-test allowlists this one read of a Node global and fails on any other.
+jco's glue, the js runner's and the wasm compiler's each, reads `globalThis?.process?.env?.JCO_DEBUG` and, when it is
+set, logs through `console.debug`, which bypasses the caps `onLog` applies to line length and count. We leave the
+generated glue as it is. `JCO_DEBUG` must stay unset in production. Deno embedders need `--allow-env=JCO_DEBUG`, or
+the reads prompt or throw. The entry test allowlists these two reads of a Node global and fails on any other.

@@ -262,7 +262,8 @@ is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` deploys a 
 component is validated and its imports are checked before anything is stored. `fuel` and `mem_mb` are stored clamped
 to 1e11 and 512 MiB. `http=true` is `501`, and so is a component that replaces an HTTP verb's code. The body is capped
 at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without both, `application/wasm` is `501`.
-Other languages, and JavaScript in a charset other than UTF-8, are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`,
+Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
+carries fuel or a memory limit below 24 MiB (`501`). A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid UTF-8 is `400`; source
 over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths
 and in `verb=`. `verb=` is form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x`

@@ -658,6 +658,25 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
           "unsupported-feature",
         );
       }
+      // A fresh script deploy refuses fuel and a memory limit below the heap, so a script never inherits them.
+      const stored = cur?.declarations.capabilities as Record<string, unknown> | null | undefined;
+      if (!built && stored && typeof stored === "object") {
+        const mem = stored.maxMemoryBytes;
+        if (stored.maxComputeUnits !== undefined)
+          return bad(
+            "fuel",
+            "a script cannot carry the component's fuel limit",
+            501,
+            "unsupported-feature",
+          );
+        if (typeof mem === "number" && mem < HEAP)
+          return bad(
+            "mem_mb",
+            `a script cannot carry a mem_mb limit below ${HEAP / MiB}`,
+            501,
+            "unsupported-feature",
+          );
+      }
       const wasmOver: Partial<Rec> = built
         ? { artifactSha256: built.artifactSha256, runnerPin: built.runnerPin }
         : {};

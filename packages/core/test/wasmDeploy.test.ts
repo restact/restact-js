@@ -469,13 +469,37 @@ describe("replacing a component", () => {
     assert.equal(calls(r.artifacts, "put"), 0);
   });
 
-  it("a script replacing a component drops its fuel and a memory limit below the heap", async () => {
+  for (const [query, param] of [
+    ["mem_mb=1", "mem_mb"],
+    ["fuel=5", "fuel"],
+  ] as const) {
+    it(`a script over a component with ${query} is 501 naming ${param} and writes nothing`, async () => {
+      const r = wasmRig();
+      await deployWasm(r, ROUTE, { query });
+      const b = await assertProblem(
+        await putCode(r, VERB, { as: "alice", src: SRC }),
+        501,
+        "unsupported-feature",
+      );
+      assert.match(String(b.detail), new RegExp(param));
+      assert.equal((await rec(r))?.lang, "application/wasm");
+      assert.deepEqual((await rec(r))?.code, COMPONENT);
+    });
+  }
+
+  it("a script over a component with mem_mb=48 stores the 24 MiB heap and drops the component's fields", async () => {
     const r = wasmRig();
-    await deployWasm(r, ROUTE, { query: "mem_mb=1&fuel=5" });
+    await deployWasm(r, ROUTE, { query: "mem_mb=48" });
     assert.equal((await putCode(r, VERB, { as: "alice", src: SRC })).status, 200);
-    const c = await caps(r);
-    assert.equal(c.maxComputeUnits, undefined);
-    assert.equal(c.maxMemoryBytes, 24 * MiB);
+    assert.equal((await caps(r)).maxMemoryBytes, 24 * MiB);
+    assert.equal((await rec(r))?.artifactSha256, undefined);
+  });
+
+  it("a non-writer's component over another owner's HTTP verb compiles once, then is 403", async () => {
+    const r = wasmRig();
+    await deploy(r, ROUTE, { as: "alice", query: "http=true" });
+    await assertProblem(await putWasm(r, VERB, { as: "bob", src: COMPONENT2 }), 403, "forbidden");
+    assert.equal(r.wasm.compiles.length, 1);
   });
 
   it("PUT .../policy keeps imports, hash and pin", async () => {

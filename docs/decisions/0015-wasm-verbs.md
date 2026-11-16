@@ -141,8 +141,12 @@ script drops all three. A policy write keeps them (ADR 0005's `replaced`). `GET 
 Resolution, authority, `requires`, the tree's admission, the input cap and the deadline run as for a script
 (ADR 0009, ADR 0010). A record that is `application/wasm` then:
 
-1. Is `501` (`unsupported-feature`) on a core whose runner has no `wasmVerbs`, and `501` when it is an HTTP verb. A deploy refuses the same case: a component deployed with `http=true`, or by
-   `PUT …:verb/code` over an HTTP verb, is `501` naming `http`, so the core never stores such a record.
+1. Is `501` (`unsupported-feature`) on a core whose runner has no `wasmVerbs`, and `501` when it is an HTTP verb.
+   A deploy refuses the same case: a component deployed with `http=true`, or
+   by `PUT …:verb/code` over an HTTP verb, is `501` naming `http`, so the core never writes such a record. A store
+   written out of band can still hold one, which is why invoke refuses it. A script cannot replace a component whose
+   record carries fuel or a memory limit below the heap: that `PUT` is `501` naming `fuel` or `mem_mb`, as a fresh
+   script deploy refuses both.
 2. Moves to the current pin when `runnerPin` differs from the driver's (section 6).
 3. Reads the ArtifactStore under the key `<component sha256>-<runnerPin>`, the component hashed with WebCrypto on
    each invocation (H2). A store failure is `503` (`unavailable`).

@@ -116,6 +116,7 @@ test("src/index.ts reaches the runner and no node: module", () => {
   const allowed = new Set([
     "gen/js_runner.js: globalThis?.process?.env?.JCO_DEBUG",
     "gen/wasm_compiler/wasm_compiler.js: globalThis?.process?.env?.JCO_DEBUG",
+    "gen/wasm_runner/wasm_runner.js: globalThis?.process?.env?.JCO_DEBUG",
   ]);
   const reads = [...g].flatMap(([f, { code }]) =>
     globalReads(code).map((r) => `${relative(PKG, f)}: ${r}`),
@@ -126,7 +127,7 @@ test("src/index.ts reaches the runner and no node: module", () => {
   );
   assert.equal(
     reads.filter((r) => allowed.has(r)).length,
-    2,
+    3,
     "expected one allowlisted JCO_DEBUG read per jco glue; if one is gone, drop it from the allowlist",
   );
 });

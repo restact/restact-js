@@ -50,6 +50,8 @@ export const pluginFunctions = {
     "set",
     "setAt",
     "setAtIf",
+    "setBytes", // the runtime build's only; the js runner never imports them
+    "setBytesAt",
     "shape",
     "shapeAt",
   ],

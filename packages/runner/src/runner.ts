@@ -167,9 +167,15 @@ class Call {
   handed = new Set<string>(); // each (code, message) pair handed to the guest this call
   private imports: Record<string, Record<string, unknown> | undefined>;
   private deadlineAt: number;
-  constructor(imports: Record<string, Record<string, unknown> | undefined>, deadlineAt: number) {
+  private attested: ReadonlySet<string>; // codes the runner build mints itself; a verb's forgery of one is not
+  constructor(
+    imports: Record<string, Record<string, unknown> | undefined>,
+    deadlineAt: number,
+    attested: ReadonlySet<string> = RUNNER_CODES,
+  ) {
     this.imports = imports;
     this.deadlineAt = deadlineAt;
+    this.attested = attested;
   }
 
   check() {
@@ -248,7 +254,7 @@ class Call {
     if (p && typeof p.code === "string") {
       // Minted only when this exact pair was handed to the guest; a made-up message is the verb's own.
       const handed = this.handed.has(JSON.stringify([p.code, p.message]));
-      return { code: p.code, message: p.message, minted: handed || RUNNER_CODES.has(p.code) };
+      return { code: p.code, message: p.message, minted: handed || this.attested.has(p.code) };
     }
     if (e instanceof WebAssembly.RuntimeError) {
       return { code: "trap", message: e.message, minted: true };
@@ -258,7 +264,7 @@ class Call {
 }
 
 type Slot = { call?: Call };
-type Spare = { inst: Awaited<ReturnType<RunnerComponent["instantiate"]>>; slot: Slot };
+export type Spare = { inst: Awaited<ReturnType<RunnerComponent["instantiate"]>>; slot: Slot };
 
 export const failed = (code: string, message: string): { ok: false; error: RunnerError } => ({
   ok: false,
@@ -350,8 +356,9 @@ export function createRunner(
     imports: Imports | undefined,
     deadlineAt: number,
     sink: ((e: LogEntry) => void) | undefined,
+    attested?: ReadonlySet<string>,
   ): Outcome<Uint8Array> => {
-    const call = new Call(imports ?? {}, deadlineAt);
+    const call = new Call(imports ?? {}, deadlineAt, attested);
     call.sink = sink;
     slot.call = call;
     try {
@@ -483,7 +490,7 @@ export function createRunner(
         return failed("host-error", "the host failed during the call");
       }
     },
-    wasmVerbs: createWasmVerbs(opts.wasm, () => closed),
+    wasmVerbs: createWasmVerbs(opts.wasm, () => closed, undefined, { wire, runOn }),
     httpFrames: true,
     asyncImports: false,
     preempts: false,

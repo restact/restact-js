@@ -71,6 +71,14 @@ class Descriptor {}
 class TerminalInput {}
 class TerminalOutput {}
 
+const MAX_RANDOM_BYTES = 65536n;
+const randomBytes = (len: bigint) => {
+  if (len > MAX_RANDOM_BYTES) throw new RangeError("random request over 64 KiB");
+  // getRandomValues takes 64 KiB at most per call, which is the cap.
+  return crypto.getRandomValues(new Uint8Array(Number(len)));
+};
+const randomU64 = () => crypto.getRandomValues(new BigUint64Array(1))[0] as bigint;
+
 // `deadline` throws when the invocation's time is spent; it runs in the clock stubs because a verb that only
 // reads the clock costs host time the runner's tick cap does not count.
 export function createWasiStubs(
@@ -197,6 +205,12 @@ export function createWasiStubs(
         tick(); // a `for(;;) log()` loop spends host time the tick cap does not count
         emit(message, false, level);
       },
+    },
+    // The runtime build forwards a verb's entropy here; it caps a call at 64 KiB and so does this.
+    "wasi:random/random": { getRandomBytes: randomBytes, getRandomU64: randomU64 },
+    "wasi:random/insecure": {
+      getInsecureRandomBytes: randomBytes,
+      getInsecureRandomU64: randomU64,
     },
     "wasi:random/insecure-seed": {
       // A constant seed would make QuickJS hash seeds predictable and let a verb flood object-key hashes.

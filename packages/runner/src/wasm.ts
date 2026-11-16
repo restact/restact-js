@@ -1,19 +1,60 @@
 // The in-process driver's wasm-verb member (ADR 0015 section 2): VALIDATE through the pinned compiler build.
 // No node: imports, so it loads on any runtime.
-import { pin, wasmCompiler } from "../gen/integrity.js";
+import { pin, wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { instantiate } from "../gen/wasm_compiler/wasm_compiler.js";
+import { instantiate as instantiateRunner } from "../gen/wasm_runner/wasm_runner.js";
 import { PayloadTooLargeError } from "./frame.ts";
-import { compileModules, loadFailure, RunnerIntegrityError, type RunnerSource } from "./load.ts";
-import type { Outcome, RunnerError } from "./runner.ts";
+import {
+  compileModules,
+  loadFailure,
+  type PluginImports,
+  RunnerIntegrityError,
+  type RunnerSource,
+} from "./load.ts";
+import {
+  type CallOptions,
+  checkCallOptions,
+  isU8,
+  type Outcome,
+  type RunnerError,
+  type Spare,
+} from "./runner.ts";
 import { createWasiStubs } from "./stubs.ts";
-import { decodeEnvelope, encodeValidate, VALIDATE_TRAP, WasmFrameError } from "./wasmFrame.ts";
+import {
+  decodeEnvelope,
+  encodeRun,
+  encodeValidate,
+  VALIDATE_TRAP,
+  WasmFrameError,
+} from "./wasmFrame.ts";
 
 export type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Array };
+// RUN carries only what the header holds (H11): the hash the compile recorded, the fuel and the memory cap.
+export type WasmCall = CallOptions & { expectedSha256: string; fuel: number; memoryBytes: number };
 export type WasmVerbs = {
   readonly pin: string; // sha256 of the pair's SHA256SUMS
   readonly maxComponentBytes: number; // refused before VALIDATE
   readonly maxMemoryBytes: number; // the ceiling a verb's memory is clamped to
   compile(component: Uint8Array, opts: { recompile: boolean }): Promise<Outcome<Envelope>>;
+  invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
+};
+
+// The runtime build mints these four (H7); a verb's own forgery of one is invalid-input, not minted.
+const WASM_CODES: ReadonlySet<string> = new Set(["cpu-budget", "memory-limit", "trap", "internal"]);
+
+// What the js driver shares with the wasm one: the per-call imports wiring and the one outcome mapper.
+export type WasmHost = {
+  wire(): { slot: Spare["slot"]; plugin: PluginImports } & NonNullable<
+    Parameters<typeof createWasiStubs>[0]
+  >;
+  runOn(
+    spare: Spare,
+    bytes: Uint8Array<ArrayBuffer>,
+    imports: CallOptions["imports"],
+    deadlineAt: number,
+    sink: CallOptions["onLog"],
+    attested: ReadonlySet<string>,
+  ): Outcome<Uint8Array>;
 };
 
 const MiB = 1024 * 1024;
@@ -41,24 +82,99 @@ export function createWasmVerbs(
   source: RunnerSource | undefined,
   isClosed: () => boolean,
   hook?: (stubs: Stubs) => void,
+  host?: WasmHost,
 ): WasmVerbs {
   const maxComponentBytes = 1 * MiB;
-  let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
-  const load = () => {
-    const p = compileModules(source, wasmCompiler);
-    modules = p;
-    // Tampered bytes never improve on retry and stay cached; any other failure is retried.
-    p.catch((e) => {
-      if (modules === p && !(e instanceof RunnerIntegrityError)) modules = undefined;
-    });
-    return p;
+  type Mods = Record<string, WebAssembly.Module>;
+  // One lazy, cached load per build. A {modules} source that bundles only the js runner's modules holds
+  // neither build: scripts keep working and a wasm call is refused as unavailable (ADR 0015 section 8).
+  const lazyBuild = (map: Record<string, string>) => {
+    let modules: Promise<Mods> | undefined;
+    return {
+      present: () =>
+        !(source && "modules" in source) ||
+        Object.keys(map).some((n) => Object.hasOwn(source.modules, n)),
+      get(): Promise<Mods> {
+        if (modules) return modules;
+        const p = compileModules(source, map);
+        modules = p;
+        // Tampered bytes never improve on retry and stay cached; any other failure is retried.
+        p.catch((e) => {
+          if (modules === p && !(e instanceof RunnerIntegrityError)) modules = undefined;
+        });
+        return p;
+      },
+    };
   };
+  const compiler = lazyBuild(wasmCompiler);
+  const runtime = lazyBuild(wasmRunner);
   const closed = () => fail("unavailable", "the runner is closed");
 
   return {
     pin,
     maxComponentBytes,
     maxMemoryBytes: 32 * MiB,
+    async invoke(artifact, input, o) {
+      try {
+        if (isClosed()) return closed();
+        // Options are read once: a getter must not change between the check and the use.
+        const {
+          deadlineMs,
+          onLog: sink,
+          imports,
+          expectedSha256,
+          fuel,
+          memoryBytes,
+        } = o ?? ({} as WasmCall);
+        const bad = checkCallOptions(input, deadlineMs, sink);
+        if (bad) return bad;
+        if (!isU8(artifact)) return fail("host-error", "the artifact must be a Uint8Array");
+        const deadlineAt = performance.now() + deadlineMs;
+        // The header is checked before anything loads: a refused one fetches no module (H11).
+        let frame: Uint8Array<ArrayBuffer>;
+        try {
+          frame = encodeRun({ hash: expectedSha256, fuel, memory: memoryBytes, artifact, input });
+        } catch (e) {
+          return e instanceof PayloadTooLargeError
+            ? fail("payload-too-large", e.message)
+            : fail("host-error", "the request could not be framed");
+        }
+        if (!host) return fail("unavailable", "this host cannot run wasm verbs");
+        if (!runtime.present()) return fail("unavailable", "this host has no wasm runner");
+        let mods: Mods;
+        try {
+          mods = await runtime.get();
+        } catch (e) {
+          const f = loadFailure(e);
+          return fail(f.code, f.message);
+        }
+        if (isClosed()) return closed(); // a load finishing after close() is dropped
+        // An already-spent deadline refuses before the verb's instance exists.
+        if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
+        // A fresh runner instance per RUN, never shared across callers (H4).
+        const { slot, ...w } = host.wire();
+        const stubs = createWasiStubs(w);
+        const root = await instantiateRunner(
+          (name) => {
+            const m = mods[`wasm_runner/${name}`];
+            if (!m) throw new Error(`missing core module ${name}`);
+            return m;
+          },
+          { ...stubs, ...w.plugin } as never,
+        ); // jco's ImportObject keys carry @version suffixes it does not read
+        if (isClosed()) return closed();
+        return host.runOn(
+          { inst: Object.assign(root, { end: stubs.end }), slot },
+          frame,
+          imports,
+          deadlineAt,
+          sink,
+          WASM_CODES,
+        );
+      } catch {
+        return fail("host-error", "the host failed during the call");
+      }
+    },
     async compile(component, o) {
       if (isClosed()) return closed();
       // The cap comes first: nothing over it is fetched or compiled (H12).
@@ -72,16 +188,10 @@ export function createWasmVerbs(
       }
       // A Worker that bundles only the js runner's modules has no compiler: scripts keep working and a
       // deploy is refused as unavailable (ADR 0015 section 8).
-      if (
-        source &&
-        "modules" in source &&
-        !Object.keys(wasmCompiler).some((n) => Object.hasOwn(source.modules, n))
-      ) {
-        return fail("unavailable", "this host has no wasm compiler");
-      }
-      let mods: Record<string, WebAssembly.Module>;
+      if (!compiler.present()) return fail("unavailable", "this host has no wasm compiler");
+      let mods: Mods;
       try {
-        mods = await (modules ?? load());
+        mods = await compiler.get();
       } catch (e) {
         const f = loadFailure(e);
         return fail(f.code, f.message);

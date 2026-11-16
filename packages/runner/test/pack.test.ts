@@ -1,6 +1,6 @@
 // The tarball loads only gen/ at runtime; the 1 MB+ vendored component is build input, not payload.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { PKG } from "./helpers.ts";
@@ -13,4 +13,22 @@ test("package files ship vendor/js_runner.json but not the vendored wasm", () =>
   assert.ok(files.includes("vendor/js_runner.json"), "the pin must ship");
   assert.ok(!files.includes("vendor"), "whole vendor/ would ship the wasm");
   assert.ok(!files.includes("vendor/js_runner.wasm"));
+});
+
+test("package files ship the wasm-runner pin and the pair's gen/ modules, not the vendored pair", () => {
+  const { files } = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")) as {
+    files: string[];
+  };
+  assert.ok(files.includes("vendor/wasm-runner.pin.json"), "the pair's pin must ship");
+  assert.ok(files.every((f) => f !== "vendor/wasm-runner" && !f.startsWith("vendor/wasm-runner/")));
+  assert.ok(files.every((f) => !f.endsWith(".wasm")));
+  // gen/ ships whole, so the pair's modules must exist there for the pack to hold them.
+  const gen = readdirSync(join(PKG, "gen"));
+  for (const n of ["wasm_compiler", "wasm_runner"]) {
+    assert.ok(gen.includes(`${n}.js`), `gen/${n}.js missing`);
+    assert.ok(
+      gen.some((f) => f.startsWith(`${n}.core`) && f.endsWith(".wasm")),
+      `no gen/${n}.core*.wasm`,
+    );
+  }
 });

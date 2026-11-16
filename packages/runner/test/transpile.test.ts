@@ -39,13 +39,20 @@ async function readIntegrity(out: string): Promise<Record<string, string>> {
   return m.default as Record<string, string>;
 }
 
+async function readIntegrityModule(out: string): Promise<Record<string, unknown>> {
+  const src = readFileSync(join(out, "integrity.js"), "utf8");
+  return import(`data:text/javascript,${encodeURIComponent(src)}`);
+}
+const sha = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
+
 test("transpiles the pinned bytes and records each core module's sha256", async (t) => {
   const out = tmp(t, "gen-");
   const r = run(join(PKG, "vendor"), out);
   assert.equal(r.status, 0, r.stderr);
   const integrity = await readIntegrity(out);
+  // The default map is js_runner's alone; the pair's hashes are named exports (tested below).
   const cores = readdirSync(out)
-    .filter((f) => f.endsWith(".wasm"))
+    .filter((f) => f.startsWith("js_runner") && f.endsWith(".wasm"))
     .sort();
   assert.ok(cores.length > 0, "jco emitted no core modules");
   assert.deepEqual(Object.keys(integrity).sort(), cores);
@@ -158,5 +165,47 @@ function run2(out: string, jco: string) {
   return spawnSync(process.execPath, [TRANSPILE, "--out", out, "--jco", jco], {
     cwd: PKG,
     encoding: "utf8",
+  });
+}
+
+test("gen/integrity.js holds the pair's core module hashes and the pin, apart from js_runner's", async (t) => {
+  const out = tmp(t, "gen-");
+  const r = run(join(PKG, "vendor"), out);
+  assert.equal(r.status, 0, r.stderr);
+  const m = await readIntegrityModule(out);
+  const pin = JSON.parse(readFileSync(join(PKG, "vendor", "wasm-runner.pin.json"), "utf8"));
+  assert.equal(m.pin, pin.sha256SUMS);
+  for (const [exp, name] of [
+    ["wasmCompiler", "wasm_compiler"],
+    ["wasmRunner", "wasm_runner"],
+  ] as const) {
+    const map = m[exp] as Record<string, string> | undefined;
+    const cores = readdirSync(out)
+      .filter((f) => f.startsWith(`${name}.core`) && f.endsWith(".wasm"))
+      .sort();
+    assert.ok(cores.length > 0, `jco emitted no ${name} core modules`);
+    assert.deepEqual(Object.keys(map ?? {}).sort(), cores);
+    for (const f of cores) assert.equal(map?.[f], sha(join(out, f)));
+    assert.ok(existsSync(join(out, `${name}.js`)));
+  }
+  // The default map stays js_runner's alone, so its name check never passes pair modules.
+  assert.ok(Object.keys(m.default as object).every((k) => k.startsWith("js_runner")));
+});
+
+// A flipped byte in any pinned file must stop the build before jco, with the out dir as it was.
+for (const file of ["SHA256SUMS", "wasm-runner.json", "wasm_compiler.wasm", "wasm_runner.wasm"]) {
+  test(`a flipped byte in vendor/wasm-runner/${file} refuses before jco and leaves the out dir alone`, (t) => {
+    const vendor = tmp(t, "vendor-");
+    cpSync(join(PKG, "vendor"), vendor, { recursive: true });
+    const f = join(vendor, "wasm-runner", file);
+    const bytes = readFileSync(f);
+    bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 0xff;
+    writeFileSync(f, bytes);
+    const out = tmp(t, "gen-");
+    writeFileSync(join(out, "sentinel.txt"), "keep");
+    const r = run(vendor, out);
+    assert.notEqual(r.status, 0, "a vendored file off its pin must not transpile");
+    assert.match(r.stderr, /sha256/i);
+    assert.deepEqual(readdirSync(out), ["sentinel.txt"], "a refusal emits nothing, clears nothing");
   });
 }

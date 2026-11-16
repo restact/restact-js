@@ -118,6 +118,10 @@ default port) and is not `"null"`; `createCore` throws otherwise. Behind a proxy
 is `http:` while a browser's `Origin` is `https:`, so a browser that sends no `Sec-Fetch-Site` is refused on a
 same-origin write unless the public origin is listed in `origins`.
 
+The application that mounts the core is trusted. Under a base path its pages share the core's origin, so this check
+does not apply to them: script injected into a host page can call the mount with the user's credential. A host that
+serves content it does not control on the same origin gives that content the same reach.
+
 ## Authentication outcomes
 
 The provider is asked once per request and its answer never falls back to the anonymous principal.

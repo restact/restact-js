@@ -56,6 +56,20 @@ app.all("/restact/*", (c) => {
 Mount the handler at the core's `basePath`, with ``app.all(`${basePath}/*`, handler)``. The core removes the base path
 itself and answers `404` for a path outside it, so a handler mounted at `*` is safe but answers every path.
 
+A verb's output and `GET …:verb/code` carry the core's Content-Security-Policy, which stops that content running
+script on your origin. Hono runs a middleware's code after `await next()` once the handler has answered, and by default
+`secureHeaders` replaces a header the response already has. One with a `contentSecurityPolicy` whose path covers the
+mount (no path, `"*"`, the base path, or a parent app's `use` before `app.route`) replaces the core's policy (checked on
+hono 4.13.16, 4.13.18 and 4.13.19). Register header middleware on your own paths, which works on every version:
+
+```ts
+app.use("/app/*", secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'self'"] } }));
+app.all("/restact/*", restact(core));
+```
+
+From hono 4.13.19, `secureHeaders({ overwrite: false, … })` keeps a header the response already has, so it can cover
+the mount too (honojs/hono#5634). Earlier versions ignore the option and still replace the core's policy.
+
 ## Host and target
 
 - The handler passes `Host` to the core unchanged. `core.fetch` refuses with `400` `invalid-input` a `Host` that is

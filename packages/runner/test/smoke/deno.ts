@@ -1,4 +1,4 @@
-// deno run --allow-read=<package>/gen --allow-env=JCO_DEBUG test/smoke/deno.ts
+// deno run --allow-read=gen,test/fixtures/wasm --allow-env=JCO_DEBUG test/smoke/deno.ts
 // Default source: fetch of gen/ next to the module. This is the in-process path, not @restact/runner/node.
 import { readFileSync } from "node:fs";
 import { createRunner } from "../../src/index.ts";

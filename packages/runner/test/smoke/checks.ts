@@ -32,7 +32,11 @@ export async function smoke(r: Runner, probe: Uint8Array, probeSha: string): Pro
 
   const w = r.wasmVerbs;
   const c = await w.compile(probe, { recompile: false });
-  check("wasm compile hash matches artifacts.json", c.ok && c.value.artifactSha256 === probeSha, c);
+  check(
+    "wasm compile hash matches artifacts.json",
+    c.ok && c.value.artifactSha256 === probeSha,
+    c.ok ? c.value.artifactSha256 : c.error,
+  );
   if (!c.ok) return log;
   const call = {
     expectedSha256: c.value.artifactSha256,

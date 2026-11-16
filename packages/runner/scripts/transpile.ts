@@ -83,13 +83,13 @@ for (const name of ["wasm_compiler", "wasm_runner"]) {
   transpile(join(pairDir, `${name}.wasm`), name, join(out, name));
 }
 
-// Keys are paths under gen/, so the loader can fetch them as is.
+// Keys are URL paths under gen/ (always "/", never the OS separator), so the loader can fetch them as is.
 const cores = (dir: string, prefix: string) =>
   Object.fromEntries(
     readdirSync(join(out, dir))
       .filter((n) => n.startsWith(prefix) && n.endsWith(".wasm"))
       .sort()
-      .map((f) => [join(dir, f), sha256(readFileSync(join(out, dir, f)))]),
+      .map((f) => [dir === "." ? f : `${dir}/${f}`, sha256(readFileSync(join(out, dir, f)))]),
   );
 // Shipped as JS, imported by the loader, so the expected hashes travel with the glue and never through
 // the byte source. `component` and `jco` let the pre-build step spot a gen/ built from other bytes or another jco.

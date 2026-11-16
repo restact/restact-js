@@ -256,3 +256,24 @@ for (const file of ["SHA256SUMS", "wasm-runner.json", "wasm_compiler.wasm", "was
     assert.deepEqual(readdirSync(out), ["sentinel.txt"], "a refusal emits nothing, clears nothing");
   });
 }
+
+// jco is handed both .wasm names, so a SHA256SUMS that verifies but leaves one out must still refuse.
+test("a SHA256SUMS on its pin that omits wasm_runner.wasm refuses before jco", (t) => {
+  const vendor = tmp(t, "vendor-");
+  cpSync(join(PKG, "vendor"), vendor, { recursive: true });
+  const sums = join(vendor, "wasm-runner", "SHA256SUMS");
+  const kept = readFileSync(sums, "utf8")
+    .split("\n")
+    .filter((l) => !l.endsWith("  wasm_runner.wasm"))
+    .join("\n");
+  writeFileSync(sums, kept);
+  const pinFile = join(vendor, "wasm-runner.pin.json");
+  const pin = JSON.parse(readFileSync(pinFile, "utf8"));
+  writeFileSync(pinFile, JSON.stringify({ ...pin, sha256SUMS: sha(sums) }));
+  const out = tmp(t, "gen-");
+  writeFileSync(join(out, "sentinel.txt"), "keep");
+  const r = run(vendor, out);
+  assert.notEqual(r.status, 0, "an unlisted wasm_runner.wasm must not transpile");
+  assert.match(r.stderr, /wasm_runner\.wasm is not listed/);
+  assert.deepEqual(readdirSync(out), ["sentinel.txt"], "a refusal emits nothing, clears nothing");
+});

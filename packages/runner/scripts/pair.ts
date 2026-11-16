@@ -33,7 +33,7 @@ export function checkPair(vendor: string): { pin: string; error?: string } {
   // jco is handed these two names, so they must be among the verified lines.
   for (const n of ["wasm_compiler.wasm", "wasm_runner.wasm"]) {
     if (!listed.has(n)) {
-      return { pin, error: `wasm-runner/${n} is not listed in SHA256SUMS (sha256)` };
+      return { pin, error: `wasm-runner/${n} is not listed in SHA256SUMS` };
     }
   }
   return { pin };

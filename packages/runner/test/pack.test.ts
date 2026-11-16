@@ -23,12 +23,12 @@ test("package files ship the wasm-runner pin and the pair's gen/ modules, not th
   assert.ok(files.every((f) => f !== "vendor/wasm-runner" && !f.startsWith("vendor/wasm-runner/")));
   assert.ok(files.every((f) => !f.endsWith(".wasm")));
   // gen/ ships whole, so the pair's modules must exist there for the pack to hold them.
-  const gen = readdirSync(join(PKG, "gen"));
   for (const n of ["wasm_compiler", "wasm_runner"]) {
-    assert.ok(gen.includes(`${n}.js`), `gen/${n}.js missing`);
+    const dir = readdirSync(join(PKG, "gen", n));
+    assert.ok(dir.includes(`${n}.js`), `gen/${n}/${n}.js missing`);
     assert.ok(
-      gen.some((f) => f.startsWith(`${n}.core`) && f.endsWith(".wasm")),
-      `no gen/${n}.core*.wasm`,
+      dir.some((f) => f.startsWith(`${n}.core`) && f.endsWith(".wasm")),
+      `no gen/${n}/${n}.core*.wasm`,
     );
   }
 });

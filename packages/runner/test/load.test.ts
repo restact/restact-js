@@ -146,7 +146,7 @@ test("supplied bytes are copied before hashing: a buffer mutated after the hash 
   }
 });
 
-// ADR 0015 T2: compileModules takes the integrity map it checks against, so one function serves the
+// compileModules takes the integrity map it checks against, so one function serves the
 // js_runner build and both halves of the wasm-runner pair. The pair's maps are gen/integrity.js named exports.
 type Compile = (
   source: RunnerSource,

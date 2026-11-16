@@ -22,7 +22,7 @@ test("the vendored bytes hash to the pin", () => {
   assert.equal(sha, pin.sha256);
 });
 
-// ADR 0015 section 1, T2: the wasm-runner pair is restactd's nightly-20261115 build, pinned by the sha256 of
+// ADR 0015 section 1: the wasm-runner pair is restactd's nightly-20261115 build, pinned by the sha256 of
 // SHA256SUMS, and the vendored directory is that release's, byte for byte.
 const WR = join(PKG, "vendor", "wasm-runner");
 const wrPin = JSON.parse(readFileSync(join(PKG, "vendor", "wasm-runner.pin.json"), "utf8"));

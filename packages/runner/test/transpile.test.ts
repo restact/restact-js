@@ -1,6 +1,8 @@
 // Transpile step: `node scripts/transpile.ts [--vendor <dir>] [--out <dir>]` (defaults ./vendor, ./gen)
-// refuses bytes that miss vendor/js_runner.json (stderr names sha256, nothing written), otherwise runs jco
-// into <out>, clears whatever was there, and writes <out>/integrity.js: `export default {<core .wasm>: <sha256>}`.
+// refuses bytes that miss vendor/js_runner.json or the wasm-runner pin (stderr names sha256, nothing written),
+// otherwise runs jco into <out> (js_runner) and <out>/wasm_compiler, <out>/wasm_runner, clears whatever was
+// there, and writes <out>/integrity.js: `export default {<core .wasm>: <sha256>}` for js_runner, plus the
+// pair's maps, glue hashes and the pin as named exports.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -180,16 +182,61 @@ test("gen/integrity.js holds the pair's core module hashes and the pin, apart fr
     ["wasmRunner", "wasm_runner"],
   ] as const) {
     const map = m[exp] as Record<string, string> | undefined;
-    const cores = readdirSync(out)
+    const cores = readdirSync(join(out, name))
       .filter((f) => f.startsWith(`${name}.core`) && f.endsWith(".wasm"))
       .sort();
     assert.ok(cores.length > 0, `jco emitted no ${name} core modules`);
-    assert.deepEqual(Object.keys(map ?? {}).sort(), cores);
-    for (const f of cores) assert.equal(map?.[f], sha(join(out, f)));
-    assert.ok(existsSync(join(out, `${name}.js`)));
+    assert.deepEqual(
+      Object.keys(map ?? {}).sort(),
+      cores.map((f) => `${name}/${f}`),
+    );
+    for (const f of cores) assert.equal(map?.[`${name}/${f}`], sha(join(out, name, f)));
+    assert.equal(m[`${exp}Glue`], sha(join(out, name, `${name}.js`)));
   }
   // The default map stays js_runner's alone, so its name check never passes pair modules.
   assert.ok(Object.keys(m.default as object).every((k) => k.startsWith("js_runner")));
+  // Every core module jco emitted is in exactly one map.
+  const all = (d: string): string[] =>
+    readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? all(join(d, e.name)).map((f) => join(e.name, f)) : [e.name],
+    );
+  const emitted = all(out)
+    .filter((f) => f.endsWith(".wasm"))
+    .sort();
+  const mapped = ["default", "wasmCompiler", "wasmRunner"].flatMap((k) =>
+    Object.keys(m[k] as object),
+  );
+  assert.deepEqual(mapped.sort(), emitted);
+});
+
+// Each build's typings stay its own: a shared interfaces/ let the last jco run overwrite the others'.
+test("js_runner's gen/ typings match a js_runner-only transpile", (t) => {
+  const out = tmp(t, "gen-");
+  const r = run(join(PKG, "vendor"), out);
+  assert.equal(r.status, 0, r.stderr);
+  const solo = tmp(t, "solo-");
+  const jco = join(PKG, "node_modules", ".bin", "jco");
+  const s = spawnSync(
+    jco,
+    [
+      "transpile",
+      join(PKG, "vendor", "js_runner.wasm"),
+      "-o",
+      solo,
+      "--instantiation",
+      "async",
+      "--no-nodejs-compat",
+      "--name",
+      "js_runner",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(s.status, 0, s.stderr);
+  const files = readdirSync(join(solo, "interfaces")).sort();
+  assert.deepEqual(readdirSync(join(out, "interfaces")).sort(), files);
+  for (const f of files) {
+    assert.equal(sha(join(out, "interfaces", f)), sha(join(solo, "interfaces", f)), f);
+  }
 });
 
 // A flipped byte in any pinned file must stop the build before jco, with the out dir as it was.

@@ -71,9 +71,11 @@ for (const missing of ["js_runner.core2.wasm", "js_runner.js"]) {
 
 for (const name of ["wasm_compiler", "wasm_runner"]) {
   const core = (gen: string) => {
-    const f = readdirSync(gen).find((n) => n.startsWith(`${name}.core`) && n.endsWith(".wasm"));
+    const f = readdirSync(join(gen, name)).find(
+      (n) => n.startsWith(`${name}.core`) && n.endsWith(".wasm"),
+    );
     assert.ok(f, `the build emitted no ${name} core module`);
-    return f;
+    return join(name, f);
   };
 
   test(`a corrupted ${name} core module rebuilds gen/`, (t) => {
@@ -82,6 +84,15 @@ for (const name of ["wasm_compiler", "wasm_runner"]) {
     writeFileSync(f, Buffer.concat([readFileSync(f), Buffer.from([0])]));
     assert.equal(ensure().status, 0);
     assert.ok(!existsSync(join(gen, "sentinel.txt")), "a corrupted pair module must rebuild");
+  });
+
+  test(`a hand-edited ${name} glue rebuilds gen/`, (t) => {
+    const { gen, ensure } = fixture(t);
+    const f = join(gen, name, `${name}.js`);
+    writeFileSync(f, `${readFileSync(f, "utf8")}\n// edited\n`);
+    assert.equal(ensure().status, 0);
+    assert.ok(!existsSync(join(gen, "sentinel.txt")), "a hand-edited pair glue must rebuild");
+    assert.ok(!readFileSync(f, "utf8").includes("// edited"));
   });
 
   test(`a gen/ missing its ${name} core module is rebuilt`, (t) => {

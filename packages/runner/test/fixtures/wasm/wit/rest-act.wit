@@ -1,0 +1,63 @@
+// The interfaces below are copied from restactd's frozen wit/ for rest-act:plugin@0.1.0 (comments dropped), so
+// the fixtures import exactly what a real verb does. Each fixture's own world is src/<name>.wit.
+package rest-act:plugin@0.1.0;
+
+interface types {
+    enum log-level { trace, debug, info, warn, error }
+    record invocation-error { code: string, message: string }
+    type payload = list<u8>;
+}
+
+interface host {
+    use types.{log-level};
+    log: func(level: log-level, message: string);
+}
+
+interface compose {
+    use types.{payload, invocation-error};
+    invoke: func(verb: string, input: payload) -> result<payload, invocation-error>;
+}
+
+interface identity {
+    subject: func() -> option<string>;
+    is-anonymous: func() -> bool;
+    roles: func() -> list<string>;
+    scopes: func() -> list<string>;
+    groups: func() -> list<string>;
+    claim: func(name: string) -> option<string>;
+    invoker: func() -> option<string>;
+    actor: func() -> option<string>;
+}
+
+interface object {
+    use types.{invocation-error};
+    variant property-value { text(string), json(string) }
+    path: func() -> option<string>;
+    get: func(name: string) -> option<property-value>;
+    set: func(name: string, value: property-value) -> result<_, invocation-error>;
+    get-at: func(path: string, name: string) -> option<property-value>;
+    set-at: func(path: string, name: string, value: property-value) -> result<_, invocation-error>;
+    set-at-if: func(path: string, name: string, value: property-value,
+                    expected: option<property-value>) -> result<_, invocation-error>;
+    remove: func(name: string) -> result<_, invocation-error>;
+    remove-at: func(path: string, name: string) -> result<_, invocation-error>;
+    record object-shape { properties: list<string>, children: list<string>, verbs: list<string> }
+    shape: func() -> object-shape;
+    shape-at: func(path: string) -> object-shape;
+    get-bytes: func() -> option<tuple<string, list<u8>>>;
+    get-bytes-at: func(path: string) -> option<tuple<string, list<u8>>>;
+    set-bytes: func(content-type: string, data: list<u8>) -> result<_, invocation-error>;
+    set-bytes-at: func(path: string, content-type: string, data: list<u8>) -> result<_, invocation-error>;
+    record query-cursor { order-value: string, path: string }
+    record query-object { path: string, properties: list<tuple<string, property-value>>, order-value: property-value }
+    record query-page { objects: list<query-object>, cursor: option<query-cursor> }
+    query: func(prefix: string, order-by: option<string>, descending: bool,
+                predicate: option<tuple<string, string>>, limit: u32,
+                cursor: option<query-cursor>) -> query-page;
+}
+
+interface request {
+    use types.{invocation-error};
+    method: func() -> string;
+    header: func(name: string) -> result<option<string>, invocation-error>;
+}

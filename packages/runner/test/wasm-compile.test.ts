@@ -147,3 +147,51 @@ test("H14: when recompiling a stored component every trap is internal, marker or
   assert.equal(e.code, "internal");
   assert.equal(e.message, "the host could not compile the component");
 });
+
+// H4: every VALIDATE builds a new compiler instance. The glue instantiates its core modules through
+// WebAssembly.instantiate, so a reused instance shows as a compile that instantiates nothing.
+test("H4: each compile instantiates the compiler anew", async () => {
+  const r = await make(counting().wasm);
+  const v = wasmVerbsOf(r);
+  ok(await v.compile(fixture("identity"), { recompile: false })); // loads the modules
+  const real = WebAssembly.instantiate;
+  let n = 0;
+  WebAssembly.instantiate = ((...a: unknown[]) => {
+    n++;
+    return (real as (...x: unknown[]) => unknown)(...a);
+  }) as typeof WebAssembly.instantiate;
+  try {
+    ok(await v.compile(fixture("identity"), { recompile: false }));
+    const first = n;
+    assert.ok(first > 0, "a compile must instantiate the compiler's core modules");
+    ok(await v.compile(fixture("identity"), { recompile: false }));
+    assert.equal(n, 2 * first, "the second compile must instantiate again");
+  } finally {
+    WebAssembly.instantiate = real;
+  }
+  await r.close();
+});
+
+// A real out-of-memory trap is not reachable cheaply (the compiler's 1 GiB ceiling is its own and mutated
+// components are refused as parse errors first), so this drives the non-frame path through a real compiler:
+// a failure that is not a frame is mapped by H14, never leaked as its own text or a partial result.
+test("a failure inside the compiler, not a frame, is internal with the crash text", async () => {
+  const r = await make(counting().wasm);
+  const v = wasmVerbsOf(r);
+  const real = crypto.getRandomValues;
+  crypto.getRandomValues = (() => {
+    throw new WebAssembly.RuntimeError("injected trap");
+  }) as typeof crypto.getRandomValues;
+  try {
+    for (const recompile of [false, true]) {
+      const o = await v.compile(fixture("identity"), { recompile });
+      assert.ok(!o.ok);
+      assert.equal(o.error.code, "internal");
+      assert.equal(o.error.message, "the host could not compile the component");
+      assert.equal(o.error.minted, true);
+    }
+  } finally {
+    crypto.getRandomValues = real;
+  }
+  await r.close();
+});

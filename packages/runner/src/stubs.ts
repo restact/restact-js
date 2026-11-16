@@ -9,6 +9,7 @@ export type LogEntry = {
 
 const MAX_LINE_BYTES = 4096;
 const MAX_LINES = 64;
+const CAPTURE_BYTES = 4096;
 const utf8 = new TextEncoder();
 
 // JSON.stringify per code point so the cut can never land inside an escape (`\"`, `\u009b`), then stop
@@ -72,7 +73,12 @@ class TerminalOutput {}
 // `deadline` throws when the invocation's time is spent; it runs in the clock stubs because a verb that only
 // reads the clock costs host time the runner's tick cap does not count.
 export function createWasiStubs(
-  opts: { onLog?: (e: LogEntry) => void; deadline?: () => void; wanted?: () => boolean } = {},
+  opts: {
+    onLog?: (e: LogEntry) => void;
+    deadline?: () => void;
+    wanted?: () => boolean;
+    capture?: boolean; // keep the first CAPTURE_BYTES of stderr for captured() (H14)
+  } = {},
 ) {
   const tick = () => opts.deadline?.();
   let lines = 0;
@@ -119,8 +125,16 @@ export function createWasiStubs(
     }
   };
   // One deadline check per write: a `for(;;) write()` loop spends host time the tick cap does not count.
+  let kept = new Uint8Array();
   const stderr = new OutputStream((bytes) => {
     tick();
+    if (opts.capture && kept.length < CAPTURE_BYTES) {
+      const room = bytes.subarray(0, CAPTURE_BYTES - kept.length);
+      const next = new Uint8Array(kept.length + room.length);
+      next.set(kept);
+      next.set(room, kept.length);
+      kept = next;
+    }
     // `wanted` is fixed for a call, so with no sink the line budget is unobservable and the bytes are dropped.
     if (lines >= MAX_LINES || opts.wanted?.() === false) return;
     feed(decoder.decode(bytes, { stream: true }));
@@ -188,5 +202,5 @@ export function createWasiStubs(
       insecureSeed: () => [...crypto.getRandomValues(new BigUint64Array(2))] as [bigint, bigint],
     },
   } satisfies Record<string, Record<string, unknown>>;
-  return { ...imports, end };
+  return { ...imports, end, captured: () => kept };
 }

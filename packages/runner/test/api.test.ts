@@ -28,7 +28,7 @@ test("root exports createRunner and not the raw loadRunner", async () => {
   assert.equal(typeof ns.RunnerIntegrityError, "function");
 });
 
-test("createRunner returns {validate, invoke, invokeSync, asyncImports, httpFrames, preempts, close} synchronously", async () => {
+test("createRunner returns {validate, invoke, invokeSync, wasmVerbs, asyncImports, httpFrames, preempts, close} synchronously", async () => {
   const r = await makeRunner();
   assert.deepEqual(Object.keys(r).sort(), [
     "asyncImports",
@@ -38,6 +38,7 @@ test("createRunner returns {validate, invoke, invokeSync, asyncImports, httpFram
     "invokeSync",
     "preempts",
     "validate",
+    "wasmVerbs",
   ]);
   assert.equal(typeof (r as { then?: unknown }).then, "undefined");
 });

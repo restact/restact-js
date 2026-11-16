@@ -604,26 +604,7 @@ describe("source languages and application/wasm (draft Verb code)", () => {
     assert.equal(dec((await stored(r))[0]?.code as Uint8Array), SRC);
   });
 
-  // READING: until #27 lands the core cannot validate a component, and draft l.296-300 says to refuse what
-  // it cannot satisfy, so application/wasm is 501 unsupported-feature, never accepted unvalidated (a
-  // component is native code once compiled) and never mislabelled as an unsupported source language.
-  // #27 replaces this test with 403 disallowed-import, 400 invalid-component and a real deploy.
-  it("answers application/wasm 501 unsupported-feature until #27, deploying nothing", async () => {
-    const r = rig();
-    const wasm = "\0asm\x0d\0\x01\0";
-    await refused(
-      r,
-      await deploy(r, ROUTE, { as: "alice", ct: "application/wasm", src: wasm }),
-      501,
-      "unsupported-feature",
-    );
-    await assertProblem(
-      await putCode(r, VERB, { as: "alice", ct: "application/wasm", src: wasm }),
-      501,
-      "unsupported-feature",
-    );
-    assert.deepEqual(await stored(r), []);
-  });
+  // application/wasm is covered by wasmDeploy.test.ts, including the 501 on a core without a wasm driver.
 });
 
 describe("a read-only VerbStore (ADR 0005)", () => {

@@ -76,6 +76,19 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.equal(got?.runnerPin, "pin-1");
     });
 
+    // A component's imports ride in the declarations (ADR 0015 section 3); a store that flattens or drops
+    // the array would silently grant a verb the wrong interfaces.
+    it("round-trips declarations.imports in order, in get and in list", async () => {
+      const s = await make();
+      const imports = ["rest-act:plugin/compose", "rest-act:plugin/host", "rest-act:plugin/types"];
+      await s.put?.(
+        rec({ lang: "application/wasm", declarations: { kind: "action", imports } }),
+        null,
+      );
+      assert.deepEqual((await s.get("/animals/dogs", "noise"))?.declarations.imports, imports);
+      assert.deepEqual((await s.list())[0]?.declarations.imports, imports);
+    });
+
     it("lists headers without the code, and filters by verb name", async () => {
       const s = await make();
       await s.put?.(rec(), null);

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const jco = join(here, "..", "..", "..", "node_modules", ".bin", "jco");
 
-// fixture name -> world in wit/rest-act.wit (none for the core module)
+// fixture name -> its world in src/<world>.wit (none for the core module)
 export const FIXTURES: Record<string, string | null> = {
   probe: "probe",
   objects: "objects",

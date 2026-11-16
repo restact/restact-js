@@ -8,7 +8,7 @@ the installed jco (`jco parse`, `jco embed`, `jco new`); `node build.ts` rebuild
 fixture's world is `src/<world>.wit`. `wit/deps/` holds `wasi:random@0.2.12` and a stand-in
 `wasi:sockets/tcp@0.2.12` (one function, enough for the runner to see the import name).
 
-Every fixture exports `invoke(payload) -> result<payload, invocation-error>` and imports `rest-act:plugin/types`.
+Every component exports `invoke(payload) -> result<payload, invocation-error>` and imports `rest-act:plugin/types`.
 
 ## probe
 

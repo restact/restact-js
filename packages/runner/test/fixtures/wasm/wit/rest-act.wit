@@ -1,5 +1,5 @@
 // The interfaces below are copied from restactd's frozen wit/ for rest-act:plugin@0.1.0 (comments dropped), so
-// the fixtures import exactly what a real verb does. Each fixture's own world is src/<name>.wit.
+// the fixtures import exactly what a real verb does. Each fixture's own world is src/<world>.wit.
 package rest-act:plugin@0.1.0;
 
 interface types {

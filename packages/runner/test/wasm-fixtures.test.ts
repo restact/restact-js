@@ -53,7 +53,7 @@ for (const [name, expected] of Object.entries(IMPORTS)) {
   test(`${name} imports exactly its declared interfaces`, () => {
     const r = spawnSync(jco, ["wit", wasm(name)], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
-    const imports = [...r.stdout.matchAll(/^\s*import (\S+);/gm)].map((m) => m[1]);
+    const imports = [...r.stdout.matchAll(/^\s*import ([^;]+);/gm)].map((m) => m[1]);
     assert.deepEqual([...imports].sort(), [...expected].sort());
   });
 }

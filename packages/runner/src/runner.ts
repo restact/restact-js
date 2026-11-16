@@ -509,7 +509,7 @@ export function createRunner(
       () => closed,
       undefined,
       { wire, runOn },
-      typeof cap === "number" && cap > 0 ? cap : undefined,
+      typeof cap === "number" && Number.isFinite(cap) && cap > 0 ? cap : undefined,
     ),
     httpFrames: true,
     asyncImports: false,

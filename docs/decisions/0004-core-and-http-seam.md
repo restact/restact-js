@@ -208,11 +208,14 @@ change an authorization decision. A caller gains nothing beyond its own authorit
 - Under a non-empty prefix the server shares its origin with the application (§security "A server that shares
   its origin"). The Content-Security-Policy on every response whose body is a verb's output is then a MUST,
   and so are the same rules on every response that carries client-supplied content, `GET …:verb/code` among
-  them. #26 tracks both.
+  them. The core sets both on every such response.
 - Behind a proxy that removes the prefix, the request path no longer carries the base the core writes into
   links. One `basePath` option cannot describe both, so that deployment is not served; #37 tracks it.
-- Host middleware that runs after the adapter can replace the headers the core sets on verb output
-  (§security "Verb output on the server's origin"); #26 tracks checking that on both frameworks.
+- Host middleware can replace the headers the core sets on verb output (§security "Verb output on the server's
+  origin"). Express runs earlier middleware first, and the adapter replaces a same-named field it set. Hono runs a
+  middleware's code after `await next()` once the handler has answered, and `secureHeaders` with a
+  `contentSecurityPolicy` overwrites the core's policy (hono 4.13.18, honojs/hono#5633). The adapter cannot act after
+  that, so the Hono README tells the host to keep header middleware off the mount (Nathan, 2026-11-16, #26).
 - Deno 2.9.7 and 2.9.8 serve an HTTP/1.1 request without `Host` as `http://localhost:<port>`, which the default `hosts`
   accept (#56, Nathan, 2026-11-13). The core's Deno smoke pins it (#95). A `hosts` list without the loopback names refuses it `403`.
 

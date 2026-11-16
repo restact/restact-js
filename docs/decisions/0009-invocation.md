@@ -221,8 +221,8 @@ never tagged.
 - Every response whose body is a verb's output carries `X-Content-Type-Options: nosniff` (l.1998) and the
   Content-Security-Policy of l.2001-2002, which the draft makes a MUST under a prefix and a SHOULD otherwise
   (l.2020-2021). A script-capable `produces` other than `text/html` adds `Content-Disposition: attachment`
-  (l.2003-2012). `GET …:v/code` serves client-supplied content and gets the same fields (l.2022-2023). #26 keeps
-  checking that host middleware on Hono and Express leaves them in place.
+  (l.2003-2012). `GET …:v/code` serves client-supplied content and gets the same fields (l.2022-2023). Host
+  middleware that can replace them is in ADR 0004 (consequences).
 - Every answer to a `GET` or `HEAD` on a bare verb path, success or refusal, carries `Cache-Control: private` and
   `Vary` on `Authorization` and the provider's identity fields (l.671-676): a verb's own `404` is otherwise
   cacheable by a shared cache. A success adds `no-cache` and the entity tag, so a client revalidates. An action's

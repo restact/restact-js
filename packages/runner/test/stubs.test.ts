@@ -232,3 +232,26 @@ test("capture takes stderr only, and works with no onLog", () => {
   stderr(s).blockingWriteAndFlush(enc("err"));
   assert.equal(new TextDecoder().decode(s.captured?.()), "err");
 });
+
+// wasi:random is the verb's only entropy; the runtime build caps a call at 64 KiB and the host stub does too.
+for (const [name, fn] of [
+  ["wasi:random/random", "getRandomBytes"],
+  ["wasi:random/insecure", "getInsecureRandomBytes"],
+] as const) {
+  const call = (len: bigint) =>
+    (iface(stubs().s, name) as unknown as Record<string, (n: bigint) => Uint8Array>)[fn]?.(len);
+
+  test(`${name} serves 64 KiB and traps on one byte more`, () => {
+    const got = call(65536n);
+    assert.equal(got?.length, 65536);
+    assert.ok(
+      got?.some((x) => x !== 0),
+      "bytes must be random, not zeros",
+    );
+    assert.throws(() => call(65537n));
+  });
+}
+test("wasi:random/random serves a u64", () => {
+  const r = iface(stubs().s, "wasi:random/random") as unknown as { getRandomU64(): bigint };
+  assert.equal(typeof r.getRandomU64(), "bigint");
+});

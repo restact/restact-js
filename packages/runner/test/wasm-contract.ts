@@ -1,4 +1,4 @@
-// The compile (VALIDATE) contract of a driver's `wasmVerbs` member (ADR 0015 sections 2, 3, 5), shared by the
+// The compile (VALIDATE) and run (RUN) contracts of a driver's `wasmVerbs` member (ADR 0015 sections 2, 3, 5), shared by the
 // in-process driver and the pool the way contract.ts is: each driver's test file calls defineCompileContract
 // with its own maker. The member is reached through a cast, so a missing one fails each test with a clear
 // message and does not break `pnpm typecheck`.
@@ -7,7 +7,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { Outcome } from "./contract.ts";
+import type { CallOptions } from "../src/runner.ts";
+import type { LogEntry, Outcome } from "./contract.ts";
 
 export type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Array };
 export type WasmVerbs = {
@@ -15,7 +16,10 @@ export type WasmVerbs = {
   readonly maxComponentBytes: number;
   readonly maxMemoryBytes: number;
   compile(component: Uint8Array, opts: { recompile: boolean }): Promise<Outcome<Envelope>>;
+  // RUN (ADR 0015 section 2): the js invoke's CallOptions plus what a header carries and nothing else (H11).
+  invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
 };
+export type WasmCall = CallOptions & { expectedSha256: string; fuel: number; memoryBytes: number };
 export type WasmRunner = { wasmVerbs?: WasmVerbs; close(): Promise<void> };
 
 const dir = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "wasm");
@@ -94,5 +98,178 @@ export function defineCompileContract(label: string, make: () => Promise<WasmRun
 
   test(`${label}: close`, async () => {
     await (await runner()).close();
+  });
+}
+
+const FUEL = 100_000_000;
+const MEM = 32 * 1024 * 1024;
+const b = (...xs: number[]) => new Uint8Array(xs);
+const cat = (...xs: Uint8Array[]) => Uint8Array.from(xs.flatMap((x) => [...x]));
+const utf8 = (s: string) => new TextEncoder().encode(s);
+
+// RUN contract (ADR 0015 sections 2, 4; restactd wasm-runner.md H3, H4, H7, H11). One compile of the probe is
+// shared by every test; the probe's byte table is in fixtures/wasm/README.md.
+export function defineRunContract(label: string, make: () => Promise<WasmRunner>) {
+  let shared: Promise<{ r: WasmRunner; env: Envelope }> | undefined;
+  const setup = () =>
+    (shared ??= (async () => {
+      const r = await make();
+      const o = await wasmVerbsOf(r).compile(fixture("probe"), { recompile: false });
+      assert.ok(o.ok, `the probe must compile, got ${JSON.stringify(!o.ok && o.error)}`);
+      return { r, env: o.value };
+    })());
+  const run = async (input: Uint8Array, o: Partial<WasmCall> = {}, artifact?: Uint8Array) => {
+    const { r, env } = await setup();
+    return wasmVerbsOf(r).invoke(artifact ?? env.artifact, input, {
+      expectedSha256: env.artifactSha256,
+      fuel: FUEL,
+      memoryBytes: MEM,
+      deadlineMs: 20_000,
+      ...o,
+    });
+  };
+  const value = (o: Outcome<Uint8Array>) => {
+    assert.ok(o.ok, `expected ok, got ${JSON.stringify(!o.ok && o.error)}`);
+    return o.value;
+  };
+  const err = (o: Outcome<Uint8Array>) => {
+    assert.ok(!o.ok, "expected an error outcome");
+    return o.error;
+  };
+
+  test(`${label}: run echoes its input`, async () => {
+    assert.deepEqual(value(await run(cat(b(0), utf8("hi")))), utf8("hi"));
+  });
+
+  test(`${label}: host.log reaches the call's onLog`, async () => {
+    const logs: LogEntry[] = [];
+    value(await run(cat(b(6), utf8("hello")), { onLog: (e) => logs.push(e) }));
+    assert.deepEqual(logs, [{ stream: "log", level: "info", line: '"hello"', truncated: false }]);
+  });
+
+  test(`${label}: random returns 16 bytes`, async () => {
+    assert.equal(value(await run(b(7))).length, 16);
+  });
+
+  test(`${label}: every run is a fresh instance, so the counter returns 1 twice`, async () => {
+    for (let i = 0; i < 2; i++) assert.deepEqual(value(await run(b(8))), b(1, 0, 0, 0));
+  });
+
+  test(`${label}: a loop is cpu-budget, minted, and the next run still works`, async () => {
+    const e = err(await run(b(1), { fuel: 1_000_000 }));
+    assert.equal(e.code, "cpu-budget");
+    assert.equal(e.minted, true);
+    assert.deepEqual(value(await run(cat(b(0), utf8("ok")))), utf8("ok"));
+  });
+
+  test(`${label}: growing past 1 MiB is memory-limit, minted`, async () => {
+    const e = err(await run(b(2), { memoryBytes: 1024 * 1024 }));
+    assert.equal(e.code, "memory-limit");
+    assert.equal(e.minted, true);
+  });
+
+  test(`${label}: a trap is trap, minted`, async () => {
+    const e = err(await run(b(3)));
+    assert.equal(e.code, "trap");
+    assert.equal(e.minted, true);
+  });
+
+  test(`${label}: a verb that forges cpu-budget is invalid-input and not minted`, async () => {
+    const e = err(await run(b(4)));
+    assert.equal(e.code, "invalid-input");
+    assert.equal(e.minted, false);
+  });
+
+  test(`${label}: a flipped artifact byte is internal and the probe never runs`, async () => {
+    const { env } = await setup();
+    const bad = env.artifact.slice();
+    const at = Math.floor(bad.length / 2);
+    bad[at] = (bad[at] as number) ^ 1;
+    const logs: LogEntry[] = [];
+    const e = err(await run(cat(b(6), utf8("ran")), { onLog: (x) => logs.push(x) }, bad));
+    assert.equal(e.code, "internal");
+    assert.equal(e.minted, true);
+    assert.deepEqual(logs, []);
+  });
+
+  test(`${label}: a wrong expected hash is internal and the probe never runs`, async () => {
+    const logs: LogEntry[] = [];
+    const e = err(
+      await run(cat(b(6), utf8("ran")), {
+        expectedSha256: "a".repeat(64),
+        onLog: (x) => logs.push(x),
+      }),
+    );
+    assert.equal(e.code, "internal");
+    assert.deepEqual(logs, []);
+  });
+
+  test(`${label}: a header out of range or a bad hash is host-error`, async () => {
+    const bad: Partial<WasmCall>[] = [
+      { fuel: 0 },
+      { fuel: 100_000_000_001 },
+      { fuel: 1.5 },
+      { memoryBytes: 65535 },
+      { memoryBytes: 536870913 },
+      { expectedSha256: "xyz" },
+      { expectedSha256: "A".repeat(64) },
+    ];
+    for (const o of bad)
+      assert.equal(err(await run(b(0), o)).code, "host-error", JSON.stringify(o));
+  });
+
+  test(`${label}: compose gets the verb's arguments and the time left`, async () => {
+    const seen: { verb: string; input: Uint8Array; remainingMs: number }[] = [];
+    const out = value(
+      await run(cat(b(5, 5), utf8("child"), utf8("xyz")), {
+        imports: {
+          compose: {
+            invoke(verb, input, call) {
+              seen.push({ verb, input, remainingMs: call.remainingMs });
+              return utf8("kid");
+            },
+          },
+        },
+      }),
+    );
+    assert.deepEqual(out, utf8("kid"));
+    assert.equal(seen.length, 1, "the compose import must have been called");
+    assert.equal(seen[0]?.verb, "child");
+    assert.deepEqual(seen[0]?.input, utf8("xyz"));
+    assert.ok((seen[0]?.remainingMs ?? 0) > 0 && (seen[0]?.remainingMs ?? 0) <= 20_000);
+  });
+
+  test(`${label}: an unsupplied compose is refused as unsupported-feature, minted`, async () => {
+    const e = err(await run(cat(b(5, 5), utf8("child"))));
+    assert.equal(e.code, "unsupported-feature");
+    assert.equal(e.minted, true);
+  });
+
+  test(`${label}: an outcome that lands after the deadline is timeout`, async () => {
+    const e = err(
+      await run(cat(b(5, 1), utf8("c")), {
+        deadlineMs: 1_000,
+        imports: {
+          compose: {
+            invoke() {
+              for (const end = performance.now() + 1_500; performance.now() < end; );
+              return b();
+            },
+          },
+        },
+      }),
+    );
+    assert.equal(e.code, "timeout");
+  });
+
+  test(`${label}: a deadline already spent refuses before the verb runs`, async () => {
+    const logs: LogEntry[] = [];
+    const e = err(await run(cat(b(6), utf8("ran")), { deadlineMs: 0, onLog: (x) => logs.push(x) }));
+    assert.equal(e.code, "timeout");
+    assert.deepEqual(logs, []);
+  });
+
+  test(`${label}: close`, async () => {
+    await (await setup()).r.close();
   });
 }

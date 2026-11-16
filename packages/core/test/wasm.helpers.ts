@@ -25,11 +25,7 @@ export const IMPORTS = [
   "rest-act:plugin/host@0.1.0",
   "rest-act:plugin/types@0.1.0",
 ];
-export const STORED_IMPORTS = [
-  "rest-act:plugin/host",
-  "rest-act:plugin/object",
-  "rest-act:plugin/types",
-];
+export const STORED_IMPORTS = ["rest-act:plugin/host", "rest-act:plugin/object"];
 
 export type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Array };
 export type CompileOutcome =

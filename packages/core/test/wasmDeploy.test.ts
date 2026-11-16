@@ -2,7 +2,11 @@
 // that records its compile calls; a few run the real pool against the committed fixtures.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { wasmCompiler } from "../../runner/gen/integrity.js";
+import { compileModules } from "../../runner/src/load.ts";
+import { ensureGen } from "../../runner/test/helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import { rig as plainRig } from "./dataPlane.helpers.ts";
 import {
@@ -175,6 +179,12 @@ describe("component deploy: how compile outcomes answer", () => {
       "internal",
     ],
     ["the validate limit", refuse("timeout", "validate limit"), 503, "unavailable"],
+    [
+      "a driver that is unavailable",
+      refuse("unavailable", "no compiler modules"),
+      503,
+      "unavailable",
+    ],
     ["host-error", refuse("host-error", "boom"), 500, "internal"],
     ["internal", refuse("internal", "boom"), 500, "internal"],
     ["payload-too-large from the driver", refuse("payload-too-large", "big"), 500, "internal"],
@@ -358,6 +368,20 @@ describe("replacing a component", () => {
     assert.equal(await r.innerArtifacts.get(artifactKey(COMPONENT2, PIN)), undefined);
   });
 
+  it("answers a non-writer's oversized replacement 413 before any compile or store read", async () => {
+    const r = wasmRig();
+    await deployWasm(r, ROUTE);
+    r.verbs.calls.length = 0;
+    const big = new Uint8Array(r.wasm.maxComponentBytes + 1);
+    await assertProblem(
+      await deployWasm(r, ROUTE, { as: "bob", src: big }),
+      413,
+      "payload-too-large",
+    );
+    assert.equal(r.wasm.compiles.length, 1, "only the first deploy compiled");
+    assert.deepEqual(r.verbs.calls, [], "the cap comes before the store read");
+  });
+
   it("PUT .../code creates a component verb with its imports", async () => {
     const r = wasmRig();
     assert.equal((await putWasm(r, VERB)).status, 201);
@@ -506,11 +530,7 @@ describe("component deploy on the real Node pool", () => {
     );
     assert.equal(rc?.artifactSha256, expected.probe);
     assert.equal(rc?.runnerPin, wasmOf().pin);
-    assert.deepEqual(rc?.declarations.imports, [
-      "rest-act:plugin/compose",
-      "rest-act:plugin/host",
-      "rest-act:plugin/types",
-    ]);
+    assert.deepEqual(rc?.declarations.imports, ["rest-act:plugin/compose", "rest-act:plugin/host"]);
     const artifact = await r.innerArtifacts.get(artifactKey(fixture("probe"), wasmOf().pin));
     assert.ok(artifact, "the artifact is under <component sha256>-<pin>");
     assert.equal(
@@ -560,8 +580,16 @@ describe("component deploy on the real Node pool", () => {
   });
 
   it("answers 503 unavailable when VALIDATE hits the pool's limit, and records nothing", async () => {
-    const slow = await makePool({ __validateMs: 1 });
+    // Precompiled modules and a warm worker, so the limit lands inside the compile and not in a load.
+    const gen = ensureGen();
+    const bytes = async (n: string) => new Uint8Array(readFileSync(join(gen, n)));
+    const modules = {
+      ...(await compileModules({ bytes })),
+      ...(await compileModules({ bytes }, wasmCompiler)),
+    };
+    const slow = await makePool({ size: 1, wasm: { modules }, __validateMs: 5 });
     try {
+      assert.ok((await slow.validate("1")).ok, "the worker is up");
       const r = plainRig({ runner: slow as never });
       await assertProblem(
         await deploy(r, ROUTE, { as: "alice", ct: "application/wasm", src: fixture("probe") }),

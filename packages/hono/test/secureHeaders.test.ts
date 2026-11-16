@@ -1,7 +1,7 @@
 // The Mount rule of packages/hono/README.md: secureHeaders scoped to the host's own paths leaves the core's CSP alone.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import type { Hono } from "hono";
+import { Hono } from "hono";
 import { secureHeaders } from "hono/secure-headers";
 import { BASE, deploy, listen, rig } from "./harness.ts";
 
@@ -13,10 +13,11 @@ const HOST_CSP = "default-src 'self'";
 describe("hono secureHeaders scoped to /app/*", () => {
   let srv: Awaited<ReturnType<typeof listen>>;
   before(async () => {
-    const { app } = rig();
-    const host = app as Hono;
+    // Registered before the mount, as the README shows: a middleware added after it never runs on the mount.
+    const host = new Hono();
     host.use("/app/*", secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'self'"] } }));
     host.get("/app/page", (c) => c.text("hi"));
+    host.route("/", rig().app);
     srv = await listen(host);
     await deploy(srv.origin, "pages/p:html", "text/html");
   });

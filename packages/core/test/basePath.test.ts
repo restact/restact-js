@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { memoryStore } from "../src/index.ts";
+import { routeOf } from "./deploy.helpers.ts";
 import { ANON, fakeProvider, makeCore } from "./helpers.ts";
 
 // One table-driven file at both mounts, in place of parametrizing every suite (Nathan, 2026-11-16, #26).
@@ -54,12 +55,9 @@ for (const basePath of ["", "/restact"]) {
       assert.equal(wrote.status, 201);
 
       const doc = (await (await call("GET", "/.well-known/restact")).json()) as {
-        verbs: { route: string }[];
+        verbs: Parameters<typeof routeOf>[0][];
       };
-      assert.deepEqual(
-        doc.verbs.map((v) => v.route.replace(/^\//, "")),
-        ["animals/dogs/fido:noise"],
-      );
+      assert.deepEqual(doc.verbs.map(routeOf), ["animals/dogs/fido:noise"]);
 
       const held = await m.verbs.list();
       assert.deepEqual(

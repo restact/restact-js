@@ -330,7 +330,9 @@ describe("composing a component on the real pool", { timeout: 60_000 }, () => {
       performance.now() - t0 < 8_000,
       "ended near the deadline, not at the child's own 2 s plus",
     );
-    const after = await send(r, Uint8Array.from([0, ...enc("ok")]), "w:v");
+    // w:v is a function, which is GET-only, so liveness goes through an action.
+    await deployed(r, "a:v", "", fixture("probe"));
+    const after = await send(r, Uint8Array.from([0, ...enc("ok")]), "a:v");
     assert.equal(await after.text(), "ok", "the host is responsive afterwards");
   });
 });

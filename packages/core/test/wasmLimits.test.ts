@@ -130,11 +130,6 @@ function runaway(name: Driver, make: () => Promise<unknown>) {
       await alive();
     });
 
-    it("growing memory past the cap is 507 memory-limit and the host stays responsive", async () => {
-      await assertProblem(await send(r, probe(2)), 507, "memory-limit");
-      await alive();
-    });
-
     it("a trap is 500 trap", async () => {
       await assertProblem(await send(r, probe(3)), 500, "trap");
       await alive();

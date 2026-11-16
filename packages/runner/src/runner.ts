@@ -282,7 +282,11 @@ export const frameFailure = (e: unknown) =>
 const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error;
 
 export function createRunner(
-  opts: { wasm?: RunnerSource; onLog?: (e: LogEntry) => void } = {},
+  opts: {
+    wasm?: RunnerSource;
+    onLog?: (e: LogEntry) => void;
+    __wasmCaps?: { component: number; memory: number }; // internal: the pool worker's wasm limits
+  } = {},
 ): Runner {
   let component: Promise<RunnerComponent> | undefined;
   let closed = false;
@@ -499,7 +503,13 @@ export function createRunner(
         return failed("host-error", "the host failed during the call");
       }
     },
-    wasmVerbs: createWasmVerbs(opts.wasm, () => closed, undefined, { wire, runOn }),
+    wasmVerbs: createWasmVerbs(
+      opts.wasm,
+      () => closed,
+      undefined,
+      { wire, runOn },
+      opts.__wasmCaps,
+    ),
     httpFrames: true,
     asyncImports: false,
     preempts: false,

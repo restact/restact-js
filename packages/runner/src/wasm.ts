@@ -80,6 +80,29 @@ export function mapValidateTrap(o: { capture: Uint8Array; recompile: boolean }):
 
 type Stubs = ReturnType<typeof createWasiStubs>;
 
+type Mods = Record<string, WebAssembly.Module>;
+// One lazy, cached load per build. A {modules} source that bundles only the js runner's modules holds
+// neither build: scripts keep working and a wasm call is refused as unavailable (ADR 0015 section 8).
+// The pool uses it on the main thread so a build is fetched and compiled once, however many jobs race.
+export const lazyModules = (source: RunnerSource | undefined, map: Record<string, string>) => {
+  let modules: Promise<Mods> | undefined;
+  return {
+    present: () =>
+      !(source && "modules" in source) ||
+      Object.keys(map).some((n) => Object.hasOwn(source.modules, n)),
+    get(): Promise<Mods> {
+      if (modules) return modules;
+      const p = compileModules(source, map);
+      modules = p;
+      // Tampered bytes never improve on retry and stay cached; any other failure is retried.
+      p.catch((e) => {
+        if (modules === p && !(e instanceof RunnerIntegrityError)) modules = undefined;
+      });
+      return p;
+    },
+  };
+};
+
 // `hook` sees each compile's stubs before the instance is built; tests use it to make the compiler's stderr
 // receive a marker and trap. Nothing in the package passes one.
 export function createWasmVerbs(
@@ -87,29 +110,10 @@ export function createWasmVerbs(
   isClosed: () => boolean,
   hook?: (stubs: Stubs) => void,
   host?: WasmHost,
+  caps?: { component: number; memory: number }, // the pool raises them (ADR 0015 section 5)
 ): WasmVerbs {
-  const maxComponentBytes = 1 * MiB;
-  type Mods = Record<string, WebAssembly.Module>;
-  // One lazy, cached load per build. A {modules} source that bundles only the js runner's modules holds
-  // neither build: scripts keep working and a wasm call is refused as unavailable (ADR 0015 section 8).
-  const lazyBuild = (map: Record<string, string>) => {
-    let modules: Promise<Mods> | undefined;
-    return {
-      present: () =>
-        !(source && "modules" in source) ||
-        Object.keys(map).some((n) => Object.hasOwn(source.modules, n)),
-      get(): Promise<Mods> {
-        if (modules) return modules;
-        const p = compileModules(source, map);
-        modules = p;
-        // Tampered bytes never improve on retry and stay cached; any other failure is retried.
-        p.catch((e) => {
-          if (modules === p && !(e instanceof RunnerIntegrityError)) modules = undefined;
-        });
-        return p;
-      },
-    };
-  };
+  const maxComponentBytes = caps?.component ?? 1 * MiB;
+  const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);
   const closed = () => fail("unavailable", "the runner is closed");
@@ -117,7 +121,7 @@ export function createWasmVerbs(
   return {
     pin,
     maxComponentBytes,
-    maxMemoryBytes: 32 * MiB,
+    maxMemoryBytes: caps?.memory ?? 32 * MiB,
     async invoke(artifact, input, o) {
       try {
         if (isClosed()) return closed();

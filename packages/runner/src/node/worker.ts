@@ -61,19 +61,43 @@ port0.on(
     log: boolean;
     ms: number;
     http?: boolean;
+    wasm?: {
+      op: "compile" | "run";
+      mods: Record<string, WebAssembly.Module>;
+      bytes: Uint8Array;
+      recompile?: boolean;
+      call?: { expectedSha256: string; fuel: number; memoryBytes: number };
+    };
   }) => {
     if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
     let outcome: unknown;
     try {
-      outcome =
-        m.kind === "run"
-          ? await runner.invoke(m.source, m.input, {
-              deadlineMs: m.ms,
-              imports,
-              onLog: m.log ? sink : undefined,
-              http: m.http,
-            })
-          : await runner.validate(m.source);
+      if (m.wasm) {
+        // The main thread's compiled build only: the shim stays empty, and the pool's limits apply (ADR 0015 section 5).
+        const w = m.wasm;
+        const v = createRunner({
+          wasm: { modules: w.mods },
+          __wasmCaps: { component: 2 * 1024 * 1024, memory: 512 * 1024 * 1024 },
+        }).wasmVerbs;
+        outcome =
+          w.op === "compile"
+            ? await v.compile(w.bytes, { recompile: w.recompile === true })
+            : await v.invoke(w.bytes, m.input as Uint8Array, {
+                ...(w.call as NonNullable<typeof w.call>),
+                deadlineMs: m.ms,
+                imports,
+                onLog: m.log ? sink : undefined,
+              });
+      } else
+        outcome =
+          m.kind === "run"
+            ? await runner.invoke(m.source, m.input, {
+                deadlineMs: m.ms,
+                imports,
+                onLog: m.log ? sink : undefined,
+                http: m.http,
+              })
+            : await runner.validate(m.source);
     } catch {
       outcome = failed("host-error", "the worker failed");
     }

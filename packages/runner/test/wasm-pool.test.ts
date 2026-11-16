@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pin, wasmCompiler } from "../gen/integrity.js";
+import { pin, wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { ensureGen } from "./helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 import {
@@ -144,6 +144,40 @@ test("pool: two concurrent first wasm jobs fetch each of the compiler's core mod
     ]);
     assert.ok(x.ok && y.ok);
     for (const n of Object.keys(wasmCompiler)) {
+      assert.equal(names.filter((m) => m === n).length, 1, `${n} fetched once`);
+    }
+  } finally {
+    await p.close();
+  }
+});
+
+// The same rule for the runner build: a first-run race must not compile its modules twice on the main thread.
+test("pool: two concurrent first runs fetch each of the runner's core modules once", async () => {
+  const gen = ensureGen();
+  const names: string[] = [];
+  const p = await pool({
+    size: 2,
+    wasm: {
+      bytes: async (n: string) => {
+        names.push(n);
+        return new Uint8Array(readFileSync(join(gen, n)));
+      },
+    },
+  });
+  try {
+    const v = wasmVerbs(p);
+    const e = await v.compile(fixture("probe"), { recompile: false });
+    assert.ok(e.ok);
+    const run = () =>
+      v.invoke(e.value.artifact, cat(b(0), utf8("hi")), {
+        expectedSha256: e.value.artifactSha256,
+        fuel: 100_000_000,
+        memoryBytes: 32 * MiB,
+        deadlineMs: 20_000,
+      });
+    const [x, y] = await Promise.all([run(), run()]);
+    assert.ok(x.ok && y.ok);
+    for (const n of Object.keys(wasmRunner)) {
       assert.equal(names.filter((m) => m === n).length, 1, `${n} fetched once`);
     }
   } finally {

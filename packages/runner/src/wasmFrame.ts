@@ -1,0 +1,111 @@
+// Frames for the pinned wasm-runner (restactd docs/reference/wasm-runner.md). Constants are hardcoded so the
+// module needs no filesystem; test/wasm-frame.test.ts checks them against the vendored manifest.
+import { FRAME_RUN, FRAME_VALIDATE, MAX_INPUT_BYTES, PayloadTooLargeError } from "./frame.ts";
+
+export const ENVELOPE_VERSION = 1;
+export const HEADER_VERSION = 1;
+export const HEADER_LEN = 52;
+export const MIN_FUEL = 1;
+export const MAX_FUEL = 100_000_000_000;
+export const MIN_MEMORY = 65536;
+export const MAX_MEMORY = 536870912;
+export const MAX_COMPONENT_BYTES = 10485760;
+
+export const VALIDATE_TRAP = {
+  markers: ["memory allocation of ", "out of memory", "capacity overflow"],
+  captureBytes: 4096,
+  outOfMemory: {
+    code: "invalid-component",
+    status: 400,
+    message:
+      "compiling the component needs more memory than this host allows (RESTACT_COMPILE_MAX_MEMORY_MB = 1024)",
+  },
+  other: {
+    code: "internal",
+    status: 500,
+    message: "the host could not compile the component",
+  },
+  recompile: {
+    code: "internal",
+    status: 500,
+    message: "the host could not compile the component",
+  },
+} as const;
+
+export class WasmFrameError extends Error {
+  override name = "WasmFrameError";
+}
+
+// encodeFrame's 256 KiB script cap fits JS source, not a component, so the wasm frames are built here.
+function frame(mode: number, script: Uint8Array, input: Uint8Array): Uint8Array<ArrayBuffer> {
+  const f = new Uint8Array(7 + script.length + input.length);
+  f.set([0x52, 0x41, mode]);
+  new DataView(f.buffer).setUint32(3, script.length, true);
+  f.set(script, 7);
+  f.set(input, 7 + script.length);
+  return f;
+}
+
+export function encodeValidate(
+  component: Uint8Array,
+  maxBytes: number = MAX_COMPONENT_BYTES,
+): Uint8Array<ArrayBuffer> {
+  if (component.length > maxBytes) throw new PayloadTooLargeError("component exceeds the cap");
+  return frame(FRAME_VALIDATE, component, new Uint8Array());
+}
+
+export function encodeRun(o: {
+  hash: string;
+  fuel: number;
+  memory: number;
+  artifact: Uint8Array;
+  input?: Uint8Array;
+}): Uint8Array<ArrayBuffer> {
+  const input = o.input ?? new Uint8Array();
+  if (!/^[0-9a-f]{64}$/.test(o.hash)) throw new RangeError("hash must be 64 lowercase hex digits");
+  if (!Number.isInteger(o.fuel) || o.fuel < MIN_FUEL || o.fuel > MAX_FUEL)
+    throw new RangeError("fuel out of range");
+  if (!Number.isInteger(o.memory) || o.memory < MIN_MEMORY || o.memory > MAX_MEMORY)
+    throw new RangeError("memory out of range");
+  if (input.length > MAX_INPUT_BYTES) throw new PayloadTooLargeError("input exceeds the input cap");
+  if (o.artifact.length > MAX_COMPONENT_BYTES)
+    throw new PayloadTooLargeError("artifact exceeds the component cap");
+  const script = new Uint8Array(HEADER_LEN + o.artifact.length);
+  script[0] = HEADER_VERSION;
+  for (let i = 0; i < 32; i++) script[4 + i] = Number.parseInt(o.hash.slice(i * 2, i * 2 + 2), 16);
+  const dv = new DataView(script.buffer);
+  dv.setBigUint64(36, BigInt(o.fuel), true);
+  dv.setBigUint64(44, BigInt(o.memory), true);
+  script.set(o.artifact, HEADER_LEN);
+  return frame(FRAME_RUN, script, input);
+}
+
+export function decodeEnvelope(buf: Uint8Array): {
+  hash: string;
+  imports: string[];
+  artifact: Uint8Array;
+} {
+  // Every length is checked against the buffer before use; the count is never used to preallocate.
+  if (buf.length < 37 || buf[0] !== ENVELOPE_VERSION)
+    throw new WasmFrameError("bad envelope header");
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.length);
+  const hash = Array.from(buf.subarray(1, 33), (b) => b.toString(16).padStart(2, "0")).join("");
+  const count = dv.getUint32(33, true);
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  const imports: string[] = [];
+  let p = 37;
+  for (let i = 0; i < count; i++) {
+    if (p + 2 > buf.length) throw new WasmFrameError("envelope truncated in import list");
+    const len = dv.getUint16(p, true);
+    p += 2;
+    if (p + len > buf.length) throw new WasmFrameError("import name runs past the envelope");
+    try {
+      imports.push(utf8.decode(buf.subarray(p, p + len)));
+    } catch {
+      throw new WasmFrameError("import name is not utf-8");
+    }
+    p += len;
+  }
+  if (p >= buf.length) throw new WasmFrameError("envelope has no artifact");
+  return { hash, imports, artifact: buf.subarray(p) };
+}

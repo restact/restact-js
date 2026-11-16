@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pin, wasmCompiler, wasmRunner } from "../gen/integrity.js";
+import { compileModules } from "../src/load.ts";
+import type { Pool } from "../src/node/pool.ts";
 import { ensureGen } from "./helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 import {
@@ -68,12 +70,50 @@ test("pool: a loop at the maximum fuel ends timeout at the deadline, and the wor
   }
 });
 
-test("pool: a compile past the validate limit is timeout", async () => {
-  const p = await pool({ __validateMs: 1 });
+// Precompiled modules and a warm worker, so the limit lands inside the compile on a worker, not in a load.
+test("pool: a compile past the validate limit is timeout on its worker, and the pool recovers", async () => {
+  const gen = ensureGen();
+  const bytes = async (n: string) => new Uint8Array(readFileSync(join(gen, n)));
+  const modules = {
+    ...(await compileModules({ bytes })),
+    ...(await compileModules({ bytes }, wasmCompiler)),
+  };
+  const p = await makePool({ size: 1, wasm: { modules }, __validateMs: 5 });
   try {
-    const o = await wasmVerbs(p).compile(fixture("probe"), { recompile: false });
+    assert.ok((await p.validate("1")).ok); // the worker is up
+    const o = await (p as unknown as Pool).wasmVerbs.compile(fixture("probe"), {
+      recompile: false,
+    });
     assert.ok(!o.ok);
     assert.equal(o.error.code, "timeout");
+    assert.ok((await p.validate("1")).ok, "the killed worker is replaced");
+  } finally {
+    await p.close();
+  }
+});
+
+// The build load runs under the call's timer: a source that never answers cannot hold the call past its deadline.
+test("pool: a source that never answers ends the call timeout at its deadline", async () => {
+  const gen = ensureGen();
+  const p = await makePool({
+    wasm: {
+      bytes: (n: string) =>
+        n.startsWith("wasm_")
+          ? new Promise<Uint8Array>(() => {})
+          : Promise.resolve(new Uint8Array(readFileSync(join(gen, n)))),
+    },
+  });
+  try {
+    const t0 = performance.now();
+    const o = await (p as unknown as Pool).wasmVerbs.invoke(fixture("probe"), b(0), {
+      expectedSha256: "0".repeat(64),
+      fuel: 1_000,
+      memoryBytes: 32 * MiB,
+      deadlineMs: 300,
+    });
+    assert.ok(!o.ok);
+    assert.equal(o.error.code, "timeout");
+    assert.ok(performance.now() - t0 < 3_000);
   } finally {
     await p.close();
   }
@@ -96,7 +136,7 @@ test("pool: a worker crash during a compile is host-error, and the replacement c
 test("pool: a promise-returning main-thread import reaches the verb through the bridge", async () => {
   const p = await pool();
   try {
-    const v = wasmVerbs(p);
+    const v = (p as unknown as Pool).wasmVerbs; // typed with the pool's async imports
     const e = await v.compile(fixture("probe"), { recompile: false });
     assert.ok(e.ok);
     let calls = 0;
@@ -114,7 +154,7 @@ test("pool: a promise-returning main-thread import reaches the verb through the 
           },
         },
       },
-    } as never);
+    });
     assert.equal(calls, 1, "the import must have been called");
     assert.ok(o.ok, JSON.stringify(!o.ok && o.error));
     assert.deepEqual(o.value, utf8("child:xyz"));

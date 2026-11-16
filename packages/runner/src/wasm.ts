@@ -110,9 +110,9 @@ export function createWasmVerbs(
   isClosed: () => boolean,
   hook?: (stubs: Stubs) => void,
   host?: WasmHost,
-  caps?: { component: number; memory: number }, // the pool raises them (ADR 0015 section 5)
+  componentCap?: number, // the pool worker's 2 MiB (ADR 0015 section 5); in process it stays 1 MiB
 ): WasmVerbs {
-  const maxComponentBytes = caps?.component ?? 1 * MiB;
+  const maxComponentBytes = componentCap ?? 1 * MiB;
   const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);
@@ -121,7 +121,7 @@ export function createWasmVerbs(
   return {
     pin,
     maxComponentBytes,
-    maxMemoryBytes: caps?.memory ?? 32 * MiB,
+    maxMemoryBytes: 32 * MiB,
     async invoke(artifact, input, o) {
       try {
         if (isClosed()) return closed();

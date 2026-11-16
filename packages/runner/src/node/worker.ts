@@ -8,8 +8,9 @@ import {
 } from "node:worker_threads";
 import { pluginFunctions } from "../load.ts";
 import type { Imports } from "../runner.ts";
-import { createRunner, failed } from "../runner.ts";
+import { createRunner, failed, poolCap } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
+import type { WasmJob } from "./pool.ts";
 
 const { modules, sab, port, crash } = workerData as {
   modules: Record<string, WebAssembly.Module>;
@@ -61,13 +62,7 @@ port0.on(
     log: boolean;
     ms: number;
     http?: boolean;
-    wasm?: {
-      op: "compile" | "run";
-      mods: Record<string, WebAssembly.Module>;
-      bytes: Uint8Array;
-      recompile?: boolean;
-      call?: { expectedSha256: string; fuel: number; memoryBytes: number };
-    };
+    wasm?: WasmJob;
   }) => {
     if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
     let outcome: unknown;
@@ -75,10 +70,8 @@ port0.on(
       if (m.wasm) {
         // The main thread's compiled build only: the shim stays empty, and the pool's limits apply (ADR 0015 section 5).
         const w = m.wasm;
-        const v = createRunner({
-          wasm: { modules: w.mods },
-          __wasmCaps: { component: 2 * 1024 * 1024, memory: 512 * 1024 * 1024 },
-        }).wasmVerbs;
+        // poolCap is a symbol key, so it is outside createRunner's public option type.
+        const v = createRunner({ wasm: { modules: w.mods }, [poolCap]: w.cap } as never).wasmVerbs;
         outcome =
           w.op === "compile"
             ? await v.compile(w.bytes, { recompile: w.recompile === true })

@@ -15,8 +15,8 @@ import {
   type Runner,
 } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
-import { lazyModules, type WasmVerbs } from "../wasm.ts";
-import { encodeRun, encodeValidate, MAX_COMPONENT_BYTES } from "../wasmFrame.ts";
+import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
+import { encodeRun, encodeValidate } from "../wasmFrame.ts";
 import { nodeSource } from "./source.ts";
 
 export type PoolOptions = {
@@ -45,18 +45,27 @@ export type Pool = {
   readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly asyncImports: true; // imports may return promises: they run on the main thread
   readonly preempts: true; // terminate() ends a running invocation at its deadline
-  readonly wasmVerbs: WasmVerbs;
+  readonly wasmVerbs: PoolWasmVerbs;
   close(): Promise<void>;
 };
 
 // A wasm job rides a validate or run job: the build's compiled modules (posted to the worker, which cannot fetch
 // them itself), and the call's bytes.
-type WasmJob = {
+export type WasmJob = {
   op: "compile" | "run";
   mods: Record<string, WebAssembly.Module>;
+  cap: number; // the component cap the worker's verbs apply
   bytes: Uint8Array; // the component, or the artifact
   recompile?: boolean;
   call?: { expectedSha256: string; fuel: number; memoryBytes: number };
+};
+// Imports here run on the main thread, so they may return promises.
+export type PoolWasmVerbs = Omit<WasmVerbs, "invoke"> & {
+  invoke(
+    artifact: Uint8Array,
+    input: Uint8Array,
+    opts: Omit<WasmCall, "imports"> & { imports?: PoolImports },
+  ): Promise<Outcome<Uint8Array>>;
 };
 type Job = {
   wasm?: WasmJob;
@@ -284,7 +293,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     reply(rec, r);
   };
 
-  const submit = (
+  const submit = <T = Uint8Array>(
     kind: Job["kind"],
     source: string,
     input: Uint8Array | undefined,
@@ -292,8 +301,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
     ms: number,
     onLog?: (e: LogEntry) => void,
     http?: boolean,
-    wasm?: WasmJob,
-  ): Promise<Outcome<Uint8Array>> => {
+    wasm?: { job: Omit<WasmJob, "mods">; build: ReturnType<typeof lazyModules> },
+  ): Promise<Outcome<T>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
     // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
     const n = input?.byteLength; // read once
@@ -308,10 +317,9 @@ export function createPool(opts: PoolOptions = {}): Pool {
     // A copy of the view's own bytes (Buffer.slice() would share the parent buffer). Taken before the promise,
     // so a detached input throws into the caller's try and resolves host-error.
     const copy = input === undefined ? undefined : new Uint8Array(input);
-    const p = new Promise<Outcome<Uint8Array>>((resolve) => {
+    const p = new Promise<Outcome<T>>((resolve) => {
       const job: Job = {
         kind,
-        wasm,
         source,
         input: copy,
         imports,
@@ -325,7 +333,11 @@ export function createPool(opts: PoolOptions = {}): Pool {
           job.done = true;
           clearTimeout(timer);
           // A result handled after the deadline is a timeout, not a late success.
-          resolve(performance.now() > job.deadlineAt ? failed("timeout", "deadline exceeded") : o);
+          resolve(
+            performance.now() > job.deadlineAt
+              ? failed("timeout", "deadline exceeded")
+              : (o as Outcome<T>),
+          );
         },
       };
       // Wall-clock, on the main thread: preempts a loop and a hung import alike.
@@ -342,9 +354,11 @@ export function createPool(opts: PoolOptions = {}): Pool {
         },
         Math.min(ms, MAX_TIMER_MS),
       );
-      load().then(
-        (mods) => {
+      // The wasm build loads under the same timer, so a slow source cannot outlast the deadline.
+      Promise.all([load(), wasm?.build.get()]).then(
+        ([mods, wasmMods]) => {
           modulesReady = mods;
+          if (wasm && wasmMods) job.wasm = { ...wasm.job, mods: wasmMods };
           if (job.done) return;
           if (closed) return job.settle(failed("unavailable", "the pool is closed")); // closed during the cold load
           queue.push(job);
@@ -368,11 +382,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   };
 
   const gone = () => failed("unavailable", "the pool is closed");
-  const unloaded = (e: unknown) => {
-    const f = loadFailure(e);
-    return failed(f.code, f.message);
-  };
-  const wasmVerbs: WasmVerbs = {
+  const wasmVerbs: PoolWasmVerbs = {
     pin,
     maxComponentBytes: 2 * MiB, // ruling D: a verb's ceiling; the pinned compiler's own is MAX_COMPONENT_BYTES
     maxMemoryBytes: 512 * MiB,
@@ -380,25 +390,21 @@ export function createPool(opts: PoolOptions = {}): Pool {
       if (closed) return gone();
       // The cap comes first: nothing over it is fetched or compiled (H12).
       try {
-        encodeValidate(component, Math.min(wasmVerbs.maxComponentBytes, MAX_COMPONENT_BYTES));
+        encodeValidate(component, wasmVerbs.maxComponentBytes);
       } catch (e) {
         return frameFailure(e);
       }
       if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
-      let mods: Record<string, WebAssembly.Module>;
-      try {
-        mods = await compiler.get();
-      } catch (e) {
-        return unloaded(e);
-      }
       // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
-      const r = await submit("validate", "", undefined, undefined, compileMs, undefined, false, {
-        op: "compile",
-        mods,
-        bytes: new Uint8Array(component),
-        recompile: o.recompile,
+      return submit<Envelope>("validate", "", undefined, undefined, compileMs, undefined, false, {
+        build: compiler,
+        job: {
+          op: "compile",
+          cap: wasmVerbs.maxComponentBytes,
+          bytes: new Uint8Array(component),
+          recompile: o.recompile,
+        },
       });
-      return r as unknown as Awaited<ReturnType<WasmVerbs["compile"]>>; // the worker's outcome carries an Envelope
     },
     async invoke(artifact, input, o) {
       try {
@@ -408,7 +414,6 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const bad = checkCallOptions(input, ms, onLog);
         if (bad) return bad;
         if (!isU8(artifact)) return failed("host-error", "the artifact must be a Uint8Array");
-        const t0 = performance.now();
         // The header is checked before anything loads: a refused one fetches no module (H11).
         try {
           encodeRun({ hash: expectedSha256, fuel, memory: memoryBytes, artifact });
@@ -416,19 +421,14 @@ export function createPool(opts: PoolOptions = {}): Pool {
           return frameFailure(e);
         }
         if (!runtime.present()) return failed("unavailable", "this host has no wasm runner");
-        let mods: Record<string, WebAssembly.Module>;
-        try {
-          mods = await runtime.get();
-        } catch (e) {
-          return unloaded(e);
-        }
-        const left = ms - (performance.now() - t0);
-        if (left <= 0) return failed("timeout", "deadline exceeded");
-        return await submit("run", "", input, imports as PoolImports, left, onLog, false, {
-          op: "run",
-          mods,
-          bytes: new Uint8Array(artifact),
-          call: { expectedSha256, fuel, memoryBytes },
+        return await submit("run", "", input, imports, ms, onLog, false, {
+          build: runtime,
+          job: {
+            op: "run",
+            cap: wasmVerbs.maxComponentBytes,
+            bytes: new Uint8Array(artifact),
+            call: { expectedSha256, fuel, memoryBytes },
+          },
         });
       } catch {
         return failed("host-error", "the host failed during the call");

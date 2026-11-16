@@ -281,13 +281,14 @@ export const frameFailure = (e: unknown) =>
 
 const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error;
 
+// Not exported from the package entries: only the pool's worker can raise the in-process component cap, which a
+// caller's thread cannot preempt. A string key in the options would be reachable by any embedder.
+export const poolCap = Symbol("poolCap");
+
 export function createRunner(
-  opts: {
-    wasm?: RunnerSource;
-    onLog?: (e: LogEntry) => void;
-    __wasmCaps?: { component: number; memory: number }; // internal: the pool worker's wasm limits
-  } = {},
+  opts: { wasm?: RunnerSource; onLog?: (e: LogEntry) => void } = {},
 ): Runner {
+  const cap = (opts as { [poolCap]?: unknown })[poolCap];
   let component: Promise<RunnerComponent> | undefined;
   let closed = false;
   let permanent: unknown; // the cached integrity failure: invokeSync reports it instead of waiting
@@ -508,7 +509,7 @@ export function createRunner(
       () => closed,
       undefined,
       { wire, runOn },
-      opts.__wasmCaps,
+      typeof cap === "number" && cap > 0 ? cap : undefined,
     ),
     httpFrames: true,
     asyncImports: false,

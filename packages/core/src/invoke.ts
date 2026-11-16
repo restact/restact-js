@@ -94,7 +94,11 @@ async function artifactOf(ctx: WasmCtx, rec: VerbRecord): Promise<Uint8Array | R
   if (hit) return hit;
   try {
     const out = await driver.compile(rec.code, { recompile: true });
-    if (!out.ok || out.value.artifactSha256 !== rec.artifactSha256) return problem(500, "internal");
+    if (!out.ok) {
+      const c = out.error.code;
+      return c === "timeout" || c === "unavailable" ? unavailable() : problem(500, "internal");
+    }
+    if (out.value.artifactSha256 !== rec.artifactSha256) return problem(500, "internal");
     // The artifact is a cache of the record's build, so a failed put still runs.
     try {
       await artifacts.put(key, out.value.artifact);
@@ -351,6 +355,9 @@ async function runVerb(
     if (wasm) {
       const art = await artifactOf({ ...ctx, wasm }, rec);
       if (art instanceof Response) return art;
+      // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
+      const left = o.until === undefined ? own : Math.min(own, o.until - performance.now());
+      if (left <= 0) return problem(504, "timeout");
       // Only the interfaces the record imports; a withheld one answers its refusal inside the import.
       const listed = rec.declarations.imports;
       const has = (n: string) => Array.isArray(listed) && listed.includes(`rest-act:plugin/${n}`);
@@ -359,7 +366,7 @@ async function runVerb(
         expectedSha256: rec.artifactSha256 as string,
         fuel: lim.maxComputeUnits,
         memoryBytes: lim.maxMemoryBytes,
-        deadlineMs,
+        deadlineMs: left,
         imports: {
           ...(has("compose") ? { compose } : {}),
           ...(has("object") ? { object: objects.imports } : {}),

@@ -67,13 +67,15 @@ export type FakeWasm = ReturnType<typeof fakeWasm>;
 
 type WasmRigOpts = Omit<NonNullable<Parameters<typeof rig>[0]>, "runner"> & {
   wasm?: FakeWasm | null; // null: a runner without wasmVerbs
+  composes?: boolean; // a runner that advertises composition
 };
 export function wasmRig(o: WasmRigOpts = {}) {
-  const { wasm, ...rest } = o;
+  const { wasm, composes, ...rest } = o;
   const w = wasm === null ? undefined : (wasm ?? fakeWasm());
   const runner = Object.assign(stubRunner(), {
     preempts: true,
     httpFrames: true,
+    ...(composes ? { asyncImports: true } : {}),
     ...(w ? { wasmVerbs: w } : {}),
   });
   return { ...rig({ httpVerbs: {}, ...rest, runner }), wasm: w as FakeWasm };

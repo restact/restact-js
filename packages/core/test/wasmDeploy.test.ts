@@ -74,6 +74,7 @@ describe("component deploy: the order of refusals (ADR 0015 section 3)", () => {
     ["fuel=abc", "fuel=abc"],
     ["fuel=0", "fuel=0"],
     ["a lang that is not application/wasm", "lang=text/javascript"],
+    ["lang=application/javascript", "lang=application/javascript"],
     // A client names neither the hash nor the pin; the record's come from the envelope and the driver alone.
     ["a client-supplied artifactSha256", `artifactSha256=${"0".repeat(64)}`],
   ] as const) {
@@ -85,6 +86,23 @@ describe("component deploy: the order of refusals (ADR 0015 section 3)", () => {
       await touchedNothing(r);
     });
   }
+
+  it("answers an anonymous PUT .../code 401 with no compile", async () => {
+    const r = wasmRig();
+    await assertProblem(await putWasm(r, VERB, { as: null }), 401, "unauthorized");
+    assert.equal(r.wasm.compiles.length, 0);
+    await touchedNothing(r);
+  });
+
+  it("validates before resolving calls=: a refused component makes no VerbStore call", async () => {
+    const r = wasmRig({ composes: true, wasm: fakeWasm(() => refuse("disallowed-import")) });
+    await assertProblem(
+      await deployWasm(r, ROUTE, { query: "calls=animals/cats:meow" }),
+      403,
+      "disallowed-import",
+    );
+    await touchedNothing(r);
+  });
 
   it("answers a parameter 400 before the size 413", async () => {
     const r = wasmRig({ wasm: fakeWasm() });
@@ -436,6 +454,28 @@ describe("replacing a component", () => {
     const rc = await rec(r);
     assert.equal(rc?.artifactSha256, undefined);
     assert.equal(rc?.declarations.imports, undefined);
+  });
+
+  it("a component replacing an HTTP verb's code is 501 naming http and changes nothing", async () => {
+    const r = wasmRig();
+    assert.equal((await deploy(r, ROUTE, { as: "alice", query: "http=true" })).status, 201);
+    const b = await assertProblem(
+      await putWasm(r, VERB, { src: COMPONENT2 }),
+      501,
+      "unsupported-feature",
+    );
+    assert.match(String(b.detail), /http/);
+    assert.equal((await rec(r))?.lang, "text/javascript");
+    assert.equal(calls(r.artifacts, "put"), 0);
+  });
+
+  it("a script replacing a component drops its fuel and a memory limit below the heap", async () => {
+    const r = wasmRig();
+    await deployWasm(r, ROUTE, { query: "mem_mb=1&fuel=5" });
+    assert.equal((await putCode(r, VERB, { as: "alice", src: SRC })).status, 200);
+    const c = await caps(r);
+    assert.equal(c.maxComputeUnits, undefined);
+    assert.equal(c.maxMemoryBytes, 24 * MiB);
   });
 
   it("PUT .../policy keeps imports, hash and pin", async () => {

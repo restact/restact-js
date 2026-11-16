@@ -190,7 +190,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
 
-// JavaScript source only; no syntax check, as no runner is in the path of a deploy.
+// Script source gets no syntax check; a component is validated by the wasm driver before anything is stored.
 function languageOf(ctx: VerbsCtx, contentType: string | null): Response | string {
   const t = essence(contentType ?? "");
   // Without a driver to validate it, a component is never accepted unchecked.
@@ -247,13 +247,24 @@ function register(
 
 const withoutImports = (d: Rec["declarations"]) =>
   Object.fromEntries(Object.entries(d).filter(([k]) => k !== "imports"));
+// Script code over a component: the component's imports and compute limit go, and the memory limit is the heap's.
+function asScript(d: Rec["declarations"]): Rec["declarations"] {
+  const base = withoutImports(d);
+  const c = base.capabilities;
+  if (!c || typeof c !== "object" || Array.isArray(c)) return base;
+  const { maxComputeUnits: _fuel, maxMemoryBytes, ...rest } = c as Record<string, Json>;
+  return {
+    ...base,
+    capabilities: { ...rest, ...(maxMemoryBytes === undefined ? {} : { maxMemoryBytes: HEAP }) },
+  };
+}
 
 // The record a replacement writes: the existing owner, policy and declarations, unless overridden.
 const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   pattern: cur.pattern,
   name: cur.name,
   // The imports belong to the code they were checked for, as the artifact does.
-  declarations: over.code === undefined ? cur.declarations : withoutImports(cur.declarations),
+  declarations: over.code === undefined ? cur.declarations : asScript(cur.declarations),
   owner: cur.owner,
   ...(cur.policy ? { policy: cur.policy } : {}),
   lang: cur.lang,
@@ -498,6 +509,15 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
 
   const code = await readBytes(req, wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE));
   if (!wasm && code !== null && utf8(code) === undefined) return badSource();
+  // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
+  let built: Component | undefined;
+  if (wasm) {
+    if (code === null) return problem(413, "payload-too-large");
+    const v = await validated(ctx, code);
+    if (v instanceof Response) return v;
+    built = v;
+    decl.imports = v.imports;
+  }
   // Source over the cap is refused 413 at the write, so its edges are not resolved.
   if (edges.size && code !== null) {
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
@@ -528,14 +548,6 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       });
     }
     decl.callGraph = graph;
-  }
-  let built: Component | undefined;
-  if (wasm) {
-    if (code === null) return problem(413, "payload-too-large");
-    const v = await validated(ctx, code);
-    if (v instanceof Response) return v;
-    built = v;
-    decl.imports = v.imports;
   }
   return register(ctx, route.pattern, route.name, (cur) => {
     let policy: ObjectPolicy | undefined;
@@ -637,6 +649,15 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
       if (code === null) return problem(413, "payload-too-large");
+      // A component cannot serve an HTTP verb (ruling E), so it never replaces one's code.
+      if (built && cur && isHttpVerb(cur)) {
+        return bad(
+          "http",
+          "a component cannot replace the code of an http verb",
+          501,
+          "unsupported-feature",
+        );
+      }
       const wasmOver: Partial<Rec> = built
         ? { artifactSha256: built.artifactSha256, runnerPin: built.runnerPin }
         : {};

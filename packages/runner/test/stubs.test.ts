@@ -210,3 +210,25 @@ test("DEL, C1 controls and U+2028/U+2029 are \\u-escaped; the line stays ASCII b
   assert.equal(logs[0]?.line, '"~a\\u007f\\u0080\\u009b[31m\\u009f\\u2028\\u2029\u00a0\u00e9"');
   assert.equal(JSON.parse(logs[0]?.line ?? ""), raw);
 });
+
+// H14 (ADR 0015 section 2): the compiler build's stderr is captured, first 4 KiB, and a write never fails.
+type Capturing = ReturnType<typeof createWasiStubs> & { captured?(): Uint8Array };
+const capturing = () => createWasiStubs({ capture: true } as never) as Capturing;
+
+test("capture keeps the first 4 KiB of stderr and a write past it does not throw", () => {
+  const s = capturing();
+  assert.equal(typeof s.captured, "function", "createWasiStubs({capture}) must return captured()");
+  const err = stderr(s);
+  err.blockingWriteAndFlush(enc("a".repeat(3000)));
+  err.write(enc("b".repeat(3000)));
+  err.blockingWriteAndFlush(enc("c".repeat(70_000)));
+  assert.equal(new TextDecoder().decode(s.captured?.()), "a".repeat(3000) + "b".repeat(1096));
+});
+
+test("capture takes stderr only, and works with no onLog", () => {
+  const s = capturing();
+  iface(s, "wasi:cli/stdout").getStdout().blockingWriteAndFlush(enc("out"));
+  assert.equal(s.captured?.().length, 0);
+  stderr(s).blockingWriteAndFlush(enc("err"));
+  assert.equal(new TextDecoder().decode(s.captured?.()), "err");
+});

@@ -28,7 +28,8 @@ const manifest = JSON.parse(
   readFileSync(new URL("../vendor/wasm-runner/wasm-runner.json", import.meta.url), "utf8"),
 );
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
-const HASH = "ab".repeat(32);
+// Distinct bytes, so a byte-order or position bug in the hex parse or render fails.
+const HASH = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0")).join("");
 
 test("constants equal the vendored manifest", () => {
   assert.equal(FRAME_RUN, manifest.frame.mode_run);
@@ -54,8 +55,12 @@ test("constants equal the vendored manifest", () => {
   assert.deepEqual(VALIDATE_TRAP.recompile, t.recompile);
 });
 
+test("frames start with the manifest magic", () => {
+  assert.deepEqual([...encodeValidate(new Uint8Array(), 0).subarray(0, 2)], manifest.frame.magic);
+});
+
 test("encodeValidate is RA 02, u32le length, the component, no input", () => {
-  const f = encodeValidate(Uint8Array.of(1, 2, 3));
+  const f = encodeValidate(Uint8Array.of(1, 2, 3), MAX_COMPONENT_BYTES);
   assert.equal(hex(f), `524102${"03000000"}${"010203"}`);
 });
 
@@ -148,6 +153,18 @@ test("decodeEnvelope reads hash, imports in order (duplicates kept) and artifact
   assert.equal(e.hash, HASH);
   assert.deepEqual(e.imports, [a, b, a]);
   assert.deepEqual([...e.artifact], [9, 8, 7]);
+});
+
+test("decodeEnvelope keeps a leading BOM in a name and reads from a subarray view", () => {
+  const n = "\ufeffa:b/c@1";
+  const e = env([1], HASH, u32(1), name(n), [5]);
+  assert.deepEqual(decodeEnvelope(e).imports, [n]);
+  const padded = new Uint8Array(e.length + 3);
+  padded.set(e, 3);
+  const d = decodeEnvelope(padded.subarray(3));
+  assert.equal(d.hash, HASH);
+  assert.deepEqual(d.imports, [n]);
+  assert.deepEqual([...d.artifact], [5]);
 });
 
 test("decodeEnvelope reads a zero-import envelope and a multibyte name", () => {

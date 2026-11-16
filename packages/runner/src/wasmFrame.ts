@@ -46,10 +46,7 @@ function frame(mode: number, script: Uint8Array, input: Uint8Array): Uint8Array<
   return f;
 }
 
-export function encodeValidate(
-  component: Uint8Array,
-  maxBytes: number = MAX_COMPONENT_BYTES,
-): Uint8Array<ArrayBuffer> {
+export function encodeValidate(component: Uint8Array, maxBytes: number): Uint8Array<ArrayBuffer> {
   if (component.length > maxBytes) throw new PayloadTooLargeError("component exceeds the cap");
   return frame(FRAME_VALIDATE, component, new Uint8Array());
 }
@@ -68,8 +65,6 @@ export function encodeRun(o: {
   if (!Number.isInteger(o.memory) || o.memory < MIN_MEMORY || o.memory > MAX_MEMORY)
     throw new RangeError("memory out of range");
   if (input.length > MAX_INPUT_BYTES) throw new PayloadTooLargeError("input exceeds the input cap");
-  if (o.artifact.length > MAX_COMPONENT_BYTES)
-    throw new PayloadTooLargeError("artifact exceeds the component cap");
   const script = new Uint8Array(HEADER_LEN + o.artifact.length);
   script[0] = HEADER_VERSION;
   for (let i = 0; i < 32; i++) script[4 + i] = Number.parseInt(o.hash.slice(i * 2, i * 2 + 2), 16);
@@ -91,7 +86,7 @@ export function decodeEnvelope(buf: Uint8Array): {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.length);
   const hash = Array.from(buf.subarray(1, 33), (b) => b.toString(16).padStart(2, "0")).join("");
   const count = dv.getUint32(33, true);
-  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const imports: string[] = [];
   let p = 37;
   for (let i = 0; i < count; i++) {

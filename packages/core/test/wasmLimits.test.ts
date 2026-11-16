@@ -1,0 +1,149 @@
+// A component's limits (#27, ADR 0015 section 5): the header the core builds, what discovery shows, and the real
+// drivers ending a loop, a heap bomb, a trap and a forged code. Runaway verbs are checked for the structured error
+// and for the host answering afterwards, on the pool and in process.
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { makeRunner } from "../../runner/test/invoke-helpers.ts";
+import { makePool } from "../../runner/test/pool-helpers.ts";
+import { rig as plainRig, type Rig } from "./dataPlane.helpers.ts";
+import { deploy, entryFor, member, ROUTE } from "./deploy.helpers.ts";
+import { assertProblem } from "./helpers.ts";
+import { ENV_SHA, fakeWasm, fixture, MiB, wasmRig } from "./wasm.helpers.ts";
+
+const enc = (s: string) => new TextEncoder().encode(s);
+const dec = (b: Uint8Array) => new TextDecoder().decode(b);
+const send = (r: Rig, body: string | Uint8Array = "hi", headers: Record<string, string> = {}) =>
+  r.call("POST", `/${ROUTE}`, { as: "alice", body, headers });
+async function deployed(r: Rig, query: string, src: Uint8Array) {
+  const res = await deploy(r, ROUTE, { as: "alice", ct: "application/wasm", src, query });
+  assert.equal(res.status, 201, await res.clone().text());
+}
+
+// The two drivers' shapes: the pool preempts and has the 512 MiB header ceiling; in process neither holds.
+const DRIVERS = {
+  pool: { preempts: true, ceiling: 512 * MiB },
+  "in process": { preempts: false, ceiling: 32 * MiB },
+} as const;
+type Driver = keyof typeof DRIVERS;
+const FUEL_MAX = 1e11;
+
+// driver, deploy query, then the memory and fuel the frame gets.
+const cases: [Driver, string, number, number][] = [
+  ["pool", "", 32 * MiB, FUEL_MAX],
+  ["pool", "mem_mb=64", 64 * MiB, FUEL_MAX],
+  ["pool", "mem_mb=1000", 512 * MiB, FUEL_MAX], // stored clamped to the header's 512 MiB
+  ["pool", "fuel=12345", 32 * MiB, 12345],
+  ["pool", "fuel=999999999999", 32 * MiB, FUEL_MAX], // stored clamped to the header's maximum
+  ["pool", "wall_ms=500", 32 * MiB, FUEL_MAX], // a preempting driver's deadline ends a long run, not the fuel
+  ["in process", "", 32 * MiB, 2e8],
+  ["in process", "mem_mb=64", 32 * MiB, 2e8], // the driver's ceiling, so one record means one thing everywhere
+  ["in process", "fuel=1000", 32 * MiB, 1000],
+  ["in process", "fuel=1000000000", 32 * MiB, 2e8],
+  ["in process", "wall_ms=5000", 32 * MiB, 5e8],
+  ["in process", "wall_ms=500", 32 * MiB, 5e7],
+  ["in process", "wall_ms=5000&fuel=100000000000", 32 * MiB, 5e8],
+  ["in process", "wall_ms=60000", 32 * MiB, 3e9], // the wall limit is clamped to 30 s first
+];
+
+function limitRig(d: Driver) {
+  const w = fakeWasm();
+  w.maxMemoryBytes = DRIVERS[d].ceiling;
+  return wasmRig({ wasm: w, preempts: DRIVERS[d].preempts });
+}
+
+describe("a component's header (ADR 0015 sections 4 step 5 and 5)", () => {
+  for (const [d, query, mem, fuel] of cases) {
+    it(`${d} ${query || "with no limits"}: memory ${mem / MiB} MiB, fuel ${fuel}`, async () => {
+      const r = limitRig(d);
+      await deployed(r, query, new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 2, 3, 4]));
+      assert.equal((await send(r)).status, 200);
+      assert.equal(r.wasm.invokes.length, 1, "the driver ran it");
+      const o = r.wasm.invokes[0]?.opts;
+      assert.equal(o?.expectedSha256, ENV_SHA, "the record's hash, not the component's own");
+      assert.equal(o?.memoryBytes, mem);
+      assert.equal(o?.fuel, fuel);
+      assert.ok((o?.deadlineMs ?? 0) > 0 && (o?.deadlineMs ?? 0) <= 30_000);
+    });
+
+    it(`${d} ${query || "with no limits"}: discovery shows the same memory and fuel`, async () => {
+      const r = limitRig(d);
+      await deployed(r, query, new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 2, 3, 4]));
+      const c = member(await entryFor(r, ROUTE, "alice"), "capabilities") as Record<
+        string,
+        unknown
+      >;
+      assert.equal(c.maxMemoryBytes, mem);
+      assert.equal(c.maxComputeUnits, fuel);
+    });
+  }
+
+  it("nothing in the request reaches the header", async () => {
+    const r = limitRig("in process");
+    await deployed(r, "fuel=1000&mem_mb=8", new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 2, 3, 4]));
+    const res = await r.call("POST", `/${ROUTE}?fuel=99999&mem_mb=999&wall_ms=1`, {
+      as: "alice",
+      body: "hi",
+      headers: {
+        "x-restact-fuel": "99999",
+        "x-restact-memory": "999999999",
+        "x-sha256": "00".repeat(32),
+      },
+    });
+    assert.equal(res.status, 200, await res.clone().text());
+    const o = r.wasm.invokes[0]?.opts;
+    assert.equal(r.wasm.invokes.length, 1);
+    assert.equal(o?.fuel, 1000);
+    assert.equal(o?.memoryBytes, 8 * MiB);
+    assert.equal(o?.expectedSha256, ENV_SHA);
+  });
+});
+
+// One probe deploy per driver, sized so each runaway ends quickly: the loop on a 1 s wall limit and the heap bomb on
+// an 8 MiB cap.
+const probe = (...n: number[]) => Uint8Array.from(n);
+function runaway(name: Driver, make: () => Promise<unknown>) {
+  describe(`runaway components on the real ${name} driver`, { timeout: 90_000 }, () => {
+    let r: Rig;
+    let runner: { close?: () => unknown };
+    before(async () => {
+      runner = (await make()) as typeof runner;
+      r = plainRig({ runner: runner as never });
+      await deployed(r, "wall_ms=1000&mem_mb=8", fixture("probe"));
+    });
+    after(() => runner.close?.());
+    const alive = async () => {
+      const ok = await send(r, probe(0, ...enc("up")));
+      assert.equal(ok.status, 200, await ok.clone().text());
+      assert.equal(
+        dec(new Uint8Array(await ok.arrayBuffer())),
+        "up",
+        "the host answers afterwards",
+      );
+    };
+
+    // Preemption ends the loop at the deadline on the pool; in process only the fuel can.
+    const [status, code] = name === "pool" ? [504, "timeout"] : [429, "cpu-budget"];
+    it(`a loop is ${status} ${code} and the host stays responsive`, async () => {
+      const t0 = performance.now();
+      await assertProblem(await send(r, probe(1)), status, code);
+      assert.ok(performance.now() - t0 < 10_000, "ended near its limit");
+      await alive();
+    });
+
+    it("growing memory past the cap is 507 memory-limit and the host stays responsive", async () => {
+      await assertProblem(await send(r, probe(2)), 507, "memory-limit");
+      await alive();
+    });
+
+    it("a trap is 500 trap", async () => {
+      await assertProblem(await send(r, probe(3)), 500, "trap");
+      await alive();
+    });
+
+    it("a verb returning the runner's own code cpu-budget is its own 422 invalid-input", async () => {
+      await assertProblem(await send(r, probe(4)), 422, "invalid-input");
+    });
+  });
+}
+runaway("pool", () => makePool());
+runaway("in process", () => makeRunner());

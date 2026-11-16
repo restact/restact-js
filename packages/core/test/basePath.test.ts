@@ -13,6 +13,7 @@ function mounted(basePath: string) {
     basePath,
     objects: m.objects,
     verbs: m.verbs,
+    artifacts: m.artifacts,
     principal: fakeProvider(() => ({ principal: alice })),
   });
   const call = (method: string, path: string, init: RequestInit = {}) =>

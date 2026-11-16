@@ -211,13 +211,13 @@ change an authorization decision. A caller gains nothing beyond its own authorit
   them. The core sets both on every such response.
 - Behind a proxy that removes the prefix, the request path no longer carries the base the core writes into
   links. One `basePath` option cannot describe both, so that deployment is not served; #37 tracks it.
-- Host middleware can replace the headers the core sets on verb output (§security "Verb output on the server's
-  origin"). Express runs earlier middleware first, and the adapter replaces a same-named field it set; middleware that
-  hooks `writeHead` (`on-headers`) runs after the adapter and is not covered. Hono runs a middleware's code after
-  `await next()` once the handler has answered, and `secureHeaders` with a `contentSecurityPolicy` overwrites the
-  core's policy by default (hono 4.13.16 to 4.13.19). The adapter cannot act after that, so the Hono README tells the
-  host to keep header middleware off the mount, or to pass `overwrite: false` from 4.13.19 (honojs/hono#5634)
-  (Nathan, 2026-11-16, #26).
+- Host middleware can replace the headers the core sets on verb output (§security "Verb output on the server's origin").
+  Express runs earlier middleware first, and the adapter replaces a same-named field it set; middleware that hooks
+  `writeHead` (`on-headers`) runs after the adapter and is not covered. Hono runs a middleware's code after
+  `await next()` once the handler has answered, and `secureHeaders` with a `contentSecurityPolicy` overwrites the core's
+  policy by default (hono 4.13.16, 4.13.18 and 4.13.19). The adapter cannot act after that, so the Hono README tells the
+  host to keep header middleware off the mount, or to pass `overwrite: false` from 4.13.19 (honojs/hono#5634; #156 adds
+  its test) (Nathan, 2026-11-16, #26).
 - Deno 2.9.7 and 2.9.8 serve an HTTP/1.1 request without `Host` as `http://localhost:<port>`, which the default `hosts`
   accept (#56, Nathan, 2026-11-13). The core's Deno smoke pins it (#95). A `hosts` list without the loopback names refuses it `403`.
 

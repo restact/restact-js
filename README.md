@@ -56,8 +56,8 @@ What is not there yet:
   is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
   see [ADR 0010](docs/decisions/0010-composition.md).
 - The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132), and an HTTP verb cannot write
-  objects (#130). In process, the object imports need a `sync` store, and the `object-*` tokens a `sync` verb store as
-  well. See [ADR 0013](docs/decisions/0013-object-imports.md).
+  objects (#130). In process, the object imports need a `sync` store, and `shape`, `shapeAt` and the `object-*` tokens a
+  `sync` verb store as well. See [ADR 0013](docs/decisions/0013-object-imports.md).
 - Serving behind a proxy that strips the base path (#37).
 
 Design records are in [docs/decisions](docs/decisions/README.md).

@@ -67,3 +67,39 @@ test("a closed runner refuses a run as unavailable", async () => {
   assert.ok(!o.ok);
   assert.equal(o.error.code, "unavailable");
 });
+
+// A fake host whose wire() throws: it proves the spent-deadline refusal comes before any instance is wired,
+// and (counting calls) that every RUN wires its own instance (H4).
+test("a spent deadline refuses before wiring; every run wires a fresh instance", async () => {
+  const c = counting();
+  const r = await make(c.wasm);
+  const e = await wasmVerbsOf(r).compile(fixture("probe"), { recompile: false });
+  assert.ok(e.ok);
+  let wired = 0;
+  const host = {
+    wire() {
+      wired++;
+      throw new Error("stop");
+    },
+    runOn() {
+      throw new Error("unreachable");
+    },
+  };
+  const { createWasmVerbs } = await import("../src/wasm.ts");
+  const v = createWasmVerbs(c.wasm as never, () => false, undefined, host as never);
+  const call = (deadlineMs: number) =>
+    v.invoke(e.value.artifact, new Uint8Array(), {
+      expectedSha256: e.value.artifactSha256,
+      fuel: 1_000_000,
+      memoryBytes: 1 << 25,
+      deadlineMs,
+    });
+  const spent = await call(0);
+  assert.ok(!spent.ok);
+  assert.equal(spent.error.code, "timeout");
+  assert.equal(wired, 0);
+  await call(20_000);
+  await call(20_000);
+  assert.equal(wired, 2);
+  await r.close();
+});

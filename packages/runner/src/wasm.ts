@@ -3,7 +3,6 @@
 import { pin, wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { instantiate } from "../gen/wasm_compiler/wasm_compiler.js";
 import { instantiate as instantiateRunner } from "../gen/wasm_runner/wasm_runner.js";
-import { PayloadTooLargeError } from "./frame.ts";
 import {
   compileModules,
   loadFailure,
@@ -14,6 +13,7 @@ import {
 import {
   type CallOptions,
   checkCallOptions,
+  frameFailure,
   isU8,
   type Outcome,
   type RunnerError,
@@ -30,7 +30,11 @@ import {
 
 export type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Array };
 // RUN carries only what the header holds (H11): the hash the compile recorded, the fuel and the memory cap.
-export type WasmCall = CallOptions & { expectedSha256: string; fuel: number; memoryBytes: number };
+export type WasmCall = Omit<CallOptions, "http"> & {
+  expectedSha256: string;
+  fuel: number;
+  memoryBytes: number;
+};
 export type WasmVerbs = {
   readonly pin: string; // sha256 of the pair's SHA256SUMS
   readonly maxComponentBytes: number; // refused before VALIDATE
@@ -135,9 +139,7 @@ export function createWasmVerbs(
         try {
           frame = encodeRun({ hash: expectedSha256, fuel, memory: memoryBytes, artifact, input });
         } catch (e) {
-          return e instanceof PayloadTooLargeError
-            ? fail("payload-too-large", e.message)
-            : fail("host-error", "the request could not be framed");
+          return frameFailure(e);
         }
         if (!host) return fail("unavailable", "this host cannot run wasm verbs");
         if (!runtime.present()) return fail("unavailable", "this host has no wasm runner");
@@ -182,9 +184,7 @@ export function createWasmVerbs(
       try {
         frame = encodeValidate(component, maxComponentBytes);
       } catch (e) {
-        return e instanceof PayloadTooLargeError
-          ? fail("payload-too-large", e.message)
-          : fail("host-error", "the request could not be framed");
+        return frameFailure(e);
       }
       // A Worker that bundles only the js runner's modules has no compiler: scripts keep working and a
       // deploy is refused as unavailable (ADR 0015 section 8).

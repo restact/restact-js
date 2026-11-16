@@ -255,3 +255,25 @@ test("wasi:random/random serves a u64", () => {
   const r = iface(stubs().s, "wasi:random/random") as unknown as { getRandomU64(): bigint };
   assert.equal(typeof r.getRandomU64(), "bigint");
 });
+
+test("a random call after the deadline throws, as the clock and log stubs do", () => {
+  const spent = createWasiStubs({
+    deadline: () => {
+      throw new Error("deadline");
+    },
+  });
+  for (const [name, fn, arg] of [
+    ["wasi:random/random", "getRandomBytes", [16n]],
+    ["wasi:random/random", "getRandomU64", []],
+    ["wasi:random/insecure", "getInsecureRandomBytes", [16n]],
+    ["wasi:random/insecure", "getInsecureRandomU64", []],
+  ] as const)
+    assert.throws(
+      () =>
+        (iface(spent, name) as unknown as Record<string, (...a: unknown[]) => unknown>)[fn]?.(
+          ...arg,
+        ),
+      /deadline/,
+      `${name}.${fn}`,
+    );
+});

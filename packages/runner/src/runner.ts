@@ -114,6 +114,8 @@ const RESULT_TYPED = new Set([
   "object.setAtIf",
   "object.remove",
   "object.removeAt",
+  "object.setBytes",
+  "object.setBytesAt",
   "request.header",
   "response.setContentType",
   "response.setHeader",
@@ -271,6 +273,12 @@ export const failed = (code: string, message: string): { ok: false; error: Runne
   error: { code, message, minted: true },
 });
 
+// What a framing throw means to the caller; shared by the js and wasm paths.
+export const frameFailure = (e: unknown) =>
+  e instanceof PayloadTooLargeError
+    ? failed("payload-too-large", e.message)
+    : failed("host-error", "the request could not be framed");
+
 const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error;
 
 export function createRunner(
@@ -384,8 +392,7 @@ export function createRunner(
     try {
       return { bytes: frame() };
     } catch (e) {
-      if (e instanceof PayloadTooLargeError) return failed("payload-too-large", e.message);
-      return failed("host-error", "the request could not be framed");
+      return frameFailure(e);
     }
   };
 
@@ -487,6 +494,8 @@ export function createRunner(
         return runOn(spareInst, framed.bytes, p.imports, p.deadlineAt, p.sink);
       } catch (e) {
         if (e instanceof RunnerNotReadyError) throw e;
+        // The overflow can land again while mapping the first one to an outcome.
+        if (isOverflow(e)) return failed("memory-limit", "call stack exhausted");
         return failed("host-error", "the host failed during the call");
       }
     },

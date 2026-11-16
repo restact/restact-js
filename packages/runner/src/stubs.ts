@@ -72,12 +72,6 @@ class TerminalInput {}
 class TerminalOutput {}
 
 const MAX_RANDOM_BYTES = 65536n;
-const randomBytes = (len: bigint) => {
-  if (len > MAX_RANDOM_BYTES) throw new RangeError("random request over 64 KiB");
-  // getRandomValues takes 64 KiB at most per call, which is the cap.
-  return crypto.getRandomValues(new Uint8Array(Number(len)));
-};
-const randomU64 = () => crypto.getRandomValues(new BigUint64Array(1))[0] as bigint;
 
 // `deadline` throws when the invocation's time is spent; it runs in the clock stubs because a verb that only
 // reads the clock costs host time the runner's tick cap does not count.
@@ -90,6 +84,17 @@ export function createWasiStubs(
   } = {},
 ) {
   const tick = () => opts.deadline?.();
+  // A `for(;;) getRandomBytes(64 KiB)` loop spends host time the tick cap does not count, so each call ticks.
+  const randomBytes = (len: bigint) => {
+    tick();
+    if (len > MAX_RANDOM_BYTES) throw new RangeError("random request over 64 KiB");
+    // getRandomValues takes 64 KiB at most per call, which is the cap.
+    return crypto.getRandomValues(new Uint8Array(Number(len)));
+  };
+  const randomU64 = () => {
+    tick();
+    return crypto.getRandomValues(new BigUint64Array(1))[0] as bigint;
+  };
   let lines = 0;
   let pending = "";
   let pendingBytes = 0;

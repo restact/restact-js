@@ -131,6 +131,10 @@ export type CoreOptions<H = unknown> = {
   log?: VerbLog;
   // Cap in bytes on one object's data, a verb's code or a policy body (the request body); larger is 413. Default 1 MiB.
   maxObjectBytes?: number;
+  // Cap in UTF-8 bytes on an object path or verb pattern, measured without its leading slash; longer is 400.
+  // Default 1024, restactd's cap. A verb name is capped at 256 bytes, not configurable. Raising this past what a
+  // store can index makes longer keys a store failure (503).
+  maxPathBytes?: number;
   // Most child keys one `shape` call examines. Default 1000.
   maxShapeChildren?: number;
   // Secret for object ETags (HMAC key; a string is its UTF-8 bytes). Instances sharing a store must share it.

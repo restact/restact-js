@@ -204,6 +204,15 @@ on the Node pool (`createPool`), or make the verb store read-only.
 `maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
 `createCore` throws a `TypeError` unless it is a positive integer.
 
+`maxPathBytes` (default 1024) caps an object path or a verb pattern in UTF-8 bytes, measured without its leading
+slash; longer is `400` (`invalid-input`, detail `path is longer than <n> bytes`, never the path), answered before
+authentication and before any store call. The default is restactd's cap, so a path valid on one is valid on the other.
+At the default a store sees object keys of at most 1025 bytes and patterns of at most 1024. A verb name is capped at
+256 bytes, fixed. A verb that names an over-long path through the object import gets the import's malformed-path
+answer, and `core.invoke` returns `{ ok: false, status: 400, code: "invalid-input" }`. `createCore` throws a
+`TypeError` unless the option is a positive integer. A host that raises it past what its store can index gets `503`
+for the longer keys.
+
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.
 
@@ -527,7 +536,8 @@ artifactStoreContract({ describe, it }, "my artifacts", () => myArtifactStore())
 ```
 
 `make` returns a fresh, empty store on each call. This repository runs the suites under `node:test`; vitest has the same
-`describe` and `it` shape. A store may return any `Uint8Array` for an artifact, a Node `Buffer` included. The subpath imports `node:assert`, so the runtime must provide it; the main entry does not.
+`describe` and `it` shape. A store may return any `Uint8Array` for an artifact, a Node `Buffer` included. The subpath
+imports `node:assert`, so the runtime must provide it; the main entry does not.
 The race cases prove atomicity only when the store's calls can interleave. A store with real concurrency must run
 them against a real server or over several connections, because a single in-process connection serializes the calls
 and passes them whether or not the store is atomic.

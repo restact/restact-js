@@ -5,11 +5,24 @@ export type ObjectRoute =
   // `pattern` has no leading slash; `prop` is the one /name after the verb, `extra` any segment after that.
   | { kind: "verb"; pattern: string; name: string; prop?: string; extra: boolean }
   | { kind: "second-verb" }
-  | { kind: "invalid" };
+  | { kind: "invalid" }
+  // `detail` names the cap, never the path.
+  | { kind: "too-long"; detail: string };
+
+// The verb name cap is fixed: a verb's index entry holds its name and pattern together.
+export const MAX_NAME_BYTES = 256;
+
+// A string over `max` code units is over it in bytes (a unit is at least one byte), and one of at most max/3
+// units is under it (at most three), so only the span between needs the encoder and a hostile path costs no copy.
+export const overBytes = (s: string, max: number) =>
+  s.length > max || (s.length * 3 > max && new TextEncoder().encode(s).length > max);
+
+const pathDetail = (max: number) => `path is longer than ${max} bytes`;
+const nameDetail = `verb name is longer than ${MAX_NAME_BYTES} bytes`;
 
 // `rest` is the URL pathname after `<base>/v1`, still percent-encoded. §grammar lets a server decode first
 // and then split, which is what catches `a%2F..%2Fb`, `%40x` and `..:verb`, all verbatim in the raw target.
-export function parseObjectPath(rest: string): ObjectRoute {
+export function parseObjectPath(rest: string, max: number): ObjectRoute {
   let decoded: string;
   try {
     decoded = decodeURIComponent(rest);
@@ -29,7 +42,12 @@ export function parseObjectPath(rest: string): ObjectRoute {
       else second = true;
     }
   }
-  if (at < 0) return { kind: "object", path: `/${segs.join("/")}` };
+  if (at < 0) {
+    const path = segs.join("/");
+    return overBytes(path, max)
+      ? { kind: "too-long", detail: pathDetail(max) }
+      : { kind: "object", path: `/${path}` };
+  }
   if (second) return { kind: "second-verb" };
   const seg = segs[at] as string;
   const c = seg.indexOf(":");
@@ -37,10 +55,14 @@ export function parseObjectPath(rest: string): ObjectRoute {
   // An empty name binds the verb to the preceding object (l.526-528).
   const pattern = own === "" ? segs.slice(0, at) : [...segs.slice(0, at), own];
   const prop = segs[at + 1];
+  const joined = pattern.join("/");
+  const name = seg.slice(c + 1);
+  if (overBytes(joined, max)) return { kind: "too-long", detail: pathDetail(max) };
+  if (overBytes(name, MAX_NAME_BYTES)) return { kind: "too-long", detail: nameDetail };
   return {
     kind: "verb",
-    pattern: pattern.join("/"),
-    name: seg.slice(c + 1),
+    pattern: joined,
+    name,
     ...(prop === undefined ? {} : { prop }),
     extra: segs.length > at + 2,
   };
@@ -50,7 +72,11 @@ const NAME = /^[a-z][A-Za-z0-9]*$/;
 // Accessor and lifecycle-hook names (§grammar). The core serves neither, so no verb may take one.
 const RESERVED = /^(?:get|list|set|create|update|delete|on[A-Z].*)$/;
 
-export function parseRoute(raw: string): { pattern: string; name: string } | undefined {
+// `tooLong` carries the 400 detail for a route whose grammar is otherwise fine.
+export function parseRoute(
+  raw: string,
+  max: number,
+): { pattern: string; name: string } | { tooLong: string } | undefined {
   const route = raw.replace(/^\//, "");
   const i = route.lastIndexOf(":");
   if (i < 0) return undefined;
@@ -60,6 +86,8 @@ export function parseRoute(raw: string): { pattern: string; name: string } | und
     pattern = pattern.slice(0, -1);
   }
   const name = route.slice(i + 1);
+  if (overBytes(pattern, max)) return { tooLong: pathDetail(max) };
+  if (overBytes(name, MAX_NAME_BYTES)) return { tooLong: nameDetail };
   if (!NAME.test(name) || RESERVED.test(name)) return undefined;
   for (const seg of pattern === "" ? [] : pattern.split("/")) {
     // Only the literal {id} is a wildcard.
@@ -72,9 +100,12 @@ export function parseRoute(raw: string): { pattern: string; name: string } | und
 }
 
 // A route as a call names it: a concrete object path, so never the literal `{id}` (draft l.542-543).
-export function concreteRoute(raw: string): { pattern: string; name: string } | undefined {
-  const r = parseRoute(raw);
-  return r && !r.pattern.split("/").includes("{id}") ? r : undefined;
+export function concreteRoute(
+  raw: string,
+  max: number,
+): { pattern: string; name: string } | undefined {
+  const r = parseRoute(raw, max);
+  return r && "pattern" in r && !r.pattern.split("/").includes("{id}") ? r : undefined;
 }
 
 // One spelling of a route as text, shared by deploy edges, run-time edge checks and the cycle check.

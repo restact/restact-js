@@ -240,7 +240,8 @@ describe("children (section 2)", () => {
   });
 
   it("shapeAt of a 100000-segment path resolves the verbs without scanning every header per segment", async () => {
-    const r = objectRig();
+    // The path is 200 KB, so the default cap would refuse it before the walk this test times.
+    const r = objectRig({ maxPathBytes: 1_000_000 });
     await put(r, ":root");
     await put(r, "a:x");
     await put(r, "a/{id}:y");

@@ -146,7 +146,8 @@ checked the same way, so a config that cannot verify an algorithm it lists fails
 timeout, a network error, a non-200 response or an invalid key set is `503`; an unknown `kid` is `401`. No
 `Authorization` field is the anonymous principal. Any field it cannot verify is a `401`: another scheme, an empty or
 malformed token, a repeated field, a failed signature, an expired token, or an `aud` that contains `restact-delegated`
-(which is also refused as the provider's own `audience`).
+(which is also refused as the provider's own `audience`). To run without an identity provider, the repository
+[README](../../README.md) generates an HS256 key at start and signs its own token.
 
 Identity providers name roles, groups and scopes differently, and `claims` maps them. This accepts a Keycloak token
 (`realm_access.roles`), with scopes from the default `scope` string:

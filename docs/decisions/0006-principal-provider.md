@@ -211,6 +211,10 @@ design: the host is the identity chain, and neither verbs nor callers can reach 
 - A token with claims of the wrong form answered `500`: it would call a caller's token a fault of the server.
 - Only string claims matchable by `claim:`: `claim:email_verified=true` could never match the boolean an
   OpenID provider sends.
+- A development provider that maps fixed bearer strings to principals (#103, Nathan, 2026-11-17): it would be a
+  second, weaker way to authenticate that a deployment could ship by mistake. The README example instead
+  generates an HS256 key at start, gives it to `bearerProvider` and prints a token it signed, so local use runs
+  the production code path and the token stops working when the process ends.
 
 ## Consequences
 

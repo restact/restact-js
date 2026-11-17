@@ -132,9 +132,9 @@ trusted.
 - Syntax: when the runner has `validate`, a deploy of JavaScript parses the source after every `400`, `415`, `501` and
   `invalid-call-graph` refusal and before the write, and skips it for source over the cap (`413` at the write). With
   `calls=` the parse runs after the store listing that resolves edge kinds; that listing is not path-specific, so ADR
-  0005's "before any store call" purpose still holds. A `syntax-error` is `422` `invalid-source` (draft l.1905;
-  restactd's `syntax-error` is not a registered code), and its detail is the runner's message, which names the line and
-  column where the parser reports one. A `memory-limit` outcome means the source nests deeper than the parser's stack
+  0005's "before any store call" purpose still holds. The runner's `syntax-error` is `422` `invalid-source` (draft
+  l.1905), as restactd answers it, and its detail is the runner's message, which names the line and column where the
+  parser reports one. A `memory-limit` outcome means the source nests deeper than the parser's stack
   holds (about 500 levels in process and 3000 in a pool worker, a bound that moves with the engine and its JIT tier), so
   the source has to change: it is `422` `invalid-source` with the fixed detail
   "the runtime ran out of memory parsing the source". Every other outcome of `validate`, a throw or rejection included,

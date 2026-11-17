@@ -45,7 +45,9 @@ export type VerbRecord = VerbHeader & {
 export interface VerbStore {
   readonly sync?: true;
   readonly atomicConditional: boolean;
-  list(verb?: string): MaybePromise<VerbHeader[]>;
+  // A store may return everything in one page. `next` is set while more remain, and a page is never empty while it is.
+  // `cursor` is opaque: pass back the `next` a call returned, unchanged, and only with the `verb` it came from.
+  list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>;
   get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
   put?(rec: Omit<VerbRecord, "version">, ifVersion: string | null): MaybePromise<string | false>;
   delete?(pattern: string, verb: string, ifVersion: string): MaybePromise<boolean>;

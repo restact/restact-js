@@ -28,6 +28,7 @@ import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
 import type { InvokeResult, Principal, VerbHeader, VerbLog, VerbRecord } from "./types.ts";
+import { allHeaders } from "./verbList.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
@@ -79,7 +80,7 @@ export async function resolve(
 ): Promise<VerbRecord | undefined | Response> {
   let heads: VerbHeader[];
   try {
-    heads = await ctx.verbs.list(name);
+    heads = await allHeaders(ctx.verbs, name);
   } catch {
     return unavailable();
   }

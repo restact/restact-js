@@ -51,7 +51,7 @@ type Stored = Access & { members: Record<string, Json> };
 interface VerbStore {
   readonly sync?: true;
   readonly atomicConditional: boolean; // as on ObjectStore
-  list(verb?: string): MaybePromise<VerbHeader[]>; // pattern, name, declarations, owner, policy, version
+  list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>; // headers: pattern, name, declarations, owner, policy, version
   get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
   put?(
     rec: Omit<VerbRecord, "version">,
@@ -145,6 +145,11 @@ The verb registry:
   discovery per caller (§discovery "Per-caller listing"). It is never mounted: resolution compares every
   definition on the ancestor chain, which mounts would split, and the replacement rule (§deployment
   "Replacement", §security "Verb seizure") needs one place where a registration is authorized.
+- `list` returns a `Page`, as `children` does, and the core reads every page. A cursor is opaque: it is passed back
+  unchanged and only with the `verb` argument it came from. A store may return everything in one page, as
+  `memoryStore` does. `next` is set while more remain, and a page is never empty while it is. A database store
+  serves `list(name)` from an index on the verb name, so resolution reads only the headers of one name.
+  Discovery reads every header because the per-caller filter needs each header's policy (Nathan, 2026-11-17).
 - A registration is a write to the definition at one path pattern and verb name, through `POST /v1/modules`,
   `PUT …:verb/code`, `PUT …:verb/policy` or `DELETE …:verb/code`, and it runs the same five steps as an
   object write:
@@ -264,6 +269,8 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 
 - One store for objects and verbs: a mount, such as a Medusa product table, would have to hold verb records,
   and resolution needs every definition on the ancestor chain in one place.
+- A `resolve(path, name)` method on `VerbStore` in place of `list(name)`: `list(name)` on an index is already one
+  query, so a second method would add a code path to every store without saving a read (Nathan, 2026-11-17).
 - Async-only stores: no in-process composition on any store until JSPI.
 - Sync-only stores: rules out KV, D1 and SQL databases even on the HTTP path, where awaiting costs nothing.
 - An unkeyed hash of the members, owner and policy: a reader could confirm a guessed owner or policy offline by

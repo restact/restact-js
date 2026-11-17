@@ -58,13 +58,14 @@ export function memoryStore(): {
   const verbs: VerbStore = {
     sync: true,
     atomicConditional: true,
-    list: (verb) =>
-      [...recs.values()]
+    list: (verb) => ({
+      items: [...recs.values()]
         .filter((r) => verb === undefined || r.name === verb)
         .map(
           ({ lang: _l, code: _c, artifactSha256: _a, runnerPin: _p, ...header }): VerbHeader =>
             structuredClone(header),
         ),
+    }),
     get: (pattern, name) => {
       const r = recs.get(key(pattern, name));
       // A fresh array: structuredClone would carry a pooled Buffer's whole backing store.

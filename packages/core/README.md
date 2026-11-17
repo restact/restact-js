@@ -510,6 +510,11 @@ the store, and the core will not write to it. A store with no write methods and 
 read-only by intent and gets no warning. The contract suites in `test/contract/` run against any store a host
 supplies.
 
+`VerbStore.list(verb?, cursor?)` returns a page, `{ items, next? }`, and the core reads every page. A store may return
+everything in one page, as `memoryStore` does. `next` is set while more remain, and a page is never empty while it is.
+A cursor is opaque: it is passed back unchanged and only with the `verb` it came from. A database store should serve
+`list(name)` from an index on the verb name.
+
 `getAccess` is optional. A store without it makes a non-reader's refusal read the whole object, so the refusal takes
 longer the larger the stored object. That timing signal is a known limit; a store that can read owner and policy
 without the members, such as a SQL table with columns for them, should implement it. `memoryStore()` does.

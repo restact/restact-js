@@ -39,6 +39,7 @@ import type {
   VerbRecord,
   VerbStore,
 } from "./types.ts";
+import { allHeaders } from "./verbList.ts";
 
 export type VerbsCtx = ObjectsCtx & {
   verbs: VerbStore;
@@ -175,7 +176,7 @@ const policyOf = (h: Head) => ({
 export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[] | Response> {
   let all: VerbHeader[];
   try {
-    all = await ctx.verbs.list();
+    all = await allHeaders(ctx.verbs);
   } catch {
     return unavailable();
   }
@@ -448,7 +449,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
     let stored: VerbHeader[];
     try {
-      stored = await ctx.verbs.list();
+      stored = await allHeaders(ctx.verbs);
     } catch {
       return unavailable();
     }

@@ -163,6 +163,32 @@ describe("the cap on a verb route: second verb and the part after the verb", () 
     assert.equal(res.status, 404);
   });
 
+  const NAME_DETAIL = "verb name is longer than 256 bytes";
+  const segs = (...n: number[]) => n.map((k) => "s".repeat(k)).join("/");
+
+  it("an over-long verb name is 400 with the name detail, with or without a second verb", async () => {
+    const r = rig({ configured: true });
+    for (const path of [`/a:${name(257)}`, `/a:${name(257)}/y:b`]) {
+      const body = await assertProblem(await r.call("GET", path), 400, "invalid-input");
+      assert.equal(body.detail, NAME_DETAIL, path.slice(0, 6));
+    }
+    untouched(r);
+  });
+
+  it("the part after the verb is measured joined, not by its first segment", async () => {
+    const r = rig({ configured: true });
+    // 341 + 341 + 341 plus two slashes is 1025 bytes, though no segment is near the cap.
+    await tooLong(await r.call("GET", `/a:v/${segs(341, 341, 341)}`));
+    await tooLong(await r.call("GET", `/a:v/${segs(300, 300, 300, 300)}/y:b`));
+    untouched(r);
+    // The same shape at 1024 bytes joined is not the cap's 400 (an undeployed verb's property is 404).
+    const ok = rig();
+    assert.equal(
+      (await ok.call("GET", `/a:v/${segs(341, 341, 340)}`, { as: "alice" })).status,
+      404,
+    );
+  });
+
   it("a second verb inside an over-long part after the verb is 400, not 501", async () => {
     const r = rig({ configured: true });
     await tooLong(await r.call("GET", `/a:v/${"s".repeat(1100)}/y:b`));

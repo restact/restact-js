@@ -153,3 +153,19 @@ for (const [name, value] of [
     assert.equal(e.minted, true);
   });
 }
+
+// #148: once a failure is recorded, later log lines never reach the sink.
+test("after a recorded host failure, later log lines are dropped", async () => {
+  const lines: string[] = [];
+  const r = await makeRunner({
+    onLog: (e) => {
+      lines.push(e.line);
+      throw new Error(SECRET);
+    },
+  });
+  const e = fail(
+    await r.invoke(verb("log('a'); log('b'); return 'done'"), bytes(""), { deadlineMs: D }),
+  );
+  assert.equal(e.code, "host-error");
+  assert.equal(lines.length, 1, `later lines reached the sink: ${lines}`);
+});

@@ -291,7 +291,8 @@ export function createRunner(
     }
     const onLog = (e: LogEntry) => {
       const sink = slot.call?.sink ?? opts.onLog;
-      if (!sink) return;
+      // After a recorded failure the call has already failed, so its lines reach no sink.
+      if (!sink || slot.call?.failure) return;
       // An embedder's sink bug is a recorded host failure, not an error to classify by its class.
       try {
         // An async sink's rejection must not go unhandled (Node exits on one by default).

@@ -124,6 +124,33 @@ export function verbStoreContract(name: string, make: Factory) {
       );
     });
 
+    it("a header deleted between page reads does not make list skip another", async () => {
+      const s = await make();
+      const pats = ["/a", "/b", "/c", "/d", "/e", "/f"];
+      for (const p of pats) await s.put?.(rec({ pattern: p }), null);
+      const first = await s.list();
+      const gone = first.items[0] as VerbHeader;
+      assert.equal(await s.delete?.(gone.pattern, gone.name, gone.version), true);
+      const seen = first.items.map(route);
+      for (let c = first.next; c !== undefined; ) {
+        const page = await s.list(undefined, c);
+        seen.push(...page.items.map(route));
+        c = page.next;
+        assert.ok(seen.length < 100, "paging ends");
+      }
+      const kept = pats.filter((p) => p !== gone.pattern).map((p) => `${p}:noise`);
+      assert.deepEqual(
+        seen.filter((r) => r !== route(gone)).sort(),
+        kept,
+        "every header never deleted appears exactly once",
+      );
+      assert.equal(
+        seen.filter((r) => r === route(gone)).length,
+        1,
+        "the deleted one is not listed again",
+      );
+    });
+
     it("a list page is never empty while next is set", async () => {
       const s = await make();
       for (const p of ["/a", "/b", "/c"]) await s.put?.(rec({ pattern: p }), null);

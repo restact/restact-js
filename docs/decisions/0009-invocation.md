@@ -128,6 +128,17 @@ trusted.
   (`payload-too-large`) before the run. A URL is also bounded by the platform's request-line limit (16 KiB on Node).
 - Source: a deploy refuses code over 256 KiB, the runner's `MAX_SOURCE_BYTES`, with `413` (`payload-too-large`), so
   a verb the core stored never hits the runner's source cap. `maxObjectBytes` still applies when it is smaller.
+- Syntax: when the runner has `validate`, a deploy of JavaScript parses the source after every `400`, `415`, `501` and
+  `invalid-call-graph` refusal and before the write, and skips it for source over the cap (`413` at the write). With
+  `calls=` the parse runs after the store listing that resolves edge kinds; that listing is not path-specific, so ADR
+  0005's "before any store call" purpose still holds. A `syntax-error` is `422` `invalid-source` (draft l.1905;
+  restactd's `syntax-error` is not a registered code), and its detail is the runner's message, which names the line and
+  column where the parser reports one. A `memory-limit` outcome means the source nests deeper than the parser's stack
+  holds (about 500 levels in process and 3000 in a pool worker, a bound that moves with the engine and its JIT tier), so
+  the source has to change: it is `422` `invalid-source` with the fixed detail
+  "the runtime ran out of memory parsing the source". Every other outcome of `validate`, a throw or rejection included,
+  is `503` `unavailable`, with nothing stored and no runner text in the response. A runner without `validate` stores the
+  source unparsed. Nathan, 2026-11-16, #106.
 - Output: no cap beyond the heap, and no `maxOutputBytes`.
 - Compute: the runner's tick cap per invocation, with no `maxComputeUnits` (l.1826-1830). `fuel` stays `501`.
 - `service.defaultCapabilities` is `{ networkAccess: "none", maxDurationSeconds: 2, maxMemoryBytes: 25165824,

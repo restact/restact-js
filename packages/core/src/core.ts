@@ -148,6 +148,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (typeof (opts.runner as { invoke?: unknown } | null | undefined)?.invoke !== "function") {
     throw new TypeError("createCore: runner needs an invoke function");
   }
+  const validate = (opts.runner as { validate?: unknown }).validate;
+  if (validate !== undefined && typeof validate !== "function") {
+    throw new TypeError("createCore: runner validate must be a function when present");
+  }
   const discovery = `${base}/.well-known/restact`;
   const maxBytes = opts.maxObjectBytes ?? 1024 * 1024;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {

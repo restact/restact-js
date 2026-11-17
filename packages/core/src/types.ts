@@ -91,6 +91,12 @@ export type Runner = {
   readonly preempts?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
+  // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
+  validate?(
+    source: string,
+  ): Promise<
+    { ok: true } | { ok: false; error: { code: string; message: string; minted: boolean } }
+  >;
   invoke(
     source: string,
     input: Uint8Array,

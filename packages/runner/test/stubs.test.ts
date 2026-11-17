@@ -27,6 +27,21 @@ test("stdout is dropped", () => {
   assert.equal(logs.length, 0);
 });
 
+// #168: a sink that throws on a line must not get that line's start again when end() flushes.
+test("a throwing sink is never handed an emitted line's prefix again at end()", () => {
+  const seen: string[] = [];
+  const s = createWasiStubs({
+    onLog: (e) => {
+      seen.push(e.line);
+      if (seen.length === 1) throw new Error("sink bug");
+    },
+  });
+  stderr(s).write(enc("xy"));
+  assert.throws(() => stderr(s).write(enc("abc\n")));
+  end(s);
+  assert.equal(seen.length, 1, `the prefix reached the sink again: ${seen}`);
+});
+
 test("stderr reaches onLog marked as stderr, one entry per line, JSON-escaped", () => {
   const { s, logs } = stubs();
   stderr(s).blockingWriteAndFlush(enc('a"b\nsecond\n'));

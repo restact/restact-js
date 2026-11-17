@@ -104,16 +104,19 @@ export function createWasiStubs(
         pending += text;
         pendingBytes += utf8.encode(text).length;
         if (pendingBytes > MAX_LINE_BYTES) {
-          emit(pending, true);
+          const line = pending;
           pending = "";
           pendingBytes = 0;
           discarding = true;
+          emit(line, true);
         }
         return;
       } else {
-        emit(pending + text.slice(0, nl));
+        // Cleared before emit: a sink that throws must not see this line's start again at end().
+        const line = pending + text.slice(0, nl);
         pending = "";
         pendingBytes = 0;
+        emit(line);
       }
       text = text.slice(nl + 1);
     }
@@ -135,10 +138,11 @@ export function createWasiStubs(
   // writes), so a trailing partial line and an incomplete multibyte tail are emitted here, once.
   const end = () => {
     if (lines < MAX_LINES) feed(decoder.decode());
-    if (pending && !discarding) emit(pending);
+    const line = pending && !discarding ? pending : "";
     pending = "";
     pendingBytes = 0;
     discarding = false;
+    if (line) emit(line);
   };
 
   const imports = {

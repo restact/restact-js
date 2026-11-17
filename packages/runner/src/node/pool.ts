@@ -195,6 +195,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     // A worker we killed (deadline) may still have messages queued; nothing it says reaches the embedder.
     if (!recs.has(rec)) return;
     if (m.t === "log") {
+      if (rec.job?.logFailed) return; // the call has failed; the worker records any other failure itself
       try {
         // Routed by the worker's current job, never by arrival order across workers.
         const r: unknown = (rec.job?.onLog ?? opts.onLog)?.(m.e);

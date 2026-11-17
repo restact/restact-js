@@ -169,3 +169,26 @@ test("after a throwing onLog, later log lines are dropped", async () => {
   assert.equal(e.code, "host-error");
   assert.equal(lines.length, 1, `later lines reached the sink: ${lines}`);
 });
+
+test("after an import's host failure that the verb catches, later log lines are dropped", async () => {
+  const lines: string[] = [];
+  const r = await makeRunner({ onLog: (e) => void lines.push(e.line) });
+  const e = fail(
+    await r.invoke(
+      verb("try { obj.set('k', 'v') } catch (e) {} log('after'); return 'done'"),
+      bytes(""),
+      {
+        deadlineMs: D,
+        imports: {
+          object: {
+            set: () => {
+              throw new Error(SECRET);
+            },
+          },
+        },
+      },
+    ),
+  );
+  assert.equal(e.code, "host-error");
+  assert.deepEqual(lines, []);
+});

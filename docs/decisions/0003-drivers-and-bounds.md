@@ -140,9 +140,9 @@ modules) with the embedder's imports replaced by the bridge, so the `Call`, outc
 code. `onLog` runs on the main thread from a posted message, routed to the sink of the job the worker is running (the
 call's own `onLog`, else the pool's); a job with neither posts nothing. A throwing sink fails that call closed with
 `host-error`, as in `createRunner`: later imports are refused, its later lines are dropped, and the call ends
-`host-error` (a late one,
-`timeout`), and other calls are unaffected. `validate` on the pool has a fixed 10 s limit. A deadline over about
-24.8 days ends at the timer clamp.
+`host-error` (a late one, `timeout`), and other calls are unaffected. Any other host failure ends the call in the
+worker at once (`HostAbort`), so nothing after it is logged. `validate` on the pool has a fixed 10 s limit. A deadline
+over about 24.8 days ends at the timer clamp.
 Measured once by hand, not by a test, on Node 22, arm64 macOS: one added worker (instance plus spare) costs about
 12 to 14 MiB of RSS. An internal, untyped `createPool` option, `__crashFirstWorker`, makes its first worker exit on
 its first call; the environment is never read.

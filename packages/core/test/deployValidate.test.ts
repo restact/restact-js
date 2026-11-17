@@ -1,5 +1,6 @@
-// #106: a deploy of JavaScript is parsed by the runner's optional validate before the write. Syntax errors are 422
-// invalid-source; any other failure of validate is 503 (fail closed); a runner without validate deploys as before.
+// #106: a deploy of JavaScript is parsed by the runner's optional validate before the write. Syntax errors and
+// memory-limit are 422 invalid-source; any other failure of validate is 503 (fail closed); a runner without validate
+// stores bad source unparsed.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deploy, putCode, ROUTE, rig, SRC, SRC2, stored, VERB } from "./deploy.helpers.ts";
@@ -63,7 +64,7 @@ describe("deploy validates JavaScript source (#106)", () => {
     assert.deepEqual(v.seen, [SRC, SRC2], "validate fired on both");
   });
 
-  it("a runner without validate deploys bad source as before", async () => {
+  it("a runner without validate stores bad source unparsed", async () => {
     const r = rig();
     assert.equal(
       (r.stub as { validate?: unknown }).validate,
@@ -72,6 +73,22 @@ describe("deploy validates JavaScript source (#106)", () => {
     );
     assert.equal((await deploy(r, ROUTE, { as: "alice", src: BAD })).status, 201);
     assert.equal((await stored(r)).length, 1);
+  });
+
+  it("a memory-limit outcome is 422 invalid-source with a fixed detail and no runner text, and stores nothing", async () => {
+    const v = validating(() => ({
+      ok: false,
+      error: { code: "memory-limit", message: "call stack exhausted /secret/path", minted: true },
+    }));
+    const r = rig({ runner: v.runner });
+    const b = await assertProblem(
+      await deploy(r, ROUTE, { as: "alice", src: SRC }),
+      422,
+      "invalid-source",
+    );
+    assert.equal(b.detail, "the runtime ran out of memory parsing the source");
+    assert.doesNotMatch(JSON.stringify(b), /secret|call stack/);
+    assert.deepEqual(await stored(r), []);
   });
 
   // Fail closed: a validator that cannot answer must not let unchecked source in.
@@ -152,6 +169,12 @@ describe("deploy validation runs after every earlier refusal and the size cap (#
       400,
       "invalid-call-graph",
     ],
+    [
+      "an anonymous caller, 401",
+      (r) => deploy(r, ROUTE, { as: null, src: BAD }),
+      401,
+      "unauthorized",
+    ],
   ];
   for (const [name, run, status, code] of cases) {
     it(`${name} wins over a syntax error, and validate is not called`, async () => {
@@ -197,7 +220,38 @@ describe("deploy validation runs after every earlier refusal and the size cap (#
     assert.equal((await deploy(r, ROUTE, { as: "alice", src: SRC })).status, 201);
     v.seen.length = 0;
     const res = await putCode(r, VERB, { as: "alice", src: BAD, ct: "text/plain" });
-    assert.ok(res.status >= 400 && res.status !== 422, String(res.status));
+    await assertProblem(res, 415, "unsupported-language");
     assert.deepEqual(v.seen, []);
+  });
+
+  it("an anonymous PUT is 401 before validate", async () => {
+    const v = validating();
+    const r = rig({ runner: v.runner });
+    assert.equal((await deploy(r, ROUTE, { as: "alice", src: SRC })).status, 201);
+    v.seen.length = 0;
+    await assertProblem(await putCode(r, VERB, { as: null, src: BAD }), 401, "unauthorized");
+    assert.deepEqual(v.seen, []);
+  });
+});
+
+describe("the syntax check is decided before authority (#106)", () => {
+  it("a stranger's syntax error is 422 on both routes, as a free route answers, and the code is unchanged", async () => {
+    const v = validating();
+    const r = rig({ runner: v.runner });
+    assert.equal((await deploy(r, ROUTE, { as: "alice", src: SRC })).status, 201);
+    const free = await deploy(r, "other/free:verb", { as: "bob", src: BAD });
+    const want = await assertProblem(free, 422, "invalid-source");
+    const q = `/modules?verb=${encodeURIComponent(ROUTE)}&kind=action`;
+    const post = await r.call("POST", q, {
+      as: "bob",
+      body: BAD,
+      headers: { "content-type": "text/javascript" },
+    });
+    const put = await putCode(r, VERB, { as: "bob", src: BAD });
+    for (const res of [post, put]) {
+      const b = await assertProblem(res, 422, "invalid-source");
+      assert.equal(b.detail, want.detail);
+    }
+    assert.equal(text((await stored(r))[0]), SRC);
   });
 });

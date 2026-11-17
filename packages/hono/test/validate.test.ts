@@ -59,12 +59,21 @@ for (const d of drivers) {
       const body = await res.text();
       assert.equal(res.status, 422, body);
       assert.equal(problemCode(body), "invalid-source");
-      assert.match(
-        (JSON.parse(body) as { detail: string }).detail,
-        /\d/,
-        "the detail has a position",
-      );
+      assert.match((JSON.parse(body) as { detail: string }).detail, /verb:1:17/);
       assert.equal((await fetch(`${srv.origin}${BASE}/v1/a:bad/meta`)).status, 404);
+    });
+
+    it("a source the parser cannot hold in memory is 422 invalid-source with a fixed detail", async () => {
+      // Far deeper than any driver's parser stack (about 3100 levels in a pool worker), under the 256 KiB cap.
+      const res = await post("a:deep", `export default ${"[".repeat(200_000)}`);
+      const body = await res.text();
+      assert.equal(res.status, 422, body);
+      assert.equal(problemCode(body), "invalid-source");
+      assert.equal(
+        (JSON.parse(body) as { detail: string }).detail,
+        "the runtime ran out of memory parsing the source",
+      );
+      assert.equal((await fetch(`${srv.origin}${BASE}/v1/a:deep/meta`)).status, 404);
     });
 
     it("valid source still deploys with 201", async () => {

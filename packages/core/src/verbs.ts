@@ -184,7 +184,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
 
-// JavaScript source only; no syntax check, as no runner is in the path of a deploy.
+// JavaScript source only; the syntax check is `checkSource`, run once the other refusals are decided.
 function languageOf(contentType: string | null): Response | string {
   const t = essence(contentType ?? "");
   // A component cannot be validated here yet, and a refused import must never be accepted unchecked.
@@ -196,6 +196,34 @@ function languageOf(contentType: string | null): Response | string {
     return utf8Only(contentType) ? "text/javascript" : problem(415, "invalid-input");
   }
   return problem(415, "unsupported-language");
+}
+
+// A runner that can parse refuses bad source before the write. A memory-limit outcome is the source nesting past the
+// parser's stack, which only the deployer can fix, so it is a 422 too. Every other failure, and a throw, fail closed
+// with nothing stored and no runner text.
+async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Response | undefined> {
+  const validate = ctx.runner.validate;
+  if (!validate || code === null) return undefined;
+  // The caller has refused non-UTF-8 already, so this decode succeeds.
+  const source = utf8(code) as string;
+  try {
+    const r = await validate.call(ctx.runner, source);
+    if (r.ok) return undefined;
+    if (r.error.code === "syntax-error") {
+      return problem(422, "invalid-source", {}, { detail: r.error.message });
+    }
+    if (r.error.code === "memory-limit") {
+      return problem(
+        422,
+        "invalid-source",
+        {},
+        { detail: "the runtime ran out of memory parsing the source" },
+      );
+    }
+  } catch {
+    // falls through to the closed refusal
+  }
+  return unavailable();
 }
 
 const allowedMethods = (ctx: VerbsCtx, methods: readonly string[]) => [
@@ -445,6 +473,8 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     }
     decl.callGraph = graph;
   }
+  const refused = await checkSource(ctx, code);
+  if (refused) return refused;
   return register(ctx, route.pattern, route.name, (cur) => {
     let policy: ObjectPolicy | undefined;
     if (!cur) {
@@ -521,6 +551,8 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     if (typeof lang !== "string") return lang;
     const code = await readBytes(req, Math.min(ctx.maxBytes, MAX_SOURCE));
     if (code !== null && utf8(code) === undefined) return badSource();
+    const refused = await checkSource(ctx, code);
+    if (refused) return refused;
     return register(ctx, r.pattern, r.name, (cur) => {
       if (cur) {
         const rules = parseVerbStored(cur.policy);

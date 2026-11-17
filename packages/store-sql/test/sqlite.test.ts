@@ -2,8 +2,16 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { objectStoreContract, verbStoreContract } from "@restact/core/contract";
+import {
+  artifactStoreContract,
+  objectStoreContract,
+  verbStoreContract,
+} from "@restact/core/contract";
 import { sqliteStore } from "../src/sqlite.ts";
+
+artifactStoreContract({ describe, it }, "sqliteStore", () => {
+  return sqliteStore(new DatabaseSync(":memory:")).artifacts;
+});
 
 // The object suite's `children` cases walk as few as 2 rows, so only a page size of 1 makes every paging case
 // send a cursor.

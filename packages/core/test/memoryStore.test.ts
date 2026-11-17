@@ -5,9 +5,43 @@ import {
   objectStoreContract,
   verbStoreContract,
 } from "../src/contract/index.ts";
-import { memoryStore } from "../src/index.ts";
+import { memoryStore, type ObjectStore } from "../src/index.ts";
 
 objectStoreContract({ describe, it }, "memoryStore().objects", () => memoryStore().objects);
+// memoryStore answers one page; this re-pages children one key at a time, as a database store does, so the paging
+// cases really send cursors. `offset` makes a probe store that pages by position instead of by key.
+function pagedObjects(inner: ObjectStore, offset = false): ObjectStore {
+  return {
+    ...inner,
+    children: async (path, cursor) => {
+      const all = [...((await inner.children?.(path))?.items ?? [])].sort();
+      const rest = offset
+        ? all.slice(cursor === undefined ? 0 : Number(cursor))
+        : all.filter((k) => cursor === undefined || k > cursor);
+      const items = rest.slice(0, 1);
+      const last = items[0];
+      const pos = (cursor === undefined ? 0 : Number(cursor)) + 1;
+      return rest.length > 1 && last ? { items, next: offset ? String(pos) : last } : { items };
+    },
+  };
+}
+objectStoreContract({ describe, it }, "memoryStore().objects re-paged", () =>
+  pagedObjects(memoryStore().objects),
+);
+
+describe("the object suite rejects a store that pages children by offset", () => {
+  it("fails the key-paging case for it", async () => {
+    const cases = new Map<string, () => unknown>();
+    objectStoreContract(
+      { describe: (_n, fn) => fn(), it: (n, fn) => cases.set(n, fn as () => unknown) },
+      "offset",
+      () => pagedObjects(memoryStore().objects, true),
+    );
+    const c = [...cases].find(([n]) => n.startsWith("children pages by key"));
+    assert.ok(c, "the suite has the key-paging case");
+    await assert.rejects(async () => c[1]());
+  });
+});
 verbStoreContract({ describe, it }, "memoryStore().verbs", () => memoryStore().verbs);
 artifactStoreContract({ describe, it }, "memoryStore().artifacts", () => memoryStore().artifacts);
 

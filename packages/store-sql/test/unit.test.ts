@@ -757,3 +757,126 @@ describe("a driver error propagates and is not read as a loss or an absence", ()
     });
   });
 });
+
+describe("the schema check refuses a meta row it cannot read as a number", () => {
+  // A driver that answers the meta read with these rows, so values a typed column would never hold can be tried.
+  const metaDriver = (rows: Record<string, unknown>[], kind: "sync" | "async"): Driver => ({
+    ...(kind === "sync" ? { sync: true as const } : {}),
+    all: (sql) => {
+      const out = sql.includes("restact_meta") ? rows : [];
+      return kind === "sync" ? out : Promise.resolve(out);
+    },
+    run: () => (kind === "sync" ? 1 : Promise.resolve(1)),
+  });
+  const bad: [string, unknown][] = [
+    ["missing", undefined],
+    ["NULL", null],
+    ["empty", ""],
+    ["non-numeric", "abc"],
+  ];
+  for (const row of ["compat", "schema"]) {
+    for (const [label, value] of bad) {
+      const rows = [
+        { key: row === "schema" ? "compat" : "schema", value: 1 },
+        ...(value === undefined ? [] : [{ key: row, value }]),
+      ];
+      it(`${row} ${label}: sync throws at construction`, () => {
+        assert.throws(() => sqlStore(metaDriver(rows, "sync"), sqliteDialect), { message: MSG() });
+      });
+      it(`${row} ${label}: async rejects the first call`, async () => {
+        const { objects } = sqlStore(metaDriver(rows, "async"), sqliteDialect);
+        await assert.rejects(async () => objects.getObject("/x"), { message: MSG() });
+      });
+    }
+  }
+
+  it("a failed meta read is the schema error, with the driver's error as its cause", async () => {
+    const boom = new Error("connection reset");
+    const failing = (kind: "sync" | "async"): Driver => ({
+      ...(kind === "sync" ? { sync: true as const } : {}),
+      all: () => {
+        if (kind === "sync") throw boom;
+        return Promise.reject(boom);
+      },
+      run: () => 1,
+    });
+    let thrown: unknown;
+    try {
+      sqlStore(failing("sync"), sqliteDialect);
+    } catch (e) {
+      thrown = e;
+    }
+    assert.equal((thrown as Error).message, MSG());
+    assert.equal((thrown as Error).cause, boom);
+    const { objects } = sqlStore(failing("async"), sqliteDialect);
+    await assert.rejects(
+      async () => objects.getObject("/x"),
+      (e: Error) => e.message === MSG() && e.cause === boom,
+    );
+  });
+});
+
+describe("a verb's code from the driver", () => {
+  // Rewrites the `code` of every row the verbs read returns, as another driver's BLOB shape would.
+  const withCode = (db: DatabaseSync, code: unknown): Driver => {
+    const inner = driverFor(db);
+    return {
+      ...inner,
+      all: (sql, p) => {
+        const rows = inner.all(sql, p) as Record<string, unknown>[];
+        return rows.map((r) => ("code" in r ? { ...r, code } : r));
+      },
+    };
+  };
+  const seed = () => {
+    const db = freshDb();
+    win(sqliteStore(db).verbs.put?.(verb({ code: enc("abc") }), null));
+    return db;
+  };
+
+  for (const [label, code] of [
+    ["a string", "abc"],
+    ["null", null],
+    ["a number", 5],
+    ["an object", {}],
+  ] as const) {
+    it(`${label} makes get throw or reject, never empty code`, async () => {
+      const { verbs } = sqlStore(withCode(seed(), code), sqliteDialect);
+      let got: unknown = "returned";
+      try {
+        got = await verbs.get("/animals/dogs", "noise");
+      } catch {
+        got = "refused";
+      }
+      assert.equal(got, "refused", `get returned ${JSON.stringify(got)}`);
+    });
+  }
+
+  for (const [label, code] of [
+    ["an ArrayBuffer", enc("abc").buffer],
+    ["an array of numbers", [97, 98, 99]],
+    ["a Buffer", Buffer.from("abc")],
+  ] as const) {
+    it(`${label} reads back as the same bytes in a plain Uint8Array`, async () => {
+      const { verbs } = sqlStore(withCode(seed(), code), sqliteDialect);
+      const got = (await verbs.get("/animals/dogs", "noise")) as { code: Uint8Array };
+      assert.equal(Object.getPrototypeOf(got.code), Uint8Array.prototype);
+      assert.equal(new TextDecoder().decode(got.code), "abc");
+    });
+  }
+});
+
+describe("prefix length", () => {
+  it("33 bytes that match the pattern is a TypeError from sqlStore and schema", () => {
+    const prefix = "a".repeat(33);
+    assert.throws(() => sqlStore(driverFor(freshDb()), sqliteDialect, { prefix }), TypeError);
+    assert.throws(() => schema(sqliteDialect, { prefix }), TypeError);
+  });
+  it("32 bytes works", () => {
+    const prefix = "a".repeat(32);
+    const db = freshDb({ prefix });
+    const s = sqliteStore(db, { prefix });
+    win(s.objects.putObject?.("/x", obj(), null));
+    assert.ok(s.objects.getObject("/x"));
+  });
+});

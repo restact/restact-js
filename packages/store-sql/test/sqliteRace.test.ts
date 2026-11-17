@@ -56,7 +56,7 @@ for (const kind of ["objects", "verbs"] as const) {
       db.exec("PRAGMA journal_mode=WAL");
       const store = sqliteStore(db); // installs the schema before either racer opens the file
 
-      const flags = new Int32Array(new SharedArrayBuffer(8));
+      const flags = new Int32Array(new SharedArrayBuffer(16));
       const rs = [racer(file, 0, kind, flags), racer(file, 1, kind, flags)];
       try {
         await Promise.all(rs.map((r) => r.next("ready")));
@@ -109,6 +109,19 @@ for (const kind of ["objects", "verbs"] as const) {
           );
           assert.equal(row.version, replaced[winners[0] as number]?.[i]);
           assert.notEqual(row.version, versions[i], "the replacement moved the version");
+        }
+        // Evidence of contention: a serial run (one thread ahead of the other all along) would give one worker all.
+        const wins = (rounds: (string | false)[][]) =>
+          rounds.map((r) => r.filter((v) => v !== false).length);
+        for (const [what, rounds] of [
+          ["creates", created],
+          ["replacements", replaced],
+        ] as const) {
+          const w = wins(rounds);
+          assert.ok(
+            w.every((n) => n >= 1),
+            `each worker won at least one of the ${what}: ${w}`,
+          );
         }
       } finally {
         await Promise.all(rs.map((r) => r.done()));

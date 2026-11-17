@@ -39,7 +39,7 @@ test("a throwing sink is never handed an emitted line's prefix again at end()", 
   stderr(s).write(enc("xy"));
   assert.throws(() => stderr(s).write(enc("abc\n")));
   end(s);
-  assert.equal(seen.length, 1, `the prefix reached the sink again: ${seen}`);
+  assert.deepEqual(seen, ['"xyabc"'], `the prefix reached the sink again: ${seen}`);
 });
 
 test("a throwing sink on an over-long line: the rest of that line is still discarded", () => {

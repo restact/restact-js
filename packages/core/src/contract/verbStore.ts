@@ -218,6 +218,27 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       },
     );
 
+    t.it(
+      "names are exact: two names that differ only in case are two verbs at one pattern",
+      async () => {
+        const s = await make();
+        for (const n of ["noise", "nOise"]) {
+          assert.equal(
+            typeof (await s.put?.(rec({ name: n, owner: `o-${n}` }), null)),
+            "string",
+            n,
+          );
+        }
+        for (const n of ["noise", "nOise"]) {
+          assert.equal((await s.get("/animals/dogs", n))?.owner, `o-${n}`, n);
+        }
+        assert.deepEqual((await flat(s)).map(route).sort(), [
+          "/animals/dogs:nOise",
+          "/animals/dogs:noise",
+        ]);
+      },
+    );
+
     for (const [x, y] of [
       ["/k\ud800", "/k\ud801"],
       ["/k\u0000a", "/k\u0000b"],
@@ -326,13 +347,6 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       assert.equal(await s.put?.(rec({ owner: "mallory" }), seen[0] as string), false);
       assert.equal(await s.delete?.("/animals/dogs", "noise", seen[0] as string), false);
       assert.equal((await s.get("/animals/dogs", "noise"))?.owner, "alice");
-    });
-
-    t.it("stores exactly the code bytes, not the larger buffer a view sits in", async () => {
-      const s = await make();
-      await s.put?.(rec({ code: bytes("woof") }), null);
-      const got = await s.get("/animals/dogs", "noise");
-      assert.equal(got?.code.buffer.byteLength, got?.code.byteLength);
     });
 
     t.it("copies on the way in and out: callers cannot edit a stored record", async () => {

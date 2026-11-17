@@ -15,7 +15,8 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
       assert.ok(["eventual", "conditional"].includes(s.consistency));
     });
 
-    // The core caps a path at 1024 bytes without its leading slash, so the longest key it sends at its default cap is 1025.
+    // The core caps a path at 1024 bytes without its leading slash,
+    // so the longest key it sends at its default cap is 1025.
     t.it("keeps the longest key the core sends at its default cap (1025 bytes)", async () => {
       const s = await make();
       assert.ok(s.putObject, "a writable store has putObject");

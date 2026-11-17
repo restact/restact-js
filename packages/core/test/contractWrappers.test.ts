@@ -3,8 +3,9 @@ import { describe, it } from "node:test";
 import { artifactStoreContract, verbStoreContract } from "../src/contract/index.ts";
 import { memoryStore } from "../src/index.ts";
 
-// Exact-size Buffer over the bytes a store returned: a Buffer is a Uint8Array, so a store that returns one is correct.
-const asBuffer = (u: Uint8Array) => Buffer.from(u.buffer, u.byteOffset, u.byteLength);
+// A Buffer copy, which Node pools for small sizes (its .buffer is larger than the bytes), as node-postgres returns:
+// a Buffer is a Uint8Array, so a store that returns one is correct.
+const asBuffer = (u: Uint8Array) => Buffer.from(u);
 
 artifactStoreContract({ describe, it }, "a store that returns Buffers", () => {
   const { artifacts } = memoryStore();

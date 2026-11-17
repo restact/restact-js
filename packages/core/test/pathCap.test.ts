@@ -4,11 +4,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CoreOptions, ObjectStore } from "../src/index.ts";
-import { act, calls, composeRig, post } from "./compose.helpers.ts";
+import { calls, composeRig, post, prog } from "./compose.helpers.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, putCode, putPolicy } from "./deploy.helpers.ts";
 import { assertProblem, makeCore } from "./helpers.ts";
-import { put, verbProblem, who } from "./invoke.helpers.ts";
+import { put, putRaw, verbProblem, who } from "./invoke.helpers.ts";
 import { objectRig, refusal, run } from "./object.helpers.ts";
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -122,7 +122,11 @@ describe("POST /v1/modules, calls edges and compose", () => {
   it("a verb that composes a target over the cap is 403 not-declared with no read for it", async () => {
     const r = composeRig();
     await put(r, "c:v", { src: JSON.stringify([["out", "child"]]) });
-    await act(r, "q:v", [["call", long]], ["c:v"]);
+    // Written to the store, as deploy would refuse the edge: the target is declared, so only the cap can refuse it.
+    await putRaw(r, "q:v", {
+      declarations: { kind: "action", callGraph: [{ verb: long, kind: "action" }] },
+      src: prog(["call", long]),
+    });
     r.verbs.calls.length = 0;
     r.spy.calls.length = 0;
     await verbProblem(await post(r, "q:v"), 403, "not-declared");

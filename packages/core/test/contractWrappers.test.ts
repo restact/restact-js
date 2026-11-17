@@ -50,6 +50,6 @@ describe("the artifact suite rejects a store that repeats a chunk", () => {
     );
     const big = cases.get("round-trips 3 MiB byte for byte");
     assert.ok(big, "the suite still has the 3 MiB case");
-    await assert.rejects(async () => big());
+    await assert.rejects(async () => big(), /bytes differ/);
   });
 });

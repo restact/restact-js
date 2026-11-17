@@ -1,0 +1,276 @@
+// The core caps an object key and a verb pattern at maxPathBytes UTF-8 bytes (default 1024, restactd's cap) and a
+// verb name at 256, answering 400 invalid-input before any store call, so a database store never sees a key its
+// index cannot hold and the caller never gets a 503 for it (#163).
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { CoreOptions } from "../src/index.ts";
+import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
+import { deploy, putCode, putPolicy } from "./deploy.helpers.ts";
+import { assertProblem, makeCore } from "./helpers.ts";
+import { put, who } from "./invoke.helpers.ts";
+import { objectRig, refusal, run } from "./object.helpers.ts";
+
+const bytes = (s: string) => new TextEncoder().encode(s).length;
+// An object key as the store sees it (`/a/b`), of exactly n bytes.
+const key = (n: number) => `/${"a".repeat(n - 1)}`;
+// The same, from 2-byte characters first: n bytes, far fewer code units.
+const wide = (n: number) => `/${"é".repeat((n - 1) >> 1)}${"a".repeat((n - 1) & 1)}`;
+// A verb pattern (no leading slash) of exactly n bytes.
+const pat = (n: number) => "p".repeat(n);
+const name = (n: number) => `v${"n".repeat(n - 1)}`;
+const enc = (p: string) => p.split("/").map(encodeURIComponent).join("/");
+
+// Both store spies must be silent: the refusal depends on nothing stored.
+const untouched = (r: Rig) => {
+  assert.deepEqual(r.spy.calls, [], "no object store call");
+  assert.deepEqual(r.verbs.calls, [], "no verb store call");
+};
+async function tooLong(res: Response, n = 1024) {
+  const body = await assertProblem(res, 400, "invalid-input");
+  assert.equal(body.detail, `path is longer than ${n} bytes`);
+  assert.ok(!JSON.stringify(body).includes("aaaa"), "the problem never names the path");
+}
+
+describe("object paths (GET, PUT, DELETE)", () => {
+  it("measures the key bytes: 1024 is served, 1025 is 400 with no store call", async () => {
+    const r = rig();
+    await seed(r.inner, key(1024), { policy: { read: ["public"], write: ["public"] } });
+    r.spy.calls.length = 0;
+    assert.equal((await r.call("GET", key(1024), { as: "alice" })).status, 200);
+    assert.ok(r.spy.calls.length > 0, "the spy sees a served read");
+    r.spy.calls.length = 0;
+    for (const m of ["GET", "PUT", "DELETE"]) {
+      const res = await r.call(m, key(1025), { as: "alice", ...(m === "PUT" ? { body: {} } : {}) });
+      await tooLong(res);
+    }
+    untouched(r);
+  });
+
+  it("PUT and DELETE at 1024 bytes are served", async () => {
+    const r = rig();
+    assert.equal((await r.call("PUT", key(1024), { as: "alice", body: { n: 1 } })).status, 201);
+    assert.equal((await r.call("DELETE", key(1024), { as: "alice" })).status, 204);
+  });
+
+  it("counts bytes, not code units: a key of 2-byte characters", async () => {
+    const r = rig();
+    assert.ok(wide(1025).length < 1024 && bytes(wide(1025)) === 1025);
+    await seed(r.inner, wide(1024), { policy: { read: ["public"] } });
+    r.spy.calls.length = 0;
+    // The URL is three times longer than the key once percent-encoded, and is still within the cap.
+    assert.ok(`/restact/v1${enc(wide(1024))}`.length > 1024);
+    assert.equal((await r.call("GET", enc(wide(1024)), { as: "alice" })).status, 200);
+    assert.ok(r.spy.calls.length > 0);
+    r.spy.calls.length = 0;
+    // 512 code units is over the cap in bytes.
+    await tooLong(await r.call("GET", enc(wide(1025)), { as: "alice" }));
+    untouched(r);
+  });
+
+  it("measures the decoded key, not the URL: %61 spells one byte", async () => {
+    const r = rig();
+    await seed(r.inner, key(1024), { policy: { read: ["public"] } });
+    r.spy.calls.length = 0;
+    assert.equal((await r.call("GET", `/${"%61".repeat(1023)}`, { as: "alice" })).status, 200);
+    r.spy.calls.length = 0;
+    await tooLong(await r.call("GET", `/${"%61".repeat(1024)}`, { as: "alice" }));
+    untouched(r);
+  });
+
+  it("an anonymous caller on an authenticated core gets the grammar's 400, not 401", async () => {
+    const r = rig({ configured: true });
+    // Control: today a grammar-refused path is 400 for an anonymous caller, and a good path is 401 (PUT).
+    await assertProblem(await r.call("PUT", "/a/@x", { body: {} }), 400, "invalid-input");
+    await assertProblem(await r.call("PUT", key(10), { body: {} }), 401, "unauthorized");
+    r.spy.calls.length = 0;
+    for (const m of ["GET", "PUT", "DELETE"]) {
+      await tooLong(await r.call(m, key(1025), m === "PUT" ? { body: {} } : {}));
+    }
+    untouched(r);
+  });
+});
+
+describe("deploys, verb properties and invocation", () => {
+  const code = (p: string, n = "v") => `/${p}:${n}`;
+
+  it("POST /v1/modules: a 1024-byte pattern is created, 1025 is 400 with no store call", async () => {
+    const r = rig();
+    assert.equal((await deploy(r, `${pat(1024)}:v`, { as: "alice" })).status, 201);
+    const bad = rig();
+    await tooLong(await deploy(bad, `${pat(1025)}:v`, { as: "alice" }));
+    untouched(bad);
+  });
+
+  it("PUT <verb>/code: the same boundary", async () => {
+    const r = rig();
+    await put(r, `${pat(1024)}:v`);
+    assert.equal((await putCode(r, code(pat(1024)), { as: "alice" })).status, 200);
+    const bad = rig();
+    await tooLong(await putCode(bad, code(pat(1025)), { as: "alice" }));
+    untouched(bad);
+  });
+
+  it("PUT <verb>/policy (a verb-property write): the same boundary", async () => {
+    const r = rig();
+    await put(r, `${pat(1024)}:v`);
+    const ok = await putPolicy(r, code(pat(1024)), { read: ["owner"] });
+    assert.equal(ok.status, 200);
+    const bad = rig();
+    await tooLong(await putPolicy(bad, code(pat(1025)), { read: ["owner"] }));
+    untouched(bad);
+  });
+
+  it("an invocation: 1024 runs the verb, 1025 is 400 with no store call", async () => {
+    const r = rig();
+    await put(r, `${pat(1024)}:v`);
+    const ok = await r.call("POST", code(pat(1024)), { as: "alice", body: "x" });
+    assert.equal(ok.status, 200);
+    assert.equal(r.stub.calls.length, 1);
+    const bad = rig();
+    await tooLong(await bad.call("POST", code(pat(1025)), { as: "alice", body: "x" }));
+    untouched(bad);
+    assert.equal(bad.stub.calls.length, 0);
+  });
+
+  it("a multi-byte pattern is measured in bytes", async () => {
+    const wideP = (n: number) => wide(n + 1).slice(1);
+    const r = rig();
+    await put(r, `${wideP(1024)}:v`);
+    const bad = rig();
+    assert.ok(wideP(1025).length < 1024);
+    await tooLong(await deploy(bad, `${wideP(1025)}:v`, { as: "alice" }));
+    untouched(bad);
+  });
+
+  it("an anonymous caller on an authenticated core gets the 400, not 401", async () => {
+    const r = rig({ configured: true });
+    await tooLong(await r.call("POST", code(pat(1025)), { body: "x" }));
+    await tooLong(await r.call("PUT", `${code(pat(1025))}/code`, { body: "x" }));
+    untouched(r);
+  });
+
+  it("a verb name of 256 bytes is accepted, 257 is the same 400 with no store call", async () => {
+    const r = rig();
+    assert.equal((await deploy(r, `a:${name(256)}`, { as: "alice" })).status, 201);
+    const bad = rig();
+    await assertProblem(await deploy(bad, `a:${name(257)}`, { as: "alice" }), 400, "invalid-input");
+    await assertProblem(
+      await bad.call("POST", `/a:${name(257)}`, { as: "alice", body: "x" }),
+      400,
+      "invalid-input",
+    );
+    untouched(bad);
+  });
+});
+
+describe("core.invoke", () => {
+  it("an over-long route is { ok: false, status: 400, code: invalid-input }", async () => {
+    const r = rig();
+    for (const route of [`${pat(1025)}:v`, `/${pat(1025)}:v`, `a:${name(257)}`]) {
+      const out = await r.core.invoke(route, new Uint8Array(), { principal: who("alice") });
+      assert.deepEqual(
+        [out.ok, !out.ok && out.status, !out.ok && out.code],
+        [false, 400, "invalid-input"],
+        route.slice(0, 20),
+      );
+    }
+    untouched(r);
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  it("a route at the cap runs", async () => {
+    const r = rig();
+    await put(r, `${pat(1024)}:v`);
+    const out = await r.core.invoke(`${pat(1024)}:v`, new Uint8Array(), {
+      principal: who("alice"),
+    });
+    assert.equal(out.ok, true);
+  });
+});
+
+describe("the object import", () => {
+  // The import joins the path to `/`, so its cap is on that key: `at` of 1023 bytes is a 1024-byte key.
+  const PUB = { read: ["public"], write: ["public"] };
+
+  it("getAt and shapeAt of an over-long path answer as a refused path, with no store call", async () => {
+    const r = objectRig();
+    await seed(r.inner, key(1024), { policy: PUB, members: { n: 1 } });
+    const at = (n: number) => "a".repeat(n);
+    r.use(async (o) => [
+      await o.getAt?.(at(1023), "n"),
+      await o.getAt?.(at(1024), "n"),
+      await o.shapeAt?.(at(1023)),
+      await o.shapeAt?.(at(1024)),
+    ]);
+    await put(r, "k:go");
+    r.spy.calls.length = 0;
+    const out = (await run(r, "k:go")).out as unknown[];
+    assert.deepEqual(out[0], { tag: "json", val: "1" }, "a 1024-byte key is read");
+    assert.equal(out[1], "<none>", "1025 bytes reads as an absent value");
+    assert.deepEqual(out[2], { properties: ["n"], children: [], verbs: [] });
+    assert.deepEqual(
+      out[3],
+      { properties: [], children: [], verbs: [] },
+      "1025 bytes is the empty shape",
+    );
+    assert.ok(r.spy.calls.length > 0, "the spy sees the in-cap calls");
+    // The over-long calls alone reach no store.
+    r.spy.calls.length = 0;
+    r.use(async (o) => [await o.getAt?.(at(1024), "n"), await o.shapeAt?.(at(1024))]);
+    await run(r, "k:go");
+    assert.deepEqual(r.spy.calls, []);
+  });
+
+  it("setAt, setAtIf and removeAt of an over-long path are forbidden, as a malformed path is", async () => {
+    const r = objectRig();
+    const at = key(1025).slice(1);
+    r.use(async (o) => [
+      await refusal(() => o.setAt?.(at, "v", { tag: "text", val: "x" })),
+      await refusal(() => o.removeAt?.(at, "v")),
+      await refusal(() => o.setAt?.("a//b", "v", { tag: "text", val: "x" })),
+    ]);
+    await put(r, "z:v");
+    r.spy.calls.length = 0;
+    const out = (await run(r, "z:v")).out as { code: string }[];
+    assert.deepEqual(
+      out.map((x) => x.code),
+      ["forbidden", "forbidden", "forbidden"],
+    );
+    assert.deepEqual(r.spy.calls, []);
+  });
+});
+
+describe("maxPathBytes", () => {
+  it("2048 moves the boundary and the detail names it", async () => {
+    const r = rig({ maxPathBytes: 2048 });
+    assert.equal((await r.call("PUT", key(2048), { as: "alice", body: { n: 1 } })).status, 201);
+    r.spy.calls.length = 0;
+    await tooLong(await r.call("GET", key(2049), { as: "alice" }), 2048);
+    await tooLong(await deploy(r, `${pat(2049)}:v`, { as: "alice" }), 2048);
+    untouched(r);
+  });
+
+  it("a smaller cap lowers it", async () => {
+    const r = rig({ maxPathBytes: 16 });
+    await tooLong(await r.call("GET", key(17), { as: "alice" }), 16);
+    untouched(r);
+    assert.equal((await r.call("GET", key(16), { as: "alice" })).status, 404);
+  });
+
+  it("the verb name cap is fixed at 256 whatever the path cap", async () => {
+    const r = rig({ maxPathBytes: 2048 });
+    assert.equal((await deploy(r, `a:${name(256)}`, { as: "alice" })).status, 201);
+    await assertProblem(await deploy(r, `a:${name(257)}`, { as: "alice" }), 400, "invalid-input");
+  });
+
+  for (const bad of [0, 1.5, -1, Number.NaN, Number.POSITIVE_INFINITY, "1024", null]) {
+    it(`${String(bad)} throws a TypeError`, () => {
+      assert.throws(
+        () => makeCore({ maxPathBytes: bad } as Partial<CoreOptions>),
+        (e: unknown) =>
+          e instanceof TypeError &&
+          e.message === "createCore: maxPathBytes must be a positive integer",
+      );
+    });
+  }
+});

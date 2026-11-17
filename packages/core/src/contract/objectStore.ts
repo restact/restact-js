@@ -15,6 +15,16 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
       assert.ok(["eventual", "conditional"].includes(s.consistency));
     });
 
+    // The core caps a key at 1024 bytes by default; a database store must keep a key of exactly that.
+    t.it("keeps a key of 1024 bytes", async () => {
+      const s = await make();
+      assert.ok(s.putObject, "a writable store has putObject");
+      const key = `/${"k".repeat(1023)}`;
+      assert.equal(new TextEncoder().encode(key).length, 1024);
+      assert.equal(typeof (await s.putObject(key, body("alice", 7), null)), "string");
+      assert.deepEqual((await s.getObject(key))?.members, { n: 7 });
+    });
+
     t.it("returns undefined for an absent object", async () => {
       const s = await make();
       assert.equal(await s.getObject("/a/b"), undefined);
@@ -170,11 +180,12 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
       let cursor: string | undefined;
       for (let i = 0; i < 100; i++) {
         const page = await s.children(parent, cursor);
-        // A cursor sent twice is a walk that never ends; the core refuses such a store.
-        if (page.next !== undefined)
+        // A cursor sent twice is a walk that never ends; the core only caps such a walk at maxShapeChildren.
+        if (page.next !== undefined) {
           assert.ok(!sent.has(page.next), "next is not a cursor already sent");
-        if (page.next !== undefined) sent.add(page.next);
-        if (page.next !== undefined) assert.ok(page.items.length > 0, "empty page with next");
+          sent.add(page.next);
+          assert.ok(page.items.length > 0, "empty page with next");
+        }
         keys.push(...page.items);
         if (page.next === undefined) return keys;
         cursor = page.next;

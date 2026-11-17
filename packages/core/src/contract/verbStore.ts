@@ -60,6 +60,16 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       assert.equal(typeof (await make()).atomicConditional, "boolean");
     });
 
+    // The core caps a pattern at 1024 bytes and a verb name at 256; a database store must keep both at the cap.
+    t.it("keeps a pattern of 1024 bytes and a name of 256 bytes", async () => {
+      const s = await make();
+      assert.ok(s.put, "a writable store has put");
+      const pattern = "p".repeat(1024);
+      const name = `v${"n".repeat(255)}`;
+      assert.equal(typeof (await s.put(rec({ pattern, name }), null)), "string");
+      assertBytes((await s.get(pattern, name))?.code, rec().code);
+    });
+
     t.it("returns undefined and an empty list when nothing is deployed", async () => {
       const s = await make();
       assert.equal(await s.get("/animals/dogs", "noise"), undefined);

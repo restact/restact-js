@@ -55,6 +55,7 @@ export function rig(
     identityFields?: string[];
     maxObjectBytes?: number;
     maxShapeChildren?: number;
+    maxPathBytes?: number;
     // The runner the core calls; the default is a stub that answers "out" and records its calls.
     runner?: CoreOptions["runner"];
     log?: CoreOptions["log"];
@@ -96,6 +97,8 @@ export function rig(
       // spread: leave the option out entirely, not undefined, when the test sets no cap
       ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
       ...(over.maxShapeChildren === undefined ? {} : { maxShapeChildren: over.maxShapeChildren }),
+      // spread, so typecheck passes before the option exists on CoreOptions (the implementer adds it)
+      ...(over.maxPathBytes === undefined ? {} : { maxPathBytes: over.maxPathBytes }),
     });
   } finally {
     console.warn = realWarn;

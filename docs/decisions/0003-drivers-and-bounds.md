@@ -139,7 +139,8 @@ Node user changes one import, not every call. A worker is the in-process driver 
 modules) with the embedder's imports replaced by the bridge, so the `Call`, outcome and `minted` rules are the same
 code. `onLog` runs on the main thread from a posted message, routed to the sink of the job the worker is running (the
 call's own `onLog`, else the pool's); a job with neither posts nothing. A throwing sink fails that call closed with
-`host-error`, as in `createRunner`: later imports are refused and the call ends `host-error` (a late one,
+`host-error`, as in `createRunner`: later imports are refused, its later lines are dropped, and the call ends
+`host-error` (a late one,
 `timeout`), and other calls are unaffected. `validate` on the pool has a fixed 10 s limit. A deadline over about
 24.8 days ends at the timer clamp.
 Measured once by hand, not by a test, on Node 22, arm64 macOS: one added worker (instance plus spare) costs about

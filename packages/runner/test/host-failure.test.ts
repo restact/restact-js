@@ -154,8 +154,8 @@ for (const [name, value] of [
   });
 }
 
-// #148: once a failure is recorded, later log lines never reach the sink.
-test("after a recorded host failure, later log lines are dropped", async () => {
+// #148: a throwing sink ends the call (HostAbort), so later log lines never reach it.
+test("after a throwing onLog, later log lines are dropped", async () => {
   const lines: string[] = [];
   const r = await makeRunner({
     onLog: (e) => {

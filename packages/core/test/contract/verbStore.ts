@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { VerbRecord, VerbStore } from "../../src/index.ts";
+import type { VerbHeader, VerbRecord, VerbStore } from "../../src/index.ts";
 
 type Factory = () => VerbStore | Promise<VerbStore>;
 const enc = (s: string) => new TextEncoder().encode(s);
+
+// Every header across all pages; each page with a `next` must hold something, or a caller loops for nothing.
+async function walk(s: VerbStore, verb?: string): Promise<VerbHeader[][]> {
+  const pages: VerbHeader[][] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await s.list(verb, cursor);
+    pages.push(page.items);
+    cursor = page.next;
+    if (cursor !== undefined)
+      assert.ok(page.items.length > 0, "a page with next set is never empty");
+    assert.ok(pages.length < 100, "paging ends");
+  } while (cursor !== undefined);
+  return pages;
+}
+const flat = async (s: VerbStore, verb?: string) => (await walk(s, verb)).flat();
+const route = (h: VerbHeader) => `${h.pattern}:${h.name}`;
 
 function rec(over: Partial<Omit<VerbRecord, "version">> = {}): Omit<VerbRecord, "version"> {
   return {
@@ -27,7 +44,7 @@ export function verbStoreContract(name: string, make: Factory) {
     it("returns undefined and an empty list when nothing is deployed", async () => {
       const s = await make();
       assert.equal(await s.get("/animals/dogs", "noise"), undefined);
-      assert.deepEqual(await s.list(), []);
+      assert.deepEqual(await flat(s), []);
     });
 
     it("create-only: the second create at one pattern and name is refused and changes nothing", async () => {
@@ -80,14 +97,38 @@ export function verbStoreContract(name: string, make: Factory) {
       const s = await make();
       await s.put?.(rec(), null);
       await s.put?.(rec({ pattern: "/cats", name: "purr" }), null);
-      const all = await s.list();
+      const all = await flat(s);
       assert.equal(all.length, 2);
       for (const h of all) assert.equal("code" in h, false, "list must not carry code");
-      const only = await s.list("purr");
+      const only = await flat(s, "purr");
+      assert.deepEqual(only.map(route), ["/cats:purr"]);
+    });
+
+    it("list pages hold every header exactly once", async () => {
+      const s = await make();
+      const want = ["/a", "/b", "/c", "/d", "/e"].map((p) => `${p}:noise`);
+      for (const p of ["/a", "/b", "/c", "/d", "/e"]) await s.put?.(rec({ pattern: p }), null);
+      assert.deepEqual((await flat(s)).map(route).sort(), want);
+    });
+
+    it("list(name) filters on every page", async () => {
+      const s = await make();
+      for (const p of ["/a", "/b", "/c", "/d"]) {
+        await s.put?.(rec({ pattern: p, name: "purr" }), null);
+        await s.put?.(rec({ pattern: p, name: "noise" }), null);
+      }
+      const pages = await walk(s, "purr");
       assert.deepEqual(
-        only.map((h) => `${h.pattern}:${h.name}`),
-        ["/cats:purr"],
+        pages.flat().map(route).sort(),
+        ["/a", "/b", "/c", "/d"].map((p) => `${p}:purr`),
       );
+    });
+
+    it("a list page is never empty while next is set", async () => {
+      const s = await make();
+      for (const p of ["/a", "/b", "/c"]) await s.put?.(rec({ pattern: p }), null);
+      const pages = await walk(s); // walk fails on an empty page that carries next
+      assert.equal(pages.flat().length, 3);
     });
 
     it("races: of many concurrent creates at one route exactly one wins and owns it", async () => {
@@ -170,7 +211,7 @@ export function verbStoreContract(name: string, make: Factory) {
       const again = await s.get("/animals/dogs", "noise");
       assert.equal(new TextDecoder().decode(again?.code), "woof");
       assert.deepEqual(again?.declarations, { kind: "function", tags: ["a"] });
-      ((await s.list())[0]?.declarations.tags as string[] | undefined)?.push("evil");
+      ((await s.list()).items[0]?.declarations.tags as string[] | undefined)?.push("evil");
       assert.deepEqual((await s.get("/animals/dogs", "noise"))?.declarations.tags, ["a"]);
     });
   });

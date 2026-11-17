@@ -60,7 +60,7 @@ for (const basePath of ["", "/restact"]) {
       };
       assert.deepEqual(doc.verbs.map(routeOf), ["animals/dogs/fido:noise"]);
 
-      const held = await m.verbs.list();
+      const held = (await m.verbs.list()).items;
       assert.deepEqual(
         held.map((h) => `${h.pattern}:${h.name}`),
         ["animals/dogs/fido:noise"],

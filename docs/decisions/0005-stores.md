@@ -308,13 +308,15 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   `objectStoreContract`, `verbStoreContract` and `artifactStoreContract` each take `(t, name, make)`, where `t` is
   `{ describe, it }` from the host's test runner and `make` returns a fresh, empty store. They cover the
   compare-and-swap race on a create and on a replacement, create-only, the version-tied write and registration,
-  `getAccess` agreeing with `getObject`, read-only refusals, a store without atomic conditional writes answered
-  `405`, and the byte round trip of an artifact. The subpath imports `node:assert/strict`; the main entry imports
-  no `node:` module. #6's store runs the same suites.
-- Every store keeps keys and owners that differ only in case, a trailing space, U+0000 or an ill-formed code unit
-  distinct, or refuses them by throwing (Nathan, 2026-11-17). The suites assert this.
-- `allHeaders` throws when a `VerbStore.list` page has `next` and no items, or returns the cursor it was just
-  given, so a store whose cursor does not advance fails the request instead of looping (Nathan, 2026-11-17).
+  `getAccess` agreeing with `getObject`, paging order, exact keys, and the byte round trip of an artifact. The
+  object and verb suites expect a writable store with atomic conditional writes. The core's refusals of a
+  read-only store, including the `405`, are tested in `packages/core/test`, not in the suites. The subpath imports
+  `node:assert/strict`; the main entry imports no `node:` module. #6's store runs the same suites.
+- Every store keeps keys that differ only in case, a trailing space, `%`, `_` or `'` as distinct keys (Nathan,
+  2026-11-17). Keys or owners holding U+0000 or an ill-formed code unit may be refused by throwing, and otherwise
+  stay distinct too. The suites assert this.
+- `allHeaders` throws when a `VerbStore.list` page has `next` and no items, or returns a cursor it already sent, so a
+  store whose cursors loop fails the request instead of looping (Nathan, 2026-11-17).
 - A write costs one read before it, two when the store has `getAccess` and the request has a precondition.
 - A store without compare-and-swap, such as Workers KV, is read-only to the core. D1, Durable Object storage
   and SQL databases have one (a conditional `UPDATE` on the version). The README states both.

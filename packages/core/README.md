@@ -510,7 +510,8 @@ the store, and the core will not write to it. A store with no write methods and 
 read-only by intent and gets no warning.
 
 `@restact/core/contract` ships one suite per store interface. A host runs them against its own store with its test
-runner's `describe` and `it`:
+runner's `describe` and `it`. The object and verb suites expect a writable store with atomic conditional writes, so a
+store that is read-only by intent does not run them:
 
 ```ts
 import { describe, it } from "node:test";
@@ -525,8 +526,8 @@ verbStoreContract({ describe, it }, "my verbs", () => myVerbStore());
 artifactStoreContract({ describe, it }, "my artifacts", () => myArtifactStore());
 ```
 
-`make` returns a fresh, empty store on each call. This repository runs the suites under `node:test`; any runner with
-`describe` and `it` works. The subpath imports `node:assert`, so the runtime must provide it; the main entry does not.
+`make` returns a fresh, empty store on each call. This repository runs the suites under `node:test`; vitest has the same
+`describe` and `it` shape. A store may return any `Uint8Array` for an artifact, a Node `Buffer` included. The subpath imports `node:assert`, so the runtime must provide it; the main entry does not.
 The race cases prove atomicity only when the store's calls can interleave. A store with real concurrency must run
 them against a real server or over several connections, because a single in-process connection serializes the calls
 and passes them whether or not the store is atomic.

@@ -3,8 +3,8 @@ export { artifactStoreContract } from "./artifactStore.ts";
 export { objectStoreContract } from "./objectStore.ts";
 export { verbStoreContract } from "./verbStore.ts";
 
-// The two functions of a runner such as node:test, vitest or jest that the suites call.
+// The two functions of a runner such as node:test, which this repository tests with. vitest has the same `describe` and `it` shape.
 export type TestApi = {
   describe(name: string, fn: () => void): unknown;
-  it(name: string, fn: () => void | Promise<void>): unknown;
+  it(name: string, fn: () => Promise<void>): unknown;
 };

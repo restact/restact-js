@@ -189,7 +189,7 @@ Nathan, 2026-11-15:
 
 "stub" drives `core.invoke` or `core.fetch` with the object rig of ADR 0013 over `memoryStore()` or a spy store that
 records calls, pages, throws or stores a bad policy. "pool" and "in process" run JavaScript verbs calling `obj.shape()`
-and `obj.shapeAt()` on the real runner. "contract" is `test/contract/objectStore.ts`.
+and `obj.shapeAt()` on the real runner. "contract" is `packages/core/src/contract/objectStore.ts`.
 
 Store:
 

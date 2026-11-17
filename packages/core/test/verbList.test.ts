@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import type { VerbHeader, VerbStore } from "../src/index.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { discovery, listing, routeOf } from "./deploy.helpers.ts";
+import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
 import { objectRig, run } from "./object.helpers.ts";
 
@@ -25,8 +26,11 @@ function pagedVerbs(inner: VerbStore, size: number, asyncAnswers = false) {
     };
     return asyncAnswers ? Promise.resolve(page) : page;
   };
-  const store: VerbStore = { ...inner, list: list as VerbStore["list"] };
-  if (asyncAnswers) delete store.sync;
+  const { sync: _sync, ...rest } = inner;
+  const store: VerbStore = {
+    ...(asyncAnswers ? rest : inner),
+    list: list as VerbStore["list"],
+  };
   return Object.assign(store, { calls });
 }
 
@@ -108,8 +112,8 @@ describe("the core reads every page", () => {
     r.use((o) => o.shapeAt?.("p"));
     const res = await run(r, "k:go");
     assert.equal(res.status, 200, JSON.stringify(res.out));
-    // c and d are not on the first page of the unfiltered list
-    assert.deepEqual((res.out as { verbs: string[] }).verbs, ["a", "b", "c", "d", "go"]);
+    // c and d are not on the first page of the unfiltered list; k:go is no ancestor of p, so it is not listed
+    assert.deepEqual((res.out as { verbs: string[] }).verbs, ["a", "b", "c", "d"]);
     assert.ok(paged?.calls.includes("2"), "a later page was fetched");
   });
 
@@ -128,8 +132,7 @@ describe("the core reads every page", () => {
     const r = rig({ verbs: failing });
     await seedFive(r);
     const res = await discovery(r, "alice");
-    assert.equal(res.status, 503);
-    assert.equal(((await res.json()) as { code?: string }).code, "unavailable");
+    await assertProblem(res, 503, "unavailable");
   });
 
   it("a list that throws on its second page answers an invocation 503 and runs nothing", async () => {

@@ -100,9 +100,9 @@ over-long `verb` gets that answer after authentication, because the route refuse
 any parameter; an over-long `calls` edge is `400` (`invalid-input`) with the list's own detail. On a verb route in the
 request URL, the pattern and the part after the verb are each measured against `maxPathBytes` and the name against 256
 bytes, all before a second verb is answered `501`; an over-long name is `400` (`invalid-input`, detail `verb name is
-longer than 256 bytes`). A composed call to a
-target over the cap is `403` (`not-declared`), even if a stored record declares the edge. `core.invoke` returns
-`400` (`invalid-input`), and the object import gives its existing malformed-path answer. The default is restactd's
+longer than 256 bytes`). A composed call to a target over the cap is `403` (`not-declared`), even if a stored record
+declares the edge. `core.invoke` returns `400` (`invalid-input`), and the object import gives its existing
+malformed-path answer. The default is restactd's
 `MAX_OBJECT_PATH_BYTES`, so a path within the cap on one implementation is within it on the other. The cap is on the
 path without its leading slash, so at the default a store sees object keys of at most 1025 bytes (`/` plus 1024) and
 patterns of at most 1024. A verb name is capped at 256 bytes, fixed and not an option (restactd has no such cap),

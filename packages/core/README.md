@@ -546,18 +546,16 @@ verbStoreContract({ describe, it }, "my verbs", () => myVerbStore());
 artifactStoreContract({ describe, it }, "my artifacts", () => myArtifactStore());
 ```
 
-Two cases a store author should know before running the suites. The paging cases seed few rows: the verb suite at most
-6 headers, and the object `children` cases at most 2 direct children of one parent. A store that pages must be built
-in `make` with a page size small enough that those rows cross a page; a page size of 1 does that for both suites. A
-store whose first page holds them all passes without ever using a cursor. A store without `children` passes the
-`children` cases without running them, because `TestApi` has no skip, so those cases are reported as passed.
-
 `make` returns a fresh, empty store on each call. This repository runs the suites under `node:test`; vitest has the same
 `describe` and `it` shape. A store may return any `Uint8Array` for an artifact, a Node `Buffer` included. The subpath
 imports `node:assert`, so the runtime must provide it; the main entry does not.
 The race cases prove atomicity only when the store's calls can interleave. A store with real concurrency must run
 them against a real server or over several connections, because a single in-process connection serializes the calls
 and passes them whether or not the store is atomic.
+The paging cases walk as few as 2 rows. A store that pages must be built in `make` with a page size of 1, or a case
+whose rows fit in one page passes without ever sending a cursor.
+A store without `children` passes the `children` cases without running them: `TestApi` has no skip, so they are
+reported as passed.
 
 `VerbStore.list(verb?, cursor?)` returns a page, `{ items, next? }`, and the core reads every page. A store may return
 everything in one page, as `memoryStore` does. `next` is set while more remain, and a page is never empty while it is.

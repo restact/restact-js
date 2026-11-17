@@ -166,9 +166,14 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
     const walk = async (s: ObjectStore, parent: string) => {
       assert.ok(s.children, "the store has children");
       const keys: string[] = [];
+      const sent = new Set<string>();
       let cursor: string | undefined;
       for (let i = 0; i < 100; i++) {
         const page = await s.children(parent, cursor);
+        // A cursor sent twice is a walk that never ends; the core refuses such a store.
+        if (page.next !== undefined)
+          assert.ok(!sent.has(page.next), "next is not a cursor already sent");
+        if (page.next !== undefined) sent.add(page.next);
         if (page.next !== undefined) assert.ok(page.items.length > 0, "empty page with next");
         keys.push(...page.items);
         if (page.next === undefined) return keys;

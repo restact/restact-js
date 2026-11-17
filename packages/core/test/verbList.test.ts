@@ -106,25 +106,50 @@ describe("allHeaders", () => {
     ["one header and the same next", { items: [hdr(0)], next: "same" }],
     ["next with no items", { items: [], next: "same" }],
   ];
+  const stuckStore = (answer: (cursor?: string) => unknown, asyncAnswers: boolean) => {
+    const st = { n: 0 };
+    const store = {
+      atomicConditional: false,
+      ...(asyncAnswers ? {} : { sync: true }),
+      list: (_verb?: string, cursor?: string) => {
+        if (++st.n > 10000) throw new Error("runaway");
+        const page = answer(cursor);
+        return asyncAnswers ? Promise.resolve(page) : page;
+      },
+      get: () => undefined,
+    } as VerbStore;
+    return { st, store };
+  };
+  const notRunaway = (e: unknown) => e instanceof Error && e.message !== "runaway";
+  // Cursors A then B then A again: a cycle, not a repeat of the last cursor.
+  const alternate = (cursor?: string) => ({
+    items: [hdr(cursor === undefined ? 0 : cursor === "A" ? 1 : 2)],
+    next: cursor === "A" ? "B" : "A",
+  });
+
   for (const [what, page] of stuckPages) {
     it(`allHeaders over a sync store that answers ${what} throws instead of looping`, () => {
-      let n = 0;
-      const stuck = {
-        atomicConditional: false,
-        sync: true,
-        list: () => {
-          if (++n > 10000) throw new Error("runaway");
-          return page;
-        },
-        get: () => undefined,
-      } as VerbStore;
-      assert.throws(
-        () => allHeaders(stuck),
-        (e: unknown) => e instanceof Error && e.message !== "runaway",
-      );
-      assert.ok(n <= 3, `list was called ${n} times`);
+      const { st, store } = stuckStore(() => page, false);
+      assert.throws(() => allHeaders(store), notRunaway);
+      assert.ok(st.n <= 3, `list was called ${st.n} times`);
+    });
+    it(`allHeaders over an async store that answers ${what} rejects instead of looping`, async () => {
+      const { st, store } = stuckStore(() => page, true);
+      await assert.rejects(async () => allHeaders(store), notRunaway);
+      assert.ok(st.n <= 3, `list was called ${st.n} times`);
     });
   }
+
+  it("allHeaders over a sync store whose cursors alternate throws within a few calls", () => {
+    const { st, store } = stuckStore(alternate, false);
+    assert.throws(() => allHeaders(store), notRunaway);
+    assert.ok(st.n <= 4, `list was called ${st.n} times`);
+  });
+  it("allHeaders over an async store whose cursors alternate rejects within a few calls", async () => {
+    const { st, store } = stuckStore(alternate, true);
+    await assert.rejects(async () => allHeaders(store), notRunaway);
+    assert.ok(st.n <= 4, `list was called ${st.n} times`);
+  });
 });
 
 describe("allHeaders at scale", () => {

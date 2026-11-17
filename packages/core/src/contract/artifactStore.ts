@@ -11,6 +11,12 @@ function view(values: number[]): Uint8Array {
   return v;
 }
 
+// Any Uint8Array passes, a Node subclass included; deepEqual would compare prototypes.
+function assertBytes(got: Uint8Array | undefined, want: number[], msg?: string) {
+  assert.ok(got instanceof Uint8Array, msg ?? "bytes come back as a Uint8Array");
+  assert.deepEqual([...got], want, msg);
+}
+
 // Runs against any ArtifactStore so a host's blob store is held to the same contract.
 export function artifactStoreContract(t: TestApi, name: string, make: Factory) {
   t.describe(`ArtifactStore contract: ${name}`, () => {
@@ -21,14 +27,14 @@ export function artifactStoreContract(t: TestApi, name: string, make: Factory) {
     t.it("round-trips bytes", async () => {
       const s = await make();
       await s.put("k", new Uint8Array([1, 2, 3]));
-      assert.deepEqual(await s.get("k"), new Uint8Array([1, 2, 3]));
+      assertBytes(await s.get("k"), [1, 2, 3]);
     });
 
     t.it("put on an existing key replaces it", async () => {
       const s = await make();
       await s.put("k", new Uint8Array([1, 2, 3]));
       await s.put("k", new Uint8Array([9]));
-      assert.deepEqual(await s.get("k"), new Uint8Array([9]));
+      assertBytes(await s.get("k"), [9]);
     });
 
     t.it("copies in and out: neither the input nor a result aliases the stored bytes", async () => {
@@ -45,7 +51,9 @@ export function artifactStoreContract(t: TestApi, name: string, make: Factory) {
     t.it("round-trips 3 MiB byte for byte", async () => {
       const s = await make();
       const big = new Uint8Array(3 * 1024 * 1024);
-      for (let i = 0; i < big.length; i++) big[i] = (i * 31 + (i >> 8)) & 255;
+      // Every 4-byte word holds its own offset, so no chunk of the artifact equals another.
+      const dv = new DataView(big.buffer);
+      for (let i = 0; i < big.length; i += 4) dv.setUint32(i, i);
       await s.put("big", big);
       const got = await s.get("big");
       assert.equal(got?.byteLength, big.byteLength);

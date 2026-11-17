@@ -13,13 +13,24 @@ function bytes(text: string): Uint8Array {
   return view;
 }
 
+// Any Uint8Array passes, a Node subclass included; deepEqual would compare prototypes.
+function assertBytes(got: Uint8Array | undefined, want: Uint8Array, msg?: string) {
+  assert.ok(got instanceof Uint8Array, msg ?? "bytes come back as a Uint8Array");
+  assert.deepEqual([...got], [...want], msg);
+}
+
 // Every header across all pages; each page with a `next` must hold something, or a caller loops for nothing.
 async function walk(s: VerbStore, verb?: string): Promise<VerbHeader[][]> {
   const pages: VerbHeader[][] = [];
+  const sent = new Set<string>();
   let cursor: string | undefined;
   do {
     const page = await s.list(verb, cursor);
     pages.push(page.items);
+    // A cursor sent twice is a walk that never ends; the core refuses such a store.
+    if (page.next !== undefined)
+      assert.ok(!sent.has(page.next), "next is not a cursor already sent");
+    if (page.next !== undefined) sent.add(page.next);
     cursor = page.next;
     if (cursor !== undefined)
       assert.ok(page.items.length > 0, "a page with next set is never empty");
@@ -65,7 +76,7 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
         assert.equal(await s.put(rec({ owner: "mallory", code: enc("evil") }), null), false);
         const got = await s.get("/animals/dogs", "noise");
         assert.equal(got?.owner, "alice");
-        assert.deepEqual(got?.code, enc("export default () => 'woof'"));
+        assertBytes(got?.code, enc("export default () => 'woof'"));
       },
     );
 
@@ -83,7 +94,7 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       assert.notEqual(v2, v1);
       assert.equal(await s.put?.(rec({ owner: "mallory", code: enc("evil") }), v1), false);
       const got = await s.get("/animals/dogs", "noise");
-      assert.deepEqual(got?.code, enc("two"));
+      assertBytes(got?.code, enc("two"));
       assert.equal(got?.owner, "alice");
     });
 
@@ -167,7 +178,8 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       const pats = ["/a", "/b", "/c", "/d", "/e", "/f"];
       for (const p of pats) await s.put?.(rec({ pattern: p }), null);
       const first = await s.list();
-      await s.put?.(rec({ pattern: "/zz-new" }), null);
+      // Sorts before every header already read: an offset cursor repeats one, a keyset cursor does not.
+      await s.put?.(rec({ pattern: "/0" }), null);
       const seen = first.items.map(route);
       for (let c = first.next; c !== undefined; ) {
         const page = await s.list(undefined, c);
@@ -275,7 +287,7 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       );
       const winners = results.filter((x) => x.r !== false);
       assert.equal(winners.length, 1);
-      assert.deepEqual((await s.get("/animals/dogs", "noise"))?.code, enc(`c${winners[0]?.i}`));
+      assertBytes((await s.get("/animals/dogs", "noise"))?.code, enc(`c${winners[0]?.i}`));
     });
 
     t.it("deletes only at the current version", async () => {

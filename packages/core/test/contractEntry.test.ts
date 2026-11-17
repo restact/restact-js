@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-const root = new URL("..", import.meta.url).pathname;
+const root = join(import.meta.dirname, "..");
 const ts = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true, recursive: true })
     .filter((e) => e.isFile() && e.name.endsWith(".ts"))
@@ -42,6 +42,13 @@ describe("the shipped contract suites", () => {
       assert.equal(/\bBuffer\b/.test(text), false, `${f} uses Buffer`);
       assert.equal(text.includes(".skip("), false, `${f} calls .skip(`);
     }
+  });
+
+  it("the main entry does not import ./contract", () => {
+    assert.equal(
+      /from\s+"\.\/contract[/"]/.test(readFileSync(join(root, "src/index.ts"), "utf8")),
+      false,
+    );
   });
 
   it("package.json exports ./contract", () => {

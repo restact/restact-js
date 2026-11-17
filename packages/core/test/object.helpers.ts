@@ -31,6 +31,7 @@ export function objectRig(
     objects?: (inner: ObjectStore) => ObjectStore;
     maxObjectBytes?: number;
     maxShapeChildren?: number;
+    maxPathBytes?: number;
     verbs?: (inner: VerbStore) => VerbStore;
     configured?: boolean;
     http?: true; // the runner reports HTTP frames and the core opts in, so `http=true` deploys

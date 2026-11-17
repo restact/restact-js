@@ -31,7 +31,9 @@ const token = await new SignJWT()
   .setSubject("dev-user")
   .setExpirationTime("1h")
   .sign(key);
-console.log(`curl -H 'Authorization: Bearer ${token}' http://localhost:8787/restact/.well-known/restact`);
+console.log(
+  `curl -H 'Authorization: Bearer ${token}' http://localhost:8787/restact/.well-known/restact`,
+);
 ```
 
 The example signs its own token with [`jose`](https://github.com/panva/jose), so it runs without an identity

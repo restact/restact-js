@@ -161,6 +161,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxShapeChildren) || maxShapeChildren < 1) {
     throw new TypeError("createCore: maxShapeChildren must be a positive integer");
   }
+  const maxPathBytes = opts.maxPathBytes === undefined ? 1024 : opts.maxPathBytes;
+  if (!Number.isSafeInteger(maxPathBytes) || maxPathBytes < 1) {
+    throw new TypeError("createCore: maxPathBytes must be a positive integer");
+  }
   const k = opts.etagKey;
   // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
   // guessable, and an empty one cannot be imported.
@@ -179,6 +183,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     provider,
     maxBytes,
     maxShapeChildren,
+    maxPathBytes,
     writable:
       opts.objects.atomicConditional &&
       hasWrites(opts.objects, "putObject") &&
@@ -274,7 +279,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       } catch {}
       if (!p) return { ok: false, status: 500, code: "internal" };
       // Never decoded: a path a verb names is not (draft l.539-540). Compose and `calls` use the same parse.
-      const r = typeof route === "string" ? concreteRoute(route) : undefined;
+      const r = typeof route === "string" ? concreteRoute(route, maxPathBytes) : undefined;
       if (!r) return { ok: false, status: 400, code: "invalid-input" };
       return invokeRoute(verbsCtx, r, input, p, o.onLog);
     },
@@ -311,9 +316,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // `<base>/v1/` names no object; it is answered like `<base>/v1`.
       const route =
         url.pathname.startsWith(v1) && url.pathname !== v1
-          ? parseObjectPath(url.pathname.slice(v1.length - 1))
+          ? parseObjectPath(url.pathname.slice(v1.length - 1), maxPathBytes)
           : null;
       if (route?.kind === "invalid") return problem(400, "invalid-input");
+      if (route?.kind === "too-long") {
+        return problem(400, "invalid-input", {}, { detail: route.detail });
+      }
       // After the grammar's 400 and before authentication's 401 (§grammar, order of refusals).
       if (route?.kind === "second-verb") return problem(501, "unsupported-feature");
 

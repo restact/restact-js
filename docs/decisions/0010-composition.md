@@ -40,8 +40,8 @@ object value and a request are untrusted; host code is trusted.
   way: restactd's `MAX_DECLARED_CALLS`, and stackumi/restact#87 proposes the MAY. Entries equal after normalization are
   merged.
 - Each edge gets its kind when the verb is deployed (l.946, l.1219-1221). Every edge of a function is `function`. An
-  edge of an action takes the kind of the definition its route resolves to at deploy (ADR 0009 section 1, over one
-  `verbs.list()`), and `action` when none resolves. A function with an edge that resolves to a deployed action is
+  edge of an action takes the kind of the definition its route resolves to at deploy (ADR 0009 section 1, over every
+  page of `verbs.list`), and `action` when none resolves. A function with an edge that resolves to a deployed action is
   refused `400` `invalid-call-graph` naming `calls`, deploying nothing (the SHOULD of l.1223-1225). A store failure is
   `503`. These run after every other `400`, `415` and `501` of the deploy and before the write (ruling N3), and not
   at all for source over the cap, which the write refuses `413`. The definition being deployed resolves with its new

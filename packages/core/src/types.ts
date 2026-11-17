@@ -45,7 +45,12 @@ export type VerbRecord = VerbHeader & {
 export interface VerbStore {
   readonly sync?: true;
   readonly atomicConditional: boolean;
-  list(verb?: string): MaybePromise<VerbHeader[]>;
+  // A store may return everything in one page. `next` is set while more remain, and a page is never empty while it is.
+  // Every header present for the whole walk appears exactly once across the pages, in an order stable across pages.
+  // `cursor` is opaque: pass back the `next` a call returned, unchanged, and only with the `verb` it came from. It
+  // names a position by key, never an offset, so a header deleted or created between page reads cannot make the walk
+  // skip or repeat another.
+  list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>;
   get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
   put?(rec: Omit<VerbRecord, "version">, ifVersion: string | null): MaybePromise<string | false>;
   delete?(pattern: string, verb: string, ifVersion: string): MaybePromise<boolean>;
@@ -126,6 +131,10 @@ export type CoreOptions<H = unknown> = {
   log?: VerbLog;
   // Cap in bytes on one object's data, a verb's code or a policy body (the request body); larger is 413. Default 1 MiB.
   maxObjectBytes?: number;
+  // Cap in UTF-8 bytes on an object path or verb pattern, measured without its leading slash; longer is 400.
+  // Default 1024, restactd's cap. A verb name is capped at 256 bytes, not configurable. Raising this past what a
+  // store can index makes longer keys a store failure (503).
+  maxPathBytes?: number;
   // Most child keys one `shape` call examines. Default 1000.
   maxShapeChildren?: number;
   // Secret for object ETags (HMAC key; a string is its UTF-8 bytes). Instances sharing a store must share it.

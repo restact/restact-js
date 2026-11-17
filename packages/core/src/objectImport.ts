@@ -11,19 +11,21 @@ import {
   readAccess,
   refuseAnon,
 } from "./objects.ts";
-import { bestHead } from "./path.ts";
+import { bestHead, overBytes } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Settled } from "./settle.ts";
 import type { Json, MaybePromise, Principal, VerbHeader, VerbRecord } from "./types.ts";
+import { allHeaders } from "./verbList.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
 const readable = (n: unknown): n is string => typeof n === "string" && !/^[$@]/.test(n);
 
 // The object half of a route (ADR 0013 section 4): one leading `/` dropped, never percent-decoded.
-function pathOf(raw: unknown): string | undefined {
+function pathOf(raw: unknown, max: number): string | undefined {
   if (typeof raw !== "string") return undefined;
   const s = raw.replace(/^\//, "");
+  if (overBytes(s, max)) return undefined;
   return s.split("/").every((g) => g !== "" && g !== "." && g !== ".." && !/^@|[:{}]/.test(g))
     ? s
     : undefined;
@@ -309,7 +311,9 @@ export function objectImport(
           const k = items[i] as string;
           seen++;
           const rest = k.startsWith(`${key}/`) ? k.slice(key.length + 1) : "";
-          if (rest.includes("/") || pathOf(rest) === undefined) continue;
+          // The whole child path is measured: a child the verb could not address by `at` is not listed.
+          if (rest.includes("/") || pathOf(rest, ctx.maxPathBytes) === undefined) continue;
+          if (overBytes(k.slice(1), ctx.maxPathBytes)) continue;
           const keep = (acc: Awaited<ReturnType<typeof readAccess>>) => {
             if (acc === FAIL) throw lost();
             if (!acc) return; // deleted since the listing
@@ -344,7 +348,7 @@ export function objectImport(
     // A name is listed when the definition an invocation here would run is listed to the caller.
     const verbs = (): MaybePromise<string[]> =>
       after(
-        guard(() => ctx.verbs.list()),
+        guard(() => allHeaders(ctx.verbs)),
         (all: VerbHeader[] | typeof FAIL) => {
           if (all === FAIL) throw lost();
           // Grouped once: bestHead over every header per name would cost names times headers on a long path.
@@ -375,19 +379,21 @@ export function objectImport(
       ? {
           path,
           get: (name: unknown) => read(path(), name),
-          getAt: (at: unknown, name: unknown) => read(pathOf(at), name),
+          getAt: (at: unknown, name: unknown) => read(pathOf(at, ctx.maxPathBytes), name),
           set: (name: unknown, value: unknown) => write(path(), name, value),
-          setAt: (at: unknown, name: unknown, value: unknown) => write(pathOf(at), name, value),
+          setAt: (at: unknown, name: unknown, value: unknown) =>
+            write(pathOf(at, ctx.maxPathBytes), name, value),
           setAtIf: (at: unknown, name: unknown, value: unknown, expected: unknown) =>
-            write(pathOf(at), name, value, { expected }),
+            write(pathOf(at, ctx.maxPathBytes), name, value, { expected }),
           remove: (name: unknown) => unset(path(), name),
-          removeAt: (at: unknown, name: unknown) => unset(pathOf(at), name),
+          removeAt: (at: unknown, name: unknown) => unset(pathOf(at, ctx.maxPathBytes), name),
           // Only where the tokens are advertised, which is where `children` exists and no read can return a promise
           // into a synchronous import.
           ...(ctx.features.includes("object-data-access")
             ? {
                 shape: () => shapeOf(path()),
-                shapeAt: (at: unknown) => shapeOf(denied ? undefined : pathOf(at)),
+                shapeAt: (at: unknown) =>
+                  shapeOf(denied ? undefined : pathOf(at, ctx.maxPathBytes)),
               }
             : {}),
         }

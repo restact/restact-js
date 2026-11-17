@@ -30,8 +30,9 @@ trusted.
   wins, even a wildcard over a shallower literal (l.784-787). Within it, the candidates are compared from the left,
   and at the first segment where one has a literal and the other `{id}`, the literal wins (l.776-783). The VerbStore
   key is (pattern, name), so two candidates are never equal and storage order never matters (l.783).
-- The core calls `verbs.list(v)` once, picks the winner from the headers, then `verbs.get(pattern, v)`. A store error
-  is `503` (`unavailable`). A `get` that misses after `list` listed the pattern means a delete raced the call, and is
+- The core reads every page of `verbs.list(v)`, picks the winner from the headers, then `verbs.get(pattern, v)`. A store
+  error is `503` (`unavailable`). A `get` that misses after `list` listed the pattern means a delete raced the call, and
+  is
   answered `404`.
 - Resolution reads no object and ignores policy (l.763-764). A more specific definition the caller may not execute
   is refused `401` or `403` (section 3), never passed over for a less specific one the caller may execute

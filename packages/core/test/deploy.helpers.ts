@@ -72,7 +72,7 @@ export const member = (e: Record<string, unknown> | undefined, key: string): unk
 
 // Every stored definition, whatever the store keys them by.
 export async function stored(r: Rig) {
-  const hs = await r.innerVerbs.list();
+  const hs = (await r.innerVerbs.list()).items;
   return Promise.all(hs.map((h) => r.innerVerbs.get(h.pattern, h.name)));
 }
 

@@ -39,6 +39,7 @@ import type {
   VerbRecord,
   VerbStore,
 } from "./types.ts";
+import { allHeaders } from "./verbList.ts";
 
 export type VerbsCtx = ObjectsCtx & {
   verbs: VerbStore;
@@ -175,7 +176,7 @@ const policyOf = (h: Head) => ({
 export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[] | Response> {
   let all: VerbHeader[];
   try {
-    all = await ctx.verbs.list();
+    all = await allHeaders(ctx.verbs);
   } catch {
     return unavailable();
   }
@@ -349,7 +350,8 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     if (seen.has(k)) return bad(k, `parameter ${k} is repeated`);
     seen.add(k);
   }
-  const route = parseRoute(q.get("verb") ?? "");
+  const route = parseRoute(q.get("verb") ?? "", ctx.maxPathBytes);
+  if (route && "tooLong" in route) return bad("verb", route.tooLong);
   if (!route) return bad("verb", "parameter verb is missing or is not a route this server accepts");
   const kind = q.get("kind") ?? "action";
   if (kind !== "action" && kind !== "function")
@@ -413,7 +415,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   const entries = rawCalls ? rawCalls.split(",").map(formDecode) : [];
   const edges = new Map<string, { pattern: string; name: string }>();
   for (const e of entries) {
-    const r = e.includes("*") ? undefined : concreteRoute(e);
+    const r = e.includes("*") ? undefined : concreteRoute(e, ctx.maxPathBytes);
     if (!r || entries.length > MAX_CALLS) {
       return bad("calls", "parameter calls must be a list of at most 256 concrete routes");
     }
@@ -448,7 +450,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
     let stored: VerbHeader[];
     try {
-      stored = await ctx.verbs.list();
+      stored = await allHeaders(ctx.verbs);
     } catch {
       return unavailable();
     }
@@ -531,8 +533,9 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
   if (!allowed.includes(m)) return problem(405, "method-not-allowed", { allow });
   // The route grammar's 400 comes before authentication's 401 (§grammar).
-  if (prop === "code" && m === "PUT" && !parseRoute(routeKey(r))) {
-    return problem(400, "invalid-input");
+  if (prop === "code" && m === "PUT") {
+    const g = parseRoute(routeKey(r), ctx.maxPathBytes);
+    if (!g || "tooLong" in g) return problem(400, "invalid-input");
   }
   if (m === "GET" || m === "HEAD") return read(ctx, p, r, prop);
   const anon = refuseAnon(ctx, p);

@@ -205,6 +205,26 @@ on the Node pool (`createPool`), or make the verb store read-only.
 `maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
 `createCore` throws a `TypeError` unless it is a positive integer.
 
+`maxPathBytes` (default 1024) caps an object path or a verb pattern in UTF-8 bytes, measured without its leading
+slash. The answer depends on the entry point, and none of them reaches a store first:
+
+- A path in the request URL over the cap is `400` (`invalid-input`, detail `path is longer than <n> bytes`, never the
+  path), refused before authentication.
+- On `POST /v1/modules`, an over-long `verb` gets that same answer after authentication, because the route refuses an
+  anonymous caller before it reads any parameter. An over-long `calls` edge is `400` (`invalid-input`) with the
+  list's own detail, `parameter calls must be a list of at most 256 concrete routes`.
+- On a verb route in the request URL, the pattern and the part after the verb (the segments after the verb segment)
+  are each measured against `maxPathBytes`, and the verb name against 256 bytes, all before a second verb is
+  answered `501`. An over-long name is `400` (`invalid-input`, detail `verb name is longer than 256 bytes`).
+- A composed call to a target over the cap is `403` (`not-declared`), even if a stored record declares the edge.
+- `core.invoke` returns `{ ok: false, status: 400, code: "invalid-input" }`.
+- The object import gives its existing malformed-path answer.
+
+The default is restactd's cap, so a path within the cap on one implementation is within it on the other. At the
+default a store sees object keys of at most 1025 bytes and patterns of at most 1024. A verb name is capped at 256
+bytes, fixed; that limit is this implementation's own. `createCore` throws a `TypeError` unless the option is a
+positive integer. A host that raises it past what its store can index gets `503` for the longer keys.
+
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.
 
@@ -508,8 +528,42 @@ response.
 write with atomic conditional checks. A store without atomic conditional writes is read-only: if an `ObjectStore` or
 `VerbStore` declares `atomicConditional: false` and still has write methods, `createCore` logs one warning naming
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
-read-only by intent and gets no warning. The contract suites in `test/contract/` run against any store a host
-supplies.
+read-only by intent and gets no warning.
+
+`@restact/core/contract` ships one suite per store interface. A host runs them against its own store with its test
+runner's `describe` and `it`. The object and verb suites expect a writable store with atomic conditional writes, so a
+store that is read-only by intent does not run them:
+
+```ts
+import { describe, it } from "node:test";
+import {
+  artifactStoreContract,
+  objectStoreContract,
+  verbStoreContract,
+} from "@restact/core/contract";
+
+objectStoreContract({ describe, it }, "my objects", () => myObjectStore());
+verbStoreContract({ describe, it }, "my verbs", () => myVerbStore());
+artifactStoreContract({ describe, it }, "my artifacts", () => myArtifactStore());
+```
+
+`make` returns a fresh, empty store on each call. This repository runs the suites under `node:test`; vitest has the same
+`describe` and `it` shape. A store may return any `Uint8Array` for an artifact, a Node `Buffer` included. The subpath
+imports `node:assert`, so the runtime must provide it; the main entry does not.
+The race cases prove atomicity only when the store's calls can interleave. A store with real concurrency must run
+them against a real server or over several connections, because a single in-process connection serializes the calls
+and passes them whether or not the store is atomic.
+The paging cases walk as few as 2 rows. A store that pages must be built in `make` with a page size of 1, or a case
+whose rows fit in one page passes without ever sending a cursor.
+A store without `children` passes the `children` cases without running them: `TestApi` has no skip, so they are
+reported as passed.
+
+`VerbStore.list(verb?, cursor?)` returns a page, `{ items, next? }`, and the core reads every page. A store may return
+everything in one page, as `memoryStore` does. `next` is set while more remain, and a page is never empty while it is.
+Every header present for the whole walk appears exactly once across the pages, in an order stable across pages. A
+cursor is opaque: it is passed back unchanged and only with the `verb` it came from. It names a position by key, never
+an offset, so a header deleted or created between page reads cannot make the walk skip or repeat another. A database
+store should serve `list(name)` from an index on the verb name.
 
 `getAccess` is optional. A store without it makes a non-reader's refusal read the whole object, so the refusal takes
 longer the larger the stored object. That timing signal is a known limit; a store that can read owner and policy

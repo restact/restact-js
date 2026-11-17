@@ -27,7 +27,7 @@ const readOnly = (i: ObjectStore): ObjectStore => {
 // The same verbs where nothing answers synchronously, so only a verb that awaits could read them.
 const asyncVerbs = (v: VerbStore): VerbStore => ({
   atomicConditional: v.atomicConditional,
-  list: (n) => Promise.resolve(v.list(n)),
+  list: (n, c) => Promise.resolve(v.list(n, c)),
   get: (p, n) => Promise.resolve(v.get(p, n)),
   ...(v.put ? { put: (r, ver) => Promise.resolve(v.put?.(r, ver) ?? false) } : {}),
   ...(v.delete ? { delete: (p, n, ver) => Promise.resolve(v.delete?.(p, n, ver) ?? false) } : {}),
@@ -240,7 +240,8 @@ describe("children (section 2)", () => {
   });
 
   it("shapeAt of a 100000-segment path resolves the verbs without scanning every header per segment", async () => {
-    const r = objectRig();
+    // The path is 200 KB, so the default cap would refuse it before the walk this test times.
+    const r = objectRig({ maxPathBytes: 1_000_000 });
     await put(r, ":root");
     await put(r, "a:x");
     await put(r, "a/{id}:y");
@@ -306,9 +307,9 @@ describe("verbs (section 1)", () => {
     const r = objectRig({
       verbs: (v) => ({
         ...v,
-        list: (n) => {
+        list: (n, c) => {
           if (n === undefined) lists++;
-          return v.list(n);
+          return v.list(n, c);
         },
       }),
     });
@@ -475,7 +476,10 @@ describe("a failure ends the invocation 503 unavailable (section 3)", () => {
       "verbs.list",
       // the invocation itself lists by name; only the shape's list() takes none, and only once armed
       (how, arm) => ({
-        verbs: (v) => ({ ...v, list: (n) => (arm.on && n === undefined ? boom(how) : v.list(n)) }),
+        verbs: (v) => ({
+          ...v,
+          list: (n, c) => (arm.on && n === undefined ? boom(how) : v.list(n, c)),
+        }),
       }),
     ],
   ];

@@ -210,7 +210,8 @@ async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Resp
     const r = await validate.call(ctx.runner, source);
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
-      return problem(422, "invalid-source", {}, { detail: r.error.message });
+      // Bounded, as every other detail is; the runner's message names a position near its start.
+      return problem(422, "invalid-source", {}, { detail: String(r.error.message).slice(0, 1024) });
     }
     if (r.error.code === "memory-limit") {
       return problem(

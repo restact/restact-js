@@ -34,6 +34,21 @@ const text = (rec: { code?: unknown } | undefined) =>
   new TextDecoder().decode(rec?.code as Uint8Array);
 
 describe("deploy validates JavaScript source (#106)", () => {
+  it("the 422 has a readable title and a detail of at most 1024 characters", async () => {
+    const long = "x".repeat(5000);
+    const v = validating((s) =>
+      s === BAD
+        ? { ok: false, error: { code: "syntax-error", message: long, minted: true } }
+        : { ok: true },
+    );
+    const r = rig({ runner: v.runner });
+    const res = await deploy(r, ROUTE, { as: "alice", src: BAD });
+    const body = (await res.json()) as { title: string; detail: string };
+    assert.equal(res.status, 422);
+    assert.equal(body.title, "Invalid source");
+    assert.equal(body.detail, long.slice(0, 1024));
+  });
+
   it("POST of a syntax error is 422 invalid-source carrying the runner's message, and stores nothing", async () => {
     const v = validating();
     const r = rig({ runner: v.runner });

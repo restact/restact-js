@@ -276,7 +276,16 @@ describe("what the runner is handed", () => {
 });
 
 describe("createCore refuses a runner without an invoke function", () => {
-  for (const runner of [{}, undefined, null, { invoke: 5 }, "runner"]) {
+  const invoke = () => Promise.resolve(outOk(""));
+  for (const runner of [
+    {},
+    undefined,
+    null,
+    { invoke: 5 },
+    "runner",
+    { invoke, validate: true },
+    { invoke, validate: {} },
+  ]) {
     it(`runner: ${JSON.stringify(runner) ?? "undefined"} throws`, () => {
       assert.throws(() => makeCore({ runner: runner as never }), TypeError);
     });

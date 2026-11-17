@@ -136,6 +136,40 @@ describe("POST /v1/modules, calls edges and compose", () => {
   });
 });
 
+describe("the cap on a verb route: second verb and the part after the verb", () => {
+  it("an over-long pattern with a second verb is the cap's 400, not 501", async () => {
+    const r = rig({ configured: true });
+    await tooLong(await r.call("GET", `/${pat(2000)}/x:a/y:b`));
+    untouched(r);
+  });
+
+  it("control: a second verb within the caps is still 501", async () => {
+    const r = rig({ configured: true });
+    await assertProblem(await r.call("GET", "/a/x:a/y:b"), 501, "unsupported-feature");
+  });
+
+  it("a part after the verb of 1025 bytes is 400, even for an anonymous caller", async () => {
+    const r = rig({ configured: true });
+    for (const m of ["GET", "PUT", "POST"]) {
+      await tooLong(await r.call(m, `/a:v/${"s".repeat(1025)}`, m === "GET" ? {} : { body: "x" }));
+    }
+    untouched(r);
+  });
+
+  it("a part after the verb of 1024 bytes is not the cap's 400", async () => {
+    const r = rig();
+    const res = await r.call("GET", `/a:v/${"s".repeat(1024)}`, { as: "alice" });
+    // An unknown property on a verb that is not deployed.
+    assert.equal(res.status, 404);
+  });
+
+  it("a second verb inside an over-long part after the verb is 400, not 501", async () => {
+    const r = rig({ configured: true });
+    await tooLong(await r.call("GET", `/a:v/${"s".repeat(1100)}/y:b`));
+    untouched(r);
+  });
+});
+
 describe("a 3-byte character", () => {
   it("is measured at three bytes each: 1024 served, 1026 refused", async () => {
     const r = rig();

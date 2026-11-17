@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import {
+  artifactStoreContract,
+  objectStoreContract,
+  verbStoreContract,
+} from "../src/contract/index.ts";
 import { memoryStore } from "../src/index.ts";
-import { artifactStoreContract } from "./contract/artifactStore.ts";
-import { objectStoreContract } from "./contract/objectStore.ts";
-import { verbStoreContract } from "./contract/verbStore.ts";
 
-objectStoreContract("memoryStore().objects", () => memoryStore().objects);
-verbStoreContract("memoryStore().verbs", () => memoryStore().verbs);
-artifactStoreContract("memoryStore().artifacts", () => memoryStore().artifacts);
+objectStoreContract({ describe, it }, "memoryStore().objects", () => memoryStore().objects);
+verbStoreContract({ describe, it }, "memoryStore().verbs", () => memoryStore().verbs);
+artifactStoreContract({ describe, it }, "memoryStore().artifacts", () => memoryStore().artifacts);
 
 describe("memoryStore()", () => {
   it("is writable with atomic conditional writes, so the core serves writes on it", () => {

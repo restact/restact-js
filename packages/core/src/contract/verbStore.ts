@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import type { VerbHeader, VerbRecord, VerbStore } from "../../src/index.ts";
+import type { VerbHeader, VerbRecord, VerbStore } from "../index.ts";
+import type { TestApi } from "./index.ts";
 
 type Factory = () => VerbStore | Promise<VerbStore>;
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -43,37 +43,40 @@ function rec(over: Partial<Omit<VerbRecord, "version">> = {}): Omit<VerbRecord, 
 }
 
 // Runs against any VerbStore so a host's registry is held to the same contract.
-export function verbStoreContract(name: string, make: Factory) {
-  describe(`VerbStore contract: ${name}`, () => {
-    it("declares atomicConditional", async () => {
+export function verbStoreContract(t: TestApi, name: string, make: Factory) {
+  t.describe(`VerbStore contract: ${name}`, () => {
+    t.it("declares atomicConditional", async () => {
       assert.equal(typeof (await make()).atomicConditional, "boolean");
     });
 
-    it("returns undefined and an empty list when nothing is deployed", async () => {
+    t.it("returns undefined and an empty list when nothing is deployed", async () => {
       const s = await make();
       assert.equal(await s.get("/animals/dogs", "noise"), undefined);
       assert.deepEqual(await flat(s), []);
     });
 
-    it("create-only: the second create at one pattern and name is refused and changes nothing", async () => {
-      const s = await make();
-      assert.ok(s.put, "a writable store has put");
-      const v = await s.put(rec(), null);
-      assert.equal(typeof v, "string");
-      assert.equal(await s.put(rec({ owner: "mallory", code: enc("evil") }), null), false);
-      const got = await s.get("/animals/dogs", "noise");
-      assert.equal(got?.owner, "alice");
-      assert.deepEqual(got?.code, enc("export default () => 'woof'"));
-    });
+    t.it(
+      "create-only: the second create at one pattern and name is refused and changes nothing",
+      async () => {
+        const s = await make();
+        assert.ok(s.put, "a writable store has put");
+        const v = await s.put(rec(), null);
+        assert.equal(typeof v, "string");
+        assert.equal(await s.put(rec({ owner: "mallory", code: enc("evil") }), null), false);
+        const got = await s.get("/animals/dogs", "noise");
+        assert.equal(got?.owner, "alice");
+        assert.deepEqual(got?.code, enc("export default () => 'woof'"));
+      },
+    );
 
-    it("returns the version it stored, and get reports the same one", async () => {
+    t.it("returns the version it stored, and get reports the same one", async () => {
       const s = await make();
       const v = await s.put?.(rec(), null);
       assert.equal(typeof v, "string");
       assert.equal((await s.get("/animals/dogs", "noise"))?.version, v);
     });
 
-    it("replaces only at the version it is given", async () => {
+    t.it("replaces only at the version it is given", async () => {
       const s = await make();
       const v1 = (await s.put?.(rec(), null)) as string;
       const v2 = (await s.put?.(rec({ code: enc("two") }), v1)) as string;
@@ -84,13 +87,13 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.equal(got?.owner, "alice");
     });
 
-    it("refuses a version-conditioned put where nothing is deployed", async () => {
+    t.it("refuses a version-conditioned put where nothing is deployed", async () => {
       const s = await make();
       assert.equal(await s.put?.(rec(), "no-such-version"), false);
       assert.equal(await s.get("/animals/dogs", "noise"), undefined);
     });
 
-    it("keeps wasm bookkeeping fields on the record", async () => {
+    t.it("keeps wasm bookkeeping fields on the record", async () => {
       const s = await make();
       await s.put?.(
         rec({ lang: "application/wasm", artifactSha256: "ab".repeat(32), runnerPin: "pin-1" }),
@@ -101,7 +104,7 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.equal(got?.runnerPin, "pin-1");
     });
 
-    it("lists headers without the code, and filters by verb name", async () => {
+    t.it("lists headers without the code, and filters by verb name", async () => {
       const s = await make();
       await s.put?.(rec(), null);
       await s.put?.(rec({ pattern: "/cats", name: "purr" }), null);
@@ -112,14 +115,14 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.deepEqual(only.map(route), ["/cats:purr"]);
     });
 
-    it("list pages hold every header exactly once", async () => {
+    t.it("list pages hold every header exactly once", async () => {
       const s = await make();
       const want = ["/a", "/b", "/c", "/d", "/e"].map((p) => `${p}:noise`);
       for (const p of ["/a", "/b", "/c", "/d", "/e"]) await s.put?.(rec({ pattern: p }), null);
       assert.deepEqual((await flat(s)).map(route).sort(), want);
     });
 
-    it("list(name) filters on every page", async () => {
+    t.it("list(name) filters on every page", async () => {
       const s = await make();
       for (const p of ["/a", "/b", "/c", "/d"]) {
         await s.put?.(rec({ pattern: p, name: "purr" }), null);
@@ -132,7 +135,7 @@ export function verbStoreContract(name: string, make: Factory) {
       );
     });
 
-    it("a header deleted between page reads does not make list skip another", async () => {
+    t.it("a header deleted between page reads does not make list skip another", async () => {
       const s = await make();
       const pats = ["/a", "/b", "/c", "/d", "/e", "/f"];
       for (const p of pats) await s.put?.(rec({ pattern: p }), null);
@@ -159,7 +162,7 @@ export function verbStoreContract(name: string, make: Factory) {
       );
     });
 
-    it("a header created between page reads is not repeated", async () => {
+    t.it("a header created between page reads is not repeated", async () => {
       const s = await make();
       const pats = ["/a", "/b", "/c", "/d", "/e", "/f"];
       for (const p of pats) await s.put?.(rec({ pattern: p }), null);
@@ -176,46 +179,56 @@ export function verbStoreContract(name: string, make: Factory) {
       for (const p of pats) assert.equal(seen.filter((r) => r === `${p}:noise`).length, 1, p);
     });
 
-    it("keys are exact: case, trailing space, % _ and a quote each name their own verb", async () => {
-      const s = await make();
-      const pats = ["/K", "/k", "/k ", "/a%", "/a_", "/a'b"];
-      for (const p of pats) {
-        assert.equal(
-          typeof (await s.put?.(rec({ pattern: p, owner: `o${p}` }), null)),
-          "string",
-          p,
-        );
-      }
-      for (const p of pats) assert.equal((await s.get(p, "noise"))?.owner, `o${p}`, p);
-      assert.deepEqual((await flat(s)).map(route).sort(), pats.map((p) => `${p}:noise`).sort());
-    });
+    t.it(
+      "keys are exact: case, trailing space, % _ and a quote each name their own verb",
+      async () => {
+        const s = await make();
+        const pats = ["/K", "/k", "/k ", "/a%", "/a_", "/a'b"];
+        for (const p of pats) {
+          assert.equal(
+            typeof (await s.put?.(rec({ pattern: p, owner: `o${p}` }), null)),
+            "string",
+            p,
+          );
+        }
+        for (const p of pats) assert.equal((await s.get(p, "noise"))?.owner, `o${p}`, p);
+        assert.deepEqual((await flat(s)).map(route).sort(), pats.map((p) => `${p}:noise`).sort());
+      },
+    );
 
     for (const [x, y] of [
       ["/k\ud800", "/k\ud801"],
       ["/k\u0000a", "/k\u0000b"],
       ["/k\u0000", "/k"],
     ] as const) {
-      it(`ill-formed patterns stay distinct or are refused: ${JSON.stringify([x, y])}`, async () => {
-        const s = await make();
-        const attempt = async (pattern: string, owner: string) => {
-          try {
-            return { ok: true as const, value: await s.put?.(rec({ pattern, owner }), null) };
-          } catch {
-            return { ok: false as const };
-          }
-        };
-        const first = await attempt(x, "first");
-        if (!first.ok) return;
-        assert.equal(typeof first.value, "string");
-        const second = await attempt(y, "second");
-        if (second.ok)
-          assert.equal(typeof second.value, "string", "a create is never refused for another key");
-        assert.equal((await s.get(x, "noise"))?.owner, "first");
-        if (second.ok) assert.equal((await s.get(y, "noise"))?.owner, "second");
-      });
+      t.it(
+        `ill-formed patterns stay distinct or are refused: ${JSON.stringify([x, y])}`,
+        async () => {
+          const s = await make();
+          const attempt = async (pattern: string, owner: string) => {
+            try {
+              return { ok: true as const, value: await s.put?.(rec({ pattern, owner }), null) };
+            } catch {
+              return { ok: false as const };
+            }
+          };
+          const first = await attempt(x, "first");
+          if (!first.ok) return;
+          assert.equal(typeof first.value, "string");
+          const second = await attempt(y, "second");
+          if (second.ok)
+            assert.equal(
+              typeof second.value,
+              "string",
+              "a create is never refused for another key",
+            );
+          assert.equal((await s.get(x, "noise"))?.owner, "first");
+          if (second.ok) assert.equal((await s.get(y, "noise"))?.owner, "second");
+        },
+      );
     }
 
-    it("an owner is stored exactly or refused; null reads back null", async () => {
+    t.it("an owner is stored exactly or refused; null reads back null", async () => {
       const s = await make();
       let stored = true;
       try {
@@ -228,27 +241,30 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.equal((await s.get("/nil", "noise"))?.owner, null);
     });
 
-    it("a list page is never empty while next is set", async () => {
+    t.it("a list page is never empty while next is set", async () => {
       const s = await make();
       for (const p of ["/a", "/b", "/c"]) await s.put?.(rec({ pattern: p }), null);
       const pages = await walk(s); // walk fails on an empty page that carries next
       assert.equal(pages.flat().length, 3);
     });
 
-    it("races: of many concurrent creates at one route exactly one wins and owns it", async () => {
-      const s = await make();
-      const results = await Promise.all(
-        Array.from({ length: 8 }, async (_, i) => ({
-          o: `u${i}`,
-          r: await s.put?.(rec({ owner: `u${i}` }), null),
-        })),
-      );
-      const winners = results.filter((x) => x.r !== false);
-      assert.equal(winners.length, 1);
-      assert.equal((await s.get("/animals/dogs", "noise"))?.owner, winners[0]?.o);
-    });
+    t.it(
+      "races: of many concurrent creates at one route exactly one wins and owns it",
+      async () => {
+        const s = await make();
+        const results = await Promise.all(
+          Array.from({ length: 8 }, async (_, i) => ({
+            o: `u${i}`,
+            r: await s.put?.(rec({ owner: `u${i}` }), null),
+          })),
+        );
+        const winners = results.filter((x) => x.r !== false);
+        assert.equal(winners.length, 1);
+        assert.equal((await s.get("/animals/dogs", "noise"))?.owner, winners[0]?.o);
+      },
+    );
 
-    it("races: of many concurrent replacements at one version exactly one wins", async () => {
+    t.it("races: of many concurrent replacements at one version exactly one wins", async () => {
       const s = await make();
       const v = (await s.put?.(rec(), null)) as string;
       const results = await Promise.all(
@@ -262,7 +278,7 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.deepEqual((await s.get("/animals/dogs", "noise"))?.code, enc(`c${winners[0]?.i}`));
     });
 
-    it("deletes only at the current version", async () => {
+    t.it("deletes only at the current version", async () => {
       const s = await make();
       assert.ok(s.delete, "a writable store has delete");
       const v1 = (await s.put?.(rec(), null)) as string;
@@ -274,7 +290,7 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.equal(await s.delete("/animals/dogs", "noise", v2), false);
     });
 
-    it("never reuses a version: a recreated verb differs from every earlier one", async () => {
+    t.it("never reuses a version: a recreated verb differs from every earlier one", async () => {
       const s = await make();
       const seen: string[] = [];
       let v = (await s.put?.(rec(), null)) as string;
@@ -290,14 +306,14 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.equal((await s.get("/animals/dogs", "noise"))?.owner, "alice");
     });
 
-    it("stores exactly the code bytes, not the larger buffer a view sits in", async () => {
+    t.it("stores exactly the code bytes, not the larger buffer a view sits in", async () => {
       const s = await make();
       await s.put?.(rec({ code: bytes("woof") }), null);
       const got = await s.get("/animals/dogs", "noise");
       assert.equal(got?.code.buffer.byteLength, got?.code.byteLength);
     });
 
-    it("copies on the way in and out: callers cannot edit a stored record", async () => {
+    t.it("copies on the way in and out: callers cannot edit a stored record", async () => {
       const s = await make();
       // A view over a larger buffer is the input most likely to be aliased rather than copied.
       const code = bytes("woof");

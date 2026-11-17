@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import type { ArtifactStore } from "../../src/index.ts";
+import type { ArtifactStore } from "../index.ts";
+import type { TestApi } from "./index.ts";
 
 type Factory = () => ArtifactStore | Promise<ArtifactStore>;
 
@@ -12,26 +12,26 @@ function view(values: number[]): Uint8Array {
 }
 
 // Runs against any ArtifactStore so a host's blob store is held to the same contract.
-export function artifactStoreContract(name: string, make: Factory) {
-  describe(`ArtifactStore contract: ${name}`, () => {
-    it("answers undefined for a miss", async () => {
+export function artifactStoreContract(t: TestApi, name: string, make: Factory) {
+  t.describe(`ArtifactStore contract: ${name}`, () => {
+    t.it("answers undefined for a miss", async () => {
       assert.equal(await (await make()).get("k"), undefined);
     });
 
-    it("round-trips bytes", async () => {
+    t.it("round-trips bytes", async () => {
       const s = await make();
       await s.put("k", new Uint8Array([1, 2, 3]));
       assert.deepEqual(await s.get("k"), new Uint8Array([1, 2, 3]));
     });
 
-    it("put on an existing key replaces it", async () => {
+    t.it("put on an existing key replaces it", async () => {
       const s = await make();
       await s.put("k", new Uint8Array([1, 2, 3]));
       await s.put("k", new Uint8Array([9]));
       assert.deepEqual(await s.get("k"), new Uint8Array([9]));
     });
 
-    it("copies in and out: neither the input nor a result aliases the stored bytes", async () => {
+    t.it("copies in and out: neither the input nor a result aliases the stored bytes", async () => {
       const s = await make();
       const input = view([1, 2, 3]);
       await s.put("k", input);
@@ -42,7 +42,7 @@ export function artifactStoreContract(name: string, make: Factory) {
       assert.deepEqual([...((await s.get("k")) ?? [])], [1, 2, 3], "mutating a result");
     });
 
-    it("round-trips 3 MiB byte for byte", async () => {
+    t.it("round-trips 3 MiB byte for byte", async () => {
       const s = await make();
       const big = new Uint8Array(3 * 1024 * 1024);
       for (let i = 0; i < big.length; i++) big[i] = (i * 31 + (i >> 8)) & 255;
@@ -55,7 +55,7 @@ export function artifactStoreContract(name: string, make: Factory) {
       );
     });
 
-    it("reads a zero-length artifact back as a Uint8Array of length 0", async () => {
+    t.it("reads a zero-length artifact back as a Uint8Array of length 0", async () => {
       const s = await make();
       await s.put("empty", new Uint8Array(0));
       const got = await s.get("empty");

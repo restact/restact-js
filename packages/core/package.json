@@ -30,6 +30,10 @@
     "./bearer": {
       "types": "./dist/bearer.d.ts",
       "default": "./dist/bearer.js"
+    },
+    "./contract": {
+      "types": "./dist/contract/index.d.ts",
+      "default": "./dist/contract/index.js"
     }
   }
 }

@@ -2,10 +2,10 @@
 // stands in for a database one.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { verbStoreContract } from "../src/contract/index.ts";
 import { memoryStore, type VerbHeader, type VerbStore } from "../src/index.ts";
 import { allHeaders } from "../src/verbList.ts";
 import { calls, composeRig, prog, put } from "./compose.helpers.ts";
-import { verbStoreContract } from "./contract/verbStore.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { deploy, discovery, listing, routeOf } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
@@ -43,7 +43,9 @@ function pagedVerbs(inner: VerbStore, size: number, asyncAnswers = false) {
 }
 
 // The shared contract over a store that really pages, so its paging cases are not run only over one page.
-verbStoreContract("pagedVerbs(memoryStore().verbs, 2)", () => pagedVerbs(memoryStore().verbs, 2));
+verbStoreContract({ describe, it }, "pagedVerbs(memoryStore().verbs, 2)", () =>
+  pagedVerbs(memoryStore().verbs, 2),
+);
 
 const FIVE = ["a:v", "b:w", "c:v", "d:w", "e:v"];
 const seedFive = async (r: Parameters<typeof putRaw>[0]) => {

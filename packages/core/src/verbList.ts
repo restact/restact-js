@@ -12,7 +12,14 @@ export function allHeaders(verbs: VerbStore, verb?: string): MaybePromise<VerbHe
     // A loop, not push(...items): a spread of a large page overflows the argument limit.
     for (const h of got.items) out.push(h);
     if (got.next === undefined) return out;
+    advance(got, cursor);
     cursor = got.next;
+  }
+
+  // Fail closed on a store whose cursor does not advance: an endless walk would hold the request until it times out.
+  function advance(pg: Page<VerbHeader>, sent: string | undefined): void {
+    if (pg.items.length === 0 || pg.next === sent)
+      throw new Error("VerbStore.list did not advance its cursor");
   }
 
   async function finish(first: Promise<Page<VerbHeader>>): Promise<VerbHeader[]> {
@@ -20,7 +27,9 @@ export function allHeaders(verbs: VerbStore, verb?: string): MaybePromise<VerbHe
     for (;;) {
       for (const h of pg.items) out.push(h);
       if (pg.next === undefined) return out;
-      pg = await verbs.list(verb, pg.next);
+      advance(pg, cursor);
+      cursor = pg.next;
+      pg = await verbs.list(verb, cursor);
     }
   }
 }

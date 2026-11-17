@@ -1,26 +1,26 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import type { ObjectStore } from "../../src/index.ts";
+import type { ObjectStore } from "../index.ts";
+import type { TestApi } from "./index.ts";
 
 type Factory = () => ObjectStore | Promise<ObjectStore>;
 const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
 
 // Runs against any ObjectStore so a host's store (#6) is held to the same contract. `children` is optional on the
 // interface, so its cases return early on a store without it.
-export function objectStoreContract(name: string, make: Factory) {
-  describe(`ObjectStore contract: ${name}`, () => {
-    it("declares what it guarantees", async () => {
+export function objectStoreContract(t: TestApi, name: string, make: Factory) {
+  t.describe(`ObjectStore contract: ${name}`, () => {
+    t.it("declares what it guarantees", async () => {
       const s = await make();
       assert.equal(typeof s.atomicConditional, "boolean");
       assert.ok(["eventual", "conditional"].includes(s.consistency));
     });
 
-    it("returns undefined for an absent object", async () => {
+    t.it("returns undefined for an absent object", async () => {
       const s = await make();
       assert.equal(await s.getObject("/a/b"), undefined);
     });
 
-    it("create-only: the first creates, the second is refused and changes nothing", async () => {
+    t.it("create-only: the first creates, the second is refused and changes nothing", async () => {
       const s = await make();
       assert.ok(s.putObject, "a writable store has putObject");
       const v = await s.putObject("/a", body("alice", 1), null);
@@ -31,14 +31,14 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.deepEqual(got?.members, { n: 1 });
     });
 
-    it("returns the version it stored, and getObject reports the same one", async () => {
+    t.it("returns the version it stored, and getObject reports the same one", async () => {
       const s = await make();
       const v = await s.putObject?.("/a", body("alice"), null);
       assert.equal(typeof v, "string");
       assert.equal((await s.getObject("/a"))?.version, v);
     });
 
-    it("replaces only at the version it is given", async () => {
+    t.it("replaces only at the version it is given", async () => {
       const s = await make();
       const v1 = (await s.putObject?.("/a", body("alice", 1), null)) as string;
       const v2 = (await s.putObject?.("/a", body("alice", 2), v1)) as string;
@@ -50,13 +50,13 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.equal(got?.owner, "alice");
     });
 
-    it("refuses a version-conditioned write to an absent object", async () => {
+    t.it("refuses a version-conditioned write to an absent object", async () => {
       const s = await make();
       assert.equal(await s.putObject?.("/a", body("alice"), "no-such-version"), false);
       assert.equal(await s.getObject("/a"), undefined);
     });
 
-    it("stores owner and policy beside the members, never inside them", async () => {
+    t.it("stores owner and policy beside the members, never inside them", async () => {
       const s = await make();
       const policy = { read: ["public"] };
       await s.putObject?.("/a", { owner: "alice", policy, members: { k: "v" } }, null);
@@ -65,7 +65,7 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.deepEqual(got?.members, { k: "v" });
     });
 
-    it("races: of many concurrent creates exactly one wins and owns the object", async () => {
+    t.it("races: of many concurrent creates exactly one wins and owns the object", async () => {
       const s = await make();
       const owners = Array.from({ length: 8 }, (_, i) => `u${i}`);
       const results = await Promise.all(
@@ -76,7 +76,7 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.equal((await s.getObject("/race"))?.owner, winners[0]?.o);
     });
 
-    it("races: of many concurrent replacements at one version exactly one wins", async () => {
+    t.it("races: of many concurrent replacements at one version exactly one wins", async () => {
       const s = await make();
       const v = (await s.putObject?.("/race", body("alice", 0), null)) as string;
       const results = await Promise.all(
@@ -90,7 +90,7 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.deepEqual((await s.getObject("/race"))?.members, { n: (winners[0]?.i ?? 0) + 1 });
     });
 
-    it("deletes only at the current version", async () => {
+    t.it("deletes only at the current version", async () => {
       const s = await make();
       assert.ok(s.deleteObject, "a writable store has deleteObject");
       const v1 = (await s.putObject?.("/a", body("alice", 1), null)) as string;
@@ -102,7 +102,7 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.equal(await s.deleteObject("/a", v2), false, "already gone");
     });
 
-    it("lets a deleted path be created again", async () => {
+    t.it("lets a deleted path be created again", async () => {
       const s = await make();
       const v = (await s.putObject?.("/a", body("alice"), null)) as string;
       await s.deleteObject?.("/a", v);
@@ -110,7 +110,7 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.equal((await s.getObject("/a"))?.owner, "bob");
     });
 
-    it("getAccess, when present, agrees with getObject and carries no members", async () => {
+    t.it("getAccess, when present, agrees with getObject and carries no members", async () => {
       const s = await make();
       if (!s.getAccess) return;
       assert.equal(await s.getAccess("/a"), undefined);
@@ -128,7 +128,7 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.deepEqual(Object.keys(acc ?? {}).sort(), ["owner", "policy", "version"]);
     });
 
-    it("never reuses a version: a recreated path differs from every earlier one", async () => {
+    t.it("never reuses a version: a recreated path differs from every earlier one", async () => {
       const s = await make();
       const seen: string[] = [];
       let v = (await s.putObject?.("/a", body("alice"), null)) as string;
@@ -144,7 +144,7 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.equal((await s.getObject("/a"))?.owner, "alice");
     });
 
-    it("copies on the way in and out: callers cannot edit a stored value", async () => {
+    t.it("copies on the way in and out: callers cannot edit a stored value", async () => {
       const s = await make();
       const input = { owner: "alice", policy: { read: ["public"] }, members: { list: [1] } };
       await s.putObject?.("/a", input, null);
@@ -189,15 +189,18 @@ export function objectStoreContract(name: string, make: Factory) {
       }
     };
 
-    it("keys are exact: case, trailing space, % _ and a quote each name their own object", async () => {
-      const s = await make();
-      const keys = ["/K", "/k", "/k ", "/a%", "/a_", "/a'b"];
-      for (const k of keys)
-        assert.equal(typeof (await s.putObject?.(k, body(`o${k}`), null)), "string", k);
-      for (const k of keys) assert.equal((await s.getObject(k))?.owner, `o${k}`, k);
-    });
+    t.it(
+      "keys are exact: case, trailing space, % _ and a quote each name their own object",
+      async () => {
+        const s = await make();
+        const keys = ["/K", "/k", "/k ", "/a%", "/a_", "/a'b"];
+        for (const k of keys)
+          assert.equal(typeof (await s.putObject?.(k, body(`o${k}`), null)), "string", k);
+        for (const k of keys) assert.equal((await s.getObject(k))?.owner, `o${k}`, k);
+      },
+    );
 
-    it("children does not treat _ or % as a wildcard", async () => {
+    t.it("children does not treat _ or % as a wildcard", async () => {
       const s = await make();
       if (!s.children) return;
       await seed(s, ["/a_/x", "/ab/y", "/a%/w", "/abc/v"]);
@@ -210,7 +213,7 @@ export function objectStoreContract(name: string, make: Factory) {
       ["/k\u0000a", "/k\u0000b"],
       ["/k\u0000", "/k"],
     ] as const) {
-      it(`ill-formed keys stay distinct or are refused: ${JSON.stringify([x, y])}`, async () => {
+      t.it(`ill-formed keys stay distinct or are refused: ${JSON.stringify([x, y])}`, async () => {
         const s = await make();
         const first = await attempt(() => s.putObject?.(x, body("first"), null));
         if (!first.ok) return;
@@ -223,7 +226,7 @@ export function objectStoreContract(name: string, make: Factory) {
       });
     }
 
-    it("an owner is stored exactly or refused; null reads back null", async () => {
+    t.it("an owner is stored exactly or refused; null reads back null", async () => {
       const s = await make();
       const odd = await attempt(() => s.putObject?.("/odd", body("u\ud800"), null));
       if (odd.ok) assert.equal((await s.getObject("/odd"))?.owner, "u\ud800");
@@ -231,16 +234,19 @@ export function objectStoreContract(name: string, make: Factory) {
       assert.equal((await s.getObject("/nil"))?.owner, null);
     });
 
-    it("children lists direct children with stored data once each, not deeper or sibling keys", async () => {
-      const s = await make();
-      if (!s.children) return;
-      await seed(s, ["/a", "/a/b", "/a/b/c", "/a/d", "/ab", "/a/e/f"]);
-      const keys = await walk(s, "/a");
-      assert.deepEqual([...keys].sort(), ["/a/b", "/a/d"]);
-      assert.equal(new Set(keys).size, keys.length, "each once");
-    });
+    t.it(
+      "children lists direct children with stored data once each, not deeper or sibling keys",
+      async () => {
+        const s = await make();
+        if (!s.children) return;
+        await seed(s, ["/a", "/a/b", "/a/b/c", "/a/d", "/ab", "/a/e/f"]);
+        const keys = await walk(s, "/a");
+        assert.deepEqual([...keys].sort(), ["/a/b", "/a/d"]);
+        assert.equal(new Set(keys).size, keys.length, "each once");
+      },
+    );
 
-    it("children of a parent with none gives no items and no next", async () => {
+    t.it("children of a parent with none gives no items and no next", async () => {
       const s = await make();
       if (!s.children) return;
       await seed(s, ["/a"]);
@@ -251,14 +257,14 @@ export function objectStoreContract(name: string, make: Factory) {
       }
     });
 
-    it("children lists a child whether or not the parent is stored", async () => {
+    t.it("children lists a child whether or not the parent is stored", async () => {
       const s = await make();
       if (!s.children) return;
       await seed(s, ["/p/x"]);
       assert.deepEqual(await walk(s, "/p"), ["/p/x"]);
     });
 
-    it("children no longer lists a deleted child", async () => {
+    t.it("children no longer lists a deleted child", async () => {
       const s = await make();
       if (!s.children) return;
       await seed(s, ["/a/b", "/a/d"]);

@@ -507,8 +507,29 @@ response.
 write with atomic conditional checks. A store without atomic conditional writes is read-only: if an `ObjectStore` or
 `VerbStore` declares `atomicConditional: false` and still has write methods, `createCore` logs one warning naming
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
-read-only by intent and gets no warning. The contract suites in `test/contract/` run against any store a host
-supplies.
+read-only by intent and gets no warning.
+
+`@restact/core/contract` ships one suite per store interface. A host runs them against its own store with its test
+runner's `describe` and `it`:
+
+```ts
+import { describe, it } from "node:test";
+import {
+  artifactStoreContract,
+  objectStoreContract,
+  verbStoreContract,
+} from "@restact/core/contract";
+
+objectStoreContract({ describe, it }, "my objects", () => myObjectStore());
+verbStoreContract({ describe, it }, "my verbs", () => myVerbStore());
+artifactStoreContract({ describe, it }, "my artifacts", () => myArtifactStore());
+```
+
+`make` returns a fresh, empty store on each call. This repository runs the suites under `node:test`; any runner with
+`describe` and `it` works. The subpath imports `node:assert`, so the runtime must provide it; the main entry does not.
+The race cases prove atomicity only when the store's calls can interleave. A store with real concurrency must run
+them against a real server or over several connections, because a single in-process connection serializes the calls
+and passes them whether or not the store is atomic.
 
 `VerbStore.list(verb?, cursor?)` returns a page, `{ items, next? }`, and the core reads every page. A store may return
 everything in one page, as `memoryStore` does. `next` is set while more remain, and a page is never empty while it is.

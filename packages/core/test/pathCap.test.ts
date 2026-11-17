@@ -3,11 +3,12 @@
 // index cannot hold and the caller never gets a 503 for it (#163).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { CoreOptions } from "../src/index.ts";
+import type { CoreOptions, ObjectStore } from "../src/index.ts";
+import { act, calls, composeRig, post } from "./compose.helpers.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, putCode, putPolicy } from "./deploy.helpers.ts";
 import { assertProblem, makeCore } from "./helpers.ts";
-import { put, who } from "./invoke.helpers.ts";
+import { put, verbProblem, who } from "./invoke.helpers.ts";
 import { objectRig, refusal, run } from "./object.helpers.ts";
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -79,13 +80,70 @@ describe("object paths (GET, PUT, DELETE)", () => {
 
   it("an anonymous caller on an authenticated core gets the grammar's 400, not 401", async () => {
     const r = rig({ configured: true });
-    // Control: today a grammar-refused path is 400 for an anonymous caller, and a good path is 401 (PUT).
+    // Control: a grammar-refused path is 400 for an anonymous caller, and a good path is 401 (PUT).
     await assertProblem(await r.call("PUT", "/a/@x", { body: {} }), 400, "invalid-input");
     await assertProblem(await r.call("PUT", key(10), { body: {} }), 401, "unauthorized");
     r.spy.calls.length = 0;
     for (const m of ["GET", "PUT", "DELETE"]) {
       await tooLong(await r.call(m, key(1025), m === "PUT" ? { body: {} } : {}));
     }
+    untouched(r);
+  });
+});
+
+describe("POST /v1/modules, calls edges and compose", () => {
+  const long = `${pat(1025)}:v`;
+
+  it("this route authenticates first: anonymous is 401, a signed-in caller gets the 400", async () => {
+    const r = rig({ configured: true });
+    await assertProblem(
+      await r.call("POST", `/modules?verb=${long}&kind=action`, { body: "x" }),
+      401,
+      "unauthorized",
+    );
+    await tooLong(await deploy(r, long, { as: "alice" }));
+    untouched(r);
+  });
+
+  it("a calls edge over the cap is refused, and at the cap it deploys", async () => {
+    // `calls` is a known parameter only where composition is advertised.
+    const r = composeRig();
+    const q = (e: string) => calls(e);
+    const bad = await deploy(r, "a:v", { as: "alice", query: q(long) });
+    const body = await assertProblem(bad, 400, "invalid-input");
+    assert.notEqual(
+      body.detail,
+      "unrecognized parameter calls",
+      "refused for the edge, not the parameter",
+    );
+    assert.equal((await deploy(r, "a:v", { as: "alice", query: q(`${pat(1024)}:v`) })).status, 201);
+  });
+
+  it("a verb that composes a target over the cap is 403 not-declared with no read for it", async () => {
+    const r = composeRig();
+    await put(r, "c:v", { src: JSON.stringify([["out", "child"]]) });
+    await act(r, "q:v", [["call", long]], ["c:v"]);
+    r.verbs.calls.length = 0;
+    r.spy.calls.length = 0;
+    await verbProblem(await post(r, "q:v"), 403, "not-declared");
+    assert.deepEqual(r.verbs.calls, ["list", "get"], "only the root's own resolution");
+    assert.equal(r.spy.calls.length, 0);
+    assert.equal(r.stub.calls.length, 1, "no child ran");
+  });
+});
+
+describe("a 3-byte character", () => {
+  it("is measured at three bytes each: 1024 served, 1026 refused", async () => {
+    const r = rig();
+    const ok = `/${"€".repeat(341)}a`;
+    assert.equal(bytes(ok), 1025);
+    await seed(r.inner, ok, { policy: { read: ["public"] } });
+    r.spy.calls.length = 0;
+    assert.equal((await r.call("GET", enc(ok), { as: "alice" })).status, 200);
+    assert.ok(r.spy.calls.length > 0);
+    r.spy.calls.length = 0;
+    // 342 code units, under the cap if units were counted
+    await tooLong(await r.call("GET", enc(`/${"€".repeat(342)}`), { as: "alice" }));
     untouched(r);
   });
 });
@@ -197,10 +255,10 @@ describe("core.invoke", () => {
   it("a route at the cap runs", async () => {
     const r = rig();
     await put(r, `${pat(1024)}:v`);
-    const out = await r.core.invoke(`${pat(1024)}:v`, new Uint8Array(), {
-      principal: who("alice"),
-    });
-    assert.equal(out.ok, true);
+    for (const route of [`${pat(1024)}:v`, `/${pat(1024)}:v`]) {
+      const out = await r.core.invoke(route, new Uint8Array(), { principal: who("alice") });
+      assert.equal(out.ok, true, route.slice(0, 8));
+    }
   });
 });
 
@@ -242,6 +300,7 @@ describe("the object import", () => {
     const at = "a".repeat(1025);
     r.use(async (o) => [
       await refusal(() => o.setAt?.(at, "v", { tag: "text", val: "x" })),
+      await refusal(() => o.setAtIf?.(at, "v", { tag: "text", val: "x" }, undefined)),
       await refusal(() => o.removeAt?.(at, "v")),
       await refusal(() => o.setAt?.("a//b", "v", { tag: "text", val: "x" })),
     ]);
@@ -250,9 +309,39 @@ describe("the object import", () => {
     const out = (await run(r, "z:v")).out as { code: string }[];
     assert.deepEqual(
       out.map((x) => x.code),
-      ["forbidden", "forbidden", "forbidden"],
+      ["forbidden", "forbidden", "forbidden", "forbidden"],
     );
     assert.deepEqual(r.spy.calls, []);
+  });
+});
+
+describe("the import's child filter", () => {
+  it("does not list a child whose own path is over the cap, and never reads it", async () => {
+    const seen: string[] = [];
+    const watch = (inner: ObjectStore): ObjectStore => ({
+      ...inner,
+      getAccess: (k: string) => {
+        seen.push(k);
+        return (inner.getAccess as NonNullable<ObjectStore["getAccess"]>)(k);
+      },
+      getObject: (k: string) => {
+        seen.push(k);
+        return inner.getObject(k);
+      },
+    });
+    const r = objectRig({ objects: watch });
+    const parent = `/${"a".repeat(1000)}`;
+    const child = `${parent}/${"b".repeat(100)}`;
+    assert.equal(bytes(child), 1102);
+    await seed(r.inner, parent, { policy: { read: ["public"] } });
+    await seed(r.inner, child, { policy: { read: ["public"] } });
+    r.use(async (o) => o.shapeAt?.(parent.slice(1)));
+    await put(r, "k:go");
+    seen.length = 0;
+    const out = (await run(r, "k:go")).out as { children: string[] };
+    assert.ok(seen.includes(parent), "the wrapper fired for the parent");
+    assert.deepEqual(out.children, [], "the child is not addressable, so it is not listed");
+    assert.ok(!seen.includes(child), "no store read of the 1102-byte key");
   });
 });
 

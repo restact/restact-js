@@ -6,7 +6,7 @@ type Factory = () => ObjectStore | Promise<ObjectStore>;
 const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
 
 // Runs against any ObjectStore so a host's store (#6) is held to the same contract. `children` is optional on the
-// interface, so its cases skip on a store without it.
+// interface, so its cases return early on a store without it.
 export function objectStoreContract(name: string, make: Factory) {
   describe(`ObjectStore contract: ${name}`, () => {
     it("declares what it guarantees", async () => {
@@ -180,18 +180,69 @@ export function objectStoreContract(name: string, make: Factory) {
       for (const p of paths) await s.putObject?.(p, body("alice"), null);
     };
 
-    it("children lists direct children with stored data once each, not deeper or sibling keys", async (t) => {
+    // Ill-formed keys: a store may keep them distinct or refuse them, but never fold two into one value.
+    const attempt = async <T>(f: () => Promise<T> | T) => {
+      try {
+        return { ok: true as const, value: await f() };
+      } catch {
+        return { ok: false as const };
+      }
+    };
+
+    it("keys are exact: case, trailing space, % _ and a quote each name their own object", async () => {
       const s = await make();
-      if (!s.children) return t.skip("no children");
+      const keys = ["/K", "/k", "/k ", "/a%", "/a_", "/a'b"];
+      for (const k of keys)
+        assert.equal(typeof (await s.putObject?.(k, body(`o${k}`), null)), "string", k);
+      for (const k of keys) assert.equal((await s.getObject(k))?.owner, `o${k}`, k);
+    });
+
+    it("children does not treat _ or % as a wildcard", async () => {
+      const s = await make();
+      if (!s.children) return;
+      await seed(s, ["/a_/x", "/ab/y", "/a%/w", "/abc/v"]);
+      assert.deepEqual(await walk(s, "/a_"), ["/a_/x"]);
+      assert.deepEqual(await walk(s, "/a%"), ["/a%/w"]);
+    });
+
+    for (const [x, y] of [
+      ["/k\ud800", "/k\ud801"],
+      ["/k\u0000a", "/k\u0000b"],
+      ["/k\u0000", "/k"],
+    ] as const) {
+      it(`ill-formed keys stay distinct or are refused: ${JSON.stringify([x, y])}`, async () => {
+        const s = await make();
+        const first = await attempt(() => s.putObject?.(x, body("first"), null));
+        if (!first.ok) return;
+        assert.equal(typeof first.value, "string");
+        const second = await attempt(() => s.putObject?.(y, body("second"), null));
+        if (second.ok)
+          assert.equal(typeof second.value, "string", "a create is never refused for another key");
+        assert.equal((await s.getObject(x))?.owner, "first");
+        if (second.ok) assert.equal((await s.getObject(y))?.owner, "second");
+      });
+    }
+
+    it("an owner is stored exactly or refused; null reads back null", async () => {
+      const s = await make();
+      const odd = await attempt(() => s.putObject?.("/odd", body("u\ud800"), null));
+      if (odd.ok) assert.equal((await s.getObject("/odd"))?.owner, "u\ud800");
+      assert.equal(typeof (await s.putObject?.("/nil", body(null), null)), "string");
+      assert.equal((await s.getObject("/nil"))?.owner, null);
+    });
+
+    it("children lists direct children with stored data once each, not deeper or sibling keys", async () => {
+      const s = await make();
+      if (!s.children) return;
       await seed(s, ["/a", "/a/b", "/a/b/c", "/a/d", "/ab", "/a/e/f"]);
       const keys = await walk(s, "/a");
       assert.deepEqual([...keys].sort(), ["/a/b", "/a/d"]);
       assert.equal(new Set(keys).size, keys.length, "each once");
     });
 
-    it("children of a parent with none gives no items and no next", async (t) => {
+    it("children of a parent with none gives no items and no next", async () => {
       const s = await make();
-      if (!s.children) return t.skip("no children");
+      if (!s.children) return;
       await seed(s, ["/a"]);
       for (const parent of ["/a", "/nothing"]) {
         const page = await s.children(parent);
@@ -200,16 +251,16 @@ export function objectStoreContract(name: string, make: Factory) {
       }
     });
 
-    it("children lists a child whether or not the parent is stored", async (t) => {
+    it("children lists a child whether or not the parent is stored", async () => {
       const s = await make();
-      if (!s.children) return t.skip("no children");
+      if (!s.children) return;
       await seed(s, ["/p/x"]);
       assert.deepEqual(await walk(s, "/p"), ["/p/x"]);
     });
 
-    it("children no longer lists a deleted child", async (t) => {
+    it("children no longer lists a deleted child", async () => {
       const s = await make();
-      if (!s.children) return t.skip("no children");
+      if (!s.children) return;
       await seed(s, ["/a/b", "/a/d"]);
       const v = (await s.getObject("/a/b"))?.version as string;
       await s.deleteObject?.("/a/b", v);

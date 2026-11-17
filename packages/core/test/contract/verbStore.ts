@@ -5,6 +5,14 @@ import type { VerbHeader, VerbRecord, VerbStore } from "../../src/index.ts";
 type Factory = () => VerbStore | Promise<VerbStore>;
 const enc = (s: string) => new TextEncoder().encode(s);
 
+// A view into the middle of a larger buffer: the aliasing hazard of a pooled Node allocation, with no Node import.
+function bytes(text: string): Uint8Array {
+  const src = enc(text);
+  const view = new Uint8Array(new ArrayBuffer(64), 8, src.length);
+  view.set(src);
+  return view;
+}
+
 // Every header across all pages; each page with a `next` must hold something, or a caller loops for nothing.
 async function walk(s: VerbStore, verb?: string): Promise<VerbHeader[][]> {
   const pages: VerbHeader[][] = [];
@@ -151,6 +159,75 @@ export function verbStoreContract(name: string, make: Factory) {
       );
     });
 
+    it("a header created between page reads is not repeated", async () => {
+      const s = await make();
+      const pats = ["/a", "/b", "/c", "/d", "/e", "/f"];
+      for (const p of pats) await s.put?.(rec({ pattern: p }), null);
+      const first = await s.list();
+      await s.put?.(rec({ pattern: "/zz-new" }), null);
+      const seen = first.items.map(route);
+      for (let c = first.next; c !== undefined; ) {
+        const page = await s.list(undefined, c);
+        seen.push(...page.items.map(route));
+        c = page.next;
+        assert.ok(seen.length < 100, "paging ends");
+      }
+      assert.equal(new Set(seen).size, seen.length, "no header twice");
+      for (const p of pats) assert.equal(seen.filter((r) => r === `${p}:noise`).length, 1, p);
+    });
+
+    it("keys are exact: case, trailing space, % _ and a quote each name their own verb", async () => {
+      const s = await make();
+      const pats = ["/K", "/k", "/k ", "/a%", "/a_", "/a'b"];
+      for (const p of pats) {
+        assert.equal(
+          typeof (await s.put?.(rec({ pattern: p, owner: `o${p}` }), null)),
+          "string",
+          p,
+        );
+      }
+      for (const p of pats) assert.equal((await s.get(p, "noise"))?.owner, `o${p}`, p);
+      assert.deepEqual((await flat(s)).map(route).sort(), pats.map((p) => `${p}:noise`).sort());
+    });
+
+    for (const [x, y] of [
+      ["/k\ud800", "/k\ud801"],
+      ["/k\u0000a", "/k\u0000b"],
+      ["/k\u0000", "/k"],
+    ] as const) {
+      it(`ill-formed patterns stay distinct or are refused: ${JSON.stringify([x, y])}`, async () => {
+        const s = await make();
+        const attempt = async (pattern: string, owner: string) => {
+          try {
+            return { ok: true as const, value: await s.put?.(rec({ pattern, owner }), null) };
+          } catch {
+            return { ok: false as const };
+          }
+        };
+        const first = await attempt(x, "first");
+        if (!first.ok) return;
+        assert.equal(typeof first.value, "string");
+        const second = await attempt(y, "second");
+        if (second.ok)
+          assert.equal(typeof second.value, "string", "a create is never refused for another key");
+        assert.equal((await s.get(x, "noise"))?.owner, "first");
+        if (second.ok) assert.equal((await s.get(y, "noise"))?.owner, "second");
+      });
+    }
+
+    it("an owner is stored exactly or refused; null reads back null", async () => {
+      const s = await make();
+      let stored = true;
+      try {
+        await s.put?.(rec({ pattern: "/odd", owner: "u\ud800" }), null);
+      } catch {
+        stored = false;
+      }
+      if (stored) assert.equal((await s.get("/odd", "noise"))?.owner, "u\ud800");
+      assert.equal(typeof (await s.put?.(rec({ pattern: "/nil", owner: null }), null)), "string");
+      assert.equal((await s.get("/nil", "noise"))?.owner, null);
+    });
+
     it("a list page is never empty while next is set", async () => {
       const s = await make();
       for (const p of ["/a", "/b", "/c"]) await s.put?.(rec({ pattern: p }), null);
@@ -213,17 +290,17 @@ export function verbStoreContract(name: string, make: Factory) {
       assert.equal((await s.get("/animals/dogs", "noise"))?.owner, "alice");
     });
 
-    it("stores exactly the code bytes, not the pool a Node Buffer sits in", async () => {
+    it("stores exactly the code bytes, not the larger buffer a view sits in", async () => {
       const s = await make();
-      await s.put?.(rec({ code: Buffer.from("woof") }), null);
+      await s.put?.(rec({ code: bytes("woof") }), null);
       const got = await s.get("/animals/dogs", "noise");
       assert.equal(got?.code.buffer.byteLength, got?.code.byteLength);
     });
 
     it("copies on the way in and out: callers cannot edit a stored record", async () => {
       const s = await make();
-      // A Node Buffer is the input most likely to be aliased rather than copied.
-      const code = Buffer.from("woof");
+      // A view over a larger buffer is the input most likely to be aliased rather than copied.
+      const code = bytes("woof");
       const declarations = { kind: "function", tags: ["a"] };
       await s.put?.(rec({ code, declarations }), null);
       code[0] = 0;

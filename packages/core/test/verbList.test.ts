@@ -55,6 +55,14 @@ const seedThree = async (r: Parameters<typeof putRaw>[0], src = false) => {
   }
 };
 
+const hdr = (i: number): VerbHeader => ({
+  pattern: `p${i}`,
+  name: "v",
+  declarations: { kind: "function" },
+  owner: "alice",
+  version: `v${i}`,
+});
+
 describe("allHeaders", () => {
   for (const [name, asyncAnswers] of [
     ["a sync store", false],
@@ -90,6 +98,31 @@ describe("allHeaders", () => {
       "v is two pages of the store's filtered list",
     );
   });
+  // A store that never advances must end in an error, not a loop. The fake throws after 10000 calls so a missing
+  // guard fails this test instead of hanging it.
+  const stuckPages: [string, { items: VerbHeader[]; next: string }][] = [
+    ["one header and the same next", { items: [hdr(0)], next: "same" }],
+    ["next with no items", { items: [], next: "same" }],
+  ];
+  for (const [what, page] of stuckPages) {
+    it(`allHeaders over a sync store that answers ${what} throws instead of looping`, () => {
+      let n = 0;
+      const stuck = {
+        atomicConditional: false,
+        sync: true,
+        list: () => {
+          if (++n > 10000) throw new Error("runaway");
+          return page;
+        },
+        get: () => undefined,
+      } as VerbStore;
+      assert.throws(
+        () => allHeaders(stuck),
+        (e: unknown) => e instanceof Error && e.message !== "runaway",
+      );
+      assert.ok(n <= 3, `list was called ${n} times`);
+    });
+  }
 });
 
 describe("allHeaders at scale", () => {
@@ -232,7 +265,7 @@ describe("the core reads every page", () => {
   it("a list that throws on its second page answers a deploy that declares calls 503 and stores nothing", async () => {
     const { arm, wrap } = armed();
     const r = composeRig({ verbs: wrap });
-    // three definitions named act, so the edge check's list("act") spans two pages
+    // three definitions named act, so the edge check, which reads every header unfiltered, spans two pages
     for (const route of ["g:act", "h:act", "i:act"]) {
       await put(r, route, { src: prog(["out", "x"]) });
     }

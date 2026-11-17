@@ -72,7 +72,7 @@ const NAME = /^[a-z][A-Za-z0-9]*$/;
 // Accessor and lifecycle-hook names (§grammar). The core serves neither, so no verb may take one.
 const RESERVED = /^(?:get|list|set|create|update|delete|on[A-Z].*)$/;
 
-// `tooLong` carries the 400 detail for a route whose grammar is otherwise fine.
+// `tooLong` is the 400 detail for a pattern or name over its cap; the cap is checked before the grammar.
 export function parseRoute(
   raw: string,
   max: number,

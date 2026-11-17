@@ -205,10 +205,11 @@ on the Node pool (`createPool`), or make the verb store read-only.
 `createCore` throws a `TypeError` unless it is a positive integer.
 
 `maxPathBytes` (default 1024) caps an object path or a verb pattern in UTF-8 bytes, measured without its leading
-slash; longer is `400` (`invalid-input`, detail `path is longer than <n> bytes`, never the path), answered before
-authentication and before any store call. The default is restactd's cap, so a path valid on one is valid on the other.
-At the default a store sees object keys of at most 1025 bytes and patterns of at most 1024. A verb name is capped at
-256 bytes, fixed. A verb that names an over-long path through the object import gets the import's malformed-path
+slash; longer is `400` (`invalid-input`, detail `path is longer than <n> bytes`, never the path). A path in the request
+URL path is refused before authentication and before any store call. The deploy route's `verb` and `calls` parameters
+(`POST /v1/modules`) are refused after authentication and before any store call. The default is restactd's cap, so a
+path within the cap on one is within it on the other. At the default a store sees object keys of at most 1025 bytes and patterns of at most 1024. A verb name is capped at
+256 bytes, fixed; that limit is this implementation's own. A verb that names an over-long path through the object import gets the import's malformed-path
 answer, and `core.invoke` returns `{ ok: false, status: 400, code: "invalid-input" }`. `createCore` throws a
 `TypeError` unless the option is a positive integer. A host that raises it past what its store can index gets `503`
 for the longer keys.

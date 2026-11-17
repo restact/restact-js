@@ -533,8 +533,9 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
   if (!allowed.includes(m)) return problem(405, "method-not-allowed", { allow });
   // The route grammar's 400 comes before authentication's 401 (§grammar).
-  if (prop === "code" && m === "PUT" && !parseRoute(routeKey(r), ctx.maxPathBytes)) {
-    return problem(400, "invalid-input");
+  if (prop === "code" && m === "PUT") {
+    const g = parseRoute(routeKey(r), ctx.maxPathBytes);
+    if (!g || "tooLong" in g) return problem(400, "invalid-input");
   }
   if (m === "GET" || m === "HEAD") return read(ctx, p, r, prop);
   const anon = refuseAnon(ctx, p);

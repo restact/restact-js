@@ -311,7 +311,9 @@ export function objectImport(
           const k = items[i] as string;
           seen++;
           const rest = k.startsWith(`${key}/`) ? k.slice(key.length + 1) : "";
+          // The whole child path is measured: a child the verb could not address by `at` is not listed.
           if (rest.includes("/") || pathOf(rest, ctx.maxPathBytes) === undefined) continue;
+          if (overBytes(k.slice(1), ctx.maxPathBytes)) continue;
           const keep = (acc: Awaited<ReturnType<typeof readAccess>>) => {
             if (acc === FAIL) throw lost();
             if (!acc) return; // deleted since the listing

@@ -93,19 +93,21 @@ Objects:
 - Stores are trusted host code. They make no authorization decision and never see a path the grammar refuses.
 
 Path length (Nathan, 2026-11-17): the core refuses an object path or a verb pattern longer than `maxPathBytes` UTF-8
-bytes, default 1024, with `400` (`invalid-input`) and the detail `path is longer than <n> bytes`, before
-authentication and before any store call. The default is restactd's `MAX_OBJECT_PATH_BYTES`, so a path valid on one
-implementation is valid on the other. The cap is on the path without its leading slash, so at the default a store
+bytes, default 1024, with `400` (`invalid-input`) and the detail `path is longer than <n> bytes`. A path in the
+request URL path is refused before authentication and before any store call. The deploy route's `verb` and `calls`
+parameters (`POST /v1/modules`) are refused after authentication and before any store call, because that route
+refuses an anonymous caller before it reads any parameter. The default is restactd's `MAX_OBJECT_PATH_BYTES`, so a
+path within the cap on one implementation is within it on the other. The cap is on the path without its leading slash, so at the default a store
 sees object keys of at most 1025 bytes (`/` plus 1024) and patterns of at most 1024. A verb name is capped at 256
-bytes, fixed and not an option, because a verb's index entry holds its name and pattern together. A host that raises
+bytes, fixed and not an option (restactd has no such cap), because a verb's index entry holds its name and pattern together. A host that raises
 `maxPathBytes` past what its store can index gets a store failure (`503`) for the longer keys.
 
 A write or delete on an object runs in this order (§non-reader):
 
 1. Every refusal that does not depend on what is stored, before any store call: the path grammar (§grammar:
    no segment that begins with `@`, no `.` or `..` segment, and a path a verb names is never
-   percent-decoded), the path length cap (below), a malformed body or a member no client may write, a read-only store's `405`, and an
-   anonymous caller's `401` on a server with authentication configured (ADR 0006).
+   percent-decoded), the path length cap (above), a malformed body or a member no client may write, a read-only
+   store's `405`, and an anonymous caller's `401` on a server with authentication configured (ADR 0006).
 2. One read of the owner, the policy and the version: `getAccess` when the store has it, else `getObject`. A
    store failure here is `503` (`unavailable`), as ADR 0006 settles for every error in policy evaluation: never
    allow, and never the non-reader answer.
@@ -166,8 +168,8 @@ The verb registry:
   `PUT …:verb/code`, `PUT …:verb/policy` or `DELETE …:verb/code`, and it runs the same five steps as an
   object write:
   1. Every refusal that does not depend on what is stored, before any store call: the route and name
-     grammar, the path and name length caps (below), malformed declarations or code, a parameter the core does not support, a read-only
-     VerbStore's `405`, and an anonymous caller's `401` (ADR 0006).
+     grammar, the path and name length caps (above), malformed declarations or code, a parameter the core does not
+     support, a read-only VerbStore's `405`, and an anonymous caller's `401` (ADR 0006).
   2. One `get` of the definition there, for its owner, policy and version. A store failure is `503`. The object
      at the verb's path is not read: under `implicit` binding a verb does not depend on it (draft l.322-327, l.1944), so
      the non-reader rule for verbs the server ties to an object (l.866) does not apply, and a refused caller

@@ -48,7 +48,6 @@ export function parseObjectPath(rest: string, max: number): ObjectRoute {
       ? { kind: "too-long", detail: pathDetail(max) }
       : { kind: "object", path: `/${path}` };
   }
-  if (second) return { kind: "second-verb" };
   const seg = segs[at] as string;
   const c = seg.indexOf(":");
   const own = seg.slice(0, c);
@@ -59,6 +58,10 @@ export function parseObjectPath(rest: string, max: number): ObjectRoute {
   const name = seg.slice(c + 1);
   if (overBytes(joined, max)) return { kind: "too-long", detail: pathDetail(max) };
   if (overBytes(name, MAX_NAME_BYTES)) return { kind: "too-long", detail: nameDetail };
+  // The part after the verb is a path of its own, so it is capped before a second verb is answered.
+  if (overBytes(segs.slice(at + 1).join("/"), max))
+    return { kind: "too-long", detail: pathDetail(max) };
+  if (second) return { kind: "second-verb" };
   return {
     kind: "verb",
     pattern: joined,

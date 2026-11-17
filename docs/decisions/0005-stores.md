@@ -97,7 +97,10 @@ Path length (Nathan, 2026-11-17): the core refuses an object path or a verb patt
 bytes, default 1024. None of the refusals reaches a store first. A path in the request URL is `400`
 (`invalid-input`, detail `path is longer than <n> bytes`), refused before authentication. On `POST /v1/modules` an
 over-long `verb` gets that answer after authentication, because the route refuses an anonymous caller before it reads
-any parameter; an over-long `calls` edge is `400` (`invalid-input`) with the list's own detail. A composed call to a
+any parameter; an over-long `calls` edge is `400` (`invalid-input`) with the list's own detail. On a verb route in the
+request URL, the pattern and the part after the verb are each measured against `maxPathBytes` and the name against 256
+bytes, all before a second verb is answered `501`; an over-long name is `400` (`invalid-input`, detail `verb name is
+longer than 256 bytes`). A composed call to a
 target over the cap is `403` (`not-declared`), even if a stored record declares the edge. `core.invoke` returns
 `400` (`invalid-input`), and the object import gives its existing malformed-path answer. The default is restactd's
 `MAX_OBJECT_PATH_BYTES`, so a path within the cap on one implementation is within it on the other. The cap is on the

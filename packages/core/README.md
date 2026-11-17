@@ -212,6 +212,9 @@ slash. The answer depends on the entry point, and none of them reaches a store f
 - On `POST /v1/modules`, an over-long `verb` gets that same answer after authentication, because the route refuses an
   anonymous caller before it reads any parameter. An over-long `calls` edge is `400` (`invalid-input`) with the
   list's own detail, `parameter calls must be a list of at most 256 concrete routes`.
+- On a verb route in the request URL, the pattern and the part after the verb (the segments after the verb segment)
+  are each measured against `maxPathBytes`, and the verb name against 256 bytes, all before a second verb is
+  answered `501`. An over-long name is `400` (`invalid-input`, detail `verb name is longer than 256 bytes`).
 - A composed call to a target over the cap is `403` (`not-declared`), even if a stored record declares the edge.
 - `core.invoke` returns `{ ok: false, status: 400, code: "invalid-input" }`.
 - The object import gives its existing malformed-path answer.
@@ -542,6 +545,12 @@ objectStoreContract({ describe, it }, "my objects", () => myObjectStore());
 verbStoreContract({ describe, it }, "my verbs", () => myVerbStore());
 artifactStoreContract({ describe, it }, "my artifacts", () => myArtifactStore());
 ```
+
+Two cases a store author should know before running the suites. The paging cases seed few rows: the verb suite at most
+6 headers, and the object `children` cases at most 2 direct children of one parent. A store that pages must be built
+in `make` with a page size small enough that those rows cross a page, for example 2. A store whose first page holds
+them all passes without ever using a cursor. A store without `children` passes the `children` cases without running
+them, because `TestApi` has no skip, so those cases are reported as passed.
 
 `make` returns a fresh, empty store on each call. This repository runs the suites under `node:test`; vitest has the same
 `describe` and `it` shape. A store may return any `Uint8Array` for an artifact, a Node `Buffer` included. The subpath

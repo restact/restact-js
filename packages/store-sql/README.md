@@ -1,7 +1,8 @@
 # @restact/store-sql
 
 An `ObjectStore` and a `VerbStore` for `@restact/core` that keep their data in a SQL database. This release has the
-SQLite backend. Every operation is one autocommit statement, and a conditional write wins or loses by the number of
+SQLite backend, and Postgres and Cloudflare D1 backends ship in this release too. Every operation is one autocommit
+statement, and a conditional write wins or loses by the number of
 rows it changed.
 
 ```ts
@@ -34,10 +35,14 @@ the schema already holds the tables the artifact store will use.
 sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 ```
 
-- `prefix`: the table-name prefix, default `restact_`. It must match `^[a-z_][a-z0-9_]*$`, or the constructor throws a
-  `TypeError`.
-- `namespace`: default `""`. Every key carries it, so stores with different namespaces share one set of tables and
-  never see each other's data. It is at most 255 UTF-8 bytes of well-formed text without U+0000.
+- `prefix`: the table-name prefix, default `restact_`. It must match `^[a-z_][a-z0-9_]*$` and be at most 32 bytes, or
+  the constructor throws a `TypeError`. Postgres truncates identifiers at 63 bytes without an error, and the longest
+  name the store adds to a prefix is 16 bytes.
+- `namespace`: default `""`. Every key carries it, so stores with different namespaces share one set of tables. It is
+  at most 255 UTF-8 bytes of well-formed text without U+0000. A namespace separates the rows of hosts that each build
+  their own store. It is not an authorization check: the store never compares it to a caller. A host that lets a
+  request choose the namespace has given that request every tenant's data, so take it from your own verified
+  configuration, never from request input.
 - `pageSize`: the most rows one `list` or `children` page holds, default 500, an integer from 1 to 10000.
 - `now`: a clock returning integer milliseconds, for tests. Default `Date.now`.
 
@@ -77,21 +82,25 @@ declare `sync: true` over a synchronous driver. One statement per write rules ou
 ## Key lengths
 
 At its default `maxPathBytes` the core sends object keys of at most 1025 bytes, patterns of at most 1024 bytes and verb
-names of at most 256 bytes. SQLite has no index entry limit a key of that size reaches. The store refuses a path,
+names of at most 256 bytes. SQLite has no index entry limit a key of that size reaches. A SQLite value, such as
+members or a verb's code, is bounded by its maximum string or BLOB length, 1,000,000,000 bytes by default. The store
+refuses a path,
 pattern, name or owner holding U+0000 or a lone surrogate with a `TypeError`, before any statement.
 
 ## Scope
 
 ### Planned for after the first release
 
-- Durable Object SQL (#161), MySQL (#159), Redis (#160).
-- An ETag key kept in the store (#165) and per-owner caps on objects and bytes (#166).
-
-Postgres and Cloudflare D1 come in this release, in the next two changes of this program.
+- Durable Object SQL ([#161](https://github.com/stackumi/restact-js/issues/161)).
+- MySQL ([#159](https://github.com/stackumi/restact-js/issues/159)).
+- Redis ([#160](https://github.com/stackumi/restact-js/issues/160)).
+- An ETag key kept in the store ([#165](https://github.com/stackumi/restact-js/issues/165)).
+- Per-owner caps on objects and bytes ([#166](https://github.com/stackumi/restact-js/issues/166)).
 
 ### Waiting on other work
 
-- `query` (#111), an artifact store (#27) and its prune helper.
+- `query` ([#111](https://github.com/stackumi/restact-js/issues/111)).
+- An artifact store and its prune helper ([#27](https://github.com/stackumi/restact-js/issues/27)).
 - Publishing to npm, which is blocked on stackumi/restactd#476.
 
 ### Not planned

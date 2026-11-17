@@ -7,10 +7,13 @@ export function key(s: string, what: string): string {
   return s;
 }
 
-// The prefix is interpolated into SQL, so it is the one value checked by shape instead of bound.
+// The prefix is interpolated into SQL, so it is the one value checked by shape instead of bound. The cap keeps
+// every table and index name under Postgres's 63-byte identifier limit, which truncates without an error.
 export function prefixOf(p = "restact_"): string {
-  if (typeof p !== "string" || !/^[a-z_][a-z0-9_]*$/.test(p)) {
-    throw new TypeError("@restact/store-sql: prefix must match ^[a-z_][a-z0-9_]*$");
+  if (typeof p !== "string" || !/^[a-z_][a-z0-9_]*$/.test(p) || p.length > 32) {
+    throw new TypeError(
+      "@restact/store-sql: prefix must match ^[a-z_][a-z0-9_]*$ and be at most 32 bytes",
+    );
   }
   return p;
 }

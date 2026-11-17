@@ -31,8 +31,17 @@ const then = <T, U>(v: MaybePromise<T>, f: (t: T) => MaybePromise<U>): MaybeProm
     : f(v as T);
 
 // Always a fresh plain Uint8Array of exactly the bytes: a Buffer from a driver may be a slice of a shared pool.
-const bytes = (v: unknown): Uint8Array =>
-  new Uint8Array(v instanceof ArrayBuffer ? new Uint8Array(v) : (v as ArrayLike<number>));
+const bytes = (v: unknown): Uint8Array => {
+  if (v instanceof Uint8Array) return new Uint8Array(v);
+  // By tag, so an ArrayBuffer from another realm is accepted and a SharedArrayBuffer is not.
+  if (Object.prototype.toString.call(v) === "[object ArrayBuffer]") {
+    return new Uint8Array(new Uint8Array(v as ArrayBuffer));
+  }
+  if (Array.isArray(v) && v.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    return new Uint8Array(v as number[]);
+  }
+  throw new TypeError("@restact/store-sql: a stored code value is not bytes");
+};
 const json = (v: unknown): unknown => JSON.parse(v as string);
 const optJson = (v: unknown): string | null => (v === undefined ? null : JSON.stringify(v));
 const owner = (v: unknown): string | null => (v == null ? null : (v as string));
@@ -62,26 +71,39 @@ export function sqlStore(
   const wrote = (sql: string, params: unknown[]) =>
     then(driver.run(fix(sql), params), (n) => n === 1);
 
-  const schemaError = () =>
+  const schemaError = (cause?: unknown) =>
     new Error(
       `@restact/store-sql: schema 1 is not installed under prefix ${prefix}; run the exported schema`,
+      cause === undefined ? undefined : { cause },
     );
+  // A meta value is a whole number, however the driver types it; anything else fails the check, never reads as 0.
+  const whole = (v: unknown): number => {
+    const n =
+      typeof v === "number" || typeof v === "bigint"
+        ? Number(v)
+        : typeof v === "string" && /^\d+$/.test(v)
+          ? Number(v)
+          : Number.NaN;
+    return Number.isSafeInteger(n) ? n : Number.NaN;
+  };
   // Any failure to read `meta` (a missing table included) is the schema error, so a table set that was never
   // created is never read as an absent object.
   const check = (): MaybePromise<void> => {
     const verify = (rows: Row[]) => {
-      const m = Object.fromEntries(rows.map((r) => [r.key, Number(r.value)]));
-      if (!((m.compat as number) <= 1 && 1 <= (m.schema as number))) throw schemaError();
+      const m = Object.fromEntries(rows.map((r) => [r.key, whole(r.value)]));
+      if (!(m.compat !== undefined && m.schema !== undefined && m.compat <= 1 && 1 <= m.schema)) {
+        throw schemaError();
+      }
     };
     let r: MaybePromise<Row[]>;
     try {
       r = driver.all(fix(`SELECT key, value FROM ${meta} WHERE key IN ('schema', 'compat')`), []);
-    } catch {
-      throw schemaError();
+    } catch (e) {
+      throw schemaError(e);
     }
     return typeof (r as { then?: unknown }).then === "function"
-      ? (r as Promise<Row[]>).then(verify, () => {
-          throw schemaError();
+      ? (r as Promise<Row[]>).then(verify, (e) => {
+          throw schemaError(e);
         })
       : verify(r as Row[]);
   };

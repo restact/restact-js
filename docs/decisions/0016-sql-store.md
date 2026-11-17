@@ -151,7 +151,8 @@ d1Store(db, opts?); d1Schema(opts?);
 ```
 
 - `prefix` names the tables, default `restact_`. It is interpolated into SQL, so `sqlStore` and `schema` throw a
-  `TypeError` unless it matches `^[a-z_][a-z0-9_]*$`.
+  `TypeError` unless it matches `^[a-z_][a-z0-9_]*$` and is at most 32 bytes, because Postgres truncates
+  identifiers at 63 bytes without an error and the longest name the store adds is 16 bytes.
 - `namespace` (`StoreOptions.namespace`, default `""`) is the leading `ns` column of every key except `meta`'s. Every
   statement binds it, and it is never interpolated. It must be well-formed text without U+0000 and at most 255 UTF-8
   bytes, or the constructor throws a `TypeError`. Stores with different namespaces on one table set never see each

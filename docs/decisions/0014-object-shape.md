@@ -36,8 +36,9 @@ never the frame's buffer, and makes its reads in this order.
 - `children`: the direct children the store lists (section 2), each kept when its own access read (`readAccess`)
   finds an object whose `read` decision admits the caller. Each is given as a path without the leading `/`, the form
   `getAt` takes, in the store's order.
-- `verbs`: one walk of every page of `verbs.list()`. The headers are grouped by name, and for each name `bestHead` picks the definition an
-  invocation of `at` would run (l.820-851): the deepest pattern that matches, the more literal on a tie, a root
+- `verbs`: one walk of every page of `verbs.list()`. The headers are grouped by name, and for each name `bestHead` picks
+  the definition an invocation of `at` would run (l.820-851): the deepest pattern that matches, the more literal on a
+  tie, a root
   definition included. The name is listed when that definition passes `listedTo`, the predicate the discovery listing
   applies (l.1931-1934): the caller is its owner or its policy admits the caller for `read` or `execute`, and an HTTP
   verb only where `verb-http-handler` is advertised. A name whose chosen definition fails `listedTo` is omitted even
@@ -217,7 +218,8 @@ Lists:
 - stub: a child deleted between `children` and its access read is skipped.
 - stub: with `:u`, `p:x`, `p/{id}:y`, `p/q:y` (alice's, `read` and `execute` `owner`), `p/q/r:w` and `o:z` deployed,
   bob's `shapeAt("p/q")` verbs are `u` and `x`, alice's `u`, `x` and `y`; an HTTP verb is listed only where
-  `verb-http-handler` is advertised; a verb with an unparseable policy is omitted; one walk of `verbs.list()` runs per call.
+  `verb-http-handler` is advertised; a verb with an unparseable policy is omitted; one walk of `verbs.list()` runs per
+  call.
 
 Paths, grants and kinds:
 

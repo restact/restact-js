@@ -205,14 +205,21 @@ on the Node pool (`createPool`), or make the verb store read-only.
 `createCore` throws a `TypeError` unless it is a positive integer.
 
 `maxPathBytes` (default 1024) caps an object path or a verb pattern in UTF-8 bytes, measured without its leading
-slash; longer is `400` (`invalid-input`, detail `path is longer than <n> bytes`, never the path). A path in the request
-URL path is refused before authentication and before any store call. The deploy route's `verb` and `calls` parameters
-(`POST /v1/modules`) are refused after authentication and before any store call. The default is restactd's cap, so a
-path within the cap on one is within it on the other. At the default a store sees object keys of at most 1025 bytes and patterns of at most 1024. A verb name is capped at
-256 bytes, fixed; that limit is this implementation's own. A verb that names an over-long path through the object import gets the import's malformed-path
-answer, and `core.invoke` returns `{ ok: false, status: 400, code: "invalid-input" }`. `createCore` throws a
-`TypeError` unless the option is a positive integer. A host that raises it past what its store can index gets `503`
-for the longer keys.
+slash. The answer depends on the entry point, and none of them reaches a store first:
+
+- A path in the request URL over the cap is `400` (`invalid-input`, detail `path is longer than <n> bytes`, never the
+  path), refused before authentication.
+- On `POST /v1/modules`, an over-long `verb` gets that same answer after authentication, because the route refuses an
+  anonymous caller before it reads any parameter. An over-long `calls` edge is `400` (`invalid-input`) with the
+  list's own detail, `parameter calls must be a list of at most 256 concrete routes`.
+- A composed call to a target over the cap is `403` (`not-declared`), since such a target cannot be a declared edge.
+- `core.invoke` returns `{ ok: false, status: 400, code: "invalid-input" }`.
+- The object import gives its existing malformed-path answer.
+
+The default is restactd's cap, so a path within the cap on one implementation is within it on the other. At the
+default a store sees object keys of at most 1025 bytes and patterns of at most 1024. A verb name is capped at 256
+bytes, fixed; that limit is this implementation's own. `createCore` throws a `TypeError` unless the option is a
+positive integer. A host that raises it past what its store can index gets `503` for the longer keys.
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.

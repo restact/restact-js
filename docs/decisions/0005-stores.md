@@ -51,7 +51,8 @@ type Stored = Access & { members: Record<string, Json> };
 interface VerbStore {
   readonly sync?: true;
   readonly atomicConditional: boolean; // as on ObjectStore
-  list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>; // headers: pattern, name, declarations, owner, policy, version
+  // headers: pattern, name, declarations, owner, policy, version
+  list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>;
   get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
   put?(
     rec: Omit<VerbRecord, "version">,
@@ -93,14 +94,17 @@ Objects:
 - Stores are trusted host code. They make no authorization decision and never see a path the grammar refuses.
 
 Path length (Nathan, 2026-11-17): the core refuses an object path or a verb pattern longer than `maxPathBytes` UTF-8
-bytes, default 1024, with `400` (`invalid-input`) and the detail `path is longer than <n> bytes`. A path in the
-request URL path is refused before authentication and before any store call. The deploy route's `verb` and `calls`
-parameters (`POST /v1/modules`) are refused after authentication and before any store call, because that route
-refuses an anonymous caller before it reads any parameter. The default is restactd's `MAX_OBJECT_PATH_BYTES`, so a
-path within the cap on one implementation is within it on the other. The cap is on the path without its leading slash, so at the default a store
-sees object keys of at most 1025 bytes (`/` plus 1024) and patterns of at most 1024. A verb name is capped at 256
-bytes, fixed and not an option (restactd has no such cap), because a verb's index entry holds its name and pattern together. A host that raises
-`maxPathBytes` past what its store can index gets a store failure (`503`) for the longer keys.
+bytes, default 1024. None of the refusals reaches a store first. A path in the request URL is `400`
+(`invalid-input`, detail `path is longer than <n> bytes`), refused before authentication. On `POST /v1/modules` an
+over-long `verb` gets that answer after authentication, because the route refuses an anonymous caller before it reads
+any parameter; an over-long `calls` edge is `400` (`invalid-input`) with the list's own detail. A composed call to a
+target over the cap is `403` (`not-declared`), since such a target cannot be a declared edge. `core.invoke` returns
+`400` (`invalid-input`), and the object import gives its existing malformed-path answer. The default is restactd's
+`MAX_OBJECT_PATH_BYTES`, so a path within the cap on one implementation is within it on the other. The cap is on the
+path without its leading slash, so at the default a store sees object keys of at most 1025 bytes (`/` plus 1024) and
+patterns of at most 1024. A verb name is capped at 256 bytes, fixed and not an option (restactd has no such cap),
+because a verb's index entry holds its name and pattern together. A host that raises `maxPathBytes` past what its
+store can index gets a store failure (`503`) for the longer keys.
 
 A write or delete on an object runs in this order (§non-reader):
 

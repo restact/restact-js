@@ -46,7 +46,10 @@ export interface VerbStore {
   readonly sync?: true;
   readonly atomicConditional: boolean;
   // A store may return everything in one page. `next` is set while more remain, and a page is never empty while it is.
-  // `cursor` is opaque: pass back the `next` a call returned, unchanged, and only with the `verb` it came from.
+  // Every header present for the whole walk appears exactly once across the pages, in an order stable across pages.
+  // `cursor` is opaque: pass back the `next` a call returned, unchanged, and only with the `verb` it came from. It
+  // names a position by key, never an offset, so a header deleted or created between page reads cannot make the walk
+  // skip or repeat another.
   list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>;
   get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
   put?(rec: Omit<VerbRecord, "version">, ifVersion: string | null): MaybePromise<string | false>;

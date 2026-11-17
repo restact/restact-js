@@ -512,8 +512,10 @@ supplies.
 
 `VerbStore.list(verb?, cursor?)` returns a page, `{ items, next? }`, and the core reads every page. A store may return
 everything in one page, as `memoryStore` does. `next` is set while more remain, and a page is never empty while it is.
-A cursor is opaque: it is passed back unchanged and only with the `verb` it came from. A database store should serve
-`list(name)` from an index on the verb name.
+Every header present for the whole walk appears exactly once across the pages, in an order stable across pages. A
+cursor is opaque: it is passed back unchanged and only with the `verb` it came from. It names a position by key, never
+an offset, so a header deleted or created between page reads cannot make the walk skip or repeat another. A database
+store should serve `list(name)` from an index on the verb name.
 
 `getAccess` is optional. A store without it makes a non-reader's refusal read the whole object, so the refusal takes
 longer the larger the stored object. That timing signal is a known limit; a store that can read owner and policy

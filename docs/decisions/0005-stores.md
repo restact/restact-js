@@ -147,7 +147,11 @@ The verb registry:
   "Replacement", §security "Verb seizure") needs one place where a registration is authorized.
 - `list` returns a `Page`, as `children` does, and the core reads every page. A cursor is opaque: it is passed back
   unchanged and only with the `verb` argument it came from. A store may return everything in one page, as
-  `memoryStore` does. `next` is set while more remain, and a page is never empty while it is. A database store
+  `memoryStore` does. `next` is set while more remain, and a page is never empty while it is. Every header present
+  for the whole walk appears exactly once across the pages, in an order stable across pages, and a cursor names a
+  position by key, never an offset. An offset cursor drops a header when an earlier one is deleted between page
+  reads, and a dropped header can let resolution pick a less specific verb, which the draft forbids
+  (§resolution: resolution must not depend on the order definitions were stored). A database store
   serves `list(name)` from an index on the verb name, so resolution reads only the headers of one name.
   Discovery reads every header because the per-caller filter needs each header's policy (Nathan, 2026-11-17).
 - A registration is a write to the definition at one path pattern and verb name, through `POST /v1/modules`,

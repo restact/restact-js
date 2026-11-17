@@ -1,0 +1,443 @@
+# 0016. SQL store
+
+Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17).
+
+## Context
+
+`memoryStore()` is the only store restact-js ships. A host that restarts loses every object and verb, a Worker has no
+store that outlives an isolate, and two Node instances cannot share one. A production host needs a store that
+persists, and draft ADR 0015 (#27, PR #153) refuses wasm verbs on a core with no `ArtifactStore`.
+
+The draft leaves storage to the server. A server advertises the consistency level it provides and MUST NOT claim one
+it does not (§consistency-txn, l.1717-1722). ADR 0005 turns that into the store contract: every object write and every
+registration carries the version its authority was decided on, and the core writes only to a store whose version
+check and write are one step (`atomicConditional`), because first-writer-owns (§ownership, l.1649-1651) holds only
+then. ADR 0014 adds `children`. The suites in `@restact/core/contract` hold any store to the contract.
+
+The hosts to serve are Node, with one instance or several, and Cloudflare Workers. A SQLite file serves one machine,
+so a SQLite-only store leaves a Node host with more than one instance nothing to share; Postgres is the database such
+hosts most often run. D1 is the database Workers bind. `node:sqlite` is built into the Node versions this repository
+supports (`>=22.18`), needs no dependency, and is synchronous, so it can serve the object imports in process (ADR
+0013). On all three a conditional write is one SQL statement.
+
+The compare-and-swap statements carry the ownership guarantee. Written once, they are reviewed and fixed in one
+place.
+
+Line numbers are to the core draft at stackumi/restact a271075. A verb, an object value and a request are untrusted.
+Host code is trusted, and that includes the stores, the dialect and the host's database connection.
+
+## Decision
+
+### 1. One package and a driver seam
+
+`@restact/store-sql` holds one store implementation. Each backend is a subpath export that supplies a dialect and a
+few lines of glue over the connection the host already has (Nathan, 2026-11-16). A sketch, illustrative and not the
+implementation:
+
+```ts
+// "@restact/store-sql"
+type Driver = {
+  readonly sync?: true; // every call returns a value, never a promise
+  all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>; // reads
+  run(sql: string, params: readonly unknown[]): MaybePromise<number>; // writes and DDL: rows changed
+};
+type Dialect = {
+  param(i: number): string; // 1-based placeholder: "?" or "$1"
+  blob: string; // "BLOB" or "BYTEA"
+  keyText: string; // "TEXT" or 'TEXT COLLATE "C"'
+};
+type StoreOptions = { prefix?: string; namespace?: string; pageSize?: number; now?: () => number };
+sqlStore(driver, dialect, opts?): { objects: ObjectStore; verbs: VerbStore; artifacts: ArtifactStore };
+schema(dialect, opts?): string[]; // the DDL, one statement per entry, for the host's migrations
+sqliteDialect; postgresDialect;
+
+// "@restact/store-sql/sqlite": anything with prepare(sql).all(...params) and prepare(sql).run(...params)
+sqliteStore(db, opts?); // sync; runs the schema itself
+// "@restact/store-sql/postgres": the host's query function, returning { rows, rowCount }
+postgresStore(query, opts?); postgresSchema(opts?);
+// "@restact/store-sql/d1": the D1 binding
+d1Store(db, opts?); d1Schema(opts?);
+```
+
+- The package has no runtime dependency and no `node:` import. `@restact/core` is a peer dependency, for types only,
+  as in `@restact/hono`.
+- Backend arguments are typed by shape. No `node:sqlite`, `pg` or Cloudflare type is imported, so `better-sqlite3`
+  and `bun:sqlite` fit `sqliteStore`, and `pg` or postgres.js fit `postgresStore` through a query function. The tests
+  cover `node:sqlite`, `pg` and D1 under miniflare.
+- D1 uses `sqliteDialect`. SQLite and Postgres share `ON CONFLICT DO NOTHING`, so the store writes every
+  insert-if-absent once: an object or verb create, an artifact head where there was none, and the `meta` rows. The
+  dialect has no hook for it. A dialect that needs another form adds an optional field ("Extension path").
+- The shared code runs synchronously over a `sync` driver and asynchronously otherwise, from one definition. The
+  three stores declare `sync: true` exactly when the driver does, which is on SQLite.
+- `sqliteStore` runs each `schema` statement through `run` at construction (`IF NOT EXISTS` throughout). Postgres and
+  D1 hosts run `postgresSchema()` or `d1Schema()` in their own migrations, because a production role often cannot
+  run DDL.
+- The glue reads each backend's row count: `node:sqlite`'s `changes`, which is a `bigint` when the host opened the
+  database with `readBigInts` (`1n` is a win), D1's `meta.changes`, and the Postgres `rowCount` (section 2).
+
+### 2. One statement per operation
+
+- Every object and verb operation is one statement in autocommit. An artifact `put` or `get` is a short sequence of
+  single statements (section 6). No statement opens a transaction or uses `RETURNING`.
+- Create is `INSERT … ON CONFLICT DO NOTHING`, replace is `UPDATE … WHERE <key> AND version = ?`, and delete is
+  `DELETE … WHERE <key> AND version = ?`. The write wins when `run` reports one row changed and loses the race when
+  it reports none. Nothing else decides it.
+- Postgres makes a concurrent `UPDATE` of one row wait and test its `WHERE` again against the committed row, and
+  resolves concurrent inserts of one key to one row under `ON CONFLICT DO NOTHING`. SQLite and D1 run one writer at a
+  time. On each, the check and the write are one step, so all three declare `atomicConditional: true`.
+- On Postgres a `rowCount` of `null` counts as 0, and SQLSTATE `40001` from a write (a serialization failure, which a
+  host that raises the isolation level can see) is a lost race: `run` counts 0. Every other driver error propagates,
+  and the core answers it `503` (`unavailable`, l.1904) with no detail from the error (ADR 0005).
+- `version` is a fresh `crypto.randomUUID()` on every write, made by the store, so a key deleted and created again
+  never reuses one (ADR 0005). It never leaves the core.
+- `getAccess` selects `owner`, `policy` and `version` and never `members`. `list` selects the header columns and
+  never `code`, so a verb's code does not ride in every resolution and discovery read. No statement uses `LIKE`.
+- All three declare `consistency: "conditional"`. The core then advertises the `conditional` level and
+  `atomic-conditional` (l.1725-1752). One statement per write rules out `atomic-invocation` (l.1753-1757): all data
+  one invocation mutates must commit or be discarded together, and writes to two objects in two statements without a
+  transaction cannot promise that. `transactional` (l.1758-1761) is out of reach for the same reason. An atomic batch
+  on the driver would be an additive change ("Extension path").
+
+### 3. Values
+
+- `policy`, `members`, `declarations` and `extra` are JSON text in a `TEXT` column on every backend. `JSON.stringify`
+  escapes U+0000 and lone surrogates, so the text holds any value the core accepts and reads back unchanged.
+- Not `JSONB`: Postgres refuses `\u0000` inside a `JSONB` string and does not keep the order of object keys, so values
+  would round-trip differently on one backend.
+- `extra` holds every `VerbRecord` field that no column holds: `artifactSha256` and `runnerPin` today, and any field
+  #27 adds (`componentSha256` in draft ADR 0015) with no schema change. It never holds a column's field, so nothing
+  read from it replaces a record's owner, policy or version. It holds JSON values only.
+- `code` is `BLOB` on SQLite and D1 and `BYTEA` on Postgres.
+- Every result is built fresh from its row: parsed JSON, and a new `Uint8Array` of exactly the code bytes, whether the
+  driver returned a `Uint8Array`, a `Buffer` that may be a slice of a shared pool (`pg`), an `ArrayBuffer` or an
+  array of numbers (D1). Values are copied on the way in and on the way out, as `memoryStore()` copies them.
+- Objects and verbs carry `created_at` and `updated_at`, integer milliseconds from the store's clock (`Date.now()`,
+  or `now` in tests). A create sets both and a replace moves `updated_at`. The core does not read them. Expiry,
+  pruning, quota windows, `Last-Modified` and audit want them, and real times cannot be backfilled.
+
+### 4. Keys
+
+- Keys compare byte for byte. Postgres key columns are `TEXT COLLATE "C"`; SQLite and D1 compare text with their
+  default `BINARY` collation. Keys that differ only in case, a trailing space, `%`, `_` or `'` stay distinct, as the
+  contract suites require (ADR 0005).
+- The store sets two columns from an object's key on every create: `parent`, the key one segment up
+  (`path.slice(0, path.lastIndexOf("/"))`), and `leaf`, its last segment (`path.slice(path.lastIndexOf("/") + 1)`).
+  `children` matches `parent` for equality, never a `LIKE` prefix, so `children("/a_")` cannot list `/ab/x`.
+- The store refuses a path, pattern, verb name, owner or artifact key holding U+0000 or a lone surrogate. It throws
+  before any statement, and the core answers `503`. The core's grammar does not keep these out: `%00` reaches a store
+  through a decoded object path, a lone surrogate through an object-import path or a `core.invoke` route, and
+  `validPrincipal` accepts any non-empty `sub`. Postgres cannot hold U+0000 in text, and drivers replace a lone
+  surrogate with U+FFFD when they encode UTF-8, so without the refusal two keys could share a row and one principal
+  could match another's stored owner. #162 refuses such paths and `sub` values in the core with `400`; the store keeps
+  its own refusal.
+- Paging is by keyset. `list()` pages over the primary key `(ns, name, pattern)` and `list(name)` over the patterns
+  of one name on the same key, so resolution reads one name's headers from the index (ADR 0005). `children(path)`
+  pages over the index `(ns, parent, leaf)`, ordered by `leaf`, which within one parent is the order of `path`
+  (Nathan, 2026-11-17). A cursor names the last key a page returned, never an offset, and is bound as a parameter
+  like any key.
+- A page holds at most `pageSize` rows: default 500, an integer from 1 to 10000, or the constructor throws a
+  `TypeError`.
+
+### 5. Schema
+
+```
+<prefix>meta            (key PK, value)                       rows: schema = 1, compat = 1
+<prefix>objects         (ns, path, parent, leaf, owner, policy, members, version, created_at, updated_at,
+                         PK (ns, path))                       index (ns, parent, leaf)
+<prefix>verbs           (ns, name, pattern, owner, policy, declarations, lang, code, extra, version,
+                         created_at, updated_at, PK (ns, name, pattern))
+<prefix>artifacts       (ns, key, gen, chunks, bytes_len, put_at, PK (ns, key))
+<prefix>artifact_chunks (ns, key, gen, i, bytes, put_at, PK (ns, key, gen, i))
+```
+
+- `prefix` names the tables, default `restact_`. It is interpolated into SQL, so `sqlStore` and `schema` throw a
+  `TypeError` unless it matches `^[a-z_][a-z0-9_]*$`.
+- `namespace` (`StoreOptions.namespace`, default `""`) is the leading `ns` column of every key except `meta`'s. Every
+  statement binds it, and it is never interpolated. It must be well-formed text without U+0000 and at most 255 UTF-8
+  bytes, or the constructor throws a `TypeError`. Stores with different namespaces on one table set never see each
+  other's objects, verbs or artifacts, so tenants can share one table set, each with its own core over
+  `sqlStore(driver, dialect, { namespace })` (Nathan, 2026-11-17). A later primary-key change would rewrite every
+  table, which is why `ns` is in schema 1. Artifacts are namespaced too, so one namespace is one store.
+- `<prefix>meta` holds two rows: `schema`, the schema installed, and `compat`, the lowest code schema that may still
+  use the tables. This code is schema 1 and runs when `compat <= 1 <= schema`. An additive change (a new table or a
+  nullable column) raises `schema` and leaves `compat`, so instances on the older build keep working while a host
+  rolls out the newer one. A breaking change raises both. Both are 1 here.
+- The schema check runs before the store's first statement: at construction over a `sync` driver (after
+  `sqliteStore` has run the schema), and before the first call over an async driver, where only a passing check is
+  kept. It throws unless `meta` allows this code, with an error that names the prefix and the exported schema. An
+  older build then refuses a newer table set, and a host that skipped its migration gets that error.
+- Missing tables reject. They are never read as an absent object, verb or artifact: the `meta` read fails on a table
+  set that was never created, and the store turns no driver error into `undefined` or `false` other than `40001` on
+  a Postgres write.
+
+### 6. Artifacts
+
+- An artifact is stored in chunks of at most 1 MiB (1,048,576 bytes) on every backend. A D1 row holds at most
+  2,000,000 bytes and draft ADR 0015 allows artifacts up to 32 MiB, so one row per artifact cannot work there, and one
+  code path for all three is simpler than a D1 special case. The 32 MiB figure follows ADR 0015.
+- `put(key, bytes)` moves the head row by compare-and-swap on its generation. Each step is one statement, and the
+  chunk inserts are one statement per chunk:
+  1. Read the head's generation `g0`, if the key has a head.
+  2. Insert each chunk under a fresh random generation `g1`, with `put_at` from the store's clock.
+  3. Swap the head: an `UPDATE` that sets `gen = g1`, `chunks`, `bytes_len` and `put_at` where the key's `gen` is
+     `g0`, or, when step 1 found no head, an insert-if-absent of the head. One row changed wins; none loses, as for
+     an object write.
+  4. The winner deletes the chunks of `g0`, the generation it replaced, and nothing else. A loser deletes its own
+     chunks of `g1`. Both resolve: the losing put is ordered before the winning one, as if it had been written and
+     then replaced.
+- Generations are random and never reused, so a head that moved away cannot come back to `g0` and let a stale swap
+  win. A generation becomes the head only after all its chunks are written, and only the put that replaces it
+  deletes them, so the head's chunks are always present. After any interleaving of two puts of one key, `get`
+  returns one of the two values whole, never a miss and never bytes from two generations.
+- `get(key)` reads the head, then that generation's chunks in order of `i`. When a chunk is gone, or the count or
+  total length does not match `chunks` or `bytes_len`, a concurrent put has replaced the generation, and `get`
+  re-reads the head once and reads again. A second mismatch is a miss (`undefined`), never an error and never partial
+  bytes. A reader therefore misses only when the head moves twice during one `get`. A miss costs a recompile, after
+  which the core puts the artifact back (ADR 0005). A zero-length artifact reads back empty, not as a miss.
+- The core hashes every artifact before use, so nothing a torn write could leave is ever run.
+- `put_at` is integer milliseconds from the store's clock: on the head, the time of the swap, and on every chunk
+  row, the time of its insert. An orphan generation has no head, so its chunks' `put_at` is what dates it.
+- Nothing evicts. Draft ADR 0015 leaves eviction to the store, and a runner re-pin orphans every old key. A prune
+  helper waits until #27 fixes the key format.
+
+### 7. Key lengths
+
+At its default `maxPathBytes` of 1024 the core sends a store object keys of at most 1025 bytes (`/` and 1024 bytes),
+patterns of at most 1024 bytes and verb names of at most 256 bytes (ADR 0005). With a namespace of at most 255 bytes,
+the ceilings are:
+
+- Postgres limits a btree index entry to about a third of a page, 2,704 bytes on the default 8 kB pages; the Postgres
+  tests confirm the figure. Each index entry holds about one key, because the children index holds `parent` and
+  `leaf`, which together are the key less one `/`. At the defaults the widest entry is the verb key
+  `(ns, name, pattern)`, about 1,560 bytes; the object key `(ns, path)` and the children index `(ns, parent, leaf)`
+  are about 1,300 bytes each. A key over the limit fails its statement, and the request is `503`. A host that raises
+  `maxPathBytes` reaches the limit first on the verb key, at about 2,170 bytes with a 255-byte namespace and a
+  256-byte name, and on the two object indexes at about 2,400 bytes. Postgres compresses a long key that compresses
+  well, so these figures hold for keys that do not.
+- SQLite: no index entry limit the core can reach. A value is bounded by SQLite's maximum string or BLOB length,
+  1,000,000,000 bytes by default.
+- D1: its indexes are SQLite's, so the bound is the row, at most 2,000,000 bytes, which the key shares with the
+  members or a verb's code (see Consequences).
+
+Stores do not declare a maximum key length. The core's `maxPathBytes` is the one bound, and the package README gives
+each backend's ceiling for a host that raises it.
+
+### 8. What proves the declarations
+
+- The three contract suites run on all three backends, `children` and paging included, at the default page size and
+  at a page size of 1, because the object suite's `children` cases walk as few as 2 rows.
+- The race cases prove atomicity only where calls interleave (core README). The interleaving proof comes from two
+  runs. On SQLite, two worker threads, each with its own connection to one file in WAL mode, race creates and
+  replacements on the same keys. On Postgres, the cases run against a real server through a pool of several
+  connections, in CI as a service container. Miniflare runs one D1 statement at a time, so the D1 run claims only
+  that each conditional write is one statement.
+- A driver that pauses between statements interleaves two artifact puts of one key, and `get` returns one of the two
+  values.
+- Unit tests over a recording driver pin that no statement uses `LIKE`, that `list` never selects `code` and
+  `getAccess` never `members`, that every statement but the `meta` read binds the namespace, and that a refused key
+  reaches no statement.
+
+## Threat model
+
+What each untrusted party controls, what it gains, and why that stays within the caller's authority:
+
+- A request's object path, a deploy's pattern or name, an object-import path or a `core.invoke` route: any key the
+  grammar and the cap admit, `%00` and lone surrogates included. Keys are bound and compared byte for byte, no
+  statement uses `LIKE`, and U+0000 and lone surrogates are refused before any statement, so two different keys
+  never share a row.
+- A principal's `sub`, through the provider: the owner the store records. It is refused like a key and stored and
+  returned exactly, so it never equals another principal's.
+- An object value or policy: the JSON text the store writes. It is bound as a parameter, never read as SQL, and
+  reads back exactly. The core caps its size (`maxObjectBytes`).
+- A verb, as deployer: its code, declarations and policy, and as many verbs as its authority allows. All are bound
+  as parameters, and `list` never carries `code`.
+- A verb's code: any path and value through the object imports, within its deadline. It reaches the store only
+  through the core's imports, decided for the frame's principal (ADR 0013), with the same refusals.
+- A concurrent writer: a race on a create, a replace, a delete or an artifact put. Each object and verb write is one
+  conditional statement, only one row changed wins, and `40001` is a loss. An artifact head moves only by a
+  compare-and-swap on its generation.
+- Whoever can write the artifact tables: bytes under any key. The core hashes every artifact before use (ADR 0005),
+  and a read that finds chunks from no single generation is a miss.
+
+The store relies on the core for the authority decision and the version each write carries (ADR 0005), the path
+grammar and the length caps, member names and the object size cap, cursors that never come from a client, and the
+hash check on artifacts. The store makes no authorization decision.
+
+The store refuses on its own: U+0000 and lone surrogates in a path, pattern, name, owner or artifact key (it throws,
+and the core answers `503`) and in the namespace (`TypeError` at construction); a prefix outside
+`^[a-z_][a-z0-9_]*$`; a page size outside 1 to 10000; and a table set whose schema this code cannot use.
+
+SQL text is built only from the checked prefix, the dialect's fixed strings and the store's own fixed text. Every
+value is a bound parameter: keys, the namespace, cursor contents, JSON text, code and chunk bytes, versions,
+generations, times and the page size. The dialect is one of the package's exports or host code, never request input.
+
+The namespace is the host's choice and is not an authorization check. A host that takes it from request input it has
+not verified lets a caller choose another tenant's data. The README says so.
+
+Two limits remain. A page bounds rows, not bytes: a deployer who may deploy many verbs with large declarations or
+policies makes every `list` page that holds them large, which costs memory on each resolution and discovery, and on
+D1 a result over 50 MB fails the call (`503`). A smaller `pageSize` bounds it. And the store answers a key holding
+U+0000 or a lone surrogate with `503` until #162 refuses such input in the core with `400`.
+
+None of these gives a verb, a value or a caller authority beyond the caller's.
+
+## Runtimes
+
+- Node (`>=22.18`): `sqliteStore` over `node:sqlite` is synchronous, so the object imports and `shape` run in process
+  on it as on `memoryStore()` (ADR 0013, ADR 0014). Node 22 prints an experimental warning for `node:sqlite`.
+  `postgresStore` is asynchronous: the object imports on the pool only.
+- workerd: `d1Store` over the binding is asynchronous, so an in-process verb gets `path` alone until JSPI (#15).
+  Durable Object SQL storage is synchronous and gets its adapter in #161. No Dynamic Workers driver exists. The
+  package loads on workerd because it has no `node:` import, and `crypto.randomUUID()` is a global on every runtime
+  here.
+- Deno and Bun: the package loads, `postgresStore` takes any query function, and `bun:sqlite` fits `sqliteStore` by
+  shape. Neither is tested.
+- Tested: `node:sqlite` and Postgres on Node, and D1 under miniflare on Node.
+
+## Alternatives considered
+
+- Three standalone packages, one per backend: plainer code and clearer package names, but the compare-and-swap
+  statements would be reviewed and fixed in three places, and a fourth backend would have no seam.
+- A shared core package and one package per backend: the chosen internals across four packages to version, for a
+  few hundred lines. Splitting the one package this way later is a repackaging.
+- A SQLite-only store: a file serves one machine, so a Node host with more than one instance would still have no
+  store to share.
+- A query builder or ORM (Knex, Kysely, Drizzle): a runtime dependency with its size and supply chain on every host,
+  and a layer between the reviewer and the statements that decide ownership. Each operation is one fixed statement
+  and needs no builder.
+- Transactions, or `RETURNING` to read a write's outcome: D1 has no interactive transaction, a query function over a
+  pool can run consecutive calls on different connections, and MySQL has no `RETURNING`, so either would shut a
+  backend out of the seam. The row count decides the race without them.
+- Advisory locks with write-set transactions, as restactd uses: they need one session held across statements, which
+  a query function does not give. Single statements also work through PgBouncer in transaction mode and HTTP
+  Postgres drivers.
+- `JSONB` for policies, members and declarations: it refuses `\u0000` in a string and reorders keys, so values would
+  change on the way through Postgres alone.
+- A children index on `(ns, parent, path)`: each entry holds a key and its parent, about two keys, so on Postgres a
+  raised `maxPathBytes` would overflow it at about 1,200 bytes.
+- One row per artifact: a D1 row cannot hold a 32 MiB artifact.
+- An artifact put that upserts the head and then deletes every other generation of the key: two interleaved puts can
+  each delete the other's chunks and leave the key a miss until it is put again.
+- The store creating its tables on every backend: a production Postgres or D1 role often cannot run DDL.
+- Artifacts shared across namespaces: it saves one compile per tenant with the same component, at the cost of a
+  second rule for what a namespace sees.
+
+## Consequences
+
+- A host on any of the three backends gets `children`, `getAccess` and atomic conditional writes, as on
+  `memoryStore()`. The object-import tokens follow ADR 0014: on SQLite in process and on the pool, on Postgres on
+  the pool, and on D1 not until JSPI (#15) or Durable Object SQL (#161).
+- A write costs the core's access read and one statement. A lost race costs another round, at most three, then `409`
+  (ADR 0005).
+- A Postgres or D1 host runs the exported schema as a migration. Until it does, and on an older build over a newer
+  table set, every call fails with the schema error.
+- A host passes the same `etagKey` to every core on one table set. Without it each core draws its own key, and every
+  ETag changes on restart and across instances. Every README example passes one. #165 plans to keep the key in the
+  store.
+- A read replica breaks `consistency: "conditional"`. The Postgres query function points at the primary, and a D1
+  host passes the binding itself, not a `withSession()` session.
+- D1's limits, from Cloudflare's D1 limits page read on 2026-11-17, which the D1 tests confirm: a row holds at most
+  2,000,000 bytes, a result at most 50 MB, a Worker invocation makes at most 50 queries on the Free plan and 1,000 on
+  the Paid plan, and a database holds at most 500 MB on Free and 10 GB on Paid.
+- On D1 the row limit bounds an object and a verb's code. At the default `maxObjectBytes` of 1 MiB both fit; a host
+  that raises it toward 2 MB gets `503` for the larger ones. A wasm component is a verb's `code`, so #27's size
+  options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR 0015.
+- A large artifact costs one query per MiB on each `get` and `put`, which counts against D1's queries per invocation.
+- Artifacts are never evicted. The tables grow with every re-pin until a prune helper exists, and on D1 the database
+  size limit bounds them.
+- A put that stops part-way leaves orphan chunks: its own generation when it stops before the swap, or after a lost
+  swap before deleting them, and the replaced generation when it stops after a winning swap. A later put of the key
+  deletes only the generation it replaces, so orphans stay until a sweep removes them ("Extension path").
+- `extra` holds JSON values only. A binary field added to `VerbRecord` needs its own column and a schema change.
+- Tenants with the same component compile it once per namespace.
+- `atomic-invocation` and `transactional` are not available on this store. The core advertises neither on any store
+  (ADR 0013 section 7).
+
+Revisit when:
+
+- #27's record fixes the artifact key format: the prune helper, and a cache in front of the `ArtifactStore`, since a
+  SQL store moves the whole artifact over the connection on every read.
+- The core reads `query` (#111), or the store interface changes for #41 or #134.
+- A backend or capability planned below lands.
+
+## Extension path
+
+restact-js may later add features restactd has: an event log and outbox, idempotency records, async operations,
+schedules, webhook replay, binary values, quotas and the `atomic-invocation` level. None is built here. What each
+would need from a store was checked against this design.
+
+- Atomic side records. An event row, a quota count, a blob reference or an idempotency record must commit with the
+  object write. The path is an optional `batch(statements)` on `Driver` that runs its statements atomically and
+  returns each one's row count: D1's `batch`, one SQLite transaction, one Postgres transaction. It needs no
+  interactive transaction, because the store makes each new `version` itself: a later statement in the batch can be
+  conditioned on that version being present, which is true only if the conditional write won. `Driver` is an object,
+  so the member is additive, and a store over a driver without it keeps single statements. This is also the path to
+  `atomic-invocation`.
+- New capabilities arrive as optional members or new stores on the core's interfaces, as `children` and `getAccess`
+  did, as new tables under the same prefix, as a field on the object `sqlStore` returns, and with a contract suite
+  that returns early for a store without the capability.
+- New column types, such as an auto-increment sequence for an event log, and statement forms a dialect needs, such
+  as the insert-if-absent and upsert forms of MySQL (#159), are optional `Dialect` fields whose defaults are the text
+  used now.
+- A schema change follows the `meta` numbers (section 5).
+- A sweep of orphan chunks deletes the chunk rows of a generation that no head names once their `put_at` is older
+  than any put can run. It needs no schema change, since every chunk row carries `put_at` (section 6). A sweep
+  without that age would delete the chunks of a put still in flight, whose swap could then win with chunks missing.
+- A new backend is a dialect, or one of the two shipped, and glue that maps the host's connection to `all` and `run`
+  with rows changed, as a subpath export. It ships when the three contract suites pass on it, the race cases over
+  real concurrency, and its README gives its key and row ceilings. Durable Object SQL (#161) is `sqliteDialect` over
+  `sql.exec(query, ...params).toArray()`.
+- Not added now: an index on `owner` (a per-owner cap or listing needs it, and an unused index costs every write), a
+  change sequence on objects (an event log starts when the feature does and needs no backfill), and a generic blob
+  table (the artifact chunk code is written so a second table can reuse it).
+
+## Scope
+
+### Planned for after the first release
+
+Each has an issue, and each fits the seam without changing it. The package README lists them the same way.
+
+- A Durable Object SQL adapter (#161): the one `sync` store on Workers.
+- MySQL as another dialect (#159), after a spike that settles collation, key length and row-count behaviour.
+- A Redis store (#160), after a spike that settles what it can declare about durability.
+- The ETag key kept in the store (#165), so instances on one table set share it without the host handing it out.
+- Per-owner caps on stored objects and bytes (#166).
+
+### Waiting on other work
+
+- `query` on the SQL store: added when the core reads it (#111).
+- An R2 or KV `ArtifactStore`, a cache in front of the `ArtifactStore`, and the artifact prune helper: #27 decides.
+- Storing the ETag (#41) and fewer reads per write (#134): each changes the store interface.
+- Publishing to npm: blocked on stackumi/restactd#476.
+
+### Not planned
+
+- A query builder or ORM dependency.
+- A read-only mode option. A host that wants one passes the store without its write methods (ADR 0005).
+- One database shared with restactd. The schemas differ; the `restact_` prefix keeps only the table names apart.
+
+## Spec
+
+No spec change is needed. The draft leaves the storage engine to the server (l.1769-1772), and every rule this store
+serves fits a server that writes with single statements and no transactions: the `atomic-conditional` guarantee
+(l.1744-1750), first-writer-owns (l.1649-1651) and the trust rule for precompiled artifacts (l.2186-2189). The
+path-length question is the one #163 took to stackumi/restact (ADR 0005).
+
+## Rulings
+
+Nathan, 2026-11-16:
+
+- The first release ships Postgres, `node:sqlite` and Cloudflare D1. Durable Object SQL follows (#161).
+- One package with one implementation and a driver seam, over three standalone packages and over a shared core with
+  a package per backend.
+- The store supplies an `ArtifactStore` on all three backends.
+- Backends and features after the first release are written as planned for after the first release, never as
+  non-goals.
+
+Nathan, 2026-11-17:
+
+- The design is approved, with its sections taken from the restactd comparison and its room for later features.
+- The `ns` namespace column is in every primary key in schema 1.
+- The objects table has a `leaf` column, and `children` pages over the index `(ns, parent, leaf)`, so a Postgres
+  index entry holds about one key.
+- The core caps an object path and a verb pattern at `maxPathBytes`, default 1024 and configurable (ADR 0005, #163).

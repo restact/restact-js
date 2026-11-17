@@ -7,23 +7,43 @@ import { createCore, memoryStore } from "@restact/core";
 import { bearerProvider } from "@restact/core/bearer";
 import { createPool } from "@restact/runner/node";
 import { restact } from "@restact/hono";
+import { SignJWT } from "jose";
+
+// A fresh key on every start, so a printed token stops working when the process ends.
+const key = crypto.getRandomValues(new Uint8Array(32));
 
 const core = createCore({
   basePath: "/restact",
   runner: createPool({ size: 2 }),
   ...memoryStore(), // objects, verbs and artifacts, in memory
   etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
-  principal: bearerProvider({
-    issuer: "https://issuer.example",
-    audience: "restact",
-    algorithms: ["ES256"],
-    jwksUrl: new URL("https://issuer.example/jwks.json"),
-  }),
+  principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
 });
 
 const app = new Hono();
 app.all("/restact/*", restact(core));
-serve({ fetch: app.fetch, port: 8787 }); // GET http://localhost:8787/restact/.well-known/restact
+serve({ fetch: app.fetch, port: 8787 });
+
+const token = await new SignJWT()
+  .setProtectedHeader({ alg: "HS256" })
+  .setIssuer("local")
+  .setAudience("restact")
+  .setSubject("dev-user")
+  .setExpirationTime("1h")
+  .sign(key);
+console.log(`curl -H 'Authorization: Bearer ${token}' http://localhost:8787/restact/.well-known/restact`);
+```
+
+The example signs its own token with [`jose`](https://github.com/panva/jose), so it runs without an identity
+provider. In production, give `bearerProvider` your issuer and its key set instead of a key, and drop the signing:
+
+```ts
+bearerProvider({
+  issuer: "https://issuer.example",
+  audience: "restact",
+  algorithms: ["ES256"],
+  jwksUrl: new URL("https://issuer.example/jwks.json"),
+});
 ```
 
 The [REST:ACT](https://github.com/stackumi/restact) core profile in TypeScript, as npm packages. None is on npm yet,

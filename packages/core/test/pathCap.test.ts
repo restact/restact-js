@@ -11,10 +11,10 @@ import { put, who } from "./invoke.helpers.ts";
 import { objectRig, refusal, run } from "./object.helpers.ts";
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
-// An object key as the store sees it (`/a/b`), of exactly n bytes.
-const key = (n: number) => `/${"a".repeat(n - 1)}`;
+// An object path as the store sees it (`/a/b`) whose slash-less form `a/b` is exactly n bytes: the capped quantity.
+const key = (n: number) => `/${"a".repeat(n)}`;
 // The same, from 2-byte characters first: n bytes, far fewer code units.
-const wide = (n: number) => `/${"é".repeat((n - 1) >> 1)}${"a".repeat((n - 1) & 1)}`;
+const wide = (n: number) => `/${"é".repeat(n >> 1)}${"a".repeat(n & 1)}`;
 // A verb pattern (no leading slash) of exactly n bytes.
 const pat = (n: number) => "p".repeat(n);
 const name = (n: number) => `v${"n".repeat(n - 1)}`;
@@ -54,7 +54,7 @@ describe("object paths (GET, PUT, DELETE)", () => {
 
   it("counts bytes, not code units: a key of 2-byte characters", async () => {
     const r = rig();
-    assert.ok(wide(1025).length < 1024 && bytes(wide(1025)) === 1025);
+    assert.ok(wide(1025).length < 1024 && bytes(wide(1025)) === 1026);
     await seed(r.inner, wide(1024), { policy: { read: ["public"] } });
     r.spy.calls.length = 0;
     // The URL is three times longer than the key once percent-encoded, and is still within the cap.
@@ -71,9 +71,9 @@ describe("object paths (GET, PUT, DELETE)", () => {
     const r = rig();
     await seed(r.inner, key(1024), { policy: { read: ["public"] } });
     r.spy.calls.length = 0;
-    assert.equal((await r.call("GET", `/${"%61".repeat(1023)}`, { as: "alice" })).status, 200);
+    assert.equal((await r.call("GET", `/${"%61".repeat(1024)}`, { as: "alice" })).status, 200);
     r.spy.calls.length = 0;
-    await tooLong(await r.call("GET", `/${"%61".repeat(1024)}`, { as: "alice" }));
+    await tooLong(await r.call("GET", `/${"%61".repeat(1025)}`, { as: "alice" }));
     untouched(r);
   });
 
@@ -87,6 +87,22 @@ describe("object paths (GET, PUT, DELETE)", () => {
       await tooLong(await r.call(m, key(1025), m === "PUT" ? { body: {} } : {}));
     }
     untouched(r);
+  });
+});
+
+describe("object and verb at one path", () => {
+  it("a path of 1024 bytes is both a verb pattern and an object, though the object key is 1025 bytes", async () => {
+    const r = rig();
+    await put(r, `${pat(1024)}:v`);
+    assert.equal((await r.call("POST", `/${pat(1024)}:v`, { as: "alice", body: "x" })).status, 200);
+    assert.equal(
+      (await r.call("PUT", `/${pat(1024)}`, { as: "alice", body: { n: 1 } })).status,
+      201,
+    );
+    const got = await r.call("GET", `/${pat(1024)}`, { as: "alice" });
+    assert.equal(got.status, 200);
+    assert.equal(((await got.json()) as { n: number }).n, 1);
+    assert.equal(bytes(`/${pat(1024)}`), 1025);
   });
 });
 
@@ -133,7 +149,7 @@ describe("deploys, verb properties and invocation", () => {
   });
 
   it("a multi-byte pattern is measured in bytes", async () => {
-    const wideP = (n: number) => wide(n + 1).slice(1);
+    const wideP = (n: number) => wide(n).slice(1);
     const r = rig();
     await put(r, `${wideP(1024)}:v`);
     const bad = rig();
@@ -189,7 +205,7 @@ describe("core.invoke", () => {
 });
 
 describe("the object import", () => {
-  // The import joins the path to `/`, so its cap is on that key: `at` of 1023 bytes is a 1024-byte key.
+  // The import joins the path to `/`, so its cap is on that key: `at` of 1024 bytes is a 1025-byte key, the longest the core sends.
   const PUB = { read: ["public"], write: ["public"] };
 
   it("getAt and shapeAt of an over-long path answer as a refused path, with no store call", async () => {
@@ -197,10 +213,10 @@ describe("the object import", () => {
     await seed(r.inner, key(1024), { policy: PUB, members: { n: 1 } });
     const at = (n: number) => "a".repeat(n);
     r.use(async (o) => [
-      await o.getAt?.(at(1023), "n"),
       await o.getAt?.(at(1024), "n"),
-      await o.shapeAt?.(at(1023)),
+      await o.getAt?.(at(1025), "n"),
       await o.shapeAt?.(at(1024)),
+      await o.shapeAt?.(at(1025)),
     ]);
     await put(r, "k:go");
     r.spy.calls.length = 0;
@@ -216,14 +232,14 @@ describe("the object import", () => {
     assert.ok(r.spy.calls.length > 0, "the spy sees the in-cap calls");
     // The over-long calls alone reach no store.
     r.spy.calls.length = 0;
-    r.use(async (o) => [await o.getAt?.(at(1024), "n"), await o.shapeAt?.(at(1024))]);
+    r.use(async (o) => [await o.getAt?.(at(1025), "n"), await o.shapeAt?.(at(1025))]);
     await run(r, "k:go");
     assert.deepEqual(r.spy.calls, []);
   });
 
   it("setAt, setAtIf and removeAt of an over-long path are forbidden, as a malformed path is", async () => {
     const r = objectRig();
-    const at = key(1025).slice(1);
+    const at = "a".repeat(1025);
     r.use(async (o) => [
       await refusal(() => o.setAt?.(at, "v", { tag: "text", val: "x" })),
       await refusal(() => o.removeAt?.(at, "v")),

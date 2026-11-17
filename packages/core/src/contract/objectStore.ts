@@ -15,12 +15,12 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
       assert.ok(["eventual", "conditional"].includes(s.consistency));
     });
 
-    // The core caps a key at 1024 bytes by default; a database store must keep a key of exactly that.
-    t.it("keeps a key of 1024 bytes", async () => {
+    // The core caps a path at 1024 bytes without its leading slash, so the longest key it sends at its default cap is 1025.
+    t.it("keeps the longest key the core sends at its default cap (1025 bytes)", async () => {
       const s = await make();
       assert.ok(s.putObject, "a writable store has putObject");
-      const key = `/${"k".repeat(1023)}`;
-      assert.equal(new TextEncoder().encode(key).length, 1024);
+      const key = `/${"k".repeat(1024)}`;
+      assert.equal(new TextEncoder().encode(key).length, 1025);
       assert.equal(typeof (await s.putObject(key, body("alice", 7), null)), "string");
       assert.deepEqual((await s.getObject(key))?.members, { n: 7 });
     });

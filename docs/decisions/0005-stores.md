@@ -98,7 +98,7 @@ bytes, default 1024. None of the refusals reaches a store first. A path in the r
 (`invalid-input`, detail `path is longer than <n> bytes`), refused before authentication. On `POST /v1/modules` an
 over-long `verb` gets that answer after authentication, because the route refuses an anonymous caller before it reads
 any parameter; an over-long `calls` edge is `400` (`invalid-input`) with the list's own detail. A composed call to a
-target over the cap is `403` (`not-declared`), since such a target cannot be a declared edge. `core.invoke` returns
+target over the cap is `403` (`not-declared`), even if a stored record declares the edge. `core.invoke` returns
 `400` (`invalid-input`), and the object import gives its existing malformed-path answer. The default is restactd's
 `MAX_OBJECT_PATH_BYTES`, so a path within the cap on one implementation is within it on the other. The cap is on the
 path without its leading slash, so at the default a store sees object keys of at most 1025 bytes (`/` plus 1024) and

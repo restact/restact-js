@@ -212,7 +212,7 @@ slash. The answer depends on the entry point, and none of them reaches a store f
 - On `POST /v1/modules`, an over-long `verb` gets that same answer after authentication, because the route refuses an
   anonymous caller before it reads any parameter. An over-long `calls` edge is `400` (`invalid-input`) with the
   list's own detail, `parameter calls must be a list of at most 256 concrete routes`.
-- A composed call to a target over the cap is `403` (`not-declared`), since such a target cannot be a declared edge.
+- A composed call to a target over the cap is `403` (`not-declared`), even if a stored record declares the edge.
 - `core.invoke` returns `{ ok: false, status: 400, code: "invalid-input" }`.
 - The object import gives its existing malformed-path answer.
 

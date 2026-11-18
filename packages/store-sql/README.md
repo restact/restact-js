@@ -1,8 +1,8 @@
 # @restact/store-sql
 
 An `ObjectStore`, a `VerbStore` and an `ArtifactStore` for `@restact/core` that keep their data in a SQL database.
-The package has the shared store and the SQLite backend. The Postgres and Cloudflare D1 backends are the next
-additions in this release. Every object and verb operation is one autocommit statement, and a conditional write wins
+The package has the shared store, the SQLite backend and the Postgres backend. The Cloudflare D1 backend is the
+next addition in this release. Every object and verb operation is one autocommit statement, and a conditional write wins
 or loses by the number of rows it changed.
 
 ```ts
@@ -35,6 +35,45 @@ file, use WAL and a busy timeout. One file serves one machine.
 Artifacts are stored in chunks of 1 MiB and are never evicted. A `put` that stops part-way can leave unreferenced
 chunk rows, which stay until a sweep removes them. The sweep is planned
 ([#173](https://github.com/stackumi/restact-js/issues/173)).
+
+## Postgres
+
+`postgresStore(query, opts)` from `@restact/store-sql/postgres` takes a query function, so the package imports no
+driver. The function takes the SQL and a parameter array (`$1` placeholders) and resolves to `{ rows, rowCount }`.
+
+```ts
+import pg from "pg";
+import { postgresSchema, postgresStore } from "@restact/store-sql/postgres";
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, statement_timeout: 10_000 });
+const { objects, verbs, artifacts } = postgresStore((sql, params) => pool.query(sql, params));
+```
+
+With postgres.js:
+
+```ts
+import postgres from "postgres";
+
+const sql = postgres(process.env.DATABASE_URL, { connection: { statement_timeout: 10_000 } });
+const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
+  const rows = await sql.unsafe(text, params as never[]);
+  return { rows: [...rows], rowCount: rows.count };
+});
+```
+
+- Run `postgresSchema({ prefix })` in your migrations. `postgresStore` creates no tables, because a production role
+  often cannot run DDL. The store throws the schema errors above until it is run.
+- Point the store at the primary. A replica can serve a stale read to a conditional write, which breaks
+  `consistency: "conditional"`.
+- Key columns are `TEXT COLLATE "C"`, so keys compare byte for byte whatever the database collation is.
+- Set `statement_timeout` on the pool. The store sets none, so a stuck statement holds a connection until the
+  database ends it.
+- The store is asynchronous, so object imports work on the Node pool only.
+- A serialization failure (SQLSTATE `40001`) counts as a lost race: a conditional write that hits one reports that it
+  lost. Any other driver error propagates, and the core answers it `503`.
+- Back up with `pg_dump`. The tables are `<prefix>meta`, `<prefix>objects`, `<prefix>verbs`, `<prefix>artifacts` and
+  `<prefix>artifact_chunks`.
+- Tested with `pg` on Postgres 17.
 
 ## Options
 
@@ -99,6 +138,11 @@ refuses a path, pattern, name, owner, artifact key, namespace or cursor holding 
 object path without a leading slash, with a `TypeError` before any statement. The `TypeError` is thrown at the call,
 on synchronous and async drivers alike, so a host that calls an async store directly cannot rely on the returned
 promise to carry it.
+
+On Postgres a btree index entry holds at most about a third of an 8 kB page. The core's default `maxPathBytes` of
+1024 fits. A host that raises it gets the driver's error (SQLSTATE `54000`), which the core answers `503`, for an
+object key past about 2,430 bytes or a verb pattern past about 2,170 bytes with a 256-byte name. Both were measured
+on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not compress.
 
 ## Scope
 

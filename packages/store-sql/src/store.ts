@@ -42,7 +42,7 @@ const bytes = (v: unknown): Uint8Array => {
   if (Array.isArray(v) && v.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
     return new Uint8Array(v as number[]);
   }
-  throw new TypeError("@restact/store-sql: a stored code value is not bytes");
+  throw new TypeError("@restact/store-sql: a stored value is not bytes");
 };
 const json = (v: unknown): unknown => JSON.parse(v as string);
 const optJson = (v: unknown): string | null => (v === undefined ? null : JSON.stringify(v));
@@ -73,7 +73,7 @@ export function sqlStore(
   const all = (sql: string, params: unknown[]) => driver.all(fix(sql), params);
   // A write wins only when exactly one row changed.
   const wrote = (sql: string, params: unknown[]) =>
-    then(driver.run(fix(sql), params), (n) => n === 1);
+    then(driver.run(fix(sql), params), (n) => Number(n) === 1);
 
   const schemaError = (cause?: unknown) =>
     new Error(
@@ -355,7 +355,10 @@ export function sqlStore(
                 head.gen,
               ]),
           (rows) => {
-            const parts = rows.map((r) => bytes(r.bytes));
+            // A Uint8Array row is copied once, into `out`; other shapes go through `bytes`.
+            const parts = rows.map((r) =>
+              r.bytes instanceof Uint8Array ? r.bytes : bytes(r.bytes),
+            );
             if (parts.length !== n || parts.reduce((a, p) => a + p.length, 0) !== len)
               return "torn";
             const out = new Uint8Array(len);
@@ -385,10 +388,22 @@ export function sqlStore(
     put: (k, data) => {
       key(k, "artifact key");
       const g1 = crypto.randomUUID();
+      // Copied before any await, so an async driver never sees the caller's memory change; length read once.
+      const len = data.length;
       const parts: Uint8Array[] = [];
-      for (let at = 0; at < data.length; at += CHUNK) parts.push(data.slice(at, at + CHUNK));
+      for (let at = 0; at < len; at += CHUNK)
+        parts.push(new Uint8Array(data.subarray(at, Math.min(at + CHUNK, len))));
       const drop = (gen: string) =>
         driver.run(fix(`DELETE FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ?`), [ns, k, gen]);
+      // A loser spares its generation if a head names it, so a driver that under-reports the swap loses no chunks.
+      const dropOwn = () =>
+        driver.run(
+          fix(
+            `DELETE FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ? AND NOT EXISTS ` +
+              `(SELECT 1 FROM ${arts} WHERE ns = ? AND key = ? AND gen = ?)`,
+          ),
+          [ns, k, g1, ns, k, g1],
+        );
       return ready(() =>
         then(all(`SELECT gen FROM ${arts} WHERE ns = ? AND key = ?`, [ns, k]), ([head]) => {
           const g0 = head ? (head.gen as string) : undefined;
@@ -402,7 +417,7 @@ export function sqlStore(
               ),
             ),
             () => {
-              const row = [g1, parts.length, data.length, now()];
+              const row = [g1, parts.length, len, now()];
               return then(
                 g0 === undefined
                   ? wrote(
@@ -416,12 +431,12 @@ export function sqlStore(
                       [...row, ns, k, g0],
                     ),
                 // The winner removes the generation it replaced; a loser removes its own.
-                (won) => (won ? (g0 === undefined ? undefined : drop(g0)) : drop(g1)),
+                (won) => then(won ? (g0 === undefined ? 0 : drop(g0)) : dropOwn(), () => undefined),
               );
             },
           );
         }),
-      ) as MaybePromise<void>;
+      );
     },
   };
 

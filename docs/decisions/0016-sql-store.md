@@ -184,8 +184,8 @@ d1Store(db, opts?); d1Schema(opts?);
      `g0`, or, when step 1 found no head, an insert-if-absent of the head. One row changed wins; none loses, as for
      an object write.
   4. The winner deletes the chunks of `g0`, the generation it replaced, and nothing else. A loser deletes its own
-     chunks of `g1`. Both resolve: the losing put is ordered before the winning one, as if it had been written and
-     then replaced.
+     chunks of `g1` unless a head row names `g1`, in the same statement. Both resolve: the losing put is ordered
+     before the winning one, as if it had been written and then replaced.
 - Generations are random and never reused, so a head that moved away cannot come back to `g0` and let a stale swap
   win. A generation becomes the head only after all its chunks are written, and only the put that replaces it
   deletes them, so the head's chunks are always present. After any interleaving of two puts of one key, `get`
@@ -343,7 +343,8 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - On D1 the row limit bounds an object and a verb's code. At the default `maxObjectBytes` of 1 MiB both fit; a host
   that raises it toward 2 MB gets `503` for the larger ones. A wasm component is a verb's `code`, so #27's size
   options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR 0015.
-- A large artifact costs one query per MiB on each `get` and `put`, which counts against D1's queries per invocation.
+- A `get` costs two queries, the head and then all its chunks in one `SELECT`, and a `put` costs one query per MiB
+  plus three. On D1 the chunk read of a 32 MiB artifact is one result of about 32 MiB, under D1's 50 MB result limit.
 - Artifacts are never evicted. The tables grow with every re-pin until a prune helper exists, and on D1 the database
   size limit bounds them.
 - A put that stops part-way leaves orphan chunks: its own generation when it stops before the swap, or after a lost
@@ -381,9 +382,10 @@ would need from a store was checked against this design.
   as the insert-if-absent and upsert forms of MySQL (#159), are optional `Dialect` fields whose defaults are the text
   used now.
 - A schema change follows the `meta` numbers (section 5).
-- A sweep of orphan chunks deletes the chunk rows of a generation that no head names once their `put_at` is older
-  than any put can run. It needs no schema change, since every chunk row carries `put_at` (section 6). A sweep
-  without that age would delete the chunks of a put still in flight, whose swap could then win with chunks missing.
+- A sweep of orphan chunks ([#173](https://github.com/stackumi/restact-js/issues/173)) deletes the chunk rows of a
+  generation that no head names once their `put_at` is older than any put can run. It needs no schema change, since
+  every chunk row carries `put_at` (section 6). A sweep without that age would delete the chunks of a put still in
+  flight, whose swap could then win with chunks missing.
 - A new backend is a dialect, or one of the two shipped, and glue that maps the host's connection to `all` and `run`
   with rows changed, as a subpath export. It ships when the three contract suites pass on it, the race cases over
   real concurrency, and its README gives its key and row ceilings. Durable Object SQL (#161) is `sqliteDialect` over

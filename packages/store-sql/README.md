@@ -27,12 +27,14 @@ Set `etagKey`. Without it the core makes a new key on each start, so entity tags
 across instances.
 
 `sqliteStore` creates its tables when it is called. It accepts anything with `prepare(sql).all(...params)` and
-`prepare(sql).run(...params)` and imports none of them. Only `node:sqlite` is tested; `better-sqlite3` and
-`bun:sqlite` fit that shape. A database opened with `readBigInts` works. `node:sqlite` prints an experimental
-warning on Node 22. For more than one process on one file, use WAL and a busy timeout. One file serves one machine.
+`prepare(sql).run(...params)`, and imports none of `node:sqlite`, `better-sqlite3` or `bun:sqlite`.
+Only `node:sqlite` is tested; `better-sqlite3` and `bun:sqlite` fit that shape. A database opened with
+`readBigInts` works. `node:sqlite` prints an experimental warning on Node 22. For more than one process on one
+file, use WAL and a busy timeout. One file serves one machine.
 
 Artifacts are stored in chunks of 1 MiB and are never evicted. A `put` that stops part-way can leave unreferenced
-chunk rows, which stay until a sweep removes them; the sweep is planned.
+chunk rows, which stay until a sweep removes them. The sweep is planned
+([#173](https://github.com/stackumi/restact-js/issues/173)).
 
 ## Options
 
@@ -96,6 +98,7 @@ statement.
 
 ### Planned for after the first release
 
+- A sweep of orphan artifact chunks ([#173](https://github.com/stackumi/restact-js/issues/173)).
 - Durable Object SQL ([#161](https://github.com/stackumi/restact-js/issues/161)).
 - MySQL ([#159](https://github.com/stackumi/restact-js/issues/159)).
 - Redis ([#160](https://github.com/stackumi/restact-js/issues/160)).
@@ -105,7 +108,7 @@ statement.
 ### Waiting on other work
 
 - `query` ([#111](https://github.com/stackumi/restact-js/issues/111)).
-- The artifact prune helper and the sweep of orphan chunks ([#27](https://github.com/stackumi/restact-js/issues/27)).
+- The artifact prune helper ([#27](https://github.com/stackumi/restact-js/issues/27)).
 - Publishing to npm, which is blocked on stackumi/restactd#476.
 
 ### Not planned

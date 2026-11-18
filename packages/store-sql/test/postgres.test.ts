@@ -148,7 +148,7 @@ if (!URL) {
 
   describe("keys compare by bytes on a database whose default collation is not C", () => {
     const SAMPLE = "ARRAY['B','a','Z','b','é']";
-    it("the database default collation orders the sample keys differently from C, so the order cases can fail", async () => {
+    it("the database default collation orders the sample keys differently from C", async () => {
       const order = (coll: string) =>
         pool.query(`SELECT string_agg(x, ',' ORDER BY x${coll}) AS o FROM unnest(${SAMPLE}) AS x`);
       const def = (await order("")).rows[0]?.o;
@@ -159,7 +159,7 @@ if (!URL) {
       assert.notEqual(
         def,
         c,
-        `database collation ${rows[0]?.datcollate} orders the sample like C (${c}), so the byte-order cases prove nothing`,
+        `database collation ${rows[0]?.datcollate} orders the sample like C (${c}): the order cases prove nothing`,
       );
     });
 

@@ -97,8 +97,9 @@ d1Store(db, opts?); d1Schema(opts?);
   table the whole relation, so a write that no other writer touched can fail with `40001`. The store reports it as a
   lost race and the core answers `409` after its retries. Measured on Postgres 17 over a pool of 8 connections, 64
   writers, 640 single conditional replaces on distinct keys, each retried by the core's loop: 168 ended in `409` under
-  SERIALIZABLE, none at READ COMMITTED, and none falsely at REPEATABLE READ. The README tells a host to run the pool
-  at READ COMMITTED or REPEATABLE READ, and a host that needs SERIALIZABLE elsewhere gives the store its own pool.
+  SERIALIZABLE in one run and 107 in another, none at READ COMMITTED, and none falsely at REPEATABLE READ. The README
+  tells a host to run the pool at READ COMMITTED or REPEATABLE READ, and a host that needs SERIALIZABLE elsewhere
+  gives the store its own pool.
 - `version` is a fresh `crypto.randomUUID()` on every write, made by the store, so a key deleted and created again
   never reuses one (ADR 0005). It never leaves the core.
 - `getAccess` selects `owner`, `policy` and `version` and never `members`. `list` selects the header columns and

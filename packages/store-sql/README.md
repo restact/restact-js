@@ -67,9 +67,9 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
   `consistency: "conditional"`.
 - Run the store's pool at READ COMMITTED (the Postgres default) or REPEATABLE READ. Under SERIALIZABLE the store is
   still correct and every race has exactly one winner, but Postgres can abort a write that no other writer touched,
-  the abort counts as a lost race, and the core answers `409` after its retries. On Postgres 17, 168 of 640
-  uncontended writes ended in `409` under SERIALIZABLE and 0 of 640 at READ COMMITTED. A host that needs SERIALIZABLE
-  elsewhere gives the store its own pool.
+  the abort counts as a lost race, and the core answers `409` after its retries. In two runs of 640 uncontended
+  writes from 64 writers on Postgres 17, 107 and 168 ended in `409` under SERIALIZABLE and none at READ COMMITTED. A
+  host that needs SERIALIZABLE elsewhere gives the store its own pool.
 - Key columns are `TEXT COLLATE "C"`, so keys compare byte for byte whatever the database collation is.
 - Set `statement_timeout` on the pool. The store sets none, so a stuck statement holds a connection until the
   database ends it.

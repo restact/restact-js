@@ -270,9 +270,10 @@ hash check on artifacts. The store makes no authorization decision.
 
 The store refuses on its own: U+0000 and lone surrogates in a path, pattern, name, owner, artifact key or cursor (it
 throws, and the core answers `503`) and in the namespace (`TypeError` at construction); an object path without a
-leading slash; a cursor it did not issue (`TypeError`); a prefix outside `^[a-z_][a-z0-9_]*$` or over 32 bytes; a
-namespace over 255 UTF-8 bytes; a page size outside 1 to 10000; and a table set whose schema this code cannot use. A
-refused call throws at the call on a sync or an async driver alike.
+leading slash; a `list` cursor that is not in the form the store issues (`TypeError`); a prefix outside
+`^[a-z_][a-z0-9_]*$` or over 32 bytes; a namespace over 255 UTF-8 bytes; a page size outside 1 to 10000; and a table
+set whose schema this code cannot use. Refused text throws at the call on a sync or an async driver alike. The
+schema refusal throws at construction over a sync driver and rejects the call over an async one.
 
 SQL text is built only from the checked prefix, the dialect's fixed strings and the store's own fixed text. Every
 value is a bound parameter: keys, the namespace, cursor contents, JSON text, code and chunk bytes, versions,

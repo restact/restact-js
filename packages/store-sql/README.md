@@ -80,7 +80,7 @@ for you. With `sqlStore`, run it in your migrations. The store reads `<prefix>me
 throws, or rejects over an async driver, unless the tables are installed. Two errors tell an operator what to do:
 
 - `@restact/store-sql: schema 1 is not installed under prefix <prefix>; run the exported schema`: the tables are
-  missing or `meta` cannot be read. Run the exported schema.
+  missing, `meta` cannot be read, or one of its two rows is missing or not a whole number. Run the exported schema.
 - `@restact/store-sql: the tables under prefix <prefix> need schema <n> or newer and this build is schema 1; upgrade
   @restact/store-sql`: a newer build installed the tables. Upgrade the package.
 

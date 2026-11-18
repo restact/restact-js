@@ -77,8 +77,12 @@ alone decides a conditional write. A driver error is never read as an absent obj
 
 `schema(dialect, { prefix })` returns the DDL, one statement per entry, each safe to run twice. `sqliteStore` runs it
 for you. With `sqlStore`, run it in your migrations. The store reads `<prefix>meta` before its first statement and
-throws, or rejects over an async driver, unless the tables are installed:
-`@restact/store-sql: schema 1 is not installed under prefix <prefix>; run the exported schema`.
+throws, or rejects over an async driver, unless the tables are installed. Two errors tell an operator what to do:
+
+- `@restact/store-sql: schema 1 is not installed under prefix <prefix>; run the exported schema`: the tables are
+  missing or `meta` cannot be read. Run the exported schema.
+- `@restact/store-sql: the tables under prefix <prefix> need schema <n> or newer and this build is schema 1; upgrade
+  @restact/store-sql`: a newer build installed the tables. Upgrade the package.
 
 ## What the store declares
 
@@ -91,8 +95,10 @@ rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-stor
 At its default `maxPathBytes` the core sends object keys of at most 1025 bytes, patterns of at most 1024 bytes and
 verb names of at most 256 bytes. SQLite has no index entry limit a key of that size reaches. A SQLite value, such as
 members or a verb's code, is bounded by its maximum string or BLOB length, 1,000,000,000 bytes by default. The store
-refuses a path, pattern, name, owner or artifact key holding U+0000 or a lone surrogate with a `TypeError`, before any
-statement.
+refuses a path, pattern, name, owner, artifact key, namespace or cursor holding U+0000 or a lone surrogate, and an
+object path without a leading slash, with a `TypeError` before any statement. The `TypeError` is thrown at the call,
+on synchronous and async drivers alike, so a host that calls an async store directly cannot rely on the returned
+promise to carry it.
 
 ## Scope
 

@@ -63,7 +63,7 @@ d1Store(db, opts?); d1Schema(opts?);
   as in `@restact/hono`.
 - Backend arguments are typed by shape. No `node:sqlite`, `pg` or Cloudflare type is imported, so `better-sqlite3`
   and `bun:sqlite` fit `sqliteStore`, and `pg` or postgres.js fit `postgresStore` through a query function. The tests
-  cover `node:sqlite`, `pg` and D1 under miniflare.
+  cover `node:sqlite`; the Postgres and D1 changes add `pg` and D1 under miniflare.
 - D1 uses `sqliteDialect`. SQLite and Postgres share `ON CONFLICT DO NOTHING`, so the store writes every
   insert-if-absent once: an object or verb create, an artifact head where there was none, and the `meta` rows. The
   dialect has no hook for it. A dialect that needs another form adds an optional field ("Extension path").
@@ -86,8 +86,11 @@ d1Store(db, opts?); d1Schema(opts?);
   resolves concurrent inserts of one key to one row under `ON CONFLICT DO NOTHING`. SQLite and D1 run one writer at a
   time. On each, the check and the write are one step, so all three declare `atomicConditional: true`.
 - On Postgres a `rowCount` of `null` counts as 0, and SQLSTATE `40001` from a write (a serialization failure, which a
-  host that raises the isolation level can see) is a lost race: `run` counts 0. Every other driver error propagates,
-  and the core answers it `503` (`unavailable`, l.1904) with no detail from the error (ADR 0005).
+  host that raises the isolation level can see) is a lost race: `run` counts 0. Every other driver error propagates, and
+  the core answers it `503` (`unavailable`, l.1904) with no detail from the error (ADR 0005). The `40001` rule is for
+  conditional writes only (an object or verb write and the artifact head swap), where a lost race is a valid answer. A
+  chunk insert that fails or reports other than one row changed makes `put` fail before the head swap, so a head never
+  names a missing chunk; the chunks already written stay as orphans for the sweep.
 - `version` is a fresh `crypto.randomUUID()` on every write, made by the store, so a key deleted and created again
   never reuses one (ADR 0005). It never leaves the core.
 - `getAccess` selects `owner`, `policy` and `version` and never `members`. `list` selects the header columns and
@@ -128,8 +131,8 @@ d1Store(db, opts?); d1Schema(opts?);
   through a decoded object path, a lone surrogate through an object-import path or a `core.invoke` route, and
   `validPrincipal` accepts any non-empty `sub`. Postgres cannot hold U+0000 in text, and drivers replace a lone
   surrogate with U+FFFD when they encode UTF-8, so without the refusal two keys could share a row and one principal
-  could match another's stored owner. #162 refuses such paths and `sub` values in the core with `400`; the store keeps
-  its own refusal.
+  could match another's stored owner. #162 is to refuse such paths and `sub` values in the core with `400`; the
+  store keeps its own refusal.
 - Paging is by keyset. `list()` pages over the primary key `(ns, name, pattern)` and `list(name)` over the patterns
   of one name on the same key, so resolution reads one name's headers from the index (ADR 0005). `children(path)`
   pages over the index `(ns, parent, leaf)`, ordered by `leaf`, which within one parent is the order of `path`
@@ -208,7 +211,7 @@ patterns of at most 1024 bytes and verb names of at most 256 bytes (ADR 0005). W
 the ceilings are:
 
 - Postgres limits a btree index entry to about a third of a page, 2,704 bytes on the default 8 kB pages; the Postgres
-  tests confirm the figure. Each index entry holds about one key, because the children index holds `parent` and
+  backend's tests check the figure. Each index entry holds about one key, because the children index holds `parent` and
   `leaf`, which together are the key less one `/`. At the defaults the widest entry is the verb key
   `(ns, name, pattern)`, about 1,560 bytes; the object key `(ns, path)` and the children index `(ns, parent, leaf)`
   are about 1,300 bytes each. A key over the limit fails its statement, and the request is `503`. A host that raises
@@ -265,8 +268,9 @@ grammar and the length caps, member names and the object size cap, cursors that 
 hash check on artifacts. The store makes no authorization decision.
 
 The store refuses on its own: U+0000 and lone surrogates in a path, pattern, name, owner or artifact key (it throws,
-and the core answers `503`) and in the namespace (`TypeError` at construction); a prefix outside
-`^[a-z_][a-z0-9_]*$`; a page size outside 1 to 10000; and a table set whose schema this code cannot use.
+and the core answers `503`) and in the namespace (`TypeError` at construction); a prefix outside `^[a-z_][a-z0-9_]*$` or
+over 32 bytes; a namespace over 255 UTF-8 bytes; a page size outside 1 to 10000; and a table set whose schema this code
+cannot use.
 
 SQL text is built only from the checked prefix, the dialect's fixed strings and the store's own fixed text. Every
 value is a bound parameter: keys, the namespace, cursor contents, JSON text, code and chunk bytes, versions,
@@ -293,7 +297,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   here.
 - Deno and Bun: the package loads, `postgresStore` takes any query function, and `bun:sqlite` fits `sqliteStore` by
   shape. Neither is tested.
-- Tested: `node:sqlite` and Postgres on Node, and D1 under miniflare on Node.
+- Tested: `node:sqlite` on Node. Postgres and D1 are tested when their backends are added (#102).
 
 ## Alternatives considered
 
@@ -337,14 +341,16 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   store.
 - A read replica breaks `consistency: "conditional"`. The Postgres query function points at the primary, and a D1
   host passes the binding itself, not a `withSession()` session.
-- D1's limits, from Cloudflare's D1 limits page read on 2026-11-17, which the D1 tests confirm: a row holds at most
+- D1's limits, from Cloudflare's D1 limits page read on 2026-11-17, which the D1 change checks: a row holds at most
   2,000,000 bytes, a result at most 50 MB, a Worker invocation makes at most 50 queries on the Free plan and 1,000 on
   the Paid plan, and a database holds at most 500 MB on Free and 10 GB on Paid.
 - On D1 the row limit bounds an object and a verb's code. At the default `maxObjectBytes` of 1 MiB both fit; a host
   that raises it toward 2 MB gets `503` for the larger ones. A wasm component is a verb's `code`, so #27's size
   options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR 0015.
-- A `get` costs two queries, the head and then all its chunks in one `SELECT`, and a `put` costs one query per MiB
-  plus three. On D1 the chunk read of a 32 MiB artifact is one result of about 32 MiB, under D1's 50 MB result limit.
+- A `get` costs two queries, the head and then all its chunks in one `SELECT`; a concurrent put that forces the
+  re-read makes it four. A `put` costs one query per MiB plus three. The chunk read of a large artifact is one result.
+  D1 limits a result to 50 MB and can return a BLOB as an array of numbers, so the D1 change measures whether a large
+  artifact fits or reads the chunks in groups (#102).
 - Artifacts are never evicted. The tables grow with every re-pin until a prune helper exists, and on D1 the database
   size limit bounds them.
 - A put that stops part-way leaves orphan chunks: its own generation when it stops before the swap, or after a lost
@@ -382,6 +388,7 @@ would need from a store was checked against this design.
   as the insert-if-absent and upsert forms of MySQL (#159), are optional `Dialect` fields whose defaults are the text
   used now.
 - A schema change follows the `meta` numbers (section 5).
+- `KEY` is a reserved word in MySQL, so a MySQL dialect quotes identifiers through an optional `Dialect` field (#159).
 - A sweep of orphan chunks ([#173](https://github.com/stackumi/restact-js/issues/173)) deletes the chunk rows of a
   generation that no head names once their `put_at` is older than any put can run. It needs no schema change, since
   every chunk row carries `put_at` (section 6). A sweep without that age would delete the chunks of a put still in
@@ -400,6 +407,7 @@ would need from a store was checked against this design.
 
 Each has an issue, and each fits the seam without changing it. The package README lists them the same way.
 
+- A sweep of orphan artifact chunks (#173).
 - A Durable Object SQL adapter (#161): the one `sync` store on Workers.
 - MySQL as another dialect (#159), after a spike that settles collation, key length and row-count behaviour.
 - A Redis store (#160), after a spike that settles what it can declare about durability.

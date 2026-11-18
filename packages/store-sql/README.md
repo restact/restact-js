@@ -1,9 +1,9 @@
 # @restact/store-sql
 
 An `ObjectStore`, a `VerbStore` and an `ArtifactStore` for `@restact/core` that keep their data in a SQL database.
-This release has the SQLite backend, and Postgres and Cloudflare D1 backends ship in this release too. Every object
-and verb operation is one autocommit statement, and a conditional write wins or loses by the number of rows it
-changed.
+The package has the shared store and the SQLite backend. The Postgres and Cloudflare D1 backends are the next
+additions in this release. Every object and verb operation is one autocommit statement, and a conditional write wins
+or loses by the number of rows it changed.
 
 ```ts
 import { DatabaseSync } from "node:sqlite";

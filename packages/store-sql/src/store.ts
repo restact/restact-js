@@ -409,11 +409,18 @@ export function sqlStore(
           const g0 = head ? (head.gen as string) : undefined;
           return then(
             each(parts, (p, i) =>
-              driver.run(
-                fix(
-                  `INSERT INTO ${chunks} (ns, key, gen, i, bytes, put_at) VALUES (?, ?, ?, ?, ?, ?)`,
+              // A chunk that did not land must not get a head: the swap would name missing rows.
+              then(
+                driver.run(
+                  fix(
+                    `INSERT INTO ${chunks} (ns, key, gen, i, bytes, put_at) VALUES (?, ?, ?, ?, ?, ?)`,
+                  ),
+                  [ns, k, g1, i, p, now()],
                 ),
-                [ns, k, g1, i, p, now()],
+                (n) => {
+                  if (Number(n) !== 1)
+                    throw new Error("@restact/store-sql: an artifact chunk insert changed no row");
+                },
               ),
             ),
             () => {

@@ -806,7 +806,7 @@ describe("artifact puts and lostRace", () => {
 
   for (const kind of ["sync", "async"] as const) {
     describe(`${kind} driver`, () => {
-      it("a swap failure lostRace accepts is a lost put: it resolves, deletes its chunks, the old head stays", async () => {
+      it("a swap failure lostRace accepts is a lost put: it resolves, drops its chunks, old head stays", async () => {
         const db = freshDb();
         const old = fill(1, MiB + 5);
         await sqliteStore(db).artifacts.put("k", old);
@@ -829,7 +829,7 @@ describe("artifact puts and lostRace", () => {
         assert.equal(gens(db), 0);
       });
 
-      it("a chunk insert failure rejects with that error, issues no swap and leaves the old artifact whole", async () => {
+      it("a chunk insert failure rejects with that error, issues no swap, old artifact stays whole", async () => {
         const db = freshDb();
         const old = fill(1, MiB + 5);
         await sqliteStore(db).artifacts.put("k", old);

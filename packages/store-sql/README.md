@@ -64,10 +64,10 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
 - Run `postgresSchema({ prefix })` in your migrations. `postgresStore` creates no tables, because a production role
   often cannot run DDL. The statements are safe to run again but not from two processes at once, because two
   concurrent `CREATE TABLE IF NOT EXISTS` can fail with a unique violation. Run them from one migration at a time.
-  Until it is run, every call rejects with the schema error under "Running the schema".
+  Until the schema is run, every call rejects with the schema error under "Running the schema".
 - Point the store at the primary. A replica can serve a stale read to a conditional write, which breaks
   `consistency: "conditional"`.
-- The query function runs each statement as its own autocommit transaction. Do not run it inside a transaction the
+- The query function must run each statement as its own autocommit transaction. Do not run it inside a transaction the
   host holds open: a failed statement would leave that transaction aborted.
 - Run the store's pool at READ COMMITTED (the Postgres default) or REPEATABLE READ. Conditional writes keep exactly
   one winner at every level. Under SERIALIZABLE, Postgres can abort a write that no other writer touched, the abort
@@ -122,8 +122,8 @@ const { objects, verbs, artifacts } = sqlStore(driver, sqliteDialect);
 ```
 
 A `Dialect` supplies the parameter placeholder (`?` or `$1`), the binary column type and the key text type.
-`sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count
-alone decides a conditional write. A driver error is never read as an absent object.
+`sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count,
+or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
 
 ## Running the schema
 

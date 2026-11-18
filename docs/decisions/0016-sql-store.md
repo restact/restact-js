@@ -82,7 +82,7 @@ d1Store(db, opts?); d1Schema(opts?);
   single statements (section 6). No statement opens a transaction or uses `RETURNING`.
 - Create is `INSERT … ON CONFLICT DO NOTHING`, replace is `UPDATE … WHERE <key> AND version = ?`, and delete is
   `DELETE … WHERE <key> AND version = ?`. The write wins when `run` reports one row changed and loses the race when
-  it reports none. Nothing else decides it.
+  it reports none or fails with an error the driver's `lostRace` accepts (below). Nothing else decides it.
 - Postgres makes a concurrent `UPDATE` of one row wait and test its `WHERE` again against the committed row, and
   resolves concurrent inserts of one key to one row under `ON CONFLICT DO NOTHING`. SQLite and D1 run one writer at a
   time. On each, the check and the write are one step, so all three declare `atomicConditional: true`.
@@ -101,9 +101,9 @@ d1Store(db, opts?); d1Schema(opts?);
   are advised. Under SERIALIZABLE, Postgres's predicate locks cover index pages, and on a small table the whole
   relation, so a write that no other writer touched can fail with `40001`. The store reports it as a lost race and the
   core answers `409` after its retries. A read or an unconditional statement can also fail with `40001`, which the
-  core answers `503`. Measured on Postgres 17 over a pool of 8 connections, 64
-  writers, 640 single conditional replaces on distinct keys, each retried by the core's loop: 168 ended in `409` under
-  SERIALIZABLE in one run and 107 in another, none at READ COMMITTED, and none falsely at REPEATABLE READ. The README
+  core answers `503`. Measured on Postgres 17 over a pool of 8 connections, 64 writers, 640 single conditional
+  replaces on distinct keys, each retried by the core's loop: 168 ended in `409` under SERIALIZABLE in one run and
+  107 in another, none at READ COMMITTED, and none falsely at REPEATABLE READ. The README
   tells a host to run the pool at READ COMMITTED or REPEATABLE READ, and a host that needs SERIALIZABLE elsewhere
   gives the store its own pool.
 - `version` is a fresh `crypto.randomUUID()` on every write, made by the store, so a key deleted and created again
@@ -205,8 +205,9 @@ d1Store(db, opts?); d1Schema(opts?);
      `g0`, or, when step 1 found no head, an insert-if-absent of the head. One row changed wins; none loses, as for
      an object write.
   4. The winner deletes the chunks of `g0`, the generation it replaced, and nothing else. A loser deletes its own
-     chunks of `g1` unless a head row names `g1`, in the same statement. Both resolve: the losing put is ordered
-     before the winning one, as if it had been written and then replaced.
+     chunks of `g1` unless a head row names `g1`, in the same statement. Both puts resolve, except that a cleanup
+     delete that fails rejects its `put` (section 2). The losing put is ordered before the winning one, as if it had
+     been written and then replaced.
 - Generations are random and never reused, so a head that moved away cannot come back to `g0` and let a stale swap
   win. A generation becomes the head only after all its chunks are written, and only the put that replaces it
   deletes them, so the head's chunks are always present. After any interleaving of two puts of one key, `get`

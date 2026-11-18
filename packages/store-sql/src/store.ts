@@ -86,7 +86,7 @@ export function sqlStore(
       r = lost(e);
     }
     if (typeof (r as { then?: unknown } | null)?.then === "function") {
-      r = (r as Promise<number>).catch(lost);
+      r = (r as Promise<number>).then(undefined, lost);
     }
     return then(r, (n) => Number(n) === 1);
   };

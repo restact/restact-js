@@ -444,7 +444,7 @@ if (!URL) {
       assert.equal((await verbs.get("/animals/dogs", "noise"))?.owner, "alice");
     });
 
-    it("40001 on a chunk insert is not a lost race: put rejects with that error and the previous artifact stays", async () => {
+    it("40001 on a chunk insert is not a lost race: put rejects with it and the old artifact stays", async () => {
       const { prefix, artifacts } = await make();
       const old = new Uint8Array(randomBytes(2000));
       await artifacts.put("k", old);

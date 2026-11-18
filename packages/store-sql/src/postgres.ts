@@ -12,9 +12,9 @@ export function postgresStore(
 ): ReturnType<typeof sqlStore> {
   const driver: Driver = {
     all: async (sql, params) => (await query(sql, [...params])).rows,
-    // 40001 (serialization failure) is a lost race. The glue cannot tell a conditional write from another statement,
-    // so it reports 0 rows for all of them; the store reads 0 as a lost race, a failed chunk insert or nothing to
-    // delete.
+    // A 40001 (serialization failure) aborts the statement, so it counts as 0 rows changed; it does not always mean
+    // a competing writer. The glue cannot tell a conditional write from another statement, so it does this for all
+    // of them; the store reads 0 as a lost race, a failed chunk insert or nothing to delete.
     run: async (sql, params) => {
       try {
         return (await query(sql, [...params])).rowCount ?? 0;

@@ -85,14 +85,20 @@ d1Store(db, opts?); d1Schema(opts?);
 - Postgres makes a concurrent `UPDATE` of one row wait and test its `WHERE` again against the committed row, and
   resolves concurrent inserts of one key to one row under `ON CONFLICT DO NOTHING`. SQLite and D1 run one writer at a
   time. On each, the check and the write are one step, so all three declare `atomicConditional: true`.
-- On Postgres a `rowCount` of `null` counts as 0, and SQLSTATE `40001` (a serialization failure, which a host that
-  raises the isolation level can see) makes `run` count 0 rows changed. The glue does this for every statement,
-  because a driver's `run` cannot tell a conditional write from another statement. The store's checks make that safe:
-  a conditional write reads 0 as a lost race, a chunk insert reads 0 as a failed `put`, and a cleanup delete reads 0
-  as nothing to delete. Every other driver error propagates, and the core answers it `503` (`unavailable`, l.1904)
-  with no detail from the error (ADR 0005). A chunk insert that fails or reports other than one row changed makes
-  `put` fail before the head swap, so a head never names a missing chunk; the chunks already written stay as orphans
-  for the sweep.
+- On Postgres a `rowCount` of `null` counts as 0, and SQLSTATE `40001` (a serialization failure) makes `run` count 0
+  rows changed. The glue does this for every statement, because a driver's `run` cannot tell a conditional write from
+  another statement. The store's checks make that safe: a conditional write reads 0 as a lost race, a chunk insert
+  reads 0 as a failed `put`, and a cleanup delete reads 0 as nothing to delete. Every other driver error propagates,
+  and the core answers it `503` (`unavailable`, l.1904) with no detail from the error (ADR 0005). A chunk insert that
+  fails or reports other than one row changed makes `put` fail before the head swap, so a head never names a missing
+  chunk; the chunks already written stay as orphans for the sweep.
+- The store runs correctly at every isolation level, with exactly one winner in every race, but only READ COMMITTED
+  and REPEATABLE READ are advised. Under SERIALIZABLE, Postgres's predicate locks cover index pages, and on a small
+  table the whole relation, so a write that no other writer touched can fail with `40001`. The store reports it as a
+  lost race and the core answers `409` after its retries. Measured on Postgres 17 over a pool of 8 connections, 64
+  writers, 640 single conditional replaces on distinct keys, each retried by the core's loop: 168 ended in `409` under
+  SERIALIZABLE, none at READ COMMITTED, and none falsely at REPEATABLE READ. The README tells a host to run the pool
+  at READ COMMITTED or REPEATABLE READ, and a host that needs SERIALIZABLE elsewhere gives the store its own pool.
 - `version` is a fresh `crypto.randomUUID()` on every write, made by the store, so a key deleted and created again
   never reuses one (ADR 0005). It never leaves the core.
 - `getAccess` selects `owner`, `policy` and `version` and never `members`. `list` selects the header columns and
@@ -156,8 +162,10 @@ d1Store(db, opts?); d1Schema(opts?);
 ```
 
 - `prefix` names the tables, default `restact_`. It is interpolated into SQL, so `sqlStore` and `schema` throw a
-  `TypeError` unless it matches `^[a-z_][a-z0-9_]*$` and is at most 32 bytes, because Postgres truncates
-  identifiers at 63 bytes without an error and the longest name the store adds is 16 bytes.
+  `TypeError` unless it matches `^[a-z_][a-z0-9_]*$` and is at most 32 bytes, because Postgres truncates identifiers
+  at 63 bytes without an error and the longest name the store adds is 20 bytes, `artifact_chunks_pkey`, the name
+  Postgres gives that table's primary key index. At a 32-byte prefix the longest identifier is 52 bytes, under the
+  limit.
 - `namespace` (`StoreOptions.namespace`, default `""`) is the leading `ns` column of every key except `meta`'s. Every
   statement binds it, and it is never interpolated. It must be well-formed text without U+0000 and at most 255 UTF-8
   bytes, or the constructor throws a `TypeError`. Stores with different namespaces on one table set never see each
@@ -234,14 +242,15 @@ each backend's ceiling for a host that raises it.
 
 ### 8. What proves the declarations
 
-- The three contract suites run on all three backends, `children` and paging included, at the default page size and
-  at a page size of 1, because the object suite's `children` cases walk as few as 2 rows.
+- The three contract suites run on SQLite and Postgres, `children` and paging included, at the default page size and
+  at a page size of 1, because the object suite's `children` cases walk as few as 2 rows. A backend ships only when
+  they pass on it, so the D1 change runs them on D1.
 - The race cases prove atomicity only where calls interleave (core README). The interleaving proof comes from two
   runs. On SQLite, two worker threads, each with its own connection to one file in WAL mode, race creates and
   replacements on the same keys. On Postgres, the cases run against a real server (Postgres 17) through a pool of
   eight connections, in CI as a service container. The Postgres tests run the three contract suites at the default
   page size and at a page size of 1, the races over separate connections, and the index limit. Miniflare runs one D1
-  statement at a time, so the D1 run claims only that each conditional write is one statement.
+  statement at a time, so the D1 tests can claim only that each conditional write is one statement.
 - A driver that pauses between statements interleaves two artifact puts of one key, and `get` returns one of the two
   values.
 - Unit tests over a recording driver pin that no statement uses `LIKE`, that `list` never selects `code` and

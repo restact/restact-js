@@ -62,9 +62,14 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
 ```
 
 - Run `postgresSchema({ prefix })` in your migrations. `postgresStore` creates no tables, because a production role
-  often cannot run DDL. The store throws the schema errors above until it is run.
+  often cannot run DDL. Until it is run, every call rejects with the schema error under "Running the schema".
 - Point the store at the primary. A replica can serve a stale read to a conditional write, which breaks
   `consistency: "conditional"`.
+- Run the store's pool at READ COMMITTED (the Postgres default) or REPEATABLE READ. Under SERIALIZABLE the store is
+  still correct and every race has exactly one winner, but Postgres can abort a write that no other writer touched,
+  the abort counts as a lost race, and the core answers `409` after its retries. On Postgres 17, 168 of 640
+  uncontended writes ended in `409` under SERIALIZABLE and 0 of 640 at READ COMMITTED. A host that needs SERIALIZABLE
+  elsewhere gives the store its own pool.
 - Key columns are `TEXT COLLATE "C"`, so keys compare byte for byte whatever the database collation is.
 - Set `statement_timeout` on the pool. The store sets none, so a stuck statement holds a connection until the
   database ends it.
@@ -83,7 +88,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 
 - `prefix`: the table-name prefix, default `restact_`. It must match `^[a-z_][a-z0-9_]*$` and be at most 32 bytes, or
   the constructor throws a `TypeError`. Postgres truncates identifiers at 63 bytes without an error, and the longest
-  name the store adds to a prefix is 16 bytes.
+  name the store adds to a prefix is 20 bytes, `artifact_chunks_pkey`, the name Postgres gives that table's primary
+  key index. At a 32-byte prefix the longest identifier is 52 bytes.
 - `namespace`: default `""`. Every key carries it, so stores with different namespaces share one set of tables. It is
   at most 255 UTF-8 bytes of well-formed text without U+0000. A namespace separates the rows of hosts that each build
   their own store. It is not an authorization check: the store never compares it to a caller. A host that lets a

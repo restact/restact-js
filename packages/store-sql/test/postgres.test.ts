@@ -10,7 +10,7 @@ import {
   verbStoreContract,
 } from "@restact/core/contract";
 import pg from "pg";
-import { enc } from "./helpers.ts";
+import { enc, MSG, NEWER, obj, verb } from "./helpers.ts";
 
 const URL = process.env.RESTACT_PG_URL;
 
@@ -79,17 +79,6 @@ if (!URL) {
     return { q, calls };
   }
   const lost = () => Object.assign(new Error("could not serialize access"), { code: "40001" });
-  const obj = (over: Record<string, unknown> = {}) => ({ owner: "alice", members: {}, ...over });
-  const verb = (over: Record<string, unknown> = {}) =>
-    ({
-      pattern: "/animals/dogs",
-      name: "noise",
-      declarations: { kind: "function" },
-      owner: "alice",
-      lang: "javascript",
-      code: enc("export default () => 'woof'"),
-      ...over,
-    }) as never;
   const won = (v: unknown): string => {
     assert.equal(typeof v, "string", "the write wins");
     return v as string;
@@ -101,11 +90,6 @@ if (!URL) {
       .slice(0, n);
   const bytesOf = (s: string) => Buffer.byteLength(s);
   const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
-  const MSG = (p: string) =>
-    `@restact/store-sql: schema 1 is not installed under prefix ${p}; run the exported schema`;
-  const NEWER = (p: string, compat: number) =>
-    `@restact/store-sql: the tables under prefix ${p} need schema ${compat} ` +
-    `or newer and this build is schema 1; upgrade @restact/store-sql`;
 
   // pageSize 1 sends a cursor on every page of the contract suites' small walks.
   artifactStoreContract({ describe, it }, "postgresStore", async () => (await make()).artifacts);
@@ -345,8 +329,8 @@ if (!URL) {
     it("compat 2 rejects with the upgrade message, and a failure is not memoized", async () => {
       const { prefix, objects, verbs } = await make();
       await pool.query(`UPDATE ${prefix}meta SET value = 2`);
-      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(prefix, 2) });
-      await assert.rejects(async () => verbs.list(), { message: NEWER(prefix, 2) });
+      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(2, prefix) });
+      await assert.rejects(async () => verbs.list(), { message: NEWER(2, prefix) });
       await pool.query(`UPDATE ${prefix}meta SET value = 1 WHERE key = 'compat'`);
       assert.equal(await objects.getObject("/x"), undefined);
     });
@@ -460,20 +444,33 @@ if (!URL) {
       assert.equal((await verbs.get("/animals/dogs", "noise"))?.owner, "alice");
     });
 
-    it("40001 on a chunk insert makes put reject and leaves the previous artifact readable", async () => {
+    it("40001 on a chunk insert is not a lost race: put rejects with that error and the previous artifact stays", async () => {
       const { prefix, artifacts } = await make();
       const old = new Uint8Array(randomBytes(2000));
       await artifacts.put("k", old);
       let fired = 0;
-      const { q } = spy((sql) => {
+      const err = lost();
+      const { q, calls } = spy((sql) => {
         if (sql.startsWith(`INSERT INTO ${prefix}artifact_chunks `)) {
           fired++;
-          throw lost();
+          throw err;
         }
       });
       const s = await storeOn(prefix, q);
-      await assert.rejects(async () => s.artifacts.put("k", new Uint8Array(randomBytes(2000))));
+      await assert.rejects(
+        async () => s.artifacts.put("k", new Uint8Array(randomBytes(2000))),
+        (e) => {
+          assert.equal(e, err);
+          assert.equal((e as { code?: string }).code, "40001");
+          return true;
+        },
+      );
       assert.equal(fired, 1);
+      assert.equal(
+        calls.filter((c) => c.startsWith(`UPDATE ${prefix}artifacts`)).length,
+        0,
+        "no swap",
+      );
       assert.deepEqual(await artifacts.get("k"), old);
     });
 
@@ -511,6 +508,29 @@ if (!URL) {
       const s = await storeOn(prefix, q);
       await assert.rejects(async () => s.artifacts.put("k", new Uint8Array(3)), /changed 0 rows/);
       assert.equal(fired, 1);
+    });
+
+    it("40001 on a read is not a lost race: it propagates unchanged", async () => {
+      const { prefix, objects } = await make();
+      won(await objects.putObject("/o", obj(), null));
+      const err = lost();
+      let fired = 0;
+      const { q } = spy((sql) => {
+        if (sql.startsWith("SELECT") && sql.includes(`${prefix}objects `)) {
+          fired++;
+          throw err;
+        }
+      });
+      const s = await storeOn(prefix, q);
+      await assert.rejects(
+        async () => s.objects.getObject("/o"),
+        (e) => e === err && (e as { code?: string }).code === "40001",
+      );
+      await assert.rejects(
+        async () => s.objects.children("/"),
+        (e) => e === err,
+      );
+      assert.equal(fired, 2);
     });
 
     it("any other error code propagates unchanged from putObject and artifacts.put", async () => {

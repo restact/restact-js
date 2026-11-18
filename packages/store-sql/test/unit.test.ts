@@ -3,28 +3,23 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { type Driver, schema, sqliteDialect, sqlStore } from "../src/index.ts";
 import { type SqliteLike, sqliteStore } from "../src/sqlite.ts";
-import { driverFor, enc, freshDb, install, recorder } from "./helpers.ts";
+import {
+  driverFor,
+  enc,
+  faulty,
+  freshDb,
+  install,
+  MSG,
+  NEWER,
+  obj,
+  recorder,
+  verb,
+} from "./helpers.ts";
 
-const MSG = (prefix = "restact_") =>
-  `@restact/store-sql: schema 1 is not installed under prefix ${prefix}; run the exported schema`;
-const NEWER = (compat: number, prefix = "restact_") =>
-  `@restact/store-sql: the tables under prefix ${prefix} need schema ${compat} ` +
-  `or newer and this build is schema 1; upgrade @restact/store-sql`;
 const win = (v: unknown): string => {
   assert.equal(typeof v, "string", "the write wins");
   return v as string;
 };
-const verb = (over: Record<string, unknown> = {}) =>
-  ({
-    pattern: "/animals/dogs",
-    name: "noise",
-    declarations: { kind: "function" },
-    owner: "alice",
-    lang: "javascript",
-    code: enc("export default () => 'woof'"),
-    ...over,
-  }) as never;
-const obj = (over: Record<string, unknown> = {}) => ({ owner: "alice", members: {}, ...over });
 const setMeta = (db: DatabaseSync, key: string, value: number, prefix = "restact_") =>
   db.prepare(`UPDATE ${prefix}meta SET value = ? WHERE key = ?`).run(value, key);
 const metaRows = (db: DatabaseSync) =>
@@ -956,4 +951,88 @@ describe("an object path must start with a slash", () => {
     const { objects } = sqliteStore(freshDb());
     assert.deepEqual(objects.children?.("/"), { items: [] });
   });
+});
+
+// Only a conditional write may call a failure a lost race, and only when the driver says so (`lostRace`).
+describe("lostRace: the driver decides, for conditional writes only", () => {
+  const X = Object.assign(new Error("x"), { code: "X" });
+  const Y = Object.assign(new Error("y"), { code: "Y" });
+  const isX = (e: unknown) => (e as { code?: string }).code === "X";
+  const writeSql = (sql: string) =>
+    /^(INSERT INTO|UPDATE|DELETE FROM) restact_(objects|verbs) /.test(sql);
+  const readSql = (sql: string) => sql.startsWith("SELECT") && !sql.includes("restact_meta");
+
+  type S = ReturnType<typeof sqlStore>;
+  // Each write answers `false` when it loses, as the memory store does.
+  const writes: [string, (s: S, v: string, vv: string) => unknown][] = [
+    ["object create", (s) => s.objects.putObject?.("/new", obj(), null)],
+    ["object replace", (s, v) => s.objects.putObject?.("/a", obj(), v)],
+    ["object delete", (s, v) => s.objects.deleteObject?.("/a", v)],
+    ["verb create", (s) => s.verbs.put?.(verb({ name: "new" }), null)],
+    ["verb replace", (s, _v, vv) => s.verbs.put?.(verb(), vv)],
+    ["verb delete", (s, _v, vv) => s.verbs.delete?.("/animals/dogs", "noise", vv)],
+  ];
+  const reads: [string, (s: S) => unknown][] = [
+    ["getObject", (s) => s.objects.getObject("/a")],
+    ["getAccess", (s) => s.objects.getAccess?.("/a")],
+    ["children", (s) => s.objects.children?.("/")],
+    ["verbs.list", (s) => s.verbs.list()],
+    ["verbs.get", (s) => s.verbs.get("/animals/dogs", "noise")],
+    ["artifacts.get", (s) => s.artifacts.get("k")],
+  ];
+  const seeded = () => {
+    const db = freshDb();
+    const s = sqliteStore(db);
+    const v = win(s.objects.putObject?.("/a", obj(), null) as never);
+    const vv = win(s.verbs.put?.(verb(), null) as never);
+    s.artifacts.put("k", new Uint8Array([1, 2, 3]));
+    return { db, v, vv };
+  };
+
+  for (const kind of ["sync", "async"] as const) {
+    describe(`${kind} driver`, () => {
+      for (const [label, op] of writes) {
+        it(`${label}: a failure lostRace accepts is a lost race`, async () => {
+          const { db, v, vv } = seeded();
+          const f = faulty(db, kind, writeSql, X, isX);
+          assert.equal(await (async () => op(sqlStore(f.driver, sqliteDialect), v, vv))(), false);
+          assert.deepEqual(f.seen, [X], "lostRace was asked about the thrown error");
+          assert.equal(f.state.fired, 1);
+        });
+
+        it(`${label}: a failure lostRace refuses propagates unchanged`, async () => {
+          const { db, v, vv } = seeded();
+          const f = faulty(db, kind, writeSql, Y, isX);
+          await assert.rejects(
+            async () => op(sqlStore(f.driver, sqliteDialect), v, vv),
+            (e) => e === Y,
+          );
+          assert.deepEqual(f.seen, [Y]);
+        });
+
+        it(`${label}: with no lostRace every failure propagates`, async () => {
+          const { db, v, vv } = seeded();
+          const f = faulty(db, kind, writeSql, X);
+          await assert.rejects(
+            async () => op(sqlStore(f.driver, sqliteDialect), v, vv),
+            (e) => e === X,
+          );
+          assert.equal(f.state.fired, 1);
+        });
+      }
+
+      for (const [label, op] of reads) {
+        it(`${label}: a read failure propagates and lostRace is not asked`, async () => {
+          const { db } = seeded();
+          const f = faulty(db, kind, readSql, X, () => true);
+          await assert.rejects(
+            async () => op(sqlStore(f.driver, sqliteDialect)),
+            (e) => e === X,
+          );
+          assert.deepEqual(f.seen, []);
+          assert.equal(f.state.fired, 1);
+        });
+      }
+    });
+  }
 });

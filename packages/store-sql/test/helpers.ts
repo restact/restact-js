@@ -57,3 +57,65 @@ export function freshDb(opts: { prefix?: string; schema?: boolean } = {}): Datab
 }
 
 export const enc = (s: string) => new TextEncoder().encode(s);
+
+export const obj = (over: Record<string, unknown> = {}) => ({
+  owner: "alice",
+  members: {},
+  ...over,
+});
+export const verb = (over: Record<string, unknown> = {}) =>
+  ({
+    pattern: "/animals/dogs",
+    name: "noise",
+    declarations: { kind: "function" },
+    owner: "alice",
+    lang: "javascript",
+    code: enc("export default () => 'woof'"),
+    ...over,
+  }) as never;
+// The two schema refusals every backend reports.
+export const MSG = (prefix = "restact_") =>
+  `@restact/store-sql: schema 1 is not installed under prefix ${prefix}; run the exported schema`;
+export const NEWER = (compat: number, prefix = "restact_") =>
+  `@restact/store-sql: the tables under prefix ${prefix} need schema ${compat} ` +
+  `or newer and this build is schema 1; upgrade @restact/store-sql`;
+
+// A driver over node:sqlite whose statements matching `fails` throw (or reject) `error`, for pinning which
+// statements consult `lostRace`. `seen` holds every error `lostRace` was asked about; `calls` every statement tried.
+export function faulty(
+  db: DatabaseSync,
+  kind: Kind,
+  fails: (sql: string) => boolean,
+  error: unknown,
+  lostRace?: (e: unknown) => boolean,
+) {
+  const inner = driverFor(db, kind);
+  const calls: string[] = [];
+  const seen: unknown[] = [];
+  const state = { fired: 0 };
+  const boom = (): never => {
+    state.fired++;
+    if (kind === "sync") throw error;
+    return Promise.reject(error) as never;
+  };
+  const driver: Driver = {
+    ...inner,
+    all: (sql, params) => {
+      calls.push(sql);
+      return fails(sql) ? boom() : inner.all(sql, params);
+    },
+    run: (sql, params) => {
+      calls.push(sql);
+      return fails(sql) ? boom() : inner.run(sql, params);
+    },
+    ...(lostRace
+      ? {
+          lostRace: (e: unknown) => {
+            seen.push(e);
+            return lostRace(e);
+          },
+        }
+      : {}),
+  };
+  return { driver, calls, seen, state };
+}

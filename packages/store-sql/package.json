@@ -1,0 +1,32 @@
+{
+  "name": "@restact/store-sql",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc -p ../core/tsconfig.build.json && node --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@restact/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@restact/core": "workspace:*"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./sqlite": {
+      "types": "./dist/sqlite.d.ts",
+      "default": "./dist/sqlite.js"
+    }
+  }
+}

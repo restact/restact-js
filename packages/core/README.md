@@ -530,6 +530,9 @@ write with atomic conditional checks. A store without atomic conditional writes 
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
 read-only by intent and gets no warning.
 
+`memoryStore()` keeps nothing across restarts. [`@restact/store-sql`](../store-sql) is the persistent store, with
+objects, verbs and artifacts in SQLite.
+
 `@restact/core/contract` ships one suite per store interface. A host runs them against its own store with its test
 runner's `describe` and `it`. The object and verb suites expect a writable store with atomic conditional writes, so a
 store that is read-only by intent does not run them:

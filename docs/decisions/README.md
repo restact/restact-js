@@ -16,3 +16,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0011](0011-http-verbs.md) HTTP verbs and webhook verification (accepted)
 - [0013](0013-object-imports.md) Object imports for verbs (accepted)
 - [0014](0014-object-shape.md) Object shape (accepted)
+- [0016](0016-sql-store.md) SQL store (accepted)

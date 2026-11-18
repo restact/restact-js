@@ -281,6 +281,43 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
       assert.deepEqual(await walk(s, "/p"), ["/p/x"]);
     });
 
+    // A cursor names a key, never an offset: changing the parent's children between pages must not repeat or skip.
+    // The two changes are separate walks, because an offset cursor that a create pushes up and a delete pulls down
+    // would cancel out in one.
+    t.it(
+      "children pages by key: a child created before the cursor or deleted after it moves nothing",
+      async () => {
+        for (const change of ["create", "delete"] as const) {
+          const s = await make();
+          if (!s.children) return;
+          await seed(s, ["/q/b", "/q/c", "/q/d", "/q/e", "/q/f"]);
+          const first = await s.children("/q");
+          const seen = [...first.items];
+          let cursor = first.next;
+          if (cursor === undefined) return; // one page holds them all: nothing to shift
+          const gone = first.items[0] as string;
+          if (change === "create") {
+            await s.putObject?.("/q/a", body("alice"), null); // sorts before everything returned
+          } else {
+            const v = (await s.getObject(gone))?.version as string;
+            await s.deleteObject?.(gone, v); // one already returned
+          }
+          for (let i = 0; i < 100 && cursor !== undefined; i++) {
+            const page = await s.children("/q", cursor);
+            seen.push(...page.items);
+            cursor = page.next;
+          }
+          assert.equal(new Set(seen).size, seen.length, `${change}: no child twice: ${seen}`);
+          for (const k of ["/q/b", "/q/c", "/q/d", "/q/e", "/q/f"]) {
+            assert.ok(
+              seen.includes(k),
+              `${change}: ${k} was present throughout and is not skipped`,
+            );
+          }
+        }
+      },
+    );
+
     t.it("children no longer lists a deleted child", async () => {
       const s = await make();
       if (!s.children) return;

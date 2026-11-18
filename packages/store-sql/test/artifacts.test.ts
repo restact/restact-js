@@ -312,9 +312,9 @@ describe("two puts of one key, statements interleaved", () => {
       "B",
     ],
     [
-      "A's cleanup runs before B's chunks are written, then B swaps and loses",
-      ["A.head", "B.head", "A.end", "B.chunks", "B.end"],
-      "A",
+      "both read the head, B completes first (its swap wins), then A's chunks and swap lose and A deletes its own",
+      ["A.head", "B.head", "B.end", "A.end"],
+      "B",
     ],
     [
       "B writes its chunks before A swaps, then A wins and B loses",
@@ -625,5 +625,95 @@ describe("the schema check covers artifacts", () => {
     await assert.rejects(async () => a.put("k2", new Uint8Array([1])));
     db.exec("DROP TABLE restact_artifacts");
     await assert.rejects(async () => a.get("k"));
+  });
+});
+
+describe("put copies its input before it returns", () => {
+  // The async driver runs every statement after put() has returned, so the caller can reuse its buffer meanwhile.
+  for (const [label, make] of [
+    ["a Buffer", (b: Uint8Array) => Buffer.from(b)],
+    ["a plain Uint8Array", (b: Uint8Array) => Uint8Array.from(b)],
+  ] as const) {
+    for (const len of [100, 2 * MiB + 5]) {
+      it(`${label} of ${len} bytes mutated before the promise settles`, async () => {
+        const db = freshDb();
+        const a = arts(driverFor(db, "async"));
+        const want = fill(90, len);
+        const input = make(want);
+        const p = a.put("k", input);
+        input.fill(9);
+        await p;
+        assert.ok(
+          same(await a.get("k"), want),
+          "the bytes passed to put, not the buffer's later contents",
+        );
+      });
+    }
+  }
+});
+
+describe("chunks are read in order of i", () => {
+  it("get of 3 chunks returns the bytes in order when the database may return rows in any order", async () => {
+    const db = freshDb();
+    const real = driverFor(db);
+    let chunkReads = 0;
+    const driver: Driver = {
+      ...real,
+      all: (sql, p) => {
+        const rows = real.all(sql, p) as Record<string, unknown>[];
+        if (kindOf(sql) !== "chunkRead") return rows;
+        chunkReads++;
+        // The wrapper keys on the SQL text: rows are reversed unless the statement has ORDER BY i.
+        if (/ORDER\s+BY[^;]*\bi\b/i.test(sql)) return rows;
+        return [...rows].reverse();
+      },
+    };
+    const a = arts(driver);
+    const big = fill(91, 2 * MiB + 5);
+    await a.put("k", big);
+    assert.ok(same(await a.get("k"), big));
+    assert.ok(chunkReads >= 1, "the chunk read went through the wrapper");
+  });
+});
+
+describe("a driver that misreports the swap", () => {
+  for (const seeded of [false, true]) {
+    it(`${seeded ? "an existing head" : "no head"}: the swap changes a row but reports 0, and the head's chunks survive`, async () => {
+      const db = freshDb();
+      if (seeded) await arts(driverFor(db)).put("k", fill(92, 10));
+      const real = driverFor(db);
+      let swaps = 0;
+      const driver: Driver = {
+        ...real,
+        run: (sql, p) => {
+          const n = real.run(sql, p) as number;
+          if (kindOf(sql) !== "swap") return n;
+          swaps++;
+          return 0;
+        },
+      };
+      const a = arts(driver);
+      const nu = fill(93, MiB + 7);
+      await a.put("k", nu);
+      assert.equal(swaps, 1, "the swap was intercepted");
+      assert.equal(heads(db)[0]?.chunks, 2, "the swap did land");
+      assert.ok(
+        same(await a.get("k"), nu),
+        "a loser's delete never removes a generation a head names",
+      );
+    });
+  }
+});
+
+describe("put resolves to nothing", () => {
+  it("over a sync driver it returns undefined, not a row count", async () => {
+    const a = arts(driverFor(freshDb()));
+    assert.equal(a.put("k", fill(94, 10)), undefined, "first put");
+    assert.equal(a.put("k", fill(95, MiB + 1)), undefined, "a replace");
+  });
+  it("over an async driver it resolves to undefined", async () => {
+    const a = arts(driverFor(freshDb(), "async"));
+    assert.equal(await a.put("k", fill(94, 10)), undefined, "first put");
+    assert.equal(await a.put("k", fill(95, MiB + 1)), undefined, "a replace");
   });
 });

@@ -147,17 +147,32 @@ if (!URL) {
   });
 
   describe("keys compare by bytes on a database whose default collation is not C", () => {
-    it("the database default is not C, so these cases can fail", async () => {
+    const SAMPLE = "ARRAY['B','a','Z','b','é']";
+    it("the database default collation orders the sample keys differently from C, so the order cases can fail", async () => {
+      const order = (coll: string) =>
+        pool.query(`SELECT string_agg(x, ',' ORDER BY x${coll}) AS o FROM unnest(${SAMPLE}) AS x`);
+      const def = (await order("")).rows[0]?.o;
+      const c = (await order(' COLLATE "C"')).rows[0]?.o;
       const { rows } = await pool.query(
         "SELECT datcollate FROM pg_database WHERE datname = current_database()",
       );
-      assert.notEqual(rows[0]?.datcollate, "C");
+      assert.notEqual(
+        def,
+        c,
+        `database collation ${rows[0]?.datcollate} orders the sample like C (${c}), so the byte-order cases prove nothing`,
+      );
     });
 
-    it("/K and /k are two objects, and a verb's name differs by case", async () => {
+    // Equality is byte for byte under every deterministic collation, so this cannot fail on collation alone; it pins
+    // that case-differing keys never share a row.
+    it("/K and /k are two objects with one winner each, and a verb's name differs by case", async () => {
       const { objects, verbs } = await make();
-      won(await objects.putObject("/K", obj({ owner: "upper" }), null));
-      won(await objects.putObject("/k", obj({ owner: "lower" }), null));
+      const [a, b] = await Promise.all([
+        objects.putObject("/K", obj({ owner: "upper" }), null),
+        objects.putObject("/k", obj({ owner: "lower" }), null),
+      ]);
+      won(a);
+      won(b);
       assert.equal((await objects.getObject("/K"))?.owner, "upper");
       assert.equal((await objects.getObject("/k"))?.owner, "lower");
       won(await verbs.put(verb({ name: "N" }), null));
@@ -167,10 +182,10 @@ if (!URL) {
 
     it("children come back in byte order, not the database's", async () => {
       const { objects } = await make();
-      for (const leaf of ["k", "é", "K", "a", "Z"])
+      for (const leaf of ["b", "é", "B", "a", "Z"])
         won(await objects.putObject(`/p/${leaf}`, obj(), null));
       const got = (await objects.children("/p")).items;
-      assert.deepEqual(got, ["/p/K", "/p/Z", "/p/a", "/p/k", "/p/é"]);
+      assert.deepEqual(got, ["/p/B", "/p/Z", "/p/a", "/p/b", "/p/é"]);
     });
   });
 
@@ -274,9 +289,13 @@ if (!URL) {
       );
       for (const r of reads) {
         assert.equal(Object.getPrototypeOf(r?.code), Uint8Array.prototype);
+        // Not a view onto node-postgres's pooled slab.
+        assert.equal(r?.code.byteOffset, 0);
+        assert.equal(r?.code.buffer.byteLength, r?.code.byteLength);
         assert.deepEqual(r?.code, code);
       }
       reads[0]?.code.fill(0xff);
+      assert.deepEqual(reads[1]?.code, code, "a sibling read is untouched");
       assert.deepEqual((await verbs.get("/animals/dogs", "noise"))?.code, code);
     });
 
@@ -285,10 +304,14 @@ if (!URL) {
         const { artifacts } = await make();
         const data = new Uint8Array(randomBytes(size));
         await artifacts.put("k", data);
-        const got = await artifacts.get("k");
+        const [got, other] = await Promise.all([artifacts.get("k"), artifacts.get("k")]);
         assert.equal(Object.getPrototypeOf(got), Uint8Array.prototype);
+        // Not a view onto node-postgres's pooled slab.
+        assert.equal(got?.byteOffset, 0);
+        assert.equal(got?.buffer.byteLength, got?.byteLength);
         assert.deepEqual(got, data);
         got?.fill(0xff);
+        assert.deepEqual(other, data, "a sibling read is untouched");
         assert.deepEqual(await artifacts.get("k"), data);
       });
     }
@@ -473,6 +496,21 @@ if (!URL) {
         `SELECT count(DISTINCT gen)::int AS gens FROM ${prefix}artifact_chunks`,
       );
       assert.equal(rows[0]?.gens, 1);
+    });
+
+    // The store reads null as "not one row" anyway, so only the reported count shows the glue mapped it to 0.
+    it("a null rowCount on a chunk insert is reported as 0 rows changed", async () => {
+      const { prefix } = await make();
+      let fired = 0;
+      const { q } = spy((sql) => {
+        if (sql.startsWith(`INSERT INTO ${prefix}artifact_chunks `)) {
+          fired++;
+          return { rows: [], rowCount: null };
+        }
+      });
+      const s = await storeOn(prefix, q);
+      await assert.rejects(async () => s.artifacts.put("k", new Uint8Array(3)), /changed 0 rows/);
+      assert.equal(fired, 1);
     });
 
     it("any other error code propagates unchanged from putObject and artifacts.put", async () => {

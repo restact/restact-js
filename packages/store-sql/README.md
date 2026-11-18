@@ -62,20 +62,25 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
 ```
 
 - Run `postgresSchema({ prefix })` in your migrations. `postgresStore` creates no tables, because a production role
-  often cannot run DDL. Until it is run, every call rejects with the schema error under "Running the schema".
+  often cannot run DDL. The statements are safe to run again but not from two processes at once, because two
+  concurrent `CREATE TABLE IF NOT EXISTS` can fail with a unique violation. Run them from one migration at a time.
+  Until it is run, every call rejects with the schema error under "Running the schema".
 - Point the store at the primary. A replica can serve a stale read to a conditional write, which breaks
   `consistency: "conditional"`.
-- Run the store's pool at READ COMMITTED (the Postgres default) or REPEATABLE READ. Under SERIALIZABLE the store is
-  still correct and every race has exactly one winner, but Postgres can abort a write that no other writer touched,
-  the abort counts as a lost race, and the core answers `409` after its retries. In two runs of 640 uncontended
-  writes from 64 writers on Postgres 17, 107 and 168 ended in `409` under SERIALIZABLE and none at READ COMMITTED. A
-  host that needs SERIALIZABLE elsewhere gives the store its own pool.
+- The query function runs each statement as its own autocommit transaction. Do not run it inside a transaction the
+  host holds open: a failed statement would leave that transaction aborted.
+- Run the store's pool at READ COMMITTED (the Postgres default) or REPEATABLE READ. Conditional writes keep exactly
+  one winner at every level. Under SERIALIZABLE, Postgres can abort a write that no other writer touched, the abort
+  counts as a lost race, and the core answers `409` after its retries; a read or an unconditional statement can also
+  fail with `40001`, which the core answers `503`. In two runs of 640 uncontended writes from 64 writers on
+  Postgres 17, 107 and 168 ended in `409` under SERIALIZABLE and none at READ COMMITTED. A host that needs
+  SERIALIZABLE elsewhere gives the store its own pool.
 - Key columns are `TEXT COLLATE "C"`, so keys compare byte for byte whatever the database collation is.
 - Set `statement_timeout` on the pool. The store sets none, so a stuck statement holds a connection until the
   database ends it.
 - The store is asynchronous, so object imports work on the Node pool only.
-- A serialization failure (SQLSTATE `40001`) counts as a lost race: a conditional write that hits one reports that it
-  lost. Any other driver error propagates, and the core answers it `503`.
+- A serialization failure (SQLSTATE `40001`) on a conditional write counts as a lost race. Any other driver error
+  propagates, and the core answers it `503`.
 - Back up with `pg_dump`. The tables are `<prefix>meta`, `<prefix>objects`, `<prefix>verbs`, `<prefix>artifacts` and
   `<prefix>artifact_chunks`.
 - Tested with `pg` on Postgres 17.
@@ -101,7 +106,9 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 ## Your own backend
 
 `sqlStore(driver, dialect, options)` is the shared store. A driver is two functions, and it is synchronous when it
-sets `sync: true`.
+sets `sync: true`. It may add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
+makes that write count as 0 rows changed (a lost race), and any other answer lets the error propagate. Other
+statements never consult it.
 
 ```ts
 import { sqlStore, sqliteDialect, type Driver } from "@restact/store-sql";
@@ -120,9 +127,10 @@ alone decides a conditional write. A driver error is never read as an absent obj
 
 ## Running the schema
 
-`schema(dialect, { prefix })` returns the DDL, one statement per entry, each safe to run twice. `sqliteStore` runs it
-for you. With `sqlStore`, run it in your migrations. The store reads `<prefix>meta` before its first statement and
-throws, or rejects over an async driver, unless the tables are installed. Two errors tell an operator what to do:
+`schema(dialect, { prefix })` returns the DDL, one statement per entry, each safe to run again (on Postgres, not
+concurrently). `sqliteStore` runs it for you. With `sqlStore`, run it in your migrations. The store reads
+`<prefix>meta` before its first statement and throws, or rejects over an async driver, unless the tables are
+installed. Two errors tell an operator what to do:
 
 - `@restact/store-sql: schema 1 is not installed under prefix <prefix>; run the exported schema`: the tables are
   missing, `meta` cannot be read, or one of its two rows is missing or not a whole number. Run the exported schema.

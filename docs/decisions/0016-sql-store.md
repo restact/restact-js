@@ -40,6 +40,7 @@ type Driver = {
   readonly sync?: true; // every call returns a value, never a promise
   all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>; // reads
   run(sql: string, params: readonly unknown[]): MaybePromise<number>; // writes and DDL: rows changed
+  lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
 };
 type Dialect = {
   param(i: number): string; // 1-based placeholder: "?" or "$1"
@@ -85,17 +86,22 @@ d1Store(db, opts?); d1Schema(opts?);
 - Postgres makes a concurrent `UPDATE` of one row wait and test its `WHERE` again against the committed row, and
   resolves concurrent inserts of one key to one row under `ON CONFLICT DO NOTHING`. SQLite and D1 run one writer at a
   time. On each, the check and the write are one step, so all three declare `atomicConditional: true`.
-- On Postgres a `rowCount` of `null` counts as 0, and SQLSTATE `40001` (a serialization failure) makes `run` count 0
-  rows changed. The glue does this for every statement, because a driver's `run` cannot tell a conditional write from
-  another statement. The store's checks make that safe: a conditional write reads 0 as a lost race, a chunk insert
-  reads 0 as a failed `put`, and a cleanup delete reads 0 as nothing to delete. Every other driver error propagates,
-  and the core answers it `503` (`unavailable`, l.1904) with no detail from the error (ADR 0005). A chunk insert that
-  fails or reports other than one row changed makes `put` fail before the head swap, so a head never names a missing
-  chunk; the chunks already written stay as orphans for the sweep.
-- The store runs correctly at every isolation level, with exactly one winner in every race, but only READ COMMITTED
-  and REPEATABLE READ are advised. Under SERIALIZABLE, Postgres's predicate locks cover index pages, and on a small
-  table the whole relation, so a write that no other writer touched can fail with `40001`. The store reports it as a
-  lost race and the core answers `409` after its retries. Measured on Postgres 17 over a pool of 8 connections, 64
+- On Postgres a `rowCount` of `null` counts as 0. A lost race is the driver's call, made for conditional writes only
+  (the three object writes, the three verb writes and the artifact head swap). When one of those statements fails,
+  the store asks the optional `Driver.lostRace` once with the error; if it returns `true` the write counts as 0 rows
+  changed, and otherwise the error propagates. The Postgres driver answers yes for SQLSTATE `40001` (a serialization
+  failure). A read, a chunk insert, a cleanup delete and the schema check never consult it, and their errors
+  propagate with their `code`. Every propagated error is answered `503` by the core (`unavailable`, l.1904) with no
+  detail from the error (ADR 0005). A chunk insert that fails or reports other than one row changed makes `put` fail
+  before the head swap, so a head never names a missing chunk; the chunks already written stay as orphans for the
+  sweep. A `put` whose cleanup delete fails after it won the swap rejects although the artifact is stored, and the
+  caller's retry is harmless. SQLite supplies no `lostRace`, because its busy errors are not lost races, and a later
+  backend supplies its own.
+- Conditional writes keep exactly one winner at every isolation level, but only READ COMMITTED and REPEATABLE READ
+  are advised. Under SERIALIZABLE, Postgres's predicate locks cover index pages, and on a small table the whole
+  relation, so a write that no other writer touched can fail with `40001`. The store reports it as a lost race and the
+  core answers `409` after its retries. A read or an unconditional statement can also fail with `40001`, which the
+  core answers `503`. Measured on Postgres 17 over a pool of 8 connections, 64
   writers, 640 single conditional replaces on distinct keys, each retried by the core's loop: 168 ended in `409` under
   SERIALIZABLE in one run and 107 in another, none at READ COMMITTED, and none falsely at REPEATABLE READ. The README
   tells a host to run the pool at READ COMMITTED or REPEATABLE READ, and a host that needs SERIALIZABLE elsewhere
@@ -183,8 +189,8 @@ d1Store(db, opts?); d1Schema(opts?);
   older build then refuses a newer table set with an error that names the `compat` it needs and says to upgrade the
   package, and a host that skipped its migration gets the "not installed" error.
 - Missing tables reject. They are never read as an absent object, verb or artifact: the `meta` read fails on a table
-  set that was never created, and the store turns no driver error into `undefined` or `false` other than `40001` on
-  a Postgres write.
+  set that was never created, and the store turns no driver error into `undefined` or `false` other than one that
+  `Driver.lostRace` accepts from a conditional write (SQLSTATE `40001` on Postgres).
 
 ### 6. Artifacts
 
@@ -275,8 +281,8 @@ What each untrusted party controls, what it gains, and why that stays within the
 - A verb's code: any path and value through the object imports, within its deadline. It reaches the store only
   through the core's imports, decided for the frame's principal (ADR 0013), with the same refusals.
 - A concurrent writer: a race on a create, a replace, a delete or an artifact put. Each object and verb write is one
-  conditional statement, only one row changed wins, and `40001` is a loss. An artifact head moves only by a
-  compare-and-swap on its generation.
+  conditional statement, only one row changed wins, and an error the driver's `lostRace` accepts (`40001`) is a loss.
+  An artifact head moves only by a compare-and-swap on its generation.
 - Whoever can write the artifact tables: bytes under any key. The core hashes every artifact before use (ADR 0005),
   and a read that finds chunks from no single generation is a miss.
 

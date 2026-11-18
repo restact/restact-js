@@ -1,7 +1,7 @@
 import type { Dialect } from "./dialect.ts";
 import { prefixOf } from "./text.ts";
 
-// One statement per entry, every one idempotent. `meta` holds the schema installed and the lowest code schema
+// One statement per entry, every one safe to run again, though not concurrently on Postgres. `meta` holds the schema installed and the lowest code schema
 // (`compat`) that may still use the tables.
 export function schema(dialect: Dialect, opts: { prefix?: string } = {}): string[] {
   const p = prefixOf(opts.prefix);

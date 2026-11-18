@@ -14,7 +14,9 @@
     "@restact/core": "workspace:^"
   },
   "devDependencies": {
-    "@restact/core": "workspace:*"
+    "@restact/core": "workspace:*",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1"
   },
   "files": [
     "dist"

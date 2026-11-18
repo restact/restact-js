@@ -7,6 +7,9 @@ import { driverFor, enc, freshDb, install, recorder } from "./helpers.ts";
 
 const MSG = (prefix = "restact_") =>
   `@restact/store-sql: schema 1 is not installed under prefix ${prefix}; run the exported schema`;
+const NEWER = (compat: number, prefix = "restact_") =>
+  `@restact/store-sql: the tables under prefix ${prefix} need schema ${compat} ` +
+  `or newer and this build is schema 1; upgrade @restact/store-sql`;
 const win = (v: unknown): string => {
   assert.equal(typeof v, "string", "the write wins");
   return v as string;
@@ -661,25 +664,41 @@ describe("the schema check", () => {
     assert.ok(await asy.objects.getObject("/x"));
   });
 
-  for (const [label, schemaV, compatV] of [
-    ["compat 2", 2, 2],
-    ["schema 0", 0, 0],
+  for (const [label, schemaV, compatV, message] of [
+    ["compat 2", 2, 2, NEWER(2)],
+    ["compat 7", 9, 7, NEWER(7)],
+    ["schema 0", 0, 0, MSG()],
   ] as const) {
     it(`${label}: a sync driver throws at construction`, () => {
       const db = freshDb();
       setMeta(db, "schema", schemaV);
       setMeta(db, "compat", compatV);
-      assert.throws(() => sqlStore(driverFor(db), sqliteDialect), { message: MSG() });
+      assert.throws(() => sqlStore(driverFor(db), sqliteDialect), { message });
     });
   }
+
+  it("compat 3 under a custom prefix names that prefix and the compat value", async () => {
+    const db = freshDb({ prefix: "t_" });
+    setMeta(db, "schema", 3, "t_");
+    setMeta(db, "compat", 3, "t_");
+    assert.throws(() => sqlStore(driverFor(db), sqliteDialect, { prefix: "t_" }), {
+      message: NEWER(3, "t_"),
+    });
+    const { objects } = sqlStore(driverFor(db, "async"), sqliteDialect, { prefix: "t_" });
+    await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(3, "t_") });
+  });
 
   it("compat 2: an async driver rejects the first call, again on the next, then works once the row is 1", async () => {
     const db = freshDb();
     setMeta(db, "schema", 2);
     setMeta(db, "compat", 2);
     const { objects, verbs } = sqlStore(driverFor(db, "async"), sqliteDialect);
-    await assert.rejects(async () => objects.getObject("/x"), { message: MSG() });
-    await assert.rejects(async () => verbs.list(), { message: MSG() }, "a failure is not memoized");
+    await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(2) });
+    await assert.rejects(
+      async () => verbs.list(),
+      { message: NEWER(2) },
+      "a failure is not memoized",
+    );
     setMeta(db, "compat", 1);
     assert.equal(await objects.getObject("/x"), undefined);
     win(await objects.putObject?.("/x", obj(), null));
@@ -878,5 +897,63 @@ describe("prefix length", () => {
     const s = sqliteStore(db, { prefix });
     win(s.objects.putObject?.("/x", obj(), null));
     assert.ok(s.objects.getObject("/x"));
+  });
+});
+
+describe("a cursor is checked like a key", () => {
+  const fresh = () => {
+    const db = freshDb();
+    const rec = recorder(db);
+    const s = sqlStore(rec.driver, sqliteDialect);
+    rec.calls.length = 0;
+    return { rec, ...s };
+  };
+  for (const cursor of ["not json", "{}", "[1,2]", "[]", '["a"]', '["a","b","c"]', "null", '"x"']) {
+    it(`verbs.list refuses the cursor ${JSON.stringify(cursor)} as a malformed cursor`, () => {
+      const { rec, verbs } = fresh();
+      assert.throws(() => verbs.list(undefined, cursor), {
+        name: "TypeError",
+        message: "@restact/store-sql: malformed cursor",
+      });
+      assert.equal(rec.calls.length, 0, "no statement was sent");
+    });
+  }
+  for (const bad of BAD_TEXT) {
+    it(`verbs.list refuses a well-formed cursor holding ${JSON.stringify(bad)}`, () => {
+      for (const c of [JSON.stringify([bad, "/p"]), JSON.stringify(["n", bad])]) {
+        const { rec, verbs } = fresh();
+        assert.throws(() => verbs.list(undefined, c), TypeError);
+        assert.equal(rec.calls.length, 0, "no statement was sent");
+      }
+    });
+    it(`objects.children refuses a cursor holding ${JSON.stringify(bad)}`, () => {
+      const { rec, objects } = fresh();
+      assert.throws(() => objects.children?.("/x", bad), TypeError);
+      assert.equal(rec.calls.length, 0, "no statement was sent");
+    });
+  }
+});
+
+describe("an object path must start with a slash", () => {
+  for (const path of ["abc", "", "a/b"]) {
+    it(`${JSON.stringify(path)} is a TypeError on every object operation, and no statement runs`, () => {
+      const db = freshDb();
+      const rec = recorder(db);
+      const { objects } = sqlStore(rec.driver, sqliteDialect);
+      rec.calls.length = 0;
+      const ops: [string, () => unknown][] = [
+        ["putObject", () => objects.putObject?.(path, obj(), null)],
+        ["getObject", () => objects.getObject(path)],
+        ["getAccess", () => objects.getAccess?.(path)],
+        ["deleteObject", () => objects.deleteObject?.(path, "v")],
+        ["children", () => objects.children?.(path)],
+      ];
+      for (const [what, op] of ops) assert.throws(op, TypeError, what);
+      assert.equal(rec.calls.length, 0, "no statement was sent");
+    });
+  }
+  it("the root path '/' still answers children (the existing tests and the core use it)", () => {
+    const { objects } = sqliteStore(freshDb());
+    assert.deepEqual(objects.children?.("/"), { items: [] });
   });
 });

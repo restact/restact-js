@@ -96,6 +96,12 @@ export function sqlStore(
     const verify = (rows: Row[]) => {
       const m = Object.fromEntries(rows.map((r) => [r.key, whole(r.value)]));
       if (!(m.compat !== undefined && m.schema !== undefined && m.compat <= 1 && 1 <= m.schema)) {
+        if (Number.isInteger(m.compat) && m.compat > 1 && Number.isInteger(m.schema)) {
+          throw new Error(
+            `@restact/store-sql: the tables under prefix ${prefix} need schema ${m.compat} or newer ` +
+              "and this build is schema 1; upgrade @restact/store-sql",
+          );
+        }
         throw schemaError();
       }
     };
@@ -125,6 +131,19 @@ export function sqlStore(
           return f();
         });
 
+  // An object path is checked like any key, and must also start with "/", which the core always sends.
+  const objPath = (p: string) => {
+    key(p, "path");
+    if (!p.startsWith("/")) throw new TypeError('@restact/store-sql: path must start with "/"');
+    return p;
+  };
+  // The access fields every object and verb row shares.
+  const access = (r: Row): Access => ({
+    owner: owner(r.owner),
+    ...(r.policy == null ? {} : { policy: json(r.policy) as Access["policy"] }),
+    version: r.version as string,
+  });
+
   const syncFlag = driver.sync ? { sync: true as const } : {};
   const page = <T>(rows: Row[], item: (r: Row) => T, cursor: (r: Row) => string): Page<T> => {
     const items = rows.slice(0, pageSize);
@@ -139,7 +158,7 @@ export function sqlStore(
     consistency: "conditional",
     atomicConditional: true,
     getObject: (path) => {
-      key(path, "path");
+      objPath(path);
       return ready(() =>
         then(
           all(`SELECT owner, policy, members, version FROM ${objs} WHERE ns = ? AND path = ?`, [
@@ -147,31 +166,21 @@ export function sqlStore(
             path,
           ]),
           ([r]): Stored | undefined =>
-            r && {
-              owner: owner(r.owner),
-              ...(r.policy == null ? {} : { policy: json(r.policy) as Access["policy"] }),
-              members: json(r.members) as Stored["members"],
-              version: r.version as string,
-            },
+            r && { ...access(r), members: json(r.members) as Stored["members"] },
         ),
       );
     },
     getAccess: (path) => {
-      key(path, "path");
+      objPath(path);
       return ready(() =>
         then(
           all(`SELECT owner, policy, version FROM ${objs} WHERE ns = ? AND path = ?`, [ns, path]),
-          ([r]): Access | undefined =>
-            r && {
-              owner: owner(r.owner),
-              ...(r.policy == null ? {} : { policy: json(r.policy) as Access["policy"] }),
-              version: r.version as string,
-            },
+          ([r]): Access | undefined => r && access(r),
         ),
       );
     },
     putObject: (path, next, ifVersion) => {
-      key(path, "path");
+      objPath(path);
       if (next.owner !== null) key(next.owner, "owner");
       const version = crypto.randomUUID();
       const t = now();
@@ -195,7 +204,7 @@ export function sqlStore(
       );
     },
     deleteObject: (path, ifVersion) => {
-      key(path, "path");
+      objPath(path);
       return ready(() =>
         wrote(`DELETE FROM ${objs} WHERE ns = ? AND path = ? AND version = ?`, [
           ns,
@@ -206,7 +215,8 @@ export function sqlStore(
     },
     // The cursor is the last leaf returned: a keyset position, never an offset.
     children: (path, cursor) => {
-      key(path, "path");
+      objPath(path);
+      if (cursor !== undefined) key(cursor, "cursor");
       const after = cursor === undefined ? "" : "AND leaf > ? ";
       return ready(() =>
         then(
@@ -229,9 +239,7 @@ export function sqlStore(
     pattern: r.pattern as string,
     name: r.name as string,
     declarations: json(r.declarations) as VerbHeader["declarations"],
-    owner: owner(r.owner),
-    ...(r.policy == null ? {} : { policy: json(r.policy) as Access["policy"] }),
-    version: r.version as string,
+    ...access(r),
   });
 
   const verbStore: VerbStore = {
@@ -242,10 +250,15 @@ export function sqlStore(
       if (verb !== undefined) key(verb, "name");
       let pos: unknown[] = [];
       if (cursor !== undefined) {
-        pos = JSON.parse(cursor);
+        try {
+          pos = JSON.parse(cursor);
+        } catch {
+          pos = [];
+        }
         if (!Array.isArray(pos) || pos.length !== 2 || pos.some((p) => typeof p !== "string")) {
           throw new TypeError("@restact/store-sql: malformed cursor");
         }
+        for (const p of pos) key(p as string, "cursor");
       }
       return ready(() =>
         then(
@@ -393,16 +406,17 @@ export function sqlStore(
       const parts: Uint8Array[] = [];
       for (let at = 0; at < len; at += CHUNK)
         parts.push(new Uint8Array(data.subarray(at, Math.min(at + CHUNK, len))));
-      const drop = (gen: string) =>
-        driver.run(fix(`DELETE FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ?`), [ns, k, gen]);
-      // A loser spares its generation if a head names it, so a driver that under-reports the swap loses no chunks.
-      const dropOwn = () =>
+      // A loser's delete (`guard`) spares its generation if a head names it, so a driver that under-reports the
+      // swap loses no chunks.
+      const drop = (gen: string, guard = false) =>
         driver.run(
           fix(
-            `DELETE FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ? AND NOT EXISTS ` +
-              `(SELECT 1 FROM ${arts} WHERE ns = ? AND key = ? AND gen = ?)`,
+            `DELETE FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ?` +
+              (guard
+                ? ` AND NOT EXISTS (SELECT 1 FROM ${arts} WHERE ns = ? AND key = ? AND gen = ?)`
+                : ""),
           ),
-          [ns, k, g1, ns, k, g1],
+          guard ? [ns, k, gen, ns, k, gen] : [ns, k, gen],
         );
       return ready(() =>
         then(all(`SELECT gen FROM ${arts} WHERE ns = ? AND key = ?`, [ns, k]), ([head]) => {
@@ -418,8 +432,9 @@ export function sqlStore(
                   [ns, k, g1, i, p, now()],
                 ),
                 (n) => {
-                  if (Number(n) !== 1)
-                    throw new Error("@restact/store-sql: an artifact chunk insert changed no row");
+                  if (Number(n) !== 1) {
+                    throw new Error(`@restact/store-sql: a chunk insert changed ${n} rows, not 1`);
+                  }
                 },
               ),
             ),
@@ -438,7 +453,8 @@ export function sqlStore(
                       [...row, ns, k, g0],
                     ),
                 // The winner removes the generation it replaced; a loser removes its own.
-                (won) => then(won ? (g0 === undefined ? 0 : drop(g0)) : dropOwn(), () => undefined),
+                (won) =>
+                  then(won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true), () => undefined),
               );
             },
           );

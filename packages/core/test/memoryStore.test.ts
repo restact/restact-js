@@ -20,8 +20,9 @@ function pagedObjects(inner: ObjectStore, offset = false): ObjectStore {
         : all.filter((k) => cursor === undefined || k > cursor);
       const items = rest.slice(0, 1);
       const last = items[0];
-      const pos = (cursor === undefined ? 0 : Number(cursor)) + 1;
-      return rest.length > 1 && last ? { items, next: offset ? String(pos) : last } : { items };
+      return rest.length > 1 && last
+        ? { items, next: offset ? String(Number(cursor ?? 0) + 1) : last }
+        : { items };
     },
   };
 }

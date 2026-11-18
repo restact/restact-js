@@ -169,7 +169,8 @@ d1Store(db, opts?); d1Schema(opts?);
 - The schema check runs before the store's first statement: at construction over a `sync` driver (after
   `sqliteStore` has run the schema), and before the first call over an async driver, where only a passing check is
   kept. It throws unless `meta` allows this code, with an error that names the prefix and the exported schema. An
-  older build then refuses a newer table set, and a host that skipped its migration gets that error.
+  older build then refuses a newer table set with an error that names the `compat` it needs and says to upgrade the
+  package, and a host that skipped its migration gets the "not installed" error.
 - Missing tables reject. They are never read as an absent object, verb or artifact: the `meta` read fails on a table
   set that was never created, and the store turns no driver error into `undefined` or `false` other than `40001` on
   a Postgres write.
@@ -267,10 +268,12 @@ The store relies on the core for the authority decision and the version each wri
 grammar and the length caps, member names and the object size cap, cursors that never come from a client, and the
 hash check on artifacts. The store makes no authorization decision.
 
-The store refuses on its own: U+0000 and lone surrogates in a path, pattern, name, owner or artifact key (it throws,
-and the core answers `503`) and in the namespace (`TypeError` at construction); a prefix outside `^[a-z_][a-z0-9_]*$` or
-over 32 bytes; a namespace over 255 UTF-8 bytes; a page size outside 1 to 10000; and a table set whose schema this code
-cannot use.
+The store refuses on its own: U+0000 and lone surrogates in a path, pattern, name, owner, artifact key or cursor (it
+throws, and the core answers `503`) and in the namespace (`TypeError` at construction); an object path without a
+leading slash; a `list` cursor that is not in the form the store issues (`TypeError`); a prefix outside
+`^[a-z_][a-z0-9_]*$` or over 32 bytes; a namespace over 255 UTF-8 bytes; a page size outside 1 to 10000; and a table
+set whose schema this code cannot use. Refused text throws at the call on a sync or an async driver alike. The
+schema refusal throws at construction over a sync driver and rejects the call over an async one.
 
 SQL text is built only from the checked prefix, the dialect's fixed strings and the store's own fixed text. Every
 value is a bound parameter: keys, the namespace, cursor contents, JSON text, code and chunk bytes, versions,

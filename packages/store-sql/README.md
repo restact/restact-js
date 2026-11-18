@@ -1,9 +1,9 @@
 # @restact/store-sql
 
-An `ObjectStore` and a `VerbStore` for `@restact/core` that keep their data in a SQL database. This release has the
-SQLite backend, and Postgres and Cloudflare D1 backends ship in this release too. Every operation is one autocommit
-statement, and a conditional write wins or loses by the number of
-rows it changed.
+An `ObjectStore`, a `VerbStore` and an `ArtifactStore` for `@restact/core` that keep their data in a SQL database.
+This release has the SQLite backend, and Postgres and Cloudflare D1 backends ship in this release too. Every object
+and verb operation is one autocommit statement, and a conditional write wins or loses by the number of rows it
+changed.
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
@@ -11,23 +11,28 @@ import { createCore } from "@restact/core";
 import { sqliteStore } from "@restact/store-sql/sqlite";
 
 // `runner` and `principal` as in the root README.
-const { objects, verbs } = sqliteStore(new DatabaseSync("restact.db"));
+const { objects, verbs, artifacts } = sqliteStore(new DatabaseSync("restact.db"));
 const core = createCore({
   basePath: "/restact",
   runner,
   objects,
   verbs,
+  artifacts,
   principal,
   etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one database
 });
 ```
 
-`sqliteStore` creates its tables when it is called. It accepts anything with `prepare(sql).all(...params)` and
-`prepare(sql).run(...params)`, such as `node:sqlite`, `better-sqlite3` or `bun:sqlite`, and imports none of them.
-A database opened with `readBigInts` works.
+Set `etagKey`. Without it the core makes a new key on each start, so entity tags change on restart and differ
+across instances.
 
-Artifacts are not in this package yet. Pass `createCore` an `artifacts` store from elsewhere if you need one;
-the schema already holds the tables the artifact store will use.
+`sqliteStore` creates its tables when it is called. It accepts anything with `prepare(sql).all(...params)` and
+`prepare(sql).run(...params)` and imports none of them. Only `node:sqlite` is tested; `better-sqlite3` and
+`bun:sqlite` fit that shape. A database opened with `readBigInts` works. `node:sqlite` prints an experimental
+warning on Node 22. For more than one process on one file, use WAL and a busy timeout. One file serves one machine.
+
+Artifacts are stored in chunks of 1 MiB and are never evicted. A `put` that stops part-way can leave unreferenced
+chunk rows, which stay until a sweep removes them; the sweep is planned.
 
 ## Options
 
@@ -59,7 +64,7 @@ const driver: Driver = {
   all: (sql, params) => rowsOf(sql, params), // rows as objects
   run: (sql, params) => rowsChangedBy(sql, params), // the count of rows the statement changed
 };
-const { objects, verbs } = sqlStore(driver, sqliteDialect);
+const { objects, verbs, artifacts } = sqlStore(driver, sqliteDialect);
 ```
 
 A `Dialect` supplies the parameter placeholder (`?` or `$1`), the binary column type and the key text type.
@@ -75,17 +80,17 @@ throws, or rejects over an async driver, unless the tables are installed:
 
 ## What the store declares
 
-Both stores declare `atomicConditional: true`, and the object store declares `consistency: "conditional"`. They
-declare `sync: true` over a synchronous driver. One statement per write rules out `atomic-invocation`. See
-[ADR 0016](../../docs/decisions/0016-sql-store.md).
+The object and verb stores declare `atomicConditional: true`, and the object store declares
+`consistency: "conditional"`. All three declare `sync: true` over a synchronous driver. One statement per write
+rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-store.md).
 
 ## Key lengths
 
-At its default `maxPathBytes` the core sends object keys of at most 1025 bytes, patterns of at most 1024 bytes and verb
-names of at most 256 bytes. SQLite has no index entry limit a key of that size reaches. A SQLite value, such as
+At its default `maxPathBytes` the core sends object keys of at most 1025 bytes, patterns of at most 1024 bytes and
+verb names of at most 256 bytes. SQLite has no index entry limit a key of that size reaches. A SQLite value, such as
 members or a verb's code, is bounded by its maximum string or BLOB length, 1,000,000,000 bytes by default. The store
-refuses a path,
-pattern, name or owner holding U+0000 or a lone surrogate with a `TypeError`, before any statement.
+refuses a path, pattern, name, owner or artifact key holding U+0000 or a lone surrogate with a `TypeError`, before any
+statement.
 
 ## Scope
 
@@ -100,7 +105,7 @@ pattern, name or owner holding U+0000 or a lone surrogate with a `TypeError`, be
 ### Waiting on other work
 
 - `query` ([#111](https://github.com/stackumi/restact-js/issues/111)).
-- An artifact store and its prune helper ([#27](https://github.com/stackumi/restact-js/issues/27)).
+- The artifact prune helper and the sweep of orphan chunks ([#27](https://github.com/stackumi/restact-js/issues/27)).
 - Publishing to npm, which is blocked on stackumi/restactd#476.
 
 ### Not planned

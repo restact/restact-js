@@ -1,5 +1,6 @@
 import type {
   Access,
+  ArtifactStore,
   MaybePromise,
   ObjectStore,
   Page,
@@ -22,6 +23,7 @@ export type StoreOptions = {
   pageSize?: number;
   now?: () => number; // integer milliseconds; tests inject it
 };
+const CHUNK = 1_048_576;
 type Row = Record<string, unknown>;
 
 // The one sync-or-async helper: the same definition runs over a sync driver and an async one.
@@ -50,16 +52,18 @@ export function sqlStore(
   driver: Driver,
   dialect: Dialect,
   opts: StoreOptions = {},
-): { objects: ObjectStore; verbs: VerbStore } {
+): { objects: ObjectStore; verbs: VerbStore; artifacts: ArtifactStore } {
   const prefix = prefixOf(opts.prefix);
   const ns = namespaceOf(opts.namespace);
   const pageSize = pageSizeOf(opts.pageSize);
   const now = opts.now ?? Date.now;
-  const [meta, objs, verbs] = ["meta", "objects", "verbs"].map((t) => `${prefix}${t}`) as [
-    string,
-    string,
-    string,
-  ];
+  const [meta, objs, verbs, arts, chunks] = [
+    "meta",
+    "objects",
+    "verbs",
+    "artifacts",
+    "artifact_chunks",
+  ].map((t) => `${prefix}${t}`) as [string, string, string, string, string];
 
   // Statements are written with "?" and numbered for the dialect here; no value is ever part of the text.
   const fix = (sql: string) => {
@@ -325,5 +329,101 @@ export function sqlStore(
     },
   };
 
-  return { objects, verbs: verbStore };
+  // Runs one step per item in order, each after the one before it finished.
+  const each = <T>(
+    items: T[],
+    f: (t: T, i: number) => MaybePromise<unknown>,
+    i = 0,
+  ): MaybePromise<void> =>
+    i === items.length ? undefined : then(f(items[i] as T, i), () => each(items, f, i + 1));
+
+  // One read of the head and its chunks: undefined when there is no head, "torn" when a concurrent put replaced
+  // the generation under the read.
+  const read = (k: string): MaybePromise<Uint8Array | undefined | "torn"> =>
+    then(
+      all(`SELECT gen, chunks, bytes_len FROM ${arts} WHERE ns = ? AND key = ?`, [ns, k]),
+      ([head]) => {
+        if (!head) return undefined;
+        const n = whole(head.chunks);
+        const len = whole(head.bytes_len);
+        return then(
+          n === 0
+            ? []
+            : all(`SELECT bytes FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ? ORDER BY i`, [
+                ns,
+                k,
+                head.gen,
+              ]),
+          (rows) => {
+            const parts = rows.map((r) => bytes(r.bytes));
+            if (parts.length !== n || parts.reduce((a, p) => a + p.length, 0) !== len)
+              return "torn";
+            const out = new Uint8Array(len);
+            let at = 0;
+            for (const p of parts) {
+              out.set(p, at);
+              at += p.length;
+            }
+            return out;
+          },
+        );
+      },
+    );
+
+  // shortcut: a put that stops part-way leaves chunk rows no head points to; they stay until a sweep removes them
+  // (ADR 0016 extension path).
+  const artifacts: ArtifactStore = {
+    ...syncFlag,
+    get: (k) => {
+      key(k, "artifact key");
+      return ready(() =>
+        then(read(k), (r) =>
+          r === "torn" ? then(read(k), (r2) => (r2 === "torn" ? undefined : r2)) : r,
+        ),
+      );
+    },
+    put: (k, data) => {
+      key(k, "artifact key");
+      const g1 = crypto.randomUUID();
+      const parts: Uint8Array[] = [];
+      for (let at = 0; at < data.length; at += CHUNK) parts.push(data.slice(at, at + CHUNK));
+      const drop = (gen: string) =>
+        driver.run(fix(`DELETE FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ?`), [ns, k, gen]);
+      return ready(() =>
+        then(all(`SELECT gen FROM ${arts} WHERE ns = ? AND key = ?`, [ns, k]), ([head]) => {
+          const g0 = head ? (head.gen as string) : undefined;
+          return then(
+            each(parts, (p, i) =>
+              driver.run(
+                fix(
+                  `INSERT INTO ${chunks} (ns, key, gen, i, bytes, put_at) VALUES (?, ?, ?, ?, ?, ?)`,
+                ),
+                [ns, k, g1, i, p, now()],
+              ),
+            ),
+            () => {
+              const row = [g1, parts.length, data.length, now()];
+              return then(
+                g0 === undefined
+                  ? wrote(
+                      `INSERT INTO ${arts} (gen, chunks, bytes_len, put_at, ns, key) VALUES (?, ?, ?, ?, ?, ?) ` +
+                        "ON CONFLICT DO NOTHING",
+                      [...row, ns, k],
+                    )
+                  : wrote(
+                      `UPDATE ${arts} SET gen = ?, chunks = ?, bytes_len = ?, put_at = ? ` +
+                        "WHERE ns = ? AND key = ? AND gen = ?",
+                      [...row, ns, k, g0],
+                    ),
+                // The winner removes the generation it replaced; a loser removes its own.
+                (won) => (won ? (g0 === undefined ? undefined : drop(g0)) : drop(g1)),
+              );
+            },
+          );
+        }),
+      ) as MaybePromise<void>;
+    },
+  };
+
+  return { objects, verbs: verbStore, artifacts };
 }

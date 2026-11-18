@@ -9,6 +9,9 @@ import { type Call, driverFor, freshDb, recorder } from "./helpers.ts";
 
 const CHUNK = 1048576;
 const MiB = CHUNK;
+const NEWER =
+  `@restact/store-sql: the tables under prefix restact_ need schema 2 ` +
+  `or newer and this build is schema 1; upgrade @restact/store-sql`;
 const MSG = `@restact/store-sql: schema 1 is not installed under prefix restact_; run the exported schema`;
 
 // xorshift32 words: no two chunks are alike, so a repeated, swapped or truncated chunk changes the bytes.
@@ -606,8 +609,8 @@ describe("the schema check covers artifacts", () => {
     setMeta(db, "compat", 2);
     const a = arts(driverFor(db, "async"));
     assert.ok(a, "the store has artifacts");
-    await assert.rejects(async () => a.get("k"), { message: MSG });
-    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: MSG });
+    await assert.rejects(async () => a.get("k"), { message: NEWER });
+    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: NEWER });
     assert.equal(db.prepare("SELECT count(*) AS n FROM restact_artifacts").get()?.n, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM restact_artifact_chunks").get()?.n, 0);
   });
@@ -755,7 +758,7 @@ describe("a chunk insert must report exactly one row changed", () => {
           const a = arts(w.driver);
           w.log.length = 0;
           await assert.rejects(async () => a.put("k", fill(97, 2 * MiB + 5)));
-          assert.ok(w.inserts() >= target + 1, "the wrapped insert ran");
+          assert.equal(w.inserts(), target + 1, "no chunk insert is issued after the failing one");
           assert.ok(!w.log.includes("swap"), "the head swap was never issued");
           const got = await arts(driverFor(db)).get("k");
           if (seeded) assert.ok(same(got, old), "the old bytes still read whole");

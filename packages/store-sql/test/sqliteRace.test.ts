@@ -50,7 +50,7 @@ function racer(file: string, id: number, kind: "objects" | "verbs", flags: Int32
 
 for (const kind of ["objects", "verbs"] as const) {
   describe(`two connections race on one file: ${kind}`, () => {
-    it(`each of ${N} creates and each of ${N} replacements has exactly one winner, and its write is the stored one`, async () => {
+    it(`each of ${N} creates and ${N} replacements has one winner, whose write is stored`, async () => {
       const file = join(dir, `${kind}.db`);
       const db = new DatabaseSync(file, { timeout: 5000 });
       db.exec("PRAGMA journal_mode=WAL");

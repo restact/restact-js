@@ -523,7 +523,7 @@ describe("put_at", () => {
 });
 
 describe("namespaces", () => {
-  it("one key put under two namespaces reads back per namespace, and a replace deletes only its own chunks", async () => {
+  it("one key under two namespaces reads back per namespace; a replace deletes only its own chunks", async () => {
     const db = freshDb();
     const a = arts(driverFor(db), { namespace: "a" });
     const b = arts(driverFor(db), { namespace: "b" });
@@ -678,7 +678,7 @@ describe("chunks are read in order of i", () => {
 
 describe("a driver that misreports the swap", () => {
   for (const seeded of [false, true]) {
-    it(`${seeded ? "an existing head" : "no head"}: the swap changes a row but reports 0, and the head's chunks survive`, async () => {
+    it(`${seeded ? "an existing head" : "no head"}: swap lands but reports 0 rows, head chunks survive`, async () => {
       const db = freshDb();
       if (seeded) await arts(driverFor(db)).put("k", fill(92, 10));
       const real = driverFor(db);
@@ -715,5 +715,75 @@ describe("put resolves to nothing", () => {
     const a = arts(driverFor(freshDb(), "async"));
     assert.equal(await a.put("k", fill(94, 10)), undefined, "first put");
     assert.equal(await a.put("k", fill(95, MiB + 1)), undefined, "a replace");
+  });
+});
+
+describe("a chunk insert must report exactly one row changed", () => {
+  // The wrapper runs the insert for real (the row is stored) and reports 0: a driver that lies, so the reported count
+  // is what the store must act on.
+  const wrap = (db: DatabaseSync, kind: "sync" | "async", target: number) => {
+    const real = driverFor(db);
+    let inserts = 0;
+    const log: string[] = [];
+    const run = (sql: string, p: readonly unknown[]) => {
+      const n = real.run(sql, p) as number;
+      log.push(kindOf(sql));
+      if (kindOf(sql) !== "chunkInsert") return n;
+      return inserts++ === target ? 0 : n;
+    };
+    const driver: Driver =
+      kind === "sync"
+        ? { ...real, run }
+        : {
+            all: (s, p) => Promise.resolve(real.all(s, p)),
+            run: (s, p) => Promise.resolve(run(s, p)),
+          };
+    return { driver, log, inserts: () => inserts };
+  };
+  for (const kind of ["sync", "async"] as const) {
+    for (const [which, target] of [
+      ["first", 0],
+      ["middle", 1],
+      ["last", 2],
+    ] as const) {
+      for (const seeded of [false, true]) {
+        it(`${kind}, ${which} of 3 chunks reports 0, ${seeded ? "old bytes" : "no artifact"}: no swap`, async () => {
+          const db = freshDb();
+          const old = fill(96, 20);
+          if (seeded) await arts(driverFor(db)).put("k", old);
+          const w = wrap(db, kind, target);
+          const a = arts(w.driver);
+          w.log.length = 0;
+          await assert.rejects(async () => a.put("k", fill(97, 2 * MiB + 5)));
+          assert.ok(w.inserts() >= target + 1, "the wrapped insert ran");
+          assert.ok(!w.log.includes("swap"), "the head swap was never issued");
+          const got = await arts(driverFor(db)).get("k");
+          if (seeded) assert.ok(same(got, old), "the old bytes still read whole");
+          else assert.equal(got, undefined);
+        });
+      }
+    }
+  }
+  it("a bigint 1n from the driver is one row", async () => {
+    const db = freshDb();
+    let inserts = 0;
+    const like: SqliteLike = {
+      prepare(sql) {
+        const st = db.prepare(sql);
+        return {
+          all: (...p) => st.all(...(p as never[])),
+          run: (...p) => {
+            const r = st.run(...(p as never[]));
+            if (kindOf(sql) === "chunkInsert") inserts++;
+            return { changes: BigInt(r.changes) };
+          },
+        };
+      },
+    };
+    const a = sqliteStore(like).artifacts;
+    const nu = fill(98, 2 * MiB + 5);
+    await a.put("k", nu);
+    assert.equal(inserts, 3, "the chunk inserts went through the wrapper");
+    assert.ok(same(await a.get("k"), nu));
   });
 });

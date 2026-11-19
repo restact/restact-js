@@ -17,6 +17,7 @@ export type Driver = {
   all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>;
   run(sql: string, params: readonly unknown[]): MaybePromise<number>; // rows changed
   lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
+  chunksPerRead?: number; // `get` reads this many chunk rows per query (D1 cannot return 32 MiB in one)
 };
 export type StoreOptions = {
   prefix?: string;
@@ -366,6 +367,22 @@ export function sqlStore(
   ): MaybePromise<void> =>
     i === items.length ? undefined : then(f(items[i] as T, i), () => each(items, f, i + 1));
 
+  // The chunk rows of one generation, in order. With `chunksPerRead` they come in groups by a range on `i`; a
+  // short group is returned short, and `read` reports it as torn.
+  const chunkRows = (k: string, gen: unknown, n: number): MaybePromise<Row[]> => {
+    if (n === 0) return [];
+    const base = `SELECT bytes FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ?`;
+    const per = driver.chunksPerRead;
+    if (!per) return all(`${base} ORDER BY i`, [ns, k, gen]);
+    const step = (from: number, acc: Row[]): MaybePromise<Row[]> => {
+      const to = Math.min(from + per, n);
+      return then(all(`${base} AND i >= ? AND i < ? ORDER BY i`, [ns, k, gen, from, to]), (rows) =>
+        rows.length < to - from || to === n ? [...acc, ...rows] : step(to, [...acc, ...rows]),
+      );
+    };
+    return step(0, []);
+  };
+
   // One read of the head and its chunks: undefined when there is no head, "torn" when a concurrent put replaced
   // the generation under the read.
   const read = (k: string): MaybePromise<Uint8Array | undefined | "torn"> =>
@@ -375,30 +392,18 @@ export function sqlStore(
         if (!head) return undefined;
         const n = whole(head.chunks);
         const len = whole(head.bytes_len);
-        return then(
-          n === 0
-            ? []
-            : all(`SELECT bytes FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ? ORDER BY i`, [
-                ns,
-                k,
-                head.gen,
-              ]),
-          (rows) => {
-            // A Uint8Array row is copied once, into `out`; other shapes go through `bytes`.
-            const parts = rows.map((r) =>
-              r.bytes instanceof Uint8Array ? r.bytes : bytes(r.bytes),
-            );
-            if (parts.length !== n || parts.reduce((a, p) => a + p.length, 0) !== len)
-              return "torn";
-            const out = new Uint8Array(len);
-            let at = 0;
-            for (const p of parts) {
-              out.set(p, at);
-              at += p.length;
-            }
-            return out;
-          },
-        );
+        return then(chunkRows(k, head.gen, n), (rows) => {
+          // A Uint8Array row is copied once, into `out`; other shapes go through `bytes`.
+          const parts = rows.map((r) => (r.bytes instanceof Uint8Array ? r.bytes : bytes(r.bytes)));
+          if (parts.length !== n || parts.reduce((a, p) => a + p.length, 0) !== len) return "torn";
+          const out = new Uint8Array(len);
+          let at = 0;
+          for (const p of parts) {
+            out.set(p, at);
+            at += p.length;
+          }
+          return out;
+        });
       },
     );
 

@@ -41,6 +41,7 @@ type Driver = {
   all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>; // reads
   run(sql: string, params: readonly unknown[]): MaybePromise<number>; // writes and DDL: rows changed
   lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
+  chunksPerRead?: number; // `get` reads this many chunk rows per query; absent: all of them in one
 };
 type Dialect = {
   param(i: number): string; // 1-based placeholder: "?" or "$1"
@@ -64,7 +65,7 @@ d1Store(db, opts?); d1Schema(opts?);
   as in `@restact/hono`.
 - Backend arguments are typed by shape. No `node:sqlite`, `pg` or Cloudflare type is imported, so `better-sqlite3`
   and `bun:sqlite` fit `sqliteStore`, and `pg` or postgres.js fit `postgresStore` through a query function. The tests
-  cover `node:sqlite` and `pg` against a Postgres 17 server; the D1 change adds D1 under miniflare.
+  cover `node:sqlite` and `pg` against a Postgres 17 server, and D1 under miniflare.
 - D1 uses `sqliteDialect`. SQLite and Postgres share `ON CONFLICT DO NOTHING`, so the store writes every
   insert-if-absent once: an object or verb create, an artifact head where there was none, and the `meta` rows. The
   dialect has no hook for it. A dialect that needs another form adds an optional field ("Extension path").
@@ -73,6 +74,10 @@ d1Store(db, opts?); d1Schema(opts?);
 - `sqliteStore` runs each `schema` statement through `run` at construction (`IF NOT EXISTS` throughout). Postgres and
   D1 hosts run `postgresSchema()` or `d1Schema()` in their own migrations, because a production role often cannot
   run DDL.
+- `chunksPerRead` exists because a D1 read of many 1 MiB chunks in one query does not work (section 6). When a
+  driver sets it, `get` reads the chunk rows in groups of that many, by a range on the chunk index `i`, in order. A
+  group that returns fewer rows than asked for is the same torn read as a short single read. When it is absent, `get`
+  issues one `SELECT` for all the chunks. The D1 driver sets 1. SQLite and Postgres leave it unset.
 - The glue reads each backend's row count: `node:sqlite`'s `changes`, which is a `bigint` when the host opened the
   database with `readBigInts` (`1n` is a win), D1's `meta.changes`, and the Postgres `rowCount` (section 2).
 
@@ -196,7 +201,14 @@ d1Store(db, opts?); d1Schema(opts?);
 
 - An artifact is stored in chunks of at most 1 MiB (1,048,576 bytes) on every backend. A D1 row holds at most
   2,000,000 bytes and draft ADR 0015 allows artifacts up to 32 MiB, so one row per artifact cannot work there, and one
-  code path for all three is simpler than a D1 special case. The 32 MiB figure follows ADR 0015.
+  code path for all three is simpler than a D1 special case. The 32 MiB figure follows ADR 0015. 1 MiB is under
+  D1's documented 2,000,000-byte limit on a value or row, which miniflare does not enforce, so the limit is stated
+  as documented and not measured.
+- D1 returns a BLOB as a plain array of numbers, and the D1 driver converts every byte value to a `Uint8Array`
+  (a verb's `code` and each chunk). Through miniflare, one `SELECT` of 32 chunks of 1 MiB kills the local runtime,
+  and reading costs about 0.3 s per MiB whatever the group size. The D1 driver therefore reads one chunk per query
+  (`chunksPerRead: 1`): a 32 MiB `get` is 33 queries, the head and 32 chunks. A `put` is one query per MiB plus the
+  head statements.
 - `put(key, bytes)` moves the head row by compare-and-swap on its generation. Each step is one statement, and the
   chunk inserts are one statement per chunk:
   1. Read the head's generation `g0`, if the key has a head.
@@ -257,8 +269,9 @@ each backend's ceiling for a host that raises it.
   runs. On SQLite, two worker threads, each with its own connection to one file in WAL mode, race creates and
   replacements on the same keys. On Postgres, the cases run against a real server (Postgres 17) through a pool of
   eight connections, in CI as a service container. The Postgres tests run the three contract suites at the default
-  page size and at a page size of 1, the races over separate connections, and the index limit. Miniflare runs one D1
-  statement at a time, so the D1 tests can claim only that each conditional write is one statement.
+  page size and at a page size of 1, the races over separate connections, and the index limit. The D1 tests run
+  the three contract suites against miniflare, not real D1. Miniflare runs one D1 statement at a time, so the D1
+  race tests show single-statement atomicity only.
 - A driver that pauses between statements interleaves two artifact puts of one key, and `get` returns one of the two
   values.
 - Unit tests over a recording driver pin that no statement uses `LIKE`, that `list` never selects `code` and
@@ -323,7 +336,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   here.
 - Deno and Bun: the package loads, `postgresStore` takes any query function, and `bun:sqlite` fits `sqliteStore` by
   shape. Neither is tested.
-- Tested: `node:sqlite` and `pg` on Node. D1 is tested when its backend is added (#102).
+- Tested: `node:sqlite` and `pg` on Node, and D1 through miniflare on Node, not on real D1 or workerd.
 
 ## Alternatives considered
 
@@ -367,16 +380,16 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   store.
 - A read replica breaks `consistency: "conditional"`. The Postgres query function points at the primary, and a D1
   host passes the binding itself, not a `withSession()` session.
-- D1's limits, from Cloudflare's D1 limits page read on 2026-11-17, which the D1 change checks: a row holds at most
+- D1's limits, from Cloudflare's D1 limits page read on 2026-11-17: a row holds at most
   2,000,000 bytes, a result at most 50 MB, a Worker invocation makes at most 50 queries on the Free plan and 1,000 on
-  the Paid plan, and a database holds at most 500 MB on Free and 10 GB on Paid.
+  the Paid plan, and a database holds at most 500 MB on Free and 10 GB on Paid. Artifacts cost one query per MiB to
+  write and to read, so they count against the query limit.
 - On D1 the row limit bounds an object and a verb's code. At the default `maxObjectBytes` of 1 MiB both fit; a host
   that raises it toward 2 MB gets `503` for the larger ones. A wasm component is a verb's `code`, so #27's size
   options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR 0015.
 - A `get` costs two queries, the head and then all its chunks in one `SELECT`; a concurrent put that forces the
-  re-read makes it four. A `put` costs one query per MiB plus three. The chunk read of a large artifact is one result.
-  D1 limits a result to 50 MB and can return a BLOB as an array of numbers, so the D1 change measures whether a large
-  artifact fits or reads the chunks in groups (#102).
+  re-read makes it four. A `put` costs one query per MiB plus three. On D1 a `get` costs the head plus one query per
+  chunk (section 6).
 - Artifacts are never evicted. The tables grow with every re-pin until a prune helper exists, and on D1 the database
   size limit bounds them.
 - A put that stops part-way leaves orphan chunks: its own generation when it stops before the swap, or after a lost

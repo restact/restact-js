@@ -1,9 +1,9 @@
 # @restact/store-sql
 
 An `ObjectStore`, a `VerbStore` and an `ArtifactStore` for `@restact/core` that keep their data in a SQL database.
-The package has the shared store, the SQLite backend and the Postgres backend. The Cloudflare D1 backend is the
-next addition in this release. Every object and verb operation is one autocommit statement, and a conditional write wins
-or loses by the number of rows it changed.
+The package has the shared store, the SQLite backend, the Postgres backend and the Cloudflare D1 backend. Every
+object and verb operation is one autocommit statement, and a conditional write wins or loses by the number of rows
+it changed.
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
@@ -85,6 +85,39 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
   `<prefix>artifact_chunks`.
 - Tested with `pg` on Postgres 17.
 
+## Cloudflare D1
+
+Run the schema as a migration, then pass the database binding to `d1Store`:
+
+```ts
+import { createCore } from "@restact/core";
+import { d1Schema, d1Store } from "@restact/store-sql/d1";
+
+// Once, in a migration:
+for (const sql of d1Schema()) await env.DB.prepare(sql).run();
+
+// Per request or per isolate:
+const { objects, verbs, artifacts } = d1Store(env.DB);
+// `runner`, `principal` and `etagKey` as in the SQLite example.
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  objects,
+  verbs,
+  artifacts,
+  principal,
+  etagKey,
+});
+```
+
+- Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
+  `consistency: "conditional"`.
+- D1 documents a 2,000,000-byte limit on a value or row. It bounds an object's data and a verb's code. Artifacts are
+  stored in 1 MiB chunks, which fit.
+- Artifacts cost one query per MiB to write and one per MiB to read. D1 limits a Worker invocation to 50 queries on
+  the free plan and 1,000 on the paid plan, so a large artifact uses a large share of that.
+- The tests run against miniflare, not real D1.
+
 ## Options
 
 ```ts
@@ -108,7 +141,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 `sqlStore(driver, dialect, options)` is the shared store. A driver is two functions, and it is synchronous when it
 sets `sync: true`. It may add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
 makes that write count as 0 rows changed (a lost race), and any other answer lets the error propagate. Other
-statements never consult it.
+statements never consult it. It may also set `chunksPerRead`, the number of artifact chunk rows `get` reads per
+query. Left out, `get` reads all the chunks in one query. The D1 driver sets it to 1.
 
 ```ts
 import { sqlStore, sqliteDialect, type Driver } from "@restact/store-sql";

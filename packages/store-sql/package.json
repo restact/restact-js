@@ -31,6 +31,10 @@
       "types": "./dist/sqlite.d.ts",
       "default": "./dist/sqlite.js"
     },
+    "./d1": {
+      "types": "./dist/d1.d.ts",
+      "default": "./dist/d1.js"
+    },
     "./postgres": {
       "types": "./dist/postgres.d.ts",
       "default": "./dist/postgres.js"

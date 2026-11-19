@@ -195,7 +195,8 @@ misses. The record moves on its next invocation (H10; see ruling B):
   smaller of that and the tree's remaining time for a composed child.
 - It writes `artifactSha256` and `runnerPin` from the envelope through `put`, conditional on the version it resolved,
   with `replaced`, so owner, policy, code and declarations stay as they were. A lost race is not retried: compiles
-  are deterministic, so the winner wrote the same values.
+  are deterministic, so the winner wrote the same values. Any other failed write is ignored the same way: the run
+  uses the envelope's hash and the record re-pins on the next call.
 - It puts the artifact and runs with the envelope's hash, which came from the paired compiler (H2, H3).
 - On a read-only VerbStore nothing can be written, and the verb answers `500` (`internal`) with a detail that it was
   compiled for another runner, until whoever deploys out of band redeploys it.

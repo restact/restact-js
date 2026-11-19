@@ -89,8 +89,9 @@ async function artifactOf(
 ): Promise<{ art: Uint8Array; sha: string } | Response> {
   const { driver, artifacts } = ctx.wasm;
   const stale = rec.runnerPin !== driver.pin;
-  const put = ctx.verbs.put;
-  if (stale && !put)
+  // A store served read-only has nothing to move the record with (ADR 0005). Its methods are called on the store, not
+  // detached, so a class-based store keeps its receiver.
+  if (stale && !ctx.verbsWritable)
     return problem(
       500,
       "internal",
@@ -116,10 +117,11 @@ async function artifactOf(
     try {
       await artifacts.put(key, out.value.artifact);
     } catch {}
-    // A lost race is not retried: compiles are deterministic, so the winner wrote the same values.
+    // Any failed write, a lost race included, is ignored and not retried: compiles are deterministic, so the run uses
+    // the envelope's hash and the record moves on a later call.
     if (stale)
       try {
-        await put?.(
+        await ctx.verbs.put?.(
           replaced(rec, { artifactSha256: out.value.artifactSha256, runnerPin: driver.pin }),
           rec.version,
         );

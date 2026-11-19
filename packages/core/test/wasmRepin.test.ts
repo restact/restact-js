@@ -2,10 +2,10 @@
 // The fake driver's pin is the one a test moves; the record keeps the pin it was deployed under.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { VerbStore } from "../src/index.ts";
+import { createCore, memoryStore, type VerbStore } from "../src/index.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
-import { deploy, ROUTE, stored } from "./deploy.helpers.ts";
-import { assertProblem } from "./helpers.ts";
+import { deploy, putPolicy, ROUTE, stored, VERB } from "./deploy.helpers.ts";
+import { assertProblem, BASE, fakeProvider, stubRunner } from "./helpers.ts";
 import {
   artifactKey,
   COMPONENT,
@@ -21,7 +21,8 @@ import {
 
 const NEW = "pin-fake-2";
 const bytes = (...n: number[]) => new Uint8Array(n);
-const send = (r: Rig, route = ROUTE) => r.call("POST", `/${route}`, { as: "alice", body: "hi" });
+const send = (r: Rig, route = ROUTE, as = "alice") =>
+  r.call("POST", `/${route}`, { as, body: "hi" });
 
 // Records every put the core makes to the verb store; `lose` makes each answer false (a lost race). A read-only store
 // has no put at all, decided when the rig wraps it.
@@ -30,6 +31,7 @@ function spyPuts(readOnly = false) {
     puts: [] as { ifVersion: string | null }[],
     results: [] as (string | false)[],
     lose: false,
+    throws: false,
     wrap: (inner: VerbStore): VerbStore => {
       const { put: real, ...rest } = inner;
       if (readOnly) return rest;
@@ -37,6 +39,7 @@ function spyPuts(readOnly = false) {
         ...rest,
         put: async (rec, ifVersion) => {
           s.puts.push({ ifVersion });
+          if (s.throws) throw new Error("store down");
           const r = s.lose ? false : await (real as NonNullable<VerbStore["put"]>)(rec, ifVersion);
           s.results.push(r);
           return r;
@@ -74,10 +77,17 @@ async function stale(lose = false) {
 describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", () => {
   it("recompiles, writes hash and pin through put at the resolved version, keeps the rest, then settles", async () => {
     const r = await stale();
+    r.store.mode = "plant"; // a stale record must not read the store: a planted artifact would show
     const [before] = await stored(r);
     r.wasm.next = () => envelope({ artifactSha256: ENV_SHA2, artifact: bytes(8, 8, 8) });
     const res = await send(r);
     assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(r.store.gets, [], "no artifact read for a stale record");
+    assert.deepEqual(
+      r.wasm.invokes[0]?.artifact,
+      bytes(8, 8, 8),
+      "the envelope's artifact, not a planted one",
+    );
     assert.deepEqual(r.wasm.compiles, [{ component: COMPONENT, recompile: true }]);
     assert.equal(r.sp.puts.length, 1, "one record write");
     assert.equal(
@@ -132,6 +142,48 @@ describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", ()
     const body = await assertProblem(await send(r), 500, "internal");
     assert.match(String(body.detail), /compiled for another runner/);
     assert.equal(r.wasm.invokes.length, 0);
+    assert.equal(r.wasm.compiles.length, 0);
+  });
+
+  it("a store with put but no atomic conditional writes is read-only: 500, no compile, no put", async () => {
+    const sp = spyPuts();
+    const r = wasmRig({ verbs: (i) => ({ ...sp.wrap(i), atomicConditional: false }) });
+    await putWasmRaw(r, ROUTE, {}, { runnerPin: "pin-old" });
+    const body = await assertProblem(await send(r), 500, "internal");
+    assert.match(String(body.detail), /compiled for another runner/);
+    assert.equal(r.wasm.compiles.length, 0);
+    assert.equal(sp.puts.length, 0);
+    assert.equal(r.wasm.invokes.length, 0);
+  });
+
+  it("a throwing put is ignored: 200 with the envelope's hash, the record unchanged", async () => {
+    const r = await stale();
+    const [before] = await stored(r);
+    r.sp.throws = true;
+    r.wasm.next = () => envelope({ artifactSha256: ENV_SHA2 });
+    const res = await send(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.sp.puts.length, 1);
+    assert.equal(r.wasm.invokes[0]?.opts.expectedSha256, ENV_SHA2);
+    assert.deepEqual((await stored(r))[0], before);
+  });
+
+  it("re-pins as another caller: the owner stays, and a caller refused by policy compiles and writes nothing", async () => {
+    const r = await stale();
+    await putPolicy(r, VERB, { execute: ["sub:bob"] });
+    r.sp.puts.length = 0;
+    r.wasm.next = () => envelope({ artifactSha256: ENV_SHA2 });
+    assert.equal((await send(r, ROUTE, "bob")).status, 200);
+    const [after] = await stored(r);
+    assert.equal(after?.owner, "alice");
+    assert.equal(after?.runnerPin, NEW);
+    const r2 = await stale();
+    await putPolicy(r2, VERB, { execute: ["owner"] });
+    r2.sp.puts.length = 0;
+    const res = await send(r2, ROUTE, "bob");
+    assert.equal(res.status, 403, await res.clone().text());
+    assert.equal(r2.wasm.compiles.length, 0);
+    assert.equal(r2.sp.puts.length, 0);
   });
 
   for (const code of ["disallowed-import", "trap"]) {
@@ -217,5 +269,72 @@ describe("re-pin: a composed child (ADR 0015 section 6)", () => {
       (seen[1] ?? 0) <= 450,
       `child deadline ${seen[1]} ms: 1000 left minus a 600 ms recompile`,
     );
+  });
+});
+
+describe("re-pin: a class-based VerbStore (methods keep their receiver)", () => {
+  class ClassStore {
+    atomicConditional = true;
+    puts = 0;
+    inner: VerbStore;
+    constructor(inner: VerbStore) {
+      this.inner = inner;
+    }
+    list(v?: string) {
+      return this.inner.list(v);
+    }
+    get(p: string, n: string) {
+      return this.inner.get(p, n);
+    }
+    put(rec: Parameters<NonNullable<VerbStore["put"]>>[0], ifV: string | null) {
+      this.puts++;
+      return (this.inner.put as NonNullable<VerbStore["put"]>)(rec, ifV);
+    }
+    delete(p: string, n: string, ifV: string) {
+      return (this.inner.delete as NonNullable<VerbStore["delete"]>)(p, n, ifV);
+    }
+  }
+  it("the record is written once and the next call compiles nothing", async () => {
+    const m = memoryStore();
+    const store = new ClassStore(m.verbs);
+    const w = fakeWasm(() => envelope({ artifactSha256: ENV_SHA2 }));
+    const runner = Object.assign(stubRunner(), { preempts: true, wasmVerbs: w });
+    const principal = fakeProvider(() => ({
+      principal: { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map() },
+    }));
+    const core = createCore({
+      basePath: BASE,
+      runner,
+      objects: m.objects,
+      verbs: store as unknown as VerbStore,
+      artifacts: m.artifacts,
+      principal,
+      etagKey: "k".repeat(32),
+    });
+    await m.verbs.put?.(
+      {
+        pattern: "a",
+        name: "v",
+        declarations: { kind: "action", imports: [] },
+        owner: "alice",
+        lang: "application/wasm",
+        code: COMPONENT,
+        artifactSha256: "ab".repeat(32),
+        runnerPin: "pin-old",
+      },
+      null,
+    );
+    for (let i = 0; i < 2; i++) {
+      const t = `${BASE}/v1/a:v`;
+      const res = await core.fetch(
+        new Request(`http://localhost${t}`, { method: "POST", body: "hi" }),
+        {},
+        t,
+      );
+      assert.equal(res.status, 200);
+    }
+    assert.equal(store.puts, 1);
+    assert.equal(w.compiles.length, 1);
+    assert.equal((await m.verbs.get("a", "v"))?.runnerPin, w.pin);
   });
 });

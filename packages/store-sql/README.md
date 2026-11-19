@@ -1,8 +1,8 @@
 # @restact/store-sql
 
 An `ObjectStore`, a `VerbStore` and an `ArtifactStore` for `@restact/core` that keep their data in a SQL database.
-The package has the shared store and the SQLite backend. The Postgres and Cloudflare D1 backends are the next
-additions in this release. Every object and verb operation is one autocommit statement, and a conditional write wins
+The package has the shared store, the SQLite backend and the Postgres backend. The Cloudflare D1 backend is the
+next addition in this release. Every object and verb operation is one autocommit statement, and a conditional write wins
 or loses by the number of rows it changed.
 
 ```ts
@@ -36,6 +36,55 @@ Artifacts are stored in chunks of 1 MiB and are never evicted. A `put` that stop
 chunk rows, which stay until a sweep removes them. The sweep is planned
 ([#173](https://github.com/stackumi/restact-js/issues/173)).
 
+## Postgres
+
+`postgresStore(query, opts)` from `@restact/store-sql/postgres` takes a query function, so the package imports no
+driver. The function takes the SQL and a parameter array (`$1` placeholders) and resolves to `{ rows, rowCount }`.
+
+```ts
+import pg from "pg";
+import { postgresSchema, postgresStore } from "@restact/store-sql/postgres";
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, statement_timeout: 10_000 });
+const { objects, verbs, artifacts } = postgresStore((sql, params) => pool.query(sql, params));
+```
+
+With postgres.js:
+
+```ts
+import postgres from "postgres";
+
+const sql = postgres(process.env.DATABASE_URL, { connection: { statement_timeout: 10_000 } });
+const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
+  const rows = await sql.unsafe(text, params as never[]);
+  return { rows: [...rows], rowCount: rows.count };
+});
+```
+
+- Run `postgresSchema({ prefix })` in your migrations. `postgresStore` creates no tables, because a production role
+  often cannot run DDL. The statements are safe to run again but not from two processes at once, because two
+  concurrent `CREATE TABLE IF NOT EXISTS` can fail with a unique violation. Run them from one migration at a time.
+  Until the schema is run, every call rejects with the schema error under "Running the schema".
+- Point the store at the primary. A replica can serve a stale read to a conditional write, which breaks
+  `consistency: "conditional"`.
+- The query function must run each statement as its own autocommit transaction. Do not run it inside a transaction the
+  host holds open: a failed statement would leave that transaction aborted.
+- Run the store's pool at READ COMMITTED (the Postgres default) or REPEATABLE READ. Conditional writes keep exactly
+  one winner at every level. Under SERIALIZABLE, Postgres can abort a write that no other writer touched, the abort
+  counts as a lost race, and the core answers `409` after its retries; a read or an unconditional statement can also
+  fail with `40001`, which the core answers `503`. In two runs of 640 uncontended writes from 64 writers on
+  Postgres 17, 107 and 168 ended in `409` under SERIALIZABLE and none at READ COMMITTED. A host that needs
+  SERIALIZABLE elsewhere gives the store its own pool.
+- Key columns are `TEXT COLLATE "C"`, so keys compare byte for byte whatever the database collation is.
+- Set `statement_timeout` on the pool. The store sets none, so a stuck statement holds a connection until the
+  database ends it.
+- The store is asynchronous, so object imports work on the Node pool only.
+- A serialization failure (SQLSTATE `40001`) on a conditional write counts as a lost race. Any other driver error
+  propagates, and the core answers it `503`.
+- Back up with `pg_dump`. The tables are `<prefix>meta`, `<prefix>objects`, `<prefix>verbs`, `<prefix>artifacts` and
+  `<prefix>artifact_chunks`.
+- Tested with `pg` on Postgres 17.
+
 ## Options
 
 ```ts
@@ -44,7 +93,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 
 - `prefix`: the table-name prefix, default `restact_`. It must match `^[a-z_][a-z0-9_]*$` and be at most 32 bytes, or
   the constructor throws a `TypeError`. Postgres truncates identifiers at 63 bytes without an error, and the longest
-  name the store adds to a prefix is 16 bytes.
+  name the store adds to a prefix is 20 bytes, `artifact_chunks_pkey`, the name Postgres gives that table's primary
+  key index. At a 32-byte prefix the longest identifier is 52 bytes.
 - `namespace`: default `""`. Every key carries it, so stores with different namespaces share one set of tables. It is
   at most 255 UTF-8 bytes of well-formed text without U+0000. A namespace separates the rows of hosts that each build
   their own store. It is not an authorization check: the store never compares it to a caller. A host that lets a
@@ -56,7 +106,9 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 ## Your own backend
 
 `sqlStore(driver, dialect, options)` is the shared store. A driver is two functions, and it is synchronous when it
-sets `sync: true`.
+sets `sync: true`. It may add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
+makes that write count as 0 rows changed (a lost race), and any other answer lets the error propagate. Other
+statements never consult it.
 
 ```ts
 import { sqlStore, sqliteDialect, type Driver } from "@restact/store-sql";
@@ -70,14 +122,15 @@ const { objects, verbs, artifacts } = sqlStore(driver, sqliteDialect);
 ```
 
 A `Dialect` supplies the parameter placeholder (`?` or `$1`), the binary column type and the key text type.
-`sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count
-alone decides a conditional write. A driver error is never read as an absent object.
+`sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count,
+or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
 
 ## Running the schema
 
-`schema(dialect, { prefix })` returns the DDL, one statement per entry, each safe to run twice. `sqliteStore` runs it
-for you. With `sqlStore`, run it in your migrations. The store reads `<prefix>meta` before its first statement and
-throws, or rejects over an async driver, unless the tables are installed. Two errors tell an operator what to do:
+`schema(dialect, { prefix })` returns the DDL, one statement per entry, each safe to run again (on Postgres, not
+concurrently). `sqliteStore` runs it for you. With `sqlStore`, run it in your migrations. The store reads
+`<prefix>meta` before its first statement and throws, or rejects over an async driver, unless the tables are
+installed. Two errors tell an operator what to do:
 
 - `@restact/store-sql: schema 1 is not installed under prefix <prefix>; run the exported schema`: the tables are
   missing, `meta` cannot be read, or one of its two rows is missing or not a whole number. Run the exported schema.
@@ -99,6 +152,11 @@ refuses a path, pattern, name, owner, artifact key, namespace or cursor holding 
 object path without a leading slash, with a `TypeError` before any statement. The `TypeError` is thrown at the call,
 on synchronous and async drivers alike, so a host that calls an async store directly cannot rely on the returned
 promise to carry it.
+
+On Postgres a btree index entry holds at most about a third of an 8 kB page. The core's default `maxPathBytes` of
+1024 fits. A host that raises it gets the driver's error (SQLSTATE `54000`), which the core answers `503`, for an
+object key past about 2,430 bytes or a verb pattern past about 2,170 bytes with a 256-byte name. Both were measured
+on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not compress.
 
 ## Scope
 

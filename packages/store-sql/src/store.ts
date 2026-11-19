@@ -16,6 +16,7 @@ export type Driver = {
   readonly sync?: true; // every call returns a value, never a promise
   all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>;
   run(sql: string, params: readonly unknown[]): MaybePromise<number>; // rows changed
+  lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
 };
 export type StoreOptions = {
   prefix?: string;
@@ -71,9 +72,24 @@ export function sqlStore(
     return sql.replace(/\?/g, () => dialect.param(++i));
   };
   const all = (sql: string, params: unknown[]) => driver.all(fix(sql), params);
-  // A write wins only when exactly one row changed.
-  const wrote = (sql: string, params: unknown[]) =>
-    then(driver.run(fix(sql), params), (n) => Number(n) === 1);
+  // A conditional write wins only when exactly one row changed. It is the one place the driver's `lostRace` is asked:
+  // an error the driver calls a lost race is 0 rows changed, any other error propagates.
+  const wrote = (sql: string, params: unknown[]) => {
+    const lost = (e: unknown): number => {
+      if (driver.lostRace?.(e) === true) return 0;
+      throw e;
+    };
+    let r: MaybePromise<number>;
+    try {
+      r = driver.run(fix(sql), params);
+    } catch (e) {
+      r = lost(e);
+    }
+    if (typeof (r as { then?: unknown } | null)?.then === "function") {
+      r = (r as Promise<number>).then(undefined, lost);
+    }
+    return then(r, (n) => Number(n) === 1);
+  };
 
   const schemaError = (cause?: unknown) =>
     new Error(

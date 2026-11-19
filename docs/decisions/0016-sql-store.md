@@ -40,6 +40,7 @@ type Driver = {
   readonly sync?: true; // every call returns a value, never a promise
   all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>; // reads
   run(sql: string, params: readonly unknown[]): MaybePromise<number>; // writes and DDL: rows changed
+  lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
 };
 type Dialect = {
   param(i: number): string; // 1-based placeholder: "?" or "$1"
@@ -63,7 +64,7 @@ d1Store(db, opts?); d1Schema(opts?);
   as in `@restact/hono`.
 - Backend arguments are typed by shape. No `node:sqlite`, `pg` or Cloudflare type is imported, so `better-sqlite3`
   and `bun:sqlite` fit `sqliteStore`, and `pg` or postgres.js fit `postgresStore` through a query function. The tests
-  cover `node:sqlite`; the Postgres and D1 changes add `pg` and D1 under miniflare.
+  cover `node:sqlite` and `pg` against a Postgres 17 server; the D1 change adds D1 under miniflare.
 - D1 uses `sqliteDialect`. SQLite and Postgres share `ON CONFLICT DO NOTHING`, so the store writes every
   insert-if-absent once: an object or verb create, an artifact head where there was none, and the `meta` rows. The
   dialect has no hook for it. A dialect that needs another form adds an optional field ("Extension path").
@@ -81,16 +82,30 @@ d1Store(db, opts?); d1Schema(opts?);
   single statements (section 6). No statement opens a transaction or uses `RETURNING`.
 - Create is `INSERT … ON CONFLICT DO NOTHING`, replace is `UPDATE … WHERE <key> AND version = ?`, and delete is
   `DELETE … WHERE <key> AND version = ?`. The write wins when `run` reports one row changed and loses the race when
-  it reports none. Nothing else decides it.
+  it reports none or fails with an error the driver's `lostRace` accepts (below). Nothing else decides it.
 - Postgres makes a concurrent `UPDATE` of one row wait and test its `WHERE` again against the committed row, and
   resolves concurrent inserts of one key to one row under `ON CONFLICT DO NOTHING`. SQLite and D1 run one writer at a
   time. On each, the check and the write are one step, so all three declare `atomicConditional: true`.
-- On Postgres a `rowCount` of `null` counts as 0, and SQLSTATE `40001` from a write (a serialization failure, which a
-  host that raises the isolation level can see) is a lost race: `run` counts 0. Every other driver error propagates, and
-  the core answers it `503` (`unavailable`, l.1904) with no detail from the error (ADR 0005). The `40001` rule is for
-  conditional writes only (an object or verb write and the artifact head swap), where a lost race is a valid answer. A
-  chunk insert that fails or reports other than one row changed makes `put` fail before the head swap, so a head never
-  names a missing chunk; the chunks already written stay as orphans for the sweep.
+- On Postgres a `rowCount` of `null` counts as 0. A lost race is the driver's call, made for conditional writes only
+  (the three object writes, the three verb writes and the artifact head swap). When one of those statements fails,
+  the store asks the optional `Driver.lostRace` once with the error; if it returns `true` the write counts as 0 rows
+  changed, and otherwise the error propagates. The Postgres driver answers yes for SQLSTATE `40001` (a serialization
+  failure). A read, a chunk insert, a cleanup delete and the schema check never consult it, and their errors
+  propagate with their `code`. Every propagated error is answered `503` by the core (`unavailable`, l.1904) with no
+  detail from the error (ADR 0005). A chunk insert that fails or reports other than one row changed makes `put` fail
+  before the head swap, so a head never names a missing chunk; the chunks already written stay as orphans for the
+  sweep. A `put` whose cleanup delete fails after it won the swap rejects although the artifact is stored, and the
+  caller's retry is harmless. SQLite supplies no `lostRace`, because its busy errors are not lost races, and a later
+  backend supplies its own.
+- Conditional writes keep exactly one winner at every isolation level, but only READ COMMITTED and REPEATABLE READ
+  are advised. Under SERIALIZABLE, Postgres's predicate locks cover index pages, and on a small table the whole
+  relation, so a write that no other writer touched can fail with `40001`. The store reports it as a lost race and the
+  core answers `409` after its retries. A read or an unconditional statement can also fail with `40001`, which the
+  core answers `503`. Measured on Postgres 17 over a pool of 8 connections, 64 writers, 640 single conditional
+  replaces on distinct keys, each retried by the core's loop: 168 ended in `409` under SERIALIZABLE in one run and
+  107 in another, none at READ COMMITTED, and none falsely at REPEATABLE READ. The README
+  tells a host to run the pool at READ COMMITTED or REPEATABLE READ, and a host that needs SERIALIZABLE elsewhere
+  gives the store its own pool.
 - `version` is a fresh `crypto.randomUUID()` on every write, made by the store, so a key deleted and created again
   never reuses one (ADR 0005). It never leaves the core.
 - `getAccess` selects `owner`, `policy` and `version` and never `members`. `list` selects the header columns and
@@ -154,8 +169,10 @@ d1Store(db, opts?); d1Schema(opts?);
 ```
 
 - `prefix` names the tables, default `restact_`. It is interpolated into SQL, so `sqlStore` and `schema` throw a
-  `TypeError` unless it matches `^[a-z_][a-z0-9_]*$` and is at most 32 bytes, because Postgres truncates
-  identifiers at 63 bytes without an error and the longest name the store adds is 16 bytes.
+  `TypeError` unless it matches `^[a-z_][a-z0-9_]*$` and is at most 32 bytes, because Postgres truncates identifiers
+  at 63 bytes without an error and the longest name the store adds is 20 bytes, `artifact_chunks_pkey`, the name
+  Postgres gives that table's primary key index. At a 32-byte prefix the longest identifier is 52 bytes, under the
+  limit.
 - `namespace` (`StoreOptions.namespace`, default `""`) is the leading `ns` column of every key except `meta`'s. Every
   statement binds it, and it is never interpolated. It must be well-formed text without U+0000 and at most 255 UTF-8
   bytes, or the constructor throws a `TypeError`. Stores with different namespaces on one table set never see each
@@ -172,8 +189,8 @@ d1Store(db, opts?); d1Schema(opts?);
   older build then refuses a newer table set with an error that names the `compat` it needs and says to upgrade the
   package, and a host that skipped its migration gets the "not installed" error.
 - Missing tables reject. They are never read as an absent object, verb or artifact: the `meta` read fails on a table
-  set that was never created, and the store turns no driver error into `undefined` or `false` other than `40001` on
-  a Postgres write.
+  set that was never created, and the store turns no driver error into `undefined` or `false` other than one that
+  `Driver.lostRace` accepts from a conditional write (SQLSTATE `40001` on Postgres).
 
 ### 6. Artifacts
 
@@ -188,8 +205,9 @@ d1Store(db, opts?); d1Schema(opts?);
      `g0`, or, when step 1 found no head, an insert-if-absent of the head. One row changed wins; none loses, as for
      an object write.
   4. The winner deletes the chunks of `g0`, the generation it replaced, and nothing else. A loser deletes its own
-     chunks of `g1` unless a head row names `g1`, in the same statement. Both resolve: the losing put is ordered
-     before the winning one, as if it had been written and then replaced.
+     chunks of `g1` unless a head row names `g1`, in the same statement. Both puts resolve, except that a cleanup
+     delete that fails rejects its `put` (section 2). The losing put is ordered before the winning one, as if it had
+     been written and then replaced.
 - Generations are random and never reused, so a head that moved away cannot come back to `g0` and let a stale swap
   win. A generation becomes the head only after all its chunks are written, and only the put that replaces it
   deletes them, so the head's chunks are always present. After any interleaving of two puts of one key, `get`
@@ -211,14 +229,17 @@ At its default `maxPathBytes` of 1024 the core sends a store object keys of at m
 patterns of at most 1024 bytes and verb names of at most 256 bytes (ADR 0005). With a namespace of at most 255 bytes,
 the ceilings are:
 
-- Postgres limits a btree index entry to about a third of a page, 2,704 bytes on the default 8 kB pages; the Postgres
-  backend's tests check the figure. Each index entry holds about one key, because the children index holds `parent` and
-  `leaf`, which together are the key less one `/`. At the defaults the widest entry is the verb key
-  `(ns, name, pattern)`, about 1,560 bytes; the object key `(ns, path)` and the children index `(ns, parent, leaf)`
-  are about 1,300 bytes each. A key over the limit fails its statement, and the request is `503`. A host that raises
-  `maxPathBytes` reaches the limit first on the verb key, at about 2,170 bytes with a 255-byte namespace and a
-  256-byte name, and on the two object indexes at about 2,400 bytes. Postgres compresses a long key that compresses
-  well, so these figures hold for keys that do not.
+- Postgres limits a btree index entry to about a third of a page, 2,704 bytes on the default 8 kB pages. Each index
+  entry holds about one key, because the children index holds `parent` and `leaf`, which together are the key less one
+  `/`. At the defaults the widest entry is the verb key `(ns, name, pattern)`, about 1,560 bytes; the object key
+  `(ns, path)` and the children index `(ns, parent, leaf)` are about 1,300 bytes each. A key over the limit fails its
+  statement, and the request is `503`. A host that raises `maxPathBytes` reaches the limit first on the verb key, at
+  2,172 bytes with a 255-byte namespace and a 256-byte name, and on the two object indexes at 2,430 to 2,432 bytes.
+  Both were measured on Postgres 17 with 8 kB pages and a 255-byte namespace, with random base64url keys, which do not
+  compress; the next byte fails with SQLSTATE `54000`. Postgres compresses a long key that compresses well, so a
+  compressible key goes further. The Postgres tests pin the limit with margins (accept 2,400 and refuse 2,480 for an
+  object key; accept 2,100 and refuse 2,250 for a verb pattern), so a point release that moves it by a few bytes does
+  not fail them.
 - SQLite: no index entry limit the core can reach. A value is bounded by SQLite's maximum string or BLOB length,
   1,000,000,000 bytes by default.
 - D1: its indexes are SQLite's, so the bound is the row, at most 2,000,000 bytes, which the key shares with the
@@ -229,13 +250,15 @@ each backend's ceiling for a host that raises it.
 
 ### 8. What proves the declarations
 
-- The three contract suites run on all three backends, `children` and paging included, at the default page size and
-  at a page size of 1, because the object suite's `children` cases walk as few as 2 rows.
+- The three contract suites run on SQLite and Postgres, `children` and paging included, at the default page size and
+  at a page size of 1, because the object suite's `children` cases walk as few as 2 rows. A backend ships only when
+  they pass on it, so the D1 change runs them on D1.
 - The race cases prove atomicity only where calls interleave (core README). The interleaving proof comes from two
   runs. On SQLite, two worker threads, each with its own connection to one file in WAL mode, race creates and
-  replacements on the same keys. On Postgres, the cases run against a real server through a pool of several
-  connections, in CI as a service container. Miniflare runs one D1 statement at a time, so the D1 run claims only
-  that each conditional write is one statement.
+  replacements on the same keys. On Postgres, the cases run against a real server (Postgres 17) through a pool of
+  eight connections, in CI as a service container. The Postgres tests run the three contract suites at the default
+  page size and at a page size of 1, the races over separate connections, and the index limit. Miniflare runs one D1
+  statement at a time, so the D1 tests can claim only that each conditional write is one statement.
 - A driver that pauses between statements interleaves two artifact puts of one key, and `get` returns one of the two
   values.
 - Unit tests over a recording driver pin that no statement uses `LIKE`, that `list` never selects `code` and
@@ -259,8 +282,8 @@ What each untrusted party controls, what it gains, and why that stays within the
 - A verb's code: any path and value through the object imports, within its deadline. It reaches the store only
   through the core's imports, decided for the frame's principal (ADR 0013), with the same refusals.
 - A concurrent writer: a race on a create, a replace, a delete or an artifact put. Each object and verb write is one
-  conditional statement, only one row changed wins, and `40001` is a loss. An artifact head moves only by a
-  compare-and-swap on its generation.
+  conditional statement, only one row changed wins, and an error the driver's `lostRace` accepts (`40001`) is a loss.
+  An artifact head moves only by a compare-and-swap on its generation.
 - Whoever can write the artifact tables: bytes under any key. The core hashes every artifact before use (ADR 0005),
   and a read that finds chunks from no single generation is a miss.
 
@@ -300,7 +323,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   here.
 - Deno and Bun: the package loads, `postgresStore` takes any query function, and `bun:sqlite` fits `sqliteStore` by
   shape. Neither is tested.
-- Tested: `node:sqlite` on Node. Postgres and D1 are tested when their backends are added (#102).
+- Tested: `node:sqlite` and `pg` on Node. D1 is tested when its backend is added (#102).
 
 ## Alternatives considered
 

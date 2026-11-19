@@ -1,0 +1,735 @@
+// postgresStore against a real server through a pool of connections (ADR 0016, sections 2, 4, 7 and 8). The file
+// needs RESTACT_PG_URL: CI sets it, and without it there the file fails instead of passing by doing nothing.
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { after, describe, it } from "node:test";
+import type { ArtifactStore, ObjectStore, VerbStore } from "@restact/core";
+import {
+  artifactStoreContract,
+  objectStoreContract,
+  verbStoreContract,
+} from "@restact/core/contract";
+import pg from "pg";
+import { enc, MSG, NEWER, obj, verb } from "./helpers.ts";
+
+const URL = process.env.RESTACT_PG_URL;
+
+if (!URL) {
+  if (process.env.CI) {
+    it("RESTACT_PG_URL is set", () => {
+      assert.fail(
+        "RESTACT_PG_URL is not set, and CI must run the Postgres tests against a real server",
+      );
+    });
+  } else {
+    it("postgres tests", { skip: "set RESTACT_PG_URL to run the Postgres tests" }, () => {});
+  }
+} else {
+  const pool = new pg.Pool({ connectionString: URL, max: 8 });
+  type Q = (
+    sql: string,
+    params: unknown[],
+  ) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+  const query: Q = (sql, params) => pool.query(sql, params);
+  // Loaded lazily, so a missing module fails each test and not the whole file.
+  const load = () => import("../src/postgres.ts");
+  const TABLES = ["meta", "objects", "verbs", "artifacts", "artifact_chunks"];
+
+  let seq = 0;
+  const prefixes: string[] = [];
+  const freshPrefix = () => {
+    const p = `pgt_${process.pid.toString(36)}_${(seq++).toString(36)}_${randomBytes(3).toString("hex")}_`;
+    prefixes.push(p);
+    return p;
+  };
+  after(async () => {
+    for (const p of prefixes) {
+      await pool.query(`DROP TABLE IF EXISTS ${TABLES.map((t) => p + t).join(", ")}`);
+    }
+    await pool.end();
+  });
+
+  type Opts = { namespace?: string; pageSize?: number };
+  type Stores = {
+    objects: Required<ObjectStore>;
+    verbs: Required<VerbStore>;
+    artifacts: ArtifactStore;
+  };
+  const storeOn = async (prefix: string, q: Q, opts: Opts = {}) =>
+    (await load()).postgresStore(q, { prefix, ...opts }) as Stores;
+  const install = async (prefix: string) => {
+    for (const s of (await load()).postgresSchema({ prefix })) await pool.query(s);
+  };
+  // A store on its own table set, with the schema run as a host's migration would.
+  async function make(opts: Opts = {}) {
+    const prefix = freshPrefix();
+    await install(prefix);
+    return { prefix, ...(await storeOn(prefix, query, opts)) };
+  }
+
+  // A query function that sees every statement, and may answer or throw in place of the server. `hook` returns
+  // undefined to pass a statement through.
+  type Hook = (sql: string, params: unknown[]) => Awaited<ReturnType<Q>> | undefined;
+  function spy(hook: Hook = () => undefined) {
+    const calls: string[] = [];
+    const q: Q = async (sql, params) => {
+      calls.push(sql);
+      return hook(sql, params) ?? query(sql, params);
+    };
+    return { q, calls };
+  }
+  const lost = () => Object.assign(new Error("could not serialize access"), { code: "40001" });
+  const won = (v: unknown): string => {
+    assert.equal(typeof v, "string", "the write wins");
+    return v as string;
+  };
+  // Random base64url text does not compress, so key sizes are what the index sees.
+  const rnd = (n: number) =>
+    randomBytes(Math.ceil(n * 0.75) + 3)
+      .toString("base64url")
+      .slice(0, n);
+  const bytesOf = (s: string) => Buffer.byteLength(s);
+  const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
+  // pageSize 1 sends a cursor on every page of the contract suites' small walks.
+  artifactStoreContract({ describe, it }, "postgresStore", async () => (await make()).artifacts);
+  for (const [label, opts] of [
+    ["default page size", {}],
+    ["pageSize 1", { pageSize: 1 }],
+  ] as const) {
+    objectStoreContract(
+      { describe, it },
+      `postgresStore, ${label}`,
+      async () => (await make(opts)).objects,
+    );
+    verbStoreContract(
+      { describe, it },
+      `postgresStore, ${label}`,
+      async () => (await make(opts)).verbs,
+    );
+  }
+
+  describe("postgresStore declarations", () => {
+    it("is async, conditional and atomic", async () => {
+      const { objects, verbs, artifacts } = await make();
+      for (const s of [objects, verbs, artifacts]) assert.equal("sync" in s, false);
+      assert.equal(objects.atomicConditional, true);
+      assert.equal(verbs.atomicConditional, true);
+      assert.equal(objects.consistency, "conditional");
+    });
+
+    it("postgresSchema is idempotent DDL, one statement per entry", async () => {
+      const prefix = freshPrefix();
+      await install(prefix);
+      await install(prefix);
+      const { rows } = await pool.query(`SELECT key, value FROM ${prefix}meta ORDER BY key`);
+      assert.deepEqual(rows, [
+        { key: "compat", value: 1 },
+        { key: "schema", value: 1 },
+      ]);
+    });
+  });
+
+  describe("keys compare by bytes on a database whose default collation is not C", () => {
+    const SAMPLE = "ARRAY['B','a','Z','b','é']";
+    it("the database default collation orders the sample keys differently from C", async () => {
+      const order = (coll: string) =>
+        pool.query(`SELECT string_agg(x, ',' ORDER BY x${coll}) AS o FROM unnest(${SAMPLE}) AS x`);
+      const def = (await order("")).rows[0]?.o;
+      const c = (await order(' COLLATE "C"')).rows[0]?.o;
+      const { rows } = await pool.query(
+        "SELECT datcollate FROM pg_database WHERE datname = current_database()",
+      );
+      assert.notEqual(
+        def,
+        c,
+        `database collation ${rows[0]?.datcollate} orders the sample like C (${c}): the order cases prove nothing`,
+      );
+    });
+
+    // Equality is byte for byte under every deterministic collation, so this cannot fail on collation alone; it pins
+    // that case-differing keys never share a row.
+    it("/K and /k are two objects with one winner each, and a verb's name differs by case", async () => {
+      const { objects, verbs } = await make();
+      const [a, b] = await Promise.all([
+        objects.putObject("/K", obj({ owner: "upper" }), null),
+        objects.putObject("/k", obj({ owner: "lower" }), null),
+      ]);
+      won(a);
+      won(b);
+      assert.equal((await objects.getObject("/K"))?.owner, "upper");
+      assert.equal((await objects.getObject("/k"))?.owner, "lower");
+      won(await verbs.put(verb({ name: "N" }), null));
+      won(await verbs.put(verb({ name: "n" }), null));
+      assert.equal((await verbs.list("n")).items.length, 1);
+    });
+
+    it("children come back in byte order, not the database's", async () => {
+      const { objects } = await make();
+      for (const leaf of ["b", "é", "B", "a", "Z"])
+        won(await objects.putObject(`/p/${leaf}`, obj(), null));
+      const got = (await objects.children("/p")).items;
+      assert.deepEqual(got, ["/p/B", "/p/Z", "/p/a", "/p/b", "/p/é"]);
+    });
+  });
+
+  // Keys that quote, escape, wildcard or fall outside ASCII, so a LIKE, an escape bug or a locale shows.
+  const AWKWARD = [
+    "K",
+    "k",
+    "Z",
+    "a",
+    "B",
+    "b",
+    "é",
+    "É",
+    "e",
+    "a'b",
+    "a\\b",
+    "a%",
+    "a_",
+    "_a",
+    "%",
+    "_",
+    "a b",
+    "a ",
+    "日本",
+    "😀",
+    "Ω",
+    "z",
+    "ab",
+    "aB",
+    "Ab",
+    'a"b',
+    "a;b",
+    "a--",
+    "a%b",
+    "a_b",
+    "ÿ",
+    "\u{10000}",
+    "~",
+    "!",
+  ];
+
+  describe("paging on a real server", () => {
+    for (const pageSize of [1, 7]) {
+      it(`children at pageSize ${pageSize}: every item once, in byte order`, async () => {
+        const { objects } = await make({ pageSize });
+        for (const leaf of AWKWARD) won(await objects.putObject(`/walk/${leaf}`, obj(), null));
+        // Neighbours that a prefix match or a wildcard would pull in.
+        for (const p of ["/walk_/z", "/walkx/z", "/wal%/z", "/walk"])
+          won(await objects.putObject(p, obj(), null));
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        for (let i = 0; i < 200; i++) {
+          const page = await objects.children("/walk", cursor);
+          assert.ok(page.items.length >= 1 && page.items.length <= pageSize);
+          seen.push(...page.items);
+          cursor = page.next;
+          if (cursor === undefined) break;
+        }
+        assert.equal(cursor, undefined, "the walk ends");
+        assert.deepEqual(seen, AWKWARD.map((l) => `/walk/${l}`).sort(byBytes));
+      });
+
+      it(`verbs list at pageSize ${pageSize}: every item once, in (name, pattern) byte order`, async () => {
+        const { verbs } = await make({ pageSize });
+        const names = ["n", "N", "é", "Z", "a'b"];
+        const pairs = AWKWARD.map((s, i) => ({
+          name: names[i % names.length] as string,
+          pattern: `/${s}`,
+        }));
+        for (const p of pairs) won(await verbs.put(verb(p), null));
+        const walk = async (name?: string) => {
+          const seen: string[][] = [];
+          let cursor: string | undefined;
+          for (let i = 0; i < 200; i++) {
+            const page = await verbs.list(name, cursor);
+            assert.ok(page.items.length >= 1 && page.items.length <= pageSize);
+            seen.push(...page.items.map((h) => [h.name, h.pattern]));
+            cursor = page.next;
+            if (cursor === undefined) break;
+          }
+          assert.equal(cursor, undefined, "the walk ends");
+          return seen;
+        };
+        const order = (a: string[], b: string[]) =>
+          byBytes(a[0] as string, b[0] as string) || byBytes(a[1] as string, b[1] as string);
+        const all = pairs.map((p) => [p.name, p.pattern]);
+        assert.deepEqual(await walk(), [...all].sort(order));
+        assert.deepEqual(await walk("n"), all.filter((p) => p[0] === "n").sort(order));
+      });
+    }
+  });
+
+  describe("bytes", () => {
+    it("a verb's code is a plain Uint8Array and a returned array is the caller's", async () => {
+      const { verbs } = await make();
+      const code = enc("export default () => 'woof'");
+      won(await verbs.put(verb({ code }), null));
+      // Several reads at once, so pooled Buffers are in use when the arrays are inspected.
+      const reads = await Promise.all(
+        Array.from({ length: 6 }, () => verbs.get("/animals/dogs", "noise")),
+      );
+      for (const r of reads) {
+        assert.equal(Object.getPrototypeOf(r?.code), Uint8Array.prototype);
+        // Not a view onto node-postgres's pooled slab.
+        assert.equal(r?.code.byteOffset, 0);
+        assert.equal(r?.code.buffer.byteLength, r?.code.byteLength);
+        assert.deepEqual(r?.code, code);
+      }
+      reads[0]?.code.fill(0xff);
+      assert.deepEqual(reads[1]?.code, code, "a sibling read is untouched");
+      assert.deepEqual((await verbs.get("/animals/dogs", "noise"))?.code, code);
+    });
+
+    for (const size of [0, 100, 1_572_864]) {
+      it(`an artifact of ${size} bytes is a plain Uint8Array, and mutating it changes no later read`, async () => {
+        const { artifacts } = await make();
+        const data = new Uint8Array(randomBytes(size));
+        await artifacts.put("k", data);
+        const [got, other] = await Promise.all([artifacts.get("k"), artifacts.get("k")]);
+        assert.equal(Object.getPrototypeOf(got), Uint8Array.prototype);
+        // Not a view onto node-postgres's pooled slab.
+        assert.equal(got?.byteOffset, 0);
+        assert.equal(got?.buffer.byteLength, got?.byteLength);
+        assert.deepEqual(got, data);
+        got?.fill(0xff);
+        assert.deepEqual(other, data, "a sibling read is untouched");
+        assert.deepEqual(await artifacts.get("k"), data);
+      });
+    }
+
+    it("a 1 MiB object of multi-byte text, U+0000 and a lone surrogate round-trips", async () => {
+      const { objects } = await make();
+      const members = { s: `${"€".repeat(349_525)}a\u0000b\ud800` };
+      assert.ok(bytesOf(JSON.stringify(members)) >= 1_048_576);
+      const v = won(await objects.putObject("/big", obj({ members }), null));
+      const got = await objects.getObject("/big");
+      assert.deepEqual(got?.members, members);
+      assert.equal(got?.version, v);
+    });
+  });
+
+  describe("the schema check", () => {
+    it("a prefix whose schema was never run rejects every store, then works once it is run", async () => {
+      const prefix = freshPrefix();
+      const { objects, verbs, artifacts } = await storeOn(prefix, query);
+      const m = { message: MSG(prefix) };
+      await assert.rejects(async () => objects.getObject?.("/x"), m);
+      await assert.rejects(async () => objects.putObject?.("/x", obj(), null), m);
+      await assert.rejects(async () => verbs.list(), m);
+      await assert.rejects(async () => artifacts.get("k"), m);
+      await install(prefix);
+      assert.equal(await objects.getObject("/x"), undefined);
+      won(await objects.putObject?.("/x", obj(), null));
+      assert.ok(await objects.getObject("/x"));
+    });
+
+    it("compat 2 rejects with the upgrade message, and a failure is not memoized", async () => {
+      const { prefix, objects, verbs } = await make();
+      await pool.query(`UPDATE ${prefix}meta SET value = 2`);
+      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(2, prefix) });
+      await assert.rejects(async () => verbs.list(), { message: NEWER(2, prefix) });
+      await pool.query(`UPDATE ${prefix}meta SET value = 1 WHERE key = 'compat'`);
+      assert.equal(await objects.getObject("/x"), undefined);
+    });
+  });
+
+  describe("refusals throw at the call and send nothing", () => {
+    const BAD = ["a\u0000b", "a\ud800b", "\udfffa"];
+    it("text with U+0000 or a lone surrogate, and an object path without a slash", async () => {
+      const { prefix } = await make();
+      const { q, calls } = spy();
+      const { objects, verbs, artifacts } = await storeOn(prefix, q);
+      const bytes = new Uint8Array(1);
+      const refused: [string, () => unknown][] = [];
+      for (const b of BAD) {
+        refused.push(
+          [`getObject ${JSON.stringify(b)}`, () => objects.getObject(`/${b}`)],
+          [`getAccess`, () => objects.getAccess(`/${b}`)],
+          [`putObject path`, () => objects.putObject?.(`/${b}`, obj(), null)],
+          [`putObject owner`, () => objects.putObject?.("/ok", obj({ owner: b }), null)],
+          [`deleteObject`, () => objects.deleteObject?.(`/${b}`, "v")],
+          [`children path`, () => objects.children?.(`/${b}`)],
+          [`children cursor`, () => objects.children?.("/ok", b)],
+          [`verbs.get pattern`, () => verbs.get(b, "n")],
+          [`verbs.get name`, () => verbs.get("/p", b)],
+          [`verbs.put pattern`, () => verbs.put?.(verb({ pattern: b }), null)],
+          [`verbs.put name`, () => verbs.put?.(verb({ name: b }), null)],
+          [`verbs.put owner`, () => verbs.put?.(verb({ owner: b }), null)],
+          [`verbs.delete`, () => verbs.delete?.(b, "n", "v")],
+          [`verbs.list name`, () => verbs.list(b)],
+          [`verbs.list cursor`, () => verbs.list(undefined, JSON.stringify([b, "x"]))],
+          [`artifacts.get`, () => artifacts.get(b)],
+          [`artifacts.put`, () => artifacts.put(b, bytes)],
+        );
+      }
+      for (const p of ["a", "", "a/b"]) {
+        refused.push(
+          [`getObject no slash ${p}`, () => objects.getObject(p)],
+          [`getAccess no slash`, () => objects.getAccess(p)],
+          [`putObject no slash`, () => objects.putObject?.(p, obj(), null)],
+          [`deleteObject no slash`, () => objects.deleteObject?.(p, "v")],
+          [`children no slash`, () => objects.children?.(p)],
+        );
+      }
+      for (const c of [
+        "not json",
+        "[1,2]",
+        '["a"]',
+        '{"a":1}',
+        '["a","b","c"]',
+        "null",
+        '["a",null]',
+      ]) {
+        refused.push([`malformed cursor ${c}`, () => verbs.list(undefined, c)]);
+      }
+      for (const [what, f] of refused) assert.throws(f, TypeError, what);
+      assert.deepEqual(calls, [], "the query function is never called");
+    });
+  });
+
+  describe("lost races and driver errors", () => {
+    const body = (over?: Record<string, unknown>) => obj(over);
+
+    it("40001 and a null rowCount make an object write lose, and the row is unchanged", async () => {
+      const { prefix, objects } = await make();
+      const v0 = won(await objects.putObject("/o", body({ owner: "first" }), null));
+      for (const make40001 of [
+        () => {
+          throw lost();
+        },
+        () => ({ rows: [], rowCount: null }),
+      ]) {
+        let fired = 0;
+        const { q } = spy((sql) => {
+          if (sql.includes(`${prefix}objects `) && /^(INSERT INTO|UPDATE|DELETE FROM)/.test(sql)) {
+            fired++;
+            return make40001();
+          }
+        });
+        const s = (await storeOn(prefix, q)).objects;
+        assert.equal(await s.putObject("/new", body(), null), false);
+        assert.equal(await s.putObject("/o", body({ owner: "second" }), v0), false);
+        assert.equal(await s.deleteObject("/o", v0), false);
+        assert.equal(fired, 3, "the hook saw the three writes");
+      }
+      assert.equal((await objects.getObject("/o"))?.owner, "first");
+      assert.equal(await objects.getObject("/new"), undefined);
+    });
+
+    it("40001 and a null rowCount make a verb write lose", async () => {
+      const { prefix, verbs } = await make();
+      const v0 = won(await verbs.put(verb(), null));
+      for (const make40001 of [
+        () => {
+          throw lost();
+        },
+        () => ({ rows: [], rowCount: null }),
+      ]) {
+        let fired = 0;
+        const { q } = spy((sql) => {
+          if (sql.includes(`${prefix}verbs `) && /^(INSERT INTO|UPDATE|DELETE FROM)/.test(sql)) {
+            fired++;
+            return make40001();
+          }
+        });
+        const s = (await storeOn(prefix, q)).verbs;
+        assert.equal(await s.put(verb({ name: "other" }), null), false);
+        assert.equal(await s.put(verb({ owner: "bob" }), v0), false);
+        assert.equal(await s.delete("/animals/dogs", "noise", v0), false);
+        assert.equal(fired, 3, "the hook saw the three writes");
+      }
+      assert.equal((await verbs.get("/animals/dogs", "noise"))?.owner, "alice");
+    });
+
+    it("40001 on a chunk insert is not a lost race: put rejects with it and the old artifact stays", async () => {
+      const { prefix, artifacts } = await make();
+      const old = new Uint8Array(randomBytes(2000));
+      await artifacts.put("k", old);
+      let fired = 0;
+      const err = lost();
+      const { q, calls } = spy((sql) => {
+        if (sql.startsWith(`INSERT INTO ${prefix}artifact_chunks `)) {
+          fired++;
+          throw err;
+        }
+      });
+      const s = await storeOn(prefix, q);
+      await assert.rejects(
+        async () => s.artifacts.put("k", new Uint8Array(randomBytes(2000))),
+        (e) => {
+          assert.equal(e, err);
+          assert.equal((e as { code?: string }).code, "40001");
+          return true;
+        },
+      );
+      assert.equal(fired, 1);
+      assert.equal(
+        calls.filter((c) => c.startsWith(`UPDATE ${prefix}artifacts`)).length,
+        0,
+        "no swap",
+      );
+      assert.deepEqual(await artifacts.get("k"), old);
+    });
+
+    it("40001 on the head swap is a lost put: it resolves, the previous artifact stays, no orphan chunks", async () => {
+      const { prefix, artifacts } = await make();
+      const old = new Uint8Array(randomBytes(2000));
+      await artifacts.put("k", old);
+      let fired = 0;
+      const { q } = spy((sql) => {
+        if (sql.startsWith(`UPDATE ${prefix}artifacts SET`)) {
+          fired++;
+          throw lost();
+        }
+      });
+      const s = await storeOn(prefix, q);
+      await s.artifacts.put("k", new Uint8Array(randomBytes(2000)));
+      assert.equal(fired, 1);
+      assert.deepEqual(await artifacts.get("k"), old);
+      const { rows } = await pool.query(
+        `SELECT count(DISTINCT gen)::int AS gens FROM ${prefix}artifact_chunks`,
+      );
+      assert.equal(rows[0]?.gens, 1);
+    });
+
+    // The store reads null as "not one row" anyway, so only the reported count shows the glue mapped it to 0.
+    it("a null rowCount on a chunk insert is reported as 0 rows changed", async () => {
+      const { prefix } = await make();
+      let fired = 0;
+      const { q } = spy((sql) => {
+        if (sql.startsWith(`INSERT INTO ${prefix}artifact_chunks `)) {
+          fired++;
+          return { rows: [], rowCount: null };
+        }
+      });
+      const s = await storeOn(prefix, q);
+      await assert.rejects(async () => s.artifacts.put("k", new Uint8Array(3)), /changed 0 rows/);
+      assert.equal(fired, 1);
+    });
+
+    it("40001 on a read is not a lost race: it propagates unchanged", async () => {
+      const { prefix, objects } = await make();
+      won(await objects.putObject("/o", obj(), null));
+      const err = lost();
+      let fired = 0;
+      const { q } = spy((sql) => {
+        if (sql.startsWith("SELECT") && sql.includes(`${prefix}objects `)) {
+          fired++;
+          throw err;
+        }
+      });
+      const s = await storeOn(prefix, q);
+      await assert.rejects(
+        async () => s.objects.getObject("/o"),
+        (e) => e === err && (e as { code?: string }).code === "40001",
+      );
+      await assert.rejects(
+        async () => s.objects.children("/"),
+        (e) => e === err,
+      );
+      assert.equal(fired, 2);
+    });
+
+    it("any other error code propagates unchanged from putObject and artifacts.put", async () => {
+      const { prefix } = await make();
+      const boom = Object.assign(new Error("statement timeout"), { code: "57014" });
+      let fired = 0;
+      const { q } = spy((sql) => {
+        if (/^(INSERT INTO|UPDATE)/.test(sql) && sql.includes(`${prefix}objects `)) {
+          fired++;
+          throw boom;
+        }
+        if (sql.startsWith(`INSERT INTO ${prefix}artifact_chunks `)) {
+          fired++;
+          throw boom;
+        }
+      });
+      const s = await storeOn(prefix, q);
+      const same = (e: unknown) => {
+        assert.equal(e, boom);
+        assert.equal((e as { code: string }).code, "57014");
+        return true;
+      };
+      await assert.rejects(async () => s.objects.putObject?.("/x", obj(), null), same);
+      await assert.rejects(async () => s.objects.putObject?.("/x", obj(), "v"), same);
+      await assert.rejects(async () => s.artifacts.put("k", new Uint8Array(3)), same);
+      assert.equal(fired, 3);
+    });
+  });
+
+  describe("key lengths against the real index limit", () => {
+    // A 255-byte namespace and no other limit but the server's, as ADR 0016 section 7 sets out.
+    const NS = rnd(255);
+    const objPathOf = (total: number) => `/${rnd(total - 3)}/x`; // parent of total - 2 bytes, leaf of 1
+    const code54000 = (e: unknown) => {
+      assert.equal(
+        (e as { code?: string }).code,
+        "54000",
+        "the driver's program_limit_exceeded error",
+      );
+      return true;
+    };
+
+    it("the core's maximum keys store, read back and list", async () => {
+      const { objects, verbs } = await make({ namespace: NS });
+      const parent = `/${rnd(1022)}`;
+      const path = `${parent}/x`;
+      assert.equal(bytesOf(parent), 1023);
+      assert.equal(bytesOf(path), 1025);
+      const v = won(await objects.putObject(path, obj(), null));
+      assert.equal((await objects.getObject(path))?.version, v);
+      assert.deepEqual((await objects.children(parent)).items, [path]);
+      const pattern = rnd(1024);
+      const name = rnd(256);
+      won(await verbs.put(verb({ pattern, name }), null));
+      assert.equal((await verbs.get(pattern, name))?.name, name);
+      assert.deepEqual(
+        (await verbs.list()).items.map((h) => [h.name, h.pattern]),
+        [[name, pattern]],
+      );
+      assert.equal((await verbs.list(name)).items.length, 1);
+    });
+
+    // Measured on Postgres 17 with 8 kB pages and this namespace: objects accept a key up to about 2,430 bytes and
+    // verbs a pattern up to about 2,172 (name 256). The checks keep a margin on each side.
+    it("an object key a little under the limit stores and one a little over rejects", async () => {
+      const { objects } = await make({ namespace: NS });
+      won(await objects.putObject(objPathOf(2400), obj(), null));
+      await assert.rejects(async () => objects.putObject(objPathOf(2480), obj(), null), code54000);
+    });
+
+    it("a verb pattern a little under the limit stores and one a little over rejects", async () => {
+      const { verbs } = await make({ namespace: NS });
+      const name = rnd(256);
+      won(await verbs.put(verb({ pattern: rnd(2100), name }), null));
+      await assert.rejects(
+        async () => verbs.put?.(verb({ pattern: rnd(2250), name }), null),
+        code54000,
+      );
+    });
+
+    for (const size of [3000, 9000]) {
+      it(`a ${size}-byte object key or verb pattern rejects with the driver's error, never as absent`, async () => {
+        const { objects, verbs } = await make({ namespace: NS });
+        await assert.rejects(
+          async () => objects.putObject(`/${rnd(size - 1)}`, obj(), null),
+          code54000,
+        );
+        await assert.rejects(
+          async () => objects.putObject(objPathOf(size), obj(), null),
+          code54000,
+        );
+        await assert.rejects(
+          async () => verbs.put(verb({ pattern: rnd(size), name: rnd(256) }), null),
+          code54000,
+        );
+      });
+    }
+  });
+
+  describe("interleaving on real connections", () => {
+    const N = 16;
+    const REPS = 50;
+    const one = <T>(rs: T[], ok: (r: T) => boolean) => {
+      const w = rs.flatMap((r, i) => (ok(r) ? [i] : []));
+      assert.equal(w.length, 1, "exactly one writer wins");
+      return w[0] as number;
+    };
+
+    it("16 concurrent object creates of one path have one winner, 50 times", async () => {
+      const { objects } = await make();
+      for (let rep = 0; rep < REPS; rep++) {
+        const path = `/race/create/${rep}`;
+        const rs = await Promise.all(
+          Array.from({ length: N }, (_, i) =>
+            objects.putObject(path, obj({ owner: `u${i}` }), null),
+          ),
+        );
+        const w = one(rs, (r) => typeof r === "string");
+        const got = await objects.getObject(path);
+        assert.equal(got?.owner, `u${w}`);
+        assert.equal(got?.version, rs[w]);
+      }
+    });
+
+    it("16 concurrent replaces at one version have one winner, 50 times", async () => {
+      const { objects } = await make();
+      for (let rep = 0; rep < REPS; rep++) {
+        const path = `/race/replace/${rep}`;
+        const v0 = won(await objects.putObject(path, obj({ owner: "first" }), null));
+        const rs = await Promise.all(
+          Array.from({ length: N }, (_, i) => objects.putObject(path, obj({ owner: `u${i}` }), v0)),
+        );
+        const w = one(rs, (r) => typeof r === "string");
+        const got = await objects.getObject(path);
+        assert.equal(got?.owner, `u${w}`);
+        assert.equal(got?.version, rs[w]);
+      }
+    });
+
+    it("16 concurrent deletes at one version have one winner, 50 times", async () => {
+      const { objects } = await make();
+      for (let rep = 0; rep < REPS; rep++) {
+        const path = `/race/delete/${rep}`;
+        const v0 = won(await objects.putObject(path, obj(), null));
+        const rs = await Promise.all(
+          Array.from({ length: N }, () => objects.deleteObject(path, v0)),
+        );
+        one(rs, (r) => r === true);
+        assert.equal(await objects.getObject(path), undefined);
+      }
+    });
+
+    it("16 concurrent verb creates, replaces and deletes have one winner each, 50 times", async () => {
+      const { verbs } = await make();
+      for (let rep = 0; rep < REPS; rep++) {
+        const name = `race${rep}`;
+        const created = await Promise.all(
+          Array.from({ length: N }, (_, i) => verbs.put(verb({ name, owner: `u${i}` }), null)),
+        );
+        const c = one(created, (r) => typeof r === "string");
+        assert.equal((await verbs.get("/animals/dogs", name))?.owner, `u${c}`);
+        const v1 = created[c] as string;
+        const replaced = await Promise.all(
+          Array.from({ length: N }, (_, i) => verbs.put(verb({ name, owner: `r${i}` }), v1)),
+        );
+        const r = one(replaced, (x) => typeof x === "string");
+        const got = await verbs.get("/animals/dogs", name);
+        assert.equal(got?.owner, `r${r}`);
+        assert.equal(got?.version, replaced[r]);
+        const deleted = await Promise.all(
+          Array.from({ length: N }, () =>
+            verbs.delete("/animals/dogs", name, replaced[r] as string),
+          ),
+        );
+        one(deleted, (x) => x === true);
+        assert.equal(await verbs.get("/animals/dogs", name), undefined);
+      }
+    });
+
+    it("8 concurrent artifact puts of one key leave one input whole and one generation of chunks", async () => {
+      const { prefix, artifacts } = await make();
+      for (let rep = 0; rep < 3; rep++) {
+        const key = `k${rep}`;
+        // 1.2 MiB each: two chunks, so a torn mix of generations would show.
+        const inputs = Array.from({ length: 8 }, () => new Uint8Array(randomBytes(1_258_291)));
+        await Promise.all(inputs.map((d) => artifacts.put(key, d)));
+        const got = await artifacts.get(key);
+        assert.ok(got, "the artifact is present");
+        assert.equal(
+          inputs.filter((d) => Buffer.from(d).equals(got)).length,
+          1,
+          "one input, whole",
+        );
+        const { rows } = await pool.query(
+          `SELECT count(DISTINCT gen)::int AS gens, count(*)::int AS n FROM ${prefix}artifact_chunks WHERE key = $1`,
+          [key],
+        );
+        assert.deepEqual(rows[0], { gens: 1, n: 2 });
+      }
+    });
+  });
+}

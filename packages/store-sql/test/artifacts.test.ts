@@ -5,14 +5,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { type Driver, type StoreOptions, sqliteDialect, sqlStore } from "../src/index.ts";
 import { type SqliteLike, sqliteStore } from "../src/sqlite.ts";
-import { type Call, driverFor, freshDb, recorder } from "./helpers.ts";
+import { type Call, driverFor, faulty, freshDb, MSG, NEWER, recorder } from "./helpers.ts";
 
 const CHUNK = 1048576;
 const MiB = CHUNK;
-const NEWER =
-  `@restact/store-sql: the tables under prefix restact_ need schema 2 ` +
-  `or newer and this build is schema 1; upgrade @restact/store-sql`;
-const MSG = `@restact/store-sql: schema 1 is not installed under prefix restact_; run the exported schema`;
 
 // xorshift32 words: no two chunks are alike, so a repeated, swapped or truncated chunk changes the bytes.
 function fill(seed: number, len: number): Uint8Array {
@@ -609,16 +605,16 @@ describe("the schema check covers artifacts", () => {
     setMeta(db, "compat", 2);
     const a = arts(driverFor(db, "async"));
     assert.ok(a, "the store has artifacts");
-    await assert.rejects(async () => a.get("k"), { message: NEWER });
-    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: NEWER });
+    await assert.rejects(async () => a.get("k"), { message: NEWER(2) });
+    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: NEWER(2) });
     assert.equal(db.prepare("SELECT count(*) AS n FROM restact_artifacts").get()?.n, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM restact_artifact_chunks").get()?.n, 0);
   });
   it("a table set that was never created: get and put reject with the schema error", async () => {
     const a = arts(driverFor(freshDb({ schema: false }), "async"));
     assert.ok(a, "the store has artifacts");
-    await assert.rejects(async () => a.get("k"), { message: MSG });
-    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: MSG });
+    await assert.rejects(async () => a.get("k"), { message: MSG() });
+    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: MSG() });
   });
   it("a missing artifact table is a rejection, never a miss", async () => {
     const { db, a } = fresh();
@@ -789,4 +785,78 @@ describe("a chunk insert must report exactly one row changed", () => {
     assert.equal(inserts, 3, "the chunk inserts went through the wrapper");
     assert.ok(same(await a.get("k"), nu));
   });
+});
+
+// Only the head swap may call a failure a lost race, and only when the driver says so (`lostRace`).
+describe("artifact puts and lostRace", () => {
+  const X = Object.assign(new Error("x"), { code: "X" });
+  const isX = (e: unknown) => (e as { code?: string }).code === "X";
+  const swap = (sql: string) =>
+    /^(UPDATE restact_artifacts SET|INSERT INTO restact_artifacts \()/.test(sql);
+  const chunkInsert = (sql: string) => sql.startsWith("INSERT INTO restact_artifact_chunks ");
+  const cleanup = (sql: string) => sql.startsWith("DELETE FROM restact_artifact_chunks ");
+  const gens = (db: DatabaseSync) =>
+    Number(
+      (
+        db.prepare("SELECT count(DISTINCT gen) AS n FROM restact_artifact_chunks").get() as {
+          n: unknown;
+        }
+      ).n,
+    );
+
+  for (const kind of ["sync", "async"] as const) {
+    describe(`${kind} driver`, () => {
+      it("a swap failure lostRace accepts is a lost put: it resolves, drops its chunks, old head stays", async () => {
+        const db = freshDb();
+        const old = fill(1, MiB + 5);
+        await sqliteStore(db).artifacts.put("k", old);
+        const f = faulty(db, kind, swap, X, isX);
+        const s = sqlStore(f.driver, sqliteDialect);
+        await (async () => s.artifacts.put("k", fill(2, MiB + 5)))();
+        assert.deepEqual(f.seen, [X]);
+        assert.equal(f.state.fired, 1);
+        assert.deepEqual(await s.artifacts.get("k"), old);
+        assert.equal(gens(db), 1, "the loser's own chunks are gone");
+      });
+
+      it("the insert of a first head is a conditional write too", async () => {
+        const db = freshDb();
+        const f = faulty(db, kind, swap, X, isX);
+        const s = sqlStore(f.driver, sqliteDialect);
+        await (async () => s.artifacts.put("k", fill(2, 100)))();
+        assert.deepEqual(f.seen, [X]);
+        assert.equal(await s.artifacts.get("k"), undefined);
+        assert.equal(gens(db), 0);
+      });
+
+      it("a chunk insert failure rejects with that error, issues no swap, old artifact stays whole", async () => {
+        const db = freshDb();
+        const old = fill(1, MiB + 5);
+        await sqliteStore(db).artifacts.put("k", old);
+        const f = faulty(db, kind, chunkInsert, X, () => true);
+        const s = sqlStore(f.driver, sqliteDialect);
+        await assert.rejects(
+          async () => s.artifacts.put("k", fill(2, MiB + 5)),
+          (e) => e === X,
+        );
+        assert.deepEqual(f.seen, [], "lostRace is not asked");
+        assert.equal(f.calls.filter(swap).length, 0, "the swap is never issued");
+        assert.deepEqual(await s.artifacts.get("k"), old);
+      });
+
+      it("a cleanup failure after the swap rejects with that error, and the new bytes read whole", async () => {
+        const db = freshDb();
+        await sqliteStore(db).artifacts.put("k", fill(1, MiB + 5));
+        const next = fill(2, MiB + 7);
+        const f = faulty(db, kind, cleanup, X, () => true);
+        const s = sqlStore(f.driver, sqliteDialect);
+        await assert.rejects(
+          async () => s.artifacts.put("k", next),
+          (e) => e === X,
+        );
+        assert.deepEqual(f.seen, []);
+        assert.deepEqual(await sqliteStore(db).artifacts.get("k"), next);
+      });
+    });
+  }
 });

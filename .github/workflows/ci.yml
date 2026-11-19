@@ -34,6 +34,24 @@ jobs:
     runs-on: ubuntu-latest
     # Stops a hang once the job runs; a queued job is not covered.
     timeout-minutes: 15
+    # The Postgres tests of @restact/store-sql run against this server (ADR 0016). The password is a throwaway for this
+    # service, which only this job's steps can reach.
+    services:
+      postgres:
+        image: postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac # postgres:17 index
+        env:
+          POSTGRES_PASSWORD: restact
+        ports:
+          - 5432:5432
+        # -h makes the check use TCP; the image's init-time server listens on its socket only.
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Set for the job so the rerun under Node 24 has it too.
+      RESTACT_PG_URL: postgres://postgres:restact@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

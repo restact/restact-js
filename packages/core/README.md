@@ -275,9 +275,11 @@ must hash to the record's `artifactSha256` or the call is `500` and nothing is s
 expects the record's hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
 interfaces its record imports, and `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
 another value, clamped to the driver's ceiling. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
-preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxComputeUnits` and
-`maxMemoryBytes`. A component record on a core without a driver or an `artifacts` store, or a component HTTP verb, is
-`501`. Nothing on the request changes any of this.
+preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the
+same `maxComputeUnits` only on a core that does not compose: a composing core (the Node pool) omits it, since each
+frame gets its own fuel (composition rule 3; shared fuel is
+[stackumi/restactd#1503](https://github.com/stackumi/restactd/issues/1503)). A component record on a core without a
+driver or an `artifacts` store, or a component HTTP verb, is `501`. Nothing on the request changes any of this.
 
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what

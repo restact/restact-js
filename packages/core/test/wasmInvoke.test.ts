@@ -419,6 +419,9 @@ describe("composing a component: the recompile counts against the tree's deadlin
     };
     await send(r, "x", "p:v");
     assert.equal(seen.length, 2, "the parent and the child both ran");
-    assert.ok((seen[1] ?? 0) <= 450, `child deadline ${seen[1]} ms: 1000 left minus a 600 ms recompile`);
+    assert.ok(
+      (seen[1] ?? 0) <= 450,
+      `child deadline ${seen[1]} ms: 1000 left minus a 600 ms recompile`,
+    );
   });
 });

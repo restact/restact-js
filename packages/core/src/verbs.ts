@@ -108,12 +108,7 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
   problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
-const LIMITS = [
-  "maxDurationSeconds",
-  "maxInputBytes",
-  "maxMemoryBytes",
-  "maxComputeUnits",
-] as const;
+const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
 // What the verb is granted, computed from the record and this core's features, never read from storage (ADR 0010
 // section 7). The ADR asks for the list sorted, so its order does not depend on how the record was written.
 const interfacesOf = (h: Head, features: readonly string[]) =>
@@ -155,8 +150,11 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     LIMITS.flatMap((k) => (typeof stored[k] === "number" ? [[k, stored[k]]] : [])),
   );
   // A component runs under the driver's own formula, not the stored numbers (ADR 0015 section 5).
-  if (ctx.wasm && Array.isArray(_imports))
-    Object.assign(limits, wasmLimits({ ...ctx, wasm: ctx.wasm }, stored));
+  if (ctx.wasm && Array.isArray(_imports)) {
+    const { maxComputeUnits, ...held } = wasmLimits({ ...ctx, wasm: ctx.wasm }, stored);
+    // A core that composes gives each frame its own fuel, so rule 3 forbids advertising a budget (restactd#1503).
+    Object.assign(limits, held, ctx.features.includes("composition") ? {} : { maxComputeUnits });
+  }
   // A record written around the deploy may repeat a token; it is shown as the deploy stores it (#47).
   const req = Array.isArray(requiresFeatures)
     ? {

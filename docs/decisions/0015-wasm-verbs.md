@@ -178,7 +178,12 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
     wall limit (200,000,000 at the default 2 s). That is about half the lowest rate measured, 1.92e8 per second on
     workerd, so fuel runs out before the wall limit and a loop ends `429` (`cpu-budget`) where the deadline cannot
     fire. The verb's own limit, not the tree's remaining time, keeps the count the same on every run (§limits).
-- Discovery shows `maxComputeUnits` and `maxMemoryBytes` for a wasm verb as the frame gets them on this core.
+- Discovery shows `maxMemoryBytes` for a wasm verb as the frame gets it on this core. It shows `maxComputeUnits`, as
+  the frame gets it, only on a core that does not compose (in process). A core that composes (the Node pool) omits
+  it (Nathan, 2026-11-16): composition rule 3 forbids a fresh compute budget per sub-invocation unless the server
+  advertises no `maxComputeUnits`, and the runner gives each RUN frame its own fuel. Shared fuel across a tree is
+  asked for in [stackumi/restactd#1503](https://github.com/stackumi/restactd/issues/1503). The stored value still
+  sets the frame's fuel.
 - Size. The component cap comes before VALIDATE (section 3); the input cap is the 12 MiB scripts have.
 
 ### 6. Re-pin

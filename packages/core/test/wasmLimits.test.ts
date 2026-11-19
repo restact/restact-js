@@ -1,6 +1,6 @@
 // A component's limits (#27, ADR 0015 section 5): the header the core builds, what discovery shows, and the real
-// drivers ending a loop, a heap bomb, a trap and a forged code. Runaway verbs are checked for the structured error
-// and for the host answering afterwards, on the pool and in process.
+// drivers ending a loop, refusing memory growth past the cap, and answering a trap and a forged code. Each is checked
+// for the structured outcome and for the host answering afterwards, on the pool and in process.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { makeRunner } from "../../runner/test/invoke-helpers.ts";
@@ -19,7 +19,7 @@ async function deployed(r: Rig, query: string, src: Uint8Array) {
   assert.equal(res.status, 201, await res.clone().text());
 }
 
-// The two drivers' shapes: the pool preempts and has the 512 MiB header ceiling; in process neither holds.
+// The two drivers' shapes: the pool preempts, composes and has the 512 MiB header ceiling; in process none holds.
 const DRIVERS = {
   pool: { preempts: true, ceiling: 512 * MiB },
   "in process": { preempts: false, ceiling: 32 * MiB },
@@ -48,7 +48,7 @@ const cases: [Driver, string, number, number][] = [
 function limitRig(d: Driver) {
   const w = fakeWasm();
   w.maxMemoryBytes = DRIVERS[d].ceiling;
-  return wasmRig({ wasm: w, preempts: DRIVERS[d].preempts });
+  return wasmRig({ wasm: w, preempts: DRIVERS[d].preempts, composes: DRIVERS[d].preempts });
 }
 
 describe("a component's header (ADR 0015 sections 4 step 5 and 5)", () => {
@@ -65,7 +65,9 @@ describe("a component's header (ADR 0015 sections 4 step 5 and 5)", () => {
       assert.ok((o?.deadlineMs ?? 0) > 0 && (o?.deadlineMs ?? 0) <= 30_000);
     });
 
-    it(`${d} ${query || "with no limits"}: discovery shows the same memory and fuel`, async () => {
+    // Composition rule 3: a core that composes gives every frame its own fuel, so it advertises no maxComputeUnits.
+    const shown = d === "pool" ? "no fuel" : "the same fuel";
+    it(`${d} ${query || "with no limits"}: discovery shows the same memory and ${shown}`, async () => {
       const r = limitRig(d);
       await deployed(r, query, new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 2, 3, 4]));
       const c = member(await entryFor(r, ROUTE, "alice"), "capabilities") as Record<
@@ -73,9 +75,17 @@ describe("a component's header (ADR 0015 sections 4 step 5 and 5)", () => {
         unknown
       >;
       assert.equal(c.maxMemoryBytes, mem);
-      assert.equal(c.maxComputeUnits, fuel);
+      if (d === "pool") assert.equal("maxComputeUnits" in c, false);
+      else assert.equal(c.maxComputeUnits, fuel);
     });
   }
+
+  it("a preempting core that does not compose still shows the fuel its frames get", async () => {
+    const r = wasmRig({ wasm: fakeWasm(), preempts: true });
+    await deployed(r, "fuel=12345", new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 2, 3, 4]));
+    const c = member(await entryFor(r, ROUTE, "alice"), "capabilities") as Record<string, unknown>;
+    assert.equal(c.maxComputeUnits, 12345);
+  });
 
   it("nothing in the request reaches the header", async () => {
     const r = limitRig("in process");
@@ -98,8 +108,7 @@ describe("a component's header (ADR 0015 sections 4 step 5 and 5)", () => {
   });
 });
 
-// One probe deploy per driver, sized so each runaway ends quickly: the loop on a 1 s wall limit and the heap bomb on
-// an 8 MiB cap.
+// One probe deploy per driver, sized so each case ends quickly: a 1 s wall limit and an 8 MiB memory cap.
 const probe = (...n: number[]) => Uint8Array.from(n);
 function runaway(name: Driver, make: () => Promise<unknown>) {
   describe(`runaway components on the real ${name} driver`, { timeout: 90_000 }, () => {
@@ -127,6 +136,14 @@ function runaway(name: Driver, make: () => Promise<unknown>) {
       const t0 = performance.now();
       await assertProblem(await send(r, probe(1)), status, code);
       assert.ok(performance.now() - t0 < 10_000, "ended near its limit");
+      await alive();
+    });
+
+    // The cap is the driver's to hold: growth is refused, the verb sees that and returns, and nothing else changes.
+    it("growing memory past the cap is refused to the verb, which returns an empty 200", async () => {
+      const res = await send(r, probe(2));
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal((await res.arrayBuffer()).byteLength, 0);
       await alive();
     });
 

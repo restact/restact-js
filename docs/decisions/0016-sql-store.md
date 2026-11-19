@@ -237,9 +237,9 @@ d1Store(db, opts?); d1Schema(opts?);
   `get` answers `undefined`. Past the bound the store answers a miss (`undefined`) and raises no error at the bound, and
   never returns partial bytes; an error from the driver still propagates, and on D1 the retries cost queries that can
   reach the per-invocation limit first. A chunk count that is not a whole number or is negative sends no chunk statement
-  and reads as a mismatch; a count of 0 with a length of 0 reads as empty bytes. A reader therefore misses only when the
-  head moves on four reads in a row. A miss costs a recompile, after which the core puts the artifact back (ADR 0005). A
-  zero-length artifact reads back empty, not as a miss.
+  and reads as a mismatch; a count of 0 with a length of 0 reads as empty bytes. On an undamaged store a reader
+  therefore misses only when the head moves on four reads in a row. A miss costs a recompile, after which the core puts
+  the artifact back (ADR 0005). A zero-length artifact reads back empty, not as a miss.
 - The core hashes every artifact before use, so nothing a torn write could leave is ever run.
 - `put_at` is integer milliseconds from the store's clock: on the head, the time of the swap, and on every chunk
   row, the time of its insert. An orphan generation has no head, so its chunks' `put_at` is what dates it.

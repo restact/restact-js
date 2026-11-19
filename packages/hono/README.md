@@ -27,22 +27,28 @@ app.all("/restact/*", restact(core));
 On Cloudflare Workers there is no `process.env` without `nodejs_compat`. Secrets arrive as bindings on `c.env`, which
 exist only inside a request, so build the core on the first request and keep it for the life of the isolate. Set the
 key with `wrangler secret put ETAG_KEY`. A Worker also needs a store that outlives an isolate; `memoryStore` does not.
+Use [`@restact/store-sql/d1`](../store-sql/README.md#cloudflare-d1) with a D1 binding, as below.
 A Worker runs the runner in process, which cannot preempt a verb, so `createCore` logs a warning when the verb store
 is writable. Make the verb store read-only there; untrusted verbs belong on the Node pool.
 
 ```ts
-type Env = { Bindings: { ETAG_KEY: string } };
+import { d1Store, type D1Like } from "@restact/store-sql/d1";
+
+type Env = { Bindings: { ETAG_KEY: string; DB: D1Like } };
 const app = new Hono<Env>();
 let handler: ReturnType<typeof restact> | undefined;
 
 app.all("/restact/*", (c) => {
+  // The schema is a migration: `d1Schema()` in `@restact/store-sql/d1`.
+  const stores = handler ? undefined : d1Store(c.env.DB);
   handler ??= restact(
     createCore({
       basePath: "/restact",
       runner,
-      objects,
-      verbs,
-      artifacts,
+      objects: stores!.objects,
+      // A writable verb store logs the warning above; pass one without `put` and `delete` to avoid it.
+      verbs: stores!.verbs,
+      artifacts: stores!.artifacts,
       principal,
       etagKey: c.env.ETAG_KEY,
     }),

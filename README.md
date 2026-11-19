@@ -57,7 +57,10 @@ so the example runs from a checkout of this repository.
   invocation and composition.
 - [`@restact/hono`](packages/hono) mounts a core in a Hono app and runs the conformance job.
 - [`@restact/express`](packages/express) mounts a core in an Express 4 or 5 app on Node.
-- [`@restact/store-sql`](packages/store-sql) keeps objects, verbs and artifacts in SQL, on SQLite, Postgres or Cloudflare D1.
+- [`@restact/store-sql`](packages/store-sql) keeps objects, verbs and artifacts in SQL, on SQLite, Postgres or
+  Cloudflare D1. Durable Object SQL ([#161](https://github.com/stackumi/restact-js/issues/161)), MySQL
+  ([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
+  ([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
 
 ## Status
 

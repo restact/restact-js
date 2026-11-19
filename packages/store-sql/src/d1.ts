@@ -30,8 +30,8 @@ export function d1Store(db: D1Like, opts: StoreOptions = {}): ReturnType<typeof 
       ).meta.changes;
       return typeof c === "number" ? c : Number.NaN;
     },
-    // One chunk per query: a group of 1 MiB chunks kills miniflare's runtime, and reads cost about the same per
-    // MiB whatever the group size.
+    // One chunk per query: through miniflare, one SELECT of 32 chunks of 1 MiB kills the runtime (a few work), and
+    // reads cost about the same per MiB whatever the group size.
     chunksPerRead: 1,
   };
   return sqlStore(driver, sqliteDialect, opts);

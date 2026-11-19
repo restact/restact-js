@@ -141,7 +141,7 @@ describe("a torn artifact reads as a miss, never as partial bytes and never as a
       db.prepare("DELETE FROM restact_artifact_chunks WHERE key = 'k' AND i = 1").run().changes,
       1,
     );
-    assert.equal(await a.get("k"), undefined);
+    assert.ok((await a.get("k")) === undefined, "a miss");
   });
   for (const [label, sql] of [
     ["chunks too high", "UPDATE restact_artifacts SET chunks = chunks + 1"],
@@ -152,13 +152,13 @@ describe("a torn artifact reads as a miss, never as partial bytes and never as a
     it(`the head's ${label}`, async () => {
       const { db, a } = await seed();
       assert.equal(db.prepare(sql).run().changes, 1);
-      assert.equal(await a.get("k"), undefined);
+      assert.ok((await a.get("k")) === undefined, "a miss");
     });
   }
   it("a put heals the key", async () => {
     const { db, a } = await seed();
     db.prepare("DELETE FROM restact_artifact_chunks WHERE key = 'k' AND i = 0").run();
-    assert.equal(await a.get("k"), undefined);
+    assert.ok((await a.get("k")) === undefined, "a miss");
     const fix = fill(7, 3 * MiB);
     await a.put("k", fix);
     assertConsistent(db);
@@ -533,7 +533,7 @@ describe("namespaces", () => {
     await b.put("k", vb);
     assert.ok(same(await a.get("k"), va));
     assert.ok(same(await b.get("k"), vb));
-    assert.equal(await none.get("k"), undefined, "the default namespace is a third tenant");
+    assert.ok((await none.get("k")) === undefined, "the default namespace is a third tenant");
     await b.put("k", fill(62, 20));
     assert.ok(same(await a.get("k"), va), "b's replace left a's chunks alone");
     assert.equal(
@@ -758,7 +758,7 @@ describe("a chunk insert must report exactly one row changed", () => {
           assert.ok(!w.log.includes("swap"), "the head swap was never issued");
           const got = await arts(driverFor(db)).get("k");
           if (seeded) assert.ok(same(got, old), "the old bytes still read whole");
-          else assert.equal(got, undefined);
+          else assert.ok(got === undefined, "a miss");
         });
       }
     }
@@ -825,7 +825,7 @@ describe("artifact puts and lostRace", () => {
         const s = sqlStore(f.driver, sqliteDialect);
         await (async () => s.artifacts.put("k", fill(2, 100)))();
         assert.deepEqual(f.seen, [X]);
-        assert.equal(await s.artifacts.get("k"), undefined);
+        assert.ok((await s.artifacts.get("k")) === undefined, "a miss");
         assert.equal(gens(db), 0);
       });
 

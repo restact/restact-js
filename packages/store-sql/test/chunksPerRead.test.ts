@@ -113,7 +113,7 @@ describe("a group that comes back short is a torn read", () => {
     const w = wrapped(undefined, 2, shortOn([1, 2]));
     await w.store.put("k", data);
     w.n.head = 0;
-    assert.equal(await w.store.get("k"), undefined);
+    assert.ok((await w.store.get("k")) === undefined, "a miss");
     assert.equal(w.n.head, 2, "one retry and no more");
   });
 });
@@ -169,7 +169,7 @@ describe("a head whose chunk count is not a whole number", () => {
         await w.store.put("k", fill(5, 2 * MiB + 1));
         db.prepare("UPDATE restact_artifacts SET chunks = ?").run(bad);
         w.n.head = 0;
-        assert.equal(await w.store.get("k"), undefined);
+        assert.ok((await w.store.get("k")) === undefined, "a miss");
         assert.equal(w.n.head, 2, "the head is read again once");
       });
     }
@@ -197,7 +197,7 @@ describe("a failing group statement", () => {
 
 describe("chunksPerRead is checked at construction", () => {
   for (const bad of [0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, "2"]) {
-    it(`${String(bad)} is a TypeError`, () => {
+    it(`${JSON.stringify(bad) ?? String(bad)} is a TypeError`, () => {
       const driver: Driver = { ...driverFor(freshDb(), "async"), chunksPerRead: bad as never };
       assert.throws(() => sqlStore(driver, sqliteDialect), TypeError);
     });

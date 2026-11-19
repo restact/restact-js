@@ -91,32 +91,46 @@ Run the schema as a migration, then pass the database binding to `d1Store`:
 
 ```ts
 import { createCore } from "@restact/core";
-import { d1Schema, d1Store } from "@restact/store-sql/d1";
+import { d1Schema, d1Store, type D1Like } from "@restact/store-sql/d1";
 
-// Once, in a migration:
-for (const sql of d1Schema()) await env.DB.prepare(sql).run();
+type Env = { DB: D1Like; ETAG_KEY: string };
 
-// Per request or per isolate:
-const { objects, verbs, artifacts } = d1Store(env.DB);
-// `runner`, `principal` and `etagKey` as in the SQLite example.
-const core = createCore({
-  basePath: "/restact",
-  runner,
-  objects,
-  verbs,
-  artifacts,
-  principal,
-  etagKey,
-});
+// Once, as a migration:
+export async function migrate(env: Env) {
+  for (const sql of d1Schema()) await env.DB.prepare(sql).bind().run();
+}
+
+// `runner` and `principal` as in the root README; the Workers section of the Hono README shows the in-process
+// runner and builds the core once per isolate.
+export function buildCore(env: Env) {
+  const { objects, verbs, artifacts } = d1Store(env.DB);
+  return createCore({
+    basePath: "/restact",
+    runner,
+    objects,
+    // Read-only by intent: this Worker cannot deploy verbs, and `createCore` logs no warning.
+    verbs: { atomicConditional: false, list: verbs.list, get: verbs.get },
+    artifacts,
+    principal,
+    etagKey: env.ETAG_KEY, // a secret binding, set with `wrangler secret put ETAG_KEY`
+  });
+}
 ```
 
+The [Workers section of the Hono README](../hono/README.md) has the in-process runner, the secret binding and the
+core built once per isolate.
+
+- Verbs reach the table through a writable `d1Store` over the same database, held by a deployment that only trusted
+  deployers can reach. A Worker that accepts verb uploads itself runs them in process without preemption, which is
+  what the `createCore` warning is about.
 - Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
   `consistency: "conditional"`.
 - D1 documents a 2,000,000-byte limit on a value or row. It bounds an object's data and a verb's code. Artifacts are
   stored in 1 MiB chunks, which fit.
 - Artifacts cost one query per MiB to write and one per MiB to read. D1 limits a Worker invocation to 50 queries on
   the free plan and 1,000 on the paid plan, so a large artifact uses a large share of that.
-  The first call on a store instance adds the `meta` read, and a torn read repeats the chunk queries once. A 32 MiB
+  The first call on a store instance adds the `meta` read, and a torn read repeats the head and chunk queries
+  once. A 32 MiB
   `put` followed by a `get` in one invocation does not fit the free plan. Faster BLOB reads on D1 are tracked in
   [#179](https://github.com/stackumi/restact-js/issues/179).
 - The tests run against miniflare's D1 from Node, not against real D1 and not inside a Worker. Miniflare does not
@@ -146,7 +160,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 sets `sync: true`. It may add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
 makes that write count as 0 rows changed (a lost race), and any other answer lets the error propagate. Other
 statements never consult it. It may also set `chunksPerRead`, the number of artifact chunk rows `get` reads per
-query. Left out, `get` reads all the chunks in one query. The D1 driver sets it to 1.
+query. It must be a positive integer, or `sqlStore` throws a `TypeError`. Left out, `get` reads all the chunks in
+one query. The D1 driver sets it to 1.
 
 ```ts
 import { sqlStore, sqliteDialect, type Driver } from "@restact/store-sql";

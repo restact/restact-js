@@ -39,20 +39,22 @@ const app = new Hono<Env>();
 let handler: ReturnType<typeof restact> | undefined;
 
 app.all("/restact/*", (c) => {
-  // The schema is a migration: `d1Schema()` in `@restact/store-sql/d1`.
-  const stores = handler ? undefined : d1Store(c.env.DB);
-  handler ??= restact(
-    createCore({
-      basePath: "/restact",
-      runner,
-      objects: stores!.objects,
-      // A writable verb store logs the warning above; pass one without `put` and `delete` to avoid it.
-      verbs: stores!.verbs,
-      artifacts: stores!.artifacts,
-      principal,
-      etagKey: c.env.ETAG_KEY,
-    }),
-  );
+  if (!handler) {
+    // Run the `d1Schema()` statements as a migration before the first request.
+    const { objects, verbs, artifacts } = d1Store(c.env.DB);
+    handler = restact(
+      createCore({
+        basePath: "/restact",
+        runner,
+        objects,
+        // Read-only by intent: no write methods, so this Worker cannot deploy verbs and logs no warning.
+        verbs: { atomicConditional: false, list: verbs.list, get: verbs.get },
+        artifacts,
+        principal,
+        etagKey: c.env.ETAG_KEY,
+      }),
+    );
+  }
   return handler(c);
 });
 ```

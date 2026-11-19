@@ -17,7 +17,8 @@ export type Driver = {
   all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>;
   run(sql: string, params: readonly unknown[]): MaybePromise<number>; // rows changed
   lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
-  chunksPerRead?: number; // `get` reads this many chunk rows per query (D1 cannot return 32 MiB in one)
+  // `get` reads this many chunk rows per query (through miniflare, 32 MiB in one query fails)
+  chunksPerRead?: number;
 };
 export type StoreOptions = {
   prefix?: string;
@@ -58,6 +59,10 @@ export function sqlStore(
   const prefix = prefixOf(opts.prefix);
   const ns = namespaceOf(opts.namespace);
   const pageSize = pageSizeOf(opts.pageSize);
+  const per = driver.chunksPerRead;
+  if (per !== undefined && !(Number.isSafeInteger(per) && per > 0)) {
+    throw new TypeError("@restact/store-sql: chunksPerRead must be a positive safe integer");
+  }
   const now = opts.now ?? Date.now;
   const [meta, objs, verbs, arts, chunks] = [
     "meta",
@@ -372,8 +377,10 @@ export function sqlStore(
   const chunkRows = (k: string, gen: unknown, n: number): MaybePromise<Row[]> => {
     if (n === 0) return [];
     const base = `SELECT bytes FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ?`;
-    const per = driver.chunksPerRead;
     if (!per) return all(`${base} ORDER BY i`, [ns, k, gen]);
+    // Not a whole count: no range is asked for, and the caller's count check reports the read torn, as on the
+    // single-statement path.
+    if (!(n > 0)) return [];
     const step = (from: number, acc: Row[]): MaybePromise<Row[]> => {
       const to = Math.min(from + per, n);
       return then(all(`${base} AND i >= ? AND i < ? ORDER BY i`, [ns, k, gen, from, to]), (rows) =>

@@ -116,6 +116,8 @@ const core = createCore({
   stored in 1 MiB chunks, which fit.
 - Artifacts cost one query per MiB to write and one per MiB to read. D1 limits a Worker invocation to 50 queries on
   the free plan and 1,000 on the paid plan, so a large artifact uses a large share of that.
+  The first call on a store instance adds the `meta` read, and a torn read repeats the chunk queries once. A 32 MiB
+  `put` followed by a `get` in one invocation does not fit the free plan.
 - The tests run against miniflare, not real D1.
 
 ## Options

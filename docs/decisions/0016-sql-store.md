@@ -74,7 +74,8 @@ d1Store(db, opts?); d1Schema(opts?);
 - `sqliteStore` runs each `schema` statement through `run` at construction (`IF NOT EXISTS` throughout). Postgres and
   D1 hosts run `postgresSchema()` or `d1Schema()` in their own migrations, because a production role often cannot
   run DDL.
-- `chunksPerRead` exists because a D1 read of many 1 MiB chunks in one query does not work (section 6). When a
+- `chunksPerRead` exists because, measured through miniflare, a read of many 1 MiB chunks in one query does not work
+  (section 6). When a
   driver sets it, `get` reads the chunk rows in groups of that many, by a range on the chunk index `i`, in order. A
   group that returns fewer rows than asked for is the same torn read as a short single read. When it is absent, `get`
   issues one `SELECT` for all the chunks. The D1 driver sets 1. SQLite and Postgres leave it unset.
@@ -204,11 +205,13 @@ d1Store(db, opts?); d1Schema(opts?);
   code path for all three is simpler than a D1 special case. The 32 MiB figure follows ADR 0015. 1 MiB is under
   D1's documented 2,000,000-byte limit on a value or row, which miniflare does not enforce, so the limit is stated
   as documented and not measured.
-- D1 returns a BLOB as a plain array of numbers, and the D1 driver converts every byte value to a `Uint8Array`
-  (a verb's `code` and each chunk). Through miniflare, one `SELECT` of 32 chunks of 1 MiB kills the local runtime,
+- D1 returns a BLOB as a plain array of numbers. The D1 driver passes rows through, and the store converts each
+  array to a `Uint8Array` and checks every element is a byte (a verb's `code` and each chunk).
+  Through miniflare, one `SELECT` of 32 chunks of 1 MiB kills the local runtime,
   and reading costs about 0.3 s per MiB whatever the group size. The D1 driver therefore reads one chunk per query
   (`chunksPerRead: 1`): a 32 MiB `get` is 33 queries, the head and 32 chunks. A `put` is one query per MiB plus the
-  head statements.
+  head statements. The first call on a store instance adds the `meta` read, and a torn read repeats the chunk
+  queries once. On the 50-query free plan a 32 MiB `put` followed by a `get` in one invocation does not fit.
 - `put(key, bytes)` moves the head row by compare-and-swap on its generation. Each step is one statement, and the
   chunk inserts are one statement per chunk:
   1. Read the head's generation `g0`, if the key has a head.
@@ -262,9 +265,8 @@ each backend's ceiling for a host that raises it.
 
 ### 8. What proves the declarations
 
-- The three contract suites run on SQLite and Postgres, `children` and paging included, at the default page size and
-  at a page size of 1, because the object suite's `children` cases walk as few as 2 rows. A backend ships only when
-  they pass on it, so the D1 change runs them on D1.
+- The three contract suites run on SQLite, Postgres and D1 through miniflare, `children` and paging included, at the
+  default page size and at a page size of 1, because the object suite's `children` cases walk as few as 2 rows.
 - The race cases prove atomicity only where calls interleave (core README). The interleaving proof comes from two
   runs. On SQLite, two worker threads, each with its own connection to one file in WAL mode, race creates and
   replacements on the same keys. On Postgres, the cases run against a real server (Postgres 17) through a pool of
@@ -336,7 +338,8 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   here.
 - Deno and Bun: the package loads, `postgresStore` takes any query function, and `bun:sqlite` fits `sqliteStore` by
   shape. Neither is tested.
-- Tested: `node:sqlite` and `pg` on Node, and D1 through miniflare on Node, not on real D1 or workerd.
+- Tested: `node:sqlite` and `pg` on Node, and D1 through miniflare's D1, which runs inside workerd. The store code
+  under test runs on Node, not inside a Worker, and no test runs against real D1.
 
 ## Alternatives considered
 

@@ -10,34 +10,26 @@ export type D1Like = {
   };
 };
 
-// D1 returns a BLOB as an array of numbers; the store is handed a plain Uint8Array.
-const plain = (v: unknown): unknown => {
-  if (Array.isArray(v)) return Uint8Array.from(v as number[]);
-  if (ArrayBuffer.isView(v))
-    return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
-  if (Object.prototype.toString.call(v) === "[object ArrayBuffer]")
-    return new Uint8Array(v as ArrayBuffer);
-  return v;
-};
-
 export function d1Store(db: D1Like, opts: StoreOptions = {}): ReturnType<typeof sqlStore> {
   const driver: Driver = {
+    // D1 returns a BLOB as an array of numbers; the store converts and checks it.
     all: async (sql, params) =>
       (
         await db
           .prepare(sql)
           .bind(...params)
           .all()
-      ).results.map((row) =>
-        Object.fromEntries(Object.entries(row).map(([c, v]) => [c, plain(v)])),
-      ),
-    run: async (sql, params) =>
-      (
+      ).results,
+    // A count that is not a number is NaN, which loses a conditional write.
+    run: async (sql, params) => {
+      const c = (
         await db
           .prepare(sql)
           .bind(...params)
           .run()
-      ).meta.changes,
+      ).meta.changes;
+      return typeof c === "number" ? c : Number.NaN;
+    },
     // One chunk per query: a group of 1 MiB chunks kills miniflare's runtime, and reads cost about the same per
     // MiB whatever the group size.
     chunksPerRead: 1,

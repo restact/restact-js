@@ -170,7 +170,7 @@ describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", ()
 
   it("re-pins as another caller: the owner stays, and a caller refused by policy compiles and writes nothing", async () => {
     const r = await stale();
-    await putPolicy(r, VERB, { execute: ["sub:bob"] });
+    assert.equal((await putPolicy(r, VERB, { execute: ["sub:bob"] })).status, 200);
     r.sp.puts.length = 0;
     r.wasm.next = () => envelope({ artifactSha256: ENV_SHA2 });
     assert.equal((await send(r, ROUTE, "bob")).status, 200);

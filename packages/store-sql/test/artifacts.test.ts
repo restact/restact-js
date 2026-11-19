@@ -816,7 +816,7 @@ describe("artifact puts and lostRace", () => {
         await (async () => s.artifacts.put("k", fill(2, MiB + 5)))();
         assert.deepEqual(f.seen, [X]);
         assert.equal(f.state.fired, 1);
-        assert.deepEqual(await s.artifacts.get("k"), old);
+        assert.ok(same(await s.artifacts.get("k"), old), "the old artifact stays whole");
         assert.equal(gens(db), 1, "the loser's own chunks are gone");
       });
 
@@ -842,7 +842,7 @@ describe("artifact puts and lostRace", () => {
         );
         assert.deepEqual(f.seen, [], "lostRace is not asked");
         assert.equal(f.calls.filter(swap).length, 0, "the swap is never issued");
-        assert.deepEqual(await s.artifacts.get("k"), old);
+        assert.ok(same(await s.artifacts.get("k"), old), "the old artifact stays whole");
       });
 
       it("a cleanup failure after the swap rejects with that error, and the new bytes read whole", async () => {
@@ -856,7 +856,10 @@ describe("artifact puts and lostRace", () => {
           (e) => e === X,
         );
         assert.deepEqual(f.seen, []);
-        assert.deepEqual(await sqliteStore(db).artifacts.get("k"), next);
+        assert.ok(
+          same(await sqliteStore(db).artifacts.get("k"), next),
+          "the new artifact is stored whole",
+        );
       });
     });
   }

@@ -264,6 +264,32 @@ describe("get reads again only while the head's generation moves, at most 4 head
   }
 });
 
+describe("the retry compares each torn read with the one before it", () => {
+  for (const [path, cpr] of PATHS) {
+    it(`${path}: a put moves the generation, then the new one is damaged: 3 head reads, then a miss`, async () => {
+      const db = freshDb();
+      const writer = wrapped(db).store;
+      let put = 0;
+      const w = wrapped(db, cpr, {
+        before: async (sql, n) => {
+          if (!isChunkRead(sql)) return;
+          if (n.head === 1 && put === 0) {
+            put++;
+            await writer.put("k", fill(21, MiB + 9));
+          } else if (n.head === 2) {
+            db.prepare("DELETE FROM restact_artifact_chunks WHERE i = 1").run();
+          }
+        },
+      });
+      await w.store.put("k", fill(20, MiB + 9));
+      w.n.head = 0;
+      assert.ok((await w.store.get("k")) === undefined, "a miss");
+      assert.equal(put, 1, "the writer ran inside attempt 1");
+      assert.equal(w.n.head, 3, "torn on g0, torn on g1, then g1 unchanged stops");
+    });
+  }
+});
+
 describe("the grouped read converts each group as it arrives", () => {
   it("an invalid byte in the first group rejects get before a second group is requested", async () => {
     const w = wrapped(undefined, 1, {

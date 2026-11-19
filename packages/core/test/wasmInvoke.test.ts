@@ -117,9 +117,10 @@ describe("invoking a component: the artifact (ADR 0015 section 4 steps 3 and 4)"
     const r = await ready();
     r.store.mode = "miss";
     r.wasm.next = () => refuse("disallowed-import");
-    const res = await send(r);
-    assert.equal(res.status, 500);
+    const puts = r.store.puts.length;
+    await assertProblem(await send(r), 500, "internal");
     assert.equal(r.wasm.invokes.length, 0);
+    assert.equal(r.store.puts.length, puts, "nothing is stored");
   });
 
   it("a planted artifact runs against the record's hash and its refusal is 500 internal, with no recompile", async () => {
@@ -377,10 +378,7 @@ describe("composing a component on the real pool", { timeout: 60_000 }, () => {
     });
     const t0 = performance.now();
     await assertProblem(await send(r, "", "p:v"), 504, "timeout");
-    assert.ok(
-      performance.now() - t0 < 8_000,
-      "ended near the deadline, not at the child's own 2 s plus",
-    );
+    assert.ok(performance.now() - t0 < 8_000, "ended in seconds, not left looping");
     // w:v is a function, which is GET-only, so liveness goes through an action.
     await deployed(r, "a:v", "", fixture("probe"));
     const after = await send(r, Uint8Array.from([0, ...enc("ok")]), "a:v");

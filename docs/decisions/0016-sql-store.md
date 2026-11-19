@@ -210,8 +210,9 @@ d1Store(db, opts?); d1Schema(opts?);
   32 chunks of 1 MiB kills the local runtime, and reading costs about 0.3 s per MiB whatever the group size. The D1
   driver therefore reads one chunk per query (`chunksPerRead: 1`): a 32 MiB `get` is 33 queries, the head and 32 chunks.
   A `put` is one query per MiB plus the head statements. The first call on a store instance adds the `meta` read, and a
-  torn read repeats the head and chunk queries, up to three times (section 6). On the 50-query free plan a 32 MiB `put`
-  followed by a `get` in one invocation does not fit.
+  torn read repeats the head and chunk queries, up to three times. On the 50-query free plan a 32 MiB `put` followed by
+  a `get` in one invocation does not fit, and a `get` that retries can reach the limit, where the driver's error
+  propagates.
 - `put(key, bytes)` moves the head row by compare-and-swap on its generation. Each step is one statement, and the
   chunk inserts are one statement per chunk:
   1. Read the head's generation `g0`, if the key has a head.
@@ -230,12 +231,15 @@ d1Store(db, opts?); d1Schema(opts?);
 - `get(key)` reads the head, then that generation's chunks in order of `i`. When a chunk is gone, or the count or total
   length does not match `chunks` or `bytes_len`, a concurrent put has replaced the generation, and `get` re-reads the
   head and reads again. After a second mismatch it reads again only if the head's generation changed since the mismatch
-  before it, and it makes at most 4 reads of the head in all. Each retry follows a put that completed, and the bound
-  stops a run of puts from holding a reader. A head whose generation does not change but still mismatches is damaged,
-  and `get` answers after two head reads. Past the bound the answer is a miss (`undefined`), never an error and never
-  partial bytes. A head that is not a positive whole chunk count sends no chunk statement and reads as a mismatch. A
-  reader therefore misses only when the head moves on four reads in a row. A miss costs a recompile, after which the
-  core puts the artifact back (ADR 0005). A zero-length artifact reads back empty, not as a miss.
+  before it, and it makes at most 4 reads of the head in all. On an undamaged store each retry follows a put that
+  completed, and the bound stops a run of puts from holding a reader. A head whose generation does not change but still
+  mismatches is damaged (rows missing under an unchanged generation): it gets one retry that no put caused, and then
+  `get` answers `undefined`. Past the bound the store answers a miss (`undefined`) and raises no error at the bound, and
+  never returns partial bytes; an error from the driver still propagates, and on D1 the retries cost queries that can
+  reach the per-invocation limit first. A chunk count that is not a whole number or is negative sends no chunk statement
+  and reads as a mismatch; a count of 0 with a length of 0 reads as empty bytes. A reader therefore misses only when the
+  head moves on four reads in a row. A miss costs a recompile, after which the core puts the artifact back (ADR 0005). A
+  zero-length artifact reads back empty, not as a miss.
 - The core hashes every artifact before use, so nothing a torn write could leave is ever run.
 - `put_at` is integer milliseconds from the store's clock: on the head, the time of the swap, and on every chunk
   row, the time of its insert. An orphan generation has no head, so its chunks' `put_at` is what dates it.

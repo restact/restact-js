@@ -374,8 +374,8 @@ export function sqlStore(
 
   // The chunk bytes of one generation, in order. A row is converted as its group arrives, so raw rows are not held
   // across groups and an invalid value rejects before the next group is asked for. With `chunksPerRead` the groups
-  // are ranges on `i`; a short group ends the loop and `read` reports it as torn. A count that is not a positive
-  // whole number asks for nothing, and the same count check reports it torn.
+  // are ranges on `i`; a short group ends the loop and `read` reports it as torn. A count that is not a whole
+  // number or is negative asks for nothing and reads as torn; a count of 0 with a length of 0 reads as empty bytes.
   const chunkRows = (k: string, gen: unknown, n: number): MaybePromise<Uint8Array[]> => {
     if (!(n > 0)) return [];
     // A Uint8Array row is copied once, into `out`; other shapes go through `bytes`.

@@ -4,20 +4,20 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { artifactStoreContract } from "@restact/core/contract";
 import { type Driver, sqliteDialect, sqlStore } from "../src/index.ts";
-import { driverFor, freshDb } from "./helpers.ts";
+import { driverFor, freshDb, same } from "./helpers.ts";
 
 const MiB = 1_048_576;
 // Distinct per seed, so a swapped or mixed chunk changes the bytes.
 const fill = (seed: number, len: number) =>
   Uint8Array.from({ length: len }, (_, i) => (i * 7 + seed * 31 + (i >> 8)) & 255);
-const same = (a: Uint8Array | undefined, b: Uint8Array) =>
-  a !== undefined && Buffer.from(a).equals(Buffer.from(b));
 
 const isChunkRead = (sql: string) =>
   /^\s*SELECT/i.test(sql) && sql.includes("restact_artifact_chunks");
 const isHeadRead = (sql: string) => /^\s*SELECT/i.test(sql) && /FROM restact_artifacts\b/.test(sql);
 
 type Tap = {
+  // Runs before the statement reaches the database (async, so a writer can finish first).
+  before?: (sql: string, n: { head: number; chunk: number }) => Promise<void>;
   // May replace the rows a statement returned (async, so a writer can run in the gap).
   after?: (
     sql: string,
@@ -35,6 +35,7 @@ function wrapped(db = freshDb(), cpr?: number, tap: Tap = {}) {
     all: async (sql, p) => {
       if (isHeadRead(sql)) n.head++;
       if (isChunkRead(sql)) n.chunk++;
+      if (tap.before) await tap.before(sql, n);
       let rows = (await real.all(sql, p)) as Record<string, unknown>[];
       if (tap.after) rows = await tap.after(sql, rows, n);
       if (isChunkRead(sql)) chunkRows.push(rows.length);
@@ -154,9 +155,9 @@ describe("a put that replaces the artifact during a get", () => {
 
 describe("a head whose chunk count is not a whole number", () => {
   const LIMIT = 30;
-  for (const bad of ["abc", 1.5, -1]) {
+  for (const bad of ["abc", "NaN", 1.5, -1]) {
     for (const cpr of [undefined, 1]) {
-      it(`${JSON.stringify(bad)} with ${cpr === undefined ? "the single SELECT" : "chunksPerRead 1"}: undefined, after a bounded read`, async () => {
+      it(`${typeof bad === "string" ? `"${bad}"` : String(bad)} with ${cpr === undefined ? "the single SELECT" : "chunksPerRead 1"}: undefined, after a bounded read`, async () => {
         const db = freshDb();
         let statements = 0;
         const w = wrapped(db, cpr, {
@@ -169,8 +170,10 @@ describe("a head whose chunk count is not a whole number", () => {
         await w.store.put("k", fill(5, 2 * MiB + 1));
         db.prepare("UPDATE restact_artifacts SET chunks = ?").run(bad);
         w.n.head = 0;
+        w.n.chunk = 0;
         assert.ok((await w.store.get("k")) === undefined, "a miss");
         assert.equal(w.n.head, 2, "the head is read again once");
+        assert.equal(w.n.chunk, 0, "no chunk statement is sent for a head that cannot be read");
       });
     }
   }
@@ -197,7 +200,7 @@ describe("a failing group statement", () => {
 
 describe("chunksPerRead is checked at construction", () => {
   for (const bad of [0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, "2"]) {
-    it(`${JSON.stringify(bad) ?? String(bad)} is a TypeError`, () => {
+    it(`${typeof bad === "string" ? `"${bad}"` : String(bad)} is a TypeError`, () => {
       const driver: Driver = { ...driverFor(freshDb(), "async"), chunksPerRead: bad as never };
       assert.throws(() => sqlStore(driver, sqliteDialect), TypeError);
     });
@@ -209,6 +212,79 @@ describe("chunksPerRead is checked at construction", () => {
         ...(ok === undefined ? {} : { chunksPerRead: ok }),
       };
       assert.doesNotThrow(() => sqlStore(driver, sqliteDialect));
+    });
+  }
+});
+
+const PATHS = [
+  ["the single SELECT", undefined],
+  ["chunksPerRead 1", 1],
+] as const;
+
+describe("get reads again only while the head's generation moves, at most 4 head reads", () => {
+  // The writer finishes a put just before the chunk read of each of the first `puts` attempts, so those attempts are
+  // torn and every retry sees a new generation.
+  const VALUES = [10, 11, 12, 13].map((seed) => fill(seed, MiB + 9));
+  for (const [path, cpr] of PATHS) {
+    for (const puts of [1, 2, 3, 4]) {
+      it(`${path}: a put inside each of the first ${puts} attempts`, async () => {
+        const db = freshDb();
+        const writer = wrapped(db).store;
+        let done = 0;
+        const w = wrapped(db, cpr, {
+          before: async (sql, n) => {
+            if (isChunkRead(sql) && n.head === done + 1 && done < puts) {
+              await writer.put("k", VALUES[done] as Uint8Array);
+              done++;
+            }
+          },
+        });
+        await w.store.put("k", fill(9, MiB + 9));
+        w.n.head = 0;
+        const got = await w.store.get("k");
+        assert.equal(done, puts, "the writer ran inside each attempt");
+        if (puts < 4) {
+          assert.ok(same(got, VALUES[puts - 1] as Uint8Array), "the newest value, whole");
+          assert.equal(w.n.head, puts + 1);
+        } else {
+          assert.ok(got === undefined, "past the bound it is a miss");
+          assert.equal(w.n.head, 4, "exactly 4 head reads");
+        }
+      });
+    }
+
+    it(`${path}: a corrupted head whose generation does not move is read twice, then a miss`, async () => {
+      const w = wrapped(undefined, cpr);
+      await w.store.put("k", fill(8, 2 * MiB + 1));
+      w.db.prepare("DELETE FROM restact_artifact_chunks WHERE i = 1").run();
+      w.n.head = 0;
+      assert.ok((await w.store.get("k")) === undefined, "a miss");
+      assert.equal(w.n.head, 2);
+    });
+  }
+});
+
+describe("the grouped read converts each group as it arrives", () => {
+  it("an invalid byte in the first group rejects get before a second group is requested", async () => {
+    const w = wrapped(undefined, 1, {
+      after: async (sql, rows) => (isChunkRead(sql) ? rows.map(() => ({ bytes: [256] })) : rows),
+    });
+    await w.store.put("k", fill(7, 3 * MiB + 1));
+    w.n.chunk = 0;
+    await assert.rejects(async () => w.store.get("k"), TypeError);
+    assert.equal(w.n.chunk, 1, "exactly one chunk statement was sent");
+  });
+});
+
+describe("an empty artifact", () => {
+  for (const [path, cpr] of PATHS) {
+    it(`${path}: reads as empty bytes with no chunk statement`, async () => {
+      const w = wrapped(undefined, cpr);
+      await w.store.put("k", new Uint8Array(0));
+      w.n.chunk = 0;
+      const got = await w.store.get("k");
+      assert.equal(got?.byteLength, 0);
+      assert.equal(w.n.chunk, 0);
     });
   }
 });

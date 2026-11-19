@@ -12,7 +12,7 @@ import {
 import { Miniflare } from "miniflare";
 import type { D1Like } from "../src/d1.ts";
 import { schema, sqliteDialect } from "../src/index.ts";
-import { enc, MSG, obj, verb } from "./helpers.ts";
+import { enc, MSG, obj, same, verb } from "./helpers.ts";
 
 const mf = new Miniflare({
   modules: true,
@@ -77,8 +77,6 @@ const won = (v: unknown): string => {
   assert.equal(typeof v, "string", "the write wins");
   return v as string;
 };
-const same = (a: Uint8Array | undefined, b: Uint8Array) =>
-  a !== undefined && Buffer.from(a).equals(Buffer.from(b));
 
 describe("the D1 binding from miniflare is a D1Like", () => {
   it("is assignable with no cast", async () => {
@@ -344,7 +342,7 @@ describe("a head whose chunk count is not a whole number", () => {
     for (const bad of ["abc", 1.5, -1]) {
       await db.prepare(`UPDATE ${prefix}artifacts SET chunks = ?`).bind(bad).run();
       statements = 0;
-      assert.equal(await artifacts.get("k"), undefined, `chunks ${bad}`);
+      assert.ok((await artifacts.get("k")) === undefined, `chunks ${bad} is a miss`);
     }
   });
 });

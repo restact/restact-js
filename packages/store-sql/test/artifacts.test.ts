@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { type Driver, type StoreOptions, sqliteDialect, sqlStore } from "../src/index.ts";
 import { type SqliteLike, sqliteStore } from "../src/sqlite.ts";
-import { type Call, driverFor, faulty, freshDb, MSG, NEWER, recorder } from "./helpers.ts";
+import { type Call, driverFor, faulty, freshDb, MSG, NEWER, recorder, same } from "./helpers.ts";
 
 const CHUNK = 1048576;
 const MiB = CHUNK;
@@ -26,8 +26,6 @@ function fill(seed: number, len: number): Uint8Array {
   }
   return out;
 }
-const same = (a: Uint8Array | undefined, b: Uint8Array) =>
-  a !== undefined && a.byteLength === b.byteLength && Buffer.from(a).equals(Buffer.from(b));
 
 // The one place the member is read, so the missing member is one type error, not many.
 const arts = (driver: Driver, opts: StoreOptions = {}) =>
@@ -380,7 +378,7 @@ describe("get while a put replaces the artifact", () => {
     assert.ok(same(got, X) || same(got, OLD), "one value whole");
   });
 
-  it("the head moving twice during one get is a miss, without an error", async () => {
+  it("the head moving twice during one get returns the newest bytes whole", async () => {
     const db = freshDb();
     const w = arts(driverFor(db, "async"));
     await w.put("k", OLD);
@@ -388,9 +386,12 @@ describe("get while a put replaces the artifact", () => {
     getOn(r, "k");
     await r.through("head");
     await w.put("k", X);
-    await r.through("head"); // the one re-read of the head
+    await r.through("head"); // the re-read of the head
     await w.put("k", Y); // moves again before the reader's chunks are read
-    assert.equal(await r.finish(), undefined);
+    assert.ok(
+      same((await r.finish()) as Uint8Array, Y),
+      "the generation changed, so the get reads again",
+    );
   });
 });
 

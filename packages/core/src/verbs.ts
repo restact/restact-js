@@ -268,7 +268,7 @@ function asScript(d: Rec["declarations"]): Rec["declarations"] {
 }
 
 // The record a replacement writes: the existing owner, policy and declarations, unless overridden.
-const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
+export const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   pattern: cur.pattern,
   name: cur.name,
   // The imports belong to the code they were checked for, as the artifact does.

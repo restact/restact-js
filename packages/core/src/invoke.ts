@@ -35,7 +35,7 @@ import type {
   VerbLogEntry,
   VerbRecord,
 } from "./types.ts";
-import type { VerbsCtx } from "./verbs.ts";
+import { replaced, type VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
 // outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
@@ -80,30 +80,51 @@ export function wasmLimits(
   return { maxComputeUnits: Math.max(1, Math.floor(fuel)), maxMemoryBytes: memoryBytes };
 }
 
-// ADR 0015 section 4 steps 3 and 4: the artifact under the component's own hash and the pin, else a rebuild that must
-// reproduce the record's artifact hash before anything is stored or run.
-async function artifactOf(ctx: WasmCtx, rec: VerbRecord): Promise<Uint8Array | Response> {
+// ADR 0015 section 4 steps 2 to 4: the artifact under the component's own hash and the pin, else a rebuild that must
+// reproduce the record's artifact hash before anything is stored or run. A record at another pin is rebuilt and moved
+// to the current one (section 6), and the run uses the envelope's hash.
+async function artifactOf(
+  ctx: WasmCtx,
+  rec: VerbRecord,
+): Promise<{ art: Uint8Array; sha: string } | Response> {
   const { driver, artifacts } = ctx.wasm;
+  const stale = rec.runnerPin !== driver.pin;
+  const put = ctx.verbs.put;
+  if (stale && !put)
+    return problem(
+      500,
+      "internal",
+      {},
+      { detail: "the verb was compiled for another runner and the verb store is read-only" },
+    );
   const key = `${await sha256Hex(rec.code)}-${driver.pin}`;
   let hit: Uint8Array | undefined;
   try {
-    hit = await artifacts.get(key);
+    hit = stale ? undefined : await artifacts.get(key);
   } catch {
     return unavailable();
   }
-  if (hit) return hit;
+  if (hit) return { art: hit, sha: rec.artifactSha256 as string };
   try {
     const out = await driver.compile(rec.code, { recompile: true });
     if (!out.ok) {
       const c = out.error.code;
       return c === "timeout" || c === "unavailable" ? unavailable() : problem(500, "internal");
     }
-    if (out.value.artifactSha256 !== rec.artifactSha256) return problem(500, "internal");
+    if (!stale && out.value.artifactSha256 !== rec.artifactSha256) return problem(500, "internal");
     // The artifact is a cache of the record's build, so a failed put still runs.
     try {
       await artifacts.put(key, out.value.artifact);
     } catch {}
-    return out.value.artifact;
+    // A lost race is not retried: compiles are deterministic, so the winner wrote the same values.
+    if (stale)
+      try {
+        await put?.(
+          replaced(rec, { artifactSha256: out.value.artifactSha256, runnerPin: driver.pin }),
+          rec.version,
+        );
+      } catch {}
+    return { art: out.value.artifact, sha: out.value.artifactSha256 };
   } catch {
     return problem(500, "internal");
   }
@@ -326,7 +347,10 @@ async function runVerb(
   const input = await o.input();
   if (input === null) return problem(413, "payload-too-large");
   const source = wasm ? "" : utf8(rec.code);
-  if (source === undefined || (wasm && typeof rec.artifactSha256 !== "string"))
+  if (
+    source === undefined ||
+    (wasm && rec.runnerPin === wasm.driver.pin && typeof rec.artifactSha256 !== "string")
+  )
     return problem(500, "internal");
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
   const deadlineMs = o.until === undefined ? own : Math.min(own, o.until - performance.now());
@@ -353,8 +377,8 @@ async function runVerb(
   const compose = composeImport(ctx, rec, record, at, p, sink, objects.stop);
   try {
     if (wasm) {
-      const art = await artifactOf({ ...ctx, wasm }, rec);
-      if (art instanceof Response) return art;
+      const built = await artifactOf({ ...ctx, wasm }, rec);
+      if (built instanceof Response) return built;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
       const left = o.until === undefined ? own : Math.min(own, o.until - performance.now());
       if (left <= 0) return problem(504, "timeout");
@@ -362,8 +386,8 @@ async function runVerb(
       const listed = rec.declarations.imports;
       const has = (n: string) => Array.isArray(listed) && listed.includes(`rest-act:plugin/${n}`);
       const lim = wasmLimits({ ...ctx, wasm }, caps ?? {});
-      out = await wasm.driver.invoke(art, input, {
-        expectedSha256: rec.artifactSha256 as string,
+      out = await wasm.driver.invoke(built.art, input, {
+        expectedSha256: built.sha,
         fuel: lim.maxComputeUnits,
         memoryBytes: lim.maxMemoryBytes,
         deadlineMs: left,

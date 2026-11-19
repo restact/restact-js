@@ -88,7 +88,8 @@ describe("the D1 binding from miniflare is a D1Like", () => {
   });
 });
 
-// pageSize 1 sends a cursor on every page of the contract suites' small walks.
+// Page size never reaches the artifact store, so that suite runs once. pageSize 1 sends a cursor on every page
+// of the object and verb suites' small walks.
 artifactStoreContract({ describe, it }, "d1Store", async () => (await make()).artifacts);
 for (const [label, opts] of [
   ["default page size", {}],
@@ -100,11 +101,6 @@ for (const [label, opts] of [
     async () => (await make(opts)).objects,
   );
   verbStoreContract({ describe, it }, `d1Store, ${label}`, async () => (await make(opts)).verbs);
-  artifactStoreContract(
-    { describe, it },
-    `d1Store, ${label}`,
-    async () => (await make(opts)).artifacts,
-  );
 }
 
 describe("d1Store shape", () => {
@@ -331,4 +327,100 @@ describe("concurrent conditional writes have one winner per round", () => {
       "the artifact is exactly one writer's value",
     );
   });
+});
+
+describe("a head whose chunk count is not a whole number", () => {
+  it("get resolves undefined after a bounded number of statements", async () => {
+    const prefix = freshPrefix();
+    await install(prefix);
+    const db = await dbP;
+    let statements = 0;
+    // A guard, so a regression rejects instead of hanging.
+    const guarded = spy(db, () => {
+      if (++statements > 30) throw new Error("runaway: more than 30 statements");
+    });
+    const { artifacts } = await storeOn(guarded, prefix);
+    await artifacts.put("k", new Uint8Array(randomBytes(2_000)));
+    for (const bad of ["abc", 1.5, -1]) {
+      await db.prepare(`UPDATE ${prefix}artifacts SET chunks = ?`).bind(bad).run();
+      statements = 0;
+      assert.equal(await artifacts.get("k"), undefined, `chunks ${bad}`);
+    }
+  });
+});
+
+describe("values the binding hands back are checked, not coerced", () => {
+  // A fake binding: every statement answers from the hooks given.
+  const fake = (all: (sql: string) => Record<string, unknown>[], changes?: unknown): D1Like => ({
+    prepare: (sql) => ({
+      bind: () => ({
+        all: async () => ({ results: all(sql) }),
+        run: async () => ({ meta: { changes } as never }),
+      }),
+    }),
+  });
+  const META = [
+    { key: "schema", value: 1 },
+    { key: "compat", value: 1 },
+  ];
+  const withMeta = (sql: string) => (sql.includes("_meta") ? META : []);
+
+  for (const changes of [undefined, true, "1", [1], null, 0]) {
+    it(`a run result with changes ${JSON.stringify(changes)} is a lost conditional write`, async () => {
+      const { objects } = await storeOn(fake(withMeta, changes), "p_");
+      assert.equal(await objects.putObject("/a", obj(), null), false);
+      assert.equal(await objects.deleteObject("/a", "v"), false);
+    });
+  }
+
+  it("a run result with changes 1 is a won write", async () => {
+    const { objects } = await storeOn(fake(withMeta, 1), "p_");
+    won(await objects.putObject("/a", obj(), null));
+  });
+
+  // The real rows, with one byte of a BLOB made something a byte is not and the length unchanged.
+  const tamper = (inner: D1Like, column: string, bad: unknown): D1Like => ({
+    prepare: (sql) => ({
+      bind: (...p) => {
+        const b = inner.prepare(sql).bind(...p);
+        return {
+          run: () => b.run(),
+          all: async () => {
+            const r = await b.all();
+            let hit = 0;
+            for (const row of r.results) {
+              const v = row[column];
+              if (Array.isArray(v) && v.length > 0) {
+                row[column] = [bad, ...v.slice(1)];
+                hit++;
+              }
+            }
+            tampered += hit;
+            return r;
+          },
+        };
+      },
+    }),
+  });
+  let tampered = 0;
+
+  for (const bad of [256, 1.5, -1]) {
+    it(`an artifact chunk holding ${bad} makes get reject`, async () => {
+      const { prefix, artifacts } = await make();
+      await artifacts.put("k", new Uint8Array(randomBytes(100)));
+      const s = await storeOn(tamper(await dbP, "bytes", bad), prefix);
+      tampered = 0;
+      await assert.rejects(async () => s.artifacts.get("k"), TypeError);
+      assert.equal(tampered, 1, "the tamper fired");
+    });
+
+    it(`a verb's code holding ${bad} makes get reject`, async () => {
+      const { prefix, verbs } = await make();
+      won(await verbs.put(verb({ code: enc("export default () => 1") }), null));
+      const s = await storeOn(tamper(await dbP, "code", bad), prefix);
+      tampered = 0;
+      await assert.rejects(async () => s.verbs.get("/animals/dogs", "noise"), TypeError);
+      assert.equal(tampered, 1, "the tamper fired");
+    });
+  }
 });

@@ -118,34 +118,97 @@ describe("a group that comes back short is a torn read", () => {
   });
 });
 
-describe("a put that replaces the artifact between two groups", () => {
+describe("a put that replaces the artifact during a get", () => {
   const OLD = fill(1, 3 * MiB + 5);
   const NEW = fill(2, 3 * MiB + 5); // the same shape, so only the bytes tell the generations apart
 
-  for (const cpr of [1, 2]) {
-    for (const gap of [1, 2]) {
-      it(`chunksPerRead ${cpr}, after chunk statement ${gap}: old whole, new whole or a miss, never a mix`, async () => {
+  // The writer finishes before the retry, so each outcome is fixed: a read that sees the swap re-reads and returns
+  // NEW, and a read whose last group was already in hand returns OLD.
+  for (const [cpr, gap, want, where] of [
+    [1, 1, NEW, "between two groups"],
+    [1, 2, NEW, "between two groups"],
+    [2, 1, NEW, "between two groups"],
+    [2, 2, OLD, "after the last group"],
+  ] as const) {
+    it(`chunksPerRead ${cpr}, writer ${where} (statement ${gap}): ${want === NEW ? "new" : "old"} whole`, async () => {
+      const db = freshDb();
+      const writer = wrapped(db).store;
+      let fired = 0;
+      const w = wrapped(db, cpr, {
+        after: async (sql, rows, n) => {
+          if (isChunkRead(sql) && n.chunk === gap && fired === 0) {
+            fired++;
+            await writer.put("k", NEW);
+          }
+          return rows;
+        },
+      });
+      await w.store.put("k", OLD);
+      w.n.chunk = 0;
+      const got = await w.store.get("k");
+      assert.equal(fired, 1, "the writer ran during the get");
+      assert.ok(same(got, want), "the whole value, never a mix and never a miss");
+    });
+  }
+});
+
+describe("a head whose chunk count is not a whole number", () => {
+  const LIMIT = 30;
+  for (const bad of ["abc", 1.5, -1]) {
+    for (const cpr of [undefined, 1]) {
+      it(`${JSON.stringify(bad)} with ${cpr === undefined ? "the single SELECT" : "chunksPerRead 1"}: undefined, after a bounded read`, async () => {
         const db = freshDb();
-        const writer = wrapped(db).store;
-        let fired = 0;
+        let statements = 0;
         const w = wrapped(db, cpr, {
-          after: async (sql, rows, n) => {
-            if (isChunkRead(sql) && n.chunk === gap && fired === 0) {
-              fired++;
-              await writer.put("k", NEW);
-            }
+          // A guard, so a regression rejects instead of hanging.
+          after: async (_sql, rows) => {
+            if (++statements > LIMIT) throw new Error(`runaway: more than ${LIMIT} statements`);
             return rows;
           },
         });
-        await w.store.put("k", OLD);
-        w.n.chunk = 0;
-        const got = await w.store.get("k");
-        assert.equal(fired, 1, "the writer ran between two groups");
-        assert.ok(
-          got === undefined || same(got, OLD) || same(got, NEW),
-          "one value whole, or a miss",
-        );
+        await w.store.put("k", fill(5, 2 * MiB + 1));
+        db.prepare("UPDATE restact_artifacts SET chunks = ?").run(bad);
+        w.n.head = 0;
+        assert.equal(await w.store.get("k"), undefined);
+        assert.equal(w.n.head, 2, "the head is read again once");
       });
     }
+  }
+});
+
+describe("a failing group statement", () => {
+  it("rejects get with that error, never undefined", async () => {
+    const boom = new Error("group 2 failed");
+    const w = wrapped(undefined, 1, {
+      after: async (sql, rows, n) => {
+        if (isChunkRead(sql) && n.chunk === 2) throw boom;
+        return rows;
+      },
+    });
+    await w.store.put("k", fill(6, 2 * MiB + 1));
+    w.n.chunk = 0;
+    await assert.rejects(
+      async () => w.store.get("k"),
+      (e: unknown) => e === boom,
+    );
+    assert.equal(w.n.chunk, 2, "the injected failure fired");
+  });
+});
+
+describe("chunksPerRead is checked at construction", () => {
+  for (const bad of [0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, "2"]) {
+    it(`${String(bad)} is a TypeError`, () => {
+      const driver: Driver = { ...driverFor(freshDb(), "async"), chunksPerRead: bad as never };
+      assert.throws(() => sqlStore(driver, sqliteDialect), TypeError);
+    });
+  }
+  for (const ok of [1, 2, undefined]) {
+    it(`${String(ok)} is accepted`, () => {
+      const driver: Driver = {
+        ...driverFor(freshDb(), "async"),
+        ...(ok === undefined ? {} : { chunksPerRead: ok }),
+      };
+      assert.doesNotThrow(() => sqlStore(driver, sqliteDialect));
+    });
   }
 });

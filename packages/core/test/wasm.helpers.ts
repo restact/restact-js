@@ -152,7 +152,7 @@ export async function putWasmRaw(
   r: Rig,
   route: string,
   declarations: Record<string, unknown> = {},
-  over: { artifactSha256?: string; runnerPin?: string } = {},
+  over: { artifactSha256?: string | null; runnerPin?: string } = {},
 ) {
   const i = route.lastIndexOf(":");
   const v = await r.innerVerbs.put?.(
@@ -163,7 +163,7 @@ export async function putWasmRaw(
       owner: "alice",
       lang: WASM,
       code: COMPONENT,
-      artifactSha256: over.artifactSha256 ?? ENV_SHA,
+      ...(over.artifactSha256 === null ? {} : { artifactSha256: over.artifactSha256 ?? ENV_SHA }),
       runnerPin: over.runnerPin ?? PIN,
     },
     null,

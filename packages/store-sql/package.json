@@ -16,6 +16,7 @@
   "devDependencies": {
     "@restact/core": "workspace:*",
     "@types/pg": "^8.23.1",
+    "miniflare": "4.20260730.0",
     "pg": "^8.23.1"
   },
   "files": [

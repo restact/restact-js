@@ -29,7 +29,13 @@ export function parseObjectPath(rest: string, max: number): ObjectRoute {
   } catch {
     return { kind: "invalid" };
   }
-  const segs = decoded.split("/").slice(1);
+  return splitObjectPath(decoded, max);
+}
+
+// The grammar over a path that is already in its final form: a facet tool names its path undecoded (ADR 0017
+// section 5), so it enters here with no decoding step. `path` starts with `/`.
+export function splitObjectPath(path: string, max: number): ObjectRoute {
+  const segs = path.split("/").slice(1);
   let at = -1;
   let second = false;
   for (const [i, seg] of segs.entries()) {

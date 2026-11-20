@@ -57,7 +57,10 @@ so the example runs from a checkout of this repository.
   invocation and composition.
 - [`@restact/hono`](packages/hono) mounts a core in a Hono app and runs the conformance job.
 - [`@restact/express`](packages/express) mounts a core in an Express 4 or 5 app on Node.
-- [`@restact/store-sql`](packages/store-sql) keeps objects, verbs and artifacts in SQL, in SQLite and Postgres.
+- [`@restact/store-sql`](packages/store-sql) keeps objects, verbs and artifacts in SQL, on SQLite, Postgres or
+  Cloudflare D1. Durable Object SQL ([#161](https://github.com/stackumi/restact-js/issues/161)), MySQL
+  ([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
+  ([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
 
 ## Status
 
@@ -66,7 +69,7 @@ Private and pre-release. Nothing is published on npm, and the packages have no s
 What exists: the runner (Node in process and pool; Deno, Bun and workerd in process, each with a smoke test), the core
 on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), with HTTP
 verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, the Hono and Express adapters, `@restact/store-sql`
-(objects, verbs and artifacts in SQLite and Postgres), and `pnpm conformance`, which runs restactd's
+(objects, verbs and artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which runs restactd's
 `restact-conformance --profile core` against the core in CI. The expected-red list is in
 [ADR 0008](docs/decisions/0008-conformance-ci.md).
 

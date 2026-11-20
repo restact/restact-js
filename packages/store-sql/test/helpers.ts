@@ -119,3 +119,7 @@ export function faulty(
   };
   return { driver, calls, seen, state };
 }
+
+// Byte equality that prints nothing large on failure.
+export const same = (a: Uint8Array | undefined, b: Uint8Array) =>
+  a !== undefined && Buffer.from(a).equals(Buffer.from(b));

@@ -10,7 +10,7 @@ import {
   verbStoreContract,
 } from "@restact/core/contract";
 import pg from "pg";
-import { enc, MSG, NEWER, obj, verb } from "./helpers.ts";
+import { enc, MSG, NEWER, obj, same, verb } from "./helpers.ts";
 
 const URL = process.env.RESTACT_PG_URL;
 
@@ -293,10 +293,10 @@ if (!URL) {
         // Not a view onto node-postgres's pooled slab.
         assert.equal(got?.byteOffset, 0);
         assert.equal(got?.buffer.byteLength, got?.byteLength);
-        assert.deepEqual(got, data);
+        assert.ok(same(got, data), "the bytes written");
         got?.fill(0xff);
-        assert.deepEqual(other, data, "a sibling read is untouched");
-        assert.deepEqual(await artifacts.get("k"), data);
+        assert.ok(same(other, data), "a sibling read is untouched");
+        assert.ok(same(await artifacts.get("k"), data), "a later read is untouched");
       });
     }
 
@@ -306,7 +306,7 @@ if (!URL) {
       assert.ok(bytesOf(JSON.stringify(members)) >= 1_048_576);
       const v = won(await objects.putObject("/big", obj({ members }), null));
       const got = await objects.getObject("/big");
-      assert.deepEqual(got?.members, members);
+      assert.ok(got?.members.s === members.s, "the text round-trips exactly");
       assert.equal(got?.version, v);
     });
   });

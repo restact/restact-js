@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { type Driver, type StoreOptions, sqliteDialect, sqlStore } from "../src/index.ts";
 import { type SqliteLike, sqliteStore } from "../src/sqlite.ts";
-import { type Call, driverFor, faulty, freshDb, MSG, NEWER, recorder } from "./helpers.ts";
+import { type Call, driverFor, faulty, freshDb, MSG, NEWER, recorder, same } from "./helpers.ts";
 
 const CHUNK = 1048576;
 const MiB = CHUNK;
@@ -26,8 +26,6 @@ function fill(seed: number, len: number): Uint8Array {
   }
   return out;
 }
-const same = (a: Uint8Array | undefined, b: Uint8Array) =>
-  a !== undefined && a.byteLength === b.byteLength && Buffer.from(a).equals(Buffer.from(b));
 
 // The one place the member is read, so the missing member is one type error, not many.
 const arts = (driver: Driver, opts: StoreOptions = {}) =>
@@ -141,7 +139,7 @@ describe("a torn artifact reads as a miss, never as partial bytes and never as a
       db.prepare("DELETE FROM restact_artifact_chunks WHERE key = 'k' AND i = 1").run().changes,
       1,
     );
-    assert.equal(await a.get("k"), undefined);
+    assert.ok((await a.get("k")) === undefined, "a miss");
   });
   for (const [label, sql] of [
     ["chunks too high", "UPDATE restact_artifacts SET chunks = chunks + 1"],
@@ -152,13 +150,13 @@ describe("a torn artifact reads as a miss, never as partial bytes and never as a
     it(`the head's ${label}`, async () => {
       const { db, a } = await seed();
       assert.equal(db.prepare(sql).run().changes, 1);
-      assert.equal(await a.get("k"), undefined);
+      assert.ok((await a.get("k")) === undefined, "a miss");
     });
   }
   it("a put heals the key", async () => {
     const { db, a } = await seed();
     db.prepare("DELETE FROM restact_artifact_chunks WHERE key = 'k' AND i = 0").run();
-    assert.equal(await a.get("k"), undefined);
+    assert.ok((await a.get("k")) === undefined, "a miss");
     const fix = fill(7, 3 * MiB);
     await a.put("k", fix);
     assertConsistent(db);
@@ -380,7 +378,7 @@ describe("get while a put replaces the artifact", () => {
     assert.ok(same(got, X) || same(got, OLD), "one value whole");
   });
 
-  it("the head moving twice during one get is a miss, without an error", async () => {
+  it("the head moving twice during one get returns the newest bytes whole", async () => {
     const db = freshDb();
     const w = arts(driverFor(db, "async"));
     await w.put("k", OLD);
@@ -388,9 +386,12 @@ describe("get while a put replaces the artifact", () => {
     getOn(r, "k");
     await r.through("head");
     await w.put("k", X);
-    await r.through("head"); // the one re-read of the head
+    await r.through("head"); // the re-read of the head
     await w.put("k", Y); // moves again before the reader's chunks are read
-    assert.equal(await r.finish(), undefined);
+    assert.ok(
+      same((await r.finish()) as Uint8Array, Y),
+      "the generation changed, so the get reads again",
+    );
   });
 });
 
@@ -533,7 +534,7 @@ describe("namespaces", () => {
     await b.put("k", vb);
     assert.ok(same(await a.get("k"), va));
     assert.ok(same(await b.get("k"), vb));
-    assert.equal(await none.get("k"), undefined, "the default namespace is a third tenant");
+    assert.ok((await none.get("k")) === undefined, "the default namespace is a third tenant");
     await b.put("k", fill(62, 20));
     assert.ok(same(await a.get("k"), va), "b's replace left a's chunks alone");
     assert.equal(
@@ -758,7 +759,7 @@ describe("a chunk insert must report exactly one row changed", () => {
           assert.ok(!w.log.includes("swap"), "the head swap was never issued");
           const got = await arts(driverFor(db)).get("k");
           if (seeded) assert.ok(same(got, old), "the old bytes still read whole");
-          else assert.equal(got, undefined);
+          else assert.ok(got === undefined, "a miss");
         });
       }
     }
@@ -815,7 +816,7 @@ describe("artifact puts and lostRace", () => {
         await (async () => s.artifacts.put("k", fill(2, MiB + 5)))();
         assert.deepEqual(f.seen, [X]);
         assert.equal(f.state.fired, 1);
-        assert.deepEqual(await s.artifacts.get("k"), old);
+        assert.ok(same(await s.artifacts.get("k"), old), "the old artifact stays whole");
         assert.equal(gens(db), 1, "the loser's own chunks are gone");
       });
 
@@ -825,7 +826,7 @@ describe("artifact puts and lostRace", () => {
         const s = sqlStore(f.driver, sqliteDialect);
         await (async () => s.artifacts.put("k", fill(2, 100)))();
         assert.deepEqual(f.seen, [X]);
-        assert.equal(await s.artifacts.get("k"), undefined);
+        assert.ok((await s.artifacts.get("k")) === undefined, "a miss");
         assert.equal(gens(db), 0);
       });
 
@@ -841,7 +842,7 @@ describe("artifact puts and lostRace", () => {
         );
         assert.deepEqual(f.seen, [], "lostRace is not asked");
         assert.equal(f.calls.filter(swap).length, 0, "the swap is never issued");
-        assert.deepEqual(await s.artifacts.get("k"), old);
+        assert.ok(same(await s.artifacts.get("k"), old), "the old artifact stays whole");
       });
 
       it("a cleanup failure after the swap rejects with that error, and the new bytes read whole", async () => {
@@ -855,7 +856,10 @@ describe("artifact puts and lostRace", () => {
           (e) => e === X,
         );
         assert.deepEqual(f.seen, []);
-        assert.deepEqual(await sqliteStore(db).artifacts.get("k"), next);
+        assert.ok(
+          same(await sqliteStore(db).artifacts.get("k"), next),
+          "the new artifact is stored whole",
+        );
       });
     });
   }

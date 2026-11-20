@@ -17,6 +17,8 @@ export type Driver = {
   all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>;
   run(sql: string, params: readonly unknown[]): MaybePromise<number>; // rows changed
   lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
+  // `get` reads this many chunk rows per query (through miniflare, 32 MiB in one query fails)
+  chunksPerRead?: number;
 };
 export type StoreOptions = {
   prefix?: string;
@@ -57,6 +59,10 @@ export function sqlStore(
   const prefix = prefixOf(opts.prefix);
   const ns = namespaceOf(opts.namespace);
   const pageSize = pageSizeOf(opts.pageSize);
+  const per = driver.chunksPerRead;
+  if (per !== undefined && !(Number.isSafeInteger(per) && per > 0)) {
+    throw new TypeError("@restact/store-sql: chunksPerRead must be a positive safe integer");
+  }
   const now = opts.now ?? Date.now;
   const [meta, objs, verbs, arts, chunks] = [
     "meta",
@@ -366,41 +372,64 @@ export function sqlStore(
   ): MaybePromise<void> =>
     i === items.length ? undefined : then(f(items[i] as T, i), () => each(items, f, i + 1));
 
-  // One read of the head and its chunks: undefined when there is no head, "torn" when a concurrent put replaced
-  // the generation under the read.
-  const read = (k: string): MaybePromise<Uint8Array | undefined | "torn"> =>
+  // The chunk bytes of one generation, in order. A row is converted as its group arrives, so raw rows are not held
+  // across groups and an invalid value rejects before the next group is asked for. With `chunksPerRead` the groups
+  // are ranges on `i`; a short group ends the loop and `read` reports it as torn. A count that is not a whole
+  // number or is negative asks for nothing and reads as torn; a count of 0 with a length of 0 reads as empty bytes.
+  const chunkRows = (k: string, gen: unknown, n: number): MaybePromise<Uint8Array[]> => {
+    if (!(n > 0)) return [];
+    // A Uint8Array row is copied once, into `out`; other shapes go through `bytes`.
+    const part = (r: Row) => (r.bytes instanceof Uint8Array ? r.bytes : bytes(r.bytes));
+    const base = `SELECT bytes FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ?`;
+    if (!per) return then(all(`${base} ORDER BY i`, [ns, k, gen]), (rows) => rows.map(part));
+    const out: Uint8Array[] = [];
+    const step = (from: number): MaybePromise<Uint8Array[]> => {
+      const to = Math.min(from + per, n);
+      return then(
+        all(`${base} AND i >= ? AND i < ? ORDER BY i`, [ns, k, gen, from, to]),
+        (rows) => {
+          for (const r of rows) out.push(part(r));
+          return rows.length < to - from || to === n ? out : step(to);
+        },
+      );
+    };
+    return step(0);
+  };
+
+  // One read of the head and its chunks: undefined when there is no head, `{ torn: gen }` when a concurrent put
+  // replaced the generation under the read (gen is the head's generation at the start of this read).
+  type Torn = { torn: unknown };
+  const read = (k: string): MaybePromise<Uint8Array | undefined | Torn> =>
     then(
       all(`SELECT gen, chunks, bytes_len FROM ${arts} WHERE ns = ? AND key = ?`, [ns, k]),
       ([head]) => {
         if (!head) return undefined;
         const n = whole(head.chunks);
         const len = whole(head.bytes_len);
-        return then(
-          n === 0
-            ? []
-            : all(`SELECT bytes FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ? ORDER BY i`, [
-                ns,
-                k,
-                head.gen,
-              ]),
-          (rows) => {
-            // A Uint8Array row is copied once, into `out`; other shapes go through `bytes`.
-            const parts = rows.map((r) =>
-              r.bytes instanceof Uint8Array ? r.bytes : bytes(r.bytes),
-            );
-            if (parts.length !== n || parts.reduce((a, p) => a + p.length, 0) !== len)
-              return "torn";
-            const out = new Uint8Array(len);
-            let at = 0;
-            for (const p of parts) {
-              out.set(p, at);
-              at += p.length;
-            }
-            return out;
-          },
-        );
+        return then(chunkRows(k, head.gen, n), (parts) => {
+          if (parts.length !== n || parts.reduce((a, p) => a + p.length, 0) !== len)
+            return { torn: head.gen };
+          const out = new Uint8Array(len);
+          let at = 0;
+          for (const p of parts) {
+            out.set(p, at);
+            at += p.length;
+          }
+          return out;
+        });
       },
     );
+
+  // After a torn read, `get` reads again once, and again only while the head's generation keeps changing (each
+  // change is a put that completed), at most 4 reads in all so a run of puts cannot hold a reader. A head that
+  // does not change but reads torn is damaged, and ends the read after two.
+  const attempt = (k: string, tries: number, last?: Torn): MaybePromise<Uint8Array | undefined> =>
+    then(read(k), (r) => {
+      if (!r || r instanceof Uint8Array) return r;
+      return tries < 4 && (last === undefined || last.torn !== r.torn)
+        ? attempt(k, tries + 1, r)
+        : undefined;
+    });
 
   // shortcut: a put that stops part-way leaves chunk rows no head points to; they stay until a sweep removes them
   // (ADR 0016 extension path).
@@ -408,11 +437,7 @@ export function sqlStore(
     ...syncFlag,
     get: (k) => {
       key(k, "artifact key");
-      return ready(() =>
-        then(read(k), (r) =>
-          r === "torn" ? then(read(k), (r2) => (r2 === "torn" ? undefined : r2)) : r,
-        ),
-      );
+      return ready(() => attempt(k, 1));
     },
     put: (k, data) => {
       key(k, "artifact key");

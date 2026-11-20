@@ -1,9 +1,9 @@
 # @restact/store-sql
 
 An `ObjectStore`, a `VerbStore` and an `ArtifactStore` for `@restact/core` that keep their data in a SQL database.
-The package has the shared store, the SQLite backend and the Postgres backend. The Cloudflare D1 backend is the
-next addition in this release. Every object and verb operation is one autocommit statement, and a conditional write wins
-or loses by the number of rows it changed.
+The package has the shared store, the SQLite backend, the Postgres backend and the Cloudflare D1 backend. Every
+object and verb operation is one autocommit statement, and a conditional write wins or loses by the number of rows
+it changed.
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
@@ -85,6 +85,58 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
   `<prefix>artifact_chunks`.
 - Tested with `pg` on Postgres 17.
 
+## Cloudflare D1
+
+Run the schema as a migration, then pass the database binding to `d1Store`:
+
+```ts
+import { createCore } from "@restact/core";
+import { d1Schema, d1Store, type D1Like } from "@restact/store-sql/d1";
+
+type Env = { DB: D1Like; ETAG_KEY: string };
+
+// Once, as a migration:
+export async function migrate(env: Env) {
+  for (const sql of d1Schema()) await env.DB.prepare(sql).bind().run();
+}
+
+// `runner` is the in-process runner from the runner README's "Any runtime" section; `principal` as in the root README.
+export function buildCore(env: Env) {
+  const { objects, verbs, artifacts } = d1Store(env.DB);
+  return createCore({
+    basePath: "/restact",
+    runner,
+    objects,
+    // Read-only by intent: this Worker cannot deploy verbs, and `createCore` logs no warning.
+    verbs: { atomicConditional: false, list: verbs.list, get: verbs.get },
+    artifacts,
+    principal,
+    etagKey: env.ETAG_KEY, // a secret binding, set with `wrangler secret put ETAG_KEY`
+  });
+}
+```
+
+The [runner README](../runner/README.md#any-runtime) shows the in-process runner on workerd. The
+[Hono README](../hono/README.md) shows the secret binding and building the core once per isolate.
+
+- Verbs reach the table through a writable `d1Store` over the same database, held by a deployment that only trusted
+  deployers can reach. A Worker that accepts verb uploads itself runs them in process without preemption, which is
+  what the `createCore` warning is about.
+- Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
+  `consistency: "conditional"`.
+- D1 documents a 2,000,000-byte limit on a value or row. It bounds an object's data and a verb's code. Artifacts are
+  stored in 1 MiB chunks, which fit.
+- Artifacts cost one query per MiB to write and one per MiB to read. D1 limits a Worker invocation to 50 queries on the
+  free plan and 1,000 on the paid plan, so a large artifact uses a large share of that. The first call on a store
+  instance adds the `meta` read. After a torn read, `get` repeats the head and chunk queries once, and again only while
+  the head's generation keeps changing, for at most 4 head reads in all. On an undamaged store each retry follows a put
+  that completed, and the bound stops a run of puts from holding a reader; a damaged head gets one retry and then
+  `undefined`. A retry spends queries, so a large artifact can reach the invocation's query limit first, and then the
+  driver's error propagates. A 32 MiB `put` followed by a `get` in one invocation does not fit the free plan. Faster
+  BLOB reads on D1 are tracked in [#179](https://github.com/stackumi/restact-js/issues/179).
+- The tests run against miniflare's D1 from Node, not against real D1 and not inside a Worker. Miniflare does not
+  enforce the 2,000,000-byte limit, so that limit is D1's documented one, not a measured one.
+
 ## Options
 
 ```ts
@@ -108,7 +160,10 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 `sqlStore(driver, dialect, options)` is the shared store. A driver is two functions, and it is synchronous when it
 sets `sync: true`. It may add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
 makes that write count as 0 rows changed (a lost race), and any other answer lets the error propagate. Other
-statements never consult it.
+statements never consult it. It may also set `chunksPerRead`, the number of artifact chunk rows `get` reads per query.
+It must be a positive integer, or `sqlStore` throws a `TypeError`. Each group is converted to bytes as it arrives, so
+the driver's raw rows are not held across groups. Left out, `get` reads all the chunks in one query. The D1 driver sets
+it to 1.
 
 ```ts
 import { sqlStore, sqliteDialect, type Driver } from "@restact/store-sql";

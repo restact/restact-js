@@ -119,6 +119,67 @@ describe("a non-reader never has `expected` compared (section 8, #43)", () => {
   });
 });
 
+describe("a member acl that hides the property is the same rule (ADR 0017 section 7 step 10, #43 b)", () => {
+  // The object is open to all; only the member `n` is unreadable to bob, who may write it.
+  const decls = [
+    { pattern: "x", name: "n", acl: { read: ["owner", "sub:carol"], write: ["public"] } },
+  ];
+  const expecteds: [string, Val | undefined][] = [
+    ["the stored value", text("x")],
+    ["a wrong value", text("y")],
+    ["none", undefined],
+  ];
+  const setup = async () => {
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/x/y", { owner: "alice", policy: OPEN, members: { n: "x", m: "x" } });
+    return r;
+  };
+
+  for (const [what, exp] of expecteds) {
+    it(`bob's expected ${what} is precondition-failed and the value stays`, async () => {
+      const r = await setup();
+      r.use((o) => cas(o, "x/y", "n", text("z"), exp));
+      await put(r, "z:v");
+      r.spy.calls.length = 0;
+      const res = await run(r, "z:v", "bob");
+      assert.equal((res.out as { code: string }).code, "precondition-failed");
+      assert.deepEqual(await members(r), { n: "x", m: "x" });
+      assert.equal(puts(r), 0);
+      assert.ok(r.spy.calls.length > 0, "the store was reached (the intercept fired)");
+    });
+  }
+
+  it("the hidden-member refusal and a reader's mismatch on another member are one sentence", async () => {
+    const r = await setup();
+    r.use(async (o) => [
+      await cas(o, "x/y", "n", text("z"), text("x")),
+      await cas(o, "x/y", "m", text("z"), text("nope")),
+    ]);
+    await put(r, "z:v");
+    const [a, b] = (await run(r, "z:v", "bob")).out as { code: string; message: string }[];
+    assert.deepEqual([a?.code, b?.code], ["precondition-failed", "precondition-failed"]);
+    assert.equal(a?.message, b?.message);
+  });
+
+  for (const who of ["alice", "carol"]) {
+    it(`${who}, whom the read acl admits, gets the normal comparison`, async () => {
+      const r = await setup();
+      r.use(async (o) => [
+        (await cas(o, "x/y", "n", text("z"), text("y"))).code,
+        (await cas(o, "x/y", "n", text("z"))).code,
+        (await cas(o, "x/y", "n", text("z"), text("x"))).code,
+      ]);
+      await put(r, "z:v");
+      assert.deepEqual((await run(r, "z:v", who)).out, [
+        "precondition-failed",
+        "precondition-failed",
+        "ok",
+      ]);
+      assert.deepEqual(await members(r), { n: "z", m: "x" });
+    });
+  }
+});
+
 describe("write authority is decided before the rule (section 6 steps 9 and 10)", () => {
   const cases = [
     ["neither read nor write", HIDDEN, "not-found"],

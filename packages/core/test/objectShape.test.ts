@@ -114,6 +114,43 @@ describe("properties (section 1)", () => {
   });
 });
 
+describe("properties equals the names getAt returns (ADR 0017 section 6)", () => {
+  const decls = [
+    { pattern: "pets", name: "secret", acl: { read: ["sub:alice"] } },
+    { pattern: "pets", name: "color", inherit: true },
+  ];
+  const NAMES = ["n", "secret", "color", "nope"];
+  const setup = async () => {
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/pets", { owner: "carol", policy: PUB, members: { color: "red" } });
+    await seed(r.inner, "/pets/a/b", {
+      owner: "carol",
+      policy: PUB,
+      members: { n: 1, secret: "s" },
+    });
+    r.use((o) => ({
+      s: o.shapeAt?.("pets/a/b"),
+      free: o.shapeAt?.("pets/free/kid"),
+      got: NAMES.map((n) => o.getAt?.("pets/a/b", n)),
+    }));
+    await put(r, "z:v");
+    return r;
+  };
+  for (const [who, want] of [
+    ["alice", ["color", "n", "secret"]],
+    ["bob", ["color", "n"]],
+  ] as const) {
+    it(`for ${who} it is exactly the readable names, hidden ones absent and inherited ones listed`, async () => {
+      const r = await setup();
+      const out = (await run(r, "z:v", who)).out as { s: Shape; free: Shape; got: unknown[] };
+      const present = NAMES.filter((_, i) => out.got[i] !== "<none>").sort();
+      assert.deepEqual([...out.s.properties].sort(), want, "listed names");
+      assert.deepEqual([...out.s.properties].sort(), present, "equal to what getAt returns");
+      assert.deepEqual(out.free.properties, [], "a path with no object inherits nothing");
+    });
+  }
+});
+
 describe("children (section 2)", () => {
   async function fixture(flags?: typeof IN_PROCESS) {
     const r = objectRig(flags ? { flags } : {});

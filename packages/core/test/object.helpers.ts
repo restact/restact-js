@@ -34,6 +34,7 @@ export function objectRig(
     maxPathBytes?: number;
     verbs?: (inner: VerbStore) => VerbStore;
     configured?: boolean;
+    dataProperties?: unknown; // ADR 0017 declarations, passed through to rig
     http?: true; // the runner reports HTTP frames and the core opts in, so `http=true` deploys
   } = {},
 ): ORig {

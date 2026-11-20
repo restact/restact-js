@@ -1,0 +1,121 @@
+// ADR 0017 section 6 (P3): the `object` import's `get` and `getAt` honour declared data properties, as the data
+// plane `GET` does. Stub runner over a real core and `memoryStore()`; the real runner is objectReal.test.ts.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { ObjectStore } from "../src/index.ts";
+import { put, verbProblem } from "./invoke.helpers.ts";
+import { NONE, objectRig, run, seed, text } from "./object.helpers.ts";
+
+const PUB = { read: ["public"], write: ["public"] };
+const OWN = { read: ["owner"], write: ["owner"] };
+
+describe("a member hidden by its read acl is none (section 6)", () => {
+  const decls = [{ pattern: "pets", name: "secret", acl: { read: ["sub:alice"] } }];
+  const setup = async () => {
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/pets/fido", { policy: PUB, members: { secret: "s1", n: 1 } });
+    return r;
+  };
+
+  it("getAt: alice reads it, bob gets none, and an undeclared member still reads for bob", async () => {
+    const r = await setup();
+    r.use((o) => [o.getAt?.("pets/fido", "secret"), o.getAt?.("pets/fido", "n")]);
+    await put(r, "z:v");
+    assert.deepEqual((await run(r, "z:v", "alice")).out, [text("s1"), { tag: "json", val: "1" }]);
+    assert.deepEqual((await run(r, "z:v", "bob")).out, [NONE, { tag: "json", val: "1" }]);
+    assert.equal(r.imports().length, 2, "the verb ran twice (the intercept fired)");
+  });
+
+  it("get of the bound path: the same, and equal to what the data plane GET shows that caller", async () => {
+    const r = await setup();
+    r.use((o) => o.get?.("secret"));
+    await put(r, "pets/fido:v");
+    assert.deepEqual((await run(r, "pets/fido:v", "alice")).out, text("s1"));
+    assert.equal((await run(r, "pets/fido:v", "bob")).out, NONE);
+    // premise: the plane agrees, so the import does not diverge from it
+    const bob = await (await r.call("GET", "/pets/fido", { as: "bob" })).json();
+    assert.equal("secret" in bob, false);
+  });
+
+  it("a hidden member is indistinguishable from an unset one", async () => {
+    const r = await setup();
+    r.use((o) => [o.getAt?.("pets/fido", "secret"), o.getAt?.("pets/fido", "nope")]);
+    await put(r, "z:v");
+    assert.deepEqual((await run(r, "z:v", "bob")).out, [NONE, NONE]);
+  });
+});
+
+describe("an inherited member through getAt matches the data plane GET (section 6)", () => {
+  const decls = [
+    { pattern: "pets", name: "color", inherit: true },
+    { pattern: "dflt", name: "mood", inherit: true, default: "calm" },
+  ];
+  async function setup() {
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/pets", { owner: "carol", policy: PUB, members: { color: "red" } });
+    // alice's own object: only alice may read it, so bob's walk skips it for /pets
+    await seed(r.inner, "/pets/a", { owner: "alice", policy: OWN, members: { color: "blue" } });
+    await seed(r.inner, "/pets/a/b", { owner: "carol", policy: PUB, members: { n: 1 } });
+    await seed(r.inner, "/dflt/x", { owner: "carol", policy: PUB, members: { n: 1 } });
+    r.use((o) => [
+      o.getAt?.("pets/a/b", "color"),
+      o.getAt?.("dflt/x", "mood"),
+      o.getAt?.("pets/free/kid", "color"),
+    ]);
+    await put(r, "z:v");
+    return r;
+  }
+
+  for (const who of ["alice", "bob"]) {
+    it(`for ${who}`, async () => {
+      const r = await setup();
+      const out = (await run(r, "z:v", who)).out as unknown[];
+      const plane = async (p: string) => (await r.call("GET", p, { as: who })).json();
+      const [c, m] = [(await plane("/pets/a/b")).color, (await plane("/dflt/x")).mood];
+      assert.equal(c, who === "alice" ? "blue" : "red", "premise: the holder differs by caller");
+      assert.equal(m, "calm", "premise: the default applies");
+      assert.deepEqual(out[0], text(c));
+      assert.deepEqual(out[1], text(m));
+      assert.equal(out[2], NONE, "a path with no object inherits nothing");
+      assert.equal((await r.call("GET", "/pets/free/kid", { as: who })).status, 404);
+    });
+  }
+
+  it("a store failure on an ancestor is the frame's 503 even when the verb catches it", async () => {
+    const r = objectRig({
+      dataProperties: decls,
+      objects: (i: ObjectStore) => ({
+        ...i,
+        getObject: (p: string) => {
+          if (p === "/pets") throw new Error("db down");
+          return i.getObject(p);
+        },
+      }),
+    });
+    await seed(r.inner, "/pets/a", { policy: PUB, members: { n: 1 } });
+    r.use(async (o) => {
+      try {
+        return await o.getAt?.("pets/a", "color");
+      } catch {
+        return "caught";
+      }
+    });
+    await put(r, "z:v");
+    await verbProblem(await r.call("POST", "/z:v", { as: "alice", body: "x" }), 503, "unavailable");
+    assert.equal(r.imports().length, 1, "the verb ran");
+  });
+});
+
+describe("a buffered set on a free path counts toward existence (section 6)", () => {
+  it("before it the frame's get of an inherit member is none; after it, the ancestor's value", async () => {
+    const r = objectRig({ dataProperties: [{ pattern: "pets", name: "color", inherit: true }] });
+    await seed(r.inner, "/pets", { owner: "carol", policy: PUB, members: { color: "red" } });
+    r.use(async (o) => {
+      const before = o.get?.("color");
+      await o.set?.("n", { tag: "json", val: "1" });
+      return [before, o.get?.("color")];
+    });
+    await put(r, "pets/new:v");
+    assert.deepEqual((await run(r, "pets/new:v", "alice")).out, [NONE, text("red")]);
+  });
+});

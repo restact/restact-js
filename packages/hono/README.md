@@ -91,9 +91,10 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 `EXPECTED_PASSES`, a skip count other than `EXPECTED_SKIPS`, or a harness fault each fail it. Design:
 [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
-Configure exactly one mode, or it exits 2 with a message. CI mode uses the pinned restactd nightly asset
-(`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and `RESTACT_CONFORMANCE_SHA256` in `.github/workflows/ci.yml`),
-a Linux x86_64 binary with the real fixtures. Extract it and point at its parts with absolute paths:
+Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
+uses the pinned restactd nightly asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and
+`RESTACT_CONFORMANCE_SHA256` in `.github/workflows/ci.yml`), a Linux x86_64 binary with the real fixtures. Extract it as
+below and point at its parts with absolute paths:
 
 ```sh
 RESTACT_CONFORMANCE_BIN=/abs/dir/bin/restact-conformance \
@@ -101,13 +102,23 @@ RESTACT_CONFORMANCE_FIXTURES=/abs/dir/share/restact-conformance/fixtures \
 pnpm conformance
 ```
 
-Local mode, on any OS, needs a restactd checkout with the debug binary built at `fe29baba772393466d911e53d0b3fff8f3c8e8e5`,
-the commit the pinned nightly was built from (#70 keeps it in step), and uses placeholder wasm fixtures:
+Local mode, on any OS, runs a restactd checkout's debug binary built at `fe29baba772393466d911e53d0b3fff8f3c8e8e5`, the
+commit the pinned nightly was built from (#70 keeps it in step), against the real fixtures of the same asset. Download
+the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it; the binary inside is Linux x86_64 and
+only its fixtures are used:
 
 ```sh
+cd "$(mktemp -d)"
+gh release download nightly-20261114 -R stackumi/restactd -p restact-conformance-v0.0.0-nightly.20261114-x86_64-unknown-linux-gnu.tar.gz
+echo "76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593  restact-conformance-v0.0.0-nightly.20261114-x86_64-unknown-linux-gnu.tar.gz" | shasum -a 256 -c -
+mkdir asset && tar -xzf restact-conformance-*.tar.gz -C asset --strip-components=1
 (cd /abs/path/to/restactd && git checkout fe29baba772393466d911e53d0b3fff8f3c8e8e5 && cargo build --locked -p restact-conformance)
-RESTACTD_DIR=/abs/path/to/restactd pnpm conformance
+RESTACTD_DIR=/abs/path/to/restactd \
+RESTACT_CONFORMANCE_FIXTURES="$PWD/asset/share/restact-conformance/fixtures" \
+pnpm conformance
 ```
+
+(`shasum -a 256` is `sha256sum` on macOS; use either.) The tag, asset and sha256 above are the values in `ci.yml`.
 
 All paths must be absolute. A binary from another restactd build gives other results, so the judge reports them as
 problems. The expected-red list is data in `expected.ts`, and the unit tests in `test/conformance.test.ts` run in

@@ -118,7 +118,8 @@ equivalent reaches, so policy, quota and refusal order are shared, not copied:
 - `list_objects`: core lacks `object-listing`, so a tool error with `501 unsupported-feature`.
 - `invoke_verb`: `a/:x` is accepted as the route `a:x`, as on `/v1`. Refusals match HTTP: a `.` or `..` segment is
   `400 invalid-input`, an over-long route `400 invalid-input` with the cap's `detail`, a route naming no addressable
-  object `404 not-found`, a route with no verb `404 verb-not-deployed`. The verb is resolved as §Verb Resolution does.
+  object `404 not-found`, a route with no verb the `404` core's HTTP gives for it (restactd says `verb-not-deployed`;
+  core's HTTP answer wins, since parity is with this server). The verb is resolved as §Verb Resolution does.
   A function runs as a `GET` would and an action as a `POST`, with `input` serialized as the JSON input. The builder
   reaches the inner invoke path and applies `tagged` as `serveVerb` does, so a refusal carries `restact_verb`.
   `core.invoke` is not used: it does not know function from action and returns an `InvokeResult`, not the HTTP outcome.

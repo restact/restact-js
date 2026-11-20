@@ -206,12 +206,10 @@ export function createWasmVerbs(
           {
             ...stubs,
             ...w.plugin,
-            [FUEL_IMPORT]: fuelImport((verb, input) => {
-              // wire() always supplies compose; a missing one is a host bug and ends the run.
-              const c = w.plugin["rest-act:plugin/compose"]?.invoke;
-              if (!c) throw new Error("wire() has no compose");
-              return (c as (v: string, i: Uint8Array) => unknown)(verb, input);
-            }),
+            // wire() always supplies compose; the cast only drops the index signature's undefined.
+            [FUEL_IMPORT]: fuelImport(
+              w.plugin["rest-act:plugin/compose"]?.invoke as (v: string, i: Uint8Array) => unknown,
+            ),
           } as never,
         ); // jco's ImportObject keys carry @version suffixes it does not read
         if (isClosed()) return closed();

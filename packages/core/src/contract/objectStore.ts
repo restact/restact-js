@@ -15,15 +15,32 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
       assert.ok(["eventual", "conditional"].includes(s.consistency));
     });
 
-    // The core caps a path at 1024 bytes without its leading slash,
-    // so the longest key it sends at its default cap is 1025.
-    t.it("keeps the longest key the core sends at its default cap (1025 bytes)", async () => {
+    // The core caps a path at 1024 bytes without its leading slash. Its own shared-state key adds `/@shared/`
+    // (ADR 0017 section 8), so the longest key it sends at its default cap is 1033.
+    t.it("keeps the longest key the core sends at its default cap (1033 bytes)", async () => {
       const s = await make();
       assert.ok(s.putObject, "a writable store has putObject");
-      const key = `/${"k".repeat(1024)}`;
-      assert.equal(new TextEncoder().encode(key).length, 1025);
-      assert.equal(typeof (await s.putObject(key, body("alice", 7), null)), "string");
+      const key = `/@shared/${"k".repeat(1024)}`;
+      assert.equal(new TextEncoder().encode(key).length, 1033);
+      assert.equal(typeof (await s.putObject(key, body(null, 7), null)), "string");
       assert.deepEqual((await s.getObject(key))?.members, { n: 7 });
+    });
+
+    // The one key the grammar refuses that a store still sees: the core's own shared record (ADR 0017 section 8).
+    t.it("round-trips a /@shared/a/{id} key and never lists it as a child of /a", async () => {
+      const s = await make();
+      assert.ok(s.putObject, "a writable store has putObject");
+      const key = "/@shared/a/{id}";
+      await s.putObject("/a/x", body("alice"), null);
+      const v = await s.putObject(key, { owner: null, members: { count: 5 } }, null);
+      assert.equal(typeof v, "string");
+      const got = await s.getObject(key);
+      assert.equal(got?.owner, null);
+      assert.deepEqual(got?.members, { count: 5 });
+      assert.equal(got?.version, v);
+      if (s.getAccess) assert.equal((await s.getAccess(key))?.version, v);
+      assert.equal(await s.getObject("/a/{id}"), undefined, "no object appears at /a/{id}");
+      if (s.children) assert.deepEqual(await walk(s, "/a"), ["/a/x"]);
     });
 
     t.it("returns undefined for an absent object", async () => {

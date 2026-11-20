@@ -11,6 +11,7 @@ import {
   type Fn,
   IN_PROCESS,
   NONE,
+  type Obj,
   objectRig,
   refusal,
   rewrite,
@@ -668,4 +669,186 @@ describe("the abort and composed calls (section 9, Q7)", () => {
     assert.deepEqual(await members(r, "/pets/p"), { n: "1" });
     assert.deepEqual(await members(r, "/pets/fido"), { n: 0 });
   });
+});
+
+// --- shared scope: ADR 0017 section 8 (P5) ---------------------------------------------------------------------
+
+const KEY = "/@shared/a/{id}"; // the record of every `shared` declaration on the pattern a/{id}
+const num = (n: number) => ({ tag: "json", val: String(n) });
+const SH = { pattern: "a/{id}", name: "count", scope: "shared" } as const;
+const ADMIT = { read: ["public"], write: ["public"] };
+const shared = (acl?: object) => [{ ...SH, ...(acl ? { acl } : {}) }];
+
+describe("a shared name is one value for every object on the pattern (section 8)", () => {
+  it("set through a/1 reads back through a/2, nothing is stored under either, one record holds it", async () => {
+    const r = objectRig({ dataProperties: shared(ADMIT) });
+    await seed(r.inner, "/a/1", { policy: PUB, members: { n: 0 } });
+    await seed(r.inner, "/a/2", { policy: PUB, members: { n: 0 } });
+    r.use((o) => (o.path?.() === "a/1" ? o.set?.("count", num(5)) : o.get?.("count")));
+    await put(r, "a/1:v");
+    await put(r, "a/2:v");
+    assert.equal((await run(r, "a/1:v")).status, 200);
+    assert.deepEqual((await run(r, "a/2:v")).out, num(5));
+    assert.deepEqual(await members(r, "/a/1"), { n: 0 });
+    assert.deepEqual(await members(r, "/a/2"), { n: 0 });
+    assert.deepEqual(await members(r, KEY), { count: 5 });
+    assert.equal((await r.inner.getObject(KEY))?.owner, null, "the record has no owner");
+    assert.equal(r.imports().length, 2, "both verbs ran (the intercept fired)");
+  });
+
+  it("remove needs no object at the bound path", async () => {
+    const r = objectRig({ dataProperties: shared(ADMIT) });
+    await seed(r.inner, KEY, { owner: null, members: { count: 5, other: 1 } });
+    r.use((o) => o.remove?.("count"));
+    await put(r, "a/9:v");
+    assert.equal((await run(r, "a/9:v")).status, 200);
+    assert.deepEqual(await members(r, KEY), { other: 1 });
+    assert.equal(await members(r, "/a/9"), undefined, "no object was created");
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+});
+
+describe("a shared name is written only at the bound path (section 7 step 5)", () => {
+  const setup = async () => {
+    const r = objectRig({ dataProperties: shared(ADMIT) });
+    await seed(r.inner, "/a/1", { policy: PUB, members: { n: 0 } });
+    // an object that stores a member of the shared name itself: its $owner must never judge the shared acl
+    await seed(r.inner, "/a/2", { owner: "carol", policy: PUB, members: { n: 0, count: 7 } });
+    return r;
+  };
+  const forms: [string, (o: Obj) => unknown][] = [
+    ["setAtIf", (o) => o.setAtIf?.("a/1", "count", num(1), num(0))],
+    ["setAtIf with no expected value", (o) => o.setAtIf?.("a/1", "count", num(1), undefined)],
+    ["setAt of another path", (o) => o.setAt?.("a/2", "count", num(1))],
+    ["setAt of a free path", (o) => o.setAt?.("a/3", "count", num(1))],
+    ["removeAt of another path", (o) => o.removeAt?.("a/2", "count")],
+  ];
+  for (const [what, f] of forms) {
+    it(`${what} is forbidden with no store call, and the frame goes on`, async () => {
+      const r = await setup();
+      r.use(async (o) => (await refusal(() => f(o))).code);
+      await put(r, "a/1:v");
+      r.spy.calls.length = 0;
+      assert.equal((await run(r, "a/1:v")).out, "forbidden");
+      assert.deepEqual(r.spy.calls, []);
+      assert.equal(await members(r, KEY), undefined, "no record was written");
+      assert.deepEqual(await members(r, "/a/2"), { n: 0, count: 7 });
+      assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    });
+  }
+
+  it("setAt naming the bound path writes it", async () => {
+    const r = await setup();
+    r.use((o) => o.setAt?.("a/1", "count", num(3)));
+    await put(r, "a/1:v");
+    assert.equal((await run(r, "a/1:v")).status, 200);
+    assert.deepEqual(await members(r, KEY), { count: 3 });
+    assert.deepEqual(await members(r, "/a/1"), { n: 0 });
+  });
+});
+
+describe("the acl alone gates a shared write (section 8, Q5)", () => {
+  it("a caller the bound object's policy refuses writes when the acl admits it", async () => {
+    const r = objectRig({ dataProperties: shared(ADMIT) });
+    await seed(r.inner, "/a/1", { owner: "carol", policy: OWN, members: { n: 0 } });
+    r.use((o) => o.set?.("count", num(1)));
+    await put(r, "a/1:v");
+    assert.equal((await run(r, "a/1:v", "bob")).status, 200);
+    assert.deepEqual(await members(r, KEY), { count: 1 });
+  });
+
+  it("a caller the object's policy admits is refused when the acl refuses, and the frame ends", async () => {
+    const r = objectRig({ dataProperties: shared({ read: ["public"], write: ["sub:alice"] }) });
+    await seed(r.inner, "/a/1", { owner: "carol", policy: PUB, members: { n: 0 } });
+    r.use(async (o) => (await refusal(() => o.set?.("count", num(1)))).code);
+    await put(r, "a/1:v");
+    await verbProblem((await run(r, "a/1:v", "bob")).res, 403, "forbidden", ":v");
+    assert.equal(await members(r, KEY), undefined);
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+
+  for (const [who, owner] of [
+    ["the object's owner", "alice"],
+    ["a caller at a free path", undefined],
+  ] as const) {
+    it(`the default write refuses ${who}: forbidden, and the frame ends`, async () => {
+      const r = objectRig({ dataProperties: shared() });
+      if (owner) await seed(r.inner, "/a/1", { owner, policy: PUB, members: { n: 0 } });
+      r.use(async (o) => (await refusal(() => o.set?.("count", num(1)))).code);
+      await put(r, "a/1:v");
+      await verbProblem((await run(r, "a/1:v", "alice")).res, 403, "forbidden", ":v");
+      assert.equal(await members(r, KEY), undefined);
+      assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    });
+  }
+
+  it("an anonymous caller on an open server is refused too: a null owner matches no one", async () => {
+    const r = objectRig({ dataProperties: shared() });
+    // owner null: were `owner` compared with the principal's null, anonymous would match
+    await seed(r.inner, "/a/1", { owner: null, policy: PUB, members: { n: 0 } });
+    r.use(async (o) => (await refusal(() => o.set?.("count", num(1)))).code);
+    await put(r, "a/1:v");
+    await verbProblem((await run(r, "a/1:v", null)).res, 403, "forbidden", ":v");
+    assert.equal(await members(r, KEY), undefined);
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+});
+
+describe("a shared read honours the acl's read (sections 6 and 8)", () => {
+  it("sub:alice reads it and bob gets none", async () => {
+    const r = objectRig({ dataProperties: shared({ read: ["sub:alice"], write: ["public"] }) });
+    await seed(r.inner, "/a/1", { policy: PUB, members: { n: 0 } });
+    await seed(r.inner, KEY, { owner: null, members: { count: 5 } });
+    r.use((o) => o.get?.("count"));
+    await put(r, "a/1:v");
+    assert.deepEqual((await run(r, "a/1:v", "alice")).out, num(5));
+    assert.equal((await run(r, "a/1:v", "bob")).out, NONE);
+  });
+
+  it("the default read, owner, matches no one: even the object's owner gets none", async () => {
+    const r = objectRig({ dataProperties: shared({ write: ["public"] }) });
+    await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 0 } });
+    await seed(r.inner, KEY, { owner: null, members: { count: 5 } });
+    r.use((o) => o.get?.("count"));
+    await put(r, "a/1:v");
+    assert.equal((await run(r, "a/1:v", "alice")).out, NONE);
+  });
+
+  it("an object whose read refuses the caller hides it, and a free path admits the read", async () => {
+    const r = objectRig({ dataProperties: shared(ADMIT) });
+    await seed(r.inner, "/a/1", { owner: "carol", policy: OWN, members: { n: 0 } });
+    await seed(r.inner, KEY, { owner: null, members: { count: 5 } });
+    r.use((o) => o.get?.("count"));
+    await put(r, "a/1:v");
+    await put(r, "a/9:v");
+    assert.equal((await run(r, "a/1:v", "bob")).out, NONE);
+    assert.deepEqual((await run(r, "a/9:v", "bob")).out, num(5));
+  });
+});
+
+describe("shape lists a shared name exactly when getAt returns a value (section 6)", () => {
+  const probe: Fn = async (o) => {
+    const got = await o.getAt?.("a/1", "count");
+    const shape = (await o.shapeAt?.("a/1")) as { properties: string[] };
+    return { listed: shape.properties.includes("count"), got: got === undefined ? NONE : got };
+  };
+  const cases = [
+    ["a set value the caller may read", ADMIT, 5, "alice", true],
+    ["an unset value", ADMIT, undefined, "alice", false],
+    ["a value the acl hides from the caller", { read: ["sub:alice"] }, 5, "bob", false],
+    ["a value the acl admits to the caller", { read: ["sub:alice"] }, 5, "alice", true],
+  ] as const;
+  for (const [what, acl, value, who, listed] of cases) {
+    it(`${what}: ${listed ? "listed" : "not listed"}`, async () => {
+      const r = objectRig({ dataProperties: shared(acl) });
+      await seed(r.inner, "/a/1", { policy: PUB, members: { n: 0 } });
+      if (value !== undefined) await seed(r.inner, KEY, { owner: null, members: { count: value } });
+      r.use(probe);
+      await put(r, "z:v");
+      const out = (await run(r, "z:v", who)).out as { listed: boolean; got: unknown };
+      assert.equal(out.listed, listed);
+      assert.equal(out.got !== NONE, listed, "listed exactly when getAt returns a value");
+      assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    });
+  }
 });

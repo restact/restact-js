@@ -222,3 +222,44 @@ describe("object imports in process", () => {
     assert.equal((await run(r, "ok:v")).out, "up");
   });
 });
+
+// ADR 0017 section 8, Q8: shared state on the real runner. A read-modify-write of one counter is optimistic.
+describe("a shared counter on the Node pool", () => {
+  let p: Pool;
+  before(async () => {
+    p = await makePool();
+  });
+  after(() => p.close());
+  const OPEN = { read: ["public"], write: ["public"] };
+  const decl = [{ pattern: "a/{id}", name: "count", scope: "shared", acl: OPEN }];
+  const BUMP = verb(
+    "var n = obj.get('count') || 0; obj.set('count', n + 1); return String(n + 1);",
+  );
+  const delayedPut = (i: ObjectStore): ObjectStore => ({
+    ...asyncStore(i),
+    putObject: (k, n, v) =>
+      new Promise((r) => setTimeout(r, 20)).then(() => i.putObject?.(k, n, v) ?? false),
+  });
+
+  it("two sequential bumps through two instances give 1, then 2", async () => {
+    const r = rig({ runner: p as never, dataProperties: decl });
+    await seed(r.inner, "/a/1", { policy: OPEN });
+    await seed(r.inner, "/a/2", { policy: OPEN });
+    await put(r, "a/1:v", { src: BUMP });
+    await put(r, "a/2:v", { src: BUMP });
+    assert.equal((await run(r, "a/1:v")).out, 1);
+    assert.equal((await run(r, "a/2:v")).out, 2);
+    assert.deepEqual((await r.inner.getObject("/@shared/a/{id}"))?.members, { count: 2 });
+  });
+
+  it("two concurrent bumps: one commits and the other is 409 conflict, and no update is lost", async () => {
+    // the delayed write lets both frames read the record before either commits
+    const r = rig({ runner: p as never, objects: delayedPut, dataProperties: decl });
+    await seed(r.inner, "/a/1", { policy: OPEN });
+    await put(r, "a/1:v", { src: BUMP });
+    const out = await Promise.all([run(r, "a/1:v", "alice"), run(r, "a/1:v", "bob")]);
+    assert.deepEqual(out.map((x) => x.status).sort(), [200, 409]);
+    await verbProblem(out.find((x) => x.status === 409)?.res as Response, 409, "conflict");
+    assert.deepEqual((await r.inner.getObject("/@shared/a/{id}"))?.members, { count: 1 });
+  });
+});

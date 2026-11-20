@@ -644,3 +644,53 @@ describe("object writes in process", () => {
     assert.equal(await members(r), undefined);
   });
 });
+
+// ADR 0017 section 8, Q8: a shared record commits only at the version the frame first saw.
+describe("a shared record that moved since the frame first saw it is 409 conflict (Q8)", () => {
+  const KEY = "/@shared/a/b";
+  const decl = [{ pattern: "a/b", name: "count", scope: "shared", acl: { write: ["public"] } }];
+  const moves: [string, boolean][] = [
+    ["a record that did not exist when first read", false],
+    ["a record that existed when first read", true],
+  ];
+  for (const [what, existed] of moves) {
+    it(`${what}: the frame answers 409 and its bound buffer is uncommitted`, async () => {
+      const r = objectRig({ dataProperties: decl });
+      await seed(r.inner, "/a/b", { members: { n: 1 }, policy: OPEN });
+      const v0 = existed ? await seed(r.inner, KEY, { owner: null, members: { count: 1 } }) : null;
+      r.use(async (o) => {
+        await o.get?.("count"); // the frame first sees the record here
+        // another invocation commits in between
+        const moved = await r.inner.putObject?.(KEY, { owner: null, members: { count: 9 } }, v0);
+        assert.equal(typeof moved, "string");
+        await o.set?.("count", json("2"));
+        await o.set?.("n", json("2")); // the bound write must not land
+        return "done";
+      });
+      await put(r, "a/b:v");
+      await verbProblem(
+        await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
+        409,
+        "conflict",
+      );
+      assert.deepEqual(await members(r, KEY), { count: 9 }, "the other invocation's value stays");
+      assert.deepEqual(await members(r), { n: 1 }, "the bound buffer is uncommitted");
+      assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    });
+  }
+
+  it("a frame that wrote without reading first is held to the version it saw at its first write", async () => {
+    const r = objectRig({ dataProperties: decl });
+    await seed(r.inner, "/a/b", { members: { n: 1 }, policy: OPEN });
+    r.use(async (o) => {
+      await o.set?.("count", json("2")); // first sight: no record
+      await r.inner.putObject?.(KEY, { owner: null, members: { count: 9 } }, null);
+      await o.set?.("n", json("2"));
+      return "done";
+    });
+    await put(r, "a/b:v");
+    await verbProblem(await r.call("POST", "/a/b:v", { as: "alice", body: "x" }), 409, "conflict");
+    assert.deepEqual(await members(r, KEY), { count: 9 });
+    assert.deepEqual(await members(r), { n: 1 }, "the bound buffer is uncommitted");
+  });
+});

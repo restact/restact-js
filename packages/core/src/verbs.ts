@@ -7,6 +7,7 @@ import {
   resolve,
   serveInvoke,
   tagged,
+  verbTag,
   wasmLimits,
 } from "./invoke.ts";
 import { parseObject, sha256Hex } from "./json.ts";
@@ -629,10 +630,7 @@ export async function serveVerb(
   p: Principal,
   r: Route,
 ): Promise<Response> {
-  return tagged(
-    await verbPath(ctx, req, p, r),
-    r.prop === undefined ? `:${r.name}` : `:${r.name}/${r.prop}`,
-  );
+  return tagged(await verbPath(ctx, req, p, r), verbTag(r));
 }
 
 async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Promise<Response> {

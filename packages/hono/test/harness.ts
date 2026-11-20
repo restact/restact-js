@@ -29,7 +29,7 @@ export type Rig = ReturnType<typeof rig>;
 
 // A real core wrapped so each test sees what the adapter handed core.fetch (the intercept is asserted by the
 // callers through `fetched`, so a rename of the seam fails them loudly).
-export function rig(mount: "base" | "all" = "base") {
+export function rig(mount: "base" | "all" = "base", mcp = false) {
   const m = memoryStore();
   const hosts: unknown[] = [];
   const principal: PrincipalProvider = {
@@ -49,6 +49,7 @@ export function rig(mount: "base" | "all" = "base") {
     verbs: m.verbs,
     artifacts: m.artifacts,
     principal,
+    ...(mcp ? { mcp: true } : {}),
   });
   const fetched: { request: Request; target: string | null; bodyUsed: boolean }[] = [];
   const core: Core = {

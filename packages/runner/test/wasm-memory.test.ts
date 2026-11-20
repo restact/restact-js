@@ -12,6 +12,8 @@ import { fixture, type WasmRunner, wasmVerbsOf } from "./wasm-contract.ts";
 
 const MiB = 1024 * 1024;
 const PAGES_AT_16_MIB = 256;
+// The pool worker's seam: its component cap and its memory ceiling, passed explicitly.
+const POOL_WORKER = { component: 2 * MiB, memory: 512 * MiB };
 type Instantiate = (
   ...args: unknown[]
 ) => Promise<WebAssembly.Instance | { instance: WebAssembly.Instance }>;
@@ -42,7 +44,7 @@ function peak(from: number): number {
 // `poolWorker` builds the runner the way the pool's worker does (the poolCap seam), which is not clamped to 16 MiB.
 async function growAt(mode: number, atBytes?: number, poolWorker = false) {
   const { createRunner } = await import("../src/index.ts");
-  const opts = poolWorker ? { wasm, [poolCap]: 2 * MiB } : { wasm };
+  const opts = poolWorker ? { wasm, [poolCap]: POOL_WORKER } : { wasm };
   const r = createRunner(opts as never) as unknown as WasmRunner;
   const v = wasmVerbsOf(r);
   const memoryBytes = atBytes ?? v.maxMemoryBytes; // the driver's own ceiling unless a test pins one
@@ -59,6 +61,7 @@ async function growAt(mode: number, atBytes?: number, poolWorker = false) {
   assert.ok(o.ok, JSON.stringify(o));
   const pages = new DataView(o.value.buffer, o.value.byteOffset, 4).getUint32(0, true);
   const total = peak(from);
+  instances.length = 0; // drop every instance so their memories can be collected
   console.log(
     `mode ${mode} at ${memoryBytes / MiB} MiB: ${(total / MiB).toFixed(1)} MiB, ${pages} pages`,
   );
@@ -101,15 +104,17 @@ test("in process, a run asking for 32 MiB runs with the 16 MiB cap", async () =>
 // 32 MiB peaks near 129.3 MiB, past 84 MiB, which is why the in-process ceiling is 16 MiB.
 test("the same D12 growth at 32 MiB exceeds 84 MiB and needs at least 48 MiB more", async () => {
   const { createRunner } = await import("../src/index.ts");
-  const w = createRunner({ wasm, [poolCap]: 2 * MiB } as never) as unknown as WasmRunner;
+  const w = createRunner({ wasm, [poolCap]: POOL_WORKER } as never) as unknown as WasmRunner;
   assert.equal(
     wasmVerbsOf(w).maxMemoryBytes,
     512 * MiB,
     "the pool worker's ceiling is not clamped to 16 MiB",
   );
   await w.close();
-  const inProcess = wasmVerbsOf(createRunner({ wasm } as never) as unknown as WasmRunner);
+  const ip = createRunner({ wasm } as never) as unknown as WasmRunner;
+  const inProcess = wasmVerbsOf(ip);
   assert.equal(inProcess.maxMemoryBytes, 16 * MiB);
+  await ip.close();
   const at16 = (await growAt(9)).total;
   const at32 = await growAt(9, 32 * MiB, true);
   console.log(`pool-seam D12 peak at 32 MiB: ${(at32.total / MiB).toFixed(1)} MiB`); // about 129.3
@@ -119,4 +124,12 @@ test("the same D12 growth at 32 MiB exceeds 84 MiB and needs at least 48 MiB mor
     at32.total - at16 >= 48 * MiB,
     `${(at32.total / MiB).toFixed(1)} less ${(at16 / MiB).toFixed(1)}`,
   );
+});
+
+// The ceiling is the driver's, not inferred from the component cap: an in-process runner stays at 16 MiB.
+test("a component cap alone does not raise the in-process memory ceiling", async () => {
+  const { createRunner } = await import("../src/index.ts");
+  const r = createRunner({ wasm, [poolCap]: 2 * MiB } as never) as unknown as WasmRunner;
+  assert.equal(wasmVerbsOf(r).maxMemoryBytes, 16 * MiB);
+  await r.close();
 });

@@ -143,7 +143,7 @@ A non-HTTP-verb result is the HTTP `Response` the functions above return, conver
 - success, valid UTF-8, not JSON: one text item.
 - success, not valid UTF-8: base64 in an `image` item for `image/*`, an `audio` item for `audio/*`, else an embedded
   resource whose `uri` is the absolute URL of the equivalent HTTP request, percent-encoded; `mimeType` is the response's
-  media type or `application/octet-stream`.
+  media type with its parameters, or `application/octet-stream`.
 
 An HTTP verb's result follows H§http-entries: structured content is the server-written `{status, location?, body?}`,
 never the verb's body; a status of `400` or more is a tool error; the first text item begins "the verb answered NNN";

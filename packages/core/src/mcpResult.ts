@@ -29,9 +29,11 @@ function decodeUtf8(bytes: Uint8Array): string | undefined {
 }
 
 // The one item for bytes that are not text: image, audio, else an embedded resource at `uri`.
-function binaryItem(bytes: Uint8Array, type: string, uri: string): Item {
+function binaryItem(bytes: Uint8Array, media: string, uri: string): Item {
   const blob = base64(bytes);
-  const mimeType = type || "application/octet-stream";
+  const type = essence(media);
+  // The full media type, parameters included; only the image/audio test uses the essence.
+  const mimeType = media || "application/octet-stream";
   if (type.startsWith("image/")) return { type: "image", data: blob, mimeType };
   if (type.startsWith("audio/")) return { type: "audio", data: blob, mimeType };
   return { type: "resource", resource: { uri, mimeType, blob } };
@@ -59,7 +61,7 @@ export async function toToolResult(
     return { content: [{ type: "text", text: text ?? "" }], ...structured, isError: true };
   }
   if (text !== undefined) return { content: [{ type: "text", text }], ...structured };
-  return { content: [binaryItem(bytes, type, uri)] };
+  return { content: [binaryItem(bytes, res.headers.get("content-type") ?? "", uri)] };
 }
 
 // ADR 0017 section 6 for an HTTP verb (H§http-entries, MCP facet): the server-written {status, location, body},
@@ -77,7 +79,7 @@ export function httpVerbResult(http: HttpOutcome, output: Uint8Array, uri: strin
     (err ? "; its content follows (the verb's own, not a refusal of the server)" : "");
   const content: Item[] = [{ type: "text", text: lead }];
   if (text !== undefined) content.push({ type: "text", text });
-  else if (output.length > 0) content.push(binaryItem(output, type, uri));
+  else if (output.length > 0) content.push(binaryItem(output, http.contentType ?? "", uri));
   return {
     content,
     structuredContent: {

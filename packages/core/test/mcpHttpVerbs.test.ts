@@ -60,7 +60,7 @@ const metaOf = (o: ToolResult) =>
   o._meta?.["restact/http-response"] as Record<string, unknown> | undefined;
 
 describe("mcp invoke_verb of an HTTP verb: the synthetic request (H§http-request l.393-403)", () => {
-  // Guard: facetInvoke sends no request today, so this may pass before the change; it must keep passing.
+  // Guard: must keep passing.
   it("sees no declared header, GET for a function and POST for an action", async () => {
     const r = mk();
     const steps: Step[] = [
@@ -120,6 +120,8 @@ describe("mcp invoke_verb of an HTTP verb: the result (H§http-entries l.695-718
     assert.notEqual(out.isError, true, "a status below 400 is a successful result (l.710)");
     assert.match(first(out), /^the verb answered 303; Location: \/x/);
     assert.equal(metaOf(out)?.location, "/x");
+    assert.equal("body" in (out.structuredContent ?? {}), false, "no body, none reported");
+    assert.equal(out.content.length, 1);
   });
 
   it("4xx: a tool error saying the content is the verb's own, not a refusal (l.710-716)", async () => {
@@ -164,5 +166,51 @@ describe("mcp invoke_verb of an HTTP verb: the result (H§http-entries l.695-718
     assert.equal(item?.resource?.uri, "http://localhost/restact/v1/a:v");
     assert.equal(item?.resource?.mimeType, "application/octet-stream");
     assert.equal(item?.resource?.blob, btoa(String.fromCharCode(...bytes)));
+  });
+});
+
+describe("mcp invoke_verb of an HTTP verb: the produces type is the verb's type (H§http-content-type l.591)", () => {
+  const bytes = new Uint8Array([0xff, 0xfe, 0x00, 0x80]);
+  // A verb whose handler answers `bytes` and sets a type only when `set` is given.
+  async function binary(decl: string, set?: string) {
+    const r = mk();
+    await hput(r, "a:v", [["out", "x"]], decl);
+    r.runner.handler = async (c) => {
+      const res = (
+        c.opts.imports as { response?: { setContentType?: (t: string) => void } } | undefined
+      )?.response;
+      if (set) res?.setContentType?.(set);
+      return outOk(bytes);
+    };
+    return invoke(r, "a:v");
+  }
+
+  it("produces=application/json without set-content-type: body parsed, _meta contentType", async () => {
+    const r = mk();
+    await hput(r, "a:v", [["out", '{"a":1}']], "produces=application/json");
+    const out = await invoke(r, "a:v");
+    assert.deepEqual(out.structuredContent, { status: 200, body: { a: 1 } });
+    assert.equal(metaOf(out)?.contentType, "application/json");
+  });
+
+  it("produces=image/png, non-UTF-8 body, no set-content-type: an image item", async () => {
+    const out = await binary("produces=image/png");
+    assert.equal(out.content[1]?.type, "image");
+    assert.equal((out.content[1] as { mimeType?: string }).mimeType, "image/png");
+  });
+
+  it("no produces: _meta contentType is application/octet-stream", async () => {
+    const r = mk();
+    await hput(r, "a:v", [["out", "plain"]]);
+    const out = await invoke(r, "a:v");
+    assert.equal(metaOf(out)?.contentType, "application/octet-stream");
+  });
+
+  it("a resource mimeType keeps the media type's parameters (l.708)", async () => {
+    const out = await binary(
+      "produces=text/x-thing&http_produces=text/x-thing",
+      "text/x-thing; charset=latin1",
+    );
+    assert.equal(out.content[1]?.resource?.mimeType, "text/x-thing; charset=latin1");
   });
 });

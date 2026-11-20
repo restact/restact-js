@@ -126,7 +126,11 @@ async function callTool(
   );
   const d = await facetInvoke(v, r, input, p);
   if (d instanceof Response) return refused(d, version);
-  if (d.http) return httpVerbResult(d.http, d.output, pathUri(ctx, rest));
+  // The type the HTTP answer carries: the verb's own, else its `produces` (H§http-content-type).
+  if (d.http) {
+    const http = { ...d.http, contentType: d.http.contentType ?? contentTypeOf(d.rec) };
+    return httpVerbResult(http, d.output, pathUri(ctx, rest));
+  }
   const res = new Response(new Uint8Array(d.output), {
     headers: outputHeaders(contentTypeOf(d.rec)),
   });

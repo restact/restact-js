@@ -20,6 +20,7 @@ const SERVER_ONLY = new Set([
   "unsupported-feature",
   "unsupported-consistency",
   "precondition-failed",
+  "property-final",
   "object-too-large",
   "payload-too-large",
   "method-not-allowed",

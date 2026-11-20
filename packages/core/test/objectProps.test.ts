@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
+import { calls } from "./compose.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, verbProblem } from "./invoke.helpers.ts";
 import {
@@ -12,6 +13,7 @@ import {
   NONE,
   objectRig,
   refusal,
+  rewrite,
   run,
   seed,
   text,
@@ -491,5 +493,179 @@ describe("a sync store keeps the read imports synchronous for an inherited decla
       text("red"),
     ]);
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+});
+
+describe("a non-reader at step 9 gets the free path's answer (section 7)", () => {
+  const CAROL = { read: ["sub:carol"], write: ["sub:carol"] };
+  type Got = { code: string; message: string };
+  // bob's setAt of `s` at `path`; returns the refusal the verb saw and the frame's response.
+  const attempt = async (
+    decl: string[],
+    policy: { read: string[]; write: string[] },
+    path: string,
+    rm = false,
+  ) => {
+    const r = objectRig({ dataProperties: [{ pattern: "pets", name: "s", acl: { write: decl } }] });
+    await seed(r.inner, "/pets/fido", { owner: "carol", policy, members: { n: 0 } });
+    let got: Got = { code: "unset", message: "" };
+    r.use(async (o) => {
+      got = await refusal(() => (rm ? o.removeAt?.(path, "s") : o.setAt?.(path, "s", val("x"))));
+      return "survived";
+    });
+    await put(r, "z:v");
+    const res = await run(r, "z:v", "bob");
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    return { got, res, r };
+  };
+
+  it("(a) an acl that refuses the caller: forbidden, 403 even caught, equal to the free path's", async () => {
+    const hidden = await attempt(["sub:alice"], CAROL, "pets/fido");
+    const free = await attempt(["sub:alice"], CAROL, "pets/none");
+    assert.equal(free.got.code, "forbidden", "premise: the free path refuses");
+    assert.deepEqual(hidden.got, free.got);
+    await verbProblem(hidden.res.res, 403, "forbidden", ":v");
+    await verbProblem(free.res.res, 403, "forbidden", ":v");
+    assert.deepEqual(await members(hidden.r, "/pets/fido"), { n: 0 });
+  });
+
+  it("(b) write [owner]: not-found, catchable, 200, equal to the free path (bob would own it)", async () => {
+    const hidden = await attempt(["owner"], CAROL, "pets/fido", true);
+    const free = await attempt(["owner"], CAROL, "pets/none", true);
+    assert.equal(free.got.code, "not-found", "premise");
+    assert.deepEqual(hidden.got, free.got);
+    assert.equal(hidden.res.status, 200);
+    assert.equal(hidden.res.out, "survived");
+  });
+
+  it("(c) a writer who cannot read: not-found, not forbidden, and the frame goes on", async () => {
+    const hidden = await attempt(
+      ["owner"],
+      { read: ["sub:carol"], write: ["public"] },
+      "pets/fido",
+      true,
+    );
+    assert.equal(hidden.got.code, "not-found");
+    assert.equal(hidden.res.status, 200);
+    assert.deepEqual(await members(hidden.r, "/pets/fido"), { n: 0 });
+  });
+
+  // removeAt answers not-found before the acl is reached, so a set is what judges `owner` as the caller at a free path.
+  const cases: [string, { read: string[]; write: string[] }][] = [
+    ["neither reads nor writes", CAROL],
+    ["writes but cannot read", { read: ["sub:carol"], write: ["public"] }],
+  ];
+  for (const [label, policy] of cases) {
+    it(`(d) a setAt under write [owner] by one who ${label}: not-found, the frame goes on`, async () => {
+      const free = await attempt(["owner"], policy, "pets/none");
+      assert.equal(
+        free.got.code,
+        "ok",
+        "premise: at a free path bob would own it, so the set succeeds",
+      );
+      const hidden = await attempt(["owner"], policy, "pets/fido");
+      assert.deepEqual(hidden.got, { code: "not-found", message: "no such object" });
+      assert.deepEqual([hidden.res.status, hidden.res.out], [200, "survived"]);
+      assert.deepEqual(await members(hidden.r, "/pets/fido"), { n: 0 });
+    });
+  }
+});
+
+describe("owner in a property write acl is the object's $owner (section 3)", () => {
+  const setup = async () => {
+    const r = objectRig({ dataProperties: [{ pattern: "pets", name: "s" }] });
+    await seed(r.inner, "/pets/fido", { owner: "carol", policy: PUB, members: { n: 0 } });
+    return r;
+  };
+
+  it("bob is forbidden and the frame ends, even when the verb catches it", async () => {
+    const r = await setup();
+    r.use(async (o) => (await refusal(() => o.set?.("s", val("x")))).code);
+    await put(r, "pets/fido:v");
+    await verbProblem((await run(r, "pets/fido:v", "bob")).res, 403, "forbidden", ":v");
+    assert.deepEqual(await members(r, "/pets/fido"), { n: 0 });
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+
+  it("carol, the owner, writes it", async () => {
+    const r = await setup();
+    r.use((o) => o.set?.("s", val("x")));
+    await put(r, "pets/fido:v");
+    assert.equal((await run(r, "pets/fido:v", "carol")).status, 200);
+    assert.deepEqual(await members(r, "/pets/fido"), { n: 0, s: "x" });
+  });
+
+  it("judged again at commit: an owner change during the verb refuses the bound commit", async () => {
+    const r = await setup();
+    r.use(async (o) => {
+      await o.set?.("s", val("x")); // admitted: carol owns it
+      await rewrite(r.inner, "/pets/fido", { owner: "dave" });
+      return "done";
+    });
+    await put(r, "pets/fido:v");
+    await verbProblem((await run(r, "pets/fido:v", "carol")).res, 403, "forbidden", ":v");
+    assert.deepEqual(await members(r, "/pets/fido"), { n: 0 });
+  });
+});
+
+describe("the abort and composed calls (section 9, Q7)", () => {
+  const decls = [{ pattern: "pets", name: "secret", acl: { write: ["sub:alice"] } }];
+  type Inv = { compose: { invoke: (...a: unknown[]) => Promise<Uint8Array> } };
+  const invoke = (c: { opts: { imports?: unknown; deadlineMs: number } }) =>
+    (c.opts.imports as Inv).compose.invoke("c/d:v", new Uint8Array(), {
+      remainingMs: c.opts.deadlineMs,
+    });
+  const setup = async () => {
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/pets/fido", { owner: "carol", policy: PUB, members: { n: 0 } });
+    await seed(r.inner, "/c/d", { owner: "carol", policy: PUB, members: { k: 0 } });
+    await put(r, "c/d:v", { src: "child" });
+    return r;
+  };
+
+  it("after a caught acl refusal, a composed call is refused with the same code and the child never runs", async () => {
+    const r = await setup();
+    let childRan = 0;
+    let code = "unset";
+    r.use(async (o, c) => {
+      if (c.source === "child") {
+        childRan++;
+        await o.set?.("k", val("1"));
+        return "kid";
+      }
+      await refusal(() => o.set?.("secret", val("x")));
+      code = (await refusal(() => invoke(c))).code;
+      return "survived";
+    });
+    await seed(r.inner, "/pets/p", { owner: "bob", policy: PUB, members: { n: 0 } });
+    await put(r, "pets/p:v", { src: "parent", query: calls("c/d:v") });
+    await verbProblem((await run(r, "pets/p:v", "bob")).res, 403, "forbidden", ":v");
+    assert.equal(code, "forbidden");
+    assert.equal(childRan, 0, "the child did not run");
+    assert.deepEqual(await members(r, "/c/d"), { k: 0 });
+  });
+
+  it("a child that aborts reaches the parent as a catchable compose failure; the parent still commits and is 200", async () => {
+    const r = await setup();
+    let code = "unset";
+    let childRan = 0;
+    r.use(async (o, c) => {
+      if (c.source === "child") {
+        childRan++;
+        await refusal(() => o.setAt?.("pets/fido", "secret", val("x")));
+        return "kid"; // the verb's return is overridden by its aborted frame
+      }
+      await o.set?.("n", val("1"));
+      code = (await refusal(() => invoke(c))).code;
+      return "parent-ok";
+    });
+    await seed(r.inner, "/pets/p", { owner: "bob", policy: PUB, members: { n: 0 } });
+    await put(r, "pets/p:v", { src: "parent", query: calls("c/d:v") });
+    const res = await run(r, "pets/p:v", "bob");
+    assert.equal(code, "forbidden", "premise: the child's abort reached the parent");
+    assert.equal(childRan, 1, "the child ran, so the refusal is its abort, not a withheld compose");
+    assert.deepEqual([res.status, res.out], [200, "parent-ok"]);
+    assert.deepEqual(await members(r, "/pets/p"), { n: "1" });
+    assert.deepEqual(await members(r, "/pets/fido"), { n: 0 });
   });
 });

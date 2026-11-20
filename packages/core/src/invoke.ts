@@ -303,9 +303,9 @@ async function runVerb(
   const e = out.ok
     ? undefined
     : (out.error as { code?: unknown; message?: unknown; minted?: unknown } | undefined);
-  // A failed read outranks every other outcome (ADR 0013 section 5).
-  const lostRead = objects.lostAnswer();
-  if (lostRead) return lostRead;
+  // A failed read (ADR 0013 section 5) or an ended frame (ADR 0017 section 9) outranks every other outcome.
+  const lost = objects.lostAnswer();
+  if (lost) return lost;
   // ADR 0011 section 4: a trap, a limit or a runner failure outranks a refused setter; otherwise the first refusal
   // is the answer, whatever the verb returned.
   const hard =

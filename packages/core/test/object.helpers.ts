@@ -185,7 +185,8 @@ export async function run(r: Rig, route: string, as: string | null = "alice", me
     ...(as === null ? {} : { as }),
     ...(method === "POST" ? { body: "x" } : {}),
   });
-  const body = await res.text();
+  // a clone, so a test can still read the returned `res`
+  const body = await res.clone().text();
   let out: unknown;
   try {
     out = JSON.parse(body);

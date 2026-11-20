@@ -68,6 +68,7 @@ const SAY = {
   "precondition-failed": [412, "the precondition failed"],
   "object-too-large": [413, "the object would be too large"],
   conflict: [409, "the object changed during the write"],
+  "property-final": [409, "a final property is already set"],
   unavailable: [503, "the object store is unavailable"],
 } as const;
 type Code = keyof typeof SAY;
@@ -94,9 +95,19 @@ export function objectImport(
     readLost = true;
     return refuse("unavailable");
   };
-  // No write and no composed call follows a read that failed: the verb may be acting on what it could not read.
+  // A refusal by a property acl or by `final` ends the frame (ADR 0017 section 9): the buffer is dropped and every
+  // later write or composed call gets the same code, even if the verb caught the refusal.
+  let ended: Code | undefined;
+  const end = (code: Code) => {
+    ended ??= code;
+    buffer.clear();
+    return refuse(code);
+  };
+  // No write and no composed call follows a read that failed, since the verb may be acting on what it could not
+  // read, nor an acl or `final` refusal, which ends the frame (ADR 0017 section 9).
   const stop = () => {
     if (readLost) throw refuse("unavailable");
+    if (ended) throw refuse(ended);
   };
   const denied = objectWithheld(rec);
   const path = () => (denied || bound === "" ? undefined : bound);
@@ -145,9 +156,12 @@ export function objectImport(
     at: string,
     add: ReadonlyMap<string, Held>,
     { big, cas, remove }: Opts,
+    aclRefuses: boolean,
   ): Code => {
     // A removal carries no value and a free path holds nothing to remove.
     if (remove) return "not-found";
+    // The property's write acl with the caller as owner, as at a free path (ADR 0017 section 7 step 9).
+    if (aclRefuses) return "forbidden";
     if (cas && cas.expected !== undefined) return "precondition-failed";
     if (big) return "object-too-large";
     const all = at === bound && !cas ? [...buffer, ...add] : [...add];
@@ -181,10 +195,24 @@ export function objectImport(
       }
       const d = decide(acc, p);
       if (!d) throw refuse("unavailable");
+      // The names this call writes; a commit (no `add`) writes the whole buffer, each decided again.
+      const gov = ctx.props.at(key);
+      const names = [...add.keys(), ...(at === bound && add.size === 0 ? buffer.keys() : [])];
+      const aclRefuses = (who: string | null) =>
+        names.some((n) => {
+          const g = gov.get(n);
+          return !!g && !admits(g.write, p, who);
+        });
+      // The free path's answer, judged with the caller as owner; its `forbidden` is the property acl's, which ends
+      // the frame.
+      const asFree = () => {
+        const c = freePathCode(at, add, o, aclRefuses(p.sub));
+        return c === "forbidden" ? end(c) : refuse(c);
+      };
       // Authority comes before any read of stored state; a non-reader gets the answer a free path would give.
-      if (acc && !d.canWrite) {
-        throw refuse(d.canRead ? "forbidden" : freePathCode(at, add, o));
-      }
+      // The object's own policy refusal stays catchable; a property acl refusal does not.
+      if (acc && !d.canWrite) throw d.canRead ? refuse("forbidden") : asFree();
+      if (aclRefuses(d.owner)) throw !acc || d.canRead ? end("forbidden") : asFree();
       // A non-reader's `expected` is never compared, so a mismatch cannot reveal the stored value. Decided on this
       // access read, before the members are read at its version.
       // The member's own read acl is the same rule (ADR 0017 section 7 step 10); an inherited value is never compared.
@@ -199,6 +227,14 @@ export function objectImport(
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
           if (!same(cur, cas.expected)) throw refuse("precondition-failed");
         }
+        // Judged on the stored members, plus the frame's buffer for a call on the bound path; a commit's own buffer is
+        // not "already set".
+        const isSet = (n: string) => {
+          if (Object.hasOwn(stored, n)) return true;
+          const b = at === bound && add.size > 0 ? buffer.get(n) : undefined;
+          return b !== undefined && b !== REMOVED;
+        };
+        if (names.some((n) => gov.get(n)?.final && isSet(n))) throw end("property-final");
         if (big) throw refuse("object-too-large");
         const next: Record<string, Json> = { ...stored };
         for (const [k, v] of at === bound && !cas ? [...buffer, ...add] : add) {
@@ -427,8 +463,13 @@ export function objectImport(
             : {}),
         }
       : { path };
-  // The frame's answer once a read failed, whatever the verb did after (checked before any other outcome).
+  // The frame's answer once a read failed or a refusal ended the frame, whatever the verb did after (checked before
+  // any other outcome).
   const lostAnswer = () =>
-    readLost ? problem(503, "unavailable", {}, { detail: SAY.unavailable[1] }) : undefined;
+    readLost
+      ? problem(503, "unavailable", {}, { detail: SAY.unavailable[1] })
+      : ended
+        ? problem(SAY[ended][0], ended, {}, { detail: SAY[ended][1] })
+        : undefined;
   return { imports, commit, lostAnswer, stop, pending: () => buffer.size > 0 };
 }

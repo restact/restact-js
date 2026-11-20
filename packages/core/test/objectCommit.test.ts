@@ -569,6 +569,7 @@ describe("object writes on the Node pool", () => {
     });
     await seed(r.inner, "/a/b", {
       owner: "carol",
+      members: {},
       policy: { read: ["public"], write: ["public"] },
     });
     await put(r, "a/b:v", { src: verb("obj.set('id', 'x'); return 'set'") });

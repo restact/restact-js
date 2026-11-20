@@ -376,8 +376,8 @@ describe("mcp tools: results", () => {
     assert.equal(item?.type, "resource");
     assert.equal(item?.resource?.mimeType, "application/x-thing");
     assert.equal(item?.resource?.blob, b64);
-    // The colon may or may not be percent-encoded; the base and route are what matter.
-    assert.match(item?.resource?.uri ?? "", /^http:\/\/localhost\/restact\/v1\/a(:|%3A)v$/);
+    // A colon is a pchar (RFC 3986), so it stays unencoded.
+    assert.match(item?.resource?.uri ?? "", /^http:\/\/localhost\/restact\/v1\/a:v$/);
   });
 });
 

@@ -91,12 +91,15 @@ if (out.ok) {
 
 `vendor/wasm-runner/` holds restactd's pair unchanged: `wasm_compiler.wasm` (Wasmtime with Cranelift and Pulley),
 `wasm_runner.wasm` (Wasmtime's runtime and Pulley, no Cranelift), `wasm-runner.json` and `SHA256SUMS`. They come from
-restactd commit `70d8a5c2100b5f32687f5411a6fa26db15d1aa50`, the
-[`nightly-20261115` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261115), asset
-`restactd-runners-v0.0.0-nightly.20261115.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
-evidence. The pin is the sha256 of `SHA256SUMS`, `d66f46a2dbf3a7ee6d902e7e1973022502f6bb8500fef598e3b4ccd4d9546c2c`,
+restactd commit `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`, the
+[`nightly-20261120` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261120), asset
+`restactd-runners-v0.0.0-nightly.20261120.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
+evidence. The pin is the sha256 of `SHA256SUMS`, `410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870`,
 which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
 verb record's `runnerPin` holds it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
+
+A composed wasm verb runs on its own record's fuel (restactd's per-frame mode), and the tree's deadline bounds the
+tree.
 
 Pulley is a Wasmtime Tier 2 feature and gets no security advisories. The security boundary is the outer component, the
 runner instance, which the host bounds by size, fuel, memory and the deadline. Run untrusted wasm verbs on the Node pool

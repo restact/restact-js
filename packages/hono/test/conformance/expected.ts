@@ -8,27 +8,20 @@ const fail = (issue: string, ...ids: string[]): Expected[] =>
   ids.map((id) => ({ id, outcome: "FAIL", issue }));
 
 export const EXPECTED: Expected[] = [
-  // Each uploads a wasm fixture, which the core answers 501.
+  // Wasm now deploys. These still fail for new reasons (a redeploy answering 200 where 201 is wanted, a policy PUT
+  // answering 200 where 204 is wanted, an oversize upload closing the socket); #27 stays on them until each has its own
+  // issue.
   ...fail(
     "#27",
-    "CORE/METH-05",
     "CORE/RES-05",
-    "OPT/CAP-01",
     "OPT/LIM-03",
     "OPT/REQUIRES-01",
-    "OPT/VERB-DESCRIPTION",
-    "AUTHZ/OWNER-01",
-    "AUTHZ/REDEPLOY-NONGRANTEE-403",
     "AUTHZ/OWNER-FIXED-VERB",
-    "AUTHZ/OWNER-CLIENT-SUBJECT",
     "DISCOVERY/FILTERED",
     "DISCOVERY/EXEC-ONLY",
     "DISCOVERY/HIDDEN-INVOKE-403",
-    // They call conf:secret, which AUTHZ/OWNER-01 deploys as wasm.
-    "AUTHZ/ANON-401",
-    "AUTHZ/OTHER-403",
   ),
-  // Wasm upload, then a check that asks more than the draft does. Clears with #27 and the restactd issue.
+  // Checks that ask more than the draft does.
   ...fail(R, "OPT/COND-02", "OPT/HOOKNAME-01"),
   ...fail("#17", "CORE/LIM-01"),
   ...fail(
@@ -48,7 +41,7 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 67;
+export const EXPECTED_PASSES = 75;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR.

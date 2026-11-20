@@ -100,17 +100,17 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(new Set(p.results.map((r) => r.id)).size, 144);
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
-    assert.equal(by.get("CORE/METH-05")?.outcome, "FAIL");
-    assert.equal(by.get("AUTHZ/REDEPLOY-NONGRANTEE-403")?.outcome, "FAIL");
+    assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
+    assert.equal(by.get("CORE/LIM-01")?.outcome, "FAIL");
     assert.equal(by.get("REC/IDEM-01")?.outcome, "WARN");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 67, failed: 25, warned: 2, skipped: 50 });
+    assert.deepEqual(p.summary, { passed: 75, failed: 17, warned: 2, skipped: 50 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
-  test("1: the 27 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
+  test("1: the 19 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
     assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
   });
 
@@ -160,7 +160,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /66 checks passed, expected 67/,
+      /74 checks passed, expected 75/,
     );
   });
 
@@ -285,11 +285,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: expected.ts holds the 27 entries, 25 FAIL and 2 WARN, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 27);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 25);
+  test("8: expected.ts holds the 19 entries, 17 FAIL and 2 WARN, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 19);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 17);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 27);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 19);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
     }

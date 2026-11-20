@@ -59,6 +59,7 @@ const SAY = {
   forbidden: [403, "the object call is not permitted"],
   "forbidden-side-effect": [403, "a function may not write"],
   "unsupported-feature": [501, "object writes are not available here"],
+  "unsupported-consistency": [501, "conditional writes are not available here"],
   unauthorized: [401, "authentication is required to write"],
   "not-found": [404, "no such object"],
   "invalid-input": [422, "the value is malformed"],
@@ -233,10 +234,15 @@ export function objectImport(
   };
 
   // Steps 1 to 5, shared by every write: nothing here reaches a store.
-  const gate = (at: string | undefined, name: unknown) => {
+  const gate = (at: string | undefined, name: unknown, conditional = false) => {
     if (denied) throw refuse("forbidden");
     if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
-    if (isHttpVerb(rec) || !ctx.writable) throw refuse("unsupported-feature");
+    if (!ctx.writable) throw refuse("unsupported-feature");
+    // An HTTP verb writes only its bound object, held until its status is known (H§http-commit); no setAtIf there.
+    if (isHttpVerb(rec)) {
+      if (conditional) throw refuse("unsupported-consistency");
+      if (at === undefined || bound === "" || at !== bound) throw refuse("unsupported-feature");
+    }
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");
     return { at, name };
@@ -249,7 +255,7 @@ export function objectImport(
     value: unknown,
     cond?: { expected: unknown },
   ): MaybePromise<void> => {
-    const { at, name } = gate(at0, name0);
+    const { at, name } = gate(at0, name0, cond !== undefined);
     // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: answer object-too-large at
     // step 13, after authority.
     const { parsed, long } = parse(value);

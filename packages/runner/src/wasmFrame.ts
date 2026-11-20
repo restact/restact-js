@@ -46,8 +46,29 @@ function frame(mode: number, script: Uint8Array, input: Uint8Array): Uint8Array<
   return f;
 }
 
-export function encodeValidate(component: Uint8Array, maxBytes: number): Uint8Array<ArrayBuffer> {
+// The checks of encodeValidate and encodeRun without the frame, so the pool can refuse on the main thread without
+// copying a multi-MB artifact.
+export function checkValidate(component: Uint8Array, maxBytes: number): void {
   if (component.length > maxBytes) throw new PayloadTooLargeError("component exceeds the cap");
+}
+
+export function checkRun(o: {
+  hash: string;
+  fuel: number;
+  memory: number;
+  input?: Uint8Array;
+}): void {
+  const input = o.input ?? new Uint8Array();
+  if (!/^[0-9a-f]{64}$/.test(o.hash)) throw new RangeError("hash must be 64 lowercase hex digits");
+  if (!Number.isInteger(o.fuel) || o.fuel < MIN_FUEL || o.fuel > MAX_FUEL)
+    throw new RangeError("fuel out of range");
+  if (!Number.isInteger(o.memory) || o.memory < MIN_MEMORY || o.memory > MAX_MEMORY)
+    throw new RangeError("memory out of range");
+  if (input.length > MAX_INPUT_BYTES) throw new PayloadTooLargeError("input exceeds the input cap");
+}
+
+export function encodeValidate(component: Uint8Array, maxBytes: number): Uint8Array<ArrayBuffer> {
+  checkValidate(component, maxBytes);
   return frame(FRAME_VALIDATE, component, new Uint8Array());
 }
 
@@ -58,13 +79,8 @@ export function encodeRun(o: {
   artifact: Uint8Array;
   input?: Uint8Array;
 }): Uint8Array<ArrayBuffer> {
+  checkRun(o);
   const input = o.input ?? new Uint8Array();
-  if (!/^[0-9a-f]{64}$/.test(o.hash)) throw new RangeError("hash must be 64 lowercase hex digits");
-  if (!Number.isInteger(o.fuel) || o.fuel < MIN_FUEL || o.fuel > MAX_FUEL)
-    throw new RangeError("fuel out of range");
-  if (!Number.isInteger(o.memory) || o.memory < MIN_MEMORY || o.memory > MAX_MEMORY)
-    throw new RangeError("memory out of range");
-  if (input.length > MAX_INPUT_BYTES) throw new PayloadTooLargeError("input exceeds the input cap");
   const script = new Uint8Array(HEADER_LEN + o.artifact.length);
   script[0] = HEADER_VERSION;
   for (let i = 0; i < 32; i++) script[4 + i] = Number.parseInt(o.hash.slice(i * 2, i * 2 + 2), 16);

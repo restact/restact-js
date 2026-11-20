@@ -16,7 +16,7 @@ import {
 } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
-import { encodeRun, encodeValidate } from "../wasmFrame.ts";
+import { checkRun, checkValidate } from "../wasmFrame.ts";
 import { nodeSource } from "./source.ts";
 
 export type PoolOptions = {
@@ -390,7 +390,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       if (closed) return gone();
       // The cap comes first: nothing over it is fetched or compiled (H12).
       try {
-        encodeValidate(component, wasmVerbs.maxComponentBytes);
+        checkValidate(component, wasmVerbs.maxComponentBytes);
       } catch (e) {
         return frameFailure(e);
       }
@@ -416,7 +416,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         if (!isU8(artifact)) return failed("host-error", "the artifact must be a Uint8Array");
         // The header is checked before anything loads: a refused one fetches no module (H11).
         try {
-          encodeRun({ hash: expectedSha256, fuel, memory: memoryBytes, artifact });
+          checkRun({ hash: expectedSha256, fuel, memory: memoryBytes });
         } catch (e) {
           return frameFailure(e);
         }

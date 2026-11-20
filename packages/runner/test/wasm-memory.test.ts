@@ -113,6 +113,7 @@ test("the same D12 growth at 32 MiB exceeds 84 MiB and needs at least 48 MiB mor
   assert.equal(inProcess.maxMemoryBytes, 16 * MiB);
   const at16 = (await growAt(9)).total;
   const at32 = await growAt(9, 32 * MiB, true);
+  console.log(`pool-seam D12 peak at 32 MiB: ${(at32.total / MiB).toFixed(1)} MiB`); // about 129.3
   assert.equal(at32.pages, 2 * PAGES_AT_16_MIB);
   assert.ok(at32.total > 84 * MiB, `32 MiB peak ${(at32.total / MiB).toFixed(1)} MiB would fit`);
   assert.ok(

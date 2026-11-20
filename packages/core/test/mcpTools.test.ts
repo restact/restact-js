@@ -379,6 +379,12 @@ describe("mcp tools: results", () => {
     // A colon is a pchar (RFC 3986), so it stays unencoded.
     assert.match(item?.resource?.uri ?? "", /^http:\/\/localhost\/restact\/v1\/a:v$/);
   });
+
+  it("a resource mimeType keeps the media type's parameters", async () => {
+    const out = await run("application/x-thing; charset=latin1", bin);
+    assert.equal(out.content[0]?.type, "resource");
+    assert.equal(out.content[0]?.resource?.mimeType, "application/x-thing; charset=latin1");
+  });
 });
 
 describe("mcp tools: non-object JSON is structured only on 2026-07-28", () => {

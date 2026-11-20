@@ -34,7 +34,7 @@ export type Fetch = Core["fetch"];
 export function rig(
   ex: Express,
   mount: "base" | "root" | "router" = "base",
-  o: { pre?: (app: express.Express) => void; stub?: Fetch } = {},
+  o: { pre?: (app: express.Express) => void; stub?: Fetch; mcp?: boolean } = {},
 ) {
   const m = memoryStore();
   const hosts: unknown[] = [];
@@ -56,6 +56,7 @@ export function rig(
     verbs: m.verbs,
     artifacts: m.artifacts,
     principal,
+    ...(o.mcp ? { mcp: true } : {}),
   });
   const fetched: { request: Request; target: string | null; bodyUsed: boolean; host: unknown }[] =
     [];

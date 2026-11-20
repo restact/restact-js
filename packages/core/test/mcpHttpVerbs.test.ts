@@ -3,10 +3,11 @@
 // restactd's http_verb_result is the reference; where it differs the draft wins.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { composeStub, type Step } from "./compose.helpers.ts";
+import { composeStub, prog, type Step } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { BASE, outOk } from "./helpers.ts";
-import { type HRig, hput } from "./http.helpers.ts";
+import { type HRig, hput, send } from "./http.helpers.ts";
+import { putRaw } from "./invoke.helpers.ts";
 
 const MCP = `${BASE}/mcp`;
 
@@ -212,5 +213,27 @@ describe("mcp invoke_verb of an HTTP verb: the produces type is the verb's type 
       "text/x-thing; charset=latin1",
     );
     assert.equal(out.content[1]?.resource?.mimeType, "text/x-thing; charset=latin1");
+  });
+});
+
+describe("mcp invoke_verb of an HTTP verb: a stored produces that outputHeaders would replace", () => {
+  it("_meta contentType is the content-type the HTTP call answers, not the raw stored value", async () => {
+    const r = mk();
+    // A control character is illegal in a field value, so the HTTP path sends application/octet-stream instead.
+    const bad = "text/plain\u0001x";
+    await putRaw(r, "a:v", {
+      declarations: {
+        kind: "action",
+        produces: bad,
+        httpVerb: { requestHeaders: [], produces: [bad], redirects: "none" },
+      },
+      src: prog(["out", "x"]),
+    });
+    const http = await send(r, "POST", "/a:v");
+    assert.equal(http.status, 200);
+    const actual = http.headers.get("content-type");
+    assert.notEqual(actual, bad, "the HTTP path replaced the stored value");
+    const out = await invoke(r, "a:v");
+    assert.equal(metaOf(out)?.contentType, actual);
   });
 });

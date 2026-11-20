@@ -1,6 +1,6 @@
 # 0017. MCP facet
 
-Status: Proposed, 2026-11-19, for #107. Rulings M1 to M6 (Nathan, 2026-11-19).
+Status: Accepted, 2026-11-19 (Nathan), for #107. Rulings M1 to M6 (Nathan, 2026-11-19).
 
 ## Context
 

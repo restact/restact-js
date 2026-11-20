@@ -22,7 +22,7 @@ async function deployed(r: Rig, query: string, src: Uint8Array) {
 // The two drivers' shapes: the pool preempts, composes and has the 512 MiB header ceiling; in process none holds.
 const DRIVERS = {
   pool: { preempts: true, ceiling: 512 * MiB },
-  "in process": { preempts: false, ceiling: 32 * MiB },
+  "in process": { preempts: false, ceiling: 16 * MiB },
 } as const;
 type Driver = keyof typeof DRIVERS;
 const FUEL_MAX = 1e11;
@@ -35,14 +35,15 @@ const cases: [Driver, string, number, number][] = [
   ["pool", "fuel=12345", 32 * MiB, 12345],
   ["pool", "fuel=999999999999", 32 * MiB, FUEL_MAX], // stored clamped to the header's maximum
   ["pool", "wall_ms=500", 32 * MiB, FUEL_MAX], // a preempting driver's deadline ends a long run, not the fuel
-  ["in process", "", 32 * MiB, 2e8],
-  ["in process", "mem_mb=64", 32 * MiB, 2e8], // the driver's ceiling, so one record means one thing everywhere
-  ["in process", "fuel=1000", 32 * MiB, 1000],
-  ["in process", "fuel=1000000000", 32 * MiB, 2e8],
-  ["in process", "wall_ms=5000", 32 * MiB, 5e8],
-  ["in process", "wall_ms=500", 32 * MiB, 5e7],
-  ["in process", "wall_ms=5000&fuel=100000000000", 32 * MiB, 5e8],
-  ["in process", "wall_ms=60000", 32 * MiB, 3e9], // the wall limit is clamped to 30 s first
+  ["in process", "", 16 * MiB, 2e8],
+  ["in process", "mem_mb=64", 16 * MiB, 2e8], // the driver's ceiling, so one record means one thing everywhere
+  ["in process", "mem_mb=8", 8 * MiB, 2e8],
+  ["in process", "fuel=1000", 16 * MiB, 1000],
+  ["in process", "fuel=1000000000", 16 * MiB, 2e8],
+  ["in process", "wall_ms=5000", 16 * MiB, 5e8],
+  ["in process", "wall_ms=500", 16 * MiB, 5e7],
+  ["in process", "wall_ms=5000&fuel=100000000000", 16 * MiB, 5e8],
+  ["in process", "wall_ms=60000", 16 * MiB, 3e9], // the wall limit is clamped to 30 s first
 ];
 
 function limitRig(d: Driver) {

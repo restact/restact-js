@@ -43,7 +43,7 @@ test("pin, maxComponentBytes and maxMemoryBytes read as ADR 0015 section 2 says"
   assert.equal(v.pin, pin);
   assert.match(v.pin, /^[0-9a-f]{64}$/);
   assert.equal(v.maxComponentBytes, 1 * MiB);
-  assert.equal(v.maxMemoryBytes, 32 * MiB);
+  assert.equal(v.maxMemoryBytes, 16 * MiB);
   assert.equal(c.names.length, 0, "reading the limits must not load a module");
   await r.close();
 });

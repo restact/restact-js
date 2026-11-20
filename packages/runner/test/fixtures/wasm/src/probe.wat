@@ -90,6 +90,13 @@
         (local.set $t (call $alloc (i32.const 4)))
         (i32.store (local.get $t) (global.get $counter))
         (return (call $ok (local.get $r) (local.get $t) (i32.const 4)))))
+    ;; 9 grow by memory.size + 1 pages until refused, then return (doubling-style growth: restactd's worst case)
+    (if (i32.eq (local.get $m) (i32.const 9))
+      (then
+        (block $refused (loop $grow
+          (br_if $refused (i32.eq (memory.grow (i32.add (memory.size) (i32.const 1))) (i32.const -1)))
+          (br $grow)))
+        (return (call $ok (local.get $r) (local.get $p) (i32.const 0)))))
     ;; any other byte echoes the rest
     (call $ok (local.get $r) (i32.add (local.get $p) (i32.const 1)) (i32.sub (local.get $n) (i32.const 1))))
 )

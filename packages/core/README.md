@@ -19,7 +19,7 @@ version of the companion extension the document targets), `features` (`query-inp
 `typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable (and the four
 `object-*` tokens, under the conditions in the object-import paragraph below); `code-management`,
 `verb-reference-deployment` and `source-languages` while the VerbStore is writable; `verb-http-handler` with the
-`httpVerbs` option; nothing the core refuses),
+`httpVerbs` option; `mcp-facet` with the `mcp` option; nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
 `maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the

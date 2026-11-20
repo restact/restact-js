@@ -37,6 +37,10 @@ for (const [name, ex] of MAJORS) {
         const out = (await res.json()) as { result?: { isError?: boolean }; error?: unknown };
         assert.equal(out.error, undefined);
         assert.notEqual(out.result?.isError, true);
+        assert.ok(
+          JSON.stringify(out.result).includes("a:echo"),
+          "list_verbs lists the deployed verb",
+        );
         // The adapter handed the request to core (a rename of the seam breaks this).
         assert.ok(r.fetched.some((f) => f.request.url.endsWith(`${BASE}/mcp`)));
         assert.ok(r.hosts.length > 0, "the provider authenticated the call");

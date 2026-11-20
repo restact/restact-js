@@ -1,0 +1,185 @@
+# 0017. MCP facet
+
+Status: Proposed, 2026-11-19, for #107. Rulings M1 to M6 (Nathan, 2026-11-19).
+
+## Context
+
+A host that mounts restact-js cannot offer its verbs to a Model Context Protocol client, such as an agent. The MCP
+facet extension (`draft-byrd-restact-mcp-00.md`, "M§x" below by section anchor) defines one fixed way to do it,
+advertised with the `mcp-facet` feature token. "§x" is a section of `draft-byrd-restact-protocol-00.md` and "H§x" one
+of `draft-byrd-restact-http-verbs-00.md`. The reference is restactd's `host/src/mcp_facet.rs` with its ADR-0093,
+ADR-0153 (results by media type) and ADR-0161 D15 (HTTP verbs through the facet).
+
+What the draft fixes, and so what this record does not choose:
+
+- The endpoint is `/mcp` under the base URL, over the MCP Streamable HTTP transport (M§mcp-facet). §x reserves `/mcp`
+  on every server: with the facet off, `/mcp` is answered as a path the server does not serve.
+- Exactly four tools, the same for every caller and connection: `invoke_verb`, `list_verbs`, `list_objects` and
+  `get_object`. A tool per verb or route is forbidden, because a verb's descriptor is written by another principal and
+  a client's model reads tool names and descriptions as instructions (M§mcp-security).
+- Parity: each tool's outcome is the outcome of the equivalent HTTP request by the same principal, with the same
+  policies and quotas. A refusal is a tool error (`isError: true`) whose structured content is the Problem Details
+  object the HTTP request would have got. A verb's output is never rewritten.
+- Each `tools/call` is authenticated on its own, no decision is carried between requests, and no session state should
+  be kept. `initialize` and `tools/list` may be answered without authenticating. `GET /mcp` is `405`.
+- No revision earlier than MCP 2025-06-18 is negotiated.
+- A cross-origin `POST /mcp` is `403 forbidden` unless its origin is allowed.
+- On a server that also advertises `verb-http-handler`, `invoke_verb` of an HTTP verb returns the result H§http-entries
+  sets ("The Model Context Protocol facet"), and the verb sees the synthetic request H§http-request describes.
+
+Issue #107's text proposed a separate package and per-verb tools; the draft supersedes both.
+
+What restact-js has, which bounds the design:
+
+- `createCore` returns `fetch` and `invoke`. `serve` (packages/core/src/core.ts) runs the Host check, the raw-target
+  check, the base path and the cross-site check (`isCrossSite`), refuses grammar errors under `/v1` (400, 501), then
+  calls `authenticate` for every request before it routes to discovery, `serveModules`, `serveVerb` or `serveObject`.
+- The discovery document's `verbs` array is `verbEntries(verbsCtx, principal)`.
+- `serveVerb` wraps `serveInvoke`'s answer in `tagged`, which adds `restact_verb` to a refusal (verbs.ts).
+- Core does not advertise `object-listing`. It accepts no delegated or path-scoped token as a credential
+  (packages/core/src/bearer.ts refuses `restact-delegated` tokens), so M§mcp-facet's `403` for a token below full
+  authority binds nothing here today.
+- Core's only runtime dependency is `jose`, and it runs on Node, workerd, Deno and Bun.
+
+## Decision
+
+### 1. In core, off by default (M1)
+
+The facet lives in `@restact/core`, not a separate package (M1). `CoreOptions` gains
+`mcp?: boolean | { maxRequestBytes?: number }`. When set and not `false`, `features` includes `mcp-facet` and `serve`
+answers `<base>/mcp`. When absent or `false`, `<base>/mcp` takes the existing path for a path core does not serve
+(after authentication, so a bad credential there is `401`, then `404 not-found`), and the token is not advertised. The
+token adds no discovery member (M§mcp-facet).
+
+A separate package would need core to export discovery, object reads and the routing order, and each host to route
+`/mcp` and add the token by hand; every one of those is a place parity can drift.
+
+### 2. Hand-written stateless JSON-RPC (M2)
+
+No MCP SDK dependency (M2). `packages/core/src/mcp.ts` answers JSON-RPC 2.0 over `POST <base>/mcp` with a single
+`application/json` response: no SSE stream, no `Mcp-Session-Id`, nothing kept between requests.
+
+| Request | Answer |
+|---|---|
+| `GET /mcp`, any other method but `POST` | `405`, `allow: POST` |
+| `POST` holding only a notification or response (no `id`) | `202`, empty body |
+| `initialize` | negotiated `protocolVersion`, `capabilities: { tools: {} }`, `serverInfo` |
+| `ping` | `{}` |
+| `tools/list` | the four tools (section 4) |
+| `tools/call` | section 5 |
+| unknown method | JSON-RPC `-32601` |
+| unparseable body, a batch array, wrong `jsonrpc`, a repeated member name | JSON-RPC `-32700` or `-32600`, HTTP `400` |
+
+The `/mcp` branch in `serve` sits after `isCrossSite` and before `authenticate`, so `initialize`, `ping`, `tools/list`
+and notifications never call the principal provider. A repeated member name is refused because core's JSON parser
+refuses one elsewhere and restactd refuses it here.
+
+### 3. Versions and the request cap (M3, M4, M5)
+
+Supported revisions: `2025-06-18`, `2025-11-25` and `2026-07-28` (M5, matching restactd). `initialize` answers the
+client's requested revision when supported, else the newest. A `2026-07-28` request may carry its revision in
+`params._meta["io.modelcontextprotocol/protocolVersion"]` without a prior `initialize`; the builder follows restactd's
+handling. A request whose `MCP-Protocol-Version` header names an unsupported revision is HTTP `400`.
+
+A request with no `MCP-Protocol-Version` header is accepted (M4). The MCP transport says to assume `2025-03-26`, which
+the draft forbids negotiating; restactd accepts the request and shapes its result by the older rule. Here the request is
+treated as `2025-06-18`: the visible effect is the same, structured content only for a JSON object.
+
+The body is read before authentication, bounded at `maxRequestBytes`, default 4 MiB, restactd's figure (M3). A
+`Content-Length` over the cap, or a body that outgrows it, is HTTP `413 payload-too-large` as a problem response, not a
+tool error, as in restactd. This is a stated parity gap: verb input between the cap and `MAX_INPUT` (12 MiB) runs over
+HTTP and is refused over MCP. A host that wants larger tool inputs raises `maxRequestBytes`, and accepts that much
+reading before the caller is known.
+
+### 4. Tools
+
+The four tool definitions are constants in `mcp.ts`. Each `inputSchema` has `additionalProperties: false` and admits
+only the draft's members:
+
+- `invoke_verb`: `route` (string, required), `input` (object, optional).
+- `list_verbs`: no members.
+- `list_objects`: `prefix` (string), `pageSize` (integer, minimum 1), `pageToken` (string), all optional.
+- `get_object`: `path` (string, required).
+
+Descriptions are fixed and name no verb or object. Arguments that fail the schema are a tool error with a `400
+invalid-input` problem.
+
+### 5. A tool call runs the HTTP path
+
+`tools/call` calls `authenticate` with the `/mcp` request, exactly as for HTTP. A provider refusal becomes a tool error
+carrying the `401` problem; the HTTP status of the `/mcp` response stays `200`.
+
+Neither `route` nor `path` is percent-decoded (M6, as restactd). Each tool then calls the internal function its HTTP
+equivalent reaches, so policy, quota and refusal order are shared, not copied:
+
+- `list_verbs`: `verbEntries(verbsCtx, p)`, returned as `{ verbs }`.
+- `get_object`: the leading `/` of `path` is optional. The path is checked with the same grammar and length cap as a
+  request path, without decoding, and read through `serveObject`'s `GET` with no conditional fields.
+- `list_objects`: core lacks `object-listing`, so a tool error with `501 unsupported-feature`.
+- `invoke_verb`: `a/:x` is accepted as the route `a:x`, as on `/v1`. Refusals match HTTP: a `.` or `..` segment is
+  `400 invalid-input`, an over-long route `400 invalid-input` with the cap's `detail`, a route naming no addressable
+  object `404 not-found`, a route with no verb `404 verb-not-deployed`. The verb is resolved as §Verb Resolution does.
+  A function runs as a `GET` would and an action as a `POST`, with `input` serialized as the JSON input. The builder
+  reaches the inner invoke path and applies `tagged` as `serveVerb` does, so a refusal carries `restact_verb`.
+  `core.invoke` is not used: it does not know function from action and returns an `InvokeResult`, not the HTTP outcome.
+- An HTTP verb (`http=true`) through `invoke_verb` runs with the synthetic request of H§http-request: no header fields,
+  no query, the method its kind implies. It never sees the `/mcp` request's fields, so its frame is not the root
+  `entryView` of an HTTP entry. Its result is section 6's HTTP-verb form.
+
+### 6. Results
+
+A non-HTTP-verb result is the HTTP `Response` the functions above return, converted once (restactd ADR-0153):
+
+- status `>= 400` with `application/problem+json`: tool error, `structuredContent` is the problem object, and one text
+  item holding the same JSON.
+- success with a JSON media type: under `2026-07-28` any JSON value is `structuredContent`; under the older revisions
+  only a JSON object is. One text item carries the raw bytes in every case, unrewritten.
+- success, valid UTF-8, not JSON: one text item.
+- success, not valid UTF-8: base64 in an `image` item for `image/*`, an `audio` item for `audio/*`, else an embedded
+  resource whose `uri` is the absolute URL of the equivalent HTTP request, percent-encoded; `mimeType` is the response's
+  media type or `application/octet-stream`.
+
+An HTTP verb's result follows H§http-entries: structured content is the server-written `{status, location?, body?}`,
+never the verb's body; a status of `400` or more is a tool error; the first text item begins "the verb answered NNN";
+a body that is not valid UTF-8 goes in a second content item; `_meta["restact/http-response"]` is set. restactd's
+`http_verb_result` is the reference.
+
+### 7. ADR 0011 amendment
+
+ADR 0011 section 9 promises the facet "the table's code for 400 or more", which H§http-entries contradicts. This
+change amends section 9 to point at section 6 above.
+
+### 8. Tests
+
+- Conformance with `mcp: true`, if the pinned restact-conformance carries MCP checks; the builder checks and records
+  the answer.
+- Black-box through Hono and Express: the token only with `mcp` set; `/mcp` `404` without it; `GET` `405`;
+  cross-origin `POST` `403` before the provider is called; `tools/list` the same for anonymous and authenticated
+  callers; `413` over `maxRequestBytes`; a repeated member `400`.
+- Versions: each supported revision negotiates; an absent header is accepted; an unsupported header is `400`; a
+  non-object JSON result is structured only under `2026-07-28`.
+- Parity: for each tool, the same principal's HTTP request and tool call give the same status, problem code and body,
+  including a policy refusal, a `401` with a bad credential, each `invoke_verb` refusal above, and a verb returning
+  non-JSON and non-UTF-8 output. Routes and paths holding `%` reach the same thing they would as raw names.
+- HTTP verbs: the verb sees no header field of the `/mcp` request; the H§http-entries result shape for a 2xx, a 3xx with
+  `location`, a `4xx` and a non-UTF-8 body.
+- A credential carries no decision across two `tools/call` requests.
+
+## Alternatives
+
+- A separate `@restact/mcp` package (section 1).
+- The MCP SDK: it adds zod and ajv to a package with one dependency, its server is session-oriented where the draft
+  asks for none, and its workerd support would need proving (section 2).
+- A tool per verb: forbidden by the draft.
+- Authenticating before reading the body, with the cap at `MAX_INPUT`: no parity gap, but it reorders `serve` and
+  differs from restactd; a configurable cap covers the need (M3).
+- Refusing `mcp` together with `httpVerbs`: two documented options would fail together at startup (M1 keeps HTTP verbs
+  in scope).
+
+## Consequences
+
+- `Core` gains no method; `CoreOptions` gains one member. The adapters change nothing, since `/mcp` is a path under
+  the base they already forward.
+- `list_objects` turns on by itself when core gains `object-listing`.
+- Docs: core's README gains an "MCP" section with `maxRequestBytes` and the parity gap; the root README lists
+  `mcp-facet`; ADR 0011 section 9 is amended.

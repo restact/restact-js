@@ -150,6 +150,8 @@ export function createWasmVerbs(
   componentCap?: number, // the pool worker's 2 MiB (ADR 0015 section 5); in process it stays 1 MiB
 ): WasmVerbs {
   const maxComponentBytes = componentCap ?? 1 * MiB;
+  // Only the pool worker passes componentCap; it has the 512 MiB ceiling (ADR 0015 section 5).
+  const maxMemoryBytes = componentCap === undefined ? 16 * MiB : 512 * MiB;
   const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);
@@ -158,7 +160,7 @@ export function createWasmVerbs(
   return {
     pin,
     maxComponentBytes,
-    maxMemoryBytes: 16 * MiB,
+    maxMemoryBytes,
     async invoke(artifact, input, o) {
       try {
         if (isClosed()) return closed();
@@ -178,7 +180,14 @@ export function createWasmVerbs(
         // The header is checked before anything loads: a refused one fetches no module (H11).
         let frame: Uint8Array<ArrayBuffer>;
         try {
-          frame = encodeRun({ hash: expectedSha256, fuel, memory: memoryBytes, artifact, input });
+          frame = encodeRun({
+            hash: expectedSha256,
+            fuel,
+            // An out-of-range ask stays out of range so encodeRun still refuses it; only a valid one is clamped.
+            memory: memoryBytes <= 512 * MiB ? Math.min(memoryBytes, maxMemoryBytes) : memoryBytes,
+            artifact,
+            input,
+          });
         } catch (e) {
           return frameFailure(e);
         }

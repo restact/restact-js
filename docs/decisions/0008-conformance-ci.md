@@ -219,7 +219,10 @@ The run, in order:
    `RESTACT_CONFORMANCE_TIMING=1`, the five tokens, the four fixture variables, and
    `RESTACT_CONFORMANCE_REQUIRE_FEATURES` set to the features the core advertises with the pool and a writable
    `memoryStore()`: `atomic-conditional`, `code-management`, `composition`, `conditional-requests`, `data-plane`,
-   `object-policy`, `query-input`, `source-languages`, `typed-values` and `verb-reference-deployment`. A server
+   `data-properties`, `object-cas`, `object-data-access`, `object-policy`, `object-remove`, `object-self-path`,
+   `property-inheritance`, `put-null-removes`, `query-input`, `source-languages`, `typed-values` and
+   `verb-reference-deployment` (`REQUIRED_FEATURES` in `packages/hono/test/conformance/expected.ts`; list updated
+   2026-11-20). A server
    that lost one of them then fails its checks instead of skipping them. Nothing else of the caller's environment
    reaches the binary, `RESTACT_CONFORMANCE_ONLY` and `RESTACT_CONFORMANCE_NORMALIZED_PATHS` in particular. Its
    stdout and stderr are printed as they come.

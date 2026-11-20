@@ -2,6 +2,9 @@
 
 Status: Accepted, 2026-11-10.
 
+Amended by ADR 0017 section 5 (2026-11-20): `PUT` is a member-wise merge, not a full replace; the core-owned
+`/@shared/` keys (section 8) are an exception to the store's path rule.
+
 ## Context
 
 The core keeps object data and a registry of deployed verbs, and each host brings its own storage: a

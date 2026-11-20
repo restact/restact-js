@@ -1,8 +1,8 @@
 # 0017. Declared data properties
 
-Status: Accepted, 2026-11-19, for #131. Rulings on Q1 to Q9 under "Rulings" (Nathan, 2026-11-19). It
-amends ADR 0005 (`PUT` semantics, core-owned store keys), ADR 0013 (the order of checks for an object write) and
-ADR 0014 (`properties`).
+Status: Accepted, 2026-11-19, for #131. Implemented in P1 to P5, 2026-11-20.
+Rulings on Q1 to Q9 under "Rulings" (Nathan, 2026-11-19). It amends ADR 0005 (`PUT` semantics, core-owned store
+keys), ADR 0013 (the order of checks for an object write) and ADR 0014 (`properties`).
 
 ## Context
 

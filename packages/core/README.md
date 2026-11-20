@@ -318,13 +318,21 @@ removal is never refused for size. An HTTP verb reads and cannot write, so that 
 more. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
-`properties` are the readable member names in `GET` order. `children` are the direct child paths (no leading `/`) the
-caller may read, from the ObjectStore's `children`; the core examines at most `maxShapeChildren` keys per call, readable
+`properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,
+inherited values and set `shared` values, in `GET` order, for an object stored at the path that the caller may read.
+`children` are the direct child paths (no leading `/`) the caller may read, from the ObjectStore's `children`; the
+core examines at most `maxShapeChildren` keys per call, readable
 or not, and lists the readable ones among them. `verbs` are the names of the verbs invokable on the object that
 discovery lists to the caller. A caller who may not read an object gets the shape of a path with none: no properties,
 the same children and verbs. An invalid path, `object=deny` and `shape()` of a verb with no bound path give the empty
 shape. A store failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, even where
 the verb catches it, and no later write or composed call runs.
+
+Where a [declared property](#declared-data-properties) governs a name, the imports apply its rules. A write that a
+property `acl` refuses, or that `final` refuses (`property-final`, `409`), ends the frame: later object writes and
+composed calls are refused with the same code, the frame's buffers are discarded, and the invocation answers that
+status whatever the verb returns. Writes the verb already committed with an earlier `setAt` stay. A refusal by the
+object's own policy is not one of these and stays catchable.
 
 The tokens `object-data-access`, `object-self-path`, `object-cas` and `object-remove` are advertised together when the
 ObjectStore is writable and has `children`, and the runner has `asyncImports` or both the ObjectStore and the VerbStore
@@ -488,6 +496,72 @@ as above. The runner calls `handle` only for an HTTP verb; a verb that does not 
 `invoke`, which can call `response.setStatus`, `response.setHeader` and `response.setContentType` itself.
 The design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md); the black-box tests are
 `packages/hono/test/httpVerbs.test.ts`.
+
+## Declared data properties
+
+```ts
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  objects,
+  verbs,
+  artifacts,
+  dataProperties: [
+    // A pet that has no color of its own shows its shelter's.
+    { pattern: "shelters/{id}/pets/{id}", name: "color", inherit: true, default: "unknown" },
+    // Set once, then refused.
+    { pattern: "shelters/{id}/pets/{id}", name: "chip", final: true },
+    // One counter for every pet; only role admin may write it.
+    {
+      pattern: "shelters/{id}/pets/{id}",
+      name: "adoptions",
+      scope: "shared",
+      acl: { write: ["role:admin"] },
+    },
+  ],
+});
+```
+
+`dataProperties` lists declarations the host configures; no request can add one. Each has a `pattern` (a verb pattern:
+literal segments and `{id}`, no leading `/`) and a `name`, and may have `scope` (`instance`, the default, or
+`shared`), `final`, `inherit`, `default`, `type` and `acl` with `read` and `write` lists of the object-policy
+matchers. `createCore` throws a `TypeError` naming the entry for a member outside that list, so a misspelt `acl`
+cannot leave a property public. It also throws for a `default` without `inherit`, `inherit` on a `shared`
+declaration, an `acl` that uses `readers:` or `prop:`, and two entries with one `pattern` and `name`. `type` is
+advisory and not checked.
+
+For a name on a path, the declaration that governs is the most specific one at the nearest level that has any,
+found as verb resolution finds a verb. A name with no declaration keeps the object's policy alone.
+
+- An omitted `acl.read` is public and an omitted `acl.write` is `owner`, for every scope. A property `acl` narrows the
+  object's policy and never widens it: a caller needs both. `owner` matches the object's `$owner`, or the caller at a
+  path that holds no object. In a `shared` acl `owner` matches no one, so a `shared` property that anyone should write
+  names its writers.
+- `GET` leaves out the members whose `read` refuses the caller and adds the inherited ones. `PUT` merges and `null`
+  removes; a `PUT` that names a property whose `write` refuses the caller is `403`. A `shared` name is left out of
+  `GET` and is `403` in a `PUT`.
+- An `inherit` property that an object does not hold, or holds where the caller may not read it, takes the value of
+  the nearest ancestor object that holds one the caller may read. With none, it takes `default` where that is
+  declared. An object that does not exist inherits nothing. A fault on any ancestor is `503`.
+- A `final` property that is set can be neither changed nor removed: `409` `property-final`. Removing one that is not
+  set succeeds.
+- The values of the `shared` properties of one pattern live in one object-store record at `/@shared/<pattern>`
+  (`/@shared` for the root pattern). Clients and verbs cannot name that key; a path segment that starts with `@` is
+  `400`. A verb reads and writes them with `get`, `set`, `remove`, and `setAt` or `removeAt` of its own bound path;
+  `setAtIf` and a `shared` name at another path are `forbidden`. A shared read needs an object stored at the path
+  that the caller may read, and is none otherwise.
+- A frame buffers its `shared` writes and commits them when the verb returns, each at the version the frame first saw.
+  If another invocation moved a record meanwhile, the frame ends `409` `conflict` and the output is dropped, so of two
+  concurrent read-modify-writes of one counter one commits and the other fails. The names of one pattern share a
+  record, so writers of different names on it can conflict. Records that committed before the conflict stay written.
+- Discovery advertises `data-properties`, `put-null-removes` and `property-inheritance` with the writable data plane.
+  It does not advertise `property-defaults`; a `default` is served all the same.
+- The core has no `props` verb property: `GET <path>:verb/props` is `404`, and declarations come from this option
+  only. Declaring them from a verb's author is the post-release work in
+  [#186](https://github.com/stackumi/restact-js/issues/186), which waits on
+  [#185](https://github.com/stackumi/restact-js/issues/185).
+
+The rules are in [ADR 0017](../../docs/decisions/0017-data-properties.md).
 
 ## Verbs: resolution and invocation
 

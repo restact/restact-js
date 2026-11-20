@@ -103,28 +103,29 @@ pnpm conformance
 ```
 
 Local mode, on any OS, runs a restactd checkout's debug binary built at `fe29baba772393466d911e53d0b3fff8f3c8e8e5`, the
-commit the pinned nightly was built from (#70 keeps it in step), against the real fixtures of the same asset. Download
-the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it; the binary inside is Linux x86_64 and
-only its fixtures are used:
+commit the pinned nightly was built from (a pin bump moves it with the tag), against the real fixtures of the same
+asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it; the binary inside is
+Linux x86_64 and only its fixtures are used:
 
 ```sh
 RESTACT_CONFORMANCE_TAG=nightly-20261114
 RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261114-x86_64-unknown-linux-gnu.tar.gz
 RESTACT_CONFORMANCE_SHA256=76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593
-fx="$(mktemp -d)"
-(cd "$fx" \
+fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
   && mkdir asset \
   && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)
-(cd /abs/path/to/restactd && git checkout fe29baba772393466d911e53d0b3fff8f3c8e8e5 && cargo build --locked -p restact-conformance)
+(cd /abs/path/to/restactd && git checkout fe29baba772393466d911e53d0b3fff8f3c8e8e5 \
+  && cargo build --locked -p restact-conformance)
 # From the repository root:
 RESTACTD_DIR=/abs/path/to/restactd \
 RESTACT_CONFORMANCE_FIXTURES="$fx/asset/share/restact-conformance/fixtures" \
 pnpm conformance
 ```
 
-`shasum -a 256 -c` works on macOS and Linux; CI uses `sha256sum -c`. The tag, asset and sha256 are the values in `ci.yml`.
+`shasum -a 256 -c` works on macOS and Linux; CI uses `sha256sum -c`. The tag, asset and sha256 are the values in
+`ci.yml`.
 
 All paths must be absolute. A binary from another restactd build gives other results, so the judge reports them as
 problems. The expected-red list is data in `expected.ts`, and the unit tests in `test/conformance.test.ts` run in

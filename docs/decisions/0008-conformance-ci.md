@@ -149,7 +149,7 @@ exit 2. The pinned run is 75 PASS, 17 FAIL, 2 WARN and 50 SKIP, 144 lines.
 - The local mode runs the debug binary of a restactd checkout at `fe29baba772393466d911e53d0b3fff8f3c8e8e5`, the
   commit the pinned nightly asset was built from. At that commit the binary sends a function's input in `?input=`,
   where older commits sent it as `GET` content, which the core refuses as §taxonomy allows, and it expects `504` for
-  a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin (#70): a bump of
+  a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin: a bump of
   `RESTACT_CONFORMANCE_TAG` in `ci.yml` changes it, and in the same PR the expected-red list, `EXPECTED_PASSES` and
   `EXPECTED_SKIPS` as the run reports them. It is bumped by hand when a restactd fix the list waits on lands;
   nothing bumps it automatically.
@@ -375,7 +375,7 @@ Revisit when, besides the list above:
 - stackumi/restactd#1446 is fixed: #181 bumps the nightly pin and drops its entries.
 - The binary prints JSON: parse it instead of the table.
 - `CORE/LIM-02` leaves the WARN list when #17 closes.
-- The pinned nightly is deleted after 90 days: bump it before 2027-02-10, tracked by #70.
+- The pinned nightly is deleted 90 days after its release: bump it before then; #181 is the next bump.
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
   end that hand-off; it stops when this repository stays private or the asset is public.

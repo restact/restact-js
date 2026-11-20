@@ -314,8 +314,8 @@ this.
 
 A component's imports are checked at deploy in this order, before any store call. Each refusal names the first entry it
 refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3 step 4). H15, H16
-and H19 below are rules of restactd's
-[wasm-runner host contract](https://github.com/stackumi/restactd/blob/main/docs/reference/wasm-runner.md).
+and H19 are rules of restactd's
+[wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
 
 1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request` and
    `response` is `403` `disallowed-import`, so `identity`, `event`, `llm` and `webhook` are refused.
@@ -323,7 +323,7 @@ and H19 below are rules of restactd's
    naming the `http` parameter on a core with it (H16).
 3. Every function entry outside `wasi:` is `403` `disallowed-import` unless restact-js implements it (H15): `log` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
-   `shape` and `shape-at` on `object`. `types` has none, so `get-bytes`, `set-bytes`, `query` and `set-subject` are
+   `shape` and `shape-at` on `object`. `types` has none. `get-bytes`, `set-bytes`, `query` and `set-subject` on `object` are
    refused at deploy.
 
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
@@ -356,8 +356,8 @@ who may neither read nor write gets what the same call gets at a path holding no
 stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
 removal is never refused for size. An HTTP verb writes its bound object: the writes are held and commit only when the
 status is below `400`. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a write to any other path is
-`unsupported-feature`, both with no store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied (`501`); a component that declares them is
-refused at deploy (H15).
+`unsupported-feature`, both with no store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied (`501`); a component
+that declares them is refused at deploy (H15).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are the readable member names in `GET` order. `children` are the direct child paths (no leading `/`) the

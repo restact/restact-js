@@ -32,6 +32,10 @@ input returns an empty payload.
 Imports `object`. Calls `get` with the whole input as the property name and returns the value's text, or an
 empty payload when the property is absent.
 
+## bytes
+
+Like `objects`, and also imports `object.get-bytes`, a method restact-js does not implement. VALIDATE accepts it; the core refuses it at deploy (H15, `403`).
+
 ## identity
 
 Imports `identity`, which the runner accepts and the core refuses. Calls `subject` and returns it, or an empty

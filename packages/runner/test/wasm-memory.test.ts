@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { poolCap } from "../src/runner.ts";
 import { ensureGen } from "./helpers.ts";
 import { fixture, type WasmRunner, wasmVerbsOf } from "./wasm-contract.ts";
 
@@ -38,9 +39,11 @@ function peak(from: number): number {
 }
 
 // Runs one probe growth mode at `memoryBytes`; returns the runner's peak and the guest's final page count.
-async function growAt(mode: number, atBytes?: number) {
+// `poolWorker` builds the runner the way the pool's worker does (the poolCap seam), which is not clamped to 16 MiB.
+async function growAt(mode: number, atBytes?: number, poolWorker = false) {
   const { createRunner } = await import("../src/index.ts");
-  const r = createRunner({ wasm: wasm as never }) as unknown as WasmRunner;
+  const opts = poolWorker ? { wasm, [poolCap]: 2 * MiB } : { wasm };
+  const r = createRunner(opts as never) as unknown as WasmRunner;
   const v = wasmVerbsOf(r);
   const memoryBytes = atBytes ?? v.maxMemoryBytes; // the driver's own ceiling unless a test pins one
   const c = await v.compile(fixture("probe"), { recompile: false });
@@ -87,11 +90,33 @@ test("page-at-a-time growth from 127 pages at the ceiling stays under 84 MiB", a
   assert.ok(total <= 84 * MiB, `peak ${(total / MiB).toFixed(1)} MiB exceeds 84 MiB`);
 });
 
-// The check must reject the old 32 MiB ceiling: restactd puts it past 128 MiB, and this gives about 129.3.
-// It relies on the in-process driver not re-clamping memoryBytes; the core clamps before calling it.
+// R7: an embedder calling wasmVerbs.invoke directly cannot run above the driver's own ceiling; only the core clamped before.
+test("in process, a run asking for 32 MiB runs with the 16 MiB cap", async () => {
+  const { total, pages } = await growAt(9, 32 * MiB);
+  assert.equal(pages, PAGES_AT_16_MIB, "memoryBytes above the ceiling must be clamped to it");
+  assert.ok(total <= 84 * MiB, `peak ${(total / MiB).toFixed(1)} MiB exceeds 84 MiB`);
+});
+
+// The pool's worker runs this same code with its 512 MiB ceiling, so the clamp must follow the worker's ceiling.
+// Measured below the in-process clamp: D12 growth at 32 MiB peaks near 129.3 MiB, past 84 MiB, which is why the
+// in-process ceiling is 16 MiB. Fails if the in-process ceiling returns to 32 MiB.
 test("the same D12 growth at 32 MiB exceeds 84 MiB and needs at least 48 MiB more", async () => {
+  const { createRunner } = await import("../src/index.ts");
+  const w = createRunner({ wasm, [poolCap]: 2 * MiB } as never) as unknown as WasmRunner;
+  assert.equal(
+    wasmVerbsOf(w).maxMemoryBytes,
+    512 * MiB,
+    "the pool worker's ceiling is not clamped to 16 MiB",
+  );
+  await w.close();
+  const inProcess = wasmVerbsOf(createRunner({ wasm } as never) as unknown as WasmRunner);
+  assert.equal(inProcess.maxMemoryBytes, 16 * MiB);
   const at16 = (await growAt(9)).total;
-  const at32 = (await growAt(9, 32 * MiB)).total;
-  assert.ok(at32 > 84 * MiB, `32 MiB peak ${(at32 / MiB).toFixed(1)} MiB would fit`);
-  assert.ok(at32 - at16 >= 48 * MiB, `${(at32 / MiB).toFixed(1)} less ${(at16 / MiB).toFixed(1)}`);
+  const at32 = await growAt(9, 32 * MiB, true);
+  assert.equal(at32.pages, 2 * PAGES_AT_16_MIB);
+  assert.ok(at32.total > 84 * MiB, `32 MiB peak ${(at32.total / MiB).toFixed(1)} MiB would fit`);
+  assert.ok(
+    at32.total - at16 >= 48 * MiB,
+    `${(at32.total / MiB).toFixed(1)} less ${(at16 / MiB).toFixed(1)}`,
+  );
 });

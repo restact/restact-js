@@ -125,7 +125,7 @@ type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Arra
    Known gap: the envelope lists interfaces, not functions, so the core cannot refuse a component that imports the
    separately tokened object byte methods (`object-binary`, `object-binary-write`). Such a component deploys, and a
    call to one of those methods fails with `unsupported-feature` (Nathan, 2026-11-16). The refusal moves to upload
-   once restactd lists imported functions (stackumi/restactd#1502, #154).
+   once restactd lists imported functions (stackumi/restactd#1502, stackumi/restact-js#154).
 5. The registration, as ADR 0005 orders it: one read, the authority decision, the write tied to its version. The
    record holds the component as `code`, `lang: "application/wasm"`, the envelope's hash as `artifactSha256`, the
    driver's `pin` as `runnerPin`, and `declarations.imports`: the component's `rest-act:plugin/` interfaces without

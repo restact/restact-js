@@ -180,7 +180,7 @@ change amends section 9 to point at section 6 above.
   raw names.
 - HTTP verbs (`mcpHttpVerbs.test.ts`): the verb sees no header field of the `/mcp` request; the H§http-entries result
   shape for a 2xx, a 3xx with `location`, a `4xx` and a non-UTF-8 body.
-- A credential carries no decision across two `tools/call` requests (`mcp.test.ts`).
+- A credential carries no decision across two `tools/call` requests (`mcpTools.test.ts`).
 
 ## Alternatives
 

@@ -147,13 +147,13 @@ describe("an authorized non-reader proceeds (drop-box)", () => {
     policy: { read: ["owner"], write: ["public"], delete: ["public"] },
   };
 
-  it("PUT replaces: 200, and the owner is kept", async () => {
+  it("PUT merges: 200, a member the body leaves out is kept unread, and the owner is kept", async () => {
     const r = rig();
-    await seed(r.inner, PATH, dropBox);
+    await seed(r.inner, PATH, { ...dropBox, members: { n: 1, m: 2 } });
     const res = await r.call("PUT", PATH, { as: "bob", body: { n: 99 } });
     assert.equal(res.status, 200);
     const got = await r.inner.getObject(PATH);
-    assert.deepEqual(got?.members, { n: 99 });
+    assert.deepEqual(got?.members, { n: 99, m: 2 });
     assert.equal(got?.owner, "alice");
   });
 

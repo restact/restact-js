@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
-import { isPrivate, type Rig, rig, seed, varyHas } from "./dataPlane.helpers.ts";
+import { isPrivate, type Rig, rig, seed, snapshot, varyHas } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
 const get = async (r: Rig, path: string, as: string) => {
@@ -353,7 +353,6 @@ describe("walk shape (section 4 step 3)", () => {
     await seed(r.inner, "/a/b/c", { members: { n: 1 } });
     assert.deepEqual((await get(r, "/a/b/c", "alice")).body, { n: 1, color: "blue", size: "L" });
   });
-
   it("the root is a holder", async () => {
     const r = rig({ dataProperties: [{ pattern: "a", name: "color", inherit: true }] });
     await seed(r.inner, "/", { members: { color: "root" } });
@@ -370,4 +369,306 @@ describe("walk shape (section 4 step 3)", () => {
     await seed(r.inner, "/a/b/c", { members: { n: 1 } });
     assert.equal(await colorOf(r, "/a/b/c"), "red");
   });
+});
+
+// ADR 0017 section 5 (P2). `put` is a plain PUT; `stored` reads the members back past the spy.
+const put = (r: Rig, path: string, as: string | null, body: unknown, headers = {}) =>
+  r.call("PUT", path, { as, body, headers });
+const stored = async (r: Rig, path = "/pets/fido") => (await r.inner.getObject(path))?.members;
+
+describe("PUT under a member's write acl (section 5 step 2)", () => {
+  const decls = [{ pattern: "pets", name: "locked", acl: { write: ["sub:alice"] } }];
+  // bob has the object's write, so the member's acl is the only thing that refuses him
+  const open = { read: ["public"], write: ["public"] };
+  const setup = async (policy: Stored["policy"] = open, over: object = {}) => {
+    const r = rig({ dataProperties: decls, ...over });
+    await seed(r.inner, "/pets/fido", {
+      owner: "alice",
+      members: { locked: "a", n: 1 },
+      policy,
+    });
+    return r;
+  };
+
+  it("a reader the acl refuses gets 403 for a set, a null and a mixed write, and nothing changes", async () => {
+    const r = await setup();
+    for (const body of [{ locked: "b" }, { locked: null }, { n: 2, locked: "b" }]) {
+      await assertProblem(await put(r, "/pets/fido", "bob", body), 403, "forbidden");
+    }
+    assert.deepEqual(await stored(r), { locked: "a", n: 1 });
+  });
+
+  it("the authority covers a member whether or not it is set, so a refusal never shows presence", async () => {
+    const r = rig({ dataProperties: decls });
+    await seed(r.inner, "/pets/fido", { owner: "alice", members: { n: 1 }, policy: open });
+    await assertProblem(await put(r, "/pets/fido", "bob", { locked: null }), 403, "forbidden");
+  });
+
+  it("the member's writer is admitted, and the rest of the object is kept", async () => {
+    const r = await setup();
+    assert.equal((await put(r, "/pets/fido", "alice", { locked: "b" })).status, 200);
+    assert.deepEqual(await stored(r), { locked: "b", n: 1 });
+  });
+
+  it("an unrelated member is still bob's to write", async () => {
+    const r = await setup();
+    assert.equal((await put(r, "/pets/fido", "bob", { n: 2 })).status, 200);
+    assert.deepEqual(await stored(r), { locked: "a", n: 2 });
+  });
+
+  it("a non-reader the acl refuses gets what a free path gives: 403, the same as at a free path", async () => {
+    const hidden = { read: ["owner"], write: ["public"] };
+    const r = await setup(hidden);
+    const res = await put(r, "/pets/fido", "bob", { locked: "b" });
+    const free = await put(rig({ dataProperties: decls }), "/pets/fido", "bob", { locked: "b" });
+    assert.equal(
+      free.status,
+      403,
+      "control: bob is the owner at a free path and sub:alice refuses him",
+    );
+    assert.deepEqual(await snapshot(res), await snapshot(free));
+    assert.deepEqual(await stored(r), { locked: "a", n: 1 });
+  });
+
+  it("a non-reader whom the acl would admit at a free path gets the absent answer, not 403 and not a write", async () => {
+    const r = rig({
+      dataProperties: [{ pattern: "pets", name: "locked", acl: { write: ["owner"] } }],
+    });
+    await seed(r.inner, "/pets/fido", {
+      owner: "alice",
+      members: { locked: "a" },
+      policy: { read: ["owner"], write: ["public"] },
+    });
+    // at a free path bob would own the object and pass `owner`; he does not own this one
+    await assertProblem(await put(r, "/pets/fido", "bob", { locked: "b" }), 404, "not-found");
+    assert.deepEqual(await stored(r), { locked: "a" });
+  });
+});
+
+describe("PUT and a final member (section 5 step 4)", () => {
+  const decls = [{ pattern: "pets", name: "tag", final: true }];
+  const setup = async (members: Record<string, unknown> = { tag: "t", n: 1 }, over = {}) => {
+    const r = rig({ dataProperties: decls, ...over });
+    await seed(r.inner, "/pets/fido", { owner: "alice", members });
+    return r;
+  };
+
+  it("a restatement, a new value and a null are each 409 property-final, and nothing changes", async () => {
+    const r = await setup();
+    for (const body of [{ tag: "t" }, { tag: "u" }, { tag: null }, { n: 2, tag: "u" }]) {
+      await assertProblem(await put(r, "/pets/fido", "alice", body), 409, "property-final");
+    }
+    assert.deepEqual(await stored(r), { tag: "t", n: 1 });
+  });
+
+  it("while it is unset a set writes it, and a null passes and changes nothing", async () => {
+    const r = await setup({ n: 1 });
+    assert.equal((await put(r, "/pets/fido", "alice", { tag: null })).status, 200);
+    assert.deepEqual(await stored(r), { n: 1 });
+    assert.equal((await put(r, "/pets/fido", "alice", { tag: "t" })).status, 200);
+    assert.deepEqual(await stored(r), { n: 1, tag: "t" });
+    await assertProblem(await put(r, "/pets/fido", "alice", { tag: null }), 409, "property-final");
+  });
+
+  it("a create may set it", async () => {
+    const r = rig({ dataProperties: decls });
+    assert.equal((await put(r, "/pets/fido", "alice", { tag: "t" })).status, 201);
+    await assertProblem(await put(r, "/pets/fido", "alice", { tag: "u" }), 409, "property-final");
+  });
+
+  it("a writer who may not read the member gets 409 too", async () => {
+    const r = rig({
+      dataProperties: [{ pattern: "pets", name: "tag", final: true, acl: { read: ["sub:carol"] } }],
+    });
+    await seed(r.inner, "/pets/fido", { owner: "alice", members: { tag: "t", n: 1 } });
+    await assertProblem(await put(r, "/pets/fido", "alice", { tag: "u" }), 409, "property-final");
+    assert.deepEqual(await stored(r), { tag: "t", n: 1 });
+  });
+
+  it("a writer who may not read the object gets 409 too, and nothing of the value", async () => {
+    const r = rig({ dataProperties: decls });
+    await seed(r.inner, "/pets/fido", {
+      owner: "alice",
+      members: { tag: "secret-value", n: 1 },
+      policy: { read: ["owner"], write: ["public"] },
+    });
+    const res = await put(r, "/pets/fido", "bob", { tag: "u" });
+    await assertProblem(res.clone(), 409, "property-final");
+    assert.doesNotMatch(await res.text(), /secret-value/);
+    assert.deepEqual(await stored(r), { tag: "secret-value", n: 1 });
+  });
+});
+
+describe("PUT and a shared name (section 5, Q4)", () => {
+  const decls = [{ pattern: "pets", name: "count", scope: "shared" }];
+
+  it("a set or a null is 403 with no store call, at a free path and on an existing object", async () => {
+    for (const exists of [false, true]) {
+      for (const body of [{ count: 1 }, { count: null }, { n: 2, count: 1 }]) {
+        const r = rig({ dataProperties: decls });
+        if (exists) await seed(r.inner, "/pets/fido", { members: { n: 1 } });
+        r.spy.calls.length = 0;
+        await assertProblem(await put(r, "/pets/fido", "alice", body), 403, "forbidden");
+        assert.deepEqual(r.spy.calls, [], `${JSON.stringify(body)} exists=${exists}`);
+        assert.deepEqual(await stored(r), exists ? { n: 1 } : undefined);
+      }
+    }
+  });
+
+  it("a non-reader gets the same 403: it depends on configuration alone", async () => {
+    const r = rig({ dataProperties: decls });
+    await seed(r.inner, "/pets/fido", {
+      members: { n: 1 },
+      policy: { read: ["owner"], write: ["public"] },
+    });
+    await assertProblem(await put(r, "/pets/fido", "bob", { count: 1 }), 403, "forbidden");
+  });
+
+  it("a stored shared-named member is kept by a merge and never echoed", async () => {
+    const r = rig({ dataProperties: decls });
+    await seed(r.inner, "/pets/fido", { members: { count: 3, n: 1 } });
+    const res = await put(r, "/pets/fido", "alice", { n: 2 });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { n: 2 });
+    assert.deepEqual(await stored(r), { count: 3, n: 2 });
+  });
+});
+
+describe("PUT size is checked on the merged members, after authority (section 5 step 5)", () => {
+  const big = (n: number) => "x".repeat(n);
+
+  it("members that fit only after the body's removals are accepted", async () => {
+    const r = rig({ maxObjectBytes: 1024 });
+    await seed(r.inner, "/pets/fido", { members: { s: big(600), u: big(300) } });
+    const res = await put(r, "/pets/fido", "alice", { t: big(600), s: null });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await stored(r), { u: big(300), t: big(600) });
+  });
+
+  it("a body that fits alone but not merged is 413 and writes nothing", async () => {
+    const r = rig({ maxObjectBytes: 1024 });
+    await seed(r.inner, "/pets/fido", { members: { s: big(600) } });
+    await assertProblem(
+      await put(r, "/pets/fido", "alice", { t: big(600) }),
+      413,
+      "object-too-large",
+    );
+    assert.deepEqual(await stored(r), { s: big(600) });
+  });
+
+  it("a caller without authority gets 403, never the size answer", async () => {
+    const r = rig({ maxObjectBytes: 1024 });
+    await seed(r.inner, "/pets/fido", { members: { s: big(600) } });
+    await assertProblem(await put(r, "/pets/fido", "bob", { t: big(600) }), 403, "forbidden");
+  });
+});
+
+describe("the 200 body is the representation a GET gives next (section 5)", () => {
+  it("equals the following GET, tag included, with the members the body left out", async () => {
+    const r = rig();
+    await seed(r.inner, "/pets/fido", { members: { a: 1 } });
+    const res = await put(r, "/pets/fido", "alice", { b: 2 });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    const next = await get(r, "/pets/fido", "alice");
+    assert.deepEqual(body, { a: 1, b: 2 });
+    assert.deepEqual(body, next.body);
+    assert.equal(res.headers.get("etag"), next.res.headers.get("etag"));
+  });
+
+  it("a create answers 201 with what a GET gives next", async () => {
+    const r = rig();
+    const res = await put(r, "/pets/fido", "alice", { a: 1, b: null });
+    assert.equal(res.status, 201);
+    const next = await get(r, "/pets/fido", "alice");
+    assert.deepEqual(await res.json(), next.body);
+    assert.equal(res.headers.get("etag"), next.res.headers.get("etag"));
+  });
+
+  it("leaves out a member the caller may not read and carries the caller's own tag", async () => {
+    const r = rig({
+      dataProperties: [{ pattern: "pets", name: "secret", acl: { read: ["sub:alice"] } }],
+    });
+    await seed(r.inner, "/pets/fido", {
+      owner: "alice",
+      members: { secret: "s", n: 1 },
+      policy: { read: ["public"], write: ["public"] },
+    });
+    const res = await put(r, "/pets/fido", "bob", { n: 2 });
+    assert.equal(res.status, 200);
+    const next = await get(r, "/pets/fido", "bob");
+    assert.deepEqual(await res.json(), { n: 2 });
+    assert.deepEqual(next.body, { n: 2 });
+    assert.equal(res.headers.get("etag"), next.res.headers.get("etag"));
+    assert.deepEqual(await stored(r), { secret: "s", n: 2 }, "the hidden member is kept");
+  });
+
+  it("includes an inherited default, as the GET does", async () => {
+    const r = rig({
+      dataProperties: [{ pattern: "pets/fido", name: "color", inherit: true, default: "grey" }],
+    });
+    await seed(r.inner, "/pets/fido", { members: { n: 1 } });
+    const res = await put(r, "/pets/fido", "alice", { n: 2 });
+    assert.equal(res.status, 200);
+    const next = await get(r, "/pets/fido", "alice");
+    assert.deepEqual(next.body, { n: 2, color: "grey" });
+    assert.deepEqual(await res.json(), next.body);
+    assert.equal(res.headers.get("etag"), next.res.headers.get("etag"));
+    assert.deepEqual(await stored(r), { n: 2 }, "the default is not stored");
+  });
+});
+
+describe("a faulty ancestor ends a conditional DELETE or PUT 503 and writes nothing (P1 review)", () => {
+  const decl = [{ pattern: "a/b/c", name: "color", inherit: true, default: "grey" }];
+  const down = new Set<string>();
+  const flaky = (o: ObjectStore) => ({
+    ...o,
+    getObject: (p: string) => {
+      if (down.has(p)) throw new Error("store down");
+      return o.getObject(p);
+    },
+  });
+  const setup = async () => {
+    down.clear();
+    const r = rig({ dataProperties: decl, objects: flaky });
+    await seed(r.inner, "/a", { members: { color: "red" } });
+    await seed(r.inner, "/a/b", { members: { color: "blue" } });
+    await seed(r.inner, "/a/b/c", { members: { n: 1 } });
+    // a tag taken while the walk works, so a 412 would show the fault was not seen first
+    return { r, old: (await tag(r, "/a/b/c", "alice")) ?? "" };
+  };
+  const faults: [string, (r: Rig) => Promise<void>][] = [
+    ["its getObject fails", async () => void down.add("/a/b")],
+    [
+      "its policy is unparseable",
+      async (r) => {
+        const cur = (await r.inner.getObject("/a/b")) as Stored;
+        assert.ok(
+          await r.inner.putObject?.(
+            "/a/b",
+            { owner: "alice", members: cur.members, policy: { bogus: 1 } },
+            cur.version,
+          ),
+        );
+      },
+    ],
+  ];
+
+  for (const [name, fault] of faults) {
+    for (const method of ["DELETE", "PUT"]) {
+      it(`${method} with If-Match: ${name} is 503 and the object is unchanged`, async () => {
+        const { r, old } = await setup();
+        await fault(r);
+        r.spy.calls.length = 0;
+        const res = await r.call(method, "/a/b/c", {
+          as: "alice",
+          headers: { "if-match": old },
+          ...(method === "PUT" ? { body: { n: 2 } } : {}),
+        });
+        await assertProblem(res, 503, "unavailable");
+        assert.ok(!r.spy.calls.includes("putObject") && !r.spy.calls.includes("deleteObject"));
+        assert.deepEqual(await stored(r, "/a/b/c"), { n: 1 });
+      });
+    }
+  }
 });

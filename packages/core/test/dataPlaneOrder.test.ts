@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import type { ObjectStore } from "../src/index.ts";
+import type { ObjectStore, Stored } from "../src/index.ts";
 import { bodyOf, ok, PATH, rig, SHARED_KEY, seed, sideTag } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
 // ADR 0005's five-step write order, observed through the calls the store receives.
 describe("order of store calls on a write", () => {
-  it("with getAccess: one access read, then the write; no getObject", async () => {
+  // ADR 0017 section 5: a merge needs the stored members, so an update past authority reads them once.
+  it("with getAccess: the access read, one member read for the merge, then the write", async () => {
     const r = rig();
     await seed(r.inner, PATH);
+    assert.ok(ok(await r.call("PUT", PATH, { as: "alice", body: { n: 2 } })));
+    assert.deepEqual(r.spy.calls, ["getAccess", "getObject", "putObject"]);
+  });
+
+  it("a create reads no members: the path holds none to merge", async () => {
+    const r = rig();
     assert.ok(ok(await r.call("PUT", PATH, { as: "alice", body: { n: 2 } })));
     assert.deepEqual(r.spy.calls, ["getAccess", "putObject"]);
   });
@@ -22,7 +29,11 @@ describe("order of store calls on a write", () => {
       headers: { "if-match": await sideTag(r.inner) },
     });
     assert.ok(ok(res));
-    assert.deepEqual(r.spy.calls, ["getAccess", "getObject", "putObject"]);
+    assert.deepEqual(
+      r.spy.calls,
+      ["getAccess", "getObject", "putObject"],
+      "the precondition and the merge share one member read",
+    );
   });
 
   it("without getAccess: one getObject serves the decision and the precondition", async () => {
@@ -52,20 +63,40 @@ describe("order of store calls on a write", () => {
     assert.deepEqual(r.spy.calls, ["getAccess", "getObject"], "412");
   });
 
-  it("the size check reads no members", async () => {
+  it("the size check needs the merged members: read after authority, and no write follows a 413", async () => {
     const r = rig({ maxObjectBytes: 1024 });
-    await seed(r.inner, PATH);
-    const big = bodyOf(1025);
+    await seed(r.inner, PATH, { members: { s: "x".repeat(600) } });
+    r.spy.calls.length = 0;
     await assertProblem(
-      await r.call("PUT", PATH, { as: "alice", body: big }),
+      await r.call("PUT", PATH, { as: "alice", body: { t: "x".repeat(600) } }),
       413,
       "object-too-large",
     );
-    assert.deepEqual(
-      r.spy.calls,
-      ["getAccess"],
-      "the cap is checked from the body, with no member read",
+    assert.deepEqual(r.spy.calls, ["getAccess", "getObject"]);
+  });
+
+  it("a 403 reads no members: authority is decided before the merge needs them", async () => {
+    const r = rig({ maxObjectBytes: 1024 });
+    await seed(r.inner, PATH, { members: { s: "x".repeat(600) } });
+    r.spy.calls.length = 0;
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "bob", body: { t: "x".repeat(600) } }),
+      403,
+      "forbidden",
     );
+    assert.deepEqual(r.spy.calls, ["getAccess"]);
+  });
+
+  it("a body over the cap is still 413 from the body alone, with no member read", async () => {
+    const r = rig({ maxObjectBytes: 1024 });
+    await seed(r.inner, PATH);
+    r.spy.calls.length = 0;
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "alice", body: bodyOf(1025) }),
+      413,
+      "object-too-large",
+    );
+    assert.deepEqual(r.spy.calls, ["getAccess"]);
   });
 
   it("a read by GET uses getObject alone", async () => {
@@ -200,6 +231,19 @@ describe("compare-and-swap races", () => {
     assert.deepEqual((await inner.getObject(PATH))?.members, { n: "mine" });
   });
 
+  it("a merge that loses a race is re-merged onto the winner's members, not written over them", async () => {
+    const r = rig({
+      objects: (i) =>
+        racing(i, async (_op, n) => {
+          if (n === 1) await bump(i, PATH, { n: "other", m: "winner" });
+        }).store,
+    });
+    await seed(r.inner, PATH, { members: { n: 1 } });
+    const res = await r.call("PUT", PATH, { as: "alice", body: { n: "mine" } });
+    assert.ok(ok(res), `status ${res.status}`);
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: "mine", m: "winner" });
+  });
+
   it("If-Match: the loser of a race is re-evaluated against the new ETag and ends 412", async () => {
     let inner!: ObjectStore;
     const r = rig({
@@ -330,5 +374,74 @@ describe("compare-and-swap races", () => {
     );
     assert.equal(rs.filter(ok).length, 1);
     for (const x of rs.filter((y) => !ok(y))) await assertProblem(x, 412, "precondition-failed");
+  });
+});
+
+// ADR 0017 section 5: authority, then the precondition, then final, then size, each refusal hiding the later ones.
+describe("order of refusals on a merge", () => {
+  const decls = [
+    { pattern: "pets", name: "locked", acl: { write: ["sub:alice"] } },
+    { pattern: "pets", name: "tag", final: true },
+  ];
+  const setup = async (policy: Stored["policy"] = { write: ["public"] }, over = {}) => {
+    const r = rig({ dataProperties: decls, ...over });
+    await seed(r.inner, PATH, { owner: "alice", members: { locked: "a", tag: "t", n: 1 }, policy });
+    return r;
+  };
+  const unchanged = async (r: Awaited<ReturnType<typeof setup>>) =>
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, { locked: "a", tag: "t", n: 1 });
+
+  it("authority before a precondition: a reader the member acl refuses gets 403, not 412", async () => {
+    const r = await setup();
+    const res = await r.call("PUT", PATH, {
+      as: "bob",
+      body: { locked: "b" },
+      headers: { "if-match": '"stale"' },
+    });
+    await assertProblem(res, 403, "forbidden");
+    await unchanged(r);
+  });
+
+  it("authority before final: the refused name is 403 even when another named member is final", async () => {
+    const r = await setup();
+    await assertProblem(
+      await r.call("PUT", PATH, { as: "bob", body: { locked: "b", tag: "u" } }),
+      403,
+      "forbidden",
+    );
+    await unchanged(r);
+  });
+
+  it("a precondition before final: a stale If-Match on a final member is 412, not 409", async () => {
+    const r = await setup();
+    const res = await r.call("PUT", PATH, {
+      as: "alice",
+      body: { tag: "u" },
+      headers: { "if-match": '"stale"' },
+    });
+    await assertProblem(res, 412, "precondition-failed");
+    await unchanged(r);
+  });
+
+  it("a non-reader's If-Match always fails 412, before final", async () => {
+    const r = await setup({ read: ["owner"], write: ["public"] });
+    const res = await r.call("PUT", PATH, {
+      as: "bob",
+      body: { tag: "u" },
+      headers: { "if-match": '"anything"' },
+    });
+    await assertProblem(res, 412, "precondition-failed");
+    await unchanged(r);
+  });
+
+  it("final before size: a final member in an oversize merge is 409, not 413", async () => {
+    const r = await setup({ write: ["public"] }, { maxObjectBytes: 1024 });
+    const res = await r.call("PUT", PATH, {
+      as: "alice",
+      // the body alone fits the cap; only the merge with the stored members does not
+      body: { tag: "u", pad: "x".repeat(1000) },
+    });
+    await assertProblem(res, 409, "property-final");
+    await unchanged(r);
   });
 });

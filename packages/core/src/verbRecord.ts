@@ -1,7 +1,6 @@
 import type { Json, VerbRecord } from "./types.ts";
 
-// Shared by the deploy path and the invoke path, which import each other's neighbours: kept here so neither imports
-// the other.
+// Shared by the deploy path and the invoke path, so invoke.ts needs only a type from verbs.ts.
 export type Rec = Omit<VerbRecord, "version">;
 
 export const WASM = "application/wasm";

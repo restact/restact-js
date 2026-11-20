@@ -274,12 +274,13 @@ A component runs through the driver's `invoke` under the same checks as a script
 must hash to the record's `artifactSha256` or the call is `500` and nothing is stored or run. The run frame always
 expects the record's hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
 interfaces its record imports, and `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
-another value, clamped to the driver's ceiling. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
-preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the
-same `maxComputeUnits` only on a core that does not compose: a composing core (the Node pool) omits it, since each
-frame gets its own fuel (composition rule 3; shared fuel is
-[stackumi/restactd#1503](https://github.com/stackumi/restactd/issues/1503)). A component record on a core without a
-driver or an `artifacts` store, or a component HTTP verb, is `501`. Nothing on the request changes any of this.
+another value, clamped between 64 KiB and the driver's ceiling; a component that replaces a script gets the 32 MiB
+default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot preempt also caps it at 1e8 per second of
+the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same `maxComputeUnits` only on a core that
+does not compose: a composing core (the Node pool) omits it, since each frame gets its own fuel (composition rule 3;
+shared fuel is [stackumi/restactd#1503](https://github.com/stackumi/restactd/issues/1503)). A component record on a core
+without a driver or an `artifacts` store, or a component HTTP verb, is `501`. Nothing on the request changes any of
+this.
 
 A component that imports `request` or `response` is `403` at deploy, since the runner build serves no HTTP frame
 ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), ruling E). A component that imports an `object` byte method

@@ -137,8 +137,10 @@ type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Arra
 6. After a successful write, the artifact is put in the ArtifactStore under its key (section 4). A failed put does
    not fail the deploy; the first invocation recompiles.
 
-A code replacement replaces `imports`, `artifactSha256` and `runnerPin` with the code, and a replacement by a
-script drops all three. A policy write keeps them (ADR 0005's `replaced`). `GET …:verb/code` serves the component.
+A code replacement replaces `imports`, `artifactSha256` and `runnerPin` with the code, and a replacement by a script
+drops all three. A policy write keeps them (ADR 0005's `replaced`). A component that replaces a script drops the
+script's `maxMemoryBytes`, which the script's heap capped, so it gets the 32 MiB default. `GET …:verb/code` serves the
+component.
 
 ### 4. Invoke
 
@@ -170,8 +172,8 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
 
 - Memory (§limits, H13). A verb that requests none gets 32 MiB. `mem_mb` is accepted for a component as any
   positive integer and stored in `capabilities.maxMemoryBytes`, clamped to the header's 512 MiB. The run and
-  discovery use the smaller of that and the driver's `maxMemoryBytes`, so one record means the same on a pool core
-  and an in-process core that share a store.
+  discovery use the smaller of that and the driver's `maxMemoryBytes`, raised to at least 64 KiB and floored to an
+  integer, so one record means the same on a pool core and an in-process core that share a store.
 - Fuel (§limits, §deployment). `fuel` is accepted for a component as any positive integer, clamped to
   100,000,000,000 (restactd's `RESTACT_MAX_VERB_FUEL`, the header's maximum), and stored as
   `capabilities.maxComputeUnits`. For a script it stays `501` naming `fuel`, since nothing counts a script's compute

@@ -141,6 +141,8 @@ export type CoreOptions<H = unknown> = {
   // Absent, a random key per core is used and tags change on restart.
   etagKey?: string | Uint8Array;
   // ADR 0011 section 2: absent, `verb-http-handler` is neither advertised nor accepted (N5).
+  // ADR 0017: absent or false, `mcp-facet` is neither advertised nor served. maxRequestBytes defaults to 4 MiB.
+  mcp?: boolean | { maxRequestBytes?: number };
   httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] };
 };
 export interface Core<H = unknown> {

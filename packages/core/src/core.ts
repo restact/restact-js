@@ -1,6 +1,7 @@
 import { checkHttpVerbs } from "./http.ts";
 import { DEFAULT_WALL_MS, HEAP, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
+import { type McpCtx, serveMcp } from "./mcp.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
@@ -223,6 +224,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         "run untrusted verbs on the Node pool (createPool), or make the verb store read-only",
     );
   }
+  const mcp = opts.mcp === undefined || opts.mcp === false ? undefined : opts.mcp;
+  const maxRequestBytes =
+    typeof mcp === "object" ? (mcp.maxRequestBytes ?? 4 * 1024 * 1024) : 4 * 1024 * 1024;
+  if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes < 1) {
+    throw new TypeError("createCore: mcp.maxRequestBytes must be a positive integer");
+  }
   const features = [
     "query-input",
     ...(objectsCtx.writable ? ["conditional-requests"] : []),
@@ -239,6 +246,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     // A child must run on a worker the deadline can terminate, or a loop in one frame outlives the tree.
     ...(opts.runner.asyncImports === true && opts.runner.preempts === true ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),
+    ...(mcp !== undefined ? ["mcp-facet"] : []),
   ];
   const verbsCtx: VerbsCtx = {
     ...objectsCtx,
@@ -311,6 +319,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       }
       // Before authenticating, whatever the provider: a refusal here must not depend on the credential.
       if (isCrossSite(request, url, allowedOrigins)) return problem(403, "forbidden");
+
+      // Before authenticating: the handshake and listing need no credential; a tool call authenticates itself.
+      if (mcp !== undefined && url.pathname === `${base}/mcp`) {
+        const mctx: McpCtx = { verbs: verbsCtx, maxRequestBytes, origin: url.origin };
+        return serveMcp(mctx, request, () => authenticate(provider, request, host));
+      }
 
       const v1 = `${base}/v1/`;
       // `<base>/v1/` names no object; it is answered like `<base>/v1`.

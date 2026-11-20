@@ -114,8 +114,9 @@ Pool worst case: a runner instance can reach under 4 times the memory ceiling wh
 own, and any deployer can write such a verb. One worker per deepest tree level is blocked at a time, so 9 concurrent
 runs (the default `maxWorkers`) can hold about 18.6 GiB. Lower `maxWorkers` to bound it: the worst case is
 `maxWorkers` times 2112 MiB, so 4 gives about 8.25 GiB, at the price of queueing and `503`s under load. In process the
-ceiling is 16 MiB, so a verb's growth stays inside a 128 MB isolate (measured peak in `test/wasm-memory.test.ts`); the
-32 MiB default clamps to it.
+ceiling is 16 MiB and the 32 MiB default clamps to it. The worst growth measured at that ceiling, one page then
+`size+1` pages until refused, peaks at 65.4 MiB of runner linear memory (`test/wasm-memory.test.ts`), inside the 84 MiB
+share of a 128 MB isolate that ADR 0015 section 5 budgets for it.
 
 ## API
 

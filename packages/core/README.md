@@ -309,9 +309,9 @@ own object is buffered like `set` and, with no object stored and only removals l
 supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A caller
 who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals nothing
 stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
-removal is never refused for size. An HTTP verb writes its bound object: the writes are held and commit only when the status is below `400`. In an HTTP
-verb a `setAtIf` is `unsupported-consistency` and a write to any other path is `unsupported-feature`, both with no store
-call. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
+removal is never refused for size. An HTTP verb writes its bound object: the writes are held and commit only when the
+status is below `400`. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a write to any other path is
+`unsupported-feature`, both with no store call. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are the readable member names in `GET` order. `children` are the direct child paths (no leading `/`) the

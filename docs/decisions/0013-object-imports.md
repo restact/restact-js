@@ -354,7 +354,7 @@ Writes:
   `removeAt` of a free path gets, and no `getObject` runs; a drop-box writer (`read: "owner"`, `write: "public"`)
   writes (l.931-939).
 - stub: in a function every write is `forbidden-side-effect` and nothing is stored, a free path included; in an HTTP
-  action every write is `unsupported-feature`; reads work in both.
+  action a write to the bound path is held and a write to another path is `unsupported-feature`; reads work in both.
 - stub: an anonymous `set` with bearer authentication is `401` with `WWW-Authenticate`; on an open server it creates
   an object owned by the anonymous identity (l.1446-1454).
 - stub: `$policy`, `$owner` and `@x` are `forbidden` with no store call; `__proto__` is stored as a member and

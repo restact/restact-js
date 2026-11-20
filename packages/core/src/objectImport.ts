@@ -241,7 +241,8 @@ export function objectImport(
     // An HTTP verb writes only its bound object, held until its status is known (H§http-commit); no setAtIf there.
     if (isHttpVerb(rec)) {
       if (conditional) throw refuse("unsupported-consistency");
-      if (at === undefined || bound === "" || at !== bound) throw refuse("unsupported-feature");
+      // `pathOf` never returns "", so an unbound verb (bound "") and an invalid path both land here.
+      if (at !== bound) throw refuse("unsupported-feature");
     }
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");

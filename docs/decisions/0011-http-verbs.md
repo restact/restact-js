@@ -303,6 +303,11 @@ frame beneath it, hold its writes and events until the frame returns and commit 
 and refuse a conditional write it cannot include in that commit. A test pins that an HTTP verb's frame receives exactly
 `compose`, `request` and `response`, so the first writer that is added fails it.
 
+Amendment, 2026-11-19: the `object` import now writes in an HTTP verb's frame under this invariant: bound-object
+writes are held and committed only for a status below `400`, and `setAtIf` and writes to other paths are refused
+(ADR 0013, amendment 2026-11-19). The first paragraph's "supplies no import that writes" and the pinned import list
+describe the state before that change.
+
 ### 9. Other entries
 
 H§http-entries, H§http-request, H§http-features.

@@ -324,15 +324,17 @@ async function runVerb(
     return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
   }
   if (out.ok) {
+    // An HTTP verb commits only below 400, and a Response drops the buffer (H§http-commit).
+    const h = fr.isHttp ? fr.outcome(out.value.length) : undefined;
+    if (h instanceof Response) return h;
+    if (h !== undefined && h.status >= 400) return { rec, output: out.value, http: h };
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
     // A child past the tree's deadline commits nothing: its parent is already ended.
     if (objects.pending() && o.until !== undefined && performance.now() >= o.until)
       return problem(504, "timeout");
     const refusedCommit = await objects.commit();
     if (refusedCommit) return refusedCommit;
-    if (!fr.isHttp) return { rec, output: out.value };
-    const h = fr.outcome(out.value.length);
-    return h instanceof Response ? h : { rec, output: out.value, http: h };
+    return h === undefined ? { rec, output: out.value } : { rec, output: out.value, http: h };
   }
   const s =
     typeof e?.code === "string" && typeof e.message === "string"

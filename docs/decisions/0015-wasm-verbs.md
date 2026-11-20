@@ -171,12 +171,12 @@ type Envelope = {
       entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
       method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
       `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` on `object`; every other
-      interface, `types` included, has none. At this pin the verb world's `object`
-      also declares `get-bytes`, `get-bytes-at` (`object-binary`), `set-bytes`, `set-bytes-at`
-      (`object-binary-write`), `query` (`verb-object-query`), `set-subject` and `set-subject-at`
-      (`object-set-subject`), and each is refused. A method a later pair adds is refused until restact-js implements
-      it, since the draft gives every added method its own token (§wit-contract). Every entry is checked, so a
-      component that imports the interface twice, under two names, is refused for a method either name declares.
+      interface, `types` included, has none. At this pin the verb world's `object` also declares `get-bytes`,
+      `get-bytes-at` (`object-binary`), `set-bytes`, `set-bytes-at` (`object-binary-write`), `query`
+      (`verb-object-query`), `set-subject` and `set-subject-at` (`object-set-subject`), and each is refused.
+      A method a later pair adds is refused until restact-js implements it, since the draft gives every added method
+      its own token (§wit-contract). Every entry is checked, so a component that imports the interface twice, under
+      two names, is refused for a method either name declares.
       `path`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` are accepted whether or not this core
       advertises their tokens, as `compose` and `object` are, which §capabilities lets a server do.
    4. The grants: the record's `declarations.imports`, as step 5 says.

@@ -368,7 +368,7 @@ type Component = {
 };
 const PLUGIN = "rest-act:plugin/";
 const HTTP_IFACES = new Set([`${PLUGIN}request`, `${PLUGIN}response`]);
-// H15 allow-list: the methods this core implements; anything else on these interfaces is refused at deploy.
+// H15 allow-list: the methods this core implements; any other non-wasi function entry is refused at deploy.
 const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
   [`${PLUGIN}host`, new Set(["log"])],
   [`${PLUGIN}compose`, new Set(["invoke"])],
@@ -443,8 +443,9 @@ async function validated(ctx: VerbsCtx, code: Uint8Array): Promise<Response | Co
     const i = entry.lastIndexOf("#");
     if (i < 0) return problem(500, "internal");
     // Every non-wasi interface, so a function of `types` or any unlisted name is refused too (Map: no prototype keys).
-    if (strip(entry.slice(0, i)).startsWith("wasi:")) continue;
-    if (!IMPLEMENTED.get(strip(entry.slice(0, i)))?.has(entry.slice(i + 1)))
+    const iface = strip(entry.slice(0, i));
+    if (iface.startsWith("wasi:")) continue;
+    if (!IMPLEMENTED.get(iface)?.has(entry.slice(i + 1)))
       return problem(
         403,
         "disallowed-import",

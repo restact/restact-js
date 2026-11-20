@@ -76,6 +76,8 @@ Both calls, as a sketch (`component` and `input` are `Uint8Array`s you supply):
 ```ts
 const runner = createRunner();
 const out = await runner.wasmVerbs.compile(component, { recompile: false });
+// `deadlineMs` on compile bounds it by the time a caller has left: the pool ends it there (at most the validate
+// limit), the in-process driver only refuses a compile with none left, since it cannot interrupt one.
 if (out.ok) {
   const { artifactSha256, imports, artifact } = out.value;
   const run = await runner.wasmVerbs.invoke(artifact, input, {

@@ -92,6 +92,30 @@ test("pool: a compile past the validate limit is timeout on its worker, and the 
   }
 });
 
+// ADR 0015 section 6: a composed child's recompile runs under the smaller of the validate limit and the tree's time.
+test("pool: a compile with a short deadline is terminated near it, under the validate limit", async () => {
+  const gen = ensureGen();
+  const bytes = async (n: string) => new Uint8Array(readFileSync(join(gen, n)));
+  const modules = {
+    ...(await compileModules({ bytes })),
+    ...(await compileModules({ bytes }, wasmCompiler)),
+  };
+  const p = await makePool({ size: 1, wasm: { modules }, __validateMs: 60_000 });
+  try {
+    assert.ok((await p.validate("1")).ok);
+    const t0 = performance.now();
+    const o = await (p as unknown as Pool).wasmVerbs.compile(fixture("probe"), {
+      recompile: false,
+      deadlineMs: 5,
+    });
+    assert.ok(!o.ok);
+    assert.equal(o.error.code, "timeout");
+    assert.ok(performance.now() - t0 < 5_000, "the deadline, not the validate limit, ended it");
+  } finally {
+    await p.close();
+  }
+});
+
 // The build load runs under the call's timer: a source that never answers cannot hold the call past its deadline.
 test("pool: a source that never answers ends the call timeout at its deadline", async () => {
   const gen = ensureGen();

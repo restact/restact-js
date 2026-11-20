@@ -86,6 +86,7 @@ export function wasmLimits(
 async function artifactOf(
   ctx: WasmCtx,
   rec: VerbRecord,
+  until?: number,
 ): Promise<{ art: Uint8Array; sha: string } | Response> {
   const { driver, artifacts } = ctx.wasm;
   const stale = rec.runnerPin !== driver.pin;
@@ -107,7 +108,11 @@ async function artifactOf(
   }
   if (hit) return { art: hit, sha: rec.artifactSha256 as string };
   try {
-    const out = await driver.compile(rec.code, { recompile: true });
+    const out = await driver.compile(rec.code, {
+      recompile: true,
+      // A composed child's recompile is bounded by the tree's time left (ADR 0015 section 6).
+      ...(until === undefined ? {} : { deadlineMs: until - performance.now() }),
+    });
     if (!out.ok) {
       const c = out.error.code;
       return c === "timeout" || c === "unavailable" ? unavailable() : problem(500, "internal");
@@ -379,7 +384,7 @@ async function runVerb(
   const compose = composeImport(ctx, rec, record, at, p, sink, objects.stop);
   try {
     if (wasm) {
-      const built = await artifactOf({ ...ctx, wasm }, rec);
+      const built = await artifactOf({ ...ctx, wasm }, rec, o.until);
       if (built instanceof Response) return built;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
       const left = o.until === undefined ? own : Math.min(own, o.until - performance.now());

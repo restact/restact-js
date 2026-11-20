@@ -321,3 +321,12 @@ test("a failure inside the compiler, not a frame, is internal with the crash tex
   }
   await r.close();
 });
+
+// A compile cannot be preempted in process, so a spent deadline refuses it before it starts (ADR 0015 section 6).
+test("in-process: a compile with no time left is timeout, and one with time left runs", async () => {
+  const w = wasmVerbsOf(await make(counting().wasm));
+  const spent = await w.compile(fixture("probe"), { recompile: true, deadlineMs: 0 });
+  assert.ok(!spent.ok);
+  assert.equal(spent.error.code, "timeout");
+  assert.ok((await w.compile(fixture("probe"), { recompile: false, deadlineMs: 60_000 })).ok);
+});

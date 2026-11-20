@@ -95,7 +95,7 @@ export type WasmVerbs = {
   readonly maxMemoryBytes: number;
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean },
+    opts: { recompile: boolean; deadlineMs?: number },
   ): Promise<WasmOutcome<{ artifactSha256: string; imports: string[]; artifact: Uint8Array }>>;
   invoke(
     artifact: Uint8Array,

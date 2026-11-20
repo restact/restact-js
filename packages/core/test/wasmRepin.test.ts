@@ -272,6 +272,32 @@ describe("re-pin: a composed child (ADR 0015 section 6)", () => {
   });
 });
 
+describe("re-pin: the recompile's deadline (ADR 0015 section 6)", () => {
+  it("a stale composed child's recompile is given the tree's time left, a root's none", async () => {
+    const sp = spyPuts();
+    const w = fakeWasm();
+    const imps = ["rest-act:plugin/compose@0.1.0", "rest-act:plugin/types@0.1.0"];
+    w.next = () => envelope({ imports: imps });
+    const r = Object.assign(wasmRig({ wasm: w, composes: true, verbs: sp.wrap }), { sp });
+    await deployOne(r, "c:v");
+    await deployOne(r, "p:v", "calls=c%3Av");
+    const child = (await stored(r)).find((x) => x?.pattern === "c");
+    if (!child) throw new Error("no child");
+    const { version, ...bare } = child;
+    await r.innerVerbs.put?.({ ...bare, runnerPin: "pin-old" }, version);
+    w.compiles.length = 0;
+    let n = 0;
+    w.run = async (_i, o) => {
+      if (n++ === 0) await o.imports?.compose?.invoke?.("c:v", new Uint8Array(), { remainingMs: 300 });
+      return { ok: true, value: new Uint8Array() };
+    };
+    await send(r, "p:v");
+    const given = w.compiles[0]?.deadlineMs;
+    assert.equal(w.compiles.length, 1);
+    assert.ok(typeof given === "number" && given > 0 && given <= 300, `deadlineMs ${given}`);
+  });
+});
+
 describe("re-pin: a class-based VerbStore (methods keep their receiver)", () => {
   class ClassStore {
     atomicConditional = true;

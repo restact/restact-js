@@ -72,7 +72,10 @@ type WasmVerbs = {
   readonly pin: string; // sha256 of the pair's SHA256SUMS
   readonly maxComponentBytes: number; // refused before VALIDATE
   readonly maxMemoryBytes: number; // the ceiling a verb's memory is clamped to
-  compile(component: Uint8Array, opts: { recompile: boolean }): Promise<Outcome<Envelope>>;
+  compile(
+    component: Uint8Array,
+    opts: { recompile: boolean; deadlineMs?: number },
+  ): Promise<Outcome<Envelope>>;
   invoke(
     artifact: Uint8Array,
     input: Uint8Array,
@@ -193,7 +196,9 @@ A new `@restact/runner` with a new pair changes the pin. Every record keeps its 
 misses. The record moves on its next invocation (H10; see ruling B):
 
 - The core compiles the stored component with `recompile: true`, under the validate limit for a root and under the
-  smaller of that and the tree's remaining time for a composed child.
+  smaller of that and the tree's remaining time for a composed child. The core passes the remaining time as
+  `deadlineMs`; the pool ends the compile at the smaller bound. In process a compile cannot be preempted, so
+  `deadlineMs` only refuses a compile that has no time left (`timeout`), and one that starts runs to its end.
 - It writes `artifactSha256` and `runnerPin` from the envelope through `put`, conditional on the version it resolved,
   with `replaced`, so owner, policy, code and declarations stay as they were. A lost race is not retried: compiles
   are deterministic, so the winner wrote the same values. Any other failed write is ignored the same way: the run

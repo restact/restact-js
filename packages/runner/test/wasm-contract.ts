@@ -274,9 +274,8 @@ export function defineRunContract(label: string, make: () => Promise<WasmRunner>
         imports: {
           compose: {
             invoke() {
-              throw Object.assign(new Error("not you"), {
-                payload: { code: "forbidden", message: "not you" },
-              });
+              // An embedder refusal is a plain {code, message}; an Error is a host failure.
+              throw { code: "forbidden", message: "not you" };
             },
           },
         },

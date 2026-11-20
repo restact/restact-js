@@ -68,7 +68,8 @@ Private and pre-release. Nothing is published on npm, and the packages have no s
 
 What exists: the runner (Node in process and pool; Deno, Bun and workerd in process, each with a smoke test), the core
 on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), with HTTP
-verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, the Hono and Express adapters, `@restact/store-sql`
+verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, an MCP endpoint (`mcp-facet`) when it gets
+`mcp`, the Hono and Express adapters, `@restact/store-sql`
 (objects, verbs and artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which runs restactd's
 `restact-conformance --profile core` against the core in CI. The expected-red list is in
 [ADR 0008](docs/decisions/0008-conformance-ci.md).

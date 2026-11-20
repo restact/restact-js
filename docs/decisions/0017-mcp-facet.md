@@ -4,6 +4,8 @@ Status: Accepted, 2026-11-19 (Nathan), for #107. Rulings M1 to M6 (Nathan, 2026-
 Conformance: the pinned restact-conformance (nightly-20261114) has MCP checks (`mcp-facet`, `OPT/HTTPV-MCP-RESPONSE`,
 `OPT/HTTPV-MCP-BINARY`, found by `strings` on the binary); not yet run, as it is linux x86_64 only and the
 harness does not set `mcp: true`.
+Done, Tasks 1 to 4 of the plan: the endpoint (7d3ef61..7a5fbda), tool calls (2f0f809..041bfab), HTTP verbs (1870557,
+22d041a, 552b4a9, 127a201), adapters, runtimes and docs (727166c and the docs commit).
 
 ## Context
 
@@ -85,7 +87,8 @@ Supported revisions: `2025-06-18`, `2025-11-25` and `2026-07-28` (M5, matching r
 client's requested revision when supported, else the newest. A `2026-07-28` request may carry its revision in
 `params._meta["io.modelcontextprotocol/protocolVersion"]` without a prior `initialize`; the builder follows restactd's
 handling. When both are present the `_meta` revision wins over the `MCP-Protocol-Version` header, since it is the
-per-request form; an unsupported `_meta` revision is JSON-RPC `-32602`. A request whose `MCP-Protocol-Version` header names an unsupported revision is HTTP `400`.
+per-request form; an unsupported `_meta` revision is JSON-RPC `-32602`. A request whose
+`MCP-Protocol-Version` header names an unsupported revision is HTTP `400`.
 
 A request with no `MCP-Protocol-Version` header is accepted (M4). The MCP transport says to assume `2025-03-26`, which
 the draft forbids negotiating; restactd accepts the request and shapes its result by the older rule. Here the request is
@@ -127,7 +130,9 @@ equivalent reaches, so policy, quota and refusal order are shared, not copied:
 - `invoke_verb`: `a/:x` is accepted as the route `a:x`, as on `/v1`. Refusals match HTTP: a `.` or `..` segment is
   `400 invalid-input`, an over-long route `400 invalid-input` with the cap's `detail`, a route naming no addressable
   object `404 not-found`, a route with no verb the `404` core's HTTP gives for it (restactd says `verb-not-deployed`;
-  core's HTTP answer wins, since parity is with this server). The verb is resolved as §Verb Resolution does.
+  core's HTTP answer wins, since parity is with this server). A route with a prop or extra segment (`a:v/x`,
+  `a:v/code`) is the tagged `404` (`restact_verb` set), and an object-shaped route a plain `404`; an anonymous caller
+  gets `404` there too, as no equivalent HTTP invocation exists. The verb is resolved as §Verb Resolution does.
   A function runs as a `GET` would and an action as a `POST`, with `input` serialized as the JSON input. The builder
   reaches the inner invoke path and applies `tagged` as `serveVerb` does, so a refusal carries `restact_verb`.
   `core.invoke` is not used: it does not know function from action and returns an `InvokeResult`, not the HTTP outcome.

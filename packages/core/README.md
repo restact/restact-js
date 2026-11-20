@@ -522,6 +522,62 @@ every byte outside 0x21-0x7E, and `%`, percent-encoded, so a caller's path canno
 to a log. `depth` is 0 until composition. A sink that throws does not change the answer. Log lines never enter a
 response.
 
+## MCP
+
+`mcp: true` serves the [MCP facet](../../docs/decisions/0017-mcp-facet.md) at `<base>/mcp` and adds `mcp-facet` to the
+discovery `features`. It is off by default; with it off, `<base>/mcp` is a path the core does not serve.
+
+```ts
+createCore({
+  // ...
+  mcp: true, // or { maxRequestBytes: 8 * 1024 * 1024 }
+});
+```
+
+```sh
+# BASE is the server's base URL (for example http://localhost:3000/restact) and TOKEN a bearer token.
+curl -s "$BASE/mcp" -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}'
+curl -s "$BASE/mcp" -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_verbs","arguments":{}}}'
+```
+
+The endpoint is stateless JSON-RPC over `POST`: one JSON response per request, no session. Any other method is `405`.
+`initialize`, `ping` and `tools/list` need no credential. Each `tools/call` is authenticated on its own, with the
+same provider and policy as the equivalent HTTP request, and a refusal comes back as a tool error (`isError: true`)
+whose structured content is the Problem Details object HTTP would have sent.
+
+The four tools are the same for every caller:
+
+| Tool           | Arguments                          | Returns                                                                       |
+| -------------- | ---------------------------------- | ----------------------------------------------------------------------------- |
+| `invoke_verb`  | `route`, optional `input` (object) | the verb's output; a function runs as a `GET` would and an action as a `POST` |
+| `list_verbs`   | none                               | `{ "verbs": [...] }`, the discovery document's `verbs` for the caller         |
+| `get_object`   | `path`                             | the object, as `GET` on its path; a path naming a verb is `400`               |
+| `list_objects` | `prefix`, `pageSize`, `pageToken`  | `501 unsupported-feature` until the core has object listing                   |
+
+`route` and `path` are not percent-decoded: a `%` in one names a `%` in the object. A JSON result is
+`structuredContent` (any JSON value under revision `2026-07-28`, only an object under the older ones) and its raw
+bytes are always the text item. Non-JSON UTF-8 is a text item; other bytes are an `image`, `audio` or embedded
+resource item, base64 encoded.
+
+An HTTP verb called through `invoke_verb` sees a synthetic request with no header fields and no query. Its result is
+`{ status, location?, body? }` as structured content, never the bare body, with
+`_meta["restact/http-response"]` holding `status`, `location` and `contentType`. A status of `400` or more is a tool
+error.
+
+Revisions `2025-06-18`, `2025-11-25` and `2026-07-28` are supported. `initialize` answers the requested one, else the
+newest. An `MCP-Protocol-Version` header naming another revision is `400`; a request with no header is read as
+`2025-06-18`.
+
+`maxRequestBytes` caps the request body, 4 MiB by default. The body is read before authentication, so a body over
+the cap is `413` (`payload-too-large`) as an HTTP response, not a tool error. This leaves a gap: verb input between
+4 MiB and the 12 MiB HTTP limit works over HTTP and is refused over MCP. Raise `maxRequestBytes` to close it, which
+also raises what the core reads before it knows the caller.
+
+Every cross-origin request to `/mcp` is `403` (`forbidden`), safe methods included. A browser MCP client served from
+another origin needs that origin in the core's [`origins`](#cross-site-requests).
+
 ## Stores
 
 `memoryStore()` returns an `objects`, a `verbs` and an `artifacts` store that live in memory, are synchronous and

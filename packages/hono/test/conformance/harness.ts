@@ -294,6 +294,8 @@ export const startServer = async (): Promise<Server> => {
     basePath: BASE,
     runner: pool,
     etagKey: "k".repeat(32),
+    // ADR 0017: the pinned binary's mcp-facet checks skip unless the facet is advertised.
+    mcp: true,
     objects,
     verbs,
     artifacts,

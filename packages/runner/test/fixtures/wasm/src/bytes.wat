@@ -33,7 +33,7 @@
     (local.set $r (call $alloc (i32.const 20)))
     (local.set $t (call $alloc (i32.const 16)))
     (call $get (local.get $p) (local.get $n) (local.get $t))
-    (call $getBytes (call $alloc (i32.const 16)))
+    (call $getBytes (call $alloc (i32.const 20)))
     (if (i32.eqz (i32.load8_u (local.get $t)))
       (then (return (call $ok (local.get $r) (local.get $p) (i32.const 0)))))
     (call $ok (local.get $r) (i32.load offset=8 (local.get $t)) (i32.load offset=12 (local.get $t))))

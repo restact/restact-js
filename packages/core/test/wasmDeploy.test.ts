@@ -236,7 +236,7 @@ describe("component deploy: the core's own import check (H8)", () => {
       const imports = ["rest-act:plugin/types@0.1.0", `rest-act:plugin/${iface}@0.1.0`];
       const r = wasmRig({ wasm: fakeWasm(() => envelope({ imports })) });
       const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
-      assert.match(String(b.detail), new RegExp(iface));
+      assert.equal(b.detail, `import rest-act:plugin/${iface}@0.1.0 is not allowed`);
       assert.equal(r.wasm.compiles.length, 1, "compiled, then refused by the core");
       await touchedNothing(r);
     });
@@ -249,7 +249,7 @@ describe("component deploy: the core's own import check (H8)", () => {
       ),
     });
     const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
-    assert.match(String(b.detail), /evil:pkg/);
+    assert.match(String(b.detail), /evil:pkg\/thing@1\.0\.0/);
     await touchedNothing(r);
   });
 
@@ -326,6 +326,8 @@ describe("component deploy: H16, request and response imports", () => {
       if (over === "component") await deployWasm(r, ROUTE);
       else assert.equal((await deploy(r, ROUTE, { as: "alice", query: "http=true" })).status, 201);
       const before = await rec(r);
+      const writesBefore = r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
+      r.wasm.compiles.length = 0;
       r.wasm.next = () => withImports(REQ);
       const b = await assertProblem(
         await putWasm(r, VERB, { src: COMPONENT2 }),
@@ -333,6 +335,13 @@ describe("component deploy: H16, request and response imports", () => {
         "invalid-input",
       );
       assert.match(String(b.detail), /http=true/, over);
+      assert.equal(r.wasm.compiles.length, 1, `${over}: compiled once`);
+      assert.equal(calls(r.artifacts, "put"), over === "component" ? 1 : 0, `${over}: no new put`);
+      assert.equal(
+        r.verbs.calls.filter((c) => c !== "get" && c !== "list").length,
+        writesBefore,
+        `${over}: no VerbStore write`,
+      );
       const after = await rec(r);
       for (const k of ["code", "artifactSha256", "runnerPin", "lang"] as const)
         assert.deepEqual(after?.[k], before?.[k], `${over}: ${k} kept`);
@@ -345,7 +354,7 @@ describe("component deploy: H16, request and response imports", () => {
       wasm: fakeWasm(() => withImports(REQ, "rest-act:plugin/identity@0.1.0")),
     });
     const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
-    assert.match(String(b.detail), /identity/);
+    assert.equal(b.detail, "import rest-act:plugin/identity@0.1.0 is not allowed");
     await refusedAfterOneCompile(r);
   });
 });
@@ -398,7 +407,7 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
     await refusedAfterOneCompile(r);
   });
 
-  it("accepts path, get-at, set-at-if, remove, remove-at, shape and shape-at on a core that advertises none of their tokens", async () => {
+  it("accepts path, set, set-at, get-at, set-at-if, remove, remove-at, shape and shape-at on a core that advertises none of their tokens", async () => {
     const r = wasmRig({
       // Without `sync` the core cannot run object calls in process, so it advertises none of the four tokens.
       objects: ({ sync: _sync, ...rest }) => rest,
@@ -406,6 +415,8 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
         envelope({
           functions: [
             "path",
+            "set",
+            "set-at",
             "get-at",
             "set-at-if",
             "remove",
@@ -437,6 +448,32 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
     assert.equal(b.detail, "module imports forbidden method 'rest-act:plugin/host@0.1.0#query'");
     await refusedAfterOneCompile(r);
   });
+
+  // H15 is an allow-list over every non-wasi interface, not only the ones the import check admits. The function list
+  // names interfaces the import list does not, so H15 is what refuses (step 1 and H16 look at imports only).
+  for (const entry of [
+    "rest-act:plugin/types@0.1.0#x",
+    "rest-act:plugin/identity@0.1.0#subject",
+    "rest-act:plugin/request@0.1.0#method",
+    "evil:pkg/iface@1.0.0#f",
+  ]) {
+    it(`refuses ${entry} 403 although no import names its interface`, async () => {
+      const { res, r } = await deployWith([`${OBJ}#get`, entry]);
+      const b = await assertProblem(res, 403, "disallowed-import");
+      assert.equal(b.detail, `module imports forbidden method '${entry}'`);
+      await refusedAfterOneCompile(r);
+    });
+  }
+
+  // Object.prototype names must not read as allow-list members, nor throw.
+  for (const entry of ["constructor#x", "__proto__#get", "toString#log"]) {
+    it(`answers ${entry} with a 403, never a thrown error`, async () => {
+      const { res, r } = await deployWith([entry]);
+      const b = await assertProblem(res, 403, "disallowed-import");
+      assert.equal(b.detail, `module imports forbidden method '${entry}'`);
+      await refusedAfterOneCompile(r);
+    });
+  }
 
   it("a wasi function entry is not checked", async () => {
     const { res } = await deployWith(["wasi:random/random@0.2.12#anything"]);
@@ -852,6 +889,7 @@ describe("component deploy on the real Node pool", () => {
       "invalid-input",
     );
     assert.match(String(b.detail), /request@0\.1\.0 but is deployed without the http parameter/);
+    assert.equal((b.errors as { source: { parameter: string } }[])[0]?.source.parameter, "http");
     assert.deepEqual(await stored(r), []);
   });
 
@@ -862,7 +900,7 @@ describe("component deploy on the real Node pool", () => {
       403,
       "disallowed-import",
     );
-    assert.match(String(b.detail), /identity/);
+    assert.equal(b.detail, "import rest-act:plugin/identity@0.1.0 is not allowed");
   });
 
   it("answers 413 over the pool's 2 MiB cap", async () => {

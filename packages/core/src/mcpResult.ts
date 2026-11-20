@@ -1,5 +1,5 @@
 import { parseJson } from "./json.ts";
-import { essence, utf8 } from "./objects.ts";
+import { essence } from "./objects.ts";
 import type { Json } from "./types.ts";
 
 type Item = Record<string, unknown>;
@@ -22,7 +22,11 @@ export async function toToolResult(
 ): Promise<CallToolResult> {
   const bytes = new Uint8Array(await res.arrayBuffer());
   const type = essence(res.headers.get("content-type") ?? "");
-  const text = utf8(bytes);
+  // ignoreBOM: a verb's output is never rewritten, and the shared decoder drops a leading BOM.
+  let text: string | undefined;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {}
   const json = text !== undefined && isJsonType(type) ? parseJson(text) : undefined;
   // Under the older revisions only an object is structured; the raw bytes stay in the text item either way.
   const structured =

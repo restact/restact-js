@@ -440,3 +440,80 @@ describe("mcp tools: non-object JSON is structured only on 2026-07-28", () => {
     assert.equal(r.stub.calls.length, 0);
   });
 });
+
+describe("mcp tools: fidelity and guards", () => {
+  it("a BOM-prefixed JSON output is passed through byte for byte, never structured", async () => {
+    const r = mk();
+    await put(r, "a:v", { query: "produces=application%2Fjson" });
+    r.stub.handler = () => outOk(new Uint8Array([0xef, 0xbb, 0xbf, 0x7b, 0x7d]));
+    const http = await r.call("POST", "/a:v", { as: "alice" });
+    const want = new Uint8Array(await http.arrayBuffer());
+    const out = await tool(r, "invoke_verb", { route: "a:v" });
+    assert.equal(out.content.length, 1);
+    assert.deepEqual(new TextEncoder().encode(out.content[0]?.text ?? ""), want);
+    assert.equal(out.structuredContent, undefined);
+  });
+
+  it("get_object of a verb path is 400 and runs no verb", async () => {
+    const r = mk();
+    await putFn(r, "a:v");
+    for (const path of ["a:v", "a:v/code"]) {
+      const out = await tool(r, "get_object", { path });
+      assert.equal(problemOf(out).restact_code, "invalid-input", path);
+    }
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  it("invoke_verb a:v/x is the tagged 404 HTTP gives", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    const http = await r.call("GET", "/a:v/x", { as: "alice" });
+    assert.equal(http.status, 404);
+    const body = await sameProblem(await tool(r, "invoke_verb", { route: "a:v/x" }), http);
+    assert.equal(body.restact_verb, ":v/x");
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  for (const path of ["", "/"]) {
+    it(`get_object of ${JSON.stringify(path)} is what HTTP answers for the v1 root, after the credential check`, async () => {
+      const r = mk();
+      const http = await r.call("GET", "/", { as: "alice" });
+      await sameProblem(await tool(r, "get_object", { path }), http);
+      let seen = 0;
+      const orig = r.provider.authenticate.bind(r.provider);
+      r.provider.authenticate = ((...a: Parameters<typeof orig>) => {
+        seen++;
+        return orig(...a);
+      }) as typeof orig;
+      await tool(r, "get_object", { path });
+      assert.equal(seen, 1, "authenticated before the answer");
+    });
+  }
+
+  it("_meta wins over the MCP-Protocol-Version header when they disagree", async () => {
+    const r = mk();
+    await put(r, "a:v", { query: "produces=application%2Fjson" });
+    r.stub.handler = () => outOk("[1]");
+    const meta = {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": { name: "t", version: "0" },
+      "io.modelcontextprotocol/clientCapabilities": {},
+    };
+    const out = await rpc(
+      r,
+      "tools/call",
+      { name: "invoke_verb", arguments: { route: "a:v" }, _meta: meta },
+      "alice",
+      { "mcp-protocol-version": "2025-06-18" },
+    );
+    assert.deepEqual(out.result?.structuredContent, [1]);
+  });
+
+  it("the resource uri percent-encodes a percent: x%41:v is .../v1/x%2541:v", async () => {
+    const r = mk();
+    await put(r, "x%41:v", { query: "produces=application%2Fx-thing" });
+    r.stub.handler = () => outOk(new Uint8Array([0xff, 0xfe]));
+    const out = await tool(r, "invoke_verb", { route: "x%41:v" });
+    assert.equal(out.content[0]?.resource?.uri, "http://localhost/restact/v1/x%2541:v");
+  });
+});

@@ -59,16 +59,17 @@ A separate package would need core to export discovery, object reads and the rou
 No MCP SDK dependency (M2). `packages/core/src/mcp.ts` answers JSON-RPC 2.0 over `POST <base>/mcp` with a single
 `application/json` response: no SSE stream, no `Mcp-Session-Id`, nothing kept between requests.
 
-| Request                                                                  | Answer                                                                    |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| `GET /mcp`, any other method but `POST`                                  | `405`, `allow: POST`                                                      |
-| `POST` holding a notification (no `id`)                                  | `202`, empty body                                                         |
-| `initialize`                                                             | negotiated `protocolVersion`, `capabilities: { tools: {} }`, `serverInfo` |
-| `ping`                                                                   | `{}`                                                                      |
-| `tools/list`                                                             | the four tools (section 4)                                                |
-| `tools/call`                                                             | section 5                                                                 |
-| unknown method                                                           | JSON-RPC `-32601`                                                         |
-| unparseable body, a batch array, wrong `jsonrpc`, a repeated member name | JSON-RPC `-32700` or `-32600`, HTTP `400`                                 |
+| Request                                                                        | Answer                                                                    |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `GET /mcp`, any other method but `POST`                                        | `405`, `allow: POST`                                                      |
+| `POST` holding a notification (no `id`)                                        | `202`, empty body                                                         |
+| `initialize`                                                                   | negotiated `protocolVersion`, `capabilities: { tools: {} }`, `serverInfo` |
+| `ping`                                                                         | `{}`                                                                      |
+| `tools/list`                                                                   | the four tools (section 4)                                                |
+| `tools/call`                                                                   | section 5                                                                 |
+| unknown method                                                                 | JSON-RPC `-32601`                                                         |
+| `tools/call` with an unknown tool, a non-string `name`, non-object `arguments` | JSON-RPC `-32602`                                                         |
+| unparseable body, a batch array, wrong `jsonrpc`, a repeated member name       | JSON-RPC `-32700` or `-32600`, HTTP `400`                                 |
 
 The `/mcp` branch in `serve` sits after `isCrossSite` and before `authenticate`, so `initialize`, `ping`, `tools/list`
 and notifications never call the principal provider. A repeated member name is refused because core's JSON parser
@@ -80,7 +81,8 @@ method, as restactd does; `isCrossSite` skips safe methods, so the branch checks
 Supported revisions: `2025-06-18`, `2025-11-25` and `2026-07-28` (M5, matching restactd). `initialize` answers the
 client's requested revision when supported, else the newest. A `2026-07-28` request may carry its revision in
 `params._meta["io.modelcontextprotocol/protocolVersion"]` without a prior `initialize`; the builder follows restactd's
-handling. A request whose `MCP-Protocol-Version` header names an unsupported revision is HTTP `400`.
+handling. When both are present the `_meta` revision wins over the `MCP-Protocol-Version` header, since it is the
+per-request form; an unsupported `_meta` revision is JSON-RPC `-32602`. A request whose `MCP-Protocol-Version` header names an unsupported revision is HTTP `400`.
 
 A request with no `MCP-Protocol-Version` header is accepted (M4). The MCP transport says to assume `2025-03-26`, which
 the draft forbids negotiating; restactd accepts the request and shapes its result by the older rule. Here the request is
@@ -115,7 +117,9 @@ equivalent reaches, so policy, quota and refusal order are shared, not copied:
 
 - `list_verbs`: `verbEntries(verbsCtx, p)`, returned as `{ verbs }`.
 - `get_object`: the leading `/` of `path` is optional. The path is checked with the same grammar and length cap as a
-  request path, without decoding, and read through `serveObject`'s `GET` with no conditional fields.
+  request path, without decoding, and read through `serveObject`'s `GET` with no conditional fields. A path that
+  names a verb (`a:v`, `a:v/code`) is `400 invalid-input`: an object read runs no verb. `""` and `/` name the `v1`
+  root, answered after authentication as HTTP answers it.
 - `list_objects`: core lacks `object-listing`, so a tool error with `501 unsupported-feature`.
 - `invoke_verb`: `a/:x` is accepted as the route `a:x`, as on `/v1`. Refusals match HTTP: a `.` or `..` segment is
   `400 invalid-input`, an over-long route `400 invalid-input` with the cap's `detail`, a route naming no addressable

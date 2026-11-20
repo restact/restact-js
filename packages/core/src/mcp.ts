@@ -1,7 +1,7 @@
-import { contentTypeOf, facetInvoke, outputHeaders } from "./invoke.ts";
+import { contentTypeOf, facetInvoke, outputHeaders, tagged } from "./invoke.ts";
 import { parseJson } from "./json.ts";
 import { type CallToolResult, toToolResult } from "./mcpResult.ts";
-import { readBytes, serveObject } from "./objects.ts";
+import { notFound, readBytes, serveObject } from "./objects.ts";
 import { splitObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Json, Principal } from "./types.ts";
@@ -90,7 +90,9 @@ async function callTool(
   const v = ctx.verbs;
   const raw = (args.route ?? args.path) as string | undefined;
   const rest = raw === undefined ? "" : raw.startsWith("/") ? raw : `/${raw}`;
-  const r = raw === undefined ? undefined : splitObjectPath(rest, v.maxPathBytes);
+  // `<base>/v1/` names no object: HTTP answers it after authentication, so the tool does too.
+  const none = name === "get_object" && rest === "/";
+  const r = raw === undefined || none ? undefined : splitObjectPath(rest, v.maxPathBytes);
   if (r?.kind === "invalid") return refused(problem(400, "invalid-input"), version);
   if (r?.kind === "too-long") {
     return refused(problem(400, "invalid-input", {}, { detail: r.detail }), version);
@@ -105,16 +107,19 @@ async function callTool(
     return toToolResult(new Response(JSON.stringify({ verbs }), JSON_TYPE), version, "");
   }
   if (name === "get_object") {
-    // The grammar also names a verb path; an object read has none to give.
+    if (none) return refused(problem(404, "not-found"), version);
+    // The grammar also names a verb path; an object read runs no verb (draft), so it is refused.
     if (r?.kind !== "object") return refused(problem(400, "invalid-input"), version);
     const req = new Request(`${ctx.origin}${v.base}/v1/`);
     const res =
       r.path === "/modules" ? await serveModules(v, req, p) : await serveObject(v, req, p, r.path);
     return toToolResult(res, version, pathUri(ctx, rest));
   }
-  // invoke_verb: a route that names no verb gets the 404 HTTP gives an object path with none.
-  if (r?.kind !== "verb" || r.prop !== undefined || r.extra) {
-    return refused(problem(404, "not-found"), version);
+  // invoke_verb (ADR 0017 section 5): a route that names no invocable verb is a 404, tagged as HTTP's refusal on
+  // a verb path is.
+  if (r?.kind !== "verb") return refused(problem(404, "not-found"), version);
+  if (r.prop !== undefined || r.extra) {
+    return refused(await tagged(notFound(v), `:${r.name}/${r.prop}`), version);
   }
   const input = new TextEncoder().encode(
     args.input === undefined ? "" : JSON.stringify(args.input),

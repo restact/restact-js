@@ -1,8 +1,9 @@
 import { checkHttpVerbs } from "./http.ts";
 import { DEFAULT_WALL_MS, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
+import { type McpCtx, serveMcp } from "./mcp.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
-import { concreteRoute, parseObjectPath } from "./path.ts";
+import { concreteRoute, grammarRefusal, parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP } from "./verbRecord.ts";
@@ -71,8 +72,13 @@ function checkOrigins(origins: readonly string[]): readonly string[] {
 
 const SAFE = new Set(["GET", "HEAD", "OPTIONS", "TRACE"]);
 
-function isCrossSite(req: Request, url: URL, allowed: ReadonlySet<string>): boolean {
-  if (SAFE.has(req.method)) return false;
+function isCrossSite(
+  req: Request,
+  url: URL,
+  allowed: ReadonlySet<string>,
+  safeToo = false,
+): boolean {
+  if (!safeToo && SAFE.has(req.method)) return false;
   const origin = req.headers.get("origin");
   const named = origin !== null && origin !== "null" && allowed.has(origin);
   const sfs = req.headers.get("sec-fetch-site");
@@ -224,6 +230,20 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         "run untrusted verbs on the Node pool (createPool), or make the verb store read-only",
     );
   }
+  const m: unknown = opts.mcp;
+  if (
+    m !== undefined &&
+    typeof m !== "boolean" &&
+    !(m !== null && typeof m === "object" && !Array.isArray(m))
+  ) {
+    throw new TypeError("createCore: mcp must be a boolean or an options object");
+  }
+  const mcp = m === undefined || m === false ? undefined : opts.mcp;
+  const maxRequestBytes =
+    typeof mcp === "object" ? (mcp.maxRequestBytes ?? 4 * 1024 * 1024) : 4 * 1024 * 1024;
+  if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes < 1) {
+    throw new TypeError("createCore: mcp.maxRequestBytes must be a positive integer");
+  }
   const features = [
     "query-input",
     ...(objectsCtx.writable ? ["conditional-requests"] : []),
@@ -240,6 +260,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     // A child must run on a worker the deadline can terminate, or a loop in one frame outlives the tree.
     ...(opts.runner.asyncImports === true && opts.runner.preempts === true ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),
+    ...(mcp !== undefined ? ["mcp-facet"] : []),
   ];
   const verbsCtx: VerbsCtx = {
     ...objectsCtx,
@@ -323,18 +344,23 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // Before authenticating, whatever the provider: a refusal here must not depend on the credential.
       if (isCrossSite(request, url, allowedOrigins)) return problem(403, "forbidden");
 
+      // Before authenticating: the handshake and listing need no credential; a tool call authenticates itself.
+      if (mcp !== undefined && url.pathname === `${base}/mcp`) {
+        // Every method: the check above skips safe ones, and no cross-origin page has business here.
+        if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
+        const mctx: McpCtx = { verbs: verbsCtx, maxRequestBytes, origin: url.origin };
+        return serveMcp(mctx, request, () => authenticate(provider, request, host));
+      }
+
       const v1 = `${base}/v1/`;
       // `<base>/v1/` names no object; it is answered like `<base>/v1`.
       const route =
         url.pathname.startsWith(v1) && url.pathname !== v1
           ? parseObjectPath(url.pathname.slice(v1.length - 1), maxPathBytes)
           : null;
-      if (route?.kind === "invalid") return problem(400, "invalid-input");
-      if (route?.kind === "too-long") {
-        return problem(400, "invalid-input", {}, { detail: route.detail });
-      }
-      // After the grammar's 400 and before authentication's 401 (§grammar, order of refusals).
-      if (route?.kind === "second-verb") return problem(501, "unsupported-feature");
+      // Before authentication's 401 (§grammar, order of refusals).
+      const refusal = grammarRefusal(route);
+      if (refusal) return refusal;
 
       const auth = await authenticate(provider, request, host);
       if (auth instanceof Response) return auth;

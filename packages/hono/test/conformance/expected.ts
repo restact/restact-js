@@ -50,6 +50,7 @@ export const REQUIRED_FEATURES: string[] = [
   "composition",
   "conditional-requests",
   "data-plane",
+  "mcp-facet",
   "object-cas",
   "object-data-access",
   "object-policy",

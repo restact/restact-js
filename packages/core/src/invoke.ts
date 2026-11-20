@@ -479,7 +479,7 @@ const HARD = new Set([
   "internal",
 ]);
 
-const contentTypeOf = (rec: VerbRecord) =>
+export const contentTypeOf = (rec: VerbRecord) =>
   typeof rec.declarations.produces === "string"
     ? rec.declarations.produces
     : "application/octet-stream";
@@ -520,8 +520,25 @@ export async function invokeRoute(
   };
 }
 
+// The MCP facet's entry: the inner invoke path with no HTTP request, so every frame sees the synthetic one, and no
+// method check. A refusal carries the verb as it does on `serveVerb`.
+export async function facetInvoke(
+  ctx: VerbsCtx,
+  route: Route,
+  input: Uint8Array,
+  p: Principal,
+): Promise<Response | { rec: VerbRecord; output: Uint8Array; http?: HttpOutcome }> {
+  const d = await runVerb(ctx, route, p, {
+    input: () => Promise.resolve(input.length > MAX_INPUT ? null : input),
+  });
+  return d instanceof Response ? tagged(d, `:${route.name}`) : d;
+}
+
 // Every problem the core builds on a verb path names the verb, and the property on a property path (draft
 // l.1658-1660). A 2xx is the verb's own output, which may be problem+json and is never parsed.
+export const verbTag = (r: { name: string; prop?: string }) =>
+  r.prop === undefined ? `:${r.name}` : `:${r.name}/${r.prop}`;
+
 export async function tagged(res: Response, tag: string): Promise<Response> {
   if (res.ok || !res.headers.get("content-type")?.startsWith("application/problem+json"))
     return res;

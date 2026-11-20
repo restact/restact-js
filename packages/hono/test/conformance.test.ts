@@ -43,6 +43,7 @@ const FEATURES = [
   "composition",
   "conditional-requests",
   "data-plane",
+  "mcp-facet",
   "object-cas",
   "object-data-access",
   "object-policy",
@@ -295,7 +296,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: the required features are the fourteen the core advertises", () => {
+  test("8: the required features are the fifteen the core advertises", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });

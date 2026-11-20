@@ -79,12 +79,12 @@ const out = await runner.wasmVerbs.compile(component, { recompile: false });
 // `deadlineMs` on compile bounds it by the time a caller has left: the pool ends it there (at most the validate
 // limit), the in-process driver only refuses a compile with none left, since it cannot interrupt one.
 if (out.ok) {
-  const { artifactSha256, imports, artifact } = out.value;
+  const { artifactSha256, imports, functions, artifact } = out.value;
   const run = await runner.wasmVerbs.invoke(artifact, input, {
     deadlineMs: 2000,
     expectedSha256: artifactSha256,
     fuel: 200_000_000,
-    memoryBytes: 32 * 1024 * 1024,
+    memoryBytes: runner.wasmVerbs.maxMemoryBytes,
   });
 }
 ```
@@ -98,8 +98,8 @@ evidence. The pin is the sha256 of `SHA256SUMS`, `410bba7986beeccc8c31ab33fb2ef6
 which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
 verb record's `runnerPin` holds it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
 
-A composed wasm verb runs on its own record's fuel (restactd's per-frame mode), and the tree's deadline bounds the
-tree.
+A composed wasm verb runs on the fuel its own record sets (restactd's per-frame mode); the tree's deadline bounds the
+whole tree's compute, and fuel only ends a frame sooner.
 
 Pulley is a Wasmtime Tier 2 feature and gets no security advisories. The security boundary is the outer component, the
 runner instance, which the host bounds by size, fuel, memory and the deadline. Run untrusted wasm verbs on the Node pool
@@ -109,6 +109,9 @@ or on workerd; in process on Node, Deno or Bun nothing ends an escaped verb's lo
 | ---------- | ------------- | -------------- | ----------------------------------------------------- |
 | In process | 1 MiB         | 16 MiB         | fuel, 100,000,000 per second of the verb's wall limit |
 | Pool       | 2 MiB         | 512 MiB        | fuel (1e11 at most) and `terminate()` at the deadline |
+
+`maxMemoryBytes` is the ceiling; the driver clamps a larger `memoryBytes` to it. `functions` lists each
+`<import>#<function>` the component declares, which the core checks at deploy (H15).
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
 the 1 MiB default. Every compile and every run gets a fresh instance, and there is no `invokeSync` for wasm.

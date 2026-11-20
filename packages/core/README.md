@@ -304,20 +304,30 @@ A component runs through the driver's `invoke` under the same checks as a script
 must hash to the record's `artifactSha256` or the call is `500` and nothing is stored or run. The run frame always
 expects the record's hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
 interfaces its record imports, and `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
-another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component that
-replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot preempt also caps it at 1e8 per second of
-the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same `maxComputeUnits` only on a core that
-does not compose: a composing core (the Node pool) omits it, since each frame gets its own fuel and a tree can spend more than its
-root's (per-frame mode; H19). A component record on a core without a driver or an `artifacts` store, or a component HTTP verb, is `501`. Nothing on the request changes any of
+another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
+that replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
+preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
+`maxComputeUnits` only on a core that does not compose: a composing core (the Node pool) omits it, since each frame gets
+its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19). A component record on a
+core without a driver or an `artifacts` store, or a component HTTP verb, is `501`. Nothing on the request changes any of
 this.
 
-A component that imports `request` or `response` is refused at deploy (H16): `403` `disallowed-import` on a core
-without `verb-http-handler`, and `400` naming the `http` parameter on a core with it. A component that declares an
-`object` method other than `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove`, `removeAt`, `shape` and
-`shapeAt`, or a function on any other interface than `host`, `compose` and `object` (`log` and `invoke` are the
-implemented ones; `types` has none), is `403` `disallowed-import` (H15), so `getBytes`, `setBytes`, `query` and
-`setSubject` are refused at deploy. Both checks run before the store read, on the names as the component declares them
-([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3).
+A component's imports are checked at deploy in this order, before any store call. Each refusal names the first entry it
+refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3 step 4). H15, H16
+and H19 below are rules of restactd's
+[wasm-runner host contract](https://github.com/stackumi/restactd/blob/main/docs/reference/wasm-runner.md).
+
+1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request` and
+   `response` is `403` `disallowed-import`, so `identity`, `event`, `llm` and `webhook` are refused.
+2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, and `400`
+   naming the `http` parameter on a core with it (H16).
+3. Every function entry outside `wasi:` is `403` `disallowed-import` unless restact-js implements it (H15): `log` on
+   `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
+   `shape` and `shape-at` on `object`. `types` has none, so `get-bytes`, `set-bytes`, `query` and `set-subject` are
+   refused at deploy.
+
+The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
+`500`, so a core never reads a missing list as no methods.
 
 The runner's pin is part of the record. When a new `@restact/runner` changes it, the next invocation of a verb with the
 old `runnerPin` recompiles the stored component, writes the new `artifactSha256` and `runnerPin` back through the
@@ -346,7 +356,8 @@ who may neither read nor write gets what the same call gets at a path holding no
 stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
 removal is never refused for size. An HTTP verb writes its bound object: the writes are held and commit only when the
 status is below `400`. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a write to any other path is
-`unsupported-feature`, both with no store call. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
+`unsupported-feature`, both with no store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied (`501`); a component that declares them is
+refused at deploy (H15).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are the readable member names in `GET` order. `children` are the direct child paths (no leading `/`) the

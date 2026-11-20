@@ -1,0 +1,442 @@
+// ADR 0017 sections 4 to 6: tools/call for plain verbs and objects, with parity to the same principal's HTTP request.
+// The expected answer is always computed by making the HTTP request through the same core, never hard-coded.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
+import { putPolicy } from "./deploy.helpers.ts";
+import { BASE, DISCOVERY, outOk } from "./helpers.ts";
+import { put, putFn, putRaw } from "./invoke.helpers.ts";
+
+const MCP = `${BASE}/mcp`;
+const PUBLIC = { read: ["public"] };
+
+type Item = {
+  type: string;
+  text?: string;
+  data?: string;
+  mimeType?: string;
+  resource?: { uri: string; mimeType?: string; blob?: string };
+};
+type ToolResult = { isError?: boolean; content: Item[]; structuredContent?: unknown };
+type Rpc = { result?: ToolResult; error?: { code: number; message: string } };
+
+const mk = () => rig({ mcp: true });
+
+// as: null is anonymous; the rig's provider reads x-as, so HTTP and MCP name the caller the same way.
+async function rpc(
+  r: Rig,
+  method: string,
+  params: unknown,
+  as: string | null = "alice",
+  headers: Record<string, string> = {},
+): Promise<Rpc> {
+  const res = await r.core.fetch(
+    new Request(`http://localhost${MCP}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(as === null ? {} : { "x-as": as }),
+        ...headers,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    }),
+    {},
+    null,
+  );
+  return (await res.json()) as Rpc;
+}
+
+// A tools/call that must answer a tool result; the -32601 of an unimplemented method fails here, loudly.
+async function tool(
+  r: Rig,
+  name: string,
+  args: unknown,
+  as: string | null = "alice",
+  headers: Record<string, string> = {},
+): Promise<ToolResult> {
+  const out = await rpc(r, "tools/call", { name, arguments: args }, as, headers);
+  assert.equal(out.error, undefined, `tools/call ${name} answered ${JSON.stringify(out.error)}`);
+  assert.ok(out.result, "a result");
+  return out.result;
+}
+
+// A problem as tool error: isError, the problem object as structuredContent, and the same JSON as the one text item.
+function problemOf(res: ToolResult) {
+  assert.equal(res.isError, true);
+  assert.equal(res.content.length, 1);
+  assert.equal(res.content[0]?.type, "text");
+  assert.deepEqual(JSON.parse(res.content[0]?.text ?? "null"), res.structuredContent);
+  return res.structuredContent as Record<string, unknown>;
+}
+
+// The tool error must equal the parsed HTTP problem (status, restact_code and every other member).
+async function sameProblem(res: ToolResult, http: Response) {
+  assert.match(http.headers.get("content-type") ?? "", /^application\/problem\+json/);
+  const want = (await http.json()) as Record<string, unknown>;
+  assert.deepEqual(problemOf(res), want);
+  return want;
+}
+
+const asInput = (o: unknown) => encodeURIComponent(JSON.stringify(o));
+
+describe("mcp tools: list_verbs", () => {
+  for (const who of ["alice", null]) {
+    it(`structuredContent.verbs equals discovery for ${who ?? "anonymous"}`, async () => {
+      const r = mk();
+      await put(r, "pets/fido:noise");
+      await putFn(r, "pets/fido:look");
+      const res = await r.core.fetch(
+        new Request(`http://localhost${DISCOVERY}`, { headers: who ? { "x-as": who } : {} }),
+        {},
+        DISCOVERY,
+      );
+      const want = ((await res.json()) as { verbs: unknown[] }).verbs;
+      const out = await tool(r, "list_verbs", {}, who);
+      assert.notEqual(out.isError, true);
+      assert.deepEqual((out.structuredContent as { verbs: unknown[] }).verbs, want);
+    });
+  }
+});
+
+describe("mcp tools: get_object", () => {
+  it("path with and without the leading slash equals the HTTP GET", async () => {
+    const r = mk();
+    await seed(r.inner, "/pets/fido", { policy: PUBLIC, members: { n: 1, s: "x" } });
+    const http = await r.call("GET", "/pets/fido", { as: "alice" });
+    assert.equal(http.status, 200);
+    const raw = await http.text();
+    for (const path of ["/pets/fido", "pets/fido"]) {
+      const out = await tool(r, "get_object", { path });
+      assert.notEqual(out.isError, true, path);
+      assert.deepEqual(out.structuredContent, JSON.parse(raw), path);
+      assert.equal(out.content[0]?.text, raw, `${path}: the raw bytes`);
+    }
+  });
+
+  // Core hides a non-reader's object as 404 (not 403), so the expected answer comes from HTTP, never a guess.
+  it("a policy-denied object is HTTP's problem as a tool error, and no object member leaks", async () => {
+    const r = mk();
+    await seed(r.inner, "/pets/fido", {
+      owner: "alice",
+      policy: { read: ["owner"] },
+      members: { secret: "s3cret" },
+    });
+    const http = await r.call("GET", "/pets/fido", { as: "bob" });
+    assert.ok(http.status === 403 || http.status === 404, `HTTP answered ${http.status}`);
+    const out = await tool(r, "get_object", { path: "/pets/fido" }, "bob");
+    await sameProblem(out, http);
+    assert.doesNotMatch(JSON.stringify(out), /s3cret/);
+  });
+
+  it("an object named with a percent is read by its raw name, not a decoded one", async () => {
+    const r = mk();
+    await seed(r.inner, "/a%20b", { policy: PUBLIC });
+    await seed(r.inner, "/a b", { policy: PUBLIC, members: { decoded: true } });
+    // HTTP decodes once, so %2520 reaches the literal key a%20b.
+    const http = await r.call("GET", "/a%2520b", { as: "alice" });
+    assert.equal(http.status, 200);
+    const out = await tool(r, "get_object", { path: "/a%20b" });
+    assert.notEqual(out.isError, true);
+    assert.deepEqual(out.structuredContent, await http.json());
+  });
+
+  it("an object with a dot inside a name is reached by it", async () => {
+    const r = mk();
+    await seed(r.inner, "/a.b", { policy: PUBLIC });
+    const http = await r.call("GET", "/a.b", { as: "alice" });
+    assert.equal(http.status, 200);
+    const out = await tool(r, "get_object", { path: "/a.b" });
+    assert.notEqual(out.isError, true);
+    assert.deepEqual(out.structuredContent, await http.json());
+  });
+
+  it("a . segment is 400 invalid-input", async () => {
+    const body = problemOf(await tool(mk(), "get_object", { path: "/a/./b" }));
+    assert.equal(body.restact_code, "invalid-input");
+  });
+});
+
+describe("mcp tools: list_objects", () => {
+  it("is a 501 unsupported-feature tool error", async () => {
+    const body = problemOf(await tool(mk(), "list_objects", {}));
+    assert.equal(body.status, 501);
+    assert.equal(body.restact_code, "unsupported-feature");
+  });
+});
+
+describe("mcp tools: invoke_verb parity", () => {
+  it("a function equals GET ?input= and an action equals POST, for the same input object", async () => {
+    const r = mk();
+    await putFn(r, "pets/fido:look");
+    await put(r, "pets/fido:noise");
+    const args = { a: 1, b: "two" };
+    const get = await r.call("GET", `/pets/fido:look?input=${asInput(args)}`, { as: "alice" });
+    const post = await r.call("POST", "/pets/fido:noise", { as: "alice", body: args });
+    assert.equal(get.status, 200);
+    assert.equal(post.status, 200);
+    const [wantGet, wantPost] = [await get.text(), await post.text()];
+    const a = await tool(r, "invoke_verb", { route: "pets/fido:look", input: args });
+    const b = await tool(r, "invoke_verb", { route: "pets/fido:noise", input: args });
+    assert.equal(a.content[0]?.text, wantGet);
+    assert.equal(b.content[0]?.text, wantPost);
+    // The runner saw the same input bytes through each door.
+    const seen = r.stub.calls.map((c) => new TextDecoder().decode(c.input));
+    assert.equal(seen.length, 4);
+    assert.equal(seen[2], seen[0], "function");
+    assert.equal(seen[3], seen[1], "action");
+  });
+
+  it("a verb the caller may not execute is the HTTP 403 body, restact_verb included", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    assert.equal((await putPolicy(r, "/a:v", { execute: ["sub:alice"] })).status, 200);
+    const http = await r.call("POST", "/a:v", { as: "bob", body: {} });
+    assert.equal(http.status, 403);
+    const body = await sameProblem(await tool(r, "invoke_verb", { route: "a:v" }, "bob"), http);
+    assert.equal(body.restact_verb, ":v");
+    assert.equal(r.stub.calls.length, 0, "the runner never ran for bob");
+  });
+
+  it("a missing verb is the body HTTP gives", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    const http = await r.call("POST", "/a:nope", { as: "alice", body: {} });
+    assert.equal(http.status, 404);
+    await sameProblem(await tool(r, "invoke_verb", { route: "a:nope" }), http);
+  });
+
+  it("an anonymous caller denied execute is the HTTP 401 body", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    assert.equal((await putPolicy(r, "/a:v", { execute: ["sub:alice"] })).status, 200);
+    const http = await r.call("POST", "/a:v", { body: {} });
+    assert.equal(http.status, 401);
+    await sameProblem(await tool(r, "invoke_verb", { route: "a:v" }, null), http);
+  });
+});
+
+describe("mcp tools: route refusals", () => {
+  it("a . or .. segment is 400 invalid-input and runs nothing", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    for (const route of ["a/./b:v", "a/../b:v", "./a:v"]) {
+      const body = problemOf(await tool(r, "invoke_verb", { route }));
+      assert.equal(body.restact_code, "invalid-input", route);
+      assert.equal(body.status, 400, route);
+    }
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  it("an over-long route is 400 invalid-input with the detail HTTP gives", async () => {
+    const r = mk();
+    const long = "p".repeat(1025);
+    const http = await r.call("POST", `/${long}:v`, { as: "alice", body: {} });
+    assert.equal(http.status, 400);
+    const body = await sameProblem(await tool(r, "invoke_verb", { route: `${long}:v` }), http);
+    assert.equal(body.detail, "path is longer than 1024 bytes");
+  });
+
+  it("a/:v reaches the same verb as a:v", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    const one = await tool(r, "invoke_verb", { route: "a:v" });
+    const two = await tool(r, "invoke_verb", { route: "a/:v" });
+    assert.notEqual(two.isError, true);
+    assert.deepEqual(two, one);
+    assert.equal(r.stub.calls.length, 2);
+  });
+
+  it("a verb deployed under a percent name is reached by the raw route, as HTTP reaches it", async () => {
+    const r = mk();
+    await putRaw(r, "x%41:v", { src: "raw" });
+    await putRaw(r, "xA:v", { src: "decoded" }); // what a decoding route would wrongly reach
+    const http = await r.call("POST", "/x%2541:v", { as: "alice", body: {} });
+    assert.equal(http.status, 200);
+    const out = await tool(r, "invoke_verb", { route: "x%41:v" });
+    assert.notEqual(out.isError, true);
+    assert.equal(out.content[0]?.text, await http.text());
+    assert.deepEqual(
+      r.stub.calls.map((c) => c.source),
+      ["raw", "raw"],
+      "both doors ran the percent-named verb",
+    );
+  });
+
+  it("a verb with a dot inside its pattern is reached by it", async () => {
+    const r = mk();
+    await putRaw(r, "a.b:v");
+    const out = await tool(r, "invoke_verb", { route: "a.b:v" });
+    assert.notEqual(out.isError, true);
+    assert.equal(r.stub.calls.length, 1);
+  });
+});
+
+describe("mcp tools: authentication", () => {
+  it("a provider refusal is a tool error carrying the 401 problem, with HTTP 200", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    r.provider.authenticate = () => Promise.resolve({ refuse: "unauthorized" as const });
+    const res = await r.core.fetch(
+      new Request(`http://localhost${MCP}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "invoke_verb", arguments: { route: "a:v" } },
+        }),
+      }),
+      {},
+      null,
+    );
+    assert.equal(res.status, 200);
+    const out = (await res.json()) as Rpc;
+    assert.equal(out.error, undefined, `answered ${JSON.stringify(out.error)}`);
+    const body = problemOf(out.result as ToolResult);
+    assert.equal(body.status, 401);
+    assert.equal(body.restact_code, "unauthorized");
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  it("no decision carries between calls: a revoked credential is 401 on the second", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    const before = r.provider.calls;
+    let revoked = false;
+    const alice = { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map() };
+    r.provider.authenticate = () => {
+      r.provider.calls++;
+      return Promise.resolve(revoked ? { refuse: "unauthorized" as const } : { principal: alice });
+    };
+    const first = await tool(r, "invoke_verb", { route: "a:v" }, null);
+    assert.notEqual(first.isError, true);
+    revoked = true;
+    const second = await tool(r, "invoke_verb", { route: "a:v" }, null);
+    assert.equal(problemOf(second).restact_code, "unauthorized");
+    assert.equal(r.provider.calls - before, 2, "the provider answered each call");
+  });
+});
+
+describe("mcp tools: argument schemas", () => {
+  for (const [name, args] of [
+    ["no route", {}],
+    ["a non-object input", { route: "a:v", input: [1] }],
+    ["an extra member", { route: "a:v", extra: 1 }],
+  ] as const) {
+    it(`invoke_verb with ${name} is a 400 invalid-input tool error`, async () => {
+      const r = mk();
+      await put(r, "a:v");
+      const body = problemOf(await tool(r, "invoke_verb", args));
+      assert.equal(body.status, 400);
+      assert.equal(body.restact_code, "invalid-input");
+      assert.equal(r.stub.calls.length, 0, "the verb was not run");
+    });
+  }
+});
+
+describe("mcp tools: results", () => {
+  const run = async (produces: string, out: string | Uint8Array) => {
+    const r = mk();
+    await put(r, "a:v", { query: `produces=${encodeURIComponent(produces)}` });
+    r.stub.handler = () => outOk(out);
+    return tool(r, "invoke_verb", { route: "a:v" });
+  };
+
+  it("a JSON object is structuredContent and one text item of the raw bytes", async () => {
+    const raw = '{"a": 1,  "b":[2]}';
+    const out = await run("application/json", raw);
+    assert.deepEqual(out.structuredContent, { a: 1, b: [2] });
+    assert.deepEqual(out.content, [{ type: "text", text: raw }]);
+  });
+
+  it("non-JSON UTF-8 is one text item and no structuredContent", async () => {
+    const out = await run("text/plain", "héllo");
+    assert.deepEqual(out.content, [{ type: "text", text: "héllo" }]);
+    assert.equal(out.structuredContent, undefined);
+  });
+
+  const bin = new Uint8Array([0xff, 0xfe, 0x89, 0x00]);
+  const b64 = Buffer.from(bin).toString("base64");
+
+  it("non-UTF-8 image/png is an image item", async () => {
+    const out = await run("image/png", bin);
+    assert.deepEqual(out.content, [{ type: "image", data: b64, mimeType: "image/png" }]);
+  });
+
+  it("non-UTF-8 audio/ogg is an audio item", async () => {
+    const out = await run("audio/ogg", bin);
+    assert.deepEqual(out.content, [{ type: "audio", data: b64, mimeType: "audio/ogg" }]);
+  });
+
+  it("other non-UTF-8 is an embedded resource at the equivalent HTTP URL", async () => {
+    const out = await run("application/x-thing", bin);
+    assert.equal(out.content.length, 1);
+    const item = out.content[0];
+    assert.equal(item?.type, "resource");
+    assert.equal(item?.resource?.mimeType, "application/x-thing");
+    assert.equal(item?.resource?.blob, b64);
+    // The colon may or may not be percent-encoded; the base and route are what matter.
+    assert.match(item?.resource?.uri ?? "", /^http:\/\/localhost\/restact\/v1\/a(:|%3A)v$/);
+  });
+});
+
+describe("mcp tools: non-object JSON is structured only on 2026-07-28", () => {
+  const rigWithArray = async () => {
+    const r = mk();
+    await put(r, "a:v", { query: "produces=application%2Fjson" });
+    r.stub.handler = () => outOk("[1]");
+    return r;
+  };
+
+  it("2025-06-18 and no header give text only", async () => {
+    const r = await rigWithArray();
+    for (const headers of [{ "mcp-protocol-version": "2025-06-18" }, {}] as Record<
+      string,
+      string
+    >[]) {
+      const out = await tool(r, "invoke_verb", { route: "a:v" }, "alice", headers);
+      assert.equal(out.structuredContent, undefined, JSON.stringify(headers));
+      assert.deepEqual(out.content, [{ type: "text", text: "[1]" }]);
+    }
+  });
+
+  it("2026-07-28 by header carries structuredContent [1]", async () => {
+    const r = await rigWithArray();
+    const out = await tool(r, "invoke_verb", { route: "a:v" }, "alice", {
+      "mcp-protocol-version": "2026-07-28",
+    });
+    assert.deepEqual(out.structuredContent, [1]);
+    assert.deepEqual(out.content, [{ type: "text", text: "[1]" }]);
+  });
+
+  const meta = (version: string) => ({
+    "io.modelcontextprotocol/protocolVersion": version,
+    "io.modelcontextprotocol/clientInfo": { name: "t", version: "0" },
+    "io.modelcontextprotocol/clientCapabilities": {},
+  });
+
+  it("2026-07-28 via _meta, with no initialize and no header, carries structuredContent [1]", async () => {
+    const r = await rigWithArray();
+    const out = await rpc(r, "tools/call", {
+      name: "invoke_verb",
+      arguments: { route: "a:v" },
+      _meta: meta("2026-07-28"),
+    });
+    assert.equal(out.error, undefined, JSON.stringify(out.error));
+    assert.deepEqual(out.result?.structuredContent, [1]);
+  });
+
+  it("_meta naming an unsupported revision is a JSON-RPC error and runs nothing", async () => {
+    const r = await rigWithArray();
+    const out = await rpc(r, "tools/call", {
+      name: "invoke_verb",
+      arguments: { route: "a:v" },
+      _meta: meta("2099-01-01"),
+    });
+    assert.equal(out.result, undefined);
+    assert.equal(typeof out.error?.code, "number");
+    assert.notEqual(out.error?.code, -32601, "not the unimplemented-method answer");
+    assert.equal(r.stub.calls.length, 0);
+  });
+});

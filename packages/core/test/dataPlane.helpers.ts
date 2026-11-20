@@ -60,6 +60,7 @@ export function rig(
     runner?: CoreOptions["runner"];
     log?: CoreOptions["log"];
     httpVerbs?: CoreOptions["httpVerbs"];
+    mcp?: CoreOptions["mcp"];
     // Server secret for the entity tag (#48). Defaults to a fixed key to keep the unset-key warning out of the output.
     etagKey?: string | Uint8Array;
     // Leaves etagKey unset, for the tests that exercise the random per-core key.
@@ -89,6 +90,7 @@ export function rig(
       runner: over.runner ?? stub,
       ...(over.log ? { log: over.log } : {}),
       ...(over.httpVerbs ? { httpVerbs: over.httpVerbs } : {}),
+      ...(over.mcp === undefined ? {} : { mcp: over.mcp }),
       ...(over.noEtagKey ? {} : { etagKey: over.etagKey === undefined ? RIG_KEY : over.etagKey }),
       objects: spy,
       verbs,

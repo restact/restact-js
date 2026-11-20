@@ -15,6 +15,7 @@ import {
 import { bestHead, overBytes } from "./path.ts";
 import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
+import type { Decl } from "./props.ts";
 import type { Settled } from "./settle.ts";
 import type { Json, MaybePromise, Principal, Stored, VerbHeader, VerbRecord } from "./types.ts";
 import { allHeaders } from "./verbList.ts";
@@ -55,6 +56,23 @@ const same = (a: Json | undefined, b: Json | undefined) =>
     ? a === b
     : jcs(a) === jcs(b);
 
+// `owner` in a shared acl matches no principal (ADR 0017 Q5): a value no `p.sub` can equal, never null, which the
+// anonymous principal's sub would match.
+const NOBODY = Symbol("no owner") as unknown as string; // typed as the matcher's owner; only compared with ===
+// The one record holding every shared declaration of a pattern (section 8).
+const sharedKey = (g: Decl) => (g.pattern === "" ? "/@shared" : `/@shared/${g.pattern}`);
+const wire = (v: Json) =>
+  typeof v === "string" ? { tag: "text", val: v } : { tag: "json", val: jcs(v) };
+// The members of `o` with a buffer's sets and removals applied.
+function view(o: Stored | undefined, b?: ReadonlyMap<string, Held>) {
+  const m = new Map(Object.entries(o?.members ?? {}));
+  for (const [k, v] of b ?? []) {
+    if (v === REMOVED) m.delete(k);
+    else m.set(k, v);
+  }
+  return m;
+}
+
 type Shape = { properties: string[]; children: string[]; verbs: string[] };
 
 // One sentence per code, never naming the path or the property, so a non-reader's answers equal the free path's.
@@ -73,9 +91,9 @@ const SAY = {
 } as const;
 type Code = keyof typeof SAY;
 
-// The `object` import of one frame (ADR 0013), and the commit of its bound-path writes. One implementation: it awaits
-// only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like compose's, so the frame
-// answers it when the verb lets it out.
+// The `object` import of one frame (ADR 0013), and the commit of its shared records and bound-path writes. One
+// implementation: it awaits only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like
+// compose's, so the frame answers it when the verb lets it out.
 export function objectImport(
   ctx: VerbsCtx,
   rec: VerbRecord,
@@ -101,6 +119,7 @@ export function objectImport(
   const end = (code: Code) => {
     ended ??= code;
     buffer.clear();
+    sbuf.clear();
     return refuse(code);
   };
   // No write and no composed call follows a read that failed, since the verb may be acting on what it could not
@@ -113,6 +132,20 @@ export function objectImport(
   const path = () => (denied || bound === "" ? undefined : bound);
   // The frame's writes to its own object wait here until the verb returns (section 7).
   const buffer = new Map<string, Held>();
+  // Shared records: the first sight of each (a read or a write) and the writes waiting per record (section 8). The
+  // commit holds each to the version first seen, so a moved record is a conflict and no update is lost (Q8).
+  const firstSeen = new Map<string, Stored | undefined>();
+  const sbuf = new Map<string, Map<string, Held>>();
+  const sight = (key: string): MaybePromise<Stored | undefined | typeof FAIL> =>
+    firstSeen.has(key)
+      ? firstSeen.get(key)
+      : after(
+          guard(() => ctx.store.getObject(key)),
+          (o) => {
+            if (o !== FAIL) firstSeen.set(key, o);
+            return o;
+          },
+        );
   const read = (at: string | undefined, name: unknown) => {
     if (denied || at === undefined || !readable(name)) return undefined;
     const key = `/${at}`;
@@ -123,6 +156,19 @@ export function objectImport(
         const d = decide(o, p);
         if (!d) throw lost(); // an unparseable policy is never allow and never none
         if (o && !d.canRead) return undefined;
+        const g = ctx.props.at(key).get(name);
+        if (g?.scope === "shared") {
+          // No stored object, no shared read: a free path answers as an unreadable one (ADR 0017 section 8).
+          if (!o) return undefined;
+          // The record is read even for a caller the acl refuses: any sight of it pins the version the commit holds.
+          const sk = sharedKey(g);
+          return after(sight(sk), (s) => {
+            if (s === FAIL) throw lost();
+            if (!admits(g.read, p, NOBODY)) return undefined;
+            const m = view(s, sbuf.get(sk));
+            return m.has(name) ? wire(m.get(name) as Json) : undefined;
+          });
+        }
         // The bound path is read with the frame's buffer applied; a buffered set on a free path makes it exist.
         let seen: Stored | undefined = o;
         if (at === bound && buffer.size > 0) {
@@ -141,10 +187,7 @@ export function objectImport(
         return after(represent(ctx, key, seen, p, d.owner, name), (rep) => {
           if (rep === FAIL) throw lost();
           if (!Object.hasOwn(rep.members, name)) return undefined;
-          const v = rep.members[name];
-          return typeof v === "string"
-            ? { tag: "text", val: v }
-            : { tag: "json", val: jcs(v as Json) };
+          return wire(rep.members[name] as Json);
         });
       },
     );
@@ -303,6 +346,34 @@ export function objectImport(
     return { at, name };
   };
 
+  // Steps 7 to 15 for a shared name: the declaration's acl alone gates it (the bound object's policy is not
+  // consulted), and `owner` in it matches no one. The write waits in the shared buffer for the commit.
+  const sharedWrite = (g: Decl, name: string, v: Held, big: boolean): MaybePromise<void> => {
+    if (!admits(g.write, p, NOBODY)) throw end("forbidden");
+    const sk = sharedKey(g);
+    return after(sight(sk), (s) => {
+      if (s === FAIL) throw refuse("unavailable");
+      const m = view(s, sbuf.get(sk));
+      if (g.final && m.has(name)) throw end("property-final");
+      if (big) throw refuse("object-too-large");
+      if (v !== REMOVED) {
+        m.set(name, v);
+        if (new TextEncoder().encode(JSON.stringify(Object.fromEntries(m))).length > ctx.maxBytes) {
+          throw refuse("object-too-large");
+        }
+      }
+      sbuf.set(sk, (sbuf.get(sk) ?? new Map()).set(name, v));
+    });
+  };
+
+  // Step 5 for a shared name, from configuration alone: only the bound path reaches it, and never by setAtIf.
+  const sharedAt = (at: string, name: string, cas: boolean) => {
+    const g = ctx.props.at(`/${at}`).get(name);
+    if (g?.scope !== "shared") return undefined;
+    if (cas || at !== bound) throw refuse("forbidden");
+    return g;
+  };
+
   // Steps 1 to 6: nothing here reaches a store. `cond` is a setAtIf's `expected`, absent for the other writes.
   const write = (
     at0: string | undefined,
@@ -311,11 +382,13 @@ export function objectImport(
     cond?: { expected: unknown },
   ): MaybePromise<void> => {
     const { at, name } = gate(at0, name0);
+    const g = sharedAt(at, name, !!cond);
     // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: answer object-too-large at
     // step 13, after authority.
     const { parsed, long } = parse(value);
     const big = long || name.length > ctx.maxBytes;
     if (parsed === undefined) throw refuse("invalid-input");
+    if (g) return sharedWrite(g, name, parsed, big);
     let cas: { name: string; expected: Json | undefined } | undefined;
     if (cond) {
       // none arrives as undefined (jco lifts none as undefined); == null also takes null
@@ -330,14 +403,29 @@ export function objectImport(
   // A removal has no value: only the path and the name are checked, and it is held like a set for the bound path.
   const unset = (at0: string | undefined, name0: unknown): MaybePromise<void> => {
     const { at, name } = gate(at0, name0);
+    const g = sharedAt(at, name, false);
+    if (g) return sharedWrite(g, name, REMOVED, false);
     return go(at, new Map([[name, REMOVED]]), { hold: at === bound, remove: true });
   };
 
-  // The bound path's buffer, decided again on a fresh read; a refusal is the frame's answer.
+  // The shared records at their first-seen versions, then the bound path's buffer decided again on a fresh read; a
+  // refusal is the frame's answer.
   const commit = async (): Promise<Response | undefined> => {
-    if (buffer.size === 0) return undefined;
     try {
-      await go(bound, new Map(), {});
+      // Shared records first: a conflict leaves the bound writes uncommitted (section 8).
+      for (const [key, b] of sbuf) {
+        const o = firstSeen.get(key);
+        const next = Object.fromEntries(view(o, b));
+        if (!o && Object.keys(next).length === 0) continue;
+        const v = await guard(
+          () =>
+            ctx.store.putObject?.(key, { owner: null, members: next }, o ? o.version : null) ??
+            false,
+        );
+        if (v === FAIL) throw refuse("unavailable");
+        if (v === false) throw refuse("conflict");
+      }
+      if (buffer.size > 0) await go(bound, new Map(), {});
     } catch (e) {
       const code = (e as { code?: unknown }).code;
       const c: Code =
@@ -362,7 +450,21 @@ export function objectImport(
           if (!o || !d.canRead) return [];
           return after(represent(ctx, key, o, p, d.owner), (rep) => {
             if (rep === FAIL) throw lost();
-            return Object.keys(rep.members).filter(readable);
+            const names = Object.keys(rep.members).filter(readable);
+            // The shared names in effect with a set value the caller may read (section 6).
+            const sh = [...ctx.props.at(key).values()].filter(
+              (g) => g.scope === "shared" && admits(g.read, p, NOBODY),
+            );
+            const add = (i: number): MaybePromise<string[]> => {
+              const g = sh[i];
+              if (!g) return names;
+              return after(sight(sharedKey(g)), (s) => {
+                if (s === FAIL) throw lost();
+                if (s && Object.hasOwn(s.members, g.name)) names.push(g.name);
+                return add(i + 1);
+              });
+            };
+            return add(0);
           });
         },
       );
@@ -471,5 +573,5 @@ export function objectImport(
       : ended
         ? problem(SAY[ended][0], ended, {}, { detail: SAY[ended][1] })
         : undefined;
-  return { imports, commit, lostAnswer, stop, pending: () => buffer.size > 0 };
+  return { imports, commit, lostAnswer, stop, pending: () => buffer.size > 0 || sbuf.size > 0 };
 }

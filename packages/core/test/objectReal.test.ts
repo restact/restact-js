@@ -235,11 +235,29 @@ describe("a shared counter on the Node pool", () => {
   const BUMP = verb(
     "var n = obj.get('count') || 0; obj.set('count', n + 1); return String(n + 1);",
   );
-  const delayedPut = (i: ObjectStore): ObjectStore => ({
-    ...asyncStore(i),
-    putObject: (k, n, v) =>
-      new Promise((r) => setTimeout(r, 20)).then(() => i.putObject?.(k, n, v) ?? false),
-  });
+  // Holds the first write of the shared record until two frames have read it (or 5 s pass), so a cold worker
+  // cannot make the race flaky.
+  const barrier = (i: ObjectStore): ObjectStore => {
+    let reads = 0;
+    let open!: () => void;
+    const gate = new Promise<void>((r) => {
+      open = r;
+    });
+    return {
+      ...asyncStore(i),
+      getObject: async (k) => {
+        const o = await i.getObject(k);
+        if (k === "/@shared/a/{id}" && ++reads >= 2) open();
+        return o;
+      },
+      putObject: async (k, n, v) => {
+        let t: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([gate, new Promise((r) => (t = setTimeout(r, 5000)))]);
+        clearTimeout(t);
+        return i.putObject?.(k, n, v) ?? false;
+      },
+    };
+  };
 
   it("two sequential bumps through two instances give 1, then 2", async () => {
     const r = rig({ runner: p as never, dataProperties: decl });
@@ -253,8 +271,8 @@ describe("a shared counter on the Node pool", () => {
   });
 
   it("two concurrent bumps: one commits and the other is 409 conflict, and no update is lost", async () => {
-    // the delayed write lets both frames read the record before either commits
-    const r = rig({ runner: p as never, objects: delayedPut, dataProperties: decl });
+    // the barrier lets both frames read the record before either commits
+    const r = rig({ runner: p as never, objects: barrier, dataProperties: decl });
     await seed(r.inner, "/a/1", { policy: OPEN });
     await put(r, "a/1:v", { src: BUMP });
     const out = await Promise.all([run(r, "a/1:v", "alice"), run(r, "a/1:v", "bob")]);

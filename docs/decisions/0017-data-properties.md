@@ -200,7 +200,7 @@ whatever the verb does (ADR 0013 section 5). A `shared` name reads the declarati
 
 `shape` and `shapeAt` list in `properties` exactly the names a `getAt` of the path by the caller would return a value
 for, from committed state: the representation of section 4 and the `shared` names in effect with a set value the
-caller may read. This amends ADR 0014 section 1.
+caller may read, for an object stored at the path that the caller may read. This amends ADR 0014 section 1.
 
 ### 7. Object-import writes: the order of checks
 
@@ -219,10 +219,11 @@ the error of the first step that fails.
 8. `remove` and `removeAt` of an `instance` or undeclared name: no object stored, with the frame's buffer applied:
    `not-found`. A `shared` name skips this step (O l.788-789).
 9. Authority. An `instance` or undeclared name needs the object's `write` and the property's `write`; a `shared` name
-   the property's `write` alone (O l.790-793). A refused caller who may read the object gets `forbidden`. One who may
-   not gets the answer the same call gets at a free path (ADR 0013 section 8), which now evaluates the property's
-   `write` with the caller as owner: `forbidden` where it refuses there. A `shared` refusal is `forbidden`, since it
-   depends on no object.
+   the property's `write` alone (O l.790-793). A `shared` name's authority needs no stored state, so it is decided
+   before step 7's read of the record (core l.1005-1011: authority before a backend call). A refused caller who may read
+   the object gets `forbidden`. One who may not gets the answer the same call gets at a free path (ADR 0013 section 8),
+   which now evaluates the property's `write` with the caller as owner: `forbidden` where it refuses there. A `shared`
+   refusal is `forbidden`, since it depends on no object.
 10. `setAtIf` only: where an object is stored, the caller's read of the property, the object's `read` and the
     property's `read` on that object, both decided on the access read of step 7: `precondition-failed`, nothing
     written, whatever `expected` is (O l.541-557). This is #43's rule with the member `acl` added. An inherited value
@@ -254,15 +255,20 @@ server-only codes, so a verb cannot attest it.
 - The record is not an object. No data-plane request reads or writes it: a `shared` name is left out of every `GET`
   representation and refused in a `PUT` (sections 4 and 5, Q4). Only `get`, `getAt`, `set`, `remove`, and `setAt` or
   `removeAt` naming the bound path, reach it.
-- A read through an object path needs that object's `read`, decided as for an instance read; at a path holding no
-  object the free-path decision admits the read (`decide` with no access read). Then the property's `read` with
-  `owner` matching no one.
+- A read through an object path needs an object stored there whose `read` admits the caller, then the property's `read`
+  with `owner` matching no one. At a path holding no object a shared read is none, as an instance read is, so whether an
+  object the caller may not read exists never shows (core l.2172-2180; ruling, Nathan, 2026-11-20). A verb bound at a
+  free path that reads a shared counter therefore reads none until an object is stored there; the frame's own buffered
+  writes do not count.
 - A frame's writes to `shared` names wait in a shared buffer per record key and commit when the verb returns, with the
-  bound path's buffer (O l.1110-1113). The first time a frame reads or writes a record, it notes the version it saw,
-  or that none existed. The commit writes each record with `putObject(key, next, that version or null)`. A version that
+  bound path's buffer (O l.1110-1113). The first time a frame reads or writes a record, it notes the version it saw, or
+  that none existed. The commit writes each record with `putObject(key, next, that version or null)`. A version that
   moved since is `conflict` (409): the frame's answer, nothing more of its buffers commits, and the output is dropped
-  (Q8). This is the optimistic concurrency of O l.1048-1050: of two concurrent read-modify-writes of one counter, one
-  commits and the other fails, and no update is lost.
+  (Q8). Records already written by that commit stay written, so a client that retries re-applies them. This is the
+  optimistic concurrency of O l.1048-1050: of two concurrent read-modify-writes of one counter, one commits and the
+  other fails, and no update is lost.
+- All `shared` names on one pattern share one record, so concurrent writers of different names on it conflict with
+  each other: a busy writer of one name can keep writers of another getting `409`.
 - Shared records commit before the bound path's buffer, so a `conflict` leaves the frame's bound-object writes
   uncommitted. A bound commit refused after the shared commit (a policy changed against the caller during the verb)
   leaves the shared values written; at the `conditional` level that is the outcome O l.751-757 already allows.
@@ -423,7 +429,7 @@ the draft now requires an object with a `dataProperties` member (O l.1054-1056).
 
 ## Rulings
 
-All Nathan, 2026-11-19.
+Nathan, 2026-11-19, except where a line gives another date.
 
 - Q1. Declarations are host configuration (`CoreOptions.dataProperties`), whose members are named as the draft's
   declaration so a later `props` source shares one validator and resolver. Long term, `props` and multi-tenant verb
@@ -439,6 +445,8 @@ All Nathan, 2026-11-19.
 - Q7. An `acl` or `final` refusal ends the frame, not the tree, and keeps writes already committed at the call.
 - Q8. A shared record commits only at the version the frame first saw; a moved version is `409` `conflict`.
 - Q9. A `default` without `inherit` is refused at construction.
+- A shared read needs a stored object the caller may read, so it never tells a non-reader whether an object exists
+  (Nathan, 2026-11-20; section 8).
 
 ## Tests
 

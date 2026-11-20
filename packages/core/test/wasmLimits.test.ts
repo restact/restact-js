@@ -121,7 +121,7 @@ describe("a stored memory limit outside the header's range", () => {
     it(`${raw} is ${mem} in the frame and in discovery`, async () => {
       const r = limitRig("pool");
       await deployed(r, "", new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 2, 3, 4]));
-      const cur = (await r.innerVerbs.list()).at(0);
+      const cur = (await r.innerVerbs.list()).items.at(0);
       if (!cur) throw new Error("no record");
       const { version, ...bare } = (await r.innerVerbs.get(cur.pattern, cur.name)) as {
         version: string;

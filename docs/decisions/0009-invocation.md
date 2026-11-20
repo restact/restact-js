@@ -30,8 +30,9 @@ trusted.
   wins, even a wildcard over a shallower literal (l.784-787). Within it, the candidates are compared from the left,
   and at the first segment where one has a literal and the other `{id}`, the literal wins (l.776-783). The VerbStore
   key is (pattern, name), so two candidates are never equal and storage order never matters (l.783).
-- The core calls `verbs.list(v)` once, picks the winner from the headers, then `verbs.get(pattern, v)`. A store error
-  is `503` (`unavailable`). A `get` that misses after `list` listed the pattern means a delete raced the call, and is
+- The core reads every page of `verbs.list(v)`, picks the winner from the headers, then `verbs.get(pattern, v)`. A store
+  error is `503` (`unavailable`). A `get` that misses after `list` listed the pattern means a delete raced the call, and
+  is
   answered `404`.
 - Resolution reads no object and ignores policy (l.763-764). A more specific definition the caller may not execute
   is refused `401` or `403` (section 3), never passed over for a less specific one the caller may execute
@@ -128,6 +129,17 @@ trusted.
   (`payload-too-large`) before the run. A URL is also bounded by the platform's request-line limit (16 KiB on Node).
 - Source: a deploy refuses code over 256 KiB, the runner's `MAX_SOURCE_BYTES`, with `413` (`payload-too-large`), so
   a verb the core stored never hits the runner's source cap. `maxObjectBytes` still applies when it is smaller.
+- Syntax: when the runner has `validate`, a deploy of JavaScript parses the source after every `400`, `415`, `501` and
+  `invalid-call-graph` refusal and before the write, and skips it for source over the cap (`413` at the write). With
+  `calls=` the parse runs after the store listing that resolves edge kinds; that listing is not path-specific, so ADR
+  0005's "before any store call" purpose still holds. The runner's `syntax-error` is `422` `invalid-source` (draft
+  l.1905), as restactd answers it, and its detail is the runner's message, which names the line and column where the
+  parser reports one. A `memory-limit` outcome means the source nests deeper than the parser's stack
+  holds (about 500 levels in process and 3000 in a pool worker, a bound that moves with the engine and its JIT tier), so
+  the source has to change: it is `422` `invalid-source` with the fixed detail
+  "the runtime ran out of memory parsing the source". Every other outcome of `validate`, a throw or rejection included,
+  is `503` `unavailable`, with nothing stored and no runner text in the response. A runner without `validate` stores the
+  source unparsed. Nathan, 2026-11-16, #106.
 - Output: no cap beyond the heap, and no `maxOutputBytes`.
 - Compute: the runner's tick cap per invocation, with no `maxComputeUnits` (l.1826-1830). `fuel` stays `501`.
 - `service.defaultCapabilities` is `{ networkAccess: "none", maxDurationSeconds: 2, maxMemoryBytes: 25165824,
@@ -221,8 +233,8 @@ never tagged.
 - Every response whose body is a verb's output carries `X-Content-Type-Options: nosniff` (l.1998) and the
   Content-Security-Policy of l.2001-2002, which the draft makes a MUST under a prefix and a SHOULD otherwise
   (l.2020-2021). A script-capable `produces` other than `text/html` adds `Content-Disposition: attachment`
-  (l.2003-2012). `GET …:v/code` serves client-supplied content and gets the same fields (l.2022-2023). #26 keeps
-  checking that host middleware on Hono and Express leaves them in place.
+  (l.2003-2012). `GET …:v/code` serves client-supplied content and gets the same fields (l.2022-2023). Host
+  middleware that can replace them is in ADR 0004 (consequences).
 - Every answer to a `GET` or `HEAD` on a bare verb path, success or refusal, carries `Cache-Control: private` and
   `Vary` on `Authorization` and the provider's identity fields (l.671-676): a verb's own `404` is otherwise
   cacheable by a shared cache. A success adds `no-cache` and the entity tag, so a client revalidates. An action's

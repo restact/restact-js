@@ -118,6 +118,10 @@ default port) and is not `"null"`; `createCore` throws otherwise. Behind a proxy
 is `http:` while a browser's `Origin` is `https:`, so a browser that sends no `Sec-Fetch-Site` is refused on a
 same-origin write unless the public origin is listed in `origins`.
 
+The application that mounts the core is trusted. Under a base path its pages share the core's origin, so this check
+does not apply to them: script injected into a host page can call the mount with the user's credential. A host that
+serves content it does not control on the same origin gives that content the same reach.
+
 ## Authentication outcomes
 
 The provider is asked once per request and its answer never falls back to the anonymous principal.
@@ -142,7 +146,8 @@ checked the same way, so a config that cannot verify an algorithm it lists fails
 timeout, a network error, a non-200 response or an invalid key set is `503`; an unknown `kid` is `401`. No
 `Authorization` field is the anonymous principal. Any field it cannot verify is a `401`: another scheme, an empty or
 malformed token, a repeated field, a failed signature, an expired token, or an `aud` that contains `restact-delegated`
-(which is also refused as the provider's own `audience`).
+(which is also refused as the provider's own `audience`). To run without an identity provider, the repository
+[README](../../README.md) generates an HS256 key at start and signs its own token.
 
 Identity providers name roles, groups and scopes differently, and `claims` maps them. This accepts a Keycloak token
 (`realm_access.roles`), with scopes from the default `scope` string:
@@ -199,6 +204,26 @@ on the Node pool (`createPool`), or make the verb store read-only.
 `maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
 `maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
 `createCore` throws a `TypeError` unless it is a positive integer.
+
+`maxPathBytes` (default 1024) caps an object path or a verb pattern in UTF-8 bytes, measured without its leading
+slash. The answer depends on the entry point, and none of them reaches a store first:
+
+- A path in the request URL over the cap is `400` (`invalid-input`, detail `path is longer than <n> bytes`, never the
+  path), refused before authentication.
+- On `POST /v1/modules`, an over-long `verb` gets that same answer after authentication, because the route refuses an
+  anonymous caller before it reads any parameter. An over-long `calls` edge is `400` (`invalid-input`) with the
+  list's own detail, `parameter calls must be a list of at most 256 concrete routes`.
+- On a verb route in the request URL, the pattern and the part after the verb (the segments after the verb segment)
+  are each measured against `maxPathBytes`, and the verb name against 256 bytes, all before a second verb is
+  answered `501`. An over-long name is `400` (`invalid-input`, detail `verb name is longer than 256 bytes`).
+- A composed call to a target over the cap is `403` (`not-declared`), even if a stored record declares the edge.
+- `core.invoke` returns `{ ok: false, status: 400, code: "invalid-input" }`.
+- The object import gives its existing malformed-path answer.
+
+The default is restactd's cap, so a path within the cap on one implementation is within it on the other. At the
+default a store sees object keys of at most 1025 bytes and patterns of at most 1024. A verb name is capped at 256
+bytes, fixed; that limit is this implementation's own. `createCore` throws a `TypeError` unless the option is a
+positive integer. A host that raises it past what its store can index gets `503` for the longer keys.
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.
@@ -265,9 +290,14 @@ at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without
 Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
 carries fuel or a memory limit below 24 MiB (`501`). A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid UTF-8 is `400`; source
-over 256 KiB is `413`. Code and policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths
-and in `verb=`. `verb=` is form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x`
-name the same verb on the object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%2B`.
+over 256 KiB is `413`. When the runner has an optional `validate(source)`, a deploy parses the source after the checks
+above and before the write: a syntax error is `422` `invalid-source` whose detail is the runner's message, which names
+the line and column where the parser reports one; a memory-limit outcome is `422` `invalid-source` with the fixed
+detail "the runtime ran out of memory parsing the source"; every other outcome of `validate`, a throw or rejection
+included, is `503` with nothing stored. A runner without `validate` stores source unparsed. Code and
+policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths and in `verb=`. `verb=` is
+form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x` name the same verb on the
+object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%2B`.
 
 A component runs through the driver's `invoke` under the same checks as a script. The core reads its artifact from the
 `artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss it recompiles, and the build
@@ -340,8 +370,9 @@ the core advertises no composition and a verb cannot compose on any store in thi
 way: on the pool a verb composes over a synchronous or an async store, and in process it composes over neither until
 JSPI (#15) and the preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold.
 
-Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose, form-decoded once and split on
-`,`. An entry is a concrete route in the form a composed call names it: a verb name, no empty, `.`, `..` or
+Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose. The raw value is split on `,`
+before each entry is form-decoded once, so a `,` inside a route is written `%2C` and the separator is a raw `,`. An
+entry is a concrete route in the form a composed call names it: a verb name, no empty, `.`, `..` or
 `@`-prefixed segment, no `{` or `}` (the literal `{id}` included) and no `*`. Entries are never decoded again, equal
 entries merge, an empty value declares none, and more than 256 entries, or any bad one, is `400` naming `calls`. The
 deploy stores `callGraph: [{ verb, kind }]` sorted by `verb`, which discovery and `meta` serve. An edge of an action
@@ -530,8 +561,48 @@ response.
 write with atomic conditional checks. A store without atomic conditional writes is read-only: if an `ObjectStore` or
 `VerbStore` declares `atomicConditional: false` and still has write methods, `createCore` logs one warning naming
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
-read-only by intent and gets no warning. The contract suites in `test/contract/` run against any store a host
-supplies.
+read-only by intent and gets no warning.
+
+`memoryStore()` keeps nothing across restarts. [`@restact/store-sql`](../store-sql) is the persistent store, with
+objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1. Durable Object SQL
+([#161](https://github.com/stackumi/restact-js/issues/161)), MySQL
+([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
+([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
+
+`@restact/core/contract` ships one suite per store interface. A host runs them against its own store with its test
+runner's `describe` and `it`. The object and verb suites expect a writable store with atomic conditional writes, so a
+store that is read-only by intent does not run them:
+
+```ts
+import { describe, it } from "node:test";
+import {
+  artifactStoreContract,
+  objectStoreContract,
+  verbStoreContract,
+} from "@restact/core/contract";
+
+objectStoreContract({ describe, it }, "my objects", () => myObjectStore());
+verbStoreContract({ describe, it }, "my verbs", () => myVerbStore());
+artifactStoreContract({ describe, it }, "my artifacts", () => myArtifactStore());
+```
+
+`make` returns a fresh, empty store on each call. This repository runs the suites under `node:test`; vitest has the same
+`describe` and `it` shape. A store may return any `Uint8Array` for an artifact, a Node `Buffer` included. The subpath
+imports `node:assert`, so the runtime must provide it; the main entry does not.
+The race cases prove atomicity only when the store's calls can interleave. A store with real concurrency must run
+them against a real server or over several connections, because a single in-process connection serializes the calls
+and passes them whether or not the store is atomic.
+The paging cases walk as few as 2 rows. A store that pages must be built in `make` with a page size of 1, or a case
+whose rows fit in one page passes without ever sending a cursor.
+A store without `children` passes the `children` cases without running them: `TestApi` has no skip, so they are
+reported as passed.
+
+`VerbStore.list(verb?, cursor?)` returns a page, `{ items, next? }`, and the core reads every page. A store may return
+everything in one page, as `memoryStore` does. `next` is set while more remain, and a page is never empty while it is.
+Every header present for the whole walk appears exactly once across the pages, in an order stable across pages. A
+cursor is opaque: it is passed back unchanged and only with the `verb` it came from. It names a position by key, never
+an offset, so a header deleted or created between page reads cannot make the walk skip or repeat another. A database
+store should serve `list(name)` from an index on the verb name.
 
 `getAccess` is optional. A store without it makes a non-reader's refusal read the whole object, so the refusal takes
 longer the larger the stored object. That timing signal is a known limit; a store that can read owner and policy

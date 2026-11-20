@@ -7,23 +7,45 @@ import { createCore, memoryStore } from "@restact/core";
 import { bearerProvider } from "@restact/core/bearer";
 import { createPool } from "@restact/runner/node";
 import { restact } from "@restact/hono";
+import { SignJWT } from "jose";
+
+// A fresh key on every start, so a printed token stops working when the process ends.
+const key = crypto.getRandomValues(new Uint8Array(32));
 
 const core = createCore({
   basePath: "/restact",
   runner: createPool({ size: 2 }),
   ...memoryStore(), // objects, verbs and artifacts, in memory
   etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
-  principal: bearerProvider({
-    issuer: "https://issuer.example",
-    audience: "restact",
-    algorithms: ["ES256"],
-    jwksUrl: new URL("https://issuer.example/jwks.json"),
-  }),
+  principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
 });
 
 const app = new Hono();
 app.all("/restact/*", restact(core));
-serve({ fetch: app.fetch, port: 8787 }); // GET http://localhost:8787/restact/.well-known/restact
+serve({ fetch: app.fetch, port: 8787 });
+
+const token = await new SignJWT()
+  .setProtectedHeader({ alg: "HS256" })
+  .setIssuer("local")
+  .setAudience("restact")
+  .setSubject("dev-user")
+  .setExpirationTime("1h")
+  .sign(key);
+console.log(
+  `curl -H 'Authorization: Bearer ${token}' http://localhost:8787/restact/.well-known/restact`,
+);
+```
+
+The example signs its own token with [`jose`](https://github.com/panva/jose), so it runs without an identity
+provider. In production, give `bearerProvider` your issuer and its key set instead of a key, and drop the signing:
+
+```ts
+bearerProvider({
+  issuer: "https://issuer.example",
+  audience: "restact",
+  algorithms: ["ES256"],
+  jwksUrl: new URL("https://issuer.example/jwks.json"),
+});
 ```
 
 The [REST:ACT](https://github.com/stackumi/restact) core profile in TypeScript, as npm packages. None is on npm yet,
@@ -35,17 +57,22 @@ so the example runs from a checkout of this repository.
   invocation and composition.
 - [`@restact/hono`](packages/hono) mounts a core in a Hono app and runs the conformance job.
 - [`@restact/express`](packages/express) mounts a core in an Express 4 or 5 app on Node.
+- [`@restact/store-sql`](packages/store-sql) keeps objects, verbs and artifacts in SQL, on SQLite, Postgres or
+  Cloudflare D1. Durable Object SQL ([#161](https://github.com/stackumi/restact-js/issues/161)), MySQL
+  ([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
+  ([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
 
 ## Status
 
 Private and pre-release. Nothing is published on npm, and the packages have no stable public API yet.
 
-What exists: the runner (Node in process and pool; Deno, Bun and workerd in process, each with a smoke test), the
-core on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), with
-HTTP verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, uploaded WebAssembly components when the runner
-has `wasmVerbs` and `createCore` gets an `artifacts` store (deployed and invoked, never as HTTP verbs), the Hono and
-Express adapters, and `pnpm conformance`, which runs restactd's `restact-conformance --profile core` against the
-core in CI. The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
+What exists: the runner (Node in process and pool; Deno, Bun and workerd in process, each with a smoke test), the core
+on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), with HTTP
+verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, uploaded WebAssembly components when the runner has
+`wasmVerbs` and `createCore` gets an `artifacts` store (deployed and invoked, never as HTTP verbs), the Hono and
+Express adapters, `@restact/store-sql` (objects, verbs and artifacts in SQLite, Postgres and Cloudflare D1), and
+`pnpm conformance`, which runs restactd's `restact-conformance --profile core` against the core in CI. The
+expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
 
 Preemption: a runner in process cannot interrupt a verb that never calls an import, and `createCore` logs a warning
 when the verb store is writable and the runner does not preempt. Run untrusted verbs on the Node pool.
@@ -55,10 +82,10 @@ What is not there yet:
 - Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
   is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
   see [ADR 0010](docs/decisions/0010-composition.md).
-- Object imports beyond reads and writes of one property: `shape`, `shapeAt`, `query`, `getBytes` and `getBytesAt` are
-  not supplied, no `object-*` token is advertised, and an HTTP verb cannot write objects. In process, the imports that
-  read and write need a `sync` store. See [ADR 0013](docs/decisions/0013-object-imports.md).
-- Serving behind a proxy that strips the base path (#37) and discovery and links under a base path per the spec (#26).
+- The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132), and an HTTP verb cannot write
+  objects (#130). In process, the object imports need a `sync` store, and `shape`, `shapeAt` and the `object-*` tokens a
+  `sync` verb store as well. See [ADR 0013](docs/decisions/0013-object-imports.md).
+- Serving behind a proxy that strips the base path (#37).
 
 Design records are in [docs/decisions](docs/decisions/README.md).
 

@@ -1,0 +1,43 @@
+{
+  "name": "@restact/store-sql",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc -p ../core/tsconfig.build.json && node --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@restact/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@restact/core": "workspace:*",
+    "@types/pg": "^8.23.1",
+    "miniflare": "4.20260730.0",
+    "pg": "^8.23.1"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./sqlite": {
+      "types": "./dist/sqlite.d.ts",
+      "default": "./dist/sqlite.js"
+    },
+    "./d1": {
+      "types": "./dist/d1.d.ts",
+      "default": "./dist/d1.js"
+    },
+    "./postgres": {
+      "types": "./dist/postgres.d.ts",
+      "default": "./dist/postgres.js"
+    }
+  }
+}

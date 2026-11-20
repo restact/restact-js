@@ -35,6 +35,7 @@ import type {
   VerbLogEntry,
   VerbRecord,
 } from "./types.ts";
+import { allHeaders } from "./verbList.ts";
 import { MAX_FUEL, MAX_MEMORY, MIN_MEMORY, replaced, WASM } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
@@ -174,7 +175,7 @@ export async function resolve(
 ): Promise<VerbRecord | undefined | Response> {
   let heads: VerbHeader[];
   try {
-    heads = await ctx.verbs.list(name);
+    heads = await allHeaders(ctx.verbs, name);
   } catch {
     return unavailable();
   }
@@ -229,7 +230,7 @@ function composeImport(
   const check = (target: unknown) => {
     if (composeWithheld(rec)) throw refuse(403, "forbidden", "the verb is not granted compose");
     // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
-    const t = typeof target === "string" ? concreteRoute(target) : undefined;
+    const t = typeof target === "string" ? concreteRoute(target, ctx.maxPathBytes) : undefined;
     const key = t && routeKey(t);
     const kind = key && edgesOf().get(key);
     if (!t || !key || !kind) {

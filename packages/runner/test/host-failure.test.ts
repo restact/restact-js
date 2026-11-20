@@ -153,3 +153,42 @@ for (const [name, value] of [
     assert.equal(e.minted, true);
   });
 }
+
+// #148: a throwing sink ends the call (HostAbort), so later log lines never reach it.
+test("after a throwing onLog, later log lines are dropped", async () => {
+  const lines: string[] = [];
+  const r = await makeRunner({
+    onLog: (e) => {
+      lines.push(e.line);
+      throw new Error(SECRET);
+    },
+  });
+  const e = fail(
+    await r.invoke(verb("log('a'); log('b'); return 'done'"), bytes(""), { deadlineMs: D }),
+  );
+  assert.equal(e.code, "host-error");
+  assert.equal(lines.length, 1, `later lines reached the sink: ${lines}`);
+});
+
+test("after an import's host failure that the verb catches, later log lines are dropped", async () => {
+  const lines: string[] = [];
+  const r = await makeRunner({ onLog: (e) => void lines.push(e.line) });
+  const e = fail(
+    await r.invoke(
+      verb("try { obj.set('k', 'v') } catch (e) {} log('after'); return 'done'"),
+      bytes(""),
+      {
+        deadlineMs: D,
+        imports: {
+          object: {
+            set: () => {
+              throw new Error(SECRET);
+            },
+          },
+        },
+      },
+    ),
+  );
+  assert.equal(e.code, "host-error");
+  assert.deepEqual(lines, []);
+});

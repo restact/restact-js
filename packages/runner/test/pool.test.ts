@@ -669,3 +669,25 @@ test("pool: host.log escapes DEL, C1 controls and U+2028/U+2029", async () => {
   });
   assert.equal(seen[0]?.line, '"\\u007f\\u009b\\u2028\\u2029"');
 });
+
+// #148: after the sink fails, later log lines of the same call never reach it.
+test("pool: after a throwing onLog, later log lines are dropped", async () => {
+  const lines: string[] = [];
+  await withPool(
+    {
+      onLog: (e) => {
+        lines.push(e.line);
+        throw new Error("sink bug");
+      },
+    },
+    async (p) => {
+      const e = fail(
+        await p.invoke(verb("console.log('a'); console.log('b'); return 'done'"), bytes(""), {
+          deadlineMs: D,
+        }),
+      );
+      assert.equal(e.code, "host-error");
+      assert.equal(lines.length, 1, `later lines reached the sink: ${lines}`);
+    },
+  );
+});

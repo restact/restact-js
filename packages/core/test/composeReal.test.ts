@@ -170,7 +170,7 @@ describe("in process", () => {
         )
       ).json()) as { service: { features: string[] } };
       assert.ok(!doc.service.features.includes("composition"));
-      assert.deepEqual(await r.innerVerbs.list(), []);
+      assert.deepEqual((await r.innerVerbs.list()).items, []);
     } finally {
       await runner.close();
     }

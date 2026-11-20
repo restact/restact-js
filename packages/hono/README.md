@@ -25,28 +25,37 @@ app.all("/restact/*", restact(core));
 ```
 
 On Cloudflare Workers there is no `process.env` without `nodejs_compat`. Secrets arrive as bindings on `c.env`, which
-exist only inside a request, so build the core on the first request and keep it for the life of the isolate. Set the
-key with `wrangler secret put ETAG_KEY`. A Worker also needs a store that outlives an isolate; `memoryStore` does not.
-A Worker runs the runner in process, which cannot preempt a verb, so `createCore` logs a warning when the verb store
-is writable. Make the verb store read-only there; untrusted verbs belong on the Node pool.
+exist only inside a request, so build the core on the first request and keep it for the life of the isolate. Set the key
+with `wrangler secret put ETAG_KEY`. A Worker also needs a store that outlives an isolate; `memoryStore` does not. Use
+[`@restact/store-sql/d1`](../store-sql/README.md#cloudflare-d1) with a D1 binding, as below. A Worker runs the runner in
+process (the example's `runner` is the in-process one from the [runner README](../runner/README.md#any-runtime)), which
+cannot preempt a verb, so `createCore` logs a warning when the verb store is writable. Make the verb store read-only
+there; untrusted verbs belong on the Node pool.
 
 ```ts
-type Env = { Bindings: { ETAG_KEY: string } };
+import { d1Store, type D1Like } from "@restact/store-sql/d1";
+
+type Env = { Bindings: { ETAG_KEY: string; DB: D1Like } };
 const app = new Hono<Env>();
 let handler: ReturnType<typeof restact> | undefined;
 
 app.all("/restact/*", (c) => {
-  handler ??= restact(
-    createCore({
-      basePath: "/restact",
-      runner,
-      objects,
-      verbs,
-      artifacts,
-      principal,
-      etagKey: c.env.ETAG_KEY,
-    }),
-  );
+  if (!handler) {
+    // Run the `d1Schema()` statements as a migration before the first request.
+    const { objects, verbs, artifacts } = d1Store(c.env.DB);
+    handler = restact(
+      createCore({
+        basePath: "/restact",
+        runner,
+        objects,
+        // Read-only by intent: no write methods, so this Worker cannot deploy verbs and logs no warning.
+        verbs: { atomicConditional: false, list: verbs.list, get: verbs.get },
+        artifacts,
+        principal,
+        etagKey: c.env.ETAG_KEY,
+      }),
+    );
+  }
   return handler(c);
 });
 ```
@@ -55,6 +64,20 @@ app.all("/restact/*", (c) => {
 
 Mount the handler at the core's `basePath`, with ``app.all(`${basePath}/*`, handler)``. The core removes the base path
 itself and answers `404` for a path outside it, so a handler mounted at `*` is safe but answers every path.
+
+A verb's output and `GET …:verb/code` carry the core's Content-Security-Policy, which stops that content running
+script on your origin. Hono runs a middleware's code after `await next()` once the handler has answered, and by default
+`secureHeaders` replaces a header the response already has. One with a `contentSecurityPolicy` whose path covers the
+mount (no path, `"*"`, the base path, or a parent app's `use` before `app.route`) replaces the core's policy (checked on
+hono 4.13.16, 4.13.18 and 4.13.19). Register header middleware on your own paths, which works on every version:
+
+```ts
+app.use("/app/*", secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'self'"] } }));
+app.all("/restact/*", restact(core));
+```
+
+From hono 4.13.19, `secureHeaders({ overwrite: false, … })` keeps a header the response already has, so it can cover
+the mount too (honojs/hono#5634). Earlier versions ignore the option and still replace the core's policy.
 
 ## Host and target
 

@@ -1,11 +1,50 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { memoryStore } from "../src/index.ts";
-import { objectStoreContract } from "./contract/objectStore.ts";
-import { verbStoreContract } from "./contract/verbStore.ts";
+import {
+  artifactStoreContract,
+  objectStoreContract,
+  verbStoreContract,
+} from "../src/contract/index.ts";
+import { memoryStore, type ObjectStore } from "../src/index.ts";
 
-objectStoreContract("memoryStore().objects", () => memoryStore().objects);
-verbStoreContract("memoryStore().verbs", () => memoryStore().verbs);
+objectStoreContract({ describe, it }, "memoryStore().objects", () => memoryStore().objects);
+// memoryStore answers one page; this re-pages children one key at a time, as a database store does, so the paging
+// cases really send cursors. `offset` makes a probe store that pages by position instead of by key.
+function pagedObjects(inner: ObjectStore, offset = false): ObjectStore {
+  return {
+    ...inner,
+    children: async (path, cursor) => {
+      const all = [...((await inner.children?.(path))?.items ?? [])].sort();
+      const rest = offset
+        ? all.slice(cursor === undefined ? 0 : Number(cursor))
+        : all.filter((k) => cursor === undefined || k > cursor);
+      const items = rest.slice(0, 1);
+      const last = items[0];
+      return rest.length > 1 && last
+        ? { items, next: offset ? String(Number(cursor ?? 0) + 1) : last }
+        : { items };
+    },
+  };
+}
+objectStoreContract({ describe, it }, "memoryStore().objects re-paged", () =>
+  pagedObjects(memoryStore().objects),
+);
+
+describe("the object suite rejects a store that pages children by offset", () => {
+  it("fails the key-paging case for it", async () => {
+    const cases = new Map<string, () => unknown>();
+    objectStoreContract(
+      { describe: (_n, fn) => fn(), it: (n, fn) => cases.set(n, fn as () => unknown) },
+      "offset",
+      () => pagedObjects(memoryStore().objects, true),
+    );
+    const c = [...cases].find(([n]) => n.startsWith("children pages by key"));
+    assert.ok(c, "the suite has the key-paging case");
+    await assert.rejects(async () => c[1]());
+  });
+});
+verbStoreContract({ describe, it }, "memoryStore().verbs", () => memoryStore().verbs);
+artifactStoreContract({ describe, it }, "memoryStore().artifacts", () => memoryStore().artifacts);
 
 describe("memoryStore()", () => {
   it("is writable with atomic conditional writes, so the core serves writes on it", () => {
@@ -42,24 +81,5 @@ describe("memoryStore()", () => {
     const b = memoryStore();
     await a.objects.putObject?.("/a", { owner: "a", members: {} }, null);
     assert.equal(await b.objects.getObject("/a"), undefined);
-  });
-
-  it("round-trips artifacts and answers undefined for a miss", async () => {
-    const { artifacts } = memoryStore();
-    assert.equal(await artifacts.get("k"), undefined);
-    await artifacts.put("k", new Uint8Array([1, 2, 3]));
-    assert.deepEqual(await artifacts.get("k"), new Uint8Array([1, 2, 3]));
-  });
-
-  it("artifacts are copied both ways, including from a Node Buffer", async () => {
-    const { artifacts } = memoryStore();
-    // Buffer.slice is a view, not a copy, so a Buffer is the input that exposes aliasing.
-    const input = Buffer.from([1, 2, 3]);
-    await artifacts.put("k", input);
-    input[0] = 9;
-    const out = await artifacts.get("k");
-    assert.deepEqual([...(out ?? [])], [1, 2, 3], "mutating the input after put");
-    if (out) out[1] = 9;
-    assert.deepEqual([...((await artifacts.get("k")) ?? [])], [1, 2, 3], "mutating a result");
   });
 });

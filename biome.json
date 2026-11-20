@@ -7,7 +7,8 @@
       "!**/gen",
       "!packages/runner/vendor/wasm-runner",
       "!pnpm-lock.yaml",
-      "!.claude"
+      "!.claude",
+      "!.superpowers"
     ]
   },
   "formatter": {

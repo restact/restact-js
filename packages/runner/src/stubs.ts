@@ -99,6 +99,13 @@ export function createWasiStubs(
   let pending = "";
   let pendingBytes = 0;
   let discarding = false;
+  // Clears the partial line before it is emitted: a sink that throws must not see its start again at end().
+  const take = (rest = "") => {
+    const line = pending + rest;
+    pending = "";
+    pendingBytes = 0;
+    return line;
+  };
   const decoder = new TextDecoder();
   // host.log and stderr share one budget per instance, so a verb cannot log past it by choosing a channel.
   const emit = (text: string, cut = false, level?: string) => {
@@ -124,16 +131,12 @@ export function createWasiStubs(
         pending += text;
         pendingBytes += utf8.encode(text).length;
         if (pendingBytes > MAX_LINE_BYTES) {
-          emit(pending, true);
-          pending = "";
-          pendingBytes = 0;
           discarding = true;
+          emit(take(), true);
         }
         return;
       } else {
-        emit(pending + text.slice(0, nl));
-        pending = "";
-        pendingBytes = 0;
+        emit(take(text.slice(0, nl)));
       }
       text = text.slice(nl + 1);
     }
@@ -163,10 +166,9 @@ export function createWasiStubs(
   // writes), so a trailing partial line and an incomplete multibyte tail are emitted here, once.
   const end = () => {
     if (lines < MAX_LINES) feed(decoder.decode());
-    if (pending && !discarding) emit(pending);
-    pending = "";
-    pendingBytes = 0;
+    const line = take(); // empty while discarding: feed stores nothing then
     discarding = false;
+    if (line) emit(line);
   };
 
   const imports = {

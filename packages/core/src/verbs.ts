@@ -41,6 +41,7 @@ import type {
   VerbStore,
   WasmVerbs,
 } from "./types.ts";
+import { allHeaders } from "./verbList.ts";
 import {
   HEAP,
   MAX_FUEL,
@@ -86,6 +87,19 @@ const PARAMS = new Set([
 ]);
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
 const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
+
+// Form-decoding as URLSearchParams does it, so one entry decodes exactly as a whole parameter would.
+const formDecode = (raw: string) => new URLSearchParams(`x=${raw}`).get("x") as string;
+
+// A parameter's value still percent-encoded; the caller has refused a repeated name already.
+function rawParam(url: string, name: string): string | undefined {
+  for (const pair of new URL(url).search.slice(1).split("&")) {
+    const eq = pair.indexOf("=");
+    const key = eq < 0 ? pair : pair.slice(0, eq);
+    if (formDecode(key) === name) return eq < 0 ? "" : pair.slice(eq + 1);
+  }
+  return undefined;
+}
 const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "text/event-stream"];
 const MAX_HTTP_LIST = 16;
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
@@ -193,7 +207,7 @@ const policyOf = (h: Head) => ({
 export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[] | Response> {
   let all: VerbHeader[];
   try {
-    all = await ctx.verbs.list();
+    all = await allHeaders(ctx.verbs);
   } catch {
     return unavailable();
   }
@@ -202,7 +216,8 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
 
-// Script source gets no syntax check; a component is validated by the wasm driver before anything is stored.
+// Script source is syntax-checked by `checkSource` once the other refusals are decided; a component is validated by
+// the wasm driver before anything is stored.
 function languageOf(ctx: VerbsCtx, contentType: string | null): Response | string {
   const t = essence(contentType ?? "");
   // Without a driver to validate it, a component is never accepted unchecked.
@@ -216,6 +231,35 @@ function languageOf(ctx: VerbsCtx, contentType: string | null): Response | strin
     return utf8Only(contentType) ? "text/javascript" : problem(415, "invalid-input");
   }
   return problem(415, "unsupported-language");
+}
+
+// A runner that can parse refuses bad source before the write. A memory-limit outcome is the source nesting past the
+// parser's stack, which only the deployer can fix, so it is a 422 too. Every other failure, and a throw, fail closed
+// with nothing stored and no runner text.
+async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Response | undefined> {
+  const validate = ctx.runner.validate;
+  if (!validate || code === null) return undefined;
+  // The caller has refused non-UTF-8 already, so this decode succeeds.
+  const source = utf8(code) as string;
+  try {
+    const r = await validate.call(ctx.runner, source);
+    if (r.ok) return undefined;
+    if (r.error.code === "syntax-error") {
+      // Bounded, as every other detail is; the runner's message names a position near its start.
+      return problem(422, "invalid-source", {}, { detail: String(r.error.message).slice(0, 1024) });
+    }
+    if (r.error.code === "memory-limit") {
+      return problem(
+        422,
+        "invalid-source",
+        {},
+        { detail: "the runtime ran out of memory parsing the source" },
+      );
+    }
+  } catch {
+    // falls through to the closed refusal
+  }
+  return unavailable();
 }
 
 const allowedMethods = (ctx: VerbsCtx, methods: readonly string[]) => [
@@ -386,7 +430,8 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     if (seen.has(k)) return bad(k, `parameter ${k} is repeated`);
     seen.add(k);
   }
-  const route = parseRoute(q.get("verb") ?? "");
+  const route = parseRoute(q.get("verb") ?? "", ctx.maxPathBytes);
+  if (route && "tooLong" in route) return bad("verb", route.tooLong);
   if (!route) return bad("verb", "parameter verb is missing or is not a route this server accepts");
   const kind = q.get("kind") ?? "action";
   if (kind !== "action" && kind !== "function")
@@ -453,12 +498,13 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       ...(object === "deny" ? { object } : {}),
     };
   }
-  // Entries are form-decoded once already and never decoded again (draft l.539-540); an empty value declares none.
-  const rawCalls = q.get("calls");
-  const entries = rawCalls ? rawCalls.split(",") : [];
+  // The raw value is split on `,` before each entry is form-decoded once, so `%2C` stays inside a route
+  // (§deployment, "The `calls` parameter"); an empty value declares none.
+  const rawCalls = rawParam(req.url, "calls");
+  const entries = rawCalls ? rawCalls.split(",").map(formDecode) : [];
   const edges = new Map<string, { pattern: string; name: string }>();
   for (const e of entries) {
-    const r = e.includes("*") ? undefined : concreteRoute(e);
+    const r = e.includes("*") ? undefined : concreteRoute(e, ctx.maxPathBytes);
     if (!r || entries.length > MAX_CALLS) {
       return bad("calls", "parameter calls must be a list of at most 256 concrete routes");
     }
@@ -514,7 +560,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
     let stored: VerbHeader[];
     try {
-      stored = await ctx.verbs.list();
+      stored = await allHeaders(ctx.verbs);
     } catch {
       return unavailable();
     }
@@ -539,6 +585,10 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       });
     }
     decl.callGraph = graph;
+  }
+  if (!built) {
+    const refused = await checkSource(ctx, code);
+    if (refused) return refused;
   }
   return register(ctx, route.pattern, route.name, (cur) => {
     let policy: ObjectPolicy | undefined;
@@ -601,8 +651,9 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
   if (!allowed.includes(m)) return problem(405, "method-not-allowed", { allow });
   // The route grammar's 400 comes before authentication's 401 (§grammar).
-  if (prop === "code" && m === "PUT" && !parseRoute(routeKey(r))) {
-    return problem(400, "invalid-input");
+  if (prop === "code" && m === "PUT") {
+    const g = parseRoute(routeKey(r), ctx.maxPathBytes);
+    if (!g || "tooLong" in g) return problem(400, "invalid-input");
   }
   if (m === "GET" || m === "HEAD") return read(ctx, p, r, prop);
   const anon = refuseAnon(ctx, p);
@@ -632,6 +683,9 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
       const v = await validated(ctx, code);
       if (v instanceof Response) return v;
       built = v;
+    } else {
+      const refused = await checkSource(ctx, code);
+      if (refused) return refused;
     }
     return register(ctx, r.pattern, r.name, (cur) => {
       if (cur) {

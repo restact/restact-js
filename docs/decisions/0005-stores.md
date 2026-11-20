@@ -52,7 +52,8 @@ type Stored = Access & { members: Record<string, Json> };
 interface VerbStore {
   readonly sync?: true;
   readonly atomicConditional: boolean; // as on ObjectStore
-  list(verb?: string): MaybePromise<VerbHeader[]>; // pattern, name, declarations, owner, policy, version
+  // headers: pattern, name, declarations, owner, policy, version
+  list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>;
   get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
   put?(
     rec: Omit<VerbRecord, "version">,
@@ -89,16 +90,33 @@ Objects:
   answers `204`; the store sees one `putObject`. Because the body is the whole new object otherwise, the size check
   and the `ETag` a `PUT` response carries are computed from the body and need no further read.
 - `children` and `query` are in the interface so that stores written now fit the Objects draft's listing and
-  query. The core does not call them until it serves those features.
+  query. The core calls `children` for `shape` and `shapeAt` (ADR 0014). It does not call `query` until it serves
+  the Objects draft's query.
 - `owner` and `policy` are stored beside `members`, never inside them.
 - Stores are trusted host code. They make no authorization decision and never see a path the grammar refuses.
+
+Path length (Nathan, 2026-11-17): the core refuses an object path or a verb pattern longer than `maxPathBytes` UTF-8
+bytes, default 1024. None of the refusals reaches a store first. A path in the request URL is `400`
+(`invalid-input`, detail `path is longer than <n> bytes`), refused before authentication. On `POST /v1/modules` an
+over-long `verb` gets that answer after authentication, because the route refuses an anonymous caller before it reads
+any parameter; an over-long `calls` edge is `400` (`invalid-input`) with the list's own detail. On a verb route in the
+request URL, the pattern and the part after the verb are each measured against `maxPathBytes` and the name against 256
+bytes, all before a second verb is answered `501`; an over-long name is `400` (`invalid-input`, detail `verb name is
+longer than 256 bytes`). A composed call to a target over the cap is `403` (`not-declared`), even if a stored record
+declares the edge. `core.invoke` returns `400` (`invalid-input`), and the object import gives its existing
+malformed-path answer. The default is restactd's
+`MAX_OBJECT_PATH_BYTES`, so a path within the cap on one implementation is within it on the other. The cap is on the
+path without its leading slash, so at the default a store sees object keys of at most 1025 bytes (`/` plus 1024) and
+patterns of at most 1024. A verb name is capped at 256 bytes, fixed and not an option (restactd has no such cap),
+because a verb's index entry holds its name and pattern together. A host that raises `maxPathBytes` past what its
+store can index gets a store failure (`503`) for the longer keys.
 
 A write or delete on an object runs in this order (§non-reader):
 
 1. Every refusal that does not depend on what is stored, before any store call: the path grammar (§grammar:
    no segment that begins with `@`, no `.` or `..` segment, and a path a verb names is never
-   percent-decoded), a malformed body or a member no client may write, a read-only store's `405`, and an
-   anonymous caller's `401` on a server with authentication configured (ADR 0006).
+   percent-decoded), the path length cap (above), a malformed body or a member no client may write, a read-only
+   store's `405`, and an anonymous caller's `401` on a server with authentication configured (ADR 0006).
 2. One read of the owner, the policy and the version: `getAccess` when the store has it, else `getObject`. A
    store failure here is `503` (`unavailable`), as ADR 0006 settles for every error in policy evaluation: never
    allow, and never the non-reader answer.
@@ -146,12 +164,21 @@ The verb registry:
   discovery per caller (§discovery "Per-caller listing"). It is never mounted: resolution compares every
   definition on the ancestor chain, which mounts would split, and the replacement rule (§deployment
   "Replacement", §security "Verb seizure") needs one place where a registration is authorized.
+- `list` returns a `Page`, as `children` does, and the core reads every page. A cursor is opaque: it is passed back
+  unchanged and only with the `verb` argument it came from. A store may return everything in one page, as
+  `memoryStore` does. `next` is set while more remain, and a page is never empty while it is. Every header present
+  for the whole walk appears exactly once across the pages, in an order stable across pages, and a cursor names a
+  position by key, never an offset. An offset cursor drops a header when an earlier one is deleted between page
+  reads, and a dropped header can let resolution pick a less specific verb, which the draft forbids
+  (§resolution: resolution must not depend on the order definitions were stored). A database store
+  serves `list(name)` from an index on the verb name, so resolution reads only the headers of one name.
+  Discovery reads every header because the per-caller filter needs each header's policy (Nathan, 2026-11-17).
 - A registration is a write to the definition at one path pattern and verb name, through `POST /v1/modules`,
   `PUT …:verb/code`, `PUT …:verb/policy` or `DELETE …:verb/code`, and it runs the same five steps as an
   object write:
   1. Every refusal that does not depend on what is stored, before any store call: the route and name
-     grammar, malformed declarations or code, a parameter the core does not support, a read-only
-     VerbStore's `405`, and an anonymous caller's `401` (ADR 0006).
+     grammar, the path and name length caps (above), malformed declarations or code, a parameter the core does not
+     support, a read-only VerbStore's `405`, and an anonymous caller's `401` (ADR 0006).
   2. One `get` of the definition there, for its owner, policy and version. A store failure is `503`. The object
      at the verb's path is not read: under `implicit` binding a verb does not depend on it (draft l.322-327, l.1944), so
      the non-reader rule for verbs the server ties to an object (l.866) does not apply, and a refused caller
@@ -268,6 +295,8 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 
 - One store for objects and verbs: a mount, such as a Medusa product table, would have to hold verb records,
   and resolution needs every definition on the ancestor chain in one place.
+- A `resolve(path, name)` method on `VerbStore` in place of `list(name)`: `list(name)` on an index is already one
+  query, so a second method would add a code path to every store without saving a read (Nathan, 2026-11-17).
 - Async-only stores: no in-process composition on any store until JSPI.
 - Sync-only stores: rules out KV, D1 and SQL databases even on the HTTP path, where awaiting costs nothing.
 - An unkeyed hash of the members, owner and policy: a reader could confirm a guessed owner or policy offline by
@@ -299,10 +328,19 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 
 ## Consequences
 
-- Store contract suites (`test/contract/objectStore.ts`, `test/contract/verbStore.ts`: the compare-and-swap
-  race on a create and on a replacement, create-only, the version-tied write and registration, `getAccess`
-  agreeing with `getObject`, read-only refusals, a store without atomic conditional writes answered `405`)
-  take a factory, so #6's store runs the same files.
+- Store contract suites (Nathan, 2026-11-17) ship as `@restact/core/contract`, source `packages/core/src/contract/`.
+  `objectStoreContract`, `verbStoreContract` and `artifactStoreContract` each take `(t, name, make)`, where `t` is
+  `{ describe, it }` from the host's test runner and `make` returns a fresh, empty store. They cover the
+  compare-and-swap race on a create and on a replacement, create-only, the version-tied write and registration,
+  `getAccess` agreeing with `getObject`, paging order, exact keys, and the byte round trip of an artifact. The
+  object and verb suites expect a writable store with atomic conditional writes. The core's refusals of a
+  read-only store, including the `405`, are tested in `packages/core/test`, not in the suites. The subpath imports
+  `node:assert/strict`; the main entry imports no `node:` module. #6's store runs the same suites.
+- Every store keeps keys that differ only in case, a trailing space, `%`, `_` or `'` as distinct keys (Nathan,
+  2026-11-17). Keys or owners holding U+0000 or an ill-formed code unit may be refused by throwing, and otherwise
+  stay distinct too. The suites assert this.
+- `allHeaders` throws when a `VerbStore.list` page has `next` and no items, or returns a cursor it already sent, so a
+  store whose cursors loop fails the request instead of looping (Nathan, 2026-11-17).
 - A write costs one read before it, two when the store has `getAccess` and the request has a precondition.
 - A store without compare-and-swap, such as Workers KV, is read-only to the core. D1, Durable Object storage
   and SQL databases have one (a conditional `UPDATE` on the version). The README states both.
@@ -320,5 +358,6 @@ Revisit when:
 
 - JSPI lands (#15): in-process composition, over sync or async stores alike. The pool already composes over any
   store (ADR 0010).
-- The core serves the Objects draft's listing or query: `children` and `query` get callers.
+- The core serves the Objects draft's listing or query: `query` gets a caller, and the listing reads `children` as
+  `shape` does.
 - #6 builds the composite store.

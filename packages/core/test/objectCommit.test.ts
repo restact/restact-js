@@ -138,6 +138,20 @@ describe("the commit decides again on a fresh read (section 7)", () => {
     assert.deepEqual(await members(r), { n: 1 });
   });
 
+  it("a final property another invocation set during the verb fails the commit 409 property-final (ADR 0017 section 9)", async () => {
+    const r = objectRig({ dataProperties: [{ pattern: "a/b", name: "id", final: true }] });
+    await seed(r.inner, "/a/b", { owner: "alice", members: { n: 1 } });
+    r.use(async (o) => {
+      await o.set?.("id", text("mine")); // unset at the call
+      await rewrite(r.inner, "/a/b", { members: { n: 1, id: "theirs" } });
+      return "done";
+    });
+    await put(r, "a/b:v");
+    const res = await r.call("POST", "/a/b:v", { as: "alice", body: "x" });
+    await verbProblem(res, 409, "property-final");
+    assert.deepEqual(await members(r), { n: 1, id: "theirs" }, "the winner's value stays");
+  });
+
   it("a policy change that takes read as well answers 404 not-found", async () => {
     const r = objectRig();
     await seed(r.inner, "/a/b", { owner: "carol", policy: OPEN, members: { n: 1 } });
@@ -450,6 +464,36 @@ function writes(name: string, mk: () => Pool | Runner, spin: string, pool: boole
       assert.deepEqual(await members(r, "/x/shown"), { n: 1 });
     });
 
+    // ADR 0017 section 9: a refusal under a property acl or `final` ends the frame although the guest catches it.
+    for (const [what, decl, setup, src, status, code] of [
+      [
+        "an acl",
+        { pattern: "a/b", name: "s", acl: { read: ["public"], write: ["sub:alice"] } },
+        { n: 1 },
+        "obj.set('n', 2); try { obj.set('s', 'x'); } catch (e) { return 'caught'; } return 'wrote';",
+        403,
+        "forbidden",
+      ],
+      [
+        "final",
+        { pattern: "a/b", name: "id", final: true, acl: { write: ["public"] } },
+        { n: 1, id: "1" },
+        "obj.set('n', 2); try { obj.set('id', 'x'); } catch (e) { return 'caught'; } return 'wrote';",
+        409,
+        "property-final",
+      ],
+    ] as const) {
+      it(`${what} refusal the guest catches still answers ${status} ${code}, drops the buffer, and the host answers`, async () => {
+        const r = rig({ runner: mk() as never, dataProperties: [decl] });
+        await seed(r.inner, "/a/b", { owner: "carol", policy: OPEN, members: setup });
+        await put(r, "a/b:v", { src: verb(src) });
+        await put(r, "ok:v", { src: verb("return 'up'") });
+        await verbProblem(await r.call("POST", "/a/b:v", { as: "bob", body: "x" }), status, code);
+        assert.deepEqual(await members(r), setup);
+        assert.equal((await run(r, "ok:v")).out, "up");
+      });
+    }
+
     it("a function's frame: a write is a catchable forbidden-side-effect and reads work", async () => {
       const r = R();
       await seed(r.inner, "/a/b", { members: { n: 1 } });
@@ -515,6 +559,24 @@ describe("object writes on the Node pool", () => {
   });
   after(() => p.close());
   writes("the pool", () => p, "while (true) {}", true);
+
+  it("two concurrent first writes of a final member: one wins, the other is 409 property-final (ADR 0017 section 9)", async () => {
+    // Whether the loser fails at its call or at its commit, the outcome is the same; the delay makes the commit race likely.
+    const r = rig({
+      runner: p as never,
+      objects: delayedPut,
+      dataProperties: [{ pattern: "a/b", name: "id", final: true, acl: { write: ["public"] } }],
+    });
+    await seed(r.inner, "/a/b", {
+      owner: "carol",
+      policy: { read: ["public"], write: ["public"] },
+    });
+    await put(r, "a/b:v", { src: verb("obj.set('id', 'x'); return 'set'") });
+    const out = await Promise.all([run(r, "a/b:v", "alice"), run(r, "a/b:v", "bob")]);
+    assert.deepEqual(out.map((x) => x.status).sort(), [200, 409]);
+    await verbProblem(out.find((x) => x.status === 409)?.res as Response, 409, "property-final");
+    assert.deepEqual(await members(r), { id: "x" });
+  });
 
   it("a commit on a store that delays its writes does not block the host", async () => {
     const r = rig({ runner: p as never, objects: delayedPut });

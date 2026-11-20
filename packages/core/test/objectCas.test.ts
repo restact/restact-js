@@ -197,6 +197,58 @@ describe("a member acl that hides the property is the same rule (ADR 0017 sectio
   }
 });
 
+describe("a set final property that bob may write and not read (ADR 0017 section 7 steps 10 and 13, #43 a)", () => {
+  const decls = [
+    { pattern: "x", name: "n", final: true, acl: { read: ["owner"], write: ["public"] } },
+  ];
+  const expecteds: [string, Val | undefined][] = [
+    ["the stored value", text("x")],
+    ["a wrong value", text("y")],
+    ["none", undefined],
+  ];
+  const setup = async () => {
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/x/y", { owner: "alice", policy: OPEN, members: { n: "x" } });
+    return r;
+  };
+
+  it("bob's expected equal, wrong and none are each precondition-failed, never property-final, and the frame goes on", async () => {
+    const r = await setup();
+    r.use(async (o) => [
+      (await cas(o, "x/y", "n", text("z"), text("x"))).code,
+      (await cas(o, "x/y", "n", text("z"), text("y"))).code,
+      (await cas(o, "x/y", "n", text("z"))).code,
+    ]);
+    await put(r, "z:v");
+    const res = await run(r, "z:v", "bob");
+    assert.deepEqual(res.out, Array(3).fill("precondition-failed"));
+    assert.deepEqual(await members(r), { n: "x" });
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+
+  it("alice, who may read, gets property-final for a match, ending the frame, and nothing changes", async () => {
+    const r = await setup();
+    r.use((o) => cas(o, "x/y", "n", text("z"), text("x")));
+    await put(r, "z:v");
+    await verbProblem((await run(r, "z:v", "alice")).res, 409, "property-final", ":v");
+    assert.deepEqual(await members(r), { n: "x" });
+  });
+
+  for (const [what, exp] of expecteds.slice(1)) {
+    it(`alice's expected ${what} is precondition-failed: the comparison comes before final`, async () => {
+      const r = await setup();
+      r.use((o) => cas(o, "x/y", "n", text("z"), exp));
+      await put(r, "z:v");
+      const res = await run(r, "z:v", "alice");
+      assert.deepEqual(
+        [res.status, (res.out as { code: string }).code],
+        [200, "precondition-failed"],
+      );
+      assert.deepEqual(await members(r), { n: "x" });
+    });
+  }
+});
+
 describe("write authority is decided before the rule (section 6 steps 9 and 10)", () => {
   const cases = [
     ["neither read nor write", HIDDEN, "not-found"],

@@ -833,6 +833,13 @@ describe("each code of section 9 answers its status when the verb lets it out", 
         as: "bob",
       },
       { f, code: "conflict", status: 409, opts: { objects: lose3 }, seeded: stored },
+      {
+        f,
+        code: "property-final",
+        status: 409,
+        opts: { dataProperties: [{ pattern: "q/zzpath", name: "zzname", final: true }] },
+        seeded: { owner: "alice", members: { zzname: 1 } },
+      },
       { f, code: "unavailable", status: 503, opts: { objects: down }, seeded: stored },
     );
   }

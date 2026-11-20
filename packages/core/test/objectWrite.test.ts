@@ -726,6 +726,12 @@ describe("each code of section 9 answers its status when the verb lets it out", 
     },
     { code: "conflict", status: 409, opts: { objects: (i) => lose3(i) } },
     {
+      code: "property-final",
+      status: 409,
+      opts: { dataProperties: [{ pattern: "q/zzpath", name: "zzname", final: true }] },
+      seeded: { owner: "alice", members: { zzname: "1" } },
+    },
+    {
       code: "unavailable",
       status: 503,
       opts: {

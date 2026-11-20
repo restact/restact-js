@@ -302,8 +302,8 @@ that `get` reads back and that commits as one conditional write, decided again, 
 and never the buffer, always commits at the call. A caller who may write but not read never has `expected` compared: its
 `setAtIf` is `precondition-failed` whatever `expected` is. A write refused returns a catchable `forbidden`,
 `unauthorized`, `not-found`, `invalid-input`, `precondition-failed`, `object-too-large`, `conflict` (the third lost
-race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, and
-a read-only store's is `unsupported-feature`. `remove` and `removeAt` delete one property: removing an
+race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, a read-only
+store's is `unsupported-feature`, and an HTTP verb's `setAtIf` is `unsupported-consistency`. `remove` and `removeAt` delete one property: removing an
 unset property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's
 own object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
 supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A caller

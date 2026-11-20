@@ -267,14 +267,16 @@ describe("core.invoke of an HTTP action (#130)", () => {
 });
 
 describe("a composed HTTP child's writes (#130)", () => {
-  it("are discarded with its 4xx, which reaches the parent's compose call as conflict", async () => {
-    const r = objectRig({ http: true });
+  // A plain action composes the HTTP action a/b:h, which sets n and answers `status`: the parent's compose result code
+  // and the members stored after.
+  const composed = async (status: number, objects?: (inner: ObjectStore) => ObjectStore) => {
+    const r = objectRig({ http: true, ...(objects ? { objects } : {}) });
     await seed(r.inner, "/a/b", { members: SEEDED });
     let got = "unset";
     r.use(async (o, c) => {
       if (c.source === "child") {
         await o.set?.("n", json("2"));
-        res(c).setStatus(409);
+        res(c).setStatus(status);
         return "no";
       }
       const imp = (
@@ -291,7 +293,18 @@ describe("a composed HTTP child's writes (#130)", () => {
     await put(r, "p/q:v", { src: "parent", query: calls("a/b:h") });
     r.spy.calls.length = 0;
     await r.call("POST", "/p/q:v", { as: "alice", body: "x" });
-    assert.equal(got, "conflict");
-    assert.deepEqual(await members(r), SEEDED);
+    return { got, stored: await members(r) };
+  };
+
+  it("are discarded with its 4xx, which reaches the parent's compose call as conflict", async () => {
+    assert.deepEqual(await composed(409), { got: "conflict", stored: SEEDED });
+  });
+
+  it("commit with its status below 400", async () => {
+    assert.deepEqual(await composed(201), { got: "ok", stored: { ...SEEDED, n: 2 } });
+  });
+
+  it("refused at the commit reach the parent's compose call as conflict, nothing stored", async () => {
+    assert.deepEqual(await composed(201, losing(99)), { got: "conflict", stored: SEEDED });
   });
 });

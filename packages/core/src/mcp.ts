@@ -1,6 +1,6 @@
 import { contentTypeOf, facetInvoke, outputHeaders, tagged } from "./invoke.ts";
 import { parseJson } from "./json.ts";
-import { type CallToolResult, toToolResult } from "./mcpResult.ts";
+import { type CallToolResult, httpVerbResult, toToolResult } from "./mcpResult.ts";
 import { notFound, readBytes, serveObject } from "./objects.ts";
 import { splitObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
@@ -126,9 +126,9 @@ async function callTool(
   );
   const d = await facetInvoke(v, r, input, p);
   if (d instanceof Response) return refused(d, version);
-  // shortcut: an HTTP verb gets the plain conversion until its own result form lands (ADR 0017 section 6).
+  if (d.http) return httpVerbResult(d.http, d.output, pathUri(ctx, rest));
   const res = new Response(new Uint8Array(d.output), {
-    headers: outputHeaders(d.http?.contentType ?? contentTypeOf(d.rec)),
+    headers: outputHeaders(contentTypeOf(d.rec)),
   });
   return toToolResult(res, version, pathUri(ctx, rest));
 }

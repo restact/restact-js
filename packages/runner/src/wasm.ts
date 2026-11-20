@@ -149,10 +149,10 @@ export function createWasmVerbs(
   hook?: (stubs: Stubs) => void,
   host?: WasmHost,
   componentCap?: number, // the pool worker's 2 MiB (ADR 0015 section 5); in process it stays 1 MiB
+  memoryCeiling: number = 16 * MiB, // the pool worker's 512 MiB; set explicitly, never inferred from componentCap
 ): WasmVerbs {
   const maxComponentBytes = componentCap ?? 1 * MiB;
-  // Only the pool worker passes componentCap; it has the 512 MiB ceiling (ADR 0015 section 5).
-  const maxMemoryBytes = componentCap === undefined ? 16 * MiB : MAX_MEMORY;
+  const maxMemoryBytes = memoryCeiling;
   const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);

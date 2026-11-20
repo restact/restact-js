@@ -414,15 +414,16 @@ async function validated(ctx: VerbsCtx, code: Uint8Array): Promise<Response | Co
     return problem(500, "internal");
   }
   const imports = new Set<string>();
+  let http: string | undefined; // the first HTTP import, as declared
   for (const full of out.value.imports) {
     const name = strip(full);
     if (name.startsWith("wasi:")) continue;
     if (!name.startsWith(PLUGIN)) return refusedImport(full);
     if (!ALLOWED.has(name)) return refusedImport(full);
     if (!name.endsWith("/types")) imports.add(name);
+    if (http === undefined && HTTP_IFACES.has(name)) http = full;
   }
   // H16 runs before the store is read, so an HTTP verb's component gets the same answer.
-  const http = out.value.imports.find((full) => HTTP_IFACES.has(strip(full)));
   if (http !== undefined) {
     return ctx.features.includes("verb-http-handler")
       ? bad(

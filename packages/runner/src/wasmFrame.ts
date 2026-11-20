@@ -100,7 +100,7 @@ export function decodeEnvelope(buf: Uint8Array): {
   artifact: Uint8Array;
 } {
   // Every length is checked against the buffer before use; counts are never used to preallocate.
-  if (buf.length < 37 || buf[0] !== ENVELOPE_VERSION)
+  if (buf.length < 41 || buf[0] !== ENVELOPE_VERSION)
     throw new WasmFrameError("bad envelope header");
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.length);
   const hash = Array.from(buf.subarray(1, 33), (b) => b.toString(16).padStart(2, "0")).join("");

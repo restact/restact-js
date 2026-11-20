@@ -248,9 +248,10 @@ WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting
 The list is the reds of the run against nightly-20261114 with the asset's fixtures: 19 entries, 17 FAIL and 2 WARN.
 Each entry in `expected.ts` names the issue that clears it. Each entry below is FAIL unless it says WARN.
 
-- Under #27 until each has an issue of its own, because they fail for reasons the wasm upload no longer explains:
-  `CORE/RES-05` and `OPT/REQUIRES-01` (the check redeploys an existing route and wants `201`; the core answers `200`
-  for a replacement), and `OPT/LIM-03` (the binary's oversize upload meets a closed socket, `Broken pipe`).
+- Until stackumi/restactd#1745: `CORE/RES-05` and `OPT/REQUIRES-01`. Each redeploys an existing route and wants
+  `201`; the core answers `200` for a replacement, and the draft names no status.
+- Until stackumi/restactd#1746: `OPT/LIM-03`. The binary's client hits `Broken pipe` writing the oversize upload and
+  does not read the `413` the core already sent.
 - Until stackumi/restactd#1446: `OPT/COND-02`, `OPT/HOOKNAME-01`, `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`,
   `AUTHZ/READERS-COMPOSE`, `OPT/TYPED-03`, `OPT/DATAPLANE-04`, `DISCOVERY/VARY`, and four that re-save a policy and
   want `204` where the core answers `200` with the policy, as `OPT/POL-02` does: `AUTHZ/OWNER-FIXED-VERB`,

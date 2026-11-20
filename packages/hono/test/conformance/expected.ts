@@ -8,9 +8,10 @@ const fail = (issue: string, ...ids: string[]): Expected[] =>
   ids.map((id) => ({ id, outcome: "FAIL", issue }));
 
 export const EXPECTED: Expected[] = [
-  // Wasm now deploys. These still fail for new reasons (a redeploy answering 200 where 201 is wanted, an oversize upload
-  // closing the socket); #27 stays on them until each has its own issue.
-  ...fail("#27", "CORE/RES-05", "OPT/LIM-03", "OPT/REQUIRES-01"),
+  // Each wants 201 for a deploy that replaces a verb; the core answers 200, and the draft names no status.
+  ...fail("stackumi/restactd#1745", "CORE/RES-05", "OPT/REQUIRES-01"),
+  // The binary's client stops at Broken pipe instead of reading the early 413.
+  ...fail("stackumi/restactd#1746", "OPT/LIM-03"),
   // Checks that ask more than the draft does.
   ...fail(R, "OPT/COND-02", "OPT/HOOKNAME-01"),
   ...fail("#17", "CORE/LIM-01"),

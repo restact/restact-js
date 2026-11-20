@@ -69,7 +69,7 @@ test("the in-process ceiling is 16 MiB", async () => {
   await r.close();
 });
 
-// restactd's worst case (D12): its final one-page grow doubles the backing Vec. Expect about 65.5 MiB.
+// restactd's worst case (D12): its final one-page grow doubles the backing Vec. Expect about 65.4 MiB.
 test("D12 growth at the 16 MiB ceiling keeps the runner's linear memory under 84 MiB", async () => {
   const { total, pages } = await growAt(9);
   assert.equal(
@@ -80,14 +80,14 @@ test("D12 growth at the 16 MiB ceiling keeps the runner's linear memory under 84
   assert.ok(total <= 84 * MiB, `peak ${(total / MiB).toFixed(1)} MiB exceeds 84 MiB`);
 });
 
-// #44's calibration: a page at a time from a non-trivial start (127 pages). Expect about 57.8 MiB.
+// #44's calibration: a page at a time from a non-trivial start (127 pages). Expect about 57.9 MiB.
 test("page-at-a-time growth from 127 pages at the ceiling stays under 84 MiB", async () => {
   const { total, pages } = await growAt(10);
   assert.equal(pages, PAGES_AT_16_MIB);
   assert.ok(total <= 84 * MiB, `peak ${(total / MiB).toFixed(1)} MiB exceeds 84 MiB`);
 });
 
-// The check must reject the old 32 MiB ceiling: restactd measured 127.2 MiB there, this gives about 129.4.
+// The check must reject the old 32 MiB ceiling: restactd puts it past 128 MiB, and this gives about 129.3.
 // It relies on the in-process driver not re-clamping memoryBytes; the core clamps before calling it.
 test("the same D12 growth at 32 MiB exceeds 84 MiB and needs at least 48 MiB more", async () => {
   const at16 = (await growAt(9)).total;

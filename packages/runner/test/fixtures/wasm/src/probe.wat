@@ -95,7 +95,7 @@
     ;; The module starts at 2 pages (byte 2's cap test needs that), so growing to 7 pages first puts the backing Vec's capacity on D12's 7, 15, 31 steps.
     (if (i32.eq (local.get $m) (i32.const 9))
       (then
-        (drop (memory.grow (i32.const 5)))
+        (drop (memory.grow (i32.sub (i32.const 7) (memory.size))))
         (block $a (loop $la
           (br_if $a (i32.eq (memory.grow (i32.add (memory.size) (i32.const 1))) (i32.const -1)))
           (br $la)))

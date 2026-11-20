@@ -121,10 +121,10 @@ describe("an HTTP verb's bound writes (#130)", () => {
   it("an unbound HTTP verb's set is unsupported-feature", async () => {
     const r = await rigged();
     r.use(async (o) => code(await refusal(() => o.set?.("n", json("2")))));
-    const d = await deploy(r, "z:h", { as: "alice", query: "http=true" });
+    const d = await deploy(r, ":h", { as: "alice", query: "http=true" });
     assert.equal(d.status, 201, await d.clone().text());
     r.spy.calls.length = 0;
-    const a = await post(r, "z:h");
+    const a = await post(r, ":h");
     assert.equal(await a.text(), '"unsupported-feature"');
     assert.equal(puts(r), 0);
   });

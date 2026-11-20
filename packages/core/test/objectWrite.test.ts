@@ -455,7 +455,7 @@ describe("a frame that may not write (section 3)", () => {
       (saw.slice(0, 3) as { code: string }[]).map((x) => x.code),
       ["ok", "ok", "unsupported-feature"],
     );
-    assert.deepEqual(saw[3], json("1"), "the frame reads the stored value until the commit");
+    assert.deepEqual(saw[3], json("2"), "the frame reads its own held write (section 5)");
     assert.equal(puts(r), 1);
     assert.deepEqual(await members(r), { n: 2, m: 3 });
     assert.equal(await members(r, "/free/path"), undefined);

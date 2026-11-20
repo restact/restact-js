@@ -57,16 +57,21 @@ export async function smoke(r: Runner, probe: Uint8Array, probeSha: string): Pro
     w.maxMemoryBytes,
   );
   const grow = { ...call, memoryBytes: w.maxMemoryBytes, fuel: 10_000_000_000 };
-  const g2 = await w.invoke(c.value.artifact, Uint8Array.of(2), grow);
+  // The probe returns its final memory.size (u32 LE); 256 pages is the 16 MiB ceiling, so the growth really got there.
+  const pages = (o: { ok: boolean; value?: Uint8Array }) =>
+    o.ok && o.value?.length === 4
+      ? new DataView(o.value.buffer, o.value.byteOffset, 4).getUint32(0, true)
+      : -1;
+  const g10 = await w.invoke(c.value.artifact, Uint8Array.of(10), grow);
   check(
-    "wasm grows a page at a time to the in-process ceiling and returns",
-    g2.ok && g2.value.length === 0,
-    g2,
+    "wasm grows a page at a time from 127 pages to the in-process ceiling and returns",
+    pages(g10) === 256,
+    g10,
   );
   const g9 = await w.invoke(c.value.artifact, Uint8Array.of(9), grow);
   check(
-    "wasm grows by memory.size + 1 to the in-process ceiling and returns",
-    g9.ok && g9.value.length === 0,
+    "wasm grows by memory.size + 1, then a page, to the in-process ceiling and returns",
+    pages(g9) === 256,
     g9,
   );
   const next = await w.invoke(c.value.artifact, Uint8Array.of(0, ...enc.encode("hi")), call);

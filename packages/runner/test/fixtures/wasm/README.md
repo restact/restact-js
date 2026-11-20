@@ -26,7 +26,8 @@ input returns an empty payload.
 | 6    | Call `host.log` at info with the rest of the input, return an empty payload.                                     |
 | 7    | Return 16 bytes from `wasi:random/random`.                                                                       |
 | 8    | Add one to a global counter and return it as four little-endian bytes. A fresh instance returns 1.               |
-| 9    | Grow memory by `memory.size + 1` pages until the host refuses, then return an empty payload.                     |
+| 9    | restactd's D12 growth: to 7 pages, `memory.size + 1` until refused, then +1. Returns `memory.size` (u32 LE).     |
+| 10   | #44's growth: to 127 pages, then a page at a time until refused. Return `memory.size` (u32 LE).                  |
 
 ## objects
 

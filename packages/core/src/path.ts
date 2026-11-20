@@ -1,3 +1,4 @@
+import { problem } from "./problem.ts";
 import type { VerbHeader } from "./types.ts";
 
 export type ObjectRoute =
@@ -8,6 +9,15 @@ export type ObjectRoute =
   | { kind: "invalid" }
   // `detail` names the cap, never the path.
   | { kind: "too-long"; detail: string };
+
+// The grammar's refusals in their order (§grammar): invalid, too-long, then a second verb. Both the HTTP path and
+// the MCP tools use it, so the order cannot drift.
+export function grammarRefusal(r: ObjectRoute | null): Response | undefined {
+  if (r?.kind === "invalid") return problem(400, "invalid-input");
+  if (r?.kind === "too-long") return problem(400, "invalid-input", {}, { detail: r.detail });
+  if (r?.kind === "second-verb") return problem(501, "unsupported-feature");
+  return undefined;
+}
 
 // The verb name cap is fixed: a verb's index entry holds its name and pattern together.
 export const MAX_NAME_BYTES = 256;

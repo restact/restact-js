@@ -545,7 +545,9 @@ curl -s "$BASE/mcp" -H 'content-type: application/json' -H "authorization: Beare
 The endpoint is stateless JSON-RPC over `POST`: one JSON response per request, no session. Any other method is `405`.
 `initialize`, `ping` and `tools/list` need no credential. Each `tools/call` is authenticated on its own, with the
 same provider and policy as the equivalent HTTP request, and a refusal comes back as a tool error (`isError: true`)
-whose structured content is the Problem Details object HTTP would have sent.
+whose structured content is the Problem Details object HTTP would have sent. The principal provider sees the
+`POST <base>/mcp` request for every tool call, so a provider that scopes authority by path or method must refuse at
+`/mcp` (for instance, a credential carrying less than full authority is refused); `bearerProvider` is not affected.
 
 The four tools are the same for every caller:
 
@@ -575,7 +577,8 @@ the cap is `413` (`payload-too-large`) as an HTTP response, not a tool error. Th
 4 MiB and the 12 MiB HTTP limit works over HTTP and is refused over MCP. Raise `maxRequestBytes` to close it, which
 also raises what the core reads before it knows the caller.
 
-Every cross-origin request to `/mcp` is `403` (`forbidden`), safe methods included. A browser MCP client served from
+Every cross-origin request to `/mcp` is `403` (`forbidden`), safe methods included, unless its origin is in
+`origins`. A browser MCP client served from
 another origin needs that origin in the core's [`origins`](#cross-site-requests).
 
 ## Stores

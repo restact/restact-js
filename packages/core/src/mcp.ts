@@ -1,8 +1,8 @@
-import { contentTypeOf, facetInvoke, outputHeaders, tagged } from "./invoke.ts";
+import { contentTypeOf, facetInvoke, outputHeaders, tagged, verbTag } from "./invoke.ts";
 import { parseJson } from "./json.ts";
 import { type CallToolResult, httpVerbResult, toToolResult } from "./mcpResult.ts";
 import { notFound, readBytes, serveObject } from "./objects.ts";
-import { splitObjectPath } from "./path.ts";
+import { grammarRefusal, splitObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Json, Principal } from "./types.ts";
 import { serveModules, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -91,13 +91,10 @@ async function callTool(
   const raw = (args.route ?? args.path) as string | undefined;
   const rest = raw === undefined ? "" : raw.startsWith("/") ? raw : `/${raw}`;
   // `<base>/v1/` names no object: HTTP answers it after authentication, so the tool does too.
-  const none = name === "get_object" && rest === "/";
+  const none = raw !== undefined && rest === "/";
   const r = raw === undefined || none ? undefined : splitObjectPath(rest, v.maxPathBytes);
-  if (r?.kind === "invalid") return refused(problem(400, "invalid-input"), version);
-  if (r?.kind === "too-long") {
-    return refused(problem(400, "invalid-input", {}, { detail: r.detail }), version);
-  }
-  if (r?.kind === "second-verb") return refused(problem(501, "unsupported-feature"), version);
+  const refusal = grammarRefusal(r ?? null);
+  if (refusal) return refused(refusal, version);
   const p = await authenticate();
   if (p instanceof Response) return refused(p, version);
   if (name === "list_objects") return refused(problem(501, "unsupported-feature"), version);
@@ -119,7 +116,7 @@ async function callTool(
   // a verb path is.
   if (r?.kind !== "verb") return refused(problem(404, "not-found"), version);
   if (r.prop !== undefined || r.extra) {
-    return refused(await tagged(notFound(v), `:${r.name}/${r.prop}`), version);
+    return refused(await tagged(notFound(v), verbTag(r)), version);
   }
   const input = new TextEncoder().encode(
     args.input === undefined ? "" : JSON.stringify(args.input),
@@ -177,7 +174,8 @@ export async function serveMcp(
   }
   const msg = parsed as Record<string, Json>;
   if (msg.jsonrpc !== "2.0") return fail(null, -32600, "Invalid Request", 400);
-  if (!("id" in msg)) return new Response(null, { status: 202 }); // a notification (a response carries an id and is refused below)
+  // A notification (a response carries an id and is refused below).
+  if (!("id" in msg)) return new Response(null, { status: 202 });
   const { id, method } = msg;
   if (typeof method !== "string" || (typeof id !== "string" && typeof id !== "number")) {
     return fail(null, -32600, "Invalid Request", 400);

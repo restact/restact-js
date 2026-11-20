@@ -1,6 +1,6 @@
 import type { HttpOutcome } from "./frame.ts";
 import { parseJson } from "./json.ts";
-import { essence } from "./objects.ts";
+import { essence, isJsonType } from "./objects.ts";
 import type { Json } from "./types.ts";
 
 type Item = Record<string, unknown>;
@@ -10,8 +10,6 @@ export type CallToolResult = {
   isError?: boolean;
   _meta?: Record<string, Json>;
 };
-
-const isJsonType = (t: string) => t === "application/json" || t.endsWith("+json");
 
 function base64(b: Uint8Array): string {
   let s = "";
@@ -47,9 +45,9 @@ export async function toToolResult(
   uri: string,
 ): Promise<CallToolResult> {
   const bytes = new Uint8Array(await res.arrayBuffer());
-  const type = essence(res.headers.get("content-type") ?? "");
   const text = decodeUtf8(bytes);
-  const json = text !== undefined && isJsonType(type) ? parseJson(text) : undefined;
+  const json =
+    text !== undefined && isJsonType(res.headers.get("content-type")) ? parseJson(text) : undefined;
   // Under the older revisions only an object is structured; the raw bytes stay in the text item either way.
   const structured =
     json !== undefined &&
@@ -68,9 +66,9 @@ export async function toToolResult(
 // never the bare body; a status of 400 or more is a tool error that says the content is the verb's own.
 export function httpVerbResult(http: HttpOutcome, output: Uint8Array, uri: string): CallToolResult {
   const location = http.fields.find(([n]) => n.toLowerCase() === "location")?.[1];
-  const type = essence(http.contentType ?? "");
   const text = output.length === 0 ? undefined : decodeUtf8(output);
-  const json = text !== undefined && isJsonType(type) ? parseJson(text) : undefined;
+  const json =
+    text !== undefined && isJsonType(http.contentType ?? null) ? parseJson(text) : undefined;
   const body = json !== undefined ? json : text;
   const err = http.status >= 400;
   const lead =

@@ -5,7 +5,7 @@ Conformance: the pinned restact-conformance (nightly-20261114) has MCP checks, `
 `OPT/HTTPV-MCP-BINARY` (found by `strings` on the binary), in its HTTPV group, which runs only when the server
 advertises `verb-http-handler`. The Hono conformance harness sets `mcp: true` and requires the `mcp-facet` feature
 token, but does not pass `httpVerbs`, so none of those checks runs yet; restact-js#191 tracks enabling it.
-Done, Tasks 1 to 4 of the plan: the endpoint (7d3ef61..7a5fbda), tool calls (2f0f809..041bfab), HTTP verbs (1870557,
+Done, Tasks 1 to 4: the endpoint (7d3ef61..7a5fbda), tool calls (2f0f809..041bfab), HTTP verbs (1870557,
 22d041a, 552b4a9, 127a201), adapters and runtimes (727166c), docs (177b80c) and the conformance harness (15978d4).
 
 ## Context
@@ -166,19 +166,21 @@ change amends section 9 to point at section 6 above.
 
 ### 8. Tests
 
-- Conformance with `mcp: true`, if the pinned restact-conformance carries MCP checks; the builder checks and records
-  the answer.
-- Black-box through Hono and Express: the token only with `mcp` set; `/mcp` `404` without it; `GET` `405`;
-  cross-origin `POST` `403` before the provider is called; `tools/list` the same for anonymous and authenticated
-  callers; `413` over `maxRequestBytes`; a repeated member `400`.
-- Versions: each supported revision negotiates; an absent header is accepted; an unsupported header is `400`; a
-  non-object JSON result is structured only under `2026-07-28`.
-- Parity: for each tool, the same principal's HTTP request and tool call give the same status, problem code and body,
-  including a policy refusal, a `401` with a bad credential, each `invoke_verb` refusal above, and a verb returning
-  non-JSON and non-UTF-8 output. Routes and paths holding `%` reach the same thing they would as raw names.
-- HTTP verbs: the verb sees no header field of the `/mcp` request; the H§http-entries result shape for a 2xx, a 3xx with
-  `location`, a `4xx` and a non-UTF-8 body.
-- A credential carries no decision across two `tools/call` requests.
+- Conformance (`packages/hono/test/conformance`) with `mcp: true`, if the pinned restact-conformance carries MCP
+  checks; the builder checks and records the answer.
+- Black-box through `core.fetch` (`packages/core/test/mcp.test.ts`): the token only with `mcp` set; `/mcp` `404`
+  without it; `GET` `405`; cross-origin `POST` `403` before the provider is called; `tools/list` the same for
+  anonymous and authenticated callers; `413` over `maxRequestBytes`; a repeated member `400`. The Hono and Express
+  adapter tests (`mcp.test.ts` in each) cover the forwarding of `/mcp`, the `405` and the size cap over HTTP.
+- Versions (`mcp.test.ts`, `mcpTools.test.ts`): each supported revision negotiates; an absent header is accepted; an
+  unsupported header is `400`; a non-object JSON result is structured only under `2026-07-28`.
+- Parity (`mcpTools.test.ts`): for each tool, the same principal's HTTP request and tool call give the same status,
+  problem code and body, including a policy refusal, a `401` with a bad credential, each `invoke_verb` refusal above,
+  and a verb returning non-JSON and non-UTF-8 output. Routes and paths holding `%` reach the same thing they would as
+  raw names.
+- HTTP verbs (`mcpHttpVerbs.test.ts`): the verb sees no header field of the `/mcp` request; the H§http-entries result
+  shape for a 2xx, a 3xx with `location`, a `4xx` and a non-UTF-8 body.
+- A credential carries no decision across two `tools/call` requests (`mcp.test.ts`).
 
 ## Alternatives
 

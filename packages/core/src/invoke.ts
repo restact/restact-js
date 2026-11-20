@@ -411,6 +411,9 @@ export async function facetInvoke(
 
 // Every problem the core builds on a verb path names the verb, and the property on a property path (draft
 // l.1658-1660). A 2xx is the verb's own output, which may be problem+json and is never parsed.
+export const verbTag = (r: { name: string; prop?: string }) =>
+  r.prop === undefined ? `:${r.name}` : `:${r.name}/${r.prop}`;
+
 export async function tagged(res: Response, tag: string): Promise<Response> {
   if (res.ok || !res.headers.get("content-type")?.startsWith("application/problem+json"))
     return res;

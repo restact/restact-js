@@ -3,7 +3,7 @@ import { DEFAULT_WALL_MS, HEAP, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
-import { concreteRoute, parseObjectPath } from "./path.ts";
+import { concreteRoute, grammarRefusal, parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -347,12 +347,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         url.pathname.startsWith(v1) && url.pathname !== v1
           ? parseObjectPath(url.pathname.slice(v1.length - 1), maxPathBytes)
           : null;
-      if (route?.kind === "invalid") return problem(400, "invalid-input");
-      if (route?.kind === "too-long") {
-        return problem(400, "invalid-input", {}, { detail: route.detail });
-      }
-      // After the grammar's 400 and before authentication's 401 (§grammar, order of refusals).
-      if (route?.kind === "second-verb") return problem(501, "unsupported-feature");
+      // Before authentication's 401 (§grammar, order of refusals).
+      const refusal = grammarRefusal(route);
+      if (refusal) return refusal;
 
       const auth = await authenticate(provider, request, host);
       if (auth instanceof Response) return auth;

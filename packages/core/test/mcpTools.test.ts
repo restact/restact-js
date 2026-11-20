@@ -441,8 +441,7 @@ describe("mcp tools: non-object JSON is structured only on 2026-07-28", () => {
       _meta: meta("2099-01-01"),
     });
     assert.equal(out.result, undefined);
-    assert.equal(typeof out.error?.code, "number");
-    assert.notEqual(out.error?.code, -32601, "not the unimplemented-method answer");
+    assert.equal(out.error?.code, -32602);
     assert.equal(r.stub.calls.length, 0);
   });
 });
@@ -469,6 +468,52 @@ describe("mcp tools: fidelity and guards", () => {
     }
     assert.equal(r.stub.calls.length, 0);
   });
+
+  it("a verb producing text/json gets structuredContent", async () => {
+    const r = mk();
+    await put(r, "a:v", { query: "produces=text%2Fjson" });
+    r.stub.handler = () => outOk('{"k":1}');
+    const out = await tool(r, "invoke_verb", { route: "a:v" });
+    assert.deepEqual(out.structuredContent, { k: 1 });
+  });
+
+  it("invoke_verb a:v/code is a tagged 404 and runs nothing", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    const body = problemOf(await tool(r, "invoke_verb", { route: "a:v/code" }));
+    assert.equal(body.status, 404);
+    assert.equal(body.restact_verb, ":v/code");
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  it("invoke_verb of an object-shaped route is a plain 404", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    const body = problemOf(await tool(r, "invoke_verb", { route: "a" }));
+    assert.equal(body.status, 404);
+    assert.equal(body.restact_verb, undefined);
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  it("invoke_verb a:v/b:w is the 501 HTTP gives", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    const http = await r.call("POST", "/a:v/b:w", { as: "alice" });
+    assert.equal(http.status, 501);
+    await sameProblem(await tool(r, "invoke_verb", { route: "a:v/b:w" }), http);
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  for (const route of ["", "/"]) {
+    it(`invoke_verb of ${JSON.stringify(route)} is what HTTP answers for the v1 root, after the credential check`, async () => {
+      const r = mk();
+      const http = await r.call("POST", "/", { as: "alice" });
+      assert.equal(http.status, 404);
+      await sameProblem(await tool(r, "invoke_verb", { route }), http);
+      const bad = await tool(r, "invoke_verb", { route }, "nobody");
+      assert.equal(problemOf(bad).status, (await r.call("POST", "/", { as: "nobody" })).status);
+    });
+  }
 
   it("invoke_verb a:v/x is the tagged 404 HTTP gives", async () => {
     const r = mk();

@@ -32,6 +32,7 @@ for (const [name, ex] of MAJORS) {
           params: { protocolVersion: "2025-06-18" },
         });
         assert.equal(init.status, 200);
+        const before = r.hosts.length;
         const res = await call("list_verbs", {});
         assert.equal(res.status, 200);
         const out = (await res.json()) as { result?: { isError?: boolean }; error?: unknown };
@@ -43,7 +44,7 @@ for (const [name, ex] of MAJORS) {
         );
         // The adapter handed the request to core (a rename of the seam breaks this).
         assert.ok(r.fetched.some((f) => f.request.url.endsWith(`${BASE}/mcp`)));
-        assert.ok(r.hosts.length > 0, "the provider authenticated the call");
+        assert.ok(r.hosts.length > before, "the tool call itself authenticated");
       } finally {
         await srv.close();
       }

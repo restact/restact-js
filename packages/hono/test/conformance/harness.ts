@@ -294,7 +294,8 @@ export const startServer = async (): Promise<Server> => {
     basePath: BASE,
     runner: pool,
     etagKey: "k".repeat(32),
-    // ADR 0017: the pinned binary's MCP checks run only with verb-http-handler, which this harness does not enable (#191).
+    // ADR 0017: the pinned binary's MCP checks run only with verb-http-handler, which this harness does not
+    // enable (#191).
     mcp: true,
     objects,
     verbs,

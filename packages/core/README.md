@@ -281,6 +281,21 @@ frame gets its own fuel (composition rule 3; shared fuel is
 [stackumi/restactd#1503](https://github.com/stackumi/restactd/issues/1503)). A component record on a core without a
 driver or an `artifacts` store, or a component HTTP verb, is `501`. Nothing on the request changes any of this.
 
+A component that imports `request` or `response` is `403` at deploy, since the runner build serves no HTTP frame
+([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), ruling E). A component that imports an `object` byte method
+(`getBytes`, `getBytesAt`) deploys and fails that call with `unsupported-feature`
+([#154](https://github.com/stackumi/restact-js/issues/154)).
+
+The runner's pin is part of the record. When a new `@restact/runner` changes it, the next invocation of a verb with the
+old `runnerPin` recompiles the stored component, writes the new `artifactSha256` and `runnerPin` back through the
+`VerbStore` (owner, policy and code unchanged) and runs. On a read-only `VerbStore` nothing can be written, so the verb
+is `500` until it is redeployed. The `ArtifactStore` has no delete, so entries for an old pin stay until the host
+expires them.
+
+On Cloudflare Workers a wasm deploy needs the paid plan: compiling a 64 KiB component took 167 ms in the calibration's
+workerd column, against the free plan's 10 ms of CPU. A KV namespace works as the `ArtifactStore`. See ADR 0015,
+section 8.
+
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
 the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer

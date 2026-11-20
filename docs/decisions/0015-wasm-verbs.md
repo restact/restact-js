@@ -1,12 +1,13 @@
 # 0015. Wasm verbs
 
-Status: Proposed, 2026-11-15, for #27. Its open questions were ruled on (Nathan, 2026-11-15) under "Rulings".
+Status: Accepted, 2026-11-19, for #27. Rulings A to F (Nathan, 2026-11-15) are under "Rulings"; the 2026-11-16 rulings
+(the byte-method gap in section 3, `maxComputeUnits` in section 5) are in the sections they changed.
 
 ## Context
 
 The draft requires a server to produce and execute the WebAssembly representation of a verb (§languages), and
 `restact-conformance --profile core` deploys `demo.wasm`, `word_count.wasm` and `netizen.wasm` (ADR 0008). The core
-answers every `application/wasm` upload `501` today, which keeps 15 checks on the expected-red list.
+answers every `application/wasm` upload `501` today, which kept 15 checks on the expected-red list.
 
 jco runs a component on the host's own engine, with no fuel and no memory cap, and workerd cannot compile wasm from
 bytes at run time. restactd therefore ships a trusted pair for hosts like this one (restactd#1262, its ADR-0162,
@@ -34,9 +35,9 @@ can rely on, and the calibration is published.
 The newest build is restactd prerelease `nightly-20261115`, main at `70d8a5c2100b5f32687f5411a6fa26db15d1aa50`,
 release run 43741551545, asset `restactd-runners-v0.0.0-nightly.20261115.tar.gz` (sha256 `bb087391…cbf4e8` in the
 release's `checksums.txt`). Its `SHA256SUMS` has sha256
-`d66f46a2dbf3a7ee6d902e7e1973022502f6bb8500fef598e3b4ccd4d9546c2c`. Its runner, `0d783b62…2d39a`, is the calibrated one. Its compiler, `a5d0a175…404333`, is not: the reference at the
-same commit names `4a08d35c…e42b51` as the release compiler it measured, and does not say which source that was built
-from.
+`d66f46a2dbf3a7ee6d902e7e1973022502f6bb8500fef598e3b4ccd4d9546c2c`. Its runner, `0d783b62…2d39a`, is the calibrated
+one. Its compiler, `a5d0a175…404333`, is not: the reference at the same commit names `4a08d35c…e42b51` as the
+release compiler it measured, and does not say which source that was built from.
 
 Section references are to `draft-byrd-restact-protocol-00.md` at stackumi/restact `ea711356`; `H§` is
 `draft-byrd-restact-http-verbs-00.md` at the same commit. A verb, an object value and a request are untrusted. Host
@@ -307,10 +308,12 @@ per frame, so a hostile compile would kill only its own; it is not part of this 
 
 ## Consequences
 
-- The 15 wasm entries leave the expected-red list once the conformance run shows them passing (ADR 0008).
+- The 15 wasm entries left the expected-red list (ADR 0008). Eight checks pass. Seven moved to other causes: four to
+  stackumi/restact-js#181 (the pin bump past stackumi/restactd#1446), CORE/RES-05 and OPT/REQUIRES-01 to
+  stackumi/restactd#1745, and OPT/LIM-03 to stackumi/restactd#1746.
 - The repository carries 7.8 MB more binary in history per re-pin of the pair.
-- A wasm deploy costs a compile: 0.18 s at 64 KiB to 4.75 s at the 2 MiB cap on Node, 0.17 s to 2.3 s at 1 MiB on workerd. A
-  first invocation after a cache miss or a re-pin costs the same.
+- A wasm deploy costs a compile: 0.18 s at 64 KiB to 4.75 s at the 2 MiB cap on Node, 0.17 s to 2.3 s at 1 MiB on
+  workerd. A first invocation after a cache miss or a re-pin costs the same.
 - Every RUN hashes the artifact, about 6 to 7 ms per MiB, outside the verb's fuel; the deadline covers it.
 - `maxObjectBytes` (default 1 MiB) caps a component as it caps a script, so the pool's 2 MiB cap applies only to a
   core configured with a larger `maxObjectBytes`.

@@ -249,12 +249,12 @@ The list is the reds of the run against nightly-20261114 with the asset's fixtur
 Each entry in `expected.ts` names the issue that clears it. Each entry below is FAIL unless it says WARN.
 
 - Under #27 until each has an issue of its own, because they fail for reasons the wasm upload no longer explains:
-  `CORE/RES-05` (a redeploy answers `200` where `201` is wanted), `OPT/REQUIRES-01` (the same), `OPT/LIM-03` (the
-  binary's oversize upload meets a closed socket, `Broken pipe`), `AUTHZ/OWNER-FIXED-VERB`, `DISCOVERY/FILTERED`,
-  `DISCOVERY/EXEC-ONLY` and `DISCOVERY/HIDDEN-INVOKE-403` (each a `PUT :verb/policy` that answers `200` with a body
-  where `204` is wanted).
+  `CORE/RES-05` and `OPT/REQUIRES-01` (the check redeploys an existing route and wants `201`; the core answers `200`
+  for a replacement), and `OPT/LIM-03` (the binary's oversize upload meets a closed socket, `Broken pipe`).
 - Until stackumi/restactd#1446: `OPT/COND-02`, `OPT/HOOKNAME-01`, `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`,
-  `AUTHZ/READERS-COMPOSE`, `OPT/TYPED-03`, `OPT/DATAPLANE-04` and `DISCOVERY/VARY`.
+  `AUTHZ/READERS-COMPOSE`, `OPT/TYPED-03`, `OPT/DATAPLANE-04`, `DISCOVERY/VARY`, and four that re-save a policy and
+  want `204` where the core answers `200` with the policy, as `OPT/POL-02` does: `AUTHZ/OWNER-FIXED-VERB`,
+  `DISCOVERY/FILTERED`, `DISCOVERY/EXEC-ONLY` and `DISCOVERY/HIDDEN-INVOKE-403`.
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
   (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire

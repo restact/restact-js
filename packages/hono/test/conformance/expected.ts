@@ -8,19 +8,9 @@ const fail = (issue: string, ...ids: string[]): Expected[] =>
   ids.map((id) => ({ id, outcome: "FAIL", issue }));
 
 export const EXPECTED: Expected[] = [
-  // Wasm now deploys. These still fail for new reasons (a redeploy answering 200 where 201 is wanted, a policy PUT
-  // answering 200 where 204 is wanted, an oversize upload closing the socket); #27 stays on them until each has its own
-  // issue.
-  ...fail(
-    "#27",
-    "CORE/RES-05",
-    "OPT/LIM-03",
-    "OPT/REQUIRES-01",
-    "AUTHZ/OWNER-FIXED-VERB",
-    "DISCOVERY/FILTERED",
-    "DISCOVERY/EXEC-ONLY",
-    "DISCOVERY/HIDDEN-INVOKE-403",
-  ),
+  // Wasm now deploys. These still fail for new reasons (a redeploy answering 200 where 201 is wanted, an oversize upload
+  // closing the socket); #27 stays on them until each has its own issue.
+  ...fail("#27", "CORE/RES-05", "OPT/LIM-03", "OPT/REQUIRES-01"),
   // Checks that ask more than the draft does.
   ...fail(R, "OPT/COND-02", "OPT/HOOKNAME-01"),
   ...fail("#17", "CORE/LIM-01"),
@@ -29,6 +19,11 @@ export const EXPECTED: Expected[] = [
     "OPT/CODE-01",
     "OPT/COND-01",
     "OPT/POL-02",
+    // Each re-saves a policy and wants 204 where the core answers 200 with the policy; the draft names no status.
+    "AUTHZ/OWNER-FIXED-VERB",
+    "DISCOVERY/FILTERED",
+    "DISCOVERY/EXEC-ONLY",
+    "DISCOVERY/HIDDEN-INVOKE-403",
     "AUTHZ/READERS-COMPOSE",
     "OPT/TYPED-03",
     "OPT/DATAPLANE-04",

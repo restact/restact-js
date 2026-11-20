@@ -67,8 +67,9 @@ is trusted.
 - A read the `read` policy refuses returns none, the answer for an absent property (O l.490-492, O l.502-504).
 - A function's frame reads and never writes: every write is `forbidden-side-effect` and nothing is written
   (l.732-737). A frame is a function's when its record's `kind` is `function`; a function composes only functions.
-- An HTTP verb's frame reads, and every write is `unsupported-feature`, so no write can outlive a status of `400` or
-  more (H l.585-606, ADR 0011 section 8). HTTP actions writing is a follow-up (Q2).
+- An HTTP verb's frame writes only its bound object, held and committed after its status is known and only below
+  `400` (H l.585-606, ADR 0011 section 8). A `setAtIf` there is `unsupported-consistency` and a write to any other
+  path is `unsupported-feature` (amendment, 2026-11-19).
 - The anonymous principal writes nothing on a server with authentication configured: `unauthorized` (l.1451-1454),
   answered `401` with the provider's challenge as `runVerb` already does. Reads follow the policy.
 
@@ -109,7 +110,8 @@ for `remove`:
 
 1. The `object` grant: `forbidden`.
 2. A function's frame: `forbidden-side-effect`.
-3. An HTTP verb's frame, or a store that is not writable (ADR 0005): `unsupported-feature`.
+3. A store that is not writable (ADR 0005): `unsupported-feature`. Then, in an HTTP verb's frame, `setAtIf`:
+   `unsupported-consistency`; then a path other than the bound path: `unsupported-feature` (amendment, 2026-11-19).
 4. The anonymous principal on a server with authentication configured: `unauthorized`.
 5. The path and the name (section 4): `forbidden`.
 6. The value and `expected` (section 4): `invalid-input`.
@@ -136,7 +138,8 @@ Steps 1 to 6 call no store. Authority comes before every check on stored state (
 
 - Writes to the bound path (`set`, `remove`, and `setAt` or `removeAt` naming it) wait in the frame's buffer: per name,
   the last value or a removal, the later call winning (O l.886). They commit when the verb returns successfully, in
-  `runVerb` before its output goes anywhere. A trap, a limit, an error return or a host failure discards them
+  `runVerb` before its output goes anywhere. An HTTP verb's frame commits after its status is known and only when it is
+  below `400`; a status of `400` or more discards them. A trap, a limit, an error return or a host failure discards them
   (O l.605-609, O l.646-647, l.983-985).
 - The commit is one `putObject` of the object as it then stands with the buffer applied, run through steps 7, 9, 11, 13
   and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed child's refusal
@@ -192,18 +195,19 @@ Each refusal is a fixed sentence per code that never names the path or the prope
 the `compose` import records its own (ADR 0010 section 5), since a refused capability call raises its code in the tree
 (l.1792-1803). One sentence per code keeps a non-reader's answer equal to the free-path answer.
 
-| Code                    | Status | Raised by                                                        |
-| ----------------------- | ------ | ---------------------------------------------------------------- |
-| `forbidden`             | 403    | the grant, a path or name, a reader without `write`              |
-| `forbidden-side-effect` | 403    | a write in a function's frame                                    |
-| `unsupported-feature`   | 501    | a write in an HTTP verb's frame or to a read-only store          |
-| `unauthorized`          | 401    | an anonymous write on a server with authentication configured    |
-| `not-found`             | 404    | the free-path answer where that call succeeds; nothing to remove |
-| `invalid-input`         | 422    | a malformed value or `expected`                                  |
-| `precondition-failed`   | 412    | a `setAtIf` mismatch; any `setAtIf` by a writer who may not read |
-| `object-too-large`      | 413    | the members after the write over `maxObjectBytes`                |
-| `conflict`              | 409    | a third lost race                                                |
-| `unavailable`           | 503    | a store failure or an unparseable stored policy                  |
+| Code                      | Status | Raised by                                                                                    |
+| ------------------------- | ------ | -------------------------------------------------------------------------------------------- |
+| `forbidden`               | 403    | the grant, a path or name, a reader without `write`                                          |
+| `forbidden-side-effect`   | 403    | a write in a function's frame                                                                |
+| `unsupported-consistency` | 501    | a `setAtIf` in an HTTP verb's frame                                                          |
+| `unsupported-feature`     | 501    | a write in an HTTP verb's frame to a path other than its bound path, or to a read-only store |
+| `unauthorized`            | 401    | an anonymous write on a server with authentication configured                                |
+| `not-found`               | 404    | the free-path answer where that call succeeds; nothing to remove                             |
+| `invalid-input`           | 422    | a malformed value or `expected`                                                              |
+| `precondition-failed`     | 412    | a `setAtIf` mismatch; any `setAtIf` by a writer who may not read                             |
+| `object-too-large`        | 413    | the members after the write over `maxObjectBytes`                                            |
+| `conflict`                | 409    | a third lost race                                                                            |
+| `unavailable`             | 503    | a store failure or an unparseable stored policy                                              |
 
 ### 10. Where the changes land
 
@@ -272,7 +276,7 @@ quotas govern (l.1871-1875).
 - On the pool, a write at the call can land in the store after its frame timed out; at the `conditional` level that is
   the outcome of a write followed by a trap. A composed child's commit that starts before the tree deadline can also
   land after the parent has answered `504`; one that would start after it is skipped.
-- Follow-up issues: `shape` and `shapeAt` with the four tokens; writes from an HTTP action; `data-properties` with
+- Follow-up issues: `shape` and `shapeAt` with the four tokens; `data-properties` with
   #43's remaining cases; `query`, `getBytes` and `getBytesAt`.
 
 ## Rulings
@@ -280,7 +284,7 @@ quotas govern (l.1871-1875).
 Nathan, 2026-11-14:
 
 - Q1. The four tokens are advertised together once `shape` and `shapeAt` are supplied, and none before.
-- Q2. HTTP verbs read and never write in this increment.
+- Q2. HTTP verbs read and never write in this increment. Replaced by the amendment of 2026-11-19.
 - Q3. The size disclosure of the threat model is accepted, and the question goes to stackumi/restact.
 - Q4. `remove` and `removeAt` ship in this increment as dispatch D4.
 - #43 closes with D3. Its `final` and per-property `acl` cases move to the `data-properties` follow-up.
@@ -291,6 +295,26 @@ Nathan, 2026-11-15:
   "forbidden / not-found" holds only where the free-path call would succeed.
 
 No spec change is needed: every MUST used here fits a server without restactd's write lock or transactions.
+
+## Amendment, 2026-11-19
+
+Nathan, 2026-11-19, replaces ruling Q2 (restact-js #130):
+
+- An HTTP verb's frame writes its bound object. `set`, `remove`, and `setAt` or `removeAt` naming the bound path wait in
+  the frame's buffer as for any action and commit as one conditional `putObject` after the status is known, only when
+  it is below `400`. A status of `400` or more, an `invalid-verb-response`, a trap, a limit or an error return discards
+  them. A refused commit after a status below `400` is the frame's answer and the verb's body is dropped; a composed
+  HTTP child's refusal reaches its parent's `compose` call.
+- `setAtIf` in an HTTP verb's frame, at any path, is `unsupported-consistency` (501), as the core draft's error table
+  and restactd have it: the operation is not admitted at the server's consistency level.
+- A write to any other path in an HTTP verb's frame, an invalid path included, and every write of an HTTP verb with no
+  bound object, is `unsupported-feature` (501). The `ObjectStore` commits per object, so writes to two objects cannot
+  commit as one, and H§http-commit forbids keeping any write before the frame returns.
+- Both refusals make no store call. They come after the store-writable check and before step 4 of section 6.
+- A function HTTP verb still writes nothing (`forbidden-side-effect`, step 2), and an HTTP verb still composes
+  functions only.
+- Holding writes to other objects until the status, as restactd does, needs a multi-object store transaction. That is
+  out of scope here.
 
 ## Tests
 

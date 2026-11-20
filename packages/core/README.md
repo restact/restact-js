@@ -303,14 +303,15 @@ and never the buffer, always commits at the call. A caller who may write but not
 `setAtIf` is `precondition-failed` whatever `expected` is. A write refused returns a catchable `forbidden`,
 `unauthorized`, `not-found`, `invalid-input`, `precondition-failed`, `object-too-large`, `conflict` (the third lost
 race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, and
-an HTTP verb's or a read-only store's is `unsupported-feature`. `remove` and `removeAt` delete one property: removing an
+a read-only store's is `unsupported-feature`. `remove` and `removeAt` delete one property: removing an
 unset property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's
 own object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
 supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A caller
 who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals nothing
 stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
-removal is never refused for size. An HTTP verb reads and cannot write, so that no write outlives a status of `400` or
-more. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
+removal is never refused for size. An HTTP verb writes its bound object: the writes are held and commit only when the status is below `400`. In an HTTP
+verb a `setAtIf` is `unsupported-consistency` and a write to any other path is `unsupported-feature`, both with no store
+call. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are the readable member names in `GET` order. `children` are the direct child paths (no leading `/`) the

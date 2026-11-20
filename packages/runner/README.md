@@ -110,9 +110,9 @@ or on workerd; in process on Node, Deno or Bun nothing ends an escaped verb's lo
 | In process | 1 MiB         | 16 MiB         | fuel, 100,000,000 per second of the verb's wall limit |
 | Pool       | 2 MiB         | 512 MiB        | fuel (1e11 at most) and `terminate()` at the deadline |
 
-`maxMemoryBytes` is the ceiling; the driver clamps a larger `memoryBytes`, up to the header's
-512 MiB, to it; a value outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each
-`<import>#<function>` the component declares, which the core checks at deploy (restactd's rule H15, in its
+`maxMemoryBytes` is the ceiling; the driver clamps a larger `memoryBytes`, up to the header's 512 MiB, to it; a value
+outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each `<import>#<function>` the
+component declares, which the core checks at deploy (restactd's rule H15, in its
 [wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md)).
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above

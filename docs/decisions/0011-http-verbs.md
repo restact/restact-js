@@ -132,8 +132,10 @@ stores `declarations.httpVerb = { requestHeaders, produces, redirects }`: the de
 listed, then the grant. A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
 redeploy re-declares it, which `replaced()` and `serveModules` already do (H§http-deploy last paragraph).
 
-The accessor rules (no `3xx`, `201` only for `create`) and the refusal of a component that imports `request` without
-`http` (H§http-guest) cannot arise yet: the grammar refuses accessor names and `application/wasm` is `501` until #27.
+The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names. A component
+that imports `request` or `response` is `403` at deploy, since the runner build serves no HTTP frame (ADR 0015,
+ruling E), where H§http-guest asks for `400` naming `http`. `http=true` with a component is `501`, so restact-js has
+no wasm HTTP verbs.
 
 ### 4. The frame
 

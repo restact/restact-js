@@ -1,0 +1,37 @@
+(module
+  (import "rest-act:plugin/identity@0.1.0" "subject" (func $subject (param i32)))
+  (memory (export "memory") 2)
+  (global $heap (mut i32) (i32.const 64))
+
+  (func $realloc (export "cabi_realloc") (param i32) (param i32) (param $al i32) (param $n i32) (result i32)
+    (local $p i32) (local $end i32) (local $have i32)
+    (local.set $p (i32.and (i32.add (global.get $heap) (i32.sub (local.get $al) (i32.const 1)))
+                           (i32.sub (i32.const 0) (local.get $al))))
+    (local.set $end (i32.add (local.get $p) (local.get $n)))
+    (local.set $have (i32.mul (memory.size) (i32.const 65536)))
+    (if (i32.gt_u (local.get $end) (local.get $have))
+      (then (if (i32.eq (memory.grow (i32.add (i32.div_u (i32.sub (local.get $end) (local.get $have)) (i32.const 65536)) (i32.const 1)))
+                        (i32.const -1))
+        (then unreachable))))
+    (global.set $heap (local.get $end))
+    (local.get $p))
+
+  (func $alloc (param $size i32) (result i32)
+    (call $realloc (i32.const 0) (i32.const 0) (i32.const 4) (local.get $size)))
+
+  (func $ok (param $r i32) (param $p i32) (param $n i32) (result i32)
+    (i32.store8 (local.get $r) (i32.const 0))
+    (i32.store offset=4 (local.get $r) (local.get $p))
+    (i32.store offset=8 (local.get $r) (local.get $n))
+    (local.get $r))
+
+  ;; subject() gives option<string> at t: tag, then ptr and len. Returns the subject, or empty.
+  (func (export "invoke") (param $p i32) (param $n i32) (result i32)
+    (local $r i32) (local $t i32)
+    (local.set $r (call $alloc (i32.const 20)))
+    (local.set $t (call $alloc (i32.const 12)))
+    (call $subject (local.get $t))
+    (if (i32.eqz (i32.load8_u (local.get $t)))
+      (then (return (call $ok (local.get $r) (local.get $p) (i32.const 0)))))
+    (call $ok (local.get $r) (i32.load offset=4 (local.get $t)) (i32.load offset=8 (local.get $t))))
+)

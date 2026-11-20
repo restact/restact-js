@@ -1,0 +1,7 @@
+package rest-act:plugin@0.1.0;
+
+world identity-reader {
+    use types.{payload, invocation-error};
+    import identity;
+    export invoke: func(input: payload) -> result<payload, invocation-error>;
+}

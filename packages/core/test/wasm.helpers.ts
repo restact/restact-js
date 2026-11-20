@@ -1,0 +1,176 @@
+// A fake wasm driver the deploy and invoke tests steer, and a rig that carries it (#27).
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import type { ArtifactStore } from "../src/index.ts";
+import { type Rig, rig } from "./dataPlane.helpers.ts";
+import { deploy, putCode } from "./deploy.helpers.ts";
+import { stubRunner } from "./helpers.ts";
+
+type Deploy = NonNullable<Parameters<typeof deploy>[2]>;
+
+// A committed runner fixture, for the tests that run the real driver.
+export const fixture = (n: string) =>
+  new Uint8Array(
+    readFileSync(new URL(`../../runner/test/fixtures/wasm/${n}.wasm`, import.meta.url)),
+  );
+
+export const WASM = "application/wasm";
+export const MiB = 1024 * 1024;
+// Not a real component: the fake driver never parses it; the real-pool tests use the fixtures.
+export const COMPONENT = new Uint8Array([0, 0x61, 0x73, 0x6d, 0x0d, 0, 1, 0, 1, 2, 3, 4]);
+export const COMPONENT2 = new Uint8Array([0, 0x61, 0x73, 0x6d, 0x0d, 0, 1, 0, 9, 9, 9, 9]);
+// Differs from the component's own hash, so a core that hashed the component itself is caught.
+export const ENV_SHA = "ab".repeat(32);
+export const ENV_SHA2 = "cd".repeat(32);
+export const PIN = "pin-fake-1";
+export const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+// The store key of ADR 0015 section 3: the component's hash and the pin.
+export const artifactKey = (component: Uint8Array, pin: string) => `${sha256(component)}-${pin}`;
+// Unsorted and versioned, as the compiler lists them.
+export const IMPORTS = [
+  "rest-act:plugin/object@0.1.0",
+  "wasi:random/random@0.2.12",
+  "rest-act:plugin/host@0.1.0",
+  "rest-act:plugin/types@0.1.0",
+];
+export const STORED_IMPORTS = ["rest-act:plugin/host", "rest-act:plugin/object"];
+
+export type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Array };
+export type CompileOutcome =
+  | { ok: true; value: Envelope }
+  | { ok: false; error: { code: string; message: string; minted: boolean } };
+export const envelope = (over: Partial<Envelope> = {}): CompileOutcome => ({
+  ok: true,
+  value: {
+    artifactSha256: ENV_SHA,
+    imports: IMPORTS,
+    artifact: new Uint8Array([7, 7, 7]),
+    ...over,
+  },
+});
+export const refuse = (code: string, message = `fake ${code}`): CompileOutcome => ({
+  ok: false,
+  error: { code, message, minted: true },
+});
+
+export type RunOutcome =
+  | { ok: true; value: Uint8Array }
+  | { ok: false; error: { code: string; message: string; minted: boolean } };
+// The call options the core hands the driver: the header's three fields, the deadline and the imports.
+export type RunCall = {
+  expectedSha256: string;
+  fuel: number;
+  memoryBytes: number;
+  deadlineMs: number;
+  imports?: Record<string, Record<string, (...a: unknown[]) => unknown> | undefined>;
+};
+export const runErr = (code: string, message = `fake ${code}`, minted = true): RunOutcome => ({
+  ok: false,
+  error: { code, message, minted },
+});
+
+// Records every compile and every run; `next` decides a compile's outcome and `run` a run's (an echo by default).
+// `pin` is mutable so a test can move it between deploys.
+export function fakeWasm(
+  next: (c: Uint8Array) => CompileOutcome | Promise<CompileOutcome> = () => envelope(),
+) {
+  const w = {
+    pin: PIN,
+    maxComponentBytes: 64,
+    maxMemoryBytes: 32 * MiB, // below the 512 MiB header ceiling, so a clamp to the driver's would show
+    next,
+    compiles: [] as { component: Uint8Array; recompile: boolean; deadlineMs?: number }[],
+    compile(component: Uint8Array, opts: { recompile: boolean; deadlineMs?: number }) {
+      w.compiles.push({
+        component: new Uint8Array(component),
+        recompile: opts.recompile,
+        ...(opts.deadlineMs === undefined ? {} : { deadlineMs: opts.deadlineMs }),
+      });
+      return Promise.resolve(w.next(component));
+    },
+    invokes: [] as { artifact: Uint8Array; input: Uint8Array; opts: RunCall }[],
+    run: ((i) => ({ ok: true, value: i })) as (
+      i: Uint8Array,
+      o: RunCall,
+    ) => RunOutcome | Promise<RunOutcome>,
+    invoke(artifact: Uint8Array, input: Uint8Array, opts: RunCall) {
+      w.invokes.push({ artifact: new Uint8Array(artifact), input: new Uint8Array(input), opts });
+      return Promise.resolve(w.run(input, opts));
+    },
+  };
+  return w;
+}
+export type FakeWasm = ReturnType<typeof fakeWasm>;
+
+type WasmRigOpts = Omit<NonNullable<Parameters<typeof rig>[0]>, "runner"> & {
+  wasm?: FakeWasm | null; // null: a runner without wasmVerbs
+  composes?: boolean; // a runner that advertises composition
+  preempts?: boolean; // false: an in-process driver, whose deadline cannot end a run (default true)
+};
+export function wasmRig(o: WasmRigOpts = {}) {
+  const { wasm, composes, preempts, ...rest } = o;
+  const w = wasm === null ? undefined : (wasm ?? fakeWasm());
+  const runner = Object.assign(stubRunner(), {
+    preempts: preempts ?? true,
+    httpFrames: true,
+    ...(composes ? { asyncImports: true } : {}),
+    ...(w ? { wasmVerbs: w } : {}),
+  });
+  return { ...rig({ httpVerbs: {}, ...rest, runner }), wasm: w as FakeWasm };
+}
+
+export const deployWasm = (r: Rig, route: string, o: Deploy = {}) =>
+  deploy(r, route, { as: "alice", ...o, ct: WASM, src: o.src ?? COMPONENT });
+export const putWasm = (r: Rig, path: string, o: Deploy = {}) =>
+  putCode(r, path, { as: "alice", ...o, ct: WASM, src: o.src ?? COMPONENT });
+
+// An ArtifactStore the test steers: each get can miss, throw or answer planted bytes, and every put is kept.
+export function steerStore() {
+  const s = {
+    mode: "pass" as "pass" | "miss" | "throw" | "plant",
+    planted: new Uint8Array([9, 9, 9]),
+    failPut: false,
+    gets: [] as string[],
+    puts: [] as { key: string; bytes: Uint8Array }[],
+    wrap: (inner: ArtifactStore): ArtifactStore => ({
+      get(key) {
+        s.gets.push(key);
+        if (s.mode === "throw") throw new Error("store down");
+        if (s.mode === "miss") return undefined;
+        if (s.mode === "plant") return s.planted;
+        return inner.get(key);
+      },
+      put(key, bytes) {
+        s.puts.push({ key, bytes: new Uint8Array(bytes) });
+        if (s.failPut) throw new Error("store full");
+        return inner.put(key, bytes);
+      },
+    }),
+  };
+  return s;
+}
+
+// A component record written around the deploy, as a store shared with another host could hold it.
+export async function putWasmRaw(
+  r: Rig,
+  route: string,
+  declarations: Record<string, unknown> = {},
+  over: { artifactSha256?: string | null; runnerPin?: string } = {},
+) {
+  const i = route.lastIndexOf(":");
+  const v = await r.innerVerbs.put?.(
+    {
+      pattern: route.slice(0, i),
+      name: route.slice(i + 1),
+      declarations: { kind: "action", imports: STORED_IMPORTS, ...declarations },
+      owner: "alice",
+      lang: WASM,
+      code: COMPONENT,
+      ...(over.artifactSha256 === null ? {} : { artifactSha256: over.artifactSha256 ?? ENV_SHA }),
+      runnerPin: over.runnerPin ?? PIN,
+    },
+    null,
+  );
+  assert.equal(typeof v, "string", "putWasmRaw must create the record");
+}

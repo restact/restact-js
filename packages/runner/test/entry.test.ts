@@ -113,7 +113,11 @@ test("src/index.ts reaches the runner and no node: module", () => {
   assert.deepEqual(bad, []);
   // Node globals are unavailable on workerd and browsers. The one known read is jco's debug switch,
   // guarded by optional chaining; any other read fails.
-  const allowed = new Set(["gen/js_runner.js: globalThis?.process?.env?.JCO_DEBUG"]);
+  const allowed = new Set([
+    "gen/js_runner.js: globalThis?.process?.env?.JCO_DEBUG",
+    "gen/wasm_compiler/wasm_compiler.js: globalThis?.process?.env?.JCO_DEBUG",
+    "gen/wasm_runner/wasm_runner.js: globalThis?.process?.env?.JCO_DEBUG",
+  ]);
   const reads = [...g].flatMap(([f, { code }]) =>
     globalReads(code).map((r) => `${relative(PKG, f)}: ${r}`),
   );
@@ -123,7 +127,7 @@ test("src/index.ts reaches the runner and no node: module", () => {
   );
   assert.equal(
     reads.filter((r) => allowed.has(r)).length,
-    1,
-    "expected exactly one allowlisted JCO_DEBUG read; if it is gone, drop it from the allowlist",
+    3,
+    "expected one allowlisted JCO_DEBUG read per jco glue; if one is gone, drop it from the allowlist",
   );
 });

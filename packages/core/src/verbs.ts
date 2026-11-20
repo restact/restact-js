@@ -1,15 +1,15 @@
 import { composeWithheld, isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
-  HEAP,
   MAX_SOURCE,
   MAX_WALL_MS,
   outputHeaders,
   resolve,
   serveInvoke,
   tagged,
+  wasmLimits,
 } from "./invoke.ts";
-import { parseObject } from "./json.ts";
+import { parseObject, sha256Hex } from "./json.ts";
 import {
   essence,
   isJsonType,
@@ -30,6 +30,7 @@ import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { TOKEN } from "./settle.ts";
 import type {
+  ArtifactStore,
   Json,
   ObjectPolicy,
   Principal,
@@ -38,8 +39,18 @@ import type {
   VerbLog,
   VerbRecord,
   VerbStore,
+  WasmVerbs,
 } from "./types.ts";
 import { allHeaders } from "./verbList.ts";
+import {
+  HEAP,
+  MAX_FUEL,
+  MAX_MEMORY,
+  type Rec,
+  replaced,
+  WASM,
+  withoutImports,
+} from "./verbRecord.ts";
 
 export type VerbsCtx = ObjectsCtx & {
   verbs: VerbStore;
@@ -48,14 +59,17 @@ export type VerbsCtx = ObjectsCtx & {
   features: readonly string[];
   base: string;
   runner: Runner;
+  // Present when components can be deployed: a driver and an artifact store.
+  wasm?: { driver: WasmVerbs; artifacts: ArtifactStore };
   // Present when `verb-http-handler` is advertised: the request-header ceiling (ADR 0011 section 2).
   http?: HttpConfig;
   log?: VerbLog;
 };
 
-type Rec = Omit<VerbRecord, "version">;
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
-type Decision = Response | { write: Rec | "delete"; status: number; body?: unknown };
+type Decision =
+  | Response
+  | { write: Rec | "delete"; status: number; body?: unknown; afterWrite?: () => Promise<void> };
 
 // Only declarations this core implements; anything else is refused (§deployment).
 const PARAMS = new Set([
@@ -91,6 +105,10 @@ const MAX_HTTP_LIST = 16;
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
 const MAX_DESCRIPTION = 4096;
+const MAX_WASM_MEM_MB = MAX_MEMORY / (1024 * 1024);
+// A component is held to the smaller of the core's object cap and the driver's own.
+const componentCap = (ctx: VerbsCtx) =>
+  Math.min(ctx.maxBytes, (ctx.wasm as NonNullable<VerbsCtx["wasm"]>).driver.maxComponentBytes);
 const MiB = 1024 * 1024;
 const PROPS = {
   code: ["GET", "HEAD", "PUT", "DELETE"],
@@ -112,17 +130,23 @@ const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as cons
 // What the verb is granted, computed from the record and this core's features, never read from storage (ADR 0010
 // section 7). The ADR asks for the list sorted, so its order does not depend on how the record was written.
 const interfacesOf = (h: Head, features: readonly string[]) =>
-  [
-    "rest-act:plugin/host",
-    ...(features.includes("composition") && !composeWithheld(h) ? ["rest-act:plugin/compose"] : []),
-    ...(features.includes("object-data-access") && !objectWithheld(h)
-      ? ["rest-act:plugin/object"]
-      : []),
-    ...(isHttpVerb(h) && features.includes("verb-http-handler")
-      ? ["rest-act:plugin/request", "rest-act:plugin/response"]
-      : []),
-  ].sort();
-const entryOf = (h: Head, features: readonly string[]) => {
+  // A component's interfaces are the imports its record was accepted with (ADR 0015 section 7).
+  Array.isArray(h.declarations.imports)
+    ? [...new Set(h.declarations.imports.filter((i) => typeof i === "string"))].sort()
+    : [
+        "rest-act:plugin/host",
+        ...(features.includes("composition") && !composeWithheld(h)
+          ? ["rest-act:plugin/compose"]
+          : []),
+        ...(features.includes("object-data-access") && !objectWithheld(h)
+          ? ["rest-act:plugin/object"]
+          : []),
+        ...(isHttpVerb(h) && features.includes("verb-http-handler")
+          ? ["rest-act:plugin/request", "rest-act:plugin/response"]
+          : []),
+      ].sort();
+const entryOf = (h: Head, ctx: VerbsCtx) => {
+  const { features } = ctx;
   // A stored httpVerb that is not a declaration is no HTTP verb, so it emits no member (H§http-features).
   // `grants` is the deploy's own record of a withheld grant; discovery shows it as `interfaces`.
   // A stored `world` is dropped (ADR 0010 section 7); other stored declaration members pass through as stored.
@@ -130,6 +154,7 @@ const entryOf = (h: Head, features: readonly string[]) => {
     httpVerb,
     grants: _grants,
     world: _world,
+    imports: _imports,
     capabilities,
     requiresFeatures,
     ...rest
@@ -142,6 +167,12 @@ const entryOf = (h: Head, features: readonly string[]) => {
   const limits = Object.fromEntries(
     LIMITS.flatMap((k) => (typeof stored[k] === "number" ? [[k, stored[k]]] : [])),
   );
+  // A component runs under the driver's own formula, not the stored numbers (ADR 0015 section 5).
+  if (ctx.wasm && Array.isArray(_imports)) {
+    const { maxComputeUnits, ...held } = wasmLimits({ ...ctx, wasm: ctx.wasm }, stored);
+    // A core that composes gives each frame its own fuel, so rule 3 forbids advertising a budget (restactd#1503).
+    Object.assign(limits, held, ctx.features.includes("composition") ? {} : { maxComputeUnits });
+  }
   // A record written around the deploy may repeat a token; it is shown as the deploy stores it (#47).
   const req = Array.isArray(requiresFeatures)
     ? {
@@ -161,8 +192,8 @@ const entryOf = (h: Head, features: readonly string[]) => {
     },
   };
 };
-const metaOf = (h: Head, features: readonly string[]) => ({
-  ...entryOf(h, features),
+const metaOf = (h: Head, ctx: VerbsCtx) => ({
+  ...entryOf(h, ctx),
   ...(h.owner === null ? {} : { owner: h.owner }),
 });
 const policyOf = (h: Head) => ({
@@ -180,17 +211,20 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
   } catch {
     return unavailable();
   }
-  return all.filter((h) => listedTo(h, p, ctx.features)).map((h) => entryOf(h, ctx.features));
+  return all.filter((h) => listedTo(h, p, ctx.features)).map((h) => entryOf(h, ctx));
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
 
-// JavaScript source only; the syntax check is `checkSource`, run once the other refusals are decided.
-function languageOf(contentType: string | null): Response | string {
+// Script source is syntax-checked by `checkSource` once the other refusals are decided; a component is validated by
+// the wasm driver before anything is stored.
+function languageOf(ctx: VerbsCtx, contentType: string | null): Response | string {
   const t = essence(contentType ?? "");
-  // A component cannot be validated here yet, and a refused import must never be accepted unchecked.
+  // Without a driver to validate it, a component is never accepted unchecked.
   if (t === "application/wasm") {
-    return problem(501, "unsupported-feature", {}, { detail: "application/wasm is not supported" });
+    return ctx.wasm
+      ? t
+      : problem(501, "unsupported-feature", {}, { detail: "application/wasm is not supported" });
   }
   if (t === "text/javascript" || t === "application/javascript") {
     // Stored as UTF-8, as the data plane's body is, so another charset is refused rather than misread.
@@ -261,26 +295,22 @@ function register(
       return unavailable();
     }
     if (done === false || done === undefined) return null;
+    // The artifact is a cache of the record's build, so a failed put never undoes the deploy.
+    await d.afterWrite?.().catch(() => {});
     return d.body === undefined ? new Response(null, { status: d.status }) : json(d.body, d.status);
   });
 }
 
-// The record a replacement writes: the existing owner, policy and declarations, unless overridden.
-const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
-  pattern: cur.pattern,
-  name: cur.name,
-  declarations: cur.declarations,
-  owner: cur.owner,
-  ...(cur.policy ? { policy: cur.policy } : {}),
-  lang: cur.lang,
-  code: cur.code,
-  // The artifact belongs to the code it was built from, so it survives only when the code does.
-  ...(over.code === undefined && cur.artifactSha256 !== undefined
-    ? { artifactSha256: cur.artifactSha256 }
-    : {}),
-  ...(over.code === undefined && cur.runnerPin !== undefined ? { runnerPin: cur.runnerPin } : {}),
-  ...over,
-});
+// A component over a script drops the script's memory limit (the heap's), so it gets a fresh deploy's default; over a
+// component its limits stay, since a code PUT carries no query limits.
+function componentOver(cur: VerbRecord, imports: string[]): Rec["declarations"] {
+  const d = withoutImports(cur.declarations);
+  const c = d.capabilities;
+  if (cur.lang === WASM || !c || typeof c !== "object" || Array.isArray(c))
+    return { ...d, imports };
+  const { maxMemoryBytes: _heap, ...rest } = c as Record<string, Json>;
+  return { ...d, capabilities: rest, imports };
+}
 
 // ADR 0011 section 3: the HTTP parameters of a deploy, as the `httpVerb` declaration, or undefined for a verb that
 // is not an HTTP verb.
@@ -330,6 +360,56 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
   return { requestHeaders: [...names].sort(), produces: types, redirects };
 }
 
+type Component = {
+  imports: string[];
+  artifactSha256: string;
+  runnerPin: string;
+  put: () => Promise<void>;
+};
+const PLUGIN = "rest-act:plugin/";
+// ADR 0015 section 3: an `object` byte method is an open gap (#154); until it closes, an object import is allowed.
+const GRANTED = new Set(["types", "host", "compose", "object"]);
+const refusedImport = (name: string) =>
+  problem(403, "disallowed-import", {}, { detail: `import ${name} is not allowed` });
+
+// VALIDATE, then the core's own import check (H8), so a component is recorded only on the core's own say. The
+// record's hash and pin come from the envelope and the driver alone.
+async function validated(ctx: VerbsCtx, code: Uint8Array): Promise<Response | Component> {
+  const wasm = ctx.wasm as NonNullable<VerbsCtx["wasm"]>;
+  let out: Awaited<ReturnType<WasmVerbs["compile"]>>;
+  try {
+    out = await wasm.driver.compile(code, { recompile: false });
+  } catch {
+    return problem(500, "internal");
+  }
+  if (!out.ok) {
+    const { code: c, message } = out.error;
+    if (c === "disallowed-import") return problem(403, c, {}, { detail: message });
+    if (c === "invalid-component") return problem(400, c, {}, { detail: message });
+    if (c === "timeout" || c === "unavailable")
+      return problem(503, "unavailable", {}, { detail: message });
+    return problem(500, "internal");
+  }
+  const imports = new Set<string>();
+  for (const full of out.value.imports) {
+    const name = full.replace(/@[^@/]*$/, "");
+    if (name.startsWith("wasi:")) continue;
+    if (!name.startsWith(PLUGIN)) return refusedImport(name);
+    const iface = name.slice(PLUGIN.length);
+    if (!GRANTED.has(iface)) return refusedImport(name);
+    if (iface !== "types") imports.add(name);
+  }
+  const { artifactSha256, artifact } = out.value;
+  const pin = wasm.driver.pin;
+  const key = `${await sha256Hex(code)}-${pin}`;
+  return {
+    imports: [...imports].sort(),
+    artifactSha256,
+    runnerPin: pin,
+    put: async () => void (await wasm.artifacts.put(key, artifact)),
+  };
+}
+
 export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): Promise<Response> {
   const allow = ctx.verbsWritable ? "POST, OPTIONS" : "OPTIONS";
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
@@ -359,6 +439,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   const decl: Record<string, Json> = { kind };
   const caps: Record<string, Json> = {};
   let memTooSmall = false;
+  const wasm = ctx.wasm !== undefined && essence(req.headers.get("content-type") ?? "") === WASM;
   for (const k of ["wall_ms", "mem_mb"] as const) {
     const v = q.get(k);
     if (v === null) continue;
@@ -367,8 +448,16 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     if (!/^[0-9]+$/.test(v) || n < 1) return bad(k, `parameter ${k} must be a positive integer`);
     if (k === "wall_ms") caps.maxDurationSeconds = Math.min(n, MAX_WALL_MS) / 1000;
     // The runner's heap is fixed, so a smaller limit cannot hold (N1); refused with the other 501s below.
+    // A component's memory is the driver's to enforce, so it is stored clamped and not held to the heap.
+    else if (wasm) caps.maxMemoryBytes = Math.min(n, MAX_WASM_MEM_MB) * MiB;
     else if (n < HEAP / MiB) memTooSmall = true;
     else caps.maxMemoryBytes = HEAP;
+  }
+  const fuel = q.get("fuel");
+  if (wasm && fuel !== null) {
+    if (!/^[0-9]+$/.test(fuel) || Number(fuel) < 1)
+      return bad("fuel", "parameter fuel must be a positive integer");
+    caps.maxComputeUnits = Math.min(Number(fuel), MAX_FUEL);
   }
   if (Object.keys(caps).length) decl.capabilities = caps;
   const exec = q.get("exec");
@@ -421,14 +510,26 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     }
     edges.set(routeKey(r), r);
   }
-  const lang = languageOf(req.headers.get("content-type"));
+  const lang = languageOf(ctx, req.headers.get("content-type"));
   if (typeof lang !== "string") return lang;
   const asked = q.get("lang");
-  if (asked !== null && essence(asked) !== lang && essence(asked) !== "application/javascript") {
+  if (
+    asked !== null &&
+    essence(asked) !== lang &&
+    (wasm || essence(asked) !== "application/javascript")
+  ) {
     return bad("lang", "parameter lang does not match the Content-Type");
   }
   // A limit the core cannot enforce is 501 after every 400 and 415 (§deployment): `fuel`, and `mem_mb` below the heap.
-  if (q.has("fuel"))
+  if (wasm && http) {
+    return bad(
+      "http",
+      "parameter http is not supported for a component",
+      501,
+      "unsupported-feature",
+    );
+  }
+  if (q.has("fuel") && !wasm)
     return bad("fuel", "parameter fuel is not supported", 501, "unsupported-feature");
   if (memTooSmall) {
     return bad(
@@ -443,8 +544,17 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("requires", `feature ${missing} is not advertised`, 501, "unsupported-feature");
   }
 
-  const code = await readBytes(req, Math.min(ctx.maxBytes, MAX_SOURCE));
-  if (code !== null && utf8(code) === undefined) return badSource();
+  const code = await readBytes(req, wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE));
+  if (!wasm && code !== null && utf8(code) === undefined) return badSource();
+  // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
+  let built: Component | undefined;
+  if (wasm) {
+    if (code === null) return problem(413, "payload-too-large");
+    const v = await validated(ctx, code);
+    if (v instanceof Response) return v;
+    built = v;
+    decl.imports = v.imports;
+  }
   // Source over the cap is refused 413 at the write, so its edges are not resolved.
   if (edges.size && code !== null) {
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
@@ -476,8 +586,10 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     }
     decl.callGraph = graph;
   }
-  const refused = await checkSource(ctx, code);
-  if (refused) return refused;
+  if (!built) {
+    const refused = await checkSource(ctx, code);
+    if (refused) return refused;
+  }
   return register(ctx, route.pattern, route.name, (cur) => {
     let policy: ObjectPolicy | undefined;
     if (!cur) {
@@ -500,8 +612,14 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       ...(policy ? { policy } : {}),
       lang,
       code,
+      ...(built ? { artifactSha256: built.artifactSha256, runnerPin: built.runnerPin } : {}),
     };
-    return { write: rec, status: cur ? 200 : 201, body: metaOf(rec, ctx.features) };
+    return {
+      write: rec,
+      status: cur ? 200 : 201,
+      body: metaOf(rec, ctx),
+      ...(built ? { afterWrite: built.put } : {}),
+    };
   });
 }
 
@@ -551,12 +669,24 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     });
   }
   if (prop === "code") {
-    const lang = languageOf(req.headers.get("content-type"));
+    const lang = languageOf(ctx, req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
-    const code = await readBytes(req, Math.min(ctx.maxBytes, MAX_SOURCE));
-    if (code !== null && utf8(code) === undefined) return badSource();
-    const refused = await checkSource(ctx, code);
-    if (refused) return refused;
+    const wasm = lang === WASM;
+    const code = await readBytes(
+      req,
+      wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE),
+    );
+    if (!wasm && code !== null && utf8(code) === undefined) return badSource();
+    let built: Component | undefined;
+    if (wasm) {
+      if (code === null) return problem(413, "payload-too-large");
+      const v = await validated(ctx, code);
+      if (v instanceof Response) return v;
+      built = v;
+    } else {
+      const refused = await checkSource(ctx, code);
+      if (refused) return refused;
+    }
     return register(ctx, r.pattern, r.name, (cur) => {
       if (cur) {
         const rules = parseVerbStored(cur.policy);
@@ -564,17 +694,59 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
       if (code === null) return problem(413, "payload-too-large");
+      // A component cannot serve an HTTP verb (ruling E), so it never replaces one's code.
+      if (built && cur && isHttpVerb(cur)) {
+        return bad(
+          "http",
+          "a component cannot replace the code of an http verb",
+          501,
+          "unsupported-feature",
+        );
+      }
+      // A fresh script deploy refuses fuel and a memory limit below the heap, so a script never inherits them.
+      const stored = cur?.declarations.capabilities as Record<string, unknown> | null | undefined;
+      if (!built && stored && typeof stored === "object") {
+        const mem = stored.maxMemoryBytes;
+        if (stored.maxComputeUnits !== undefined)
+          return bad(
+            "fuel",
+            "a script cannot carry the component's fuel limit",
+            501,
+            "unsupported-feature",
+          );
+        if (typeof mem === "number" && mem < HEAP)
+          return bad(
+            "mem_mb",
+            `a script cannot carry a mem_mb limit below ${HEAP / MiB}`,
+            501,
+            "unsupported-feature",
+          );
+      }
+      const wasmOver: Partial<Rec> = built
+        ? { artifactSha256: built.artifactSha256, runnerPin: built.runnerPin }
+        : {};
       const rec: Rec = cur
-        ? replaced(cur, { lang, code })
+        ? replaced(cur, {
+            lang,
+            code,
+            ...wasmOver,
+            ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
+          })
         : {
             pattern: r.pattern,
             name: r.name,
-            declarations: { kind: "action" },
+            declarations: { kind: "action", ...(built ? { imports: built.imports } : {}) },
             owner: p.sub,
             lang,
             code,
+            ...wasmOver,
           };
-      return { write: rec, status: cur ? 200 : 201, body: metaOf(rec, ctx.features) };
+      return {
+        write: rec,
+        status: cur ? 200 : 201,
+        body: metaOf(rec, ctx),
+        ...(built ? { afterWrite: built.put } : {}),
+      };
     });
   }
 
@@ -637,5 +809,5 @@ async function read(
       headers: { ...outputHeaders(cur.lang), ...h },
     });
   }
-  return json(prop === "meta" ? metaOf(cur, ctx.features) : policyOf(cur), 200, h);
+  return json(prop === "meta" ? metaOf(cur, ctx) : policyOf(cur), 200, h);
 }

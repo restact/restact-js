@@ -89,6 +89,33 @@ export type InvokeResult =
   | { ok: true; output: Uint8Array; contentType: string; status?: number }
   | { ok: false; status: number; code: string; detail?: string };
 
+export type WasmOutcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: { code: string; message: string; minted: boolean } };
+// The wasm verb driver the core deploys through (ADR 0015); the package runner satisfies it structurally, so the
+// core takes no runtime dependency on it.
+export type WasmVerbs = {
+  readonly pin: string;
+  readonly maxComponentBytes: number;
+  readonly maxMemoryBytes: number;
+  compile(
+    component: Uint8Array,
+    opts: { recompile: boolean; deadlineMs?: number },
+  ): Promise<WasmOutcome<{ artifactSha256: string; imports: string[]; artifact: Uint8Array }>>;
+  invoke(
+    artifact: Uint8Array,
+    input: Uint8Array,
+    opts: {
+      expectedSha256: string;
+      fuel: number;
+      memoryBytes: number;
+      deadlineMs: number;
+      imports?: unknown;
+      onLog?: (e: VerbLogEntry) => void;
+    },
+  ): Promise<WasmOutcome<Uint8Array>>;
+};
+
 // The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
 export type Runner = {
   // Composition is advertised only when both are true (ADR 0010 section 7); a runner without them gets none.
@@ -96,6 +123,7 @@ export type Runner = {
   readonly preempts?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
+  readonly wasmVerbs?: WasmVerbs;
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
     source: string,

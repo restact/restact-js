@@ -1,10 +1,11 @@
 import { checkHttpVerbs } from "./http.ts";
-import { DEFAULT_WALL_MS, HEAP, invokeRoute, MAX_INPUT } from "./invoke.ts";
+import { DEFAULT_WALL_MS, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
+import { HEAP } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
 // RFC 9112 §3.2 Host, with a non-empty host (http and https need one, §3.3). An IP literal must also parse as an
@@ -247,6 +248,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features,
     base,
     runner: opts.runner,
+    // Components need both a driver to validate them and a store to keep what the driver built.
+    ...(opts.runner.wasmVerbs && opts.artifacts
+      ? { wasm: { driver: opts.runner.wasmVerbs, artifacts: opts.artifacts } }
+      : {}),
     ...(http ? { http } : {}),
     ...(opts.log ? { log: opts.log } : {}),
   };
@@ -256,7 +261,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features: verbsCtx.features,
     ...(http ? { httpVerbs: { requestHeaders: http.ceiling } } : {}),
     consistency: opts.objects.consistency,
-    ...(verbsWritable ? { acceptedSourceLanguages: ["text/javascript"] } : {}),
+    ...(verbsWritable
+      ? {
+          acceptedSourceLanguages: verbsCtx.wasm
+            ? ["application/wasm", "text/javascript"]
+            : ["text/javascript"],
+        }
+      : {}),
     // The runner's own limits; no compute limit, since the core sets none per verb. The WASI shim grants no network.
     defaultCapabilities: {
       networkAccess: "none",

@@ -30,7 +30,6 @@ import {
   resolveInputs,
   startServer,
   type Tokens,
-  writePlaceholders,
 } from "./conformance/harness.ts";
 import { problemCode } from "./harness.ts";
 
@@ -101,17 +100,17 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(new Set(p.results.map((r) => r.id)).size, 144);
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
-    assert.equal(by.get("CORE/METH-05")?.outcome, "FAIL");
-    assert.equal(by.get("AUTHZ/REDEPLOY-NONGRANTEE-403")?.outcome, "FAIL");
+    assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
+    assert.equal(by.get("CORE/LIM-01")?.outcome, "FAIL");
     assert.equal(by.get("REC/IDEM-01")?.outcome, "WARN");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 67, failed: 25, warned: 2, skipped: 50 });
+    assert.deepEqual(p.summary, { passed: 75, failed: 17, warned: 2, skipped: 50 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
-  test("1: the 27 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
+  test("1: the 19 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
     assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
   });
 
@@ -161,7 +160,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /66 checks passed, expected 67/,
+      /74 checks passed, expected 75/,
     );
   });
 
@@ -286,11 +285,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: expected.ts holds the 27 entries, 25 FAIL and 2 WARN, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 27);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 25);
+  test("8: expected.ts holds the 19 entries, 17 FAIL and 2 WARN, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 19);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 17);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 27);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 19);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
     }
@@ -428,21 +427,17 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   after(() => {
     for (const d of temps) rmSync(d, { recursive: true, force: true });
   });
-  const fakeCheckout = (bin: boolean, counter: boolean) => {
+  const fakeCheckout = (bin: boolean) => {
     const d = mkdtempSync(join(tmpdir(), "restactd-"));
     temps.push(d);
     mkdirSync(join(d, "target/debug"), { recursive: true });
-    mkdirSync(join(d, "site/examples"), { recursive: true });
     if (bin) writeFileSync(join(d, "target/debug/restact-conformance"), "");
-    if (counter) writeFileSync(join(d, "site/examples/counter.js"), "");
     return d;
   };
 
-  test("13: a complete checkout is accepted", () => {
-    const d = fakeCheckout(true, true);
-    const r = checkInputs(d);
-    assert.equal(r.bin, join(d, "target/debug/restact-conformance"));
-    assert.equal(r.counter, join(d, "site/examples/counter.js"));
+  test("13: a checkout with the binary is accepted", () => {
+    const d = fakeCheckout(true);
+    assert.equal(checkInputs(d).bin, join(d, "target/debug/restact-conformance"));
   });
 
   test("13: a relative directory stops the harness with a message", () => {
@@ -450,13 +445,8 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   test("13: a checkout without the binary stops it, naming the path", () => {
-    const d = fakeCheckout(false, true);
+    const d = fakeCheckout(false);
     assert.throws(() => checkInputs(d), /restact-conformance/);
-  });
-
-  test("13: a checkout without counter.js stops it, naming the file", () => {
-    const d = fakeCheckout(true, false);
-    assert.throws(() => checkInputs(d), /counter\.js/);
   });
 
   test("13: main.ts with a relative RESTACTD_DIR exits non-zero naming RESTACTD_DIR, before serving", () => {
@@ -496,32 +486,43 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     });
   });
 
-  test("21: RESTACTD_DIR mode keeps the checkout's binary and counter.js, with no real fixtures", () => {
-    const d = fakeCheckout(true, true);
-    const r = resolveInputs({ RESTACTD_DIR: d });
+  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all four real fixtures", () => {
+    const d = fakeCheckout(true);
+    const a = fakeAsset(false, all);
+    const r = resolveInputs({
+      RESTACTD_DIR: d,
+      RESTACT_CONFORMANCE_FIXTURES: join(a, "fixtures"),
+    });
     assert.equal(r.bin, join(d, "target/debug/restact-conformance"));
-    assert.equal(r.counter, join(d, "site/examples/counter.js"));
-    assert.equal(r.fixtures, undefined);
+    assert.deepEqual(r.fixtures, {
+      demo: join(a, "fixtures/demo.wasm"),
+      wc: join(a, "fixtures/word_count.wasm"),
+      net: join(a, "fixtures/netizen.wasm"),
+      counter: join(a, "fixtures/counter.js"),
+    });
   });
 
-  test("22: no mode, both modes, or half of CI mode is a configuration error", () => {
+  test("22: no mode, both binaries, or half a mode is a configuration error", () => {
     const d = fakeAsset(true, all);
     const bin = join(d, "restact-conformance");
     const fx = join(d, "fixtures");
+    const co = fakeCheckout(true);
     assert.throws(() => resolveInputs({}), /RESTACTD_DIR.*RESTACT_CONFORMANCE_BIN/s);
     assert.throws(
       () =>
         resolveInputs({
-          RESTACTD_DIR: d,
+          RESTACTD_DIR: co,
           RESTACT_CONFORMANCE_BIN: bin,
           RESTACT_CONFORMANCE_FIXTURES: fx,
         }),
       /exactly one/,
     );
     assert.throws(
-      () => resolveInputs({ RESTACTD_DIR: d, RESTACT_CONFORMANCE_FIXTURES: fx }),
+      () => resolveInputs({ RESTACTD_DIR: co, RESTACT_CONFORMANCE_BIN: bin }),
       /exactly one/,
     );
+    // A checkout alone is refused, naming the variable it lacks.
+    assert.throws(() => resolveInputs({ RESTACTD_DIR: co }), /RESTACT_CONFORMANCE_FIXTURES/);
     assert.throws(
       () => resolveInputs({ RESTACT_CONFORMANCE_BIN: bin }),
       /RESTACT_CONFORMANCE_FIXTURES/,
@@ -530,6 +531,28 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       () => resolveInputs({ RESTACT_CONFORMANCE_FIXTURES: fx }),
       /RESTACT_CONFORMANCE_BIN/,
     );
+  });
+
+  test("22: local mode refuses a relative or incomplete fixtures directory, naming the missing file", () => {
+    const co = fakeCheckout(true);
+    assert.throws(
+      () => resolveInputs({ RESTACTD_DIR: co, RESTACT_CONFORMANCE_FIXTURES: "fx" }),
+      /absolute/,
+    );
+    for (const name of all) {
+      const bad = fakeAsset(
+        false,
+        all.filter((f) => f !== name),
+      );
+      assert.throws(
+        () =>
+          resolveInputs({
+            RESTACTD_DIR: co,
+            RESTACT_CONFORMANCE_FIXTURES: join(bad, "fixtures"),
+          }),
+        new RegExp(name.replace(".", "\\.")),
+      );
+    }
   });
 
   test("23: CI mode rejects relative paths, a missing binary and a missing fixture", () => {
@@ -602,7 +625,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
 
   // main.ts against a stand-in for the binary: a shell script at the path the harness expects.
   const runMain = (script: string, mode = 0o755, tmp = process.env.TMPDIR) => {
-    const d = fakeCheckout(true, true);
+    const d = fakeCheckout(true);
     const bin = join(d, "target/debug/restact-conformance");
     writeFileSync(bin, `#!/bin/sh\n${script}\n`);
     chmodSync(bin, mode);
@@ -612,6 +635,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         PATH: process.env.PATH,
         TMPDIR: tmp,
         RESTACTD_DIR: d,
+        RESTACT_CONFORMANCE_FIXTURES: join(fakeAsset(false, all), "fixtures"),
         SECRET_PARENT: "1",
       },
       encoding: "utf8",
@@ -638,7 +662,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.notEqual(r.status, 0);
   });
 
-  test("19: stderr reaches the user and fixtures are removed afterwards", () => {
+  test("19: stderr reaches the user and nothing is left in TMPDIR", () => {
     const tmp = mkdtempSync(join(tmpdir(), "restact-tmp-"));
     const r = runMain(`echo marker >&2; exit 0`, 0o755, tmp);
     assert.match(r.stderr, /marker/);
@@ -647,9 +671,13 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   test("19: main.ts exits 2 with a message when RESTACTD_DIR has no binary", () => {
-    const d = fakeCheckout(false, true);
+    const d = fakeCheckout(false);
     const r = spawnSync(process.execPath, [`${here}conformance/main.ts`], {
-      env: { PATH: process.env.PATH, RESTACTD_DIR: d },
+      env: {
+        PATH: process.env.PATH,
+        RESTACTD_DIR: d,
+        RESTACT_CONFORMANCE_FIXTURES: join(fakeAsset(false, all), "fixtures"),
+      },
       encoding: "utf8",
       timeout: 20_000,
     });
@@ -689,17 +717,6 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         "RESTACT_CONFORMANCE_TOKEN",
       ].sort(),
     );
-  });
-
-  test("14: each placeholder exists, begins with \\0asm and is the 8-byte component preamble", async () => {
-    const d = mkdtempSync(join(tmpdir(), "placeholders-"));
-    temps.push(d);
-    const paths = await writePlaceholders(d);
-    for (const p of [paths.demo, paths.wc, paths.net]) {
-      const b = readFileSync(p);
-      assert.deepEqual([...b], [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00], p);
-    }
-    assert.equal(new Set([paths.demo, paths.wc, paths.net]).size, 3);
   });
 });
 

@@ -14,7 +14,7 @@ type Deploy = {
   as?: CallInit["as"];
   kind?: string; // "action" unless named
   query?: string; // further parameters, already encoded
-  src?: string;
+  src?: string | Uint8Array; // bytes for a component
   ct?: string;
 };
 

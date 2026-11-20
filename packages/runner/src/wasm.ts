@@ -206,7 +206,7 @@ export function createWasmVerbs(
           {
             ...stubs,
             ...w.plugin,
-            // wire() always supplies compose; the cast only drops the index signature's undefined.
+            // wire() always supplies compose; the cast narrows the wiring's generic signature.
             [FUEL_IMPORT]: fuelImport(
               w.plugin["rest-act:plugin/compose"]?.invoke as (v: string, i: Uint8Array) => unknown,
             ),

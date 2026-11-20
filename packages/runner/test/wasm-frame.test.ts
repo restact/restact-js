@@ -11,9 +11,9 @@ import { FRAME_RUN, FRAME_VALIDATE, MAX_INPUT_BYTES, PayloadTooLargeError } from
 import {
   decodeEnvelope,
   ENVELOPE_VERSION,
-  FUEL_IMPORT,
   encodeRun,
   encodeValidate,
+  FUEL_IMPORT,
   HEADER_LEN,
   HEADER_VERSION,
   MAX_COMPONENT_BYTES,

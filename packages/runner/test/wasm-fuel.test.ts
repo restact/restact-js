@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fuelImport } from "../src/wasm.ts";
 
-const fuel = (invoke: (...a: unknown[]) => unknown) => fuelImport(invoke as never);
+const fuel = (invoke: (...a: unknown[]) => unknown) => fuelImport(invoke);
 
 test("fuel.compose returns the wiring's ok reply and back equal to lent", () => {
   for (const lent of [0n, 7n, 2n ** 64n - 1n]) {

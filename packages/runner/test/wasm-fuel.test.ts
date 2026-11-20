@@ -3,15 +3,9 @@
 // hands the lent fuel straight back. No wasm here.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as wasm from "../src/wasm.ts";
+import { fuelImport } from "../src/wasm.ts";
 
-type Fuel = {
-  compose(verb: string, input: Uint8Array, lent: bigint): unknown;
-  settle(left: bigint): unknown;
-};
-const fuel = (invoke: (...a: unknown[]) => unknown): Fuel =>
-  // Namespace access: a missing export fails each test, not the file's import.
-  (wasm as unknown as { fuelImport: (i: typeof invoke) => Fuel }).fuelImport(invoke);
+const fuel = (invoke: (...a: unknown[]) => unknown) => fuelImport(invoke as never);
 
 test("fuel.compose returns the wiring's ok reply and back equal to lent", () => {
   for (const lent of [0n, 7n, 2n ** 64n - 1n]) {

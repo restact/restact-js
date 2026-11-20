@@ -286,6 +286,31 @@ export function defineRunContract(label: string, make: () => Promise<WasmRunner>
     assert.equal(e.minted, true);
   });
 
+  // An embedder Error is a host failure even when it carries refusal-shaped fields; it must never reach the verb
+  // as its err (that would leak host text and mint a reserved code).
+  test(`${label}: an embedder Error with a payload or its own code and message ends host-error, not the verb's err`, async () => {
+    const thrown = [
+      Object.assign(new Error("x"), { payload: { code: "forbidden", message: "not you" } }),
+      Object.assign(new Error("y"), { code: "forbidden", message: "not you" }),
+    ];
+    for (const t of thrown) {
+      const e = err(
+        await run(cat(b(5, 1), utf8("c")), {
+          imports: {
+            compose: {
+              invoke() {
+                throw t;
+              },
+            },
+          },
+        }),
+      );
+      assert.equal(e.code, "host-error");
+      assert.equal(e.minted, true);
+      assert.ok(!e.message.includes("not you"), e.message);
+    }
+  });
+
   test(`${label}: a compose import that fails in the host ends the run host-error`, async () => {
     const e = err(
       await run(cat(b(5, 1), utf8("c")), {

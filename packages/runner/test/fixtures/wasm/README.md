@@ -43,7 +43,7 @@ Imports `wasi:sockets/tcp`. The runner refuses it before compiling.
 
 ## http
 
-Imports `request`. VALIDATE accepts it (the envelope lists `request#method`); the core refuses it under H16 unless deployed with `http=true`, and a mode 0x01 RUN of it is `internal`. Calls `method` and returns it.
+Imports `request`. VALIDATE accepts it (the envelope lists `request#method`); the core refuses it at deploy (H16; `http=true` with a component is `501` first), and a mode 0x01 RUN of it is `internal`. Calls `method` and returns it.
 
 ## not-a-component
 

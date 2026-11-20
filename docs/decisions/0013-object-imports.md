@@ -267,7 +267,8 @@ quotas govern (l.1871-1875).
 - A verb bound to an object reads and writes it with the caller's authority on the pool, and in process on a `sync`
   store. Discovery does not say so until `shape` lands (Q1).
 - Every frame carries an `object` import, so the test that pins an HTTP frame's imports lists `compose`, `object`,
-  `request` and `response` (ADR 0011 section 8); its writes refuse there.
+  `request` and `response` (ADR 0011 section 8); there its bound writes commit only below `400` and its other writes
+  refuse (amendment, 2026-11-19).
 - The data-plane `put` and `get` call the shared decision; their behaviour does not change, and `dataPlane`,
   `dataPlaneOrder` and `nonReader` tests stay green unchanged.
 - #43's cases for a `final` property and a member `acl` cannot be built without `data-properties`; they move to the
@@ -395,7 +396,7 @@ setAtIf, #43:
   and the retry answers `precondition-failed` with nothing written.
 - pool: two create-if-absent calls at once on a delaying store: one writes, the other is `precondition-failed`.
 - stub: a `setAtIf` of the bound path survives a later trap; a buffered `set` of the same property commits after it.
-- stub: in a function `forbidden-side-effect`, in an HTTP action `unsupported-feature`, nothing written (H l.604-606).
+- stub: in a function `forbidden-side-effect`, in an HTTP action `unsupported-consistency`, nothing written (H l.604-606).
 
 remove and removeAt:
 

@@ -35,7 +35,7 @@ const MAX_DEPTH = 64;
 const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
 // Container nesting beyond MAX_DEPTH, counted without recursion so the check itself cannot overflow the stack.
-function tooDeep(t: string): boolean {
+export function tooDeep(t: string): boolean {
   let depth = 0;
   for (let i = 0; i < t.length; i++) {
     const c = t[i];
@@ -49,7 +49,7 @@ function tooDeep(t: string): boolean {
 }
 
 // §representations: finite numbers, integers within +-(2^53-1), an integral double as an integer, -0 as 0.
-function norm(v: unknown): Json {
+export function norm(v: unknown): Json {
   if (typeof v === "number") {
     if (!Number.isFinite(v) || (Number.isInteger(v) && Math.abs(v) > Number.MAX_SAFE_INTEGER)) {
       throw new RangeError("number");

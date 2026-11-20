@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { put, verbProblem } from "./invoke.helpers.ts";
-import { NONE, objectRig, run, seed, text } from "./object.helpers.ts";
+import { type Fn, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
 
 const PUB = { read: ["public"], write: ["public"] };
 const OWN = { read: ["owner"], write: ["owner"] };
@@ -117,5 +117,34 @@ describe("a buffered set on a free path counts toward existence (section 6)", ()
     });
     await put(r, "pets/new:v");
     assert.deepEqual((await run(r, "pets/new:v", "alice")).out, [NONE, text("red")]);
+  });
+});
+
+describe("a hidden stored member is absent for the walk, as on the data plane (section 6)", () => {
+  const decls = [{ pattern: "a/b", name: "x", inherit: true, acl: { read: ["owner"] } }];
+  async function setup(own: Record<string, unknown>, use: Fn, route: string) {
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/a", { owner: "bob", policy: PUB, members: { x: "bobs" } });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: PUB, members: own });
+    r.use(use);
+    await put(r, route);
+    return r;
+  }
+
+  it("bob reads his holder's value when /a/b stores no x", async () => {
+    const r = await setup({ n: 1 }, (o) => o.getAt?.("a/b", "x"), "z:v");
+    assert.deepEqual((await run(r, "z:v", "bob")).out, text("bobs"));
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+
+  it("bob reads it too when alice stored an x he may not read; alice reads her own", async () => {
+    const r = await setup({ n: 1, x: "alices" }, (o) => o.getAt?.("a/b", "x"), "z:v");
+    assert.deepEqual((await run(r, "z:v", "bob")).out, text("bobs"));
+    assert.deepEqual((await run(r, "z:v", "alice")).out, text("alices"));
+  });
+
+  it("get of the bound path agrees", async () => {
+    const r = await setup({ n: 1, x: "alices" }, (o) => o.get?.("x"), "a/b:v");
+    assert.deepEqual((await run(r, "a/b:v", "bob")).out, text("bobs"));
   });
 });

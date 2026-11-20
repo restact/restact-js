@@ -1,6 +1,7 @@
 import { type etagMaker, parseObject } from "./json.ts";
 import { admits, parseStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
+import type { Props } from "./props.ts";
 import type {
   Access,
   Json,
@@ -18,6 +19,7 @@ export type ObjectsCtx = {
   maxBytes: number;
   maxShapeChildren: number;
   maxPathBytes: number;
+  props: Props;
   writable: boolean;
   vary: string;
   etag: ReturnType<typeof etagMaker>;
@@ -139,6 +141,55 @@ const preconditionFails = (r: Request, current: string | null, hidden: boolean) 
   ifMatchFails(r, current, hidden) || ifNoneMatchHits(r, current, hidden);
 const hasPrecondition = (r: Request) => r.headers.has("if-match") || r.headers.has("if-none-match");
 
+// The members `p` receives (ADR 0017 section 4): stored ones its property read admits, then inherited values
+// and defaults. A fault on any ancestor is FAIL: the walk never hands the question to a farther holder.
+async function represent(
+  ctx: ObjectsCtx,
+  path: string,
+  o: Stored,
+  p: Principal,
+  owner: string | null,
+): Promise<{ members: Record<string, Json>; declared: boolean } | typeof FAIL> {
+  const gov = ctx.props.at(path);
+  if (gov.size === 0) return { members: o.members, declared: false };
+  const out = Object.entries(o.members).filter(([k]) => {
+    const g = gov.get(k);
+    return !g || (g.scope === "instance" && admits(g.read, p, owner));
+  });
+  // A stored member the caller may not read counts as absent, so the walk can serve it from an ancestor.
+  const shown = new Set(out.map(([k]) => k));
+  const want = [...gov.values()].filter(
+    (g) => g.scope === "instance" && g.inherit && !shown.has(g.name),
+  );
+  const found = new Map<string, Json>();
+  for (let at = path; at !== "/" && want.some((g) => !found.has(g.name)); ) {
+    at = at.slice(0, at.lastIndexOf("/")) || "/";
+    const h = await guard(() => ctx.store.getObject(at));
+    if (h === FAIL) return FAIL;
+    if (!h) continue;
+    const hd = decide(h, p);
+    if (!hd) return FAIL;
+    if (!hd.canRead) continue;
+    const hgov = ctx.props.at(at);
+    for (const g of want) {
+      if (found.has(g.name) || !Object.hasOwn(h.members, g.name)) continue;
+      const hg = hgov.get(g.name);
+      // The holder's own declaration and the child's read are both judged against the holder's owner.
+      if (
+        (!hg || (hg.scope === "instance" && admits(hg.read, p, h.owner))) &&
+        admits(g.read, p, h.owner)
+      ) {
+        found.set(g.name, h.members[g.name]);
+      }
+    }
+  }
+  for (const g of want) {
+    if (found.has(g.name)) out.push([g.name, found.get(g.name)]);
+    else if (g.default !== undefined && admits(g.read, p, owner)) out.push([g.name, g.default]);
+  }
+  return { members: Object.fromEntries(out), declared: true };
+}
+
 async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): Promise<Response> {
   let o: Stored | undefined;
   try {
@@ -151,15 +202,18 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   if (!d) return unavailable();
   const { rules } = d;
   if (!d.canRead) return notFound(ctx);
-  const etag = await tagOf(ctx, path, o.members, o.owner, o.policy);
+  const rep = await represent(ctx, path, o, p, d.owner);
+  if (rep === FAIL) return unavailable();
+  // The tag covers what this caller receives, so a member it cannot read never moves its tag.
+  const etag = await tagOf(ctx, path, rep.members, o.owner, o.policy);
   if (etag === FAIL) return unavailable();
   // An answer only some principals get must not be replayed to another from a shared cache.
-  const extra = rules.publicRead ? {} : PRIVATE(ctx);
+  const extra = rules.publicRead && !rep.declared ? {} : PRIVATE(ctx);
   if (ifMatchFails(req, etag, false)) return problem(412, "precondition-failed", extra);
   if (ifNoneMatchHits(req, etag, false)) {
     return new Response(null, { status: 304, headers: { etag, ...extra } });
   }
-  return new Response(JSON.stringify(o.members), {
+  return new Response(JSON.stringify(rep.members), {
     headers: { "content-type": "application/json", etag, ...extra },
   });
 }
@@ -290,14 +344,18 @@ export function membersAt(
   );
 }
 
-// The current ETag when a precondition needs it; null when the object moved since the access read.
+// The tag of what `p` would GET, so a hidden member never moves a precondition's answer; null when the object
+// moved since the access read.
 async function currentTag(
   ctx: ObjectsCtx,
   path: string,
   acc: Access | Stored,
+  p: Principal,
 ): Promise<string | null | typeof FAIL> {
   const m = await membersAt(ctx, path, acc);
-  return m === FAIL || m === null ? m : tagOf(ctx, path, m, acc.owner, acc.policy);
+  if (m === FAIL || m === null) return m;
+  const rep = await represent(ctx, path, { ...acc, members: m }, p, acc.owner);
+  return rep === FAIL ? FAIL : tagOf(ctx, path, rep.members, acc.owner, acc.policy);
 }
 
 async function put(
@@ -338,7 +396,7 @@ async function put(
   const asFree = !acc || (!policyOnly && !canRead && (!canWrite || (claims && !isOwner)));
   let tag: string | null = null;
   if (!asFree && hasPrecondition(req)) {
-    const t = canRead ? await currentTag(ctx, path, acc as Access) : "";
+    const t = canRead ? await currentTag(ctx, path, acc as Access, p) : "";
     if (t === FAIL) return unavailable();
     if (t === null) return null;
     tag = t;
@@ -395,7 +453,7 @@ async function del(
     return canRead ? problem(403, "forbidden") : notFound(ctx);
   let tag: string | null = null;
   if (hasPrecondition(req)) {
-    const t = canRead ? await currentTag(ctx, path, acc) : "";
+    const t = canRead ? await currentTag(ctx, path, acc, p) : "";
     if (t === FAIL) return unavailable();
     if (t === null) return null;
     tag = t;

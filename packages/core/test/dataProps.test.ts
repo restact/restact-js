@@ -62,6 +62,17 @@ describe("dataProperties: construction (ADR 0017 section 1)", () => {
     refuses({ pattern: "a", name: "n".repeat(17) }, { maxObjectBytes: 16 });
   });
 
+  it("refuses a member other than the declaration's, so a misspelt acl or final cannot go public", () => {
+    refuses({ ...ok, name: "other", Acl: { read: ["owner"] } });
+    refuses({ ...ok, name: "other", finall: true });
+  });
+
+  it("refuses a name or a default holding a lone surrogate", () => {
+    refuses({ pattern: "a", name: "n\uD800" });
+    refuses({ pattern: "a", name: "d", inherit: true, default: "\uD800" });
+    refuses({ pattern: "a", name: "d", inherit: true, default: { k: ["x\uDC00"] } });
+  });
+
   it("refuses a scope other than instance and shared", () => {
     for (const scope of ["global", "", 1, null]) refuses({ ...ok, name: "s", scope });
   });
@@ -73,11 +84,20 @@ describe("dataProperties: construction (ADR 0017 section 1)", () => {
 
   it("refuses inherit on a shared declaration; inherit: false stays legal", () => {
     refuses({ pattern: "a", name: "s", scope: "shared", inherit: true });
-    assert.doesNotThrow(() => build([{ pattern: "a", name: "s", scope: "shared", inherit: false }]));
+    assert.doesNotThrow(() =>
+      build([{ pattern: "a", name: "s", scope: "shared", inherit: false }]),
+    );
   });
 
   it("refuses a default that is null, breaks the number rule (json.ts norm) or nests past depth 64", () => {
-    for (const d of [null, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, { a: [2 ** 53] }, nest(70)]) {
+    for (const d of [
+      null,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      2 ** 53,
+      { a: [2 ** 53] },
+      nest(70),
+    ]) {
       refuses({ pattern: "a", name: "d", inherit: true, default: d });
     }
   });
@@ -101,7 +121,16 @@ describe("dataProperties: construction (ADR 0017 section 1)", () => {
   });
 
   it("refuses an acl list the object-policy parser refuses, and one holding readers: or prop:", () => {
-    for (const read of ["bogus:x", ["bogus:x"], [5], [""], "sub:", ["readers:x"], ["prop:x=y"], {}]) {
+    for (const read of [
+      "bogus:x",
+      ["bogus:x"],
+      [5],
+      [""],
+      "sub:",
+      ["readers:x"],
+      ["prop:x=y"],
+      {},
+    ]) {
       refuses({ pattern: "a", name: "m", acl: { read } });
     }
     for (const write of ["readers:x", ["owner", "prop:x"]]) {

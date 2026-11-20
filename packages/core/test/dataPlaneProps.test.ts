@@ -1,4 +1,4 @@
-// ADR 0017 section 4 (P1): data-plane GET with declared properties. Reads only; PUT is P2.
+// ADR 0017 section 4: data-plane GET with declared properties, and the DELETE preconditions that share its tag.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
@@ -20,13 +20,15 @@ async function change(r: Rig, path: string, members: Record<string, unknown>) {
 }
 
 // getObject fails for the listed paths only, so the child itself still reads.
-const failing = (...paths: string[]) => (o: ObjectStore) => ({
-  ...o,
-  getObject: (p: string) => {
-    if (paths.includes(p)) throw new Error("store down");
-    return o.getObject(p);
-  },
-});
+const failing =
+  (...paths: string[]) =>
+  (o: ObjectStore) => ({
+    ...o,
+    getObject: (p: string) => {
+      if (paths.includes(p)) throw new Error("store down");
+      return o.getObject(p);
+    },
+  });
 
 describe("GET filtered by a member's read acl (section 4 step 2 and 4)", () => {
   const decls = [{ pattern: "pets", name: "secret", acl: { read: ["sub:alice"] } }];
@@ -76,7 +78,11 @@ describe("the inheritance walk (section 4 step 3)", () => {
   });
   const tree = async (
     decls: unknown,
-    members: { a?: object; ab?: object; abc?: object },
+    members: {
+      a?: Record<string, unknown>;
+      ab?: Record<string, unknown>;
+      abc?: Record<string, unknown>;
+    },
     over: Parameters<typeof rig>[0] = {},
   ) => {
     const r = rig({ dataProperties: decls, ...over });
@@ -90,16 +96,27 @@ describe("the inheritance walk (section 4 step 3)", () => {
 
   it("reads the nearest holder, then the next ancestor, then the default", async () => {
     const decls = [color()];
-    assert.equal(await colorOf(await tree(decls, { a: { color: "red" }, ab: { color: "blue" } })), "blue");
+    assert.equal(
+      await colorOf(await tree(decls, { a: { color: "red" }, ab: { color: "blue" } })),
+      "blue",
+    );
     assert.equal(await colorOf(await tree(decls, { a: { color: "red" } })), "red");
     assert.equal(await colorOf(await tree(decls, {})), "grey");
   });
 
   it("a stored value on the object itself wins and starts no walk", async () => {
-    const r = await tree([color()], { ab: { color: "blue" }, abc: { n: 1, color: "own" } }, {
-      objects: failing("/a/b", "/a"),
-    });
-    assert.equal(await colorOf(r), "own", "a broken ancestor cannot matter when nothing is inherited");
+    const r = await tree(
+      [color()],
+      { ab: { color: "blue" }, abc: { n: 1, color: "own" } },
+      {
+        objects: failing("/a/b", "/a"),
+      },
+    );
+    assert.equal(
+      await colorOf(r),
+      "own",
+      "a broken ancestor cannot matter when nothing is inherited",
+    );
   });
 
   it("with no default and no holder the name is simply absent", async () => {
@@ -212,7 +229,10 @@ describe("shared names, caching and conditional GET (section 4 steps 2, 4 and 5)
   it("a response at a path with any declaration in effect is private and varies, even for a public object", async () => {
     const plain = rig();
     await seed(plain.inner, "/pets/fido", { members: { n: 1 } });
-    assert.ok(!isPrivate(await plain.call("GET", "/pets/fido", { as: "bob" })), "control: public stays public");
+    assert.ok(
+      !isPrivate(await plain.call("GET", "/pets/fido", { as: "bob" })),
+      "control: public stays public",
+    );
 
     const r = rig({ dataProperties: [{ pattern: "pets", name: "whatever" }] });
     await seed(r.inner, "/pets/fido", { members: { n: 1 } });
@@ -235,7 +255,8 @@ describe("shared names, caching and conditional GET (section 4 steps 2, 4 and 5)
     await seed(r.inner, "/a", { members: { color: "red" } });
     await seed(r.inner, "/a/b", { members: { n: 1 } });
     const t = (await tag(r, "/a/b", "bob")) ?? "";
-    const cond = (t: string) => r.call("GET", "/a/b", { as: "bob", headers: { "if-none-match": t } });
+    const cond = (t: string) =>
+      r.call("GET", "/a/b", { as: "bob", headers: { "if-none-match": t } });
     assert.equal((await cond(t)).status, 304);
     await change(r, "/a", { color: "green" });
     const res = await cond(t);
@@ -243,5 +264,110 @@ describe("shared names, caching and conditional GET (section 4 steps 2, 4 and 5)
     assert.deepEqual(await res.json(), { n: 1, color: "green" });
     assert.notEqual(res.headers.get("etag"), t);
     assert.equal((await cond(res.headers.get("etag") ?? "")).status, 304);
+  });
+});
+
+describe("DELETE preconditions use the caller's GET tag (section 4 step 4)", () => {
+  const del = (r: Rig, path: string, t: string | null, as = "alice") =>
+    r.call("DELETE", path, { as, headers: { "if-match": t ?? "" } });
+
+  it("the caller's own tag deletes where the representation holds an inherited default", async () => {
+    const r = rig({
+      dataProperties: [{ pattern: "pets/fido", name: "color", inherit: true, default: "grey" }],
+    });
+    await seed(r.inner, "/pets/fido");
+    const res = await del(r, "/pets/fido", await tag(r, "/pets/fido", "alice"));
+    assert.equal(res.status, 204);
+  });
+
+  it("the caller's own tag deletes where a member is hidden from the caller", async () => {
+    const r = rig({
+      dataProperties: [{ pattern: "pets", name: "secret", acl: { read: ["sub:carol"] } }],
+    });
+    await seed(r.inner, "/pets/fido", { members: { secret: "s", n: 1 } });
+    const res = await del(r, "/pets/fido", await tag(r, "/pets/fido", "alice"));
+    assert.equal(res.status, 204);
+  });
+
+  it("a tag taken before the inherited value changed is 412, and the fresh one deletes", async () => {
+    const r = rig({ dataProperties: [{ pattern: "a/b", name: "color", inherit: true }] });
+    await seed(r.inner, "/a", { members: { color: "red" } });
+    await seed(r.inner, "/a/b", { members: { n: 1 } });
+    const old = await tag(r, "/a/b", "alice");
+    await change(r, "/a", { color: "green" });
+    assert.equal((await del(r, "/a/b", old)).status, 412);
+    assert.ok(await r.inner.getObject("/a/b"), "nothing was deleted");
+    assert.equal((await del(r, "/a/b", await tag(r, "/a/b", "alice"))).status, 204);
+  });
+
+  it("no existence oracle: the same answer whether or not a hidden member exists", async () => {
+    const r = rig({
+      dataProperties: [{ pattern: "pets", name: "secret", acl: { read: ["sub:carol"] } }],
+    });
+    await seed(r.inner, "/pets/with", { members: { secret: "s", n: 1 } });
+    await seed(r.inner, "/pets/without", { members: { n: 1 } });
+    for (const p of ["/pets/with", "/pets/without"]) {
+      assert.equal((await del(r, p, await tag(r, p, "alice"))).status, 204, p);
+    }
+  });
+});
+
+describe("a hidden stored member is absent for the walk (section 4 step 3, ruling 2026-11-19)", () => {
+  const decls = [{ pattern: "a/b", name: "x", inherit: true, acl: { read: ["owner"] } }];
+  const setup = async (own: Record<string, unknown>) => {
+    const r = rig({ dataProperties: decls });
+    await seed(r.inner, "/a", { owner: "bob", members: { x: "bobs" } });
+    await seed(r.inner, "/a/b", { owner: "alice", members: own });
+    return r;
+  };
+  const xOf = async (r: Rig, as: string) =>
+    ((await get(r, "/a/b", as)).body as Record<string, unknown>).x;
+
+  it("bob inherits his holder's value when /a/b stores no x", async () => {
+    assert.equal(await xOf(await setup({ n: 1 }), "bob"), "bobs");
+  });
+
+  it("bob inherits it too when alice stored an x he may not read; alice sees her own", async () => {
+    const r = await setup({ n: 1, x: "alices" });
+    assert.equal(await xOf(r, "bob"), "bobs");
+    assert.equal(await xOf(r, "alice"), "alices");
+  });
+});
+
+describe("walk shape (section 4 step 3)", () => {
+  const dec = (name: string) => ({ pattern: "a/b/c", name, inherit: true });
+  const colorOf = async (r: Rig, path: string) =>
+    ((await get(r, path, "alice")).body as Record<string, unknown>).color;
+
+  it("continues past a missing middle ancestor", async () => {
+    const r = rig({ dataProperties: [dec("color")] });
+    await seed(r.inner, "/a", { members: { color: "red" } });
+    await seed(r.inner, "/a/b/c", { members: { n: 1 } });
+    assert.equal(await colorOf(r, "/a/b/c"), "red");
+  });
+
+  it("resolves two inherit names at different holders in one walk", async () => {
+    const r = rig({ dataProperties: [dec("color"), dec("size")] });
+    await seed(r.inner, "/a", { members: { color: "red", size: "L" } });
+    await seed(r.inner, "/a/b", { members: { color: "blue" } });
+    await seed(r.inner, "/a/b/c", { members: { n: 1 } });
+    assert.deepEqual((await get(r, "/a/b/c", "alice")).body, { n: 1, color: "blue", size: "L" });
+  });
+
+  it("the root is a holder", async () => {
+    const r = rig({ dataProperties: [{ pattern: "a", name: "color", inherit: true }] });
+    await seed(r.inner, "/", { members: { color: "root" } });
+    await seed(r.inner, "/a", { members: { n: 1 } });
+    assert.equal(await colorOf(r, "/a"), "root");
+  });
+
+  it("a holder whose own declaration is shared for the name does not lend its stored value", async () => {
+    const r = rig({
+      dataProperties: [dec("color"), { pattern: "a/b", name: "color", scope: "shared" }],
+    });
+    await seed(r.inner, "/a", { members: { color: "red" } });
+    await seed(r.inner, "/a/b", { members: { color: "blue" } });
+    await seed(r.inner, "/a/b/c", { members: { n: 1 } });
+    assert.equal(await colorOf(r, "/a/b/c"), "red");
   });
 });

@@ -86,8 +86,9 @@ The requirements this record implements:
   declaration (O l.1016-1018); a `default` that is `null`, breaks the number rule or nests past depth 64; a `default`
   without `inherit`, since it would never be read (Q9); an `acl` member other than `read` and `write`; an `acl` list
   the object-policy parser refuses, or one holding `readers:` or `prop:` (this server does not advertise
-  `prop-matchers`); a non-string `type`; two entries with one `pattern` and `name`. `type` is advisory and not checked.
-  The parsed list is frozen at construction.
+  `prop-matchers`); a non-string `type`; a member other than `pattern` and the draft's declaration members, so a
+  misspelt `acl` or `final` cannot fall back to public access (as the draft refuses for `props`, O l.1057-1060); two
+  entries with one `pattern` and `name`. `type` is advisory and not checked. The parsed list is frozen at construction.
 - The core does not expose `props`. `…:v/props` stays an unknown verb property, answered `404` as today (`verbPath`
   in `verbs.ts`).
 
@@ -122,7 +123,9 @@ A name with no declaration in effect is undeclared: instance scope, never `final
 1. `getObject`, a store failure `503`, absent `404`, the object `read` decision refused `404`: unchanged (ADR 0005).
 2. The own members: every stored member except a name whose declaration in effect is `shared` (section 8) and a name
    whose declaration's `read` refuses the caller (O l.1037-1038).
-3. For each `instance` declaration in effect with `inherit` whose name the object does not store, the inherited value.
+3. For each `instance` declaration in effect with `inherit` whose name step 2 did not give the caller, the inherited
+   value. A stored member the caller may not read counts as absent (O l.1037), so whether the object stores a hidden
+   value never shows in what the caller inherits (O l.1020; ruling, Nathan, 2026-11-19).
    The walk reads each strict ancestor once, nearest first, with `getObject`, and resolves every such name in the same
    walk. An ancestor H holds a usable value for the name when H's own members, built by step 2 for the caller at H,
    include it, and the child's declaration's `read` admits the caller with H's `$owner`. An ancestor that fails either
@@ -132,7 +135,8 @@ A name with no declaration in effect is undeclared: instance scope, never `final
    holder.
 4. The entity tag is computed, as today, by `ctx.etag` over the member map the caller receives, inherited and default
    values included, with the object's own `$owner` and `$policy` (l.1750-1754). A change to a member the caller may not
-   read does not change the caller's tag.
+   read does not change the caller's tag. The `If-Match` and `If-None-Match` of a `PUT` or `DELETE` compare against
+   the same tag, built for the requesting principal.
 5. `Cache-Control: private` and `Vary` are sent when the object's `read` is not public, as today, and also whenever any
    declaration is in effect at the path, since the representation can then differ by caller.
 
@@ -284,16 +288,17 @@ write-once holds under concurrent first writes.
 
 The writable data-plane group of `core.ts` (`data-plane`, `atomic-conditional`, `typed-values`, `object-policy`) gains
 `data-properties`, `put-null-removes` and `property-inheritance` (Q6). `default` values are served, but
-`property-defaults` is not advertised until the draft ties it to a requirement (spec question 2). No object's declarations
-are advertised (O l.983-984 makes that a MAY). A read-only store still applies the declarations to `GET` and to the
-imports' reads.
+`property-defaults` is not advertised until the draft ties it to a requirement (spec question 2). No object's
+declarations are advertised (O l.983-984 makes that a MAY). A read-only store still applies the declarations to `GET`
+and to the imports' reads.
 
 ### 11. Where the changes land
 
-- `@restact/core`: a new `props.ts` (the configuration parse, resolution, the property ACL decision and the
-  representation builder's inheritance walk); `core.ts` (the option and the tokens); `types.ts` (the option's type);
-  `policy.ts` (a property-ACL parser that refuses `readers:` and `prop:`, and `"$policy": null`); `path.ts` (`bestHead`
-  generic); `objects.ts` (`GET` and `PUT`); `objectImport.ts` (sections 6 to 9); `invoke.ts` (the abort's place among
+- `@restact/core`: a new `props.ts` (the configuration parse, resolution and the property ACL decision); `core.ts`
+  (the option and the tokens); `types.ts` (the option's type); `policy.ts` (a property-ACL parser that refuses
+  `readers:` and `prop:`, and `"$policy": null`); `path.ts` (`bestHead` generic); `objects.ts` (the representation
+  builder with its inheritance walk, `GET`, `PUT` and the `DELETE` precondition; it stays there because it uses the
+  data plane's decision and fault helpers); `objectImport.ts` (sections 6 to 9); `invoke.ts` (the abort's place among
   outcomes, the shared commit before the bound commit); `settle.ts` (`property-final`); `contract/objectStore.ts` (one
   case, section "Store contracts"); the core README.
 - `@restact/runner`, `@restact/hono`, `@restact/express`, `@restact/store-sql`: no change.
@@ -312,13 +317,13 @@ imports' reads.
 
 ## Threat model
 
-| Attacker controls | Gains | Why it stays within the caller's authority |
-| --- | --- | --- |
-| a verb's code | any path, name, value and `expected` within its deadline | each call is the data plane's object decision and the declaration's ACL for the frame's principal, so a property ACL only narrows; a `shared` name is reachable only from the bound path; an `acl` or `final` refusal ends the frame; a principal who may not read a property never has `expected` compared |
-| a verb, as deployer | nothing new | declarations are host configuration, so no deployer can narrow, freeze, hide or supply values on another principal's objects (O l.1177-1183) |
-| an object value | what a descendant's reader sees through inheritance | an ancestor's value reaches a reader only when the reader could read it on the ancestor directly and the child's declaration admits it there; an ancestor that cannot be read fails the request `503`, never a farther value |
-| a request | the members named in a `PUT`, `null` included | every named member is authorized whether or not it is set; a `shared` name is refused before any store call; a non-reader gets the free-path answer computed from the body |
-| a concurrent writer | races with a write | every write carries the version its decision read; `final` is checked again at the bound commit; a `shared` record commits only at the version the frame first saw |
+| Attacker controls   | Gains                                                    | Why it stays within the caller's authority                                                                                                                                                                                                                                                                  |
+| ------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a verb's code       | any path, name, value and `expected` within its deadline | each call is the data plane's object decision and the declaration's ACL for the frame's principal, so a property ACL only narrows; a `shared` name is reachable only from the bound path; an `acl` or `final` refusal ends the frame; a principal who may not read a property never has `expected` compared |
+| a verb, as deployer | nothing new                                              | declarations are host configuration, so no deployer can narrow, freeze, hide or supply values on another principal's objects (O l.1177-1183)                                                                                                                                                                |
+| an object value     | what a descendant's reader sees through inheritance      | an ancestor's value reaches a reader only when the reader could read it on the ancestor directly and the child's declaration admits it there; an ancestor that cannot be read fails the request `503`, never a farther value                                                                                |
+| a request           | the members named in a `PUT`, `null` included            | every named member is authorized whether or not it is set; a `shared` name is refused before any store call; a non-reader gets the free-path answer computed from the body                                                                                                                                  |
+| a concurrent writer | races with a write                                       | every write carries the version its decision read; `final` is checked again at the bound commit; a `shared` record commits only at the version the frame first saw                                                                                                                                          |
 
 What remains disclosed:
 
@@ -326,9 +331,10 @@ What remains disclosed:
   of its value. The draft accepts this (O l.1002-1004).
 - Under merge, a writer who may not read an object learns from `413` roughly how large the stored object is. The draft
   accepts this (O l.1206-1215), and ADR 0013's Q3 ruling already did for the imports.
-- A `GET` of an object with an `inherit` declaration in effect costs one `getObject` per ancestor up to the nearest
-  usable holder, so its time grows with the depth of the path and the size of the ancestors read. The path depth is at
-  most `maxPathBytes / 2` segments; per-tenant quotas govern repeated requests (l.2115-2116).
+- A `GET` of an object with an `inherit` declaration in effect, and a `PUT` or `DELETE` of one with a precondition,
+  costs one `getObject` per ancestor up to the nearest usable holder, so its time grows with the depth of the path and
+  the size of the ancestors read. The path depth is at most `maxPathBytes / 2` segments;
+  per-tenant quotas govern repeated requests (l.2115-2116).
 
 ## Runtimes
 

@@ -56,7 +56,7 @@ export function rig(
     maxObjectBytes?: number;
     maxShapeChildren?: number;
     maxPathBytes?: number;
-    // ADR 0017 declarations; typed loosely so the helper compiles before CoreOptions has the member.
+    // ADR 0017 declarations; unknown because the bobSees and tree fixtures build them untyped.
     dataProperties?: unknown;
     // The runner the core calls; the default is a stub that answers "out" and records its calls.
     runner?: CoreOptions["runner"];

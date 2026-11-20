@@ -4,6 +4,7 @@ import { etagMaker } from "./json.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
+import { makeProps, parseDecls } from "./props.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
@@ -184,6 +185,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     maxBytes,
     maxShapeChildren,
     maxPathBytes,
+    props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable:
       opts.objects.atomicConditional &&
       hasWrites(opts.objects, "putObject") &&
@@ -227,7 +229,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     "query-input",
     ...(objectsCtx.writable ? ["conditional-requests"] : []),
     ...(objectsCtx.writable
-      ? ["data-plane", "atomic-conditional", "typed-values", "object-policy"]
+      ? [
+          "data-plane",
+          "atomic-conditional",
+          "typed-values",
+          "object-policy",
+          "data-properties",
+          "put-null-removes",
+          "property-inheritance",
+        ]
       : []),
     // shape calls `verbs.list()` inside a synchronous import in process, so both stores must answer synchronously there.
     ...(objectsCtx.writable &&

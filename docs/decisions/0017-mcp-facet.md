@@ -1,6 +1,9 @@
 # 0017. MCP facet
 
 Status: Accepted, 2026-11-19 (Nathan), for #107. Rulings M1 to M6 (Nathan, 2026-11-19).
+Conformance: the pinned restact-conformance (nightly-20261114) has MCP checks (`mcp-facet`, `OPT/HTTPV-MCP-RESPONSE`,
+`OPT/HTTPV-MCP-BINARY`, found by `strings` on the binary); not yet run, as it is linux x86_64 only and the
+harness does not set `mcp: true`.
 
 ## Context
 

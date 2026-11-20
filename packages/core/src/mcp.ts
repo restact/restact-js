@@ -128,7 +128,11 @@ async function callTool(
   if (d instanceof Response) return refused(d, version);
   // The type the HTTP answer carries: the verb's own, else its `produces` (H§http-content-type).
   if (d.http) {
-    const http = { ...d.http, contentType: d.http.contentType ?? contentTypeOf(d.rec) };
+    // Through outputHeaders so an illegal stored type reads as the HTTP answer's (octet-stream), not raw.
+    const http = {
+      ...d.http,
+      contentType: outputHeaders(d.http.contentType ?? contentTypeOf(d.rec))["content-type"],
+    };
     return httpVerbResult(http, d.output, pathUri(ctx, rest));
   }
   const res = new Response(new Uint8Array(d.output), {

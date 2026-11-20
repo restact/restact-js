@@ -167,10 +167,11 @@ type Envelope = {
       (http=true)", on one that does. A component with `http=true` stops at step 1 and never gets here. A
       `PUT …:verb/code` carries no `http` parameter, and a component never takes an HTTP verb's code (section 4), so
       it gets the same `400` whatever the stored record holds.
-   3. H15. Each function entry is split at its last `#`. An entry on `host`, `compose` or `object` whose function
-      restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden method '<entry>'". The
-      implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`,
-      `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` on `object`. At this pin the verb world's `object`
+   3. H15. Each function entry is split at its last `#`. Entries on `wasi:` interfaces are not checked. Any other
+      entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
+      method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
+      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` on `object`; every other
+      interface, `types` included, has none. At this pin the verb world's `object`
       also declares `get-bytes`, `get-bytes-at` (`object-binary`), `set-bytes`, `set-bytes-at`
       (`object-binary-write`), `query` (`verb-object-query`), `set-subject` and `set-subject-at`
       (`object-set-subject`), and each is refused. A method a later pair adds is refused until restact-js implements

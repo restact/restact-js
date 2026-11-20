@@ -142,14 +142,17 @@ const preconditionFails = (r: Request, current: string | null, hidden: boolean) 
 const hasPrecondition = (r: Request) => r.headers.has("if-match") || r.headers.has("if-none-match");
 
 // The members `p` receives (ADR 0017 section 4): stored ones its property read admits, then inherited values
-// and defaults. A fault on any ancestor is FAIL: the walk never hands the question to a farther holder.
-async function represent(
+// and defaults. A fault on any ancestor is FAIL: the walk never hands the question to a farther holder. It chains
+// through `after`, so a `sync` store gives a synchronous answer for the imports. `only` narrows the inherited
+// names to one, so an import's read of a name never fails on another name's ancestor.
+export function represent(
   ctx: ObjectsCtx,
   path: string,
   o: Stored,
   p: Principal,
   owner: string | null,
-): Promise<{ members: Record<string, Json>; declared: boolean } | typeof FAIL> {
+  only?: string,
+): MaybePromise<{ members: Record<string, Json>; declared: boolean } | typeof FAIL> {
   const gov = ctx.props.at(path);
   if (gov.size === 0) return { members: o.members, declared: false };
   const out = Object.entries(o.members).filter(([k]) => {
@@ -159,17 +162,23 @@ async function represent(
   // A stored member the caller may not read counts as absent, so the walk can serve it from an ancestor.
   const shown = new Set(out.map(([k]) => k));
   const want = [...gov.values()].filter(
-    (g) => g.scope === "instance" && g.inherit && !shown.has(g.name),
+    (g) => g.scope === "instance" && g.inherit && !shown.has(g.name) && (only ?? g.name) === g.name,
   );
   const found = new Map<string, Json>();
-  for (let at = path; at !== "/" && want.some((g) => !found.has(g.name)); ) {
-    at = at.slice(0, at.lastIndexOf("/")) || "/";
-    const h = await guard(() => ctx.store.getObject(at));
+  const finish = () => {
+    for (const g of want) {
+      if (found.has(g.name)) out.push([g.name, found.get(g.name) as Json]);
+      else if (g.default !== undefined && admits(g.read, p, owner)) out.push([g.name, g.default]);
+    }
+    return { members: Object.fromEntries(out), declared: true };
+  };
+  // Folds one ancestor into `found`; FAIL stops the walk.
+  const visit = (h: Stored | undefined | typeof FAIL, at: string): typeof FAIL | undefined => {
     if (h === FAIL) return FAIL;
-    if (!h) continue;
+    if (!h) return;
     const hd = decide(h, p);
     if (!hd) return FAIL;
-    if (!hd.canRead) continue;
+    if (!hd.canRead) return;
     const hgov = ctx.props.at(at);
     for (const g of want) {
       if (found.has(g.name) || !Object.hasOwn(h.members, g.name)) continue;
@@ -179,15 +188,26 @@ async function represent(
         (!hg || (hg.scope === "instance" && admits(hg.read, p, h.owner))) &&
         admits(g.read, p, h.owner)
       ) {
-        found.set(g.name, h.members[g.name]);
+        found.set(g.name, h.members[g.name] as Json);
       }
     }
-  }
-  for (const g of want) {
-    if (found.has(g.name)) out.push([g.name, found.get(g.name)]);
-    else if (g.default !== undefined && admits(g.read, p, owner)) out.push([g.name, g.default]);
-  }
-  return { members: Object.fromEntries(out), declared: true };
+  };
+  // A loop while the store answers at once, so a `sync` store's stack does not grow with depth.
+  const walk = (from: string): MaybePromise<ReturnType<typeof finish> | typeof FAIL> => {
+    for (let at = from; at !== "/" && !want.every((g) => found.has(g.name)); ) {
+      at = at.slice(0, at.lastIndexOf("/")) || "/";
+      const h = guard(() => ctx.store.getObject(at));
+      if (isThenable(h)) {
+        const here = at;
+        return Promise.resolve(h as Promise<Stored | undefined | typeof FAIL>).then((v) =>
+          visit(v, here) === FAIL ? FAIL : walk(here),
+        );
+      }
+      if (visit(h as Stored | undefined | typeof FAIL, at) === FAIL) return FAIL;
+    }
+    return finish();
+  };
+  return walk(path);
 }
 
 async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): Promise<Response> {

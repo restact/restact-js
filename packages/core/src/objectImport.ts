@@ -10,11 +10,13 @@ import {
   membersAt,
   readAccess,
   refuseAnon,
+  represent,
 } from "./objects.ts";
 import { bestHead, overBytes } from "./path.ts";
+import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Settled } from "./settle.ts";
-import type { Json, MaybePromise, Principal, VerbHeader, VerbRecord } from "./types.ts";
+import type { Json, MaybePromise, Principal, Stored, VerbHeader, VerbRecord } from "./types.ts";
 import { allHeaders } from "./verbList.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
@@ -37,6 +39,7 @@ const NEVER = Symbol("never") as unknown as Json;
 // A removal in the buffer or in `add`: it wins over an earlier set and is dropped when the members are built.
 const REMOVED: unique symbol = Symbol("removed");
 type Held = Json | typeof REMOVED;
+const hasSets = (b: Map<string, Held>) => [...b.values()].some((v) => v !== REMOVED);
 type Opts = {
   hold?: boolean;
   big?: boolean;
@@ -101,20 +104,38 @@ export function objectImport(
   const buffer = new Map<string, Held>();
   const read = (at: string | undefined, name: unknown) => {
     if (denied || at === undefined || !readable(name)) return undefined;
-    const done = (o: Awaited<ReturnType<typeof ctx.store.getObject>> | typeof FAIL) => {
-      if (o === FAIL) throw lost();
-      const d = decide(o, p);
-      if (!d) throw lost(); // an unparseable policy is never allow and never none
-      if (o && !d.canRead) return undefined;
-      const held = at === bound && buffer.has(name);
-      if (!held && !(o && Object.hasOwn(o.members, name))) return undefined;
-      const v = held ? buffer.get(name) : o?.members[name];
-      if (v === REMOVED) return undefined;
-      return typeof v === "string" ? { tag: "text", val: v } : { tag: "json", val: jcs(v as Json) };
-    };
+    const key = `/${at}`;
     return after(
-      guard(() => ctx.store.getObject(`/${at}`)),
-      done,
+      guard(() => ctx.store.getObject(key)),
+      (o) => {
+        if (o === FAIL) throw lost();
+        const d = decide(o, p);
+        if (!d) throw lost(); // an unparseable policy is never allow and never none
+        if (o && !d.canRead) return undefined;
+        // The bound path is read with the frame's buffer applied; a buffered set on a free path makes it exist.
+        let seen: Stored | undefined = o;
+        if (at === bound && buffer.size > 0) {
+          const m = new Map(Object.entries(o?.members ?? {}));
+          for (const [k, v] of buffer) {
+            if (v === REMOVED) m.delete(k);
+            else m.set(k, v);
+          }
+          const sets = hasSets(buffer);
+          seen =
+            o || sets
+              ? { owner: d.owner, version: "", ...o, members: Object.fromEntries(m) }
+              : undefined;
+        }
+        if (!seen) return undefined;
+        return after(represent(ctx, key, seen, p, d.owner, name), (rep) => {
+          if (rep === FAIL) throw lost();
+          if (!Object.hasOwn(rep.members, name)) return undefined;
+          const v = rep.members[name];
+          return typeof v === "string"
+            ? { tag: "text", val: v }
+            : { tag: "json", val: jcs(v as Json) };
+        });
+      },
     );
   };
 
@@ -154,7 +175,7 @@ export function objectImport(
       if (acc === FAIL) throw refuse("unavailable");
       // Judged on stored state with the buffer applied, before authority: a free path with buffered sets holds an
       // object. A removal finding none is not-found; the commit, with only removals left, writes nothing.
-      if (!acc && !(at === bound && [...buffer.values()].some((v) => v !== REMOVED))) {
+      if (!acc && !(at === bound && hasSets(buffer))) {
         if (remove) throw refuse("not-found");
         if (add.size === 0) return;
       }
@@ -166,7 +187,11 @@ export function objectImport(
       }
       // A non-reader's `expected` is never compared, so a mismatch cannot reveal the stored value. Decided on this
       // access read, before the members are read at its version.
-      if (cas && acc && !d.canRead) throw refuse("precondition-failed");
+      // The member's own read acl is the same rule (ADR 0017 section 7 step 10); an inherited value is never compared.
+      const decl = cas && ctx.props.at(key).get(cas.name);
+      if (cas && acc && (!d.canRead || (decl && !admits(decl.read, p, d.owner)))) {
+        throw refuse("precondition-failed");
+      }
       return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
         if (stored === FAIL) throw refuse("unavailable");
         if (stored === null) return again();
@@ -298,7 +323,11 @@ export function objectImport(
           if (o === FAIL) throw lost();
           const d = decide(o, p);
           if (!d) throw lost(); // an unparseable policy is never readable
-          return o && d.canRead ? Object.keys(o.members).filter(readable) : [];
+          if (!o || !d.canRead) return [];
+          return after(represent(ctx, key, o, p, d.owner), (rep) => {
+            if (rep === FAIL) throw lost();
+            return Object.keys(rep.members).filter(readable);
+          });
         },
       );
     // At most maxShapeChildren keys are examined across all pages, readable or not, so a caller cannot make one call

@@ -146,8 +146,25 @@ describe("a member acl that hides the property is the same rule (ADR 0017 sectio
       assert.deepEqual(await members(r), { n: "x", m: "x" });
       assert.equal(puts(r), 0);
       assert.ok(r.spy.calls.length > 0, "the store was reached (the intercept fired)");
+      // the gate sits on the access read, before any member is read, so the three cases cost the same
+      assert.ok(r.spy.calls.includes("getAccess"));
+      assert.ok(!r.spy.calls.includes("getObject"), "no member is read before the gate");
     });
   }
+
+  it("write authority comes first: a writer refused by the object policy gets forbidden, not precondition-failed", async () => {
+    // bob may read the object (public) and not write it (owner); the member acl also hides `n` from him.
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/x/y", { owner: "alice", policy: NO_WRITE, members: { n: "x" } });
+    r.use((o) => cas(o, "x/y", "n", text("z"), text("x")));
+    await put(r, "z:v");
+    r.spy.calls.length = 0;
+    const res = await run(r, "z:v", "bob");
+    assert.equal((res.out as { code: string }).code, "forbidden");
+    assert.deepEqual(await members(r), { n: "x" });
+    assert.equal(puts(r), 0);
+    assert.ok(r.spy.calls.length > 0, "the store was reached (the intercept fired)");
+  });
 
   it("the hidden-member refusal and a reader's mismatch on another member are one sentence", async () => {
     const r = await setup();

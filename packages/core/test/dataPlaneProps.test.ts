@@ -5,6 +5,7 @@ import type { ObjectStore, Stored } from "../src/index.ts";
 import { isPrivate, type Rig, rig, seed, snapshot, varyHas } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
+const PUBLIC = { read: ["public"], write: ["public"] };
 const get = async (r: Rig, path: string, as: string) => {
   const res = await r.call("GET", path, { as });
   return { res, status: res.status, body: res.status === 200 ? await res.json() : undefined };
@@ -671,4 +672,21 @@ describe("a faulty ancestor ends a conditional DELETE or PUT 503 and writes noth
       });
     }
   }
+});
+
+describe("a very deep path does not overflow the walk (P3 review)", () => {
+  it("GET at depth 3000 answers the inherited value", async () => {
+    const r = rig({
+      maxPathBytes: 8192,
+      dataProperties: [{ pattern: "a", name: "c", inherit: true }],
+    });
+    await seed(r.inner, "/a", { policy: PUBLIC, members: { c: "red" } });
+    await seed(r.inner, `/${Array(3000).fill("a").join("/")}`, {
+      policy: PUBLIC,
+      members: { n: 1 },
+    });
+    const { status, body } = await get(r, `/${Array(3000).fill("a").join("/")}`, "bob");
+    assert.equal(status, 200, "a stack overflow in the walk surfaces as 503");
+    assert.deepEqual(body, { n: 1, c: "red" });
+  });
 });

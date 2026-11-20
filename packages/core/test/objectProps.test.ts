@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { put, verbProblem } from "./invoke.helpers.ts";
-import { type Fn, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
+import { asyncStore, type Fn, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
 
 const PUB = { read: ["public"], write: ["public"] };
 const OWN = { read: ["owner"], write: ["owner"] };
@@ -146,5 +146,100 @@ describe("a hidden stored member is absent for the walk, as on the data plane (s
   it("get of the bound path agrees", async () => {
     const r = await setup({ n: 1, x: "alices" }, (o) => o.get?.("x"), "a/b:v");
     assert.deepEqual((await run(r, "a/b:v", "bob")).out, text("bobs"));
+  });
+});
+
+describe("a very deep path does not overflow the walk (P3 review)", () => {
+  it("getAt at depth 3000 gives the inherited value", async () => {
+    const deep = Array(3000).fill("a").join("/");
+    const r = objectRig({
+      maxPathBytes: 8192,
+      dataProperties: [{ pattern: "a", name: "c", inherit: true }],
+    });
+    await seed(r.inner, "/a", { owner: "carol", policy: PUB, members: { c: "red" } });
+    await seed(r.inner, `/${deep}`, { owner: "carol", policy: PUB, members: { n: 1 } });
+    r.use((o) => o.getAt?.(deep, "c"));
+    await put(r, "z:v");
+    assert.deepEqual((await run(r, "z:v", "bob")).out, text("red"));
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+});
+
+describe("regression guards for the walk (P3 review)", () => {
+  it("over the async store, getAt and the data plane GET give the inherited value", async () => {
+    const r = objectRig({
+      dataProperties: [{ pattern: "pets", name: "color", inherit: true }],
+      objects: asyncStore,
+    });
+    await seed(r.inner, "/pets", { owner: "carol", policy: PUB, members: { color: "red" } });
+    await seed(r.inner, "/pets/a/b", { owner: "carol", policy: PUB, members: { n: 1 } });
+    r.use((o) => o.getAt?.("pets/a/b", "color"));
+    await put(r, "z:v");
+    assert.deepEqual((await run(r, "z:v", "bob")).out, text("red"));
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    const g = await (await r.call("GET", "/pets/a/b", { as: "bob" })).json();
+    assert.deepEqual(g, { n: 1, color: "red" });
+  });
+
+  it("only: getAt(X) succeeds when a farther ancestor needed for another inherit name Y fails", async () => {
+    // /a/b/c inherits x from /a/b (found there, walk ends) and y from /a, which the store cannot read.
+    const r = objectRig({
+      dataProperties: [
+        { pattern: "a", name: "x", inherit: true },
+        { pattern: "a", name: "y", inherit: true },
+      ],
+      objects: (i: ObjectStore) => ({
+        ...i,
+        getObject: (p: string) => {
+          if (p === "/a") throw new Error("db down");
+          return i.getObject(p);
+        },
+      }),
+    });
+    await seed(r.inner, "/a/b", { owner: "carol", policy: PUB, members: { x: "bx" } });
+    await seed(r.inner, "/a/b/c", { owner: "carol", policy: PUB, members: { n: 1 } });
+    r.use((o) => o.getAt?.("a/b/c", "x"));
+    await put(r, "z:v");
+    assert.deepEqual((await run(r, "z:v", "bob")).out, text("bx"));
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+
+  it("a buffered removal of an inherit name on an existing bound object reads the inherited value", async () => {
+    const r = objectRig({ dataProperties: [{ pattern: "pets", name: "color", inherit: true }] });
+    await seed(r.inner, "/pets", { owner: "carol", policy: PUB, members: { color: "red" } });
+    await seed(r.inner, "/pets/old", { owner: "alice", policy: PUB, members: { color: "green" } });
+    r.use(async (o) => {
+      await o.remove?.("color");
+      return o.get?.("color");
+    });
+    await put(r, "pets/old:v");
+    assert.deepEqual((await run(r, "pets/old:v", "alice")).out, text("red"));
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+
+  it("a buffer holding only removals on a free path reads none", async () => {
+    const r = objectRig({ dataProperties: [{ pattern: "pets", name: "color", inherit: true }] });
+    await seed(r.inner, "/pets", { owner: "carol", policy: PUB, members: { color: "red" } });
+    r.use(async (o) => {
+      await o.set?.("color", text("x"));
+      await o.remove?.("color"); // the buffer now holds only a removal, at a path with no object
+      return o.get?.("color");
+    });
+    await put(r, "pets/free:v");
+    assert.equal((await run(r, "pets/free:v", "alice")).out, NONE);
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+
+  it("a free bound path with buffered sets judges an owner read acl with the caller as owner", async () => {
+    const r = objectRig({
+      dataProperties: [{ pattern: "pets", name: "mine", acl: { read: ["owner"] } }],
+    });
+    r.use(async (o) => {
+      await o.set?.("mine", text("v"));
+      return o.get?.("mine");
+    });
+    await put(r, "pets/free:v");
+    assert.deepEqual((await run(r, "pets/free:v", "alice")).out, text("v"));
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
   });
 });

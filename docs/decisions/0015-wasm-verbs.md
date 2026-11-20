@@ -471,7 +471,8 @@ For #190 (Nathan, 2026-11-19 and 2026-11-20):
   `request` and `response` imports are bound to stand-ins that refuse, and mode `0x03` stays out of this record
   (#174).
 - **K. Memory.** The in-process ceiling is 16 MiB, the pool's stays 512 MiB, and the 32 MiB default clamps to the
-  ceiling (section 5). This closes #44.
+  ceiling (section 5). The ceiling is a constant; an option for it is #193. This closes #44: workerd, Deno and Bun
+  run #44's growth tests at 16 MiB, and on Node the runner's linear memory peaks at or under 84 MiB.
 - **L. The fuel rate.** In process, 100,000,000 per second of the verb's wall limit, against the lowest rate at
   `3d3c8bea5`, 1.89e8 per second (section 5).
 

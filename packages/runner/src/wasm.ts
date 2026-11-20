@@ -158,7 +158,7 @@ export function createWasmVerbs(
   return {
     pin,
     maxComponentBytes,
-    maxMemoryBytes: 32 * MiB,
+    maxMemoryBytes: 16 * MiB,
     async invoke(artifact, input, o) {
       try {
         if (isClosed()) return closed();

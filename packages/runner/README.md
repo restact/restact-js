@@ -104,7 +104,7 @@ or on workerd; in process on Node, Deno or Bun nothing ends an escaped verb's lo
 
 | Driver     | Component cap | Memory ceiling | CPU bound                                             |
 | ---------- | ------------- | -------------- | ----------------------------------------------------- |
-| In process | 1 MiB         | 32 MiB         | fuel, 100,000,000 per second of the verb's wall limit |
+| In process | 1 MiB         | 16 MiB         | fuel, 100,000,000 per second of the verb's wall limit |
 | Pool       | 2 MiB         | 512 MiB        | fuel (1e11 at most) and `terminate()` at the deadline |
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
@@ -113,9 +113,9 @@ the 1 MiB default. Every compile and every run gets a fresh instance, and there 
 Pool worst case: a runner instance can reach under 4 times the memory ceiling while a verb grows, 2112 MiB with its
 own, and any deployer can write such a verb. One worker per deepest tree level is blocked at a time, so 9 concurrent
 runs (the default `maxWorkers`) can hold about 18.6 GiB. Lower `maxWorkers` to bound it: the worst case is
-`maxWorkers` times 2112 MiB, so 4 gives about 8.25 GiB, at the price of queueing and `503`s under load. On workerd a
-verb at the 32 MiB default can exceed the 128 MB isolate while it grows
-([#44](https://github.com/stackumi/restact-js/issues/44)).
+`maxWorkers` times 2112 MiB, so 4 gives about 8.25 GiB, at the price of queueing and `503`s under load. In process the
+ceiling is 16 MiB, so a verb's growth stays inside a 128 MB isolate (measured peak in `test/wasm-memory.test.ts`); the
+32 MiB default clamps to it.
 
 ## API
 

@@ -521,7 +521,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       () => resolveInputs({ RESTACTD_DIR: co, RESTACT_CONFORMANCE_BIN: bin }),
       /exactly one/,
     );
-    // The local mode no longer invents fixtures: a checkout alone is refused, naming the variable it lacks.
+    // A checkout alone is refused, naming the variable it lacks.
     assert.throws(() => resolveInputs({ RESTACTD_DIR: co }), /RESTACT_CONFORMANCE_FIXTURES/);
     assert.throws(
       () => resolveInputs({ RESTACT_CONFORMANCE_BIN: bin }),

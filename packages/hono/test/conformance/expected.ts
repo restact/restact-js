@@ -3,7 +3,8 @@
 // RESTACT_CONFORMANCE_TAG in ci.yml re-checks both.
 export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
 
-const R = "stackumi/restactd#1446";
+// restactd#1446 is the cause; #181 bumps the pin past its fix, so it is the issue that clears these.
+const R = "#181";
 const fail = (issue: string, ...ids: string[]): Expected[] =>
   ids.map((id) => ({ id, outcome: "FAIL", issue }));
 

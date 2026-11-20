@@ -108,17 +108,23 @@ the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it;
 only its fixtures are used:
 
 ```sh
-cd "$(mktemp -d)"
-gh release download nightly-20261114 -R stackumi/restactd -p restact-conformance-v0.0.0-nightly.20261114-x86_64-unknown-linux-gnu.tar.gz
-echo "76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593  restact-conformance-v0.0.0-nightly.20261114-x86_64-unknown-linux-gnu.tar.gz" | shasum -a 256 -c -
-mkdir asset && tar -xzf restact-conformance-*.tar.gz -C asset --strip-components=1
+RESTACT_CONFORMANCE_TAG=nightly-20261114
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261114-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593
+fx="$(mktemp -d)"
+(cd "$fx" \
+  && gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
+  && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
+  && mkdir asset \
+  && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)
 (cd /abs/path/to/restactd && git checkout fe29baba772393466d911e53d0b3fff8f3c8e8e5 && cargo build --locked -p restact-conformance)
+# From the repository root:
 RESTACTD_DIR=/abs/path/to/restactd \
-RESTACT_CONFORMANCE_FIXTURES="$PWD/asset/share/restact-conformance/fixtures" \
+RESTACT_CONFORMANCE_FIXTURES="$fx/asset/share/restact-conformance/fixtures" \
 pnpm conformance
 ```
 
-(`shasum -a 256` is `sha256sum` on macOS; use either.) The tag, asset and sha256 above are the values in `ci.yml`.
+`shasum -a 256 -c` works on macOS and Linux; CI uses `sha256sum -c`. The tag, asset and sha256 are the values in `ci.yml`.
 
 All paths must be absolute. A binary from another restactd build gives other results, so the judge reports them as
 problems. The expected-red list is data in `expected.ts`, and the unit tests in `test/conformance.test.ts` run in

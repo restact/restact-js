@@ -1,7 +1,7 @@
 # 0008. Conformance in CI
 
-Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33) and the pinned nightly asset (#59),
-2026-11-15 for the skip count (#99), and 2026-11-19 for the real fixtures in local mode (#27), below.
+Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33) and the pinned nightly
+asset (#59), 2026-11-15 for the skip count (#99), and 2026-11-19 for the real fixtures in local mode (#27), below.
 
 ## Context
 
@@ -146,12 +146,13 @@ exit 2. The pinned run is 75 PASS, 17 FAIL, 2 WARN and 50 SKIP, 144 lines.
 
 ### The stopgap binary
 
-- The pin is restactd `3f510bdec90d492510d00cf65883f347bcf1fe78`, main on 2026-11-12, held once as `RESTACTD_REF`
-  in the workflow `env` of `.github/workflows/ci.yml`. At that commit the binary sends a function's
-  input in `?input=`, where older commits sent it as `GET` content, which the core refuses as §taxonomy allows,
-  and it expects `504` for a verb's timeout (restactd#1149). A bump is a PR that changes `RESTACTD_REF` and, in
-  the same PR, the expected-red list, `EXPECTED_PASSES` and `EXPECTED_SKIPS` as the run reports them. It is bumped
-  by hand when a restactd fix the list waits on lands; nothing bumps it automatically.
+- The local mode runs the debug binary of a restactd checkout at `fe29baba772393466d911e53d0b3fff8f3c8e8e5`, the
+  commit the pinned nightly asset was built from. At that commit the binary sends a function's input in `?input=`,
+  where older commits sent it as `GET` content, which the core refuses as §taxonomy allows, and it expects `504` for
+  a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin (#70): a bump of
+  `RESTACT_CONFORMANCE_TAG` in `ci.yml` changes it, and in the same PR the expected-red list, `EXPECTED_PASSES` and
+  `EXPECTED_SKIPS` as the run reports them. It is bumped by hand when a restactd fix the list waits on lands;
+  nothing bumps it automatically.
 - The crate is `restact-conformance` (`conformance/`), which declares no features, built with
   `cargo build --locked -p restact-conformance` in the debug profile, as restactd's `scripts/conformance-test.sh`
   builds it. `--locked` holds every crate to restactd's `Cargo.lock` at the pin.
@@ -252,16 +253,16 @@ Each entry in `expected.ts` names the issue that clears it. Each entry below is 
   `201`; the core answers `200` for a replacement, and the draft names no status.
 - Until stackumi/restactd#1746: `OPT/LIM-03`. The binary's client hits `Broken pipe` writing the oversize upload and
   does not read the `413` the core already sent.
-- Until stackumi/restactd#1446: `OPT/COND-02`, `OPT/HOOKNAME-01`, `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`,
-  `AUTHZ/READERS-COMPOSE`, `OPT/TYPED-03`, `OPT/DATAPLANE-04`, `DISCOVERY/VARY`, and four that re-save a policy and
-  want `204` where the core answers `200` with the policy, as `OPT/POL-02` does: `AUTHZ/OWNER-FIXED-VERB`,
-  `DISCOVERY/FILTERED`, `DISCOVERY/EXEC-ONLY` and `DISCOVERY/HIDDEN-INVOKE-403`.
+- Until #181 (the pin bump past stackumi/restactd#1446): `OPT/COND-02`, `OPT/HOOKNAME-01`, `OPT/CODE-01`,
+  `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`, `OPT/TYPED-03`, `OPT/DATAPLANE-04`, `DISCOVERY/VARY`, and four
+  that re-save a policy and want `204` where the core answers `200` with the policy, as `OPT/POL-02` does:
+  `AUTHZ/OWNER-FIXED-VERB`, `DISCOVERY/FILTERED`, `DISCOVERY/EXEC-ONLY` and `DISCOVERY/HIDDEN-INVOKE-403`.
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
   (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
   first.
-- WARN: `REC/IDEM-01` (stackumi/restactd#1446), since the core does not honour `Idempotency-Key`, which §taxonomy
-  leaves to the server.
+- WARN: `REC/IDEM-01` (#181, past stackumi/restactd#1446), since the core does not honour `Idempotency-Key`, which
+  §taxonomy leaves to the server.
 
 The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-01`, `OPT/VERB-DESCRIPTION`,
 `AUTHZ/OWNER-01`, `AUTHZ/REDEPLOY-NONGRANTEE-403`, `AUTHZ/OWNER-CLIENT-SUBJECT`, `AUTHZ/ANON-401` and
@@ -371,7 +372,7 @@ Revisit when, besides the list above:
 
 - stackumi/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
   job to the nightly asset on 2026-11-12.
-- stackumi/restactd#1446 is fixed: bump the nightly pin and drop its entries.
+- stackumi/restactd#1446 is fixed: #181 bumps the nightly pin and drops its entries.
 - The binary prints JSON: parse it instead of the table.
 - `CORE/LIM-02` leaves the WARN list when #17 closes.
 - The pinned nightly is deleted after 90 days: bump it before 2027-02-10, tracked by #70.

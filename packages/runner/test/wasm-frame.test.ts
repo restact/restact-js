@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { FRAME_RUN, FRAME_VALIDATE, MAX_INPUT_BYTES, PayloadTooLargeError } from "../src/frame.ts";
+import * as wf from "../src/wasmFrame.ts";
 import {
   decodeEnvelope,
   ENVELOPE_VERSION,
@@ -35,9 +36,17 @@ test("constants equal the vendored manifest", () => {
   assert.equal(FRAME_RUN, manifest.frame.mode_run);
   assert.equal(FRAME_VALIDATE, manifest.frame.mode_validate);
   assert.equal(HEADER_VERSION, 1);
-  assert.equal(ENVELOPE_VERSION, 1);
+  assert.equal(ENVELOPE_VERSION, 2);
   assert.equal(HEADER_VERSION, manifest.frame.header_version);
   assert.equal(ENVELOPE_VERSION, manifest.frame.envelope_version);
+  assert.equal(manifest.runner_wit_package, "restactd:wasm-runner@0.1.0");
+  // Namespace access: a missing export fails this test, not the whole file's import.
+  assert.equal((wf as Record<string, unknown>).FUEL_IMPORT, "restactd:wasm-runner/fuel");
+  assert.equal(
+    (wf as Record<string, unknown>).FUEL_IMPORT,
+    `${manifest.runner_wit_package.split("@")[0]}/fuel`,
+  );
+  assert.equal(manifest.worlds.runner, "restactd:wasm-runner/runner");
   assert.equal(HEADER_LEN, 52);
   assert.equal(HEADER_LEN, manifest.frame.header_len);
   assert.equal(MIN_FUEL, 1);
@@ -137,59 +146,93 @@ test("encodeValidate refuses a component over the cap passed in", () => {
   assert.doesNotThrow(() => encodeValidate(new Uint8Array(10), 10));
 });
 
-// Envelope: 01 | sha256 | u32le import count | per import u16le len + utf8 | artifact (the rest).
+// Envelope v2: 02 | sha256 | u32le import count | per import u16le len + utf8 | u32le function count |
+// per entry u16le len + utf8 "<import>#<function>" | artifact (the rest).
 const env = (...parts: (number[] | Uint8Array | string)[]) =>
   Uint8Array.from(
     parts.flatMap((p) => (typeof p === "string" ? [...Buffer.from(p, "hex")] : [...p])),
   );
-const u32 = (n: number) => [n & 255, (n >> 8) & 255, 0, 0];
+const u32 = (n: number) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
 const u16 = (n: number) => [n & 255, n >> 8];
 const name = (s: string) => [...u16(Buffer.byteLength(s)), ...Buffer.from(s)];
+const IMP = "rest-act:plugin/object@0.1.0";
+// Builds a v2 envelope from names, entries and artifact bytes.
+const v2 = (imports: string[], fns: string[], artifact: number[], version = 2) =>
+  env(
+    [version],
+    HASH,
+    u32(imports.length),
+    ...imports.map(name),
+    u32(fns.length),
+    ...fns.map(name),
+    artifact,
+  );
 
-test("decodeEnvelope reads hash, imports in order (duplicates kept) and artifact", () => {
-  const a = "wasi:random/random@0.2.12";
-  const b = "rest-act:plugin/host@0.1.0";
-  const e = decodeEnvelope(env([1], HASH, u32(3), name(a), name(b), name(a), [9, 8, 7]));
+test("decodeEnvelope reads hash, imports and function entries in order (duplicates kept) and the artifact", () => {
+  const names = ["wasi:random/random@0.2.12", IMP];
+  const fns = [`${IMP}#get`, `${IMP}#get-bytes`];
+  const e = decodeEnvelope(v2(names, fns, [1, 2, 3]));
   assert.equal(e.hash, HASH);
-  assert.deepEqual(e.imports, [a, b, a]);
-  assert.deepEqual([...e.artifact], [9, 8, 7]);
+  assert.deepEqual(e.imports, names);
+  assert.deepEqual((e as { functions?: string[] }).functions, fns);
+  assert.deepEqual([...e.artifact], [1, 2, 3]);
+  const dup = decodeEnvelope(v2(["a:b/c@1", "a:b/c@1"], ["a:b/c@1#f", "a:b/c@1#f"], [9]));
+  assert.deepEqual(dup.imports, ["a:b/c@1", "a:b/c@1"]);
+  assert.deepEqual((dup as { functions?: string[] }).functions, ["a:b/c@1#f", "a:b/c@1#f"]);
+  assert.deepEqual((decodeEnvelope(v2([IMP], [], [1])) as { functions?: string[] }).functions, []);
 });
 
-test("decodeEnvelope keeps a leading BOM in a name and reads from a subarray view", () => {
-  const n = "\ufeffa:b/c@1";
-  const e = env([1], HASH, u32(1), name(n), [5]);
-  assert.deepEqual(decodeEnvelope(e).imports, [n]);
+test("decodeEnvelope refuses malformed v2 envelopes with WasmFrameError", () => {
+  const entry = `${IMP}#get`;
+  const good = v2([IMP], [entry], [1, 2, 3]);
+  // Sanity first: the base decodes, so each refusal is its own defect, not a stale base.
+  assert.doesNotThrow(() => decodeEnvelope(good));
+  const fnCount = 37 + 2 + Buffer.byteLength(IMP); // offset of the function count
+  const good2 = v2([IMP], [entry, entry], [1]);
+  const head = (nImports: number) => env([2], HASH, u32(nImports));
+  const bad: Uint8Array[] = [
+    v2([IMP], [entry], [1], 1),
+    v2([IMP], [entry], [1], 3),
+    ...[0, 1, 33, 36].map((n) => good.slice(0, n)), // 33 in the hash, 36 in the count (ends at 37)
+    good.slice(0, 38), // inside the first import's length
+    good.slice(0, fnCount + 2), // inside the function count
+    good.slice(0, fnCount + 5), // inside the first entry's length
+    v2([IMP, IMP], [], [1]).slice(0, 37 + 2 + Buffer.byteLength(IMP) + 1), // inside a second import's length
+    good2.slice(0, fnCount + 4 + 2 + Buffer.byteLength(entry) + 1), // inside a second entry's length
+    env(head(0x01000000), [1, 2]), // import count past the end
+    env(head(0), u32(0x01000000), [1, 2]), // function count past the end
+    env(head(1), [50, 0, 97, 98]), // import name past the end
+    env(head(0), u32(1), [50, 0, 97, 98]), // entry past the end
+    env(head(1), [1, 0, 0xff], u32(0), [1]), // invalid UTF-8 name
+    env(head(0), u32(1), [1, 0, 0xff], [1]), // invalid UTF-8 entry
+    v2([IMP], ["rest-act:plugin/object@0.1.0get"], [1]), // entry with no "#"
+    v2([IMP], [entry], []), // empty artifact after a function list
+  ];
+  for (const [i, b] of bad.entries())
+    assert.throws(() => decodeEnvelope(b), WasmFrameError, `case ${i}`);
+});
+
+test("decodeEnvelope keeps a leading BOM in names and entries and reads from a subarray view", () => {
+  const n = `\ufeff${IMP}`;
+  const f = `\ufeff${IMP}#get`;
+  const e = v2([n], [f], [5]);
+  const d0 = decodeEnvelope(e) as { imports: string[]; functions?: string[] };
+  assert.deepEqual(d0.imports, [n]);
+  assert.deepEqual(d0.functions, [f]);
   const padded = new Uint8Array(e.length + 3);
   padded.set(e, 3);
-  const d = decodeEnvelope(padded.subarray(3));
+  const d = decodeEnvelope(padded.subarray(3)) as {
+    hash: string;
+    functions?: string[];
+    artifact: Uint8Array;
+  };
   assert.equal(d.hash, HASH);
-  assert.deepEqual(d.imports, [n]);
+  assert.deepEqual(d.functions, [f]);
   assert.deepEqual([...d.artifact], [5]);
 });
 
 test("decodeEnvelope reads a zero-import envelope and a multibyte name", () => {
-  assert.deepEqual(decodeEnvelope(env([1], HASH, u32(0), [5])).imports, []);
+  assert.deepEqual(decodeEnvelope(v2([], [], [5])).imports, []);
   const n = "wasi:é/x@1";
-  assert.deepEqual(decodeEnvelope(env([1], HASH, u32(1), name(n), [5])).imports, [n]);
-});
-
-test("decodeEnvelope refuses malformed envelopes with WasmFrameError", () => {
-  const good = env([1], HASH, u32(1), name("a:b/c@1"), [5]);
-  const bad: [string, Uint8Array][] = [
-    ["empty", new Uint8Array()],
-    ["short: version + partial hash", env([1], "ab".repeat(10))],
-    ["short: no count", env([1], HASH)],
-    ["short: half a count", env([1], HASH, [1, 0])],
-    ["version 2", env([2], HASH, u32(0), [5])],
-    ["version 0", env([0], HASH, u32(0), [5])],
-    ["count past the end", env([1], HASH, u32(2), name("a:b/c@1"), [])],
-    ["huge count", env([1], HASH, [0xff, 0xff, 0xff, 0xff], [5])],
-    ["name length past the end", env([1], HASH, u32(1), u16(50), [0x61, 0x62])],
-    ["truncated name length", env([1], HASH, u32(1), [3])],
-    ["name not utf-8", env([1], HASH, u32(1), u16(2), [0xc3, 0x28], [5])],
-    ["empty artifact", env([1], HASH, u32(1), name("a:b/c@1"))],
-    ["empty artifact, no imports", env([1], HASH, u32(0))],
-  ];
-  assert.doesNotThrow(() => decodeEnvelope(good));
-  for (const [why, v] of bad) assert.throws(() => decodeEnvelope(v), WasmFrameError, why);
+  assert.deepEqual(decodeEnvelope(v2([n], [`${n}#f`], [5])).imports, [n]);
 });

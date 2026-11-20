@@ -22,30 +22,30 @@ test("the vendored bytes hash to the pin", () => {
   assert.equal(sha, pin.sha256);
 });
 
-// ADR 0015 section 1: the wasm-runner pair is restactd's nightly-20261115 build, pinned by the sha256 of
+// ADR 0015 section 1: the wasm-runner pair is restactd's nightly-20261120 build, pinned by the sha256 of
 // SHA256SUMS, and the vendored directory is that release's, byte for byte.
 const WR = join(PKG, "vendor", "wasm-runner");
 const wrPin = JSON.parse(readFileSync(join(PKG, "vendor", "wasm-runner.pin.json"), "utf8"));
 const hex = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
-test("the wasm-runner pin names the 20261115 release, commit and run", () => {
+test("the wasm-runner pin names the 20261120 release, commit and run", () => {
   assert.equal(wrPin.repo, "stackumi/restactd");
-  assert.equal(wrPin.commit, "70d8a5c2100b5f32687f5411a6fa26db15d1aa50");
-  assert.match(wrPin.workflowRun, /\/runs\/43741551545$/);
-  assert.equal(wrPin.release, "nightly-20261115");
-  assert.equal(wrPin.asset, "restactd-runners-v0.0.0-nightly.20261115.tar.gz");
+  assert.equal(wrPin.commit, "fcb8f2505bcdfd38a812a3b7a890feb5afaf3450");
+  assert.match(wrPin.workflowRun, /\/runs\/44666374396$/);
+  assert.equal(wrPin.release, "nightly-20261120");
+  assert.equal(wrPin.asset, "restactd-runners-v0.0.0-nightly.20261120.tar.gz");
   assert.equal(
     wrPin.assetSha256,
-    "bb087391c359660723bc9afd58e0a2b7f5553823e8c2f10a48a1153787cbf4e8",
+    "11e6b43859e0ce7e573bf0826d497547160a1f42dfad2c8905640a1aa4cb5242",
   );
   assert.equal(
     wrPin.sha256SUMS,
-    "d66f46a2dbf3a7ee6d902e7e1973022502f6bb8500fef598e3b4ccd4d9546c2c",
+    "410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870",
   );
   assert.match(wrPin.retrieved, /^\d{4}-\d{2}-\d{2}$/);
   assert.match(
     wrPin.evidence,
-    /^https:\/\/github\.com\/stackumi\/restact-js\/issues\/27#issuecomment-/,
+    /^https:\/\/github\.com\/stackumi\/restact-js\/issues\/190#issuecomment-/,
   );
 });
 

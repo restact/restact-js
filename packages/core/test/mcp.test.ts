@@ -6,7 +6,7 @@ import { assertProblem, BASE, DISCOVERY, fakeProvider, get, makeCore } from "./h
 const MCP = `${BASE}/mcp`;
 const alice: Principal = { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map() };
 
-// `mcp` is not in CoreOptions yet; the cast lets the file run before the option exists.
+// The cast lets the bad-value tests pass a type CoreOptions refuses.
 const mk = (mcp: unknown, over: Partial<CoreOptions> = {}) =>
   makeCore({ ...over, mcp } as unknown as Partial<CoreOptions>);
 
@@ -39,7 +39,33 @@ const rpc = (method: string, params?: unknown, id: number | null = 1) => ({
   ...(params === undefined ? {} : { params }),
 });
 
-const json = async (res: Response) => (await res.json()) as Record<string, any>;
+// A parsed response whose shape each test narrows by asserting; a missing member is undefined at runtime.
+// Named keys, not an index signature, so noUncheckedIndexedAccess does not add undefined at each step.
+type Key =
+  | "service"
+  | "protocolVersion"
+  | "result"
+  | "error"
+  | "code"
+  | "capabilities"
+  | "tools"
+  | "serverInfo"
+  | "name"
+  | "properties"
+  | "route"
+  | "input"
+  | "pageSize"
+  | "minimum"
+  | "type"
+  | "required"
+  | "additionalProperties"
+  | "invoke_verb"
+  | "list_verbs"
+  | "list_objects"
+  | "get_object";
+type Deep = { [P in Key]: Deep };
+type Tool = { name: string; description: unknown; inputSchema: Deep };
+const json = async (res: Response) => (await res.json()) as Deep;
 
 const service = async (core: ReturnType<typeof makeCore>) => {
   const res = await core.fetch(get(DISCOVERY), {}, null);
@@ -81,6 +107,22 @@ describe("mcp facet: methods and origin", () => {
     });
   }
 
+  for (const method of ["GET", "DELETE"]) {
+    it(`a cross-site ${method} is 403 forbidden and the provider is never called`, async () => {
+      const p = throwing();
+      const res = await mk(true, { principal: p }).fetch(
+        get(MCP, "localhost", {
+          method,
+          headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+        }),
+        {},
+        null,
+      );
+      await assertProblem(res, 403, "forbidden");
+      assert.equal(p.calls, 0);
+    });
+  }
+
   it("a cross-origin POST is 403 forbidden and the provider is never called", async () => {
     const p = throwing();
     const core = mk(true, { principal: p });
@@ -116,7 +158,7 @@ describe("mcp facet: listing needs no authentication", () => {
 describe("mcp facet: initialize", () => {
   const init = async (v: string) => {
     const res = await post(mk(true), rpc("initialize", { protocolVersion: v }));
-    return (await json(res)).result as Record<string, any>;
+    return (await json(res)).result as Deep;
   };
 
   for (const v of ["2025-06-18", "2025-11-25", "2026-07-28"]) {
@@ -142,6 +184,11 @@ describe("mcp facet: MCP-Protocol-Version header", () => {
     assert.equal(res.status, 400);
   });
 
+  it("a supported revision is accepted", async () => {
+    const res = await post(mk(true), rpc("tools/list"), { "mcp-protocol-version": "2025-11-25" });
+    assert.equal(res.status, 200);
+  });
+
   it("an absent header is accepted", async () => {
     assert.equal((await post(mk(true), rpc("tools/list"))).status, 200);
   });
@@ -149,7 +196,8 @@ describe("mcp facet: MCP-Protocol-Version header", () => {
 
 describe("mcp facet: tools/list", () => {
   const list = async (core: ReturnType<typeof makeCore>) =>
-    ((await json(await post(core, rpc("tools/list")))).result as any).tools as any[];
+    ((await json(await post(core, rpc("tools/list")))).result as unknown as { tools: Tool[] })
+      .tools;
 
   it("is exactly the four tools with closed schemas and the draft's members", async () => {
     const tools = await list(mk(true));
@@ -159,7 +207,7 @@ describe("mcp facet: tools/list", () => {
       "list_objects",
       "list_verbs",
     ]);
-    const by = Object.fromEntries(tools.map((t) => [t.name, t.inputSchema]));
+    const by = Object.fromEntries(tools.map((t) => [t.name, t.inputSchema])) as Deep;
     for (const t of tools) {
       assert.equal(t.inputSchema.additionalProperties, false, t.name);
       assert.equal(typeof t.description, "string", t.name);
@@ -212,10 +260,16 @@ describe("mcp facet: request cap", () => {
 });
 
 describe("mcp facet: hostile envelopes", () => {
-  const code = async (res: Response) => ((await json(res)).error as any)?.code;
+  const code = async (res: Response) => (await json(res)).error?.code;
 
   it("a batch array is HTTP 400 with -32600", async () => {
     const res = await post(mk(true), [rpc("ping")]);
+    assert.equal(res.status, 400);
+    assert.equal(await code(res), -32600);
+  });
+
+  it("a wrong jsonrpc value is HTTP 400 with -32600", async () => {
+    const res = await post(mk(true), { ...rpc("ping"), jsonrpc: "1.0" });
     assert.equal(res.status, 400);
     assert.equal(await code(res), -32600);
   });
@@ -234,9 +288,13 @@ describe("mcp facet: hostile envelopes", () => {
 
   it("a __proto__ member does not pollute Object.prototype", async () => {
     // Needs the route to exist, else a 404 passes vacuously.
-    const res = await post(mk(true), '{"__proto__":{"x":1},"jsonrpc":"2.0","id":1,"method":"ping"}');
-    assert.notEqual(res.status, 404);
-    assert.equal(({} as any).x, undefined);
+    const res = await post(
+      mk(true),
+      '{"__proto__":{"x":1},"jsonrpc":"2.0","id":1,"method":"ping"}',
+    );
+    assert.equal(res.status, 200);
+    assert.ok("result" in (await json(res)));
+    assert.equal(({} as { x?: unknown }).x, undefined);
   });
 
   it("an unknown method is -32601 at HTTP 200", async () => {
@@ -250,6 +308,11 @@ describe("mcp facet: bad option", () => {
   for (const bad of [0, -1, 1.5, "4"]) {
     it(`mcp.maxRequestBytes ${JSON.stringify(bad)} throws TypeError`, () => {
       assert.throws(() => mk({ maxRequestBytes: bad }), TypeError);
+    });
+  }
+  for (const bad of [null, "false", "yes", 0, 1, []]) {
+    it(`mcp ${JSON.stringify(bad)} throws TypeError`, () => {
+      assert.throws(() => mk(bad), TypeError);
     });
   }
 });

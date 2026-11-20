@@ -59,20 +59,21 @@ A separate package would need core to export discovery, object reads and the rou
 No MCP SDK dependency (M2). `packages/core/src/mcp.ts` answers JSON-RPC 2.0 over `POST <base>/mcp` with a single
 `application/json` response: no SSE stream, no `Mcp-Session-Id`, nothing kept between requests.
 
-| Request | Answer |
-|---|---|
-| `GET /mcp`, any other method but `POST` | `405`, `allow: POST` |
-| `POST` holding only a notification or response (no `id`) | `202`, empty body |
-| `initialize` | negotiated `protocolVersion`, `capabilities: { tools: {} }`, `serverInfo` |
-| `ping` | `{}` |
-| `tools/list` | the four tools (section 4) |
-| `tools/call` | section 5 |
-| unknown method | JSON-RPC `-32601` |
-| unparseable body, a batch array, wrong `jsonrpc`, a repeated member name | JSON-RPC `-32700` or `-32600`, HTTP `400` |
+| Request                                                                  | Answer                                                                    |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `GET /mcp`, any other method but `POST`                                  | `405`, `allow: POST`                                                      |
+| `POST` holding a notification (no `id`)                                  | `202`, empty body                                                         |
+| `initialize`                                                             | negotiated `protocolVersion`, `capabilities: { tools: {} }`, `serverInfo` |
+| `ping`                                                                   | `{}`                                                                      |
+| `tools/list`                                                             | the four tools (section 4)                                                |
+| `tools/call`                                                             | section 5                                                                 |
+| unknown method                                                           | JSON-RPC `-32601`                                                         |
+| unparseable body, a batch array, wrong `jsonrpc`, a repeated member name | JSON-RPC `-32700` or `-32600`, HTTP `400`                                 |
 
 The `/mcp` branch in `serve` sits after `isCrossSite` and before `authenticate`, so `initialize`, `ping`, `tools/list`
 and notifications never call the principal provider. A repeated member name is refused because core's JSON parser
-refuses one elsewhere and restactd refuses it here.
+refuses one elsewhere and restactd refuses it here. A cross-origin request to `/mcp` is `403 forbidden` for every
+method, as restactd does; `isCrossSite` skips safe methods, so the branch checks them too.
 
 ### 3. Versions and the request cap (M3, M4, M5)
 

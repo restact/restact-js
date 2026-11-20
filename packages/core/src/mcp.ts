@@ -7,6 +7,8 @@ import type { VerbsCtx } from "./verbs.ts";
 export type McpCtx = { verbs: VerbsCtx; maxRequestBytes: number; origin: string };
 
 const VERSIONS = ["2025-06-18", "2025-11-25", "2026-07-28"] as const;
+// The @restact/core package version, reported as serverInfo.version.
+const CORE_VERSION = "0.0.0";
 const NEWEST = "2026-07-28";
 
 // The requested revision when supported, else the newest (ADR 0017 section 3).
@@ -57,7 +59,7 @@ const reply = (id: Json, body: Record<string, unknown>, status = 200) =>
 const fail = (id: Json, code: number, message: string, status = 200) =>
   reply(id, { error: { code, message } }, status);
 
-// Stateless JSON-RPC over POST (ADR 0017 section 2). Only tools/call authenticates; Task 2 adds it.
+// Stateless JSON-RPC over POST (ADR 0017 section 2). Only tools/call authenticates.
 export async function serveMcp(
   ctx: McpCtx,
   request: Request,
@@ -85,12 +87,9 @@ export async function serveMcp(
   }
   const msg = parsed as Record<string, Json>;
   if (msg.jsonrpc !== "2.0") return fail(null, -32600, "Invalid Request", 400);
-  if (!("id" in msg)) return new Response(null, { status: 202 }); // notification or response
+  if (!("id" in msg)) return new Response(null, { status: 202 }); // a notification (a response carries an id and is refused below)
   const { id, method } = msg;
-  if (
-    typeof method !== "string" ||
-    !(typeof id === "string" || (typeof id === "number" && Number.isFinite(id)))
-  ) {
+  if (typeof method !== "string" || (typeof id !== "string" && typeof id !== "number")) {
     return fail(null, -32600, "Invalid Request", 400);
   }
   const p = msg.params;
@@ -102,7 +101,7 @@ export async function serveMcp(
         result: {
           protocolVersion: negotiate(params.protocolVersion),
           capabilities: { tools: {} },
-          serverInfo: { name: "restact-js", version: "0.1.0" },
+          serverInfo: { name: "restact-js", version: CORE_VERSION },
         },
       });
     case "ping":

@@ -71,8 +71,13 @@ function checkOrigins(origins: readonly string[]): readonly string[] {
 
 const SAFE = new Set(["GET", "HEAD", "OPTIONS", "TRACE"]);
 
-function isCrossSite(req: Request, url: URL, allowed: ReadonlySet<string>): boolean {
-  if (SAFE.has(req.method)) return false;
+function isCrossSite(
+  req: Request,
+  url: URL,
+  allowed: ReadonlySet<string>,
+  safeToo = false,
+): boolean {
+  if (!safeToo && SAFE.has(req.method)) return false;
   const origin = req.headers.get("origin");
   const named = origin !== null && origin !== "null" && allowed.has(origin);
   const sfs = req.headers.get("sec-fetch-site");
@@ -224,7 +229,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         "run untrusted verbs on the Node pool (createPool), or make the verb store read-only",
     );
   }
-  const mcp = opts.mcp === undefined || opts.mcp === false ? undefined : opts.mcp;
+  const m: unknown = opts.mcp;
+  if (
+    m !== undefined &&
+    typeof m !== "boolean" &&
+    !(m !== null && typeof m === "object" && !Array.isArray(m))
+  ) {
+    throw new TypeError("createCore: mcp must be a boolean or an options object");
+  }
+  const mcp = m === undefined || m === false ? undefined : opts.mcp;
   const maxRequestBytes =
     typeof mcp === "object" ? (mcp.maxRequestBytes ?? 4 * 1024 * 1024) : 4 * 1024 * 1024;
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes < 1) {
@@ -322,6 +335,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
       // Before authenticating: the handshake and listing need no credential; a tool call authenticates itself.
       if (mcp !== undefined && url.pathname === `${base}/mcp`) {
+        // Every method: the check above skips safe ones, and no cross-origin page has business here.
+        if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
         const mctx: McpCtx = { verbs: verbsCtx, maxRequestBytes, origin: url.origin };
         return serveMcp(mctx, request, () => authenticate(provider, request, host));
       }

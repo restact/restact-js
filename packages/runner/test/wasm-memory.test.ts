@@ -90,16 +90,15 @@ test("page-at-a-time growth from 127 pages at the ceiling stays under 84 MiB", a
   assert.ok(total <= 84 * MiB, `peak ${(total / MiB).toFixed(1)} MiB exceeds 84 MiB`);
 });
 
-// R7: an embedder calling wasmVerbs.invoke directly cannot run above the driver's own ceiling; only the core clamped before.
+// An embedder calling wasmVerbs.invoke directly cannot run above the driver's own ceiling.
 test("in process, a run asking for 32 MiB runs with the 16 MiB cap", async () => {
   const { total, pages } = await growAt(9, 32 * MiB);
   assert.equal(pages, PAGES_AT_16_MIB, "memoryBytes above the ceiling must be clamped to it");
   assert.ok(total <= 84 * MiB, `peak ${(total / MiB).toFixed(1)} MiB exceeds 84 MiB`);
 });
 
-// The pool's worker runs this same code with its 512 MiB ceiling, so the clamp must follow the worker's ceiling.
-// Measured below the in-process clamp: D12 growth at 32 MiB peaks near 129.3 MiB, past 84 MiB, which is why the
-// in-process ceiling is 16 MiB. Fails if the in-process ceiling returns to 32 MiB.
+// This runs on the pool worker's runner, whose ceiling is 512 MiB, so 32 MiB is not clamped. D12 growth at
+// 32 MiB peaks near 129.3 MiB, past 84 MiB, which is why the in-process ceiling is 16 MiB.
 test("the same D12 growth at 32 MiB exceeds 84 MiB and needs at least 48 MiB more", async () => {
   const { createRunner } = await import("../src/index.ts");
   const w = createRunner({ wasm, [poolCap]: 2 * MiB } as never) as unknown as WasmRunner;

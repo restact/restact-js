@@ -182,12 +182,21 @@ export function defineRunContract(label: string, make: () => Promise<WasmRunner>
   // Intent: the memory cap bounds the grow loop. The probe starts at 2 pages and catches a refused grow, so the
   // cap shows in how far the loop gets before fuel ends it: at 1,000 fuel a 1 MiB cap lets it finish, and the
   // driver's own ceiling (16 MiB in process, 512 MiB on the pool, from wasmVerbs.maxMemoryBytes) does not.
-  // Fuel 1,000 sits in the window measured for both ceilings (300 to 1,500 in process). The boundary is the initial memory: instantiation is refused below it.
+  // Fuel 1,000 sits in the window measured for both ceilings (300 to 1,500 in process).
+  // The boundary is the initial memory: instantiation is refused below it.
   test(`${label}: the memory cap bounds the grow loop`, async () => {
     const ceiling = wasmVerbsOf((await setup()).r).maxMemoryBytes;
     assert.ok(ceiling > 1024 * 1024);
     assert.deepEqual(value(await run(b(2), { memoryBytes: 1024 * 1024, fuel: 1_000 })), b());
     assert.equal(err(await run(b(2), { memoryBytes: ceiling, fuel: 1_000 })).code, "cpu-budget");
+  });
+
+  // A non-integer or non-number size must be refused, not coerced into range by a clamp.
+  test(`${label}: a memoryBytes that is not an integer number is host-error`, async () => {
+    for (const memoryBytes of ["33554432", [33554432], 16 * 1024 * 1024 + 0.5]) {
+      const e = err(await run(b(0), { memoryBytes: memoryBytes as never }));
+      assert.equal(e.code, "host-error", JSON.stringify(memoryBytes));
+    }
   });
 
   test(`${label}: a cap below the verb's initial memory is memory-limit, minted`, async () => {

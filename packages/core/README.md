@@ -3,7 +3,7 @@
 The REST:ACT core profile as a function from a Fetch `Request` to a `Response`. The package imports nothing from
 `node:`, so it loads on Node, Deno, Bun and workerd; the Hono and Express adapters only convert requests and mount
 the core. CI runs `core.fetch` behind Deno.serve, Bun.serve and workerd (`test/smoke`, #95). Private and
-pre-release. The wasm runner (#27) is not there yet.
+pre-release.
 Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the seam),
 [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 [ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals),
@@ -279,11 +279,16 @@ Any other parameter, `calls` elsewhere included, is `400`. The four HTTP paramet
 `object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
 reads return none and writes are `forbidden`; discovery and `meta` show no `grants`. `requires` is a comma-separated
 list of lower kebab-case feature tokens (an entry of any other form, an empty one included, is `400`); a repeated token
-is stored once and the list is stored sorted. `fuel`, the first `requires` token (in sorted order) the core does not
-advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the memory limit on every call, so `mem_mb` of
-24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces` must be one media type that is a legal header
-value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until the wasm runner lands; other languages, and
-JavaScript in a charset other than UTF-8, are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`,
+is stored once and the list is stored sorted. For a script, `fuel`, the first `requires` token (in sorted order) the
+core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the memory limit on every call,
+so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces` must be one media type that
+is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` deploys a component when the runner has
+`wasmVerbs` and the core has an `artifacts` store, and it is then listed first in `acceptedSourceLanguages`. The
+component is validated and its imports are checked before anything is stored. `fuel` and `mem_mb` are stored clamped
+to 1e11 and 512 MiB. `http=true` is `501`, and so is a component that replaces an HTTP verb's code. The body is capped
+at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without both, `application/wasm` is `501`.
+Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
+carries fuel or a memory limit below 24 MiB (`501`). A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid UTF-8 is `400`; source
 over 256 KiB is `413`. When the runner has an optional `validate(source)`, a deploy parses the source after the checks
 above and before the write: a syntax error is `422` `invalid-source` whose detail is the runner's message, which names
@@ -294,6 +299,34 @@ policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, 
 form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x` name the same verb on the
 object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%2B`.
 
+A component runs through the driver's `invoke` under the same checks as a script. The core reads its artifact from the
+`artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss it recompiles, and the build
+must hash to the record's `artifactSha256` or the call is `500` and nothing is stored or run. The run frame always
+expects the record's hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
+interfaces its record imports, and `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
+another value, clamped between 64 KiB and the driver's ceiling; a component that replaces a script gets the 32 MiB
+default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot preempt also caps it at 1e8 per second of
+the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same `maxComputeUnits` only on a core that
+does not compose: a composing core (the Node pool) omits it, since each frame gets its own fuel (composition rule 3;
+shared fuel is [stackumi/restactd#1503](https://github.com/stackumi/restactd/issues/1503)). A component record on a core
+without a driver or an `artifacts` store, or a component HTTP verb, is `501`. Nothing on the request changes any of
+this.
+
+A component that imports `request` or `response` is `403` at deploy, since the runner build serves no HTTP frame
+([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), ruling E). A component that imports an `object` byte method
+(`getBytes`, `getBytesAt`) deploys and fails that call with `unsupported-feature`
+([#154](https://github.com/stackumi/restact-js/issues/154)).
+
+The runner's pin is part of the record. When a new `@restact/runner` changes it, the next invocation of a verb with the
+old `runnerPin` recompiles the stored component, writes the new `artifactSha256` and `runnerPin` back through the
+`VerbStore` (owner, policy and code unchanged) and runs. On a read-only `VerbStore` nothing can be written, so the verb
+is `500` until it is redeployed. The `ArtifactStore` has no delete, so entries for an old pin stay until the host
+expires them.
+
+On Cloudflare Workers a wasm deploy needs the paid plan: compiling a 64 KiB component took 167 ms in the calibration's
+workerd column, against the free plan's 10 ms of CPU. A KV namespace works as the `ArtifactStore`. See ADR 0015,
+section 8.
+
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
 the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
@@ -302,15 +335,16 @@ that `get` reads back and that commits as one conditional write, decided again, 
 and never the buffer, always commits at the call. A caller who may write but not read never has `expected` compared: its
 `setAtIf` is `precondition-failed` whatever `expected` is. A write refused returns a catchable `forbidden`,
 `unauthorized`, `not-found`, `invalid-input`, `precondition-failed`, `object-too-large`, `conflict` (the third lost
-race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, and
-an HTTP verb's or a read-only store's is `unsupported-feature`. `remove` and `removeAt` delete one property: removing an
+race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, a read-only
+store's is `unsupported-feature`, and an HTTP verb's `setAtIf` is `unsupported-consistency`. `remove` and `removeAt` delete one property: removing an
 unset property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's
 own object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
 supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A caller
 who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals nothing
 stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
-removal is never refused for size. An HTTP verb reads and cannot write, so that no write outlives a status of `400` or
-more. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
+removal is never refused for size. An HTTP verb writes its bound object: the writes are held and commit only when the
+status is below `400`. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a write to any other path is
+`unsupported-feature`, both with no store call. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are the readable member names in `GET` order. `children` are the direct child paths (no leading `/`) the

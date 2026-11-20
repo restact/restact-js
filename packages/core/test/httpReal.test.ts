@@ -5,6 +5,7 @@ import { after, before, describe, it } from "node:test";
 import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { Runner } from "../src/index.ts";
+import { seed } from "./dataPlane.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
 import { put, verbProblem } from "./invoke.helpers.ts";
 
@@ -83,6 +84,35 @@ for (const d of drivers) {
         );
       });
     }
+
+    // #130: the real runner's bound object commits only for a status below 400.
+    for (const [status, stored] of [
+      [201, { n: 2 }],
+      [409, { n: 1 }],
+    ] as const) {
+      it(`an HTTP verb's obj.set then status ${status} ${status < 400 ? "commits" : "is discarded"}`, async () => {
+        const r = mk();
+        await seed(r.inner, "/a/b", { members: { n: 1 } });
+        await put(r, "a/b:v", {
+          src: verb(`obj.set('n', 2); response.setStatus(${status}); return 'body';`),
+          query: "http=true",
+        });
+        const res = await post(r, "a/b:v");
+        assert.equal(res.status, status, await res.clone().text());
+        assert.deepEqual((await r.inner.getObject("/a/b"))?.members, stored);
+      });
+    }
+
+    it("an HTTP verb's obj.setAtIf is refused unsupported-consistency and stores nothing", async () => {
+      const r = mk();
+      await seed(r.inner, "/a/b", { members: { n: 1 } });
+      await put(r, "a/b:v", {
+        src: verb(`obj.setAtIf('a/b', 'n', 2, 1); return 'ran'`),
+        query: "http=true",
+      });
+      await verbProblem(await post(r, "a/b:v"), 501, "unsupported-consistency");
+      assert.deepEqual((await r.inner.getObject("/a/b"))?.members, { n: 1 });
+    });
 
     // An HTTP verb's undeclared header() is a refusal the verb may catch, unlike the trap of a plain verb.
     it("a caught undeclared header('x') in an HTTP verb answers 200 caught", async () => {

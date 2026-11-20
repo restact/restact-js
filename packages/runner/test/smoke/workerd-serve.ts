@@ -19,7 +19,7 @@ const bin = req.resolve(
 // Returns the exit code: 0 when `use(port)` resolves true.
 export async function withWorkerd(
   root: string,
-  modules: [string, "esModule" | "wasm"][],
+  modules: [string, "esModule" | "wasm" | "data" | "json"][],
   use: (port: number, signal: AbortSignal) => Promise<boolean>,
 ): Promise<number> {
   const tmp = mkdtempSync(join(tmpdir(), "restact-workerd-"));

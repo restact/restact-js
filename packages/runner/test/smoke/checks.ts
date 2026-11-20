@@ -6,7 +6,8 @@ const dec = new TextDecoder();
 const D = 30_000;
 const verb = (body: string) => `function invoke(input) { ${body} }`;
 
-export async function smoke(r: Runner): Promise<string[]> {
+// `probe` and `probeSha` are test/fixtures/wasm/probe.wasm and its artifacts.json hash; each runtime loads them its own way.
+export async function smoke(r: Runner, probe: Uint8Array, probeSha: string): Promise<string[]> {
   const log: string[] = [];
   const check = (name: string, pass: boolean, detail: unknown) => {
     log.push(`${pass ? "ok" : "FAIL"} ${name}${pass ? "" : ` ${JSON.stringify(detail)}`}`);
@@ -28,5 +29,26 @@ export async function smoke(r: Runner): Promise<string[]> {
 
   const after = await r.invoke(verb("return 'up'"), enc.encode(""), { deadlineMs: D });
   check("call after overflow works", after.ok && dec.decode(after.value) === "up", after);
+
+  const w = r.wasmVerbs;
+  const c = await w.compile(probe, { recompile: false });
+  check(
+    "wasm compile hash matches artifacts.json",
+    c.ok && c.value.artifactSha256 === probeSha,
+    c.ok ? c.value.artifactSha256 : c.error,
+  );
+  if (!c.ok) return log;
+  const call = {
+    expectedSha256: c.value.artifactSha256,
+    fuel: 50_000_000,
+    memoryBytes: 4 << 20,
+    deadlineMs: D,
+  };
+  // First input byte picks the probe's behaviour: 0 echoes the rest, 1 loops forever.
+  const e = await w.invoke(c.value.artifact, Uint8Array.of(0, ...enc.encode("hi")), call);
+  check("wasm echo", e.ok && dec.decode(e.value) === "hi", e);
+  const l = await w.invoke(c.value.artifact, Uint8Array.of(1), { ...call, fuel: 1_000_000 });
+  check("wasm loop is cpu-budget", !l.ok && l.error.code === "cpu-budget", l);
+  log.push(`probe ${c.value.artifactSha256}`);
   return log;
 }

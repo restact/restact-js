@@ -1,11 +1,13 @@
-// Turns the pinned js_runner.wasm into gen/ (jco output + per-core-module hashes). The pin check runs
-// first and writes nothing on a mismatch: the runner is vendored bytes, never rebuilt or patched here.
+// Turns the pinned js_runner.wasm and the wasm-runner pair into gen/ (jco output, the pair's halves in
+// gen/wasm_compiler/ and gen/wasm_runner/, plus per-core-module and glue hashes). The pin checks run first
+// and write nothing on a mismatch: the runners are vendored bytes, never rebuilt or patched here.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { checkPair } from "./pair.ts";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { values } = parseArgs({
@@ -36,40 +38,59 @@ if (actual !== pin.sha256) {
   process.exit(1);
 }
 
+// The wasm-runner pair: SHA256SUMS must hash to the pin file's sha256SUMS and every listed file to its line.
+// Same rule as above: nothing reaches jco, and nothing in out is touched, unless every byte matches.
+const pairDir = join(vendor, "wasm-runner");
+const pair = checkPair(vendor);
+if (pair.error) {
+  console.error(pair.error);
+  process.exit(1);
+}
+
 // Cleared only after the pin check, so refused bytes leave the out dir alone; stale modules
 // from an earlier build must not survive into the integrity map.
 rmSync(out, { recursive: true, force: true });
 
 // --jco exists to test the spawn-failure report; the recorded version is always the installed jco's.
 const jco = resolve(values.jco ?? join(pkg, "node_modules", ".bin", "jco"));
-const r = spawnSync(
-  jco,
-  [
-    "transpile",
-    wasmPath,
-    "-o",
-    out,
-    "--instantiation",
-    "async",
-    "--no-nodejs-compat",
-    "--name",
-    "js_runner",
-  ],
-  { stdio: ["ignore", "inherit", "inherit"] },
-);
-if (r.error) {
-  const code = (r.error as NodeJS.ErrnoException).code ?? r.error.message;
-  console.error(`cannot run jco at ${jco}: ${code}`);
-  process.exit(1);
+// Each pair half gets its own subdirectory: jco writes ./interfaces/ relative to -o, and a shared one would
+// let the last build's typings overwrite the earlier ones'.
+const transpile = (wasm: string, name: string, dir = out) => {
+  const r = spawnSync(
+    jco,
+    [
+      "transpile",
+      wasm,
+      "-o",
+      dir,
+      "--instantiation",
+      "async",
+      "--no-nodejs-compat",
+      "--name",
+      name,
+    ],
+    { stdio: ["ignore", "inherit", "inherit"] },
+  );
+  if (r.error) {
+    const code = (r.error as NodeJS.ErrnoException).code ?? r.error.message;
+    console.error(`cannot run jco at ${jco}: ${code}`);
+    process.exit(1);
+  }
+  if (r.status !== 0) process.exit(r.status ?? 1);
+};
+transpile(wasmPath, "js_runner");
+for (const name of ["wasm_compiler", "wasm_runner"]) {
+  transpile(join(pairDir, `${name}.wasm`), name, join(out, name));
 }
-if (r.status !== 0) process.exit(r.status ?? 1);
 
-const integrity: Record<string, string> = {};
-for (const f of readdirSync(out)
-  .filter((n) => n.endsWith(".wasm"))
-  .sort()) {
-  integrity[f] = sha256(readFileSync(join(out, f)));
-}
+// Keys are URL paths under gen/ (always "/", never the OS separator), so the loader can fetch them as is.
+const cores = (dir: string, prefix: string) =>
+  Object.fromEntries(
+    readdirSync(join(out, dir))
+      .filter((n) => n.startsWith(prefix) && n.endsWith(".wasm"))
+      .sort()
+      .map((f) => [dir === "." ? f : `${dir}/${f}`, sha256(readFileSync(join(out, dir, f)))]),
+  );
 // Shipped as JS, imported by the loader, so the expected hashes travel with the glue and never through
 // the byte source. `component` and `jco` let the pre-build step spot a gen/ built from other bytes or another jco.
 const jcoVersion = (
@@ -79,9 +100,9 @@ const jcoVersion = (
 ).version;
 writeFileSync(
   join(out, "integrity.js"),
-  `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(integrity, null, 2)};\n`,
+  `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(cores(".", "js_runner"), null, 2)};\nexport const wasmCompiler = ${JSON.stringify(cores("wasm_compiler", "wasm_compiler"), null, 2)};\nexport const wasmRunner = ${JSON.stringify(cores("wasm_runner", "wasm_runner"), null, 2)};\nexport const wasmCompilerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_compiler", "wasm_compiler.js"))))};\nexport const wasmRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner", "wasm_runner.js"))))};\nexport const pin = ${JSON.stringify(pair.pin)};\n`,
 );
 writeFileSync(
   join(out, "integrity.d.ts"),
-  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\n",
+  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const pin: string;\n",
 );

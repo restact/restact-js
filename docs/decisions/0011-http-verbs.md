@@ -132,8 +132,10 @@ stores `declarations.httpVerb = { requestHeaders, produces, redirects }`: the de
 listed, then the grant. A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
 redeploy re-declares it, which `replaced()` and `serveModules` already do (H§http-deploy last paragraph).
 
-The accessor rules (no `3xx`, `201` only for `create`) and the refusal of a component that imports `request` without
-`http` (H§http-guest) cannot arise yet: the grammar refuses accessor names and `application/wasm` is `501` until #27.
+The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names. A component
+that imports `request` or `response` is `403` at deploy, since the runner build serves no HTTP frame (ADR 0015,
+ruling E), where H§http-guest asks for `400` naming `http`. `http=true` with a component is `501`, so restact-js has
+no wasm HTTP verbs.
 
 ### 4. The frame
 
@@ -302,6 +304,11 @@ The rule stays an invariant for later work: an import that writes or publishes m
 frame beneath it, hold its writes and events until the frame returns and commit them only for a status below `400`,
 and refuse a conditional write it cannot include in that commit. A test pins that an HTTP verb's frame receives exactly
 `compose`, `request` and `response`, so the first writer that is added fails it.
+
+Amendment, 2026-11-19: the `object` import now writes in an HTTP verb's frame under this invariant: bound-object
+writes are held and committed only for a status below `400`, and `setAtIf` and writes to other paths are refused
+(ADR 0013, amendment 2026-11-19). The first paragraph's "supplies no import that writes" and the pinned import list
+describe the state before that change.
 
 ### 9. Other entries
 

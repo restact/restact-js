@@ -6,6 +6,7 @@ import {
   cpSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -16,11 +17,13 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { PKG } from "./helpers.ts";
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, copyVendor = false) {
   const pkg = mkdtempSync(join(tmpdir(), "ensure-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
-  symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
+  // A copy when the test edits a vendored file: the real vendor/ is the trust root and is never touched.
+  if (copyVendor) cpSync(join(PKG, "vendor"), join(pkg, "vendor"), { recursive: true });
+  else symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
   symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
   const sh = (script: string) =>
     spawnSync(process.execPath, [join(pkg, "scripts", script)], { encoding: "utf8" });
@@ -28,7 +31,7 @@ function fixture(t: TestContext) {
   assert.equal(built.status, 0, built.stderr);
   const gen = join(pkg, "gen");
   writeFileSync(join(gen, "sentinel.txt"), "x"); // a rebuild clears gen/, so this marks one
-  return { gen, ensure: () => sh("ensure-gen.ts") };
+  return { pkg, gen, ensure: () => sh("ensure-gen.ts") };
 }
 
 test("control: a fresh gen/ is left alone", (t) => {
@@ -63,5 +66,53 @@ for (const missing of ["js_runner.core2.wasm", "js_runner.js"]) {
     assert.equal(ensure().status, 0);
     assert.ok(existsSync(join(gen, missing)), `${missing} must be restored`);
     assert.ok(!existsSync(join(gen, "sentinel.txt")));
+  });
+}
+
+for (const name of ["wasm_compiler", "wasm_runner"]) {
+  const core = (gen: string) => {
+    const f = readdirSync(join(gen, name)).find(
+      (n) => n.startsWith(`${name}.core`) && n.endsWith(".wasm"),
+    );
+    assert.ok(f, `the build emitted no ${name} core module`);
+    return join(name, f);
+  };
+
+  test(`a corrupted ${name} core module rebuilds gen/`, (t) => {
+    const { gen, ensure } = fixture(t);
+    const f = join(gen, core(gen));
+    writeFileSync(f, Buffer.concat([readFileSync(f), Buffer.from([0])]));
+    assert.equal(ensure().status, 0);
+    assert.ok(!existsSync(join(gen, "sentinel.txt")), "a corrupted pair module must rebuild");
+  });
+
+  test(`a hand-edited ${name} glue rebuilds gen/`, (t) => {
+    const { gen, ensure } = fixture(t);
+    const f = join(gen, name, `${name}.js`);
+    writeFileSync(f, `${readFileSync(f, "utf8")}\n// edited\n`);
+    assert.equal(ensure().status, 0);
+    assert.ok(!existsSync(join(gen, "sentinel.txt")), "a hand-edited pair glue must rebuild");
+    assert.ok(!readFileSync(f, "utf8").includes("// edited"));
+  });
+
+  test(`a gen/ missing its ${name} core module is rebuilt`, (t) => {
+    const { gen, ensure } = fixture(t);
+    const gone = core(gen);
+    rmSync(join(gen, gone));
+    assert.equal(ensure().status, 0);
+    assert.ok(existsSync(join(gen, gone)), `${gone} must be restored`);
+    assert.ok(!existsSync(join(gen, "sentinel.txt")));
+  });
+
+  test(`a vendored ${name}.wasm off its pin is refused and gen/ is left as it was`, (t) => {
+    const { pkg, gen, ensure } = fixture(t, true);
+    const f = join(pkg, "vendor", "wasm-runner", `${name}.wasm`);
+    const b = readFileSync(f);
+    b[b.length - 1] = (b[b.length - 1] ?? 0) ^ 0xff;
+    writeFileSync(f, b);
+    const r = ensure();
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /sha256/i);
+    assert.ok(existsSync(join(gen, "sentinel.txt")), "a refusal must not rebuild");
   });
 }

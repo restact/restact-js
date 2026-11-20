@@ -108,6 +108,38 @@ describe("a component's header (ADR 0015 sections 4 step 5 and 5)", () => {
   });
 });
 
+// An out-of-band record can hold any number; the frame's header takes an integer from 64 KiB, so both the frame and
+// discovery get the clamped one.
+describe("a stored memory limit outside the header's range", () => {
+  const stored: [number, number][] = [
+    [1000, 64 * 1024],
+    [1.5, 64 * 1024],
+    [70000.7, 70000],
+    [1e15, 512 * MiB],
+  ];
+  for (const [raw, mem] of stored) {
+    it(`${raw} is ${mem} in the frame and in discovery`, async () => {
+      const r = limitRig("pool");
+      await deployed(r, "", new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 2, 3, 4]));
+      const cur = (await r.innerVerbs.list()).at(0);
+      if (!cur) throw new Error("no record");
+      const { version, ...bare } = (await r.innerVerbs.get(cur.pattern, cur.name)) as {
+        version: string;
+        declarations: { capabilities?: Record<string, unknown> };
+      };
+      bare.declarations.capabilities = { ...bare.declarations.capabilities, maxMemoryBytes: raw };
+      await r.innerVerbs.put?.(bare as never, version);
+      assert.equal((await send(r)).status, 200);
+      assert.equal(r.wasm.invokes[0]?.opts.memoryBytes, mem);
+      const c = member(await entryFor(r, ROUTE, "alice"), "capabilities") as Record<
+        string,
+        unknown
+      >;
+      assert.equal(c.maxMemoryBytes, mem);
+    });
+  }
+});
+
 // One probe deploy per driver, sized so each case ends quickly: a 1 s wall limit and an 8 MiB memory cap.
 const probe = (...n: number[]) => Uint8Array.from(n);
 function runaway(name: Driver, make: () => Promise<unknown>) {

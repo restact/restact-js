@@ -1,10 +1,11 @@
 import { checkHttpVerbs } from "./http.ts";
-import { DEFAULT_WALL_MS, HEAP, invokeRoute, MAX_INPUT } from "./invoke.ts";
+import { DEFAULT_WALL_MS, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, parseObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
+import { HEAP } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
 // RFC 9112 §3.2 Host, with a non-empty host (http and https need one, §3.3). An IP literal must also parse as an

@@ -1,7 +1,6 @@
 import { composeWithheld, isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
-  HEAP,
   MAX_SOURCE,
   MAX_WALL_MS,
   outputHeaders,
@@ -42,6 +41,15 @@ import type {
   VerbStore,
   WasmVerbs,
 } from "./types.ts";
+import {
+  HEAP,
+  MAX_FUEL,
+  MAX_MEMORY,
+  type Rec,
+  replaced,
+  WASM,
+  withoutImports,
+} from "./verbRecord.ts";
 
 export type VerbsCtx = ObjectsCtx & {
   verbs: VerbStore;
@@ -57,7 +65,6 @@ export type VerbsCtx = ObjectsCtx & {
   log?: VerbLog;
 };
 
-type Rec = Omit<VerbRecord, "version">;
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
 type Decision =
   | Response
@@ -84,10 +91,7 @@ const MAX_HTTP_LIST = 16;
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
 const MAX_DESCRIPTION = 4096;
-const WASM = "application/wasm";
-// ADR 0015 section 5: the ceilings a stored component limit is clamped to.
-const MAX_FUEL = 1e11;
-const MAX_WASM_MEM_MB = 512;
+const MAX_WASM_MEM_MB = MAX_MEMORY / (1024 * 1024);
 // A component is held to the smaller of the core's object cap and the driver's own.
 const componentCap = (ctx: VerbsCtx) =>
   Math.min(ctx.maxBytes, (ctx.wasm as NonNullable<VerbsCtx["wasm"]>).driver.maxComponentBytes);
@@ -253,37 +257,16 @@ function register(
   });
 }
 
-const withoutImports = (d: Rec["declarations"]) =>
-  Object.fromEntries(Object.entries(d).filter(([k]) => k !== "imports"));
-// Script code over a component: the component's imports and compute limit go, and the memory limit is the heap's.
-function asScript(d: Rec["declarations"]): Rec["declarations"] {
-  const base = withoutImports(d);
-  const c = base.capabilities;
-  if (!c || typeof c !== "object" || Array.isArray(c)) return base;
-  const { maxComputeUnits: _fuel, maxMemoryBytes, ...rest } = c as Record<string, Json>;
-  return {
-    ...base,
-    capabilities: { ...rest, ...(maxMemoryBytes === undefined ? {} : { maxMemoryBytes: HEAP }) },
-  };
+// A component over a script drops the script's memory limit (the heap's), so it gets a fresh deploy's default; over a
+// component its limits stay, since a code PUT carries no query limits.
+function componentOver(cur: VerbRecord, imports: string[]): Rec["declarations"] {
+  const d = withoutImports(cur.declarations);
+  const c = d.capabilities;
+  if (cur.lang === WASM || !c || typeof c !== "object" || Array.isArray(c))
+    return { ...d, imports };
+  const { maxMemoryBytes: _heap, ...rest } = c as Record<string, Json>;
+  return { ...d, capabilities: rest, imports };
 }
-
-// The record a replacement writes: the existing owner, policy and declarations, unless overridden.
-export const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
-  pattern: cur.pattern,
-  name: cur.name,
-  // The imports belong to the code they were checked for, as the artifact does.
-  declarations: over.code === undefined ? cur.declarations : asScript(cur.declarations),
-  owner: cur.owner,
-  ...(cur.policy ? { policy: cur.policy } : {}),
-  lang: cur.lang,
-  code: cur.code,
-  // The artifact belongs to the code it was built from, so it survives only when the code does.
-  ...(over.code === undefined && cur.artifactSha256 !== undefined
-    ? { artifactSha256: cur.artifactSha256 }
-    : {}),
-  ...(over.code === undefined && cur.runnerPin !== undefined ? { runnerPin: cur.runnerPin } : {}),
-  ...over,
-});
 
 // ADR 0011 section 3: the HTTP parameters of a deploy, as the `httpVerb` declaration, or undefined for a verb that
 // is not an HTTP verb.
@@ -693,9 +676,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
             lang,
             code,
             ...wasmOver,
-            ...(built
-              ? { declarations: { ...withoutImports(cur.declarations), imports: built.imports } }
-              : {}),
+            ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
           })
         : {
             pattern: r.pattern,

@@ -447,6 +447,25 @@ describe("replacing a component", () => {
     assert.equal(rc?.declarations.imports, undefined);
   });
 
+  const memLimit = (x: { declarations: { capabilities?: unknown } } | undefined) =>
+    (x?.declarations.capabilities as { maxMemoryBytes?: number } | undefined)?.maxMemoryBytes;
+
+  it("a component replacing a script drops the script's heap-sized memory limit, so it gets the default", async () => {
+    const r = wasmRig();
+    assert.equal((await deploy(r, ROUTE, { as: "alice", query: "mem_mb=24" })).status, 201);
+    assert.equal((await putWasm(r, VERB)).status, 200);
+    assert.equal(memLimit(await rec(r)), undefined);
+    assert.equal((await r.call("POST", `/${ROUTE}`, { as: "alice", body: "hi" })).status, 200);
+    assert.equal(r.wasm.invokes[0]?.opts.memoryBytes, 32 * MiB);
+  });
+
+  it("a component replacing a component keeps its memory limit", async () => {
+    const r = wasmRig();
+    assert.equal((await deployWasm(r, ROUTE, { query: "mem_mb=64" })).status, 201);
+    assert.equal((await putWasm(r, VERB, { src: COMPONENT2 })).status, 200);
+    assert.equal(memLimit(await rec(r)), 64 * MiB);
+  });
+
   it("a script deployed over a component through POST drops them alike", async () => {
     const r = wasmRig();
     await deployWasm(r, ROUTE);

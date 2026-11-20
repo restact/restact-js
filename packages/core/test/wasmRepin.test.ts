@@ -288,7 +288,8 @@ describe("re-pin: the recompile's deadline (ADR 0015 section 6)", () => {
     w.compiles.length = 0;
     let n = 0;
     w.run = async (_i, o) => {
-      if (n++ === 0) await o.imports?.compose?.invoke?.("c:v", new Uint8Array(), { remainingMs: 300 });
+      if (n++ === 0)
+        await o.imports?.compose?.invoke?.("c:v", new Uint8Array(), { remainingMs: 300 });
       return { ok: true, value: new Uint8Array() };
     };
     await send(r, "p:v");

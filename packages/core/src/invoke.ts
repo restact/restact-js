@@ -35,7 +35,8 @@ import type {
   VerbLogEntry,
   VerbRecord,
 } from "./types.ts";
-import { replaced, type VerbsCtx } from "./verbs.ts";
+import { MAX_FUEL, MAX_MEMORY, MIN_MEMORY, replaced, WASM } from "./verbRecord.ts";
+import type { VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
 // outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
@@ -51,13 +52,11 @@ const logSafe = (s: string): string =>
 export const MAX_INPUT = 12 * 1024 * 1024;
 // The runner's MAX_SOURCE_BYTES and its fixed QuickJS heap.
 export const MAX_SOURCE = 256 * 1024;
-export const HEAP = 24 * 1024 * 1024;
+
 export const DEFAULT_WALL_MS = 2000;
 export const MAX_WALL_MS = 30000;
-const WASM = "application/wasm";
-// ADR 0015 section 5: the header's fuel ceiling and the default memory; in process one second of wall time buys at
-// most 1e8 fuel, since the driver cannot end a run at the deadline and the fuel must.
-const MAX_FUEL = 1e11;
+// ADR 0015 section 5: the default memory; in process one second of wall time buys at most 1e8 fuel, since the
+// driver cannot end a run at the deadline and the fuel must.
 const WASM_MEMORY = 32 * 1024 * 1024;
 const FUEL_PER_SECOND = 1e8;
 type WasmCtx = VerbsCtx & { wasm: NonNullable<VerbsCtx["wasm"]> };
@@ -73,9 +72,16 @@ export function wasmLimits(
   const ownMs = wall === undefined ? DEFAULT_WALL_MS : Math.min(wall * 1000, MAX_WALL_MS);
   let fuel = Math.min(num(stored.maxComputeUnits) ?? MAX_FUEL, MAX_FUEL);
   if (ctx.runner.preempts !== true) fuel = Math.min(fuel, (ownMs / 1000) * FUEL_PER_SECOND);
-  const memoryBytes = Math.min(
-    num(stored.maxMemoryBytes) ?? WASM_MEMORY,
-    ctx.wasm.driver.maxMemoryBytes,
+  // A stored value can come from another writer: the header takes an integer in its range, so clamp to it.
+  const memoryBytes = Math.floor(
+    Math.max(
+      MIN_MEMORY,
+      Math.min(
+        num(stored.maxMemoryBytes) ?? WASM_MEMORY,
+        ctx.wasm.driver.maxMemoryBytes,
+        MAX_MEMORY,
+      ),
+    ),
   );
   return { maxComputeUnits: Math.max(1, Math.floor(fuel)), maxMemoryBytes: memoryBytes };
 }

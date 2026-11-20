@@ -1,7 +1,8 @@
 # 0005. Stores
 
 Status: Accepted, 2026-11-10. Amended 2026-11-15 for uploaded components (ADR 0015): the hash check moves into the
-runner, and the re-pin path is decided.
+runner, and the re-pin path is decided. Amended 2026-11-17 (Nathan): the envelope carries the function list (ADR 0015).
+Amended 2026-11-19 (Nathan): the core keeps a bounded artifact cache in front of a given ArtifactStore (ADR 0015).
 
 ## Context
 
@@ -221,7 +222,8 @@ Uploaded components:
   `GET …:verb/code` serves (§languages).
 - At deploy, the compiler build checks the component's imports and refuses a disallowed one with `403`
   (`disallowed-import`, §capabilities), and bytes that are not a component with `400`
-  (`invalid-component`). It returns an envelope holding the artifact, its SHA-256 and the component's import list.
+  (`invalid-component`). It returns an envelope holding the artifact, its SHA-256 and the component's import and
+  function lists.
   The core records the SHA-256 the envelope carries as `artifactSha256`, never one it computed, and as `runnerPin`
   the sha256 of the release's `SHA256SUMS` for the pair, which fixes the compiler build, the runner build and
   `wasm-runner.json` at once. It records the component's own SHA-256 as `componentSha256`.
@@ -241,6 +243,9 @@ Uploaded components:
   run frame. On a mismatch nothing runs and the call fails closed with `500` (`internal`), raised by the runner.
 - The ArtifactStore is shared across isolates. A per-isolate map misses on every new workerd isolate, which
   would then load the compiler build (5.2 MB, restactd#1262) on the invocation path.
+- In front of a given ArtifactStore the core keeps a cache of the artifacts it used last, bounded in bytes by
+  `artifactCacheBytes`, so a SQL store does not move the whole artifact over its connection on every invocation
+  (ADR 0015 section 6). It never stands in for the store: a core without an ArtifactStore still refuses wasm.
 - No artifact is ever accepted from a client: `PUT …:verb/code` and `POST /v1/modules` take a component.
 
 ## Threat model
@@ -299,7 +304,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - A hash check by the core before each run frame, on a copy of the store's buffer: WebCrypto's `digest` cannot
   run in a synchronous in-process child, it costs a copy and a digest per run, and the runner's own check already
   covers it, since the runner hashes the copy it deserializes (restactd ADR-0162 D5).
-- A per-isolate artifact cache: misses on every new workerd isolate.
+- A per-isolate artifact cache in place of the ArtifactStore: misses on every new workerd isolate.
 
 ## Consequences
 
@@ -314,7 +319,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - A composite store (#6) can declare no more consistency than its weakest mount provides, and atomic
   conditional writes only when every mount it writes through has them.
 - A wasm verb costs its component in the VerbStore, its artifact in the ArtifactStore, and the runner's
-  SHA-256 of the artifact on every run frame, 6 to 7 ms per MiB outside fuel (restactd's calibration), which the CPU
+  SHA-256 of the artifact on every run frame, 3 to 5 ms per MiB outside fuel (restactd's calibration), which the CPU
   deadline covers.
 - The runner checks the hash, so a synchronous in-process child needs no synchronous SHA-256. Composing into a
   wasm verb in process still needs a `sync` ArtifactStore (ADR 0015 section 7).

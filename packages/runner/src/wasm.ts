@@ -28,6 +28,7 @@ import {
   encodeRun,
   encodeValidate,
   FUEL_IMPORT,
+  MAX_MEMORY,
   VALIDATE_TRAP,
   WasmFrameError,
 } from "./wasmFrame.ts";
@@ -151,7 +152,7 @@ export function createWasmVerbs(
 ): WasmVerbs {
   const maxComponentBytes = componentCap ?? 1 * MiB;
   // Only the pool worker passes componentCap; it has the 512 MiB ceiling (ADR 0015 section 5).
-  const maxMemoryBytes = componentCap === undefined ? 16 * MiB : 512 * MiB;
+  const maxMemoryBytes = componentCap === undefined ? 16 * MiB : MAX_MEMORY;
   const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);
@@ -184,7 +185,10 @@ export function createWasmVerbs(
             hash: expectedSha256,
             fuel,
             // An out-of-range ask stays out of range so encodeRun still refuses it; only a valid one is clamped.
-            memory: memoryBytes <= 512 * MiB ? Math.min(memoryBytes, maxMemoryBytes) : memoryBytes,
+            memory:
+              Number.isInteger(memoryBytes) && memoryBytes <= MAX_MEMORY
+                ? Math.min(memoryBytes, maxMemoryBytes)
+                : memoryBytes,
             artifact,
             input,
           });

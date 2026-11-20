@@ -2,7 +2,10 @@
 // No node: imports, so it loads on any runtime.
 import { pin, wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { instantiate } from "../gen/wasm_compiler/wasm_compiler.js";
-import { instantiate as instantiateRunner } from "../gen/wasm_runner/wasm_runner.js";
+import {
+  type ImportObject,
+  instantiate as instantiateRunner,
+} from "../gen/wasm_runner/wasm_runner.js";
 import {
   compileModules,
   loadFailure,
@@ -24,11 +27,40 @@ import {
   decodeEnvelope,
   encodeRun,
   encodeValidate,
+  FUEL_IMPORT,
   VALIDATE_TRAP,
   WasmFrameError,
 } from "./wasmFrame.ts";
 
-export type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Array };
+export type Envelope = {
+  artifactSha256: string;
+  imports: string[];
+  functions: string[];
+  artifact: Uint8Array;
+};
+
+type FuelImport = ImportObject["restactd:wasm-runner/fuel@0.1.0"];
+
+// The runtime build's per-frame fuel import: a verb's compose goes to the embedder's compose. `lent` never reaches
+// the embedder (the core meters by the wall clock) and comes straight back as `back`, so no fuel is credited or lost.
+export function fuelImport(invoke: (verb: string, input: Uint8Array) => unknown) {
+  return {
+    compose(verb: string, input: Uint8Array, lent: bigint) {
+      try {
+        return { reply: invoke(verb, input) as { tag: "ok"; val: Uint8Array }, back: lent };
+      } catch (e) {
+        // Only a refusal carrying its own payload is the verb's err; a host failure ends the run.
+        const p = Object.hasOwn(e ?? {}, "payload")
+          ? (e as { payload: unknown }).payload
+          : undefined;
+        const { code, message } = (p ?? {}) as { code?: unknown; message?: unknown };
+        if (typeof code !== "string" || typeof message !== "string") throw e;
+        return { reply: { tag: "err" as const, val: { code, message } }, back: lent };
+      }
+    },
+    settle(_left: bigint): void {},
+  } satisfies FuelImport;
+}
 // RUN carries only what the header holds (H11): the hash the compile recorded, the fuel and the memory cap.
 export type WasmCall = Omit<CallOptions, "http"> & {
   expectedSha256: string;
@@ -171,7 +203,16 @@ export function createWasmVerbs(
             if (!m) throw new Error(`missing core module ${name}`);
             return m;
           },
-          { ...stubs, ...w.plugin } as never,
+          {
+            ...stubs,
+            ...w.plugin,
+            [FUEL_IMPORT]: fuelImport((verb, input) => {
+              // wire() always supplies compose; a missing one is a host bug and ends the run.
+              const c = w.plugin["rest-act:plugin/compose"]?.invoke;
+              if (!c) throw new Error("wire() has no compose");
+              return (c as (v: string, i: Uint8Array) => unknown)(verb, input);
+            }),
+          } as never,
         ); // jco's ImportObject keys carry @version suffixes it does not read
         if (isClosed()) return closed();
         return host.runOn(
@@ -221,7 +262,12 @@ export function createWasmVerbs(
         const env = decodeEnvelope(root.invoke(frame));
         return {
           ok: true,
-          value: { artifactSha256: env.hash, imports: env.imports, artifact: env.artifact.slice() },
+          value: {
+            artifactSha256: env.hash,
+            imports: env.imports,
+            functions: env.functions,
+            artifact: env.artifact.slice(),
+          },
         };
       } catch (e) {
         if (e instanceof WasmFrameError)

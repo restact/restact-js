@@ -36,7 +36,17 @@ const fetchBytes = async (name: string) => {
 export const pluginFunctions = {
   compose: ["invoke"],
   event: ["publish"],
-  identity: ["actor", "claim", "groups", "invoker", "isAnonymous", "roles", "scopes", "subject"],
+  identity: [
+    "actor",
+    "claim",
+    "groups",
+    "invoker",
+    "isAnonymous",
+    "roles",
+    "scopes",
+    "subject",
+    "subjectKind",
+  ],
   llm: ["complete"],
   object: [
     "get",
@@ -52,6 +62,8 @@ export const pluginFunctions = {
     "setAtIf",
     "setBytes", // the runtime build's only; the js runner never imports them
     "setBytesAt",
+    "setSubject",
+    "setSubjectAt",
     "shape",
     "shapeAt",
   ],

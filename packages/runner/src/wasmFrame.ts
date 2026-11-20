@@ -2,7 +2,9 @@
 // module needs no filesystem; test/wasm-frame.test.ts checks them against the vendored manifest.
 import { FRAME_RUN, FRAME_VALIDATE, MAX_INPUT_BYTES, PayloadTooLargeError } from "./frame.ts";
 
-export const ENVELOPE_VERSION = 1;
+export const ENVELOPE_VERSION = 2;
+// The runtime build's fuel import (jco strips the @0.1.0 the manifest's package carries).
+export const FUEL_IMPORT = "restactd:wasm-runner/fuel";
 export const HEADER_VERSION = 1;
 export const HEADER_LEN = 52;
 export const MIN_FUEL = 1;
@@ -94,29 +96,40 @@ export function encodeRun(o: {
 export function decodeEnvelope(buf: Uint8Array): {
   hash: string;
   imports: string[];
+  functions: string[];
   artifact: Uint8Array;
 } {
-  // Every length is checked against the buffer before use; the count is never used to preallocate.
+  // Every length is checked against the buffer before use; counts are never used to preallocate.
   if (buf.length < 37 || buf[0] !== ENVELOPE_VERSION)
     throw new WasmFrameError("bad envelope header");
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.length);
   const hash = Array.from(buf.subarray(1, 33), (b) => b.toString(16).padStart(2, "0")).join("");
-  const count = dv.getUint32(33, true);
   const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const imports: string[] = [];
-  let p = 37;
-  for (let i = 0; i < count; i++) {
-    if (p + 2 > buf.length) throw new WasmFrameError("envelope truncated in import list");
-    const len = dv.getUint16(p, true);
-    p += 2;
-    if (p + len > buf.length) throw new WasmFrameError("import name runs past the envelope");
-    try {
-      imports.push(utf8.decode(buf.subarray(p, p + len)));
-    } catch {
-      throw new WasmFrameError("import name is not utf-8");
+  let p = 33;
+  const list = (what: string, need?: (s: string) => boolean): string[] => {
+    if (p + 4 > buf.length) throw new WasmFrameError(`envelope truncated before the ${what} count`);
+    const count = dv.getUint32(p, true);
+    p += 4;
+    const out: string[] = [];
+    for (let i = 0; i < count; i++) {
+      if (p + 2 > buf.length) throw new WasmFrameError(`envelope truncated in ${what} list`);
+      const len = dv.getUint16(p, true);
+      p += 2;
+      if (p + len > buf.length) throw new WasmFrameError(`${what} name runs past the envelope`);
+      let name: string;
+      try {
+        name = utf8.decode(buf.subarray(p, p + len));
+      } catch {
+        throw new WasmFrameError(`${what} name is not utf-8`);
+      }
+      if (need && !need(name)) throw new WasmFrameError(`${what} entry has no '#'`);
+      out.push(name);
+      p += len;
     }
-    p += len;
-  }
+    return out;
+  };
+  const imports = list("import");
+  const functions = list("function", (s) => s.includes("#"));
   if (p >= buf.length) throw new WasmFrameError("envelope has no artifact");
-  return { hash, imports, artifact: buf.subarray(p) };
+  return { hash, imports, functions, artifact: buf.subarray(p) };
 }

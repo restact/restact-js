@@ -456,17 +456,16 @@ describe("a frame that may not write, and the order of steps 1 to 5 (section 6)"
     assert.deepEqual(await members(r, "/a/b"), { n: 1 });
   });
 
-  it("an HTTP verb's frame: every removal is unsupported-feature, nothing changes, reads work", async () => {
+  it("an HTTP verb's frame holds removals on its bound path and refuses another path (#130)", async () => {
     const r = objectRig({ http: true });
-    await seed(r.inner, "/a/b", { members: { n: 1 } });
+    await seed(r.inner, "/a/b", { members: { n: 1, k: 2 } });
     let saw: unknown[] = [];
     r.use(async (o, c) => {
       assert.equal(c.opts.http, true, "the frame is an HTTP frame");
       saw = [
         await refusal(() => o.remove?.("n")),
-        await refusal(() => o.removeAt?.("a/b", "n")),
+        await refusal(() => o.removeAt?.("a/b", "k")),
         await refusal(() => o.removeAt?.("free/path", "n")),
-        o.get?.("n"),
       ];
       return "x";
     });
@@ -475,12 +474,11 @@ describe("a frame that may not write, and the order of steps 1 to 5 (section 6)"
     r.spy.calls.length = 0;
     await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
     assert.deepEqual(
-      (saw.slice(0, 3) as { code: string }[]).map((x) => x.code),
-      Array(3).fill("unsupported-feature"),
+      (saw as { code: string }[]).map((x) => x.code),
+      ["ok", "ok", "unsupported-feature"],
     );
-    assert.deepEqual(saw[3], json("1"));
-    assert.equal(puts(r), 0);
-    assert.deepEqual(await members(r, "/a/b"), { n: 1 });
+    assert.equal(puts(r), 1);
+    assert.deepEqual(await members(r, "/a/b"), {});
   });
 
   it("a store that is not writable answers every removal unsupported-feature, with no write", async () => {

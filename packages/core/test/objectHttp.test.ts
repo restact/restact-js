@@ -1,0 +1,230 @@
+// #130: an HTTP verb's frame writes its bound object; the writes commit once, after the status is known, and only
+// below 400 (ADR 0013 sections 6 and 7, H§http-commit). Stub runner over a real core and `memoryStore()`.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { ObjectStore } from "../src/index.ts";
+import { calls } from "./compose.helpers.ts";
+import { deploy } from "./deploy.helpers.ts";
+import { assertProblem } from "./helpers.ts";
+import { put, who } from "./invoke.helpers.ts";
+import { json, losing, type Obj, objectRig, refusal, seed, text } from "./object.helpers.ts";
+
+type Res = { setStatus(n: number): unknown };
+const res = (c: { opts: { imports?: unknown } }) => (c.opts.imports as { response: Res }).response;
+const puts = (r: { spy: { calls: string[] } }) =>
+  r.spy.calls.filter((c) => c === "putObject").length;
+const members = async (r: { inner: ObjectStore }, path = "/a/b") =>
+  (await r.inner.getObject(path))?.members;
+const code = (v: unknown) => (v as { code: string }).code;
+const SEEDED = { n: 1, keep: "k" };
+
+// An HTTP verb a/b:h over /a/b, which holds SEEDED, owned by alice (the default owner of seed()).
+async function rigged(o: Parameters<typeof objectRig>[0] = {}) {
+  const r = objectRig({ ...o, http: true });
+  await seed(r.inner, "/a/b", { members: SEEDED });
+  const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
+  assert.equal(d.status, 201, await d.clone().text());
+  return r;
+}
+type R = Awaited<ReturnType<typeof rigged>>;
+const post = (r: R, route = "a/b:h") => r.call("POST", `/${route}`, { as: "alice", body: "x" });
+
+describe("an HTTP verb's bound writes (#130)", () => {
+  it("commit for a status below 400, in one conditional write", async () => {
+    const r = await rigged();
+    r.use(async (o, c) => {
+      await o.set?.("n", json("2"));
+      await o.setAt?.("/a/b", "m", text("x"));
+      await o.remove?.("keep");
+      res(c).setStatus(201);
+      return "made";
+    });
+    r.spy.calls.length = 0;
+    const a = await post(r);
+    assert.equal(a.status, 201);
+    assert.equal(await a.text(), '"made"');
+    assert.deepEqual(await members(r), { n: 2, m: "x" });
+    assert.equal(puts(r), 1, "one commit");
+  });
+
+  it("a status of 400 or more discards them and answers the verb's own status and body", async () => {
+    for (const status of [400, 409, 422]) {
+      const r = await rigged();
+      r.use(async (o, c) => {
+        await o.set?.("n", json("2"));
+        await o.remove?.("keep");
+        res(c).setStatus(status);
+        return "refused";
+      });
+      r.spy.calls.length = 0;
+      const a = await post(r);
+      assert.equal(a.status, status);
+      assert.equal(await a.text(), '"refused"', "the verb's body, not a problem");
+      assert.equal(puts(r), 0, `${status} stores nothing`);
+      assert.deepEqual(await members(r), SEEDED);
+    }
+  });
+
+  it("the last status decides: 422 then 201 commits, 201 then 422 discards", async () => {
+    for (const [order, want, stored] of [
+      [[422, 201], 201, { n: 2, keep: "k" }],
+      [[201, 422], 422, SEEDED],
+    ] as const) {
+      const r = await rigged();
+      r.use(async (o, c) => {
+        await o.set?.("n", json("2"));
+        for (const s of order) res(c).setStatus(s);
+        return "x";
+      });
+      assert.equal((await post(r)).status, want);
+      assert.deepEqual(await members(r), stored);
+    }
+  });
+
+  it("a refused setter discards them: the answer is 500 invalid-verb-response", async () => {
+    const r = await rigged();
+    r.use(async (o, c) => {
+      await o.set?.("n", json("2"));
+      await refusal(() => res(c).setStatus(500));
+      return "x";
+    });
+    r.spy.calls.length = 0;
+    await assertProblem(await post(r), 500, "invalid-verb-response");
+    assert.equal(puts(r), 0);
+    assert.deepEqual(await members(r), SEEDED);
+  });
+
+  it("a leading slash on the bound path is still the bound path", async () => {
+    const r = await rigged();
+    let seen: unknown;
+    r.use(async (o) => {
+      seen = await refusal(() => o.setAt?.("/a/b", "m", text("x")));
+      return "x";
+    });
+    assert.equal((await post(r)).status, 200);
+    assert.equal(code(seen), "ok");
+    assert.deepEqual(await members(r), { ...SEEDED, m: "x" });
+  });
+
+  it("a refused commit is the frame's answer: 409 conflict, the verb's body dropped", async () => {
+    const r = await rigged({ objects: losing(99) });
+    r.use(async (o, c) => {
+      await o.set?.("n", json("2"));
+      res(c).setStatus(201);
+      return "made";
+    });
+    const a = await assertProblem(await post(r), 409, "conflict");
+    assert.ok(!JSON.stringify(a).includes("made"));
+    assert.deepEqual(await members(r), SEEDED);
+  });
+
+  it("an unbound HTTP verb's set is unsupported-feature", async () => {
+    const r = await rigged();
+    r.use(async (o) => code(await refusal(() => o.set?.("n", json("2")))));
+    const d = await deploy(r, "z:h", { as: "alice", query: "http=true" });
+    assert.equal(d.status, 201, await d.clone().text());
+    r.spy.calls.length = 0;
+    const a = await post(r, "z:h");
+    assert.equal(await a.text(), '"unsupported-feature"');
+    assert.equal(puts(r), 0);
+  });
+});
+
+describe("what an HTTP verb's frame cannot hold (#130)", () => {
+  it("a foreign or invalid path is unsupported-feature with no store call", async () => {
+    const r = await rigged();
+    let saw: unknown[] = [];
+    let used = -1;
+    r.use(async (o: Obj) => {
+      const before = r.spy.calls.length;
+      saw = [
+        await refusal(() => o.setAt?.("x/y", "n", json("2"))),
+        await refusal(() => o.removeAt?.("x/y", "n")),
+        await refusal(() => o.setAt?.("a/../b", "n", json("2"))),
+      ];
+      used = r.spy.calls.length - before;
+      return "x";
+    });
+    await post(r);
+    assert.deepEqual(saw.map(code), Array(3).fill("unsupported-feature"));
+    assert.equal(used, 0, "the refusals reach no store");
+    assert.equal(await members(r, "/x/y"), undefined);
+    assert.deepEqual(await members(r), SEEDED);
+  });
+
+  it("setAtIf on any path is unsupported-consistency with no store call, and no compare", async () => {
+    const r = await rigged();
+    let saw: unknown[] = [];
+    let used = -1;
+    r.use(async (o: Obj) => {
+      const before = r.spy.calls.length;
+      saw = [
+        await refusal(() => o.setAtIf?.("a/b", "n", json("2"), json("1"))),
+        await refusal(() => o.setAtIf?.("x/y", "n", json("2"), json("1"))),
+      ];
+      used = r.spy.calls.length - before;
+      return "x";
+    });
+    await post(r);
+    assert.deepEqual(saw.map(code), Array(2).fill("unsupported-consistency"));
+    assert.equal(used, 0);
+    assert.deepEqual(await members(r), SEEDED);
+  });
+
+  it("an uncaught setAtIf refusal answers 501 unsupported-consistency", async () => {
+    const r = await rigged();
+    r.use((o: Obj) => o.setAtIf?.("a/b", "n", json("2"), json("1")));
+    const b = await assertProblem(await post(r), 501, "unsupported-consistency");
+    assert.equal(b.restact_code, "unsupported-consistency");
+    assert.deepEqual(await members(r), SEEDED);
+  });
+});
+
+describe("core.invoke of an HTTP action (#130)", () => {
+  it("answering 422 stores nothing; answering 200 stores", async () => {
+    for (const [status, stored] of [
+      [422, SEEDED],
+      [200, { n: 2, keep: "k" }],
+    ] as const) {
+      const r = await rigged();
+      r.use(async (o, c) => {
+        await o.set?.("n", json("2"));
+        res(c).setStatus(status);
+        return "x";
+      });
+      const h = await r.core.invoke("a/b:h", new Uint8Array(), { principal: who("alice") });
+      assert.equal(h.ok, status < 400, `status ${status}`);
+      assert.deepEqual(await members(r), stored, `status ${status}`);
+    }
+  });
+});
+
+describe("a composed HTTP child's writes (#130)", () => {
+  it("are discarded with its 4xx, which reaches the parent's compose call as conflict", async () => {
+    const r = objectRig({ http: true });
+    await seed(r.inner, "/a/b", { members: SEEDED });
+    let got = "unset";
+    r.use(async (o, c) => {
+      if (c.source === "child") {
+        await o.set?.("n", json("2"));
+        res(c).setStatus(409);
+        return "no";
+      }
+      const imp = (
+        c.opts.imports as { compose: { invoke: (...a: unknown[]) => Promise<Uint8Array> } }
+      ).compose;
+      got = code(
+        await refusal(() =>
+          imp.invoke("a/b:h", new Uint8Array(), { remainingMs: c.opts.deadlineMs }),
+        ),
+      );
+      return "x";
+    });
+    await put(r, "a/b:h", { src: "child", query: "http=true" });
+    await put(r, "p/q:v", { src: "parent", query: calls("a/b:h") });
+    r.spy.calls.length = 0;
+    await r.call("POST", "/p/q:v", { as: "alice", body: "x" });
+    assert.equal(got, "conflict");
+    assert.deepEqual(await members(r), SEEDED);
+  });
+});

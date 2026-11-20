@@ -72,6 +72,14 @@ export async function serveObject(
     if (m === "DELETE") return retrying(() => del(ctx, request, principal, path));
     const body = await readPut(request, ctx.maxBytes);
     if (body instanceof Response) return body;
+    // A shared name depends on configuration alone, so it is refused before any store call, readable or not.
+    const gov = ctx.props.at(path);
+    if (
+      !body.tooLarge &&
+      [...Object.keys(body.members), ...body.removes].some((n) => gov.get(n)?.scope === "shared")
+    ) {
+      return problem(403, "forbidden");
+    }
     return retrying(() => put(ctx, request, principal, path, body));
   }
   return problem(405, "method-not-allowed", { allow: allowFor(ctx) });
@@ -240,7 +248,14 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
 
 type PutBody =
   | { tooLarge: true }
-  | { tooLarge: false; members: Record<string, Json>; policy?: ObjectPolicy; owners: unknown[] };
+  | {
+      tooLarge: false;
+      members: Record<string, Json>;
+      removes: string[];
+      policy?: ObjectPolicy;
+      removePolicy: boolean;
+      owners: unknown[];
+    };
 
 export const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
 
@@ -330,15 +345,21 @@ async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
   if (!obj) return bad;
   const members: Record<string, Json> = {};
   const owners: unknown[] = [];
+  const removes: string[] = [];
   let policy: ObjectPolicy | undefined;
+  let removePolicy = false;
   for (const [k, v] of Object.entries(obj)) {
     if (k === "$policy") {
-      policy = parseWritten(v);
-      if (!policy) return bad;
+      removePolicy = v === null;
+      if (!removePolicy) {
+        policy = parseWritten(v);
+        if (!policy) return bad;
+      }
     } else if (k === "$owner") {
       if (v === null) return bad;
       owners.push(v); // a non-string never matches, so it is a 403 once authority is known
-    } else if (k.startsWith("$") || k.startsWith("@") || v === null) return bad;
+    } else if (k.startsWith("$") || k.startsWith("@")) return bad;
+    else if (v === null) removes.push(k);
     else
       Object.defineProperty(members, k, {
         value: v,
@@ -347,7 +368,7 @@ async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
         configurable: true,
       });
   }
-  return { tooLarge: false, members, ...(policy ? { policy } : {}), owners };
+  return { tooLarge: false, members, removes, ...(policy ? { policy } : {}), removePolicy, owners };
 }
 
 // The stored members at the access read's version; null when the object moved since.
@@ -373,7 +394,16 @@ async function currentTag(
   p: Principal,
 ): Promise<string | null | typeof FAIL> {
   const m = await membersAt(ctx, path, acc);
-  if (m === FAIL || m === null) return m;
+  return m === FAIL || m === null ? m : tagFrom(ctx, path, acc, m, p);
+}
+
+async function tagFrom(
+  ctx: ObjectsCtx,
+  path: string,
+  acc: Access | Stored,
+  m: Record<string, Json>,
+  p: Principal,
+): Promise<string | typeof FAIL> {
   const rep = await represent(ctx, path, { ...acc, members: m }, p, acc.owner);
   return rep === FAIL ? FAIL : tagOf(ctx, path, rep.members, acc.owner, acc.policy);
 }
@@ -392,6 +422,18 @@ async function put(
   const { owner, canRead, canWrite } = d;
   // An object with no recorded owner is owned by the anonymous identity, as for the `owner` matcher (§ownership).
   const isOwner = p.sub === owner;
+  // A policy removal at a free path is absent: there is nothing to remove.
+  const removePolicy = !body.tooLarge && body.removePolicy && !!acc;
+  const claimsPolicy = !body.tooLarge && (!!body.policy || removePolicy);
+  const removes = body.tooLarge ? [] : body.removes;
+  // Every named member needs its write acl, set or removed, so a refusal never depends on presence.
+  const names = body.tooLarge ? [] : [...Object.keys(body.members), ...removes];
+  const gov = ctx.props.at(path);
+  const refuses = (who: string | null) =>
+    names.some((n) => {
+      const g = gov.get(n);
+      return !!g && !admits(g.write, p, who);
+    });
   if (!body.tooLarge) {
     // Ownership is fixed: only the owner may restate it, and only the owner may set `$policy`. At a free path,
     // and for a caller who may not read, the answer is the free path's: the caller would be the owner there.
@@ -399,7 +441,7 @@ async function put(
     if (!body.owners.every((o) => (fresh ? o === p.sub : isOwner && o === owner))) {
       return problem(403, "forbidden");
     }
-    if (acc && canWrite && body.policy && !isOwner && canRead) return problem(403, "forbidden");
+    if (acc && canWrite && claimsPolicy && !isOwner && canRead) return problem(403, "forbidden");
   }
   // Writing `$policy` alone is the owner's `manage` action: no `write` or `read` grant is needed, and the other
   // members are kept (§representations). `$owner` is a member, so it makes the PUT an ordinary one.
@@ -407,43 +449,71 @@ async function put(
     !!acc &&
     isOwner &&
     !body.tooLarge &&
-    !!body.policy &&
-    Object.keys(body.members).length === 0 &&
+    claimsPolicy &&
+    names.length === 0 &&
     body.owners.length === 0;
   if (acc && canRead && !canWrite && !policyOnly) return problem(403, "forbidden");
   // A refused non-reader gets what a free path gives; where that is success, not-found.
-  const claims = !body.tooLarge && (!!body.policy || body.owners.length > 0);
-  const asFree = !acc || (!policyOnly && !canRead && (!canWrite || (claims && !isOwner)));
+  const claims = claimsPolicy || (!body.tooLarge && body.owners.length > 0);
+  const asFree =
+    !acc || (!policyOnly && !canRead && (!canWrite || (claims && !isOwner) || refuses(owner)));
+  // At a free path, and for a refused non-reader, the caller would be the owner.
+  if (refuses(asFree ? p.sub : owner)) return problem(403, "forbidden");
+  // One read of the stored members serves the precondition's tag, `final`, the size and the merge. A refused
+  // precondition or a body over the cap is answered without it unless the tag needs it.
+  let kept: Record<string, Json> = {};
+  const load = async () => {
+    const m = await membersAt(ctx, path, acc as Access);
+    if (m !== FAIL && m !== null) kept = m;
+    return m;
+  };
+  const live = !asFree && !!acc;
+  const needTag = live && canRead && hasPrecondition(req);
   let tag: string | null = null;
-  if (!asFree && hasPrecondition(req)) {
-    const t = canRead ? await currentTag(ctx, path, acc as Access, p) : "";
+  if (needTag) {
+    const m = await load();
+    if (m === FAIL) return unavailable();
+    if (m === null) return null;
+    const t = await tagFrom(ctx, path, acc as Access, kept, p);
     if (t === FAIL) return unavailable();
-    if (t === null) return null;
     tag = t;
-  }
+  } else if (live) tag = ""; // a non-reader has no tag to match
   if (preconditionFails(req, asFree ? null : tag, !asFree && !canRead)) {
     return problem(412, "precondition-failed");
   }
   if (body.tooLarge) return problem(413, "object-too-large");
   if (asFree && acc) return notFound(ctx);
-  const policy = body.policy ?? acc?.policy;
-  let members = body.members;
-  if (policyOnly) {
-    // Read only to keep them: they are never sent, so an owner who may not read learns nothing.
-    const kept = await membersAt(ctx, path, acc as Access);
-    if (kept === FAIL) return unavailable();
-    if (kept === null) return null;
-    members = kept;
+  if (live && !needTag) {
+    const m = await load();
+    if (m === FAIL) return unavailable();
+    if (m === null) return null;
   }
+  if (names.some((n) => gov.get(n)?.final && Object.hasOwn(kept, n))) {
+    return problem(409, "property-final");
+  }
+  // fromEntries defines own properties, so a member named `__proto__` stays data.
+  const gone = new Set(removes);
+  const members = Object.fromEntries([
+    ...Object.entries(kept).filter(([k]) => !gone.has(k)),
+    ...Object.entries(body.members),
+  ]);
+  if (new TextEncoder().encode(JSON.stringify(members)).length > ctx.maxBytes) {
+    return problem(413, "object-too-large");
+  }
+  const policy = removePolicy ? undefined : (body.policy ?? acc?.policy);
   const next = { owner, members, ...(policy ? { policy } : {}) };
-  // Tag and read check come before the write: a tag failure answers 503 for a write that did not land. Judged
+  // Representation and tag come before the write: a failure answers 503 for a write that did not land. Judged
   // against the policy about to be written: an owner who removes their own read access gets no tag (§non-reader).
   const headers: Record<string, string> = { "content-type": "application/json" };
+  let shown = body.members;
   const written = parseStored(next.policy);
   if (!policyOnly && written && admits(written.read, p, next.owner)) {
-    const t = await tagOf(ctx, path, body.members, next.owner, next.policy);
+    const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
+    if (rep === FAIL) return unavailable();
+    const t = await tagOf(ctx, path, rep.members, next.owner, next.policy);
     if (t === FAIL) return unavailable();
     headers.etag = t;
+    shown = rep.members;
   }
   let v: string | false;
   try {
@@ -453,7 +523,7 @@ async function put(
   }
   if (v === false) return null;
   if (policyOnly) return new Response(null, { status: 204 });
-  return new Response(JSON.stringify(body.members), { status: acc ? 200 : 201, headers });
+  return new Response(JSON.stringify(shown), { status: acc ? 200 : 201, headers });
 }
 
 async function del(

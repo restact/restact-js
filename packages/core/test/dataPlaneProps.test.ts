@@ -487,7 +487,10 @@ describe("PUT and a final member (section 5 step 4)", () => {
   });
 
   it("a writer who may not read the object gets 409 too, and nothing of the value", async () => {
-    const r = rig({ dataProperties: decls });
+    // the member acl must admit bob's write, or he gets the free-path answer before `final` is reached
+    const r = rig({
+      dataProperties: [{ pattern: "pets", name: "tag", final: true, acl: { write: ["public"] } }],
+    });
     await seed(r.inner, "/pets/fido", {
       owner: "alice",
       members: { tag: "secret-value", n: 1 },

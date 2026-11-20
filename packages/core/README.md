@@ -186,22 +186,27 @@ string, an empty array, or a segment that is not a non-empty string; a value of 
 ## Object data and policy
 
 Objects are served at `<basePath>/v1/<path>` with `GET`, `HEAD`, `PUT`, `DELETE` and `OPTIONS`; `PATCH` and `POST` are
-`405`. `PUT` is a full replace: a member the body leaves out is removed, and a `PUT` without `$policy` keeps the stored
-policy, except a `PUT` whose only member is `$policy` (below). The creator owns the object, and ownership never
-changes. The `ETag` is a strong tag: the hex HMAC-SHA-256 of the object path, the RFC 8785 form of the members, the
-stored `$owner` and the stored `$policy`. It changes when any of them changes and reveals nothing about owner or
-policy beyond that. The key is the `etagKey` option, a string (its UTF-8 bytes) or a `Uint8Array` of at least 32
-bytes; `createCore` throws a `TypeError` for any other key. Instances that serve one store must share the key, and
-each store should have its own. Without the option, and with a writable object store, `createCore` logs a warning
-once. The core then draws a random key on its first tag, so tags change on restart: an old `If-Match` gets `412` and
-an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its own instance, so the random default
-gives each isolate its own tags; set `etagKey` there.
+`405`. `PUT` is a member-wise merge: the members the body names are written, the members it leaves out are kept, and a
+`null` member removes its property (an unset one is a no-op, and a removal never deletes the object). A `PUT` without
+`$policy` keeps the stored policy, and `"$policy": null` removes it (owner only); a `PUT` whose only member is `$policy`
+or its removal is handled below. A `null` for `$owner` or any other `$` name is `400`. The `If-Match` and
+`If-None-Match` of a `PUT` or `DELETE` are compared against the caller's tag, the one a `GET` by that caller returns. A
+caller who may write the object but not read it as written gets `200` (`201` on a create) with the members it sent and
+no `ETag`. The creator owns the object, and ownership never changes. The `ETag` is a strong tag: the hex HMAC-SHA-256 of
+the object path, the RFC 8785 form of the members, the stored `$owner` and the stored `$policy`. It changes when any of
+them changes and reveals nothing about owner or policy beyond that. The key is the `etagKey` option, a string (its UTF-8
+bytes) or a `Uint8Array` of at least 32 bytes; `createCore` throws a `TypeError` for any other key. Instances that serve
+one store must share the key, and each store should have its own. Without the option, and with a writable object store,
+`createCore` logs a warning once. The core then draws a random key on its first tag, so tags change on restart: an old
+`If-Match` gets `412` and an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its own instance,
+so the random default gives each isolate its own tags; set `etagKey` there.
 
 `createCore` also logs one warning when it serves the verb store writable and the runner does not report
 `preempts: true`: an uploaded verb could then run past the deadline inside a native builtin call. Run untrusted verbs
 on the Node pool (`createPool`), or make the verb store read-only.
 
-`maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
+`maxObjectBytes` (default 1 MiB) caps a request body and the object a `PUT` leaves after the merge; either over it is
+`413` (`object-too-large`).
 `maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
 `createCore` throws a `TypeError` unless it is a positive integer.
 
@@ -237,12 +242,12 @@ deciding. There are no deny rules and the core does not advertise `policy-deny-r
 A stored policy the core cannot parse, with a member outside the profile, a stored `deny`, or a present `null`
 or non-profile value, is `503`.
 
-Only the owner may set `$policy`; the creator at a free path is the owner. A `PUT` whose only member is `$policy` is the
-owner's `manage` action: it needs no `read` or `write` grant, keeps the stored members, and answers `204` with no body
-and no `ETag`; `If-Match` and `If-None-Match` still apply. A non-owner who may read the object gets
-`403`, one who may not gets the answer a free path gives, and nothing is written. A `$policy` replaces the stored
-policy as a whole, so `{}` resets the object to the defaults. Ownership is fixed: `$owner` may only restate the owner
-(a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is `403`), and an
+Only the owner may set `$policy`; the creator at a free path is the owner. A `PUT` whose only member is `$policy` or
+`"$policy": null` is the owner's `manage` action: it needs no `read` or `write` grant, keeps the stored members, and
+answers `204` with no body and no `ETag`; `If-Match` and `If-None-Match` still apply. A non-owner who may read the
+object gets `403`, one who may not gets the answer a free path gives, and nothing is written. A `$policy` replaces the
+stored policy as a whole, so `{}` resets the object to the defaults. Ownership is fixed: `$owner` may only restate the
+owner (a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is `403`), and an
 `owner` member in `$policy` is `400` like any other unknown member.
 
 A caller who may not read an object gets the answer the same request gets at an absent path. That is usually `404`,

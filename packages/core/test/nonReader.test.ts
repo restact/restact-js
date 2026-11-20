@@ -152,6 +152,9 @@ describe("an authorized non-reader proceeds (drop-box)", () => {
     await seed(r.inner, PATH, { ...dropBox, members: { n: 1, m: 2 } });
     const res = await r.call("PUT", PATH, { as: "bob", body: { n: 99 } });
     assert.equal(res.status, 200);
+    // the body is what bob sent: the kept member he may not read is not echoed, and there is no tag
+    assert.deepEqual(await res.json(), { n: 99 });
+    assert.equal(res.headers.get("etag"), null);
     const got = await r.inner.getObject(PATH);
     assert.deepEqual(got?.members, { n: 99, m: 2 });
     assert.equal(got?.owner, "alice");

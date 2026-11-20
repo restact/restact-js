@@ -184,7 +184,8 @@ no requirement that an object carry a policy of its own, so a policy removal is 
 (O l.1088-1091).
 
 The answer is `201` on a create and `200` on an update, with the representation a `GET` by the same caller would get
-after the write (section 4) and its tag, when the written policy admits the caller to read; a `PUT` of `$policy` alone,
+after the write (section 4) and its tag, when the written policy admits the caller to read; otherwise the members the
+body set and no tag, so a kept member the caller may not read is never echoed (l.978-987); a `PUT` of `$policy` alone,
 or of its removal alone, answers `204` with no body. The size and the tag now depend on the stored members, so every
 `PUT` past authority reads them (`membersAt`); ADR 0005 chose full replace to avoid that read.
 

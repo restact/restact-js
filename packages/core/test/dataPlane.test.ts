@@ -533,7 +533,7 @@ describe("preconditions", () => {
       headers: { "if-match": await tagNow(r) },
     });
     assert.ok(ok(good));
-    assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 2 });
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, { ...members, n: 2 });
   });
 
   it("If-Match: * writes an existing object and is 412 for an absent one", async () => {

@@ -693,3 +693,14 @@ describe("a very deep path does not overflow the walk (P3 review)", () => {
     assert.deepEqual(body, { n: 1, c: "red" });
   });
 });
+
+describe("a PUT that only removes members is not refused for size (code review)", () => {
+  it("removing a member of an object over the cap answers 200 and shrinks it, though it stays over", async () => {
+    const r = rig({ maxObjectBytes: 1024 });
+    const big = "x".repeat(2000);
+    await seed(r.inner, "/pets/fido", { members: { a: big, b: big } });
+    const res = await put(r, "/pets/fido", "alice", { a: null });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await stored(r), { b: big });
+  });
+});

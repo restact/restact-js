@@ -1041,3 +1041,25 @@ describe("shared commit order and version pins (section 8, Q8)", () => {
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
   });
 });
+
+describe("a shared write after the frame ended is refused (section 9; code review)", () => {
+  it("after a caught acl refusal, a set of a shared name is refused with the same code and writes nothing", async () => {
+    const r = objectRig({
+      dataProperties: [
+        ...shared(ADMIT),
+        { pattern: "a/{id}", name: "own", acl: { write: ["sub:alice"] } },
+      ],
+    });
+    await seed(r.inner, "/a/1", { owner: "carol", policy: PUB, members: { n: 0 } });
+    let second = { code: "unset", message: "" };
+    r.use(async (o) => {
+      await refusal(() => o.set?.("own", num(1)));
+      second = await refusal(() => o.set?.("count", num(1)));
+      return "after";
+    });
+    await put(r, "a/1:v");
+    await verbProblem((await run(r, "a/1:v", "bob")).res, 403, "forbidden", ":v");
+    assert.equal(second.code, "forbidden");
+    assert.equal(await members(r, KEY), undefined);
+  });
+});

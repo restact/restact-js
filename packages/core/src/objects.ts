@@ -497,7 +497,9 @@ async function put(
     ...Object.entries(kept).filter(([k]) => !gone.has(k)),
     ...Object.entries(body.members),
   ]);
-  if (new TextEncoder().encode(JSON.stringify(members)).length > ctx.maxBytes) {
+  // A body that only removes shrinks the object, so it is never refused for size (as an import's removal is not).
+  const sets = Object.keys(body.members).length > 0;
+  if (sets && new TextEncoder().encode(JSON.stringify(members)).length > ctx.maxBytes) {
     return problem(413, "object-too-large");
   }
   const policy = removePolicy ? undefined : (body.policy ?? acc?.policy);

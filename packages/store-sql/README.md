@@ -200,13 +200,13 @@ rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-stor
 
 ## Key lengths
 
-At its default `maxPathBytes` the core sends object keys of at most 1025 bytes, patterns of at most 1024 bytes and
-verb names of at most 256 bytes. SQLite has no index entry limit a key of that size reaches. A SQLite value, such as
-members or a verb's code, is bounded by its maximum string or BLOB length, 1,000,000,000 bytes by default. The store
-refuses a path, pattern, name, owner, artifact key, namespace or cursor holding U+0000 or a lone surrogate, and an
-object path without a leading slash, with a `TypeError` before any statement. The `TypeError` is thrown at the call,
-on synchronous and async drivers alike, so a host that calls an async store directly cannot rely on the returned
-promise to carry it.
+At its default `maxPathBytes` the core sends object keys of at most 1033 bytes (its own `/@shared/<pattern>` records are
+the longest), patterns of at most 1024 bytes and verb names of at most 256 bytes. SQLite has no index entry limit a key
+of that size reaches. A SQLite value, such as members or a verb's code, is bounded by its maximum string or BLOB length,
+1,000,000,000 bytes by default. The store refuses a path, pattern, name, owner, artifact key, namespace or cursor
+holding U+0000 or a lone surrogate, and an object path without a leading slash, with a `TypeError` before any statement.
+The `TypeError` is thrown at the call, on synchronous and async drivers alike, so a host that calls an async store
+directly cannot rely on the returned promise to carry it.
 
 On Postgres a btree index entry holds at most about a third of an 8 kB page. The core's default `maxPathBytes` of
 1024 fits. A host that raises it gets the driver's error (SQLSTATE `54000`), which the core answers `503`, for an

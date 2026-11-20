@@ -24,6 +24,14 @@ export type Props = {
 
 const MEMBERS = new Set(["pattern", "name", "scope", "final", "inherit", "default", "type", "acl"]);
 
+// A value JSON carries as it is: `JSON.stringify` drops a function, symbol or undefined member and throws on a bigint.
+const jsonOnly = (v: unknown): boolean =>
+  v === null ||
+  typeof v === "string" ||
+  typeof v === "number" ||
+  typeof v === "boolean" ||
+  (Array.isArray(v) ? v.every(jsonOnly) : isPlain(v) && Object.values(v).every(jsonOnly));
+
 export function parseDecls(
   raw: unknown,
   maxPathBytes: number,
@@ -73,6 +81,7 @@ export function parseDecls(
     if (e.default !== undefined) {
       if (e.default === null || !inherit) return bad("has a default it can never serve");
       try {
+        if (!jsonOnly(e.default)) throw new TypeError("not JSON");
         dflt = norm(e.default);
         if (tooDeep(JSON.stringify(dflt))) throw new RangeError("depth");
       } catch {

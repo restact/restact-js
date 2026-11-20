@@ -62,6 +62,12 @@ describe("dataProperties: construction (ADR 0017 section 1)", () => {
     refuses({ pattern: "a", name: "n".repeat(17) }, { maxObjectBytes: 16 });
   });
 
+  it("refuses a default holding a value JSON cannot carry (code review)", () => {
+    for (const v of [{ f: () => 1 }, [Symbol("s")], { u: undefined }]) {
+      refuses({ pattern: "a", name: "d", inherit: true, default: v });
+    }
+  });
+
   it("refuses a member other than the declaration's, so a misspelt acl or final cannot go public", () => {
     refuses({ ...ok, name: "other", Acl: { read: ["owner"] } });
     refuses({ ...ok, name: "other", finall: true });

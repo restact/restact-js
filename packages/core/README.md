@@ -225,10 +225,11 @@ slash. The answer depends on the entry point, and none of them reaches a store f
 - `core.invoke` returns `{ ok: false, status: 400, code: "invalid-input" }`.
 - The object import gives its existing malformed-path answer.
 
-The default is restactd's cap, so a path within the cap on one implementation is within it on the other. At the
-default a store sees object keys of at most 1025 bytes and patterns of at most 1024. A verb name is capped at 256
-bytes, fixed; that limit is this implementation's own. `createCore` throws a `TypeError` unless the option is a
-positive integer. A host that raises it past what its store can index gets `503` for the longer keys.
+The default is restactd's cap, so a path within the cap on one implementation is within it on the other. At the default
+a store sees object keys of at most 1033 bytes (the core's own `/@shared/<pattern>` records are the longest) and
+patterns of at most 1024. A verb name is capped at 256 bytes, fixed; that limit is this implementation's own.
+`createCore` throws a `TypeError` unless the option is a positive integer. A host that raises it past what its store can
+index gets `503` for the longer keys.
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.

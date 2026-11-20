@@ -349,6 +349,7 @@ export function objectImport(
   // Steps 7 to 15 for a shared name: the declaration's acl alone gates it (the bound object's policy is not
   // consulted), and `owner` in it matches no one. The write waits in the shared buffer for the commit.
   const sharedWrite = (g: Decl, name: string, v: Held, big: boolean): MaybePromise<void> => {
+    stop();
     if (!admits(g.write, p, NOBODY)) throw end("forbidden");
     const sk = sharedKey(g);
     return after(sight(sk), (s) => {

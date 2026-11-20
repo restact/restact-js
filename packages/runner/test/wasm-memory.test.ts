@@ -129,7 +129,10 @@ test("the same D12 growth at 32 MiB exceeds 84 MiB and needs at least 48 MiB mor
 // The ceiling is the driver's, not inferred from the component cap: an in-process runner stays at 16 MiB.
 test("a component cap alone does not raise the in-process memory ceiling", async () => {
   const { createRunner } = await import("../src/index.ts");
-  const r = createRunner({ wasm, [poolCap]: 2 * MiB } as never) as unknown as WasmRunner;
+  const r = createRunner({
+    wasm,
+    [poolCap]: { component: 2 * MiB },
+  } as never) as unknown as WasmRunner;
   assert.equal(wasmVerbsOf(r).maxMemoryBytes, 16 * MiB);
   await r.close();
 });

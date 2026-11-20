@@ -288,16 +288,12 @@ export const poolCap = Symbol("poolCap");
 export function createRunner(
   opts: { wasm?: RunnerSource; onLog?: (e: LogEntry) => void } = {},
 ): Runner {
-  const seam = (opts as { [poolCap]?: unknown })[poolCap];
-  // A bare number is a component cap only; the memory ceiling is never inferred from it.
+  const seam = (opts as { [poolCap]?: { component?: unknown; memory?: unknown } })[poolCap];
+  // The memory ceiling is its own field, never inferred from the component cap.
   const field = (v: unknown) =>
     typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
-  const cap = field(
-    typeof seam === "object" && seam !== null ? (seam as { component?: unknown }).component : seam,
-  );
-  const ceiling = field(
-    typeof seam === "object" && seam !== null ? (seam as { memory?: unknown }).memory : undefined,
-  );
+  const cap = field(seam?.component);
+  const ceiling = field(seam?.memory);
   let component: Promise<RunnerComponent> | undefined;
   let closed = false;
   let permanent: unknown; // the cached integrity failure: invokeSync reports it instead of waiting

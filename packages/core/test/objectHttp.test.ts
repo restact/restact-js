@@ -115,8 +115,7 @@ describe("an HTTP verb's bound writes (#130)", () => {
       return fail("conflict");
     });
     r.spy.calls.length = 0;
-    const a = await post(r);
-    assert.ok(a.status >= 400, `status ${a.status}`);
+    await assertProblem(await post(r), 409, "conflict");
     assert.equal(puts(r), 0);
     assert.deepEqual(await members(r), SEEDED);
   });
@@ -147,12 +146,16 @@ describe("an HTTP verb's bound writes (#130)", () => {
 
   it("an unbound HTTP verb's set is unsupported-feature", async () => {
     const r = await rigged();
-    r.use(async (o) => code(await refusal(() => o.set?.("n", json("2")))));
+    r.use(async (o) => [
+      code(await refusal(() => o.set?.("n", json("2")))),
+      code(await refusal(() => o.setAt?.("/", "n", json("2")))),
+      code(await refusal(() => o.setAt?.("x/y", "n", json("2")))),
+    ]);
     const d = await deploy(r, ":h", { as: "alice", query: "http=true" });
     assert.equal(d.status, 201, await d.clone().text());
     r.spy.calls.length = 0;
     const a = await post(r, ":h");
-    assert.equal(await a.text(), '"unsupported-feature"');
+    assert.deepEqual(await a.json(), Array(3).fill("unsupported-feature"));
     assert.equal(puts(r), 0);
   });
 });

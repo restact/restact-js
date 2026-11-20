@@ -396,7 +396,8 @@ setAtIf, #43:
   and the retry answers `precondition-failed` with nothing written.
 - pool: two create-if-absent calls at once on a delaying store: one writes, the other is `precondition-failed`.
 - stub: a `setAtIf` of the bound path survives a later trap; a buffered `set` of the same property commits after it.
-- stub: in a function `forbidden-side-effect`, in an HTTP action `unsupported-consistency`, nothing written (H l.604-606).
+- stub: in a function `forbidden-side-effect`, in an HTTP action `unsupported-consistency`, nothing written
+  (H l.604-606).
 
 remove and removeAt:
 

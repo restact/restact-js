@@ -7,7 +7,7 @@ import { calls } from "./compose.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
-import { json, losing, type Obj, objectRig, refusal, seed, text } from "./object.helpers.ts";
+import { fail, json, losing, type Obj, objectRig, refusal, seed, text } from "./object.helpers.ts";
 
 type Res = { setStatus(n: number): unknown };
 const res = (c: { opts: { imports?: unknown } }) => (c.opts.imports as { response: Res }).response;
@@ -94,6 +94,33 @@ describe("an HTTP verb's bound writes (#130)", () => {
     assert.deepEqual(await members(r), SEEDED);
   });
 
+  it("an invalid response discards the bound writes: 204 with a body is 500 invalid-verb-response", async () => {
+    const r = await rigged();
+    r.use(async (o, c) => {
+      await o.set?.("n", json("2"));
+      res(c).setStatus(204); // the setter accepts it; the body check fails only at return
+      return "not empty";
+    });
+    r.spy.calls.length = 0;
+    await assertProblem(await post(r), 500, "invalid-verb-response");
+    assert.equal(puts(r), 0);
+    assert.deepEqual(await members(r), SEEDED);
+  });
+
+  it("an error return discards the bound writes and answers the problem", async () => {
+    const r = await rigged();
+    r.use(async (o, c) => {
+      await o.set?.("n", json("2"));
+      res(c).setStatus(201);
+      return fail("conflict");
+    });
+    r.spy.calls.length = 0;
+    const a = await post(r);
+    assert.ok(a.status >= 400, `status ${a.status}`);
+    assert.equal(puts(r), 0);
+    assert.deepEqual(await members(r), SEEDED);
+  });
+
   it("a leading slash on the bound path is still the bound path", async () => {
     const r = await rigged();
     let seen: unknown;
@@ -176,6 +203,43 @@ describe("what an HTTP verb's frame cannot hold (#130)", () => {
     r.use((o: Obj) => o.setAtIf?.("a/b", "n", json("2"), json("1")));
     const b = await assertProblem(await post(r), 501, "unsupported-consistency");
     assert.equal(b.restact_code, "unsupported-consistency");
+    assert.deepEqual(await members(r), SEEDED);
+  });
+});
+
+// ADR 0013 section 6 step 3 as amended: the store check comes first, then the frame kind, then the principal.
+describe("the order of an HTTP frame's write checks (#130)", () => {
+  it("setAtIf on a read-only store is unsupported-feature: the store check precedes the frame-kind check", async () => {
+    const readOnly = (i: ObjectStore): ObjectStore => {
+      const { putObject: _p, deleteObject: _d, ...rest } = i;
+      return rest;
+    };
+    const r = await rigged({ objects: readOnly });
+    let saw = "unset";
+    r.use(async (o) => {
+      saw = code(await refusal(() => o.setAtIf?.("a/b", "n", json("2"), json("1"))));
+      return "x";
+    });
+    r.spy.calls.length = 0;
+    assert.equal((await post(r)).status, 200);
+    assert.equal(saw, "unsupported-feature");
+    assert.deepEqual(await members(r), SEEDED);
+  });
+
+  it("an anonymous caller's foreign setAt is unsupported-feature and its bound set is unauthorized", async () => {
+    const r = await rigged();
+    let saw: unknown[] = [];
+    r.use(async (o) => {
+      saw = [
+        await refusal(() => o.setAt?.("x/y", "n", json("2"))),
+        await refusal(() => o.set?.("n", json("2"))),
+      ];
+      return "x";
+    });
+    r.spy.calls.length = 0;
+    await r.call("POST", "/a/b:h", { body: "x" });
+    assert.deepEqual(saw.map(code), ["unsupported-feature", "unauthorized"]);
+    assert.equal(puts(r), 0);
     assert.deepEqual(await members(r), SEEDED);
   });
 });

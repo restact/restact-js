@@ -13,18 +13,51 @@ const MAX_LINE_BYTES = 4096;
 const MAX_LINES = 64;
 const utf8 = new TextEncoder();
 
+// Unicode format characters (general category Cf), pinned to Unicode 17.0 so every runtime escapes the same
+// set (an engine's own \p{Cf} follows its Unicode version). The table matches restactd's server-side rule.
+export const FORMAT_CHAR_RANGES: readonly (readonly [number, number])[] = [
+  [0x00ad, 0x00ad],
+  [0x0600, 0x0605],
+  [0x061c, 0x061c],
+  [0x06dd, 0x06dd],
+  [0x070f, 0x070f],
+  [0x0890, 0x0891],
+  [0x08e2, 0x08e2],
+  [0x180e, 0x180e],
+  [0x200b, 0x200f],
+  [0x202a, 0x202e],
+  [0x2060, 0x2064],
+  [0x2066, 0x206f],
+  [0xfeff, 0xfeff],
+  [0xfff9, 0xfffb],
+  [0x110bd, 0x110bd],
+  [0x110cd, 0x110cd],
+  [0x13430, 0x1343f],
+  [0x1bca0, 0x1bca3],
+  [0x1d173, 0x1d17a],
+  [0xe0001, 0xe0001],
+  [0xe0020, 0xe007f],
+];
+const isFormatChar = (cp: number) => FORMAT_CHAR_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi);
+
 // JSON.stringify per code point so the cut can never land inside an escape (`\"`, `\u009b`), then stop
 // before MAX_LINE_BYTES (one byte kept for the closing quote). DEL, the C1 controls (U+009B is the 8-bit
-// CSI) and U+2028/U+2029, which JSON.stringify leaves raw, are \u-escaped
-// too, so none reaches a terminal or a line-splitting log reader raw.
+// CSI), U+2028/U+2029 and the format characters (bidi overrides, zero-width and tag characters, which could
+// reorder or hide part of a log row) are \u-escaped, so none reaches a terminal or a line-splitting log reader
+// raw. An astral one is escaped as its surrogate pair, which keeps the line valid JSON.
 const RAW_CONTROL = /[\u007f-\u009f\u2028\u2029]/;
+const u4 = (unit: number) => `\\u${unit.toString(16).padStart(4, "0")}`;
+function escapeChar(ch: string): string {
+  const cp = ch.codePointAt(0) as number;
+  if (cp > 0xffff && isFormatChar(cp)) return u4(ch.charCodeAt(0)) + u4(ch.charCodeAt(1));
+  if (RAW_CONTROL.test(ch) || isFormatChar(cp)) return u4(cp);
+  return JSON.stringify(ch).slice(1, -1);
+}
 function escapeAndCut(text: string): { line: string; truncated: boolean } {
   let line = '"';
   let bytes = 2;
   for (const ch of text) {
-    const esc = RAW_CONTROL.test(ch)
-      ? `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
-      : JSON.stringify(ch).slice(1, -1);
+    const esc = escapeChar(ch);
     const n = utf8.encode(esc).length;
     if (bytes + n > MAX_LINE_BYTES) return { line: `${line}"`, truncated: true };
     line += esc;

@@ -116,6 +116,11 @@ is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (
 - `request_headers`: split on `,`, never trimmed; an empty value declares none. Each entry is a token, compared
   lowercase, merged with its duplicates, at most 16. A name outside the ceiling or on the deny is `400` naming
   `request_headers` with the detail "not in this server's request-header allowlist", the same words for both.
+  The checks run in the reference host's order: the count of names as written first ("request_headers names more
+  than 16 header fields"), then each name's syntax ("request_headers must be a comma-separated list of header field
+  names"), then the ceiling and the deny. Every detail starts with `request_headers`, and the allowlist refusal reads
+  "request_headers: '<name as written>' is not in this server's request-header allowlist", the same for a deny name
+  and a name outside the ceiling. `errors[].source.parameter` is unchanged.
 - `http_produces`: split on `,`. Each entry is one media type that is a legal header value (the `produces` check of
   ADR 0009 section 8) and whose essence is not `application/problem+json`, `application/problem+xml` or
   `text/event-stream`. At most 16.

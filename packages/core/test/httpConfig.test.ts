@@ -225,23 +225,67 @@ it("authorization, a proxy field, and a name outside the ceiling are 400 with th
       await dep(r, "a:v", `http=true&request_headers=${n}`),
       "request_headers",
     );
-    assert.match(String(b.detail), new RegExp(NOT_ALLOWED));
-    details.push(String(b.detail));
+    const detail = String(b.detail);
+    assert.ok(detail.startsWith("request_headers: "), detail);
+    assert.ok(detail.includes(NOT_ALLOWED), detail);
+    // The detail quotes the name as written; with it masked, one wording, so the refusal does not say which is the deny.
+    details.push(detail.replace(`'${n}'`, "'<name>'"));
   }
-  assert.equal(
-    new Set(details).size,
-    1,
-    "one wording, so the refusal does not say which names are the deny",
-  );
+  assert.equal(new Set(details).size, 1, `one wording: ${JSON.stringify(details)}`);
 });
-it("a token that is not one is 400 naming request_headers", async () => {
-  for (const bad of ["a%20b", "a%3Ab", "x-*"]) {
+it("17 names outside the ceiling are refused on the count, naming request_headers and the 16 limit", async () => {
+  const names = Array.from({ length: 17 }, (_, i) => `x-out-${i}`);
+  const r = httpRig();
+  const b = await refusedDeploy(
+    r,
+    await dep(r, "a:v", `http=true&request_headers=${names.join(",")}`),
+    "request_headers",
+  );
+  assert.equal(b.detail, "request_headers names more than 16 header fields");
+});
+it("the count is of the names as written, so 17 repeats of one allowed name are refused", async () => {
+  const r = httpRig();
+  const b = await refusedDeploy(
+    r,
+    await dep(r, "a:v", `http=true&request_headers=${Array(17).fill("accept").join(",")}`),
+    "request_headers",
+  );
+  assert.match(String(b.detail), /^request_headers .*16/);
+});
+it("a token that is not one is 400, and the detail names request_headers", async () => {
+  for (const bad of ["a%20b", "a%3Ab", "accept,,accept"]) {
     const r = httpRig();
-    await refusedDeploy(
+    const b = await refusedDeploy(
       r,
       await dep(r, "a:v", `http=true&request_headers=${bad}`),
       "request_headers",
     );
+    assert.match(String(b.detail), /^request_headers /, String(b.detail));
+  }
+});
+it("the syntax check comes before the ceiling: a malformed name is not called a ceiling miss", async () => {
+  const r = httpRig();
+  const b = await refusedDeploy(
+    r,
+    await dep(r, "a:v", "http=true&request_headers=a%20b"),
+    "request_headers",
+  );
+  assert.ok(!String(b.detail).includes(NOT_ALLOWED), String(b.detail));
+});
+
+describe("deployment: every refusal's detail names its parameter (H§http-deploy)", () => {
+  const types17 = Array.from({ length: 17 }, (_, i) => `application/x${i}`).join(",");
+  for (const [param, q] of [
+    ["http_produces", `http_produces=${types17}`],
+    ["http_produces", "http_produces=plain"],
+    ["http_produces", "http_produces=text%2Fevent-stream"],
+    ["redirects", "redirects=all"],
+  ] as const) {
+    it(`${q.slice(0, 40)} names ${param} in the detail`, async () => {
+      const r = httpRig();
+      const b = await refusedDeploy(r, await dep(r, "a:v", `http=true&${q}`), param);
+      assert.ok(String(b.detail).includes(param), String(b.detail));
+    });
   }
 });
 

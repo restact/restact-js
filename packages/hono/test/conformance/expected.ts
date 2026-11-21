@@ -38,11 +38,11 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 75;
+export const EXPECTED_PASSES = 76;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR.
-export const EXPECTED_SKIPS = 50;
+export const EXPECTED_SKIPS = 49;
 
 export const REQUIRED_FEATURES: string[] = [
   "atomic-conditional",

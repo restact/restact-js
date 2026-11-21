@@ -138,13 +138,27 @@ Amendment line, 2026-11-14 (#74, #70): the asset job pins release `nightly-20261
 `76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593`, in the workflow `env`.
 
 Amendment line, 2026-11-15 (#99): the judge also fails a run whose SKIP count differs from `EXPECTED_SKIPS`
-(`expected.ts`, 49 at the pin), beside the pass-count rule; a pin bump updates it with `EXPECTED_PASSES`. Test 18b
+(`expected.ts`, 67 at the pin), beside the pass-count rule; a pin bump updates it with `EXPECTED_PASSES`. Test 18b
 covers it.
 
 Amendment line, 2026-11-19 (#27): the core deploys wasm, so the placeholders are gone (Nathan, ADR 0015).
 `RESTACTD_DIR` takes the checkout's binary only, and `RESTACT_CONFORMANCE_FIXTURES` is required in both modes: all
 four fixtures come from the asset's `share/restact-conformance/fixtures`, and a missing one stops the harness with
 exit 2. The pinned run is 76 PASS, 17 FAIL, 2 WARN and 49 SKIP, 144 lines.
+
+Amendment line, 2026-11-21 (#181): the asset job pins release `nightly-20261120` (built from
+`fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`), asset
+`restact-conformance-v0.0.0-nightly.20261120-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`f042a2c0537d869c3571a3698908e5d6d69f83b33ce55a9616bb4912e2d94f77`. The pinned run is 83 PASS, 8 FAIL, 2 WARN and
+67 SKIP, 160 lines; `EXPECTED_PASSES` is 83 and `EXPECTED_SKIPS` is 67. The pin carries the fixes of
+stackumi/restactd#1446: the checks of `verb-conditional-requests`, `readers-matchers` and `object-query` now skip
+because the core does not advertise those tokens, the four policy re-saves accept `200`, and `CORE/METH-01`,
+`CORE/METH-03`, `CORE/METH-06`, `CORE/RES-02`, `CORE/RES-04` and `OPT/PRODUCES-01` send a function's input as
+`?input=` and pass (ADR 0009, N2). Two checks are new red: `COMPOSE/EDGE-KIND` (a replacing deploy answers `200`,
+restactd#1745) and `CORE/LIM-05` (WARN; its probe deploys `mem_mb=16`, which the core refuses `501` below its 24 MiB
+heap, ADR 0009 N1, until the runner pin takes restactd#1428's per-call cap). The `--profile core` run never includes
+the `OPT/HTTPV-*` checks, which belong to the HTTP Verbs document, so enabling `httpVerbs` in the harness does not
+change this run (#191).
 
 ### The stopgap binary
 
@@ -238,10 +252,10 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (76 at the pin). Fewer means a passing
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (83 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
-   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (49 at the pin). A check that starts or
+   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (67 at the pin). A check that starts or
      stops being skipped, such as a feature newly advertised or a fixture gone, moves the count, so it moves with the
      list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
@@ -249,25 +263,24 @@ The run, in order:
 
 WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting is a regression too.
 
-### Expected reds as of 2026-11-19
+### Expected reds as of 2026-11-21
 
-The list is the reds of the run against nightly-20261114 with the asset's fixtures: 19 entries, 17 FAIL and 2 WARN.
+The list is the reds of the run against nightly-20261120 with the asset's fixtures: 10 entries, 8 FAIL and 2 WARN.
 Each entry in `expected.ts` names the issue that clears it. Each entry below is FAIL unless it says WARN.
 
-- Until stackumi/restactd#1745: `CORE/RES-05` and `OPT/REQUIRES-01`. Each redeploys an existing route and wants
-  `201`; the core answers `200` for a replacement, and the draft names no status.
-- Until stackumi/restactd#1746: `OPT/LIM-03`. The binary's client hits `Broken pipe` writing the oversize upload and
-  does not read the `413` the core already sent.
-- Until #181 (the pin bump past stackumi/restactd#1446): `OPT/COND-02`, `OPT/HOOKNAME-01`, `OPT/CODE-01`,
-  `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`, `OPT/TYPED-03`, `OPT/DATAPLANE-04`, `DISCOVERY/VARY`, and four
-  that re-save a policy and want `204` where the core answers `200` with the policy, as `OPT/POL-02` does:
-  `AUTHZ/OWNER-FIXED-VERB`, `DISCOVERY/FILTERED`, `DISCOVERY/EXEC-ONLY` and `DISCOVERY/HIDDEN-INVOKE-403`.
+- Until stackumi/restactd#1745 is in a nightly: `CORE/RES-05`, `OPT/REQUIRES-01` and `COMPOSE/EDGE-KIND`. Each
+  redeploys an existing route and wants `201`; the core answers `200` for a replacement, and the draft names no
+  status.
+- Until stackumi/restactd#1746 is in a nightly: `OPT/LIM-03`. The binary's client hits `Broken pipe` writing the
+  oversize upload and does not read the `413` the core already sent.
+- Checks that ask more than the draft does, recorded in stackumi/restactd#1446: `OPT/HOOKNAME-01`,
+  `OPT/DATAPLANE-04` (it declares through `props`, which the core does not expose) and `DISCOVERY/VARY`.
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
   (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
   first.
-- WARN: `REC/IDEM-01` (#181, past stackumi/restactd#1446), since the core does not honour `Idempotency-Key`, which
-  §taxonomy leaves to the server.
+- WARN, a `SHOULD`: `CORE/LIM-05`, since the probe deploys `mem_mb=16` and the core refuses a limit below its 24 MiB
+  heap with `501` (ADR 0009 N1); #17 takes restactd#1428's per-call heap cap, after which the core can honour it.
 
 The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-01`, `OPT/VERB-DESCRIPTION`,
 `AUTHZ/OWNER-01`, `AUTHZ/REDEPLOY-NONGRANTEE-403`, `AUTHZ/OWNER-CLIENT-SUBJECT`, `AUTHZ/ANON-401` and

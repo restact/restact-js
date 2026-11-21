@@ -23,8 +23,9 @@ version of the companion extension the document targets), `features` (`query-inp
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
 `maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the
-caller may read or execute, or owns. Every discovery response, the anonymous one included, is `Cache-Control: private`
-and varies on `Authorization` and the provider's identity fields.
+caller may read or execute, or owns. The discovery document, the anonymous one included, is
+`Cache-Control: private`. It and any refusal that depends on the caller's credential vary on `Authorization` and
+the provider's identity fields.
 
 ```ts
 import { createCore, memoryStore } from "@restact/core";

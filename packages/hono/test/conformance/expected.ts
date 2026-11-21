@@ -61,6 +61,7 @@ const probe = (...ids: string[]) => fail("stackumi/restactd#1759", ...ids);
 
 export const HTTPV_EXPECTED: Expected[] = [
   ...probe(
+    "OPT/HTTPV-DEPLOY-PARAMS",
     "OPT/HTTPV-GUEST-DECL",
     "OPT/HTTPV-SETTER-STICKY",
     "OPT/HTTPV-STATUS-BASELINE",

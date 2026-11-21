@@ -360,14 +360,14 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
   });
 
   test("every entry names the check's prefix and an issue, once", () => {
-    assert.equal(HTTPV_EXPECTED.length, 19);
-    assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, 19);
+    assert.equal(HTTPV_EXPECTED.length, 20);
+    assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, 20);
     for (const e of HTTPV_EXPECTED) {
       assert.ok(e.id.startsWith("OPT/HTTPV-"), e.id);
       assert.match(e.issue, /^[\w.-]+\/[\w.-]+#\d+$/, e.id);
     }
     // The probe-deploying checks cite the narrower probe issue.
-    assert.equal(HTTPV_EXPECTED.filter((e) => e.issue === "stackumi/restactd#1759").length, 18);
+    assert.equal(HTTPV_EXPECTED.filter((e) => e.issue === "stackumi/restactd#1759").length, 19);
     assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-"]);
   });
 

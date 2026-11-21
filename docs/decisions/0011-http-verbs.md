@@ -139,10 +139,11 @@ stores `declarations.httpVerb = { requestHeaders, produces, redirects }`: the de
 listed, then the grant. A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
 redeploy re-declares it, which `replaced()` and `serveModules` already do (H§http-deploy last paragraph).
 
-The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names (a redirect grant on one is refused naming `redirects` first). A component
-that imports `request` or `response` without the `http` declaration is refused at deploy (ADR 0015 section 3 step 4.2, H16): `403` on a core without
-`verb-http-handler`, and the `400` naming `http` that H§http-guest asks for on a core with it (amended 2026-11-20,
-Nathan). A component deployed with `http=true` is an HTTP verb and runs in mode `0x03` (ADR 0015 section 4).
+The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names (a redirect
+grant on one is refused naming `redirects` first). A component that imports `request` or `response` without the `http`
+declaration is refused at deploy (ADR 0015 section 3 step 4.2, H16): `403` on a core without `verb-http-handler`, and
+the `400` naming `http` that H§http-guest asks for on a core with it (amended 2026-11-20, Nathan). A component
+deployed with `http=true` is an HTTP verb and runs in mode `0x03` (ADR 0015 section 4).
 
 ### 4. The frame
 

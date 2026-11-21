@@ -163,7 +163,7 @@ does not change this run (#191).
 
 ### The stopgap binary
 
-- The local mode runs the debug binary of a restactd checkout at `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`, the
+- The local mode runs the debug binary of a restactd checkout at `b21caaefd0957730cec1018e0049b95a7c750e38`, the
   commit the pinned nightly asset was built from. At that commit the binary sends a function's input in `?input=`,
   where older commits sent it as `GET` content, which the core refuses as §taxonomy allows, and it expects `504` for
   a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin: a bump of

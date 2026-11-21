@@ -14,6 +14,7 @@ export const EXPECTED: Expected[] = [
   ...fail("stackumi/restactd#1767", "OPT/DATAPLANE-04"),
   // The core's discovery 401 carries no `Vary: Authorization`.
   ...fail("#204", "DISCOVERY/VARY"),
+  // The JavaScript runner reports heap exhaustion as 422 `script-error`, not the 507 `memory-limit` the check wants.
   ...fail("#17", "CORE/LIM-01"),
   // WARN, a SHOULD the core meets a different way.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },

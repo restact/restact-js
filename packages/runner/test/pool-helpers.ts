@@ -31,6 +31,9 @@ export type PoolOpts = {
   wasm?: RunnerSource;
   // Internal seam, not in the public PoolOptions: the first worker exits on its first call.
   __crashFirstWorker?: boolean;
+  // Internal seams: the first bridge reply reaches its worker late, and the first reply is delivered twice.
+  __lateNotify?: boolean;
+  __extraReply?: boolean;
   // Internal seam: the validate (compile) limit in ms, so a timeout test need not wait the real 10 s.
   __validateMs?: number;
 };

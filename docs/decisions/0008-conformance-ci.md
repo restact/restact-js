@@ -152,17 +152,19 @@ Amendment line, 2026-11-21 (#181): the asset job pins release `nightly-20261120`
 `f042a2c0537d869c3571a3698908e5d6d69f83b33ce55a9616bb4912e2d94f77`. The pinned run is 83 PASS, 8 FAIL, 2 WARN and
 67 SKIP, 160 lines; `EXPECTED_PASSES` is 83 and `EXPECTED_SKIPS` is 67. The pin carries the fixes of
 stackumi/restactd#1446: the checks of `verb-conditional-requests`, `readers-matchers` and `object-query` now skip
-because the core does not advertise those tokens, the four policy re-saves accept `200`, and `CORE/METH-01`,
-`CORE/METH-03`, `CORE/METH-06`, `CORE/RES-02`, `CORE/RES-04` and `OPT/PRODUCES-01` send a function's input as
-`?input=` and pass (ADR 0009, N2). Two checks are new red: `COMPOSE/EDGE-KIND` (a replacing deploy answers `200`,
-restactd#1745) and `CORE/LIM-05` (WARN; its probe deploys `mem_mb=16`, which the core refuses `501` below its 24 MiB
-heap, ADR 0009 N1, until the runner pin takes restactd#1428's per-call cap). The `--profile core` run never includes
+because the core does not advertise those tokens, and the four policy re-saves accept `200`. The binary sends a
+function's input as `?input=` (restactd#1429), so `CORE/METH-01`, `CORE/METH-03`, `CORE/METH-06`, `CORE/RES-02`,
+`CORE/RES-04` and `OPT/PRODUCES-01` pass (ADR 0009, N2). `REC/IDEM-01` moves from WARN to SKIP, because the binary
+skips a server that does not honour the key. Sixteen checks are new (`IDENT/*`, `COMPOSE/CALLS-COMMA` and
+`DISC/IDENTITY-CONSISTENCY`). Two are new red: `COMPOSE/EDGE-KIND` (a replacing deploy answers `200`) and
+`CORE/LIM-05` (WARN; its probe deploys `mem_mb=16`, which the core refuses `501`, ADR 0009 N1). The binary also takes
+`--format json`; the harness still parses the table. The `--profile core` run never includes
 the `OPT/HTTPV-*` checks, which belong to the HTTP Verbs document, so enabling `httpVerbs` in the harness does not
 change this run (#191).
 
 ### The stopgap binary
 
-- The local mode runs the debug binary of a restactd checkout at `fe29baba772393466d911e53d0b3fff8f3c8e8e5`, the
+- The local mode runs the debug binary of a restactd checkout at `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`, the
   commit the pinned nightly asset was built from. At that commit the binary sends a function's input in `?input=`,
   where older commits sent it as `GET` content, which the core refuses as §taxonomy allows, and it expects `504` for
   a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin: a bump of
@@ -242,9 +244,9 @@ The run, in order:
    that lost one of them then fails its checks instead of skipping them. Nothing else of the caller's environment
    reaches the binary, `RESTACT_CONFORMANCE_ONLY` and `RESTACT_CONFORMANCE_NORMALIZED_PATHS` in particular. Its
    stdout and stderr are printed as they come.
-6. Results: the binary prints a table and nothing machine-readable (stackumi/restactd#1447). The parser
-   reads stdout only (stderr is shown, not parsed), strips ANSI escapes, reads each line matching
-   `^ +(PASS|FAIL|SKIP|WARN) (\S+) ` and the summary line
+6. Results: the harness reads the binary's table, though the pinned binary also prints JSON with
+   `--format json`. The parser reads stdout only (stderr is shown, not parsed), strips ANSI escapes, reads each
+   line matching `^ +(PASS|FAIL|SKIP|WARN) (\S+) ` and the summary line
    `N passed, N failed, N warned, N skipped`.
 7. The judge fails the run, naming every problem at once, when:
    - the binary exits other than 0 or 1, or on a signal;
@@ -268,19 +270,20 @@ WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting
 The list is the reds of the run against nightly-20261120 with the asset's fixtures: 10 entries, 8 FAIL and 2 WARN.
 Each entry in `expected.ts` names the issue that clears it. Each entry below is FAIL unless it says WARN.
 
-- Until stackumi/restactd#1745 is in a nightly: `CORE/RES-05`, `OPT/REQUIRES-01` and `COMPOSE/EDGE-KIND`. Each
-  redeploys an existing route and wants `201`; the core answers `200` for a replacement, and the draft names no
-  status.
+- Until stackumi/restactd#1745 is in a nightly: `CORE/RES-05` and `OPT/REQUIRES-01`. Each redeploys an existing
+  route and wants `201`; the core answers `200` for a replacement, and the draft names no status.
+- Until stackumi/restactd#1767 is in a nightly: `COMPOSE/EDGE-KIND` and `OPT/HOOKNAME-01` want `201` for a
+  replacing deploy, which the draft names no status for. `OPT/DATAPLANE-04` declares through `PUT :verb/props`,
+  which the draft leaves server-defined; the core takes declarations from its configuration.
+- Until #204 is fixed: `DISCOVERY/VARY`. The core's discovery `401` carries no `Vary: Authorization`.
 - Until stackumi/restactd#1746 is in a nightly: `OPT/LIM-03`. The binary's client hits `Broken pipe` writing the
   oversize upload and does not read the `413` the core already sent.
-- Checks that ask more than the draft does, recorded in stackumi/restactd#1446: `OPT/HOOKNAME-01`,
-  `OPT/DATAPLANE-04` (it declares through `props`, which the core does not expose) and `DISCOVERY/VARY`.
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
   (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
   first.
-- WARN, a `SHOULD`: `CORE/LIM-05`, since the probe deploys `mem_mb=16` and the core refuses a limit below its 24 MiB
-  heap with `501` (ADR 0009 N1); #17 takes restactd#1428's per-call heap cap, after which the core can honour it.
+- WARN, a `SHOULD`: `CORE/LIM-05`, since the probe deploys `mem_mb=16` and the core refuses `mem_mb` below 24 with
+  `501` (ADR 0009 N1). The `507` `memory-limit` the check wants needs restactd#1239 in a runner re-pin (#17).
 
 The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-01`, `OPT/VERB-DESCRIPTION`,
 `AUTHZ/OWNER-01`, `AUTHZ/REDEPLOY-NONGRANTEE-403`, `AUTHZ/OWNER-CLIENT-SUBJECT`, `AUTHZ/ANON-401` and
@@ -291,7 +294,7 @@ The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-0
 Checks the core fails today that ADR 0008 did not list. Each is on the list above.
 
 Checks that assert behaviour the core draft leaves optional, filed as stackumi/restactd#1446 with an item per
-check:
+check (the first four are fixed in the pin; the rest are on the list above):
 
 - `OPT/CODE-01`, `OPT/COND-01` and `OPT/COND-02` want an `ETag` on `GET :verb/code`, `304` for its
   `If-None-Match` and `412` for an `If-Match` on `PUT …/code`, gated on `code-management` and
@@ -305,13 +308,7 @@ check:
 - `OPT/TYPED-03` reads `GET /v1?prefix=…&filter=…`, the objects extension's collection listing, gated on
   `typed-values` alone; it belongs behind the listing token too.
 - `OPT/DATAPLANE-04` declares a property through `:verb/props` (`data-properties`) while gated on `data-plane`.
-- `OPT/HOOKNAME-01` wants `on[A-Z]…` verbs accepted as actions, and the `400` for one as a function to name
-  `action`. §grammar says a server accepts a reserved name only as the hook it denotes, which limits acceptance
-  and does not oblige it; the core, which has no lifecycle hooks, refuses the name for every kind. If restactd
-  reads §grammar as a duty to accept, that is a question for stackumi/restact.
-- `DISCOVERY/VARY` fails a server that marks the anonymous discovery document `Cache-Control: private`.
-  §discovery requires `private` for a response computed for an authenticated caller and does not require it for an
-  anonymous one. The core marks every discovery response `private`, which is conformant.
+  The draft leaves that route server-defined; the core takes declarations from its configuration.
 
 A MUST the core misses, filed as #58:
 
@@ -319,8 +316,8 @@ A MUST the core misses, filed as #58:
   succeeds and carries the object's `ETag`. §non-reader: the server MUST NOT send that caller the object's `ETag`.
   Fixed by #58, which leaves the `ETag` off that answer.
 
-The binary, filed as stackumi/restactd#1447: it reports results only as an ANSI-coloured table. A JSON
-result per check, and no escapes when stdout is not a terminal, would let a harness stop parsing the table.
+A core bug, filed as #204: `DISCOVERY/VARY` fails because the discovery `401` carries no `Vary: Authorization`.
+It is not suite strictness.
 
 Where the draft is silent and restactd's check is stricter (`OPT/POL-02`, `DISCOVERY/VARY`), the core keeps its
 answer and the checks wait on restactd rather than the core copying the reference host (Nathan,
@@ -390,10 +387,10 @@ Revisit when, besides the list above:
 
 - stackumi/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
   job to the nightly asset on 2026-11-12.
-- stackumi/restactd#1446 is fixed: #181 bumps the nightly pin and drops its entries.
-- The binary prints JSON: parse it instead of the table.
+- stackumi/restactd#1745, #1746 and #1767 are in a nightly: bump the pin and drop their entries.
+- The harness parses `--format json`, which the pinned binary prints, instead of the table.
 - `CORE/LIM-02` leaves the WARN list when #17 closes.
-- The pinned nightly is deleted 90 days after its release: bump it before then; #181 is the next bump.
+- The pinned nightly is deleted 90 days after its release: bump it before then.
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
   end that hand-off; it stops when this repository stays private or the asset is public.

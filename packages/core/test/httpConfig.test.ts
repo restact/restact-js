@@ -369,6 +369,25 @@ describe("deployment: http, redirects, and the parameters that need http=true (l
   }
 });
 
+describe("deployment: an accessor name takes no redirect grant (H§http-deploy l.355-357)", () => {
+  for (const name of ["get", "list", "set", "create", "update", "delete"]) {
+    it(`${name} with redirects=same-origin is 400 naming redirects in the detail`, async () => {
+      const r = httpRig();
+      const b = await refusedDeploy(
+        r,
+        await dep(r, `a:${name}`, "http=true&redirects=same-origin", "function"),
+        "redirects",
+      );
+      assert.ok(String(b.detail).includes("redirects"), String(b.detail));
+    });
+  }
+  it("an accessor name with no redirect grant stays refused as a route", async () => {
+    const r = httpRig();
+    const b = await refusedDeploy(r, await dep(r, "a:get", "http=true"), "verb");
+    assert.match(String(b.detail), /not a route/);
+  });
+});
+
 describe("deployment: calls of an HTTP verb (H§http-deploy l.341-344, ADR 0010 section 1)", () => {
   const calls = (...r: string[]) => `calls=${r.map(encodeURIComponent).join(",")}`;
   it("an HTTP action that calls a deployed action is 400 invalid-call-graph naming calls", async () => {

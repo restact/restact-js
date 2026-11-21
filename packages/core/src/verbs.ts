@@ -87,6 +87,7 @@ const PARAMS = new Set([
   "object",
 ]);
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
+const ACCESSOR = /^(?:get|list|set|create|update|delete)$/;
 const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
 
 // Form-decoding as URLSearchParams does it, so one entry decodes exactly as a whole parameter would.
@@ -513,7 +514,19 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   }
   const route = parseRoute(q.get("verb") ?? "", ctx.maxPathBytes);
   if (route && "tooLong" in route) return bad("verb", route.tooLong);
-  if (!route) return bad("verb", "parameter verb is missing or is not a route this server accepts");
+  if (!route) {
+    // The core serves no accessor, so the route is refused; a redirect grant on one is the refusal the draft names.
+    const redirects = q.get("redirects");
+    if (
+      ctx.http &&
+      redirects !== null &&
+      redirects !== "none" &&
+      ACCESSOR.test((q.get("verb") ?? "").slice((q.get("verb") ?? "").lastIndexOf(":") + 1))
+    ) {
+      return bad("redirects", "parameter redirects must be none on an accessor name");
+    }
+    return bad("verb", "parameter verb is missing or is not a route this server accepts");
+  }
   const kind = q.get("kind") ?? "action";
   if (kind !== "action" && kind !== "function")
     return bad("kind", "parameter kind must be action or function");

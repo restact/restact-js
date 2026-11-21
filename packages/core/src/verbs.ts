@@ -26,7 +26,14 @@ import {
   utf8,
   utf8Only,
 } from "./objects.ts";
-import { ACCESSOR, bestHead, concreteRoute, type ObjectRoute, parseRoute, routeKey } from "./path.ts";
+import {
+  ACCESSOR,
+  bestHead,
+  concreteRoute,
+  type ObjectRoute,
+  parseRoute,
+  routeKey,
+} from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { TOKEN } from "./settle.ts";

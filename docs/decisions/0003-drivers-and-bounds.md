@@ -76,6 +76,14 @@ notifies; the worker reads it with `receiveMessageOnPort`. Only names in the inv
 and arguments and results are structured-cloned data, never functions or handles. A hung import leaves the worker
 waiting until the deadline terminates it, and a later reply is dropped. The main thread stays free while verbs run.
 
+A wake from `Atomics.wait` is not a reply: the notify for one reply can land after the worker has already read it, so
+the worker waits again until the flag is set. Each request carries an id that counts up for the worker's life, across
+jobs, and the reply echoes it. A mismatched id or an empty receive makes the worker exit: the call settles
+`host-error`, never carrying another call's value, and the pool replaces the worker. A request id the main thread did
+not expect settles that call `host-error` the same way. A reply still unread when a job ends means the two sides are out
+of step: the job keeps its own outcome, which every reply in it was checked against, and the pool replaces the worker
+instead of reusing it.
+
 ## Composition and deadlines
 
 A parent's worker blocks in the bridge while its child runs, and children run one at a time, so a tree holds at most

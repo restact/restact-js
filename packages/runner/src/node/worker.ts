@@ -13,28 +13,44 @@ import type { LogEntry } from "../stubs.ts";
 import { MAX_MEMORY } from "../wasmFrame.ts";
 import type { WasmJob } from "./pool.ts";
 
-const { modules, sab, port, crash } = workerData as {
+const { modules, sab, port, crash, late } = workerData as {
   modules: Record<string, WebAssembly.Module>;
   sab: SharedArrayBuffer;
   port: MessagePort;
   crash: boolean;
+  late: boolean; // test seam: the first request waits late, see __lateNotify in pool.ts
 };
 const port0 = parentPort as NonNullable<typeof parentPort>;
 const flag = new Int32Array(sab);
 
-type Reply =
+type Reply = { id: number } & (
   | { k: "ok"; v: unknown }
   | { k: "refuse"; code: string; message: string }
   | { k: "unsupported" }
-  | { k: "host" };
+  | { k: "host" }
+);
+
+// Request ids count up for the worker's life, so a reply left over from an earlier job never matches a later request.
+let seq = 0;
+let slow = late;
+// The bridge is out of step with the main thread. Leaving the worker running would hand a later call another
+// call's reply, so it exits: the pool settles the call host-error and replaces it.
+const desynced = (): never => process.exit(8);
 
 const bridge =
   (iface: string, fn: string) =>
   (...args: unknown[]) => {
-    port0.postMessage({ t: "bridge", iface, fn, args });
-    Atomics.wait(flag, 0, 0); // returns at once if the reply already landed
+    const id = ++seq;
+    port0.postMessage({ t: "bridge", id, iface, fn, args });
+    if (slow) {
+      slow = false;
+      for (const until = performance.now() + 200; performance.now() < until; ) {}
+    }
+    // A wake is not a reply: a notify can arrive after the flag was already consumed, so wait until it is set.
+    while (Atomics.load(flag, 0) === 0) Atomics.wait(flag, 0, 0);
     Atomics.store(flag, 0, 0);
     const r = receiveMessageOnPort(port)?.message as Reply | undefined;
+    if (r?.id !== id) return desynced();
     // A plain object is a refusal the driver hands to the guest; an Error is a host failure.
     if (r?.k === "ok") return r.v;
     if (r?.k === "refuse") throw { code: r.code, message: r.message };
@@ -99,6 +115,8 @@ port0.on(
     } catch {
       outcome = failed("host-error", "the worker failed");
     }
-    port0.postMessage({ t: "done", outcome });
+    // A reply still queued was never read; the main thread replaces this worker.
+    const stray = receiveMessageOnPort(port) !== undefined;
+    port0.postMessage({ t: "done", outcome, stray });
   },
 );

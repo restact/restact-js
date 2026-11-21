@@ -81,10 +81,19 @@ type Job = {
   logFailed: boolean; // onLog threw: nothing more reaches the embedder, the call ends host-error
   rec?: Rec;
 };
-type Rec = { w: Worker; port: NodePort; flag: Int32Array; blocked: boolean; job?: Job };
+// seen: the last bridge request id taken from this worker; ids count up for the worker's life, across jobs.
+type Rec = {
+  w: Worker;
+  port: NodePort;
+  flag: Int32Array;
+  blocked: boolean;
+  seen: number;
+  late?: boolean;
+  job?: Job;
+};
 type WorkerMsg =
-  | { t: "bridge"; iface: string; fn: string; args: unknown[] }
-  | { t: "done"; outcome: Outcome<Uint8Array> }
+  | { t: "bridge"; id: unknown; iface: string; fn: string; args: unknown[] }
+  | { t: "done"; outcome: Outcome<Uint8Array>; stray: boolean }
   | { t: "log"; e: LogEntry };
 
 const VALIDATE_MS = 10_000;
@@ -107,6 +116,11 @@ export function createPool(opts: PoolOptions = {}): Pool {
   let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
   // Internal test seam, deliberately not in PoolOptions: the first worker exits on its first call.
   let crashNext = (opts as { __crashFirstWorker?: unknown }).__crashFirstWorker === true;
+
+  // Internal test seams, like the one above: the first bridge reply reaches its worker late (the worker also reaches
+  // its wait late), and the first reply is delivered twice.
+  let lateNext = (opts as { __lateNotify?: unknown }).__lateNotify === true;
+  let extraNext = (opts as { __extraReply?: unknown }).__extraReply === true;
 
   // Internal test seam, like the one above: a short compile limit.
   const validateMs = (opts as { __validateMs?: unknown }).__validateMs;
@@ -139,11 +153,20 @@ export function createPool(opts: PoolOptions = {}): Pool {
         sab,
         port: ch.port2,
         crash: crashNext,
+        late: lateNext,
       },
       transferList: [ch.port2],
     });
     crashNext = false;
-    const rec: Rec = { w, port: ch.port1, flag: new Int32Array(sab), blocked: false };
+    const rec: Rec = {
+      w,
+      port: ch.port1,
+      flag: new Int32Array(sab),
+      blocked: false,
+      seen: 0,
+      late: lateNext,
+    };
+    lateNext = false;
     recs.add(rec);
     w.on("message", (m: WorkerMsg) => onMessage(rec, m));
     const lost = () => {
@@ -212,13 +235,26 @@ export function createPool(opts: PoolOptions = {}): Pool {
     }
   };
 
-  const reply = (rec: Rec, r: unknown) => {
+  // The worker matches a reply to its request by id and re-checks the flag after every wake, so a notify that
+  // arrives late or twice cannot hand it another request's reply (ADR 0003).
+  const reply = (rec: Rec, id: number, r: unknown) => {
+    let msg: object;
     try {
-      rec.port.postMessage(r);
+      msg = { ...(r as object), id };
+      rec.port.postMessage(msg);
     } catch {
-      rec.port.postMessage({ k: "host" }); // not cloneable
+      msg = { k: "host", id }; // not cloneable
+      rec.port.postMessage(msg);
+    }
+    if (extraNext) {
+      extraNext = false;
+      rec.port.postMessage(msg);
     }
     Atomics.store(rec.flag, 0, 1);
+    if (rec.late) {
+      rec.late = false;
+      for (const until = performance.now() + 500; performance.now() < until; ) {}
+    }
     Atomics.notify(rec.flag, 0);
   };
 
@@ -242,21 +278,41 @@ export function createPool(opts: PoolOptions = {}): Pool {
       rec.job = undefined;
       rec.blocked = false;
       job?.settle(job.logFailed ? failed("host-error", "onLog failed in the host") : m.outcome);
-      if (recs.size > size && queue.length === 0) void kill(rec); // surplus from a deep tree
+      // A reply nobody read (flag still set, or a message left on the port) means the worker's bridge is out of
+      // step with ours; the next job would read it as its own. The worker is replaced, never reused.
+      if (m.stray !== false || Atomics.load(rec.flag, 0) !== 0) {
+        void kill(rec);
+        warm();
+      } else if (recs.size > size && queue.length === 0) void kill(rec); // surplus from a deep tree
       pump();
     } else if (rec.job) {
       const job = rec.job;
+      // Ids are consecutive per worker; anything else means a request was lost or repeated.
+      if (m.id !== rec.seen + 1) {
+        void kill(rec);
+        job.settle(failed("host-error", "the worker failed during the call"));
+        warm();
+        pump();
+        return;
+      }
+      const id = m.id as number;
+      rec.seen = id;
       rec.blocked = true;
       pump(); // the child this import starts may need a worker
-      bridge(rec, job, m).catch(() => {
+      bridge(rec, job, id, m).catch(() => {
         if (!current(rec, job)) return;
         rec.blocked = false;
-        reply(rec, { k: "host" });
+        reply(rec, id, { k: "host" });
       });
     }
   };
 
-  const bridge = async (rec: Rec, job: Job, m: { iface: string; fn: string; args: unknown[] }) => {
+  const bridge = async (
+    rec: Rec,
+    job: Job,
+    id: number,
+    m: { iface: string; fn: string; args: unknown[] },
+  ) => {
     let r: unknown = { k: "host" };
     const left = job.deadlineAt - performance.now();
     // Past the deadline or after a log failure nothing may reach the embedder; the worker records the host failure.
@@ -291,7 +347,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     // The call ended (deadline) while the import ran: the worker is gone, there is no one to reply to.
     if (!current(rec, job)) return;
     rec.blocked = false;
-    reply(rec, r);
+    reply(rec, id, r);
   };
 
   const submit = <T = Uint8Array>(

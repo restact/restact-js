@@ -3,7 +3,8 @@
 Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33) and the pinned nightly
 asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtures in local mode (#27), and
 2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the
-pinned run has one more PASS and one fewer SKIP.
+pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second pass over the HTTP Verbs and MCP checks
+(#191).
 
 ## Context
 
@@ -145,6 +146,20 @@ Amendment line, 2026-11-19 (#27): the core deploys wasm, so the placeholders are
 `RESTACTD_DIR` takes the checkout's binary only, and `RESTACT_CONFORMANCE_FIXTURES` is required in both modes: all
 four fixtures come from the asset's `share/restact-conformance/fixtures`, and a missing one stops the harness with
 exit 2. The pinned run is 76 PASS, 17 FAIL, 2 WARN and 49 SKIP, 144 lines.
+
+Amendment line, 2026-11-21 (#191): `pnpm conformance` runs the binary twice, each against its own server. The first pass
+is `--profile core` as before. The second runs the binary's default (full) profile with `RESTACT_CONFORMANCE_ONLY` set
+to `OPT/HTTPV-`, which keeps the HTTP Verbs document's checks, the MCP facet's `OPT/HTTPV-MCP-RESPONSE` and
+`OPT/HTTPV-MCP-BINARY` among them; the webhook checks (`OPT/WEBHOOK-`) are not selected. The core for that pass is
+created with `httpVerbs: {}`, so it advertises `verb-http-handler`, and the binary gets `RESTACT_FIX_HTTP`
+(`http_probe.wasm` from the asset) and the first pass's required features plus `verb-http-handler`. The pass has its own
+data in `expected.ts` (`HTTPV_EXPECTED`, `HTTPV_PASSES`, `HTTPV_SKIPS`) and its own pinned run,
+`pinned-run-http-verbs.txt`, judged by the same rules. Both passes always run and the exit is the worse of the two. At
+the pin the second run is 1 PASS, 20 FAIL and 1 SKIP. Eighteen FAIL entries are the checks that deploy restactd's
+probe, which imports `rest-act:plugin/event` and `object.set-bytes-at`, so the core refuses it `403`
+`disallowed-import` (stackumi/restactd#1759); `OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS` wants `201` for a replacing deploy
+(stackumi/restactd#1767). The SKIP is `OPT/HTTPV-ABSENT`, which runs only against a server without the token. A pin bump
+re-checks both lists. Tests: the second pass's judge, its environment and `main.ts`'s two runs.
 
 Amendment line, 2026-11-21 (#181): the asset job pins release `nightly-20261121` (built from
 `b21caaefd0957730cec1018e0049b95a7c750e38`), asset

@@ -1,5 +1,5 @@
 // The core as a user builds it on a runtime: memory stores and the real in-process runner. No node: imports, it
-// runs inside workerd. The checks deploy and invoke one JavaScript verb; the runner smoke owns the wasm layer.
+// runs inside workerd. The checks deploy and invoke one JavaScript verb; the runner smoke owns wasm verbs.
 import { createRunner } from "../../../runner/src/index.ts";
 import { createCore, memoryStore } from "../../src/index.ts";
 

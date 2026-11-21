@@ -66,7 +66,7 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
     "text/javascript",
   );
   check("object verb deploys", dep.status === 201, dep);
-  const inv = await raw(port, "/restact/v1/smoke/obj:v", true, "x");
+  const inv = await raw(port, "/restact/v1/smoke/obj:v", true, "{}");
   let out: unknown;
   try {
     out = JSON.parse(inv.body.slice(inv.body.indexOf("["), inv.body.lastIndexOf("]") + 1));
@@ -79,7 +79,7 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
   const stored = await raw(port, "/restact/v1/smoke/obj", true);
   check(
     "object verb's set is stored",
-    stored.status === 200 && /"n"\s*:\s*7/.test(stored.body) && /"s"\s*:\s*"hi"/.test(stored.body),
+    stored.status === 200 && /"n"\s*:\s*7\b/.test(stored.body) && /"s"\s*:\s*"hi"/.test(stored.body),
     stored,
   );
 

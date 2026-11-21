@@ -1,16 +1,23 @@
 name: Slow
 
 # The tick-cap test of @restact/runner takes minutes, so it stays out of pull request CI (ADR 0001). It runs when the
-# pinned runner or the test changes on main, which is when an interrupt can stop ending a pure loop, and weekly.
+# runner, its build scripts or the test and its helpers change on main, which is when an interrupt can stop ending a
+# pure loop, and weekly.
 on:
   push:
     branches: [main]
     paths:
       - packages/runner/vendor/**
+      - packages/runner/src/**
+      - packages/runner/scripts/**
+      - packages/runner/package.json
       - packages/runner/test/deadline.test.ts
+      - packages/runner/test/invoke-helpers.ts
+      - packages/runner/test/helpers.ts
+      - packages/runner/test/contract.ts
       - .github/workflows/slow.yml
   schedule:
-    - cron: "17 7 * * 1" # Mondays, off the top of the hour, when scheduled runs queue longest
+    - cron: "17 7 * * 1" # Mondays, off the top of the hour, where scheduled runs queue longest
   workflow_dispatch:
 
 concurrency:
@@ -44,7 +51,14 @@ jobs:
       # ensure-gen builds the runner's gen/ from the vendored component, the only build the test imports.
       - run: node scripts/ensure-gen.ts
         working-directory: packages/runner
-      - run: node --test --test-name-pattern='^slow:' test/deadline.test.ts
+      # node --test exits 0 when the pattern matches nothing or the test skips, so the TAP output must show the slow
+      # test itself passing and nothing skipped (a no-match run still prints one passing line for the file).
+      - run: |
+          set -o pipefail
+          node --test --test-reporter=tap --test-name-pattern='^slow:' test/deadline.test.ts | tee slow.tap
+          test "$(grep -cE '^ok [0-9]+ - slow:' slow.tap)" = 1
+          grep -qx '# skipped 0' slow.tap
+          grep -qx '# fail 0' slow.tap
         working-directory: packages/runner
         env:
           RESTACT_SLOW: "1"

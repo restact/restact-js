@@ -53,7 +53,17 @@
       "linter": {
         "rules": {
           "style": {
-            "noRestrictedImports": "off"
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["node:*", "node:*/**", "!node:assert/strict"],
+                    "message": "src/contract may import only node:assert/strict (ADR 0005)"
+                  }
+                ]
+              }
+            }
           }
         }
       }

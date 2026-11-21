@@ -29,7 +29,12 @@ const reachable = (entry: string) => {
     if (seen.has(f)) return;
     seen.add(f);
     for (const s of specifiers(f)) {
-      const t = s.startsWith(".") ? target(f, s) : undefined;
+      // The package's own contract subpath reaches the suites just as a relative import does.
+      const t = s.startsWith(".")
+        ? target(f, s)
+        : s.startsWith("@restact/core/contract")
+          ? join(root, "src/contract/index.ts")
+          : undefined;
       if (t) walk(t);
     }
   };

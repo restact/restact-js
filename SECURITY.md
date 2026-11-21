@@ -47,7 +47,7 @@ Out of scope:
 - Findings that need an operator to misconfigure a host in a way the documentation warns against, such as exposing it with no authentication.
 - Denial of service by a caller who is within their granted quota.
 - Vulnerabilities in third-party dependencies with no demonstrated effect on restact-js; report those upstream.
-- Problems in the pinned runners themselves (`js_runner.wasm`, and the wasm-runner pair `wasm_compiler.wasm` and `wasm_runner.wasm`); report those to [stackumi/restactd](https://github.com/stackumi/restactd), which builds them.
+- Problems in the pinned WebAssembly builds themselves (`js_runner.wasm`, `wasm_compiler.wasm` and `wasm_runner.wasm`); report those to [stackumi/restactd](https://github.com/stackumi/restactd), which builds them.
 
 ## Supported versions
 

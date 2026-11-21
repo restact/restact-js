@@ -1,6 +1,7 @@
 # 0016. SQL store
 
-Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17).
+Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17). Amended
+2026-11-21, for #196: section 6's artifact size reason.
 
 ## Context
 
@@ -201,18 +202,20 @@ d1Store(db, opts?); d1Schema(opts?);
 ### 6. Artifacts
 
 - An artifact is stored in chunks of at most 1 MiB (1,048,576 bytes) on every backend. A D1 row holds at most
-  2,000,000 bytes, and an artifact can be larger: ADR 0015 accepts a component of up to 2 MiB on the pool, and its
-  artifact measured about 1.7 times the component's size. One row per artifact cannot work there, and one code path for
-  all three is simpler than a D1 special case. 1 MiB is under D1's documented 2,000,000-byte limit on a value or
-  row, which miniflare does not enforce, so the limit is stated as documented and not measured.
+  2,000,000 bytes, and an artifact can be larger: ADR 0015 accepts a 2 MiB component on the pool, and at the ratio
+  its calibration measured at 10 MiB (about 1.7 times the component) that component's artifact is about 3.4 MiB. Even
+  the 1 MiB in-process cap gives an artifact close to the limit. One row per artifact cannot work there, and one code
+  path for all three is simpler than a D1 special case. 1 MiB is under D1's documented 2,000,000-byte limit on a
+  value or row, which miniflare does not enforce, so the limit is stated as documented and not measured.
 - D1 returns a BLOB as a plain array of numbers. The D1 driver passes rows through, and the store converts each array to
   a `Uint8Array` and checks every element is a byte (a verb's `code` and each chunk). Through miniflare, one `SELECT` of
   32 chunks of 1 MiB kills the local runtime, and reading costs about 0.3 s per MiB whatever the group size. The D1
-  driver therefore reads one chunk per query (`chunksPerRead: 1`): a 32 MiB `get` is 33 queries, the head and 32 chunks.
+  driver therefore reads one chunk per query (`chunksPerRead: 1`): a `get` of n MiB is n + 1 queries, the head and n
+  chunks.
   A `put` is one query per MiB plus the head statements. The first call on a store instance adds the `meta` read, and a
-  torn read repeats the head and chunk queries, up to three times. On the 50-query free plan a 32 MiB `put` followed by
-  a `get` in one invocation does not fit, and a `get` that retries can reach the limit, where the driver's error
-  propagates.
+  torn read repeats the head and chunk queries, up to three times. On the 50-query free plan a large artifact's `put`
+  and `get` in one invocation use a large share of the limit, and a `get` that retries can reach it, where the
+  driver's error propagates.
 - `put(key, bytes)` moves the head row by compare-and-swap on its generation. Each step is one statement, and the
   chunk inserts are one statement per chunk:
   1. Read the head's generation `g0`, if the key has a head.

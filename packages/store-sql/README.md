@@ -132,8 +132,8 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   the head's generation keeps changing, for at most 4 head reads in all. On an undamaged store each retry follows a put
   that completed, and the bound stops a run of puts from holding a reader; a damaged head gets one retry and then
   `undefined`. A retry spends queries, so a large artifact can reach the invocation's query limit first, and then the
-  driver's error propagates. A 32 MiB `put` followed by a `get` in one invocation does not fit the free plan. Faster
-  BLOB reads on D1 are tracked in [#179](https://github.com/stackumi/restact-js/issues/179).
+  driver's error propagates. Faster BLOB reads on D1 are tracked in
+  [#179](https://github.com/stackumi/restact-js/issues/179).
 - The tests run against miniflare's D1 from Node, not against real D1 and not inside a Worker. Miniflare does not
   enforce the 2,000,000-byte limit, so that limit is D1's documented one, not a measured one.
 

@@ -1,0 +1,18 @@
+{
+  "name": "@restact/example-hono-node",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "node ../../packages/runner/scripts/ensure-gen.ts && tsc --noEmit",
+    "start": "node ../../packages/runner/scripts/ensure-gen.ts && node src/server.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.6",
+    "@restact/core": "workspace:*",
+    "@restact/hono": "workspace:*",
+    "@restact/runner": "workspace:*",
+    "hono": "4.13.16",
+    "jose": "6.2.15"
+  }
+}

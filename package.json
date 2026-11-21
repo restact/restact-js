@@ -10,6 +10,7 @@
     "lint": "biome check .",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r --workspace-concurrency=1 test",
+    "test:coverage": "pnpm -r --workspace-concurrency=1 test:coverage",
     "conformance": "pnpm --filter @restact/hono conformance"
   },
   "devDependencies": {

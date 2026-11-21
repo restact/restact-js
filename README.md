@@ -1,5 +1,7 @@
 # restact-js
 
+New here? [Getting started](docs/getting-started.md) takes you from a checkout to a deployed verb.
+
 ```ts
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";

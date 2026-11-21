@@ -32,8 +32,9 @@ jobs:
   ci:
     # Moving to arc-light: see docs/decisions/0001-toolchain.md (CI runners).
     runs-on: ubuntu-latest
-    # Stops a hang once the job runs; a queued job is not covered.
-    timeout-minutes: 15
+    # Stops a hang once the job runs; a queued job is not covered. The job runs the suite twice: its slowest runs
+    # without coverage reach about 13.6 minutes, and coverage adds about 100 s.
+    timeout-minutes: 20
     # The Postgres tests of @restact/store-sql run against this server (ADR 0016). The password is a throwaway for this
     # service, which only this job's steps can reach.
     services:
@@ -66,7 +67,8 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm build
-      - run: pnpm test
+      # Coverage on this one run only; it is a script because NODE_OPTIONS cannot carry the flag.
+      - run: pnpm test:coverage
       # The runtimes the tests above do not cover: the in-process runner (#11: one validate, one invoke and a
       # stack-overflow verb) and core.fetch behind each real server (#95: discovery, dot segments, `\`, no Host;
       # #133: a verb on the object import).

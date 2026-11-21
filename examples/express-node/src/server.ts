@@ -1,0 +1,30 @@
+import { createCore, memoryStore } from "@restact/core";
+import { bearerProvider } from "@restact/core/bearer";
+import { restact } from "@restact/express";
+import { createPool } from "@restact/runner/node";
+import express from "express";
+import { SignJWT } from "jose";
+
+// For local development only: a fresh key on every start, so a printed token dies with the process.
+const key = crypto.getRandomValues(new Uint8Array(32));
+
+const core = createCore({
+  basePath: "/restact",
+  runner: createPool({ size: 2 }),
+  ...memoryStore(),
+  etagKey: crypto.getRandomValues(new Uint8Array(32)),
+  principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
+});
+
+const app = express();
+app.use("/restact", restact(core));
+app.listen(8788, "127.0.0.1");
+
+const token = await new SignJWT()
+  .setProtectedHeader({ alg: "HS256" })
+  .setIssuer("local")
+  .setAudience("restact")
+  .setSubject("dev-user")
+  .setExpirationTime("1h")
+  .sign(key);
+console.log(`listening on http://127.0.0.1:8788/restact\nTOKEN=${token}`);

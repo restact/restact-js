@@ -4,6 +4,7 @@ packages:
   - packages/hono
   - packages/express
   - packages/store-sql
+  - examples/*
 # Minutes; matches Dependabot's 3-day cooldown.
 minimumReleaseAge: 4320
 # workerd's install script is not needed: the smoke runs the binary from the platform package, and the script's

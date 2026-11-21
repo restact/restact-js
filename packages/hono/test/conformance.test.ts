@@ -119,13 +119,21 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(by.get("CORE/LIM-05")?.outcome, "WARN");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 86, failed: 5, warned: 2, skipped: 67 });
+    assert.deepEqual(p.summary, { passed: 87, failed: 4, warned: 2, skipped: 67 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
-  test("1: the 10 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
+  test("1: the 6 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
     assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
+  });
+
+  test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
+    const text = table([`\x1b[32m${line("PASS", "A/1")}\x1b[0m`]);
+    assert.deepEqual(
+      parseOutput(text).results.map((r) => [r.id, r.outcome]),
+      [["A/1", "PASS"]],
+    );
   });
 
   test("2: a missing summary is an error", () => {
@@ -174,7 +182,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /85 checks passed, expected 86/,
+      /86 checks passed, expected 87/,
     );
   });
 
@@ -299,11 +307,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: expected.ts holds the 7 entries, 5 FAIL and 2 WARN, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 7);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 5);
+  test("8: expected.ts holds the 6 entries, 4 FAIL and 2 WARN, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 6);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 4);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 7);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 6);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
     }
@@ -825,10 +833,18 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
 
   test("12: main.ts gives the binary exactly the harness's environment, not the parent's", () => {
     const r = runMain("env");
+    const ignored = [
+      "PWD",
+      "SHLVL",
+      "_",
+      ...(process.env.NODE_V8_COVERAGE ? ["NODE_V8_COVERAGE"] : []),
+    ];
     const keys = r.stdout
       .split("\n")
       .map((l) => /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(l)?.[1])
-      .filter((k): k is string => !!k && !["PWD", "SHLVL", "_"].includes(k))
+      // Node adds NODE_V8_COVERAGE to every child it spawns under coverage, whatever env is passed;
+      // outside coverage it is not ignored, so a real leak of it still fails.
+      .filter((k): k is string => !!k && !ignored.includes(k))
       .sort();
     // Both passes print the table: the union of their environments, the second pass's two extras included.
     assert.deepEqual(

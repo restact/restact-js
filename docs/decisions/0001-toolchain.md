@@ -60,6 +60,9 @@ embedder wired for its caller. A compromised dependency release waits out the 3-
 CI runs on GitHub-hosted `ubuntu-latest` (Chris, 2026-11-08). arc-light is the org's shared 1-CPU set, and
 restactd keeps jobs that run wasm verbs off it; the real-time deadline tests here would be the first to flake.
 
+`.github/workflows/slow.yml` runs the runner's `RESTACT_SLOW` interrupt test on `ubuntu-latest`, outside pull request CI: when
+the pinned runner or the test changes on main, weekly, and on demand.
+
 Moving to arc-light is one PR. The `runs-on` change is one line, and the same PR adds restactd's private-repo
 guard step, the first step of each job, which fails closed when a self-hosted runner picks up a job in a
 repository those runners do not serve. There is no `vars.CI_RUNNER` toggle: a repository variable can be changed

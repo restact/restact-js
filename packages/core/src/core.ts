@@ -359,7 +359,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         // Every method: the check above skips safe ones, and no cross-origin page has business here.
         if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
         const mctx: McpCtx = { verbs: verbsCtx, maxRequestBytes, origin: url.origin };
-        return serveMcp(mctx, request, () => authenticate(provider, request, host));
+        return serveMcp(mctx, request, () =>
+          authenticate(provider, request, host, objectsCtx.vary),
+        );
       }
 
       const v1 = `${base}/v1/`;
@@ -372,19 +374,23 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       const refusal = grammarRefusal(route);
       if (refusal) return refusal;
 
-      const auth = await authenticate(provider, request, host);
+      const auth = await authenticate(provider, request, host, objectsCtx.vary);
       if (auth instanceof Response) return auth;
 
       // The service object is the same for every caller; only the verbs list is per caller (draft Per-caller listing).
       if (url.pathname === discovery) {
         if (request.method === "GET" || request.method === "HEAD") {
           const verbs = await verbEntries(verbsCtx, auth);
-          if (verbs instanceof Response) return verbs;
+          if (verbs instanceof Response) {
+            // Computed for this caller like the 200, so it varies on the same fields.
+            verbs.headers.set("vary", objectsCtx.vary);
+            return verbs;
+          }
           return new Response(JSON.stringify({ service, verbs }), {
             headers: { "content-type": "application/json", ...PRIVATE(objectsCtx) },
           });
         }
-        return problem(405, "method-not-allowed", { allow: "GET, HEAD" });
+        return problem(405, "method-not-allowed", { allow: "GET, HEAD", vary: objectsCtx.vary });
       }
       if (route?.kind === "object" && route.path === "/modules") {
         return serveModules(verbsCtx, request, auth);
@@ -408,13 +414,17 @@ async function authenticate<H>(
   provider: PrincipalProvider<H>,
   request: Request,
   host: H,
+  vary: string,
 ): Promise<Principal | Response> {
+  // A refusal depends on the credential like the answer it stands in for, so a cache must key it on the same fields.
+  const refusal = (status: number, code: string, headers: Record<string, string> = {}) =>
+    problem(status, code, { ...headers, vary });
   let out: Awaited<ReturnType<typeof provider.authenticate>>;
   try {
     out = await provider.authenticate(request, host);
   } catch {
     // No detail: a provider's error text can carry backend internals.
-    return problem(503, "unavailable");
+    return refusal(503, "unavailable");
   }
   // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch.
   try {
@@ -424,13 +434,13 @@ async function authenticate<H>(
         out.refuse !== "unauthorized" ||
         (c !== undefined && (typeof c !== "string" || c === ""))
       ) {
-        return problem(500, "internal");
+        return refusal(500, "internal");
       }
-      return problem(401, "unauthorized", { "www-authenticate": c ?? provider.challenge });
+      return refusal(401, "unauthorized", { "www-authenticate": c ?? provider.challenge });
     }
     const p = out && typeof out === "object" ? validPrincipal(out.principal) : undefined;
-    return p ?? problem(500, "internal");
+    return p ?? refusal(500, "internal");
   } catch {
-    return problem(500, "internal");
+    return refusal(500, "internal");
   }
 }

@@ -1,4 +1,4 @@
-// ADR 0017 section 6 (P3): the `object` import's `get` and `getAt` honour declared data properties, as the data
+// ADR 0018 section 6 (P3): the `object` import's `get` and `getAt` honour declared data properties, as the data
 // plane `GET` does. Stub runner over a real core and `memoryStore()`; the real runner is objectReal.test.ts.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -258,7 +258,7 @@ describe("regression guards for the walk (P3 review)", () => {
   });
 });
 
-// --- writes: ADR 0017 sections 7 and 9 (P4) ---------------------------------------------------------------------
+// --- writes: ADR 0018 sections 7 and 9 (P4) ---------------------------------------------------------------------
 
 const members = async (r: { inner: ObjectStore }, path: string) =>
   (await r.inner.getObject(path))?.members;
@@ -686,7 +686,7 @@ describe("the abort and composed calls (section 9, Q7)", () => {
   });
 });
 
-// --- shared scope: ADR 0017 section 8 (P5) ---------------------------------------------------------------------
+// --- shared scope: ADR 0018 section 8 (P5) ---------------------------------------------------------------------
 
 const KEY = "/@shared/a/{id}"; // the record of every `shared` declaration on the pattern a/{id}
 const num = (n: number) => ({ tag: "json", val: String(n) });
@@ -838,7 +838,7 @@ describe("a shared read honours the acl's read (sections 6 and 8)", () => {
     assert.deepEqual((await run(r, "a/1:v", "bob")).out, num(5));
   });
 
-  // ADR 0017 section 8 (Nathan, 2026-11-20): an unreadable object and a free path must answer alike, or the
+  // ADR 0018 section 8 (Nathan, 2026-11-20): an unreadable object and a free path must answer alike, or the
   // read tells a non-reader whether an object exists.
   it("an unreadable object and a free path both give none, and the answers are equal (no existence oracle)", async () => {
     const r = objectRig({ dataProperties: shared(ADMIT) });

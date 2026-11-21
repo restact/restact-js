@@ -40,7 +40,7 @@ Packages, build and tests:
   same way, and `useNodejsImportProtocol` rejects bare `fs`-style imports.
 - @types/node 22.19.0, a development dependency held at the Node 22 major to match `engines`; Dependabot ignores
   its major bumps.
-- @bytecodealliance/jco 1.40.0 as a build-only devDependency. It transpiles `js_runner.wasm` at build, and `prepack`
+- @bytecodealliance/jco 1.41.0 as a build-only devDependency. It transpiles `js_runner.wasm` at build, and `prepack`
   transpiles only when `gen/` is stale; the output ships in `gen/` and jco never reaches a user's install. ADR 0002 covers how that output
   is pinned and checked.
 - workerd 1.20261029.1, a devDependency of `packages/runner`, pinned exactly and used by the runner's and the core's workerd smokes.

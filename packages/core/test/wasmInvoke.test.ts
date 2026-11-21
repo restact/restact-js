@@ -1,0 +1,425 @@
+// Invoking a deployed component through the core (#27, ADR 0015 section 4). A fake driver records each run's header and
+// imports; the real pool and the real in-process runner run the committed fixtures for the black-box cases.
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { makeRunner } from "../../runner/test/invoke-helpers.ts";
+import { makePool } from "../../runner/test/pool-helpers.ts";
+import { rig as plainRig, type Rig, seed } from "./dataPlane.helpers.ts";
+import { deploy, ROUTE, stored } from "./deploy.helpers.ts";
+import { assertProblem } from "./helpers.ts";
+import { put, who } from "./invoke.helpers.ts";
+import {
+  artifactKey,
+  COMPONENT,
+  ENV_SHA,
+  ENV_SHA2,
+  envelope,
+  fakeWasm,
+  fixture,
+  PIN,
+  putWasmRaw,
+  refuse,
+  runErr,
+  sha256,
+  steerStore,
+  wasmRig,
+} from "./wasm.helpers.ts";
+
+const enc = (s: string) => new TextEncoder().encode(s);
+const dec = (b: Uint8Array) => new TextDecoder().decode(b);
+const bytes = (...n: number[]) => new Uint8Array(n);
+const send = (
+  r: Rig,
+  body: string | Uint8Array = "hi",
+  route = ROUTE,
+  as: string | null = "alice",
+) => r.call("POST", `/${route}`, { ...(as === null ? {} : { as }), body });
+// A deploy that must land, so no test runs against nothing.
+async function deployed(
+  r: Rig,
+  route: string,
+  query = "",
+  src: Uint8Array = COMPONENT,
+  kind = "action",
+) {
+  const res = await deploy(r, route, { as: "alice", ct: "application/wasm", src, kind, query });
+  assert.equal(res.status, 201, await res.clone().text());
+}
+const rigWith = (s = steerStore(), o: Parameters<typeof wasmRig>[0] = {}) =>
+  Object.assign(wasmRig({ artifacts: s.wrap, ...o }), { store: s });
+async function ready(o: Parameters<typeof wasmRig>[0] = {}, query = "") {
+  const r = rigWith(undefined, o);
+  await deployed(r, ROUTE, query);
+  return r;
+}
+
+describe("invoking a component: the artifact (ADR 0015 section 4 steps 3 and 4)", () => {
+  it("a hit runs the stored artifact without compiling, under the key of the component's own hash and the pin", async () => {
+    const r = await ready();
+    const res = await send(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), "hi");
+    assert.equal(r.wasm.compiles.length, 1, "only the deploy compiled");
+    assert.equal(r.wasm.invokes.length, 1, "the driver's invoke ran, not the script runner");
+    assert.deepEqual(r.wasm.invokes[0]?.artifact, bytes(7, 7, 7));
+    assert.deepEqual(r.store.gets, [artifactKey(COMPONENT, PIN)]);
+    assert.equal(dec(r.wasm.invokes[0]?.input ?? bytes()), "hi");
+  });
+
+  it("a miss compiles with recompile: true, puts what it built and runs it", async () => {
+    const r = await ready();
+    r.store.mode = "miss";
+    r.wasm.next = () => envelope({ artifact: bytes(8, 8, 8) });
+    const puts = r.store.puts.length;
+    const res = await send(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(r.wasm.compiles.at(-1), { component: COMPONENT, recompile: true });
+    assert.equal(r.store.puts.length, puts + 1);
+    assert.deepEqual(r.store.puts.at(-1), {
+      key: artifactKey(COMPONENT, PIN),
+      bytes: bytes(8, 8, 8),
+    });
+    assert.deepEqual(r.wasm.invokes[0]?.artifact, bytes(8, 8, 8));
+    assert.equal(r.wasm.invokes[0]?.opts.expectedSha256, ENV_SHA);
+  });
+
+  it("a failed put still runs the verb", async () => {
+    const r = await ready();
+    r.store.mode = "miss";
+    r.store.failPut = true;
+    const puts = r.store.puts.length;
+    const res = await send(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.store.puts.length, puts + 1, "the put was tried");
+    assert.equal(r.wasm.invokes.length, 1);
+  });
+
+  it("a get that throws is 503 unavailable: nothing is compiled and nothing runs", async () => {
+    const r = await ready();
+    r.store.mode = "throw";
+    await assertProblem(await send(r), 503, "unavailable");
+    assert.equal(r.wasm.compiles.length, 1);
+    assert.equal(r.wasm.invokes.length, 0);
+  });
+
+  it("a recompile whose hash differs from the record's is 500 internal and runs nothing (ADR 0005)", async () => {
+    const r = await ready();
+    r.store.mode = "miss";
+    r.wasm.next = () => envelope({ artifactSha256: ENV_SHA2 });
+    const puts = r.store.puts.length;
+    await assertProblem(await send(r), 500, "internal");
+    assert.equal(r.wasm.invokes.length, 0);
+    assert.equal(r.store.puts.length, puts, "an artifact of the wrong build is not stored");
+    assert.equal((await stored(r))[0]?.artifactSha256, ENV_SHA, "the record is untouched");
+  });
+
+  it("a recompile the compiler refuses is 500 (H14), never the deploy's 403, and runs nothing", async () => {
+    const r = await ready();
+    r.store.mode = "miss";
+    r.wasm.next = () => refuse("disallowed-import");
+    const puts = r.store.puts.length;
+    await assertProblem(await send(r), 500, "internal");
+    assert.equal(r.wasm.invokes.length, 0);
+    assert.equal(r.store.puts.length, puts, "nothing is stored");
+  });
+
+  it("a planted artifact runs against the record's hash and its refusal is 500 internal, with no recompile", async () => {
+    const r = await ready();
+    r.store.mode = "plant";
+    // What the real driver answers when the artifact's hash is not the one the header expects.
+    r.wasm.run = () => runErr("internal", "hash mismatch");
+    const puts = r.store.puts.length;
+    await assertProblem(await send(r), 500, "internal");
+    assert.deepEqual(r.wasm.invokes[0]?.artifact, r.store.planted);
+    assert.equal(
+      r.wasm.invokes[0]?.opts.expectedSha256,
+      ENV_SHA,
+      "the record's, never the artifact's own",
+    );
+    assert.notEqual(r.wasm.invokes[0]?.opts.expectedSha256, sha256(r.store.planted));
+    assert.equal(r.wasm.compiles.length, 1, "no recompile on a hash refusal");
+    assert.equal(r.store.puts.length, puts, "the planted bytes are never stored back");
+  });
+
+  it("a record with no artifact hash is 500 internal: nothing is compiled, fetched or run", async () => {
+    const r = rigWith();
+    await putWasmRaw(r, ROUTE, {}, { artifactSha256: null });
+    await assertProblem(await send(r), 500, "internal");
+    assert.equal(r.wasm.compiles.length, 0);
+    assert.equal(r.wasm.invokes.length, 0);
+    assert.equal(r.store.gets.length, 0);
+  });
+
+  for (const code of ["timeout", "unavailable"]) {
+    it(`a recompile that answers ${code} is 503 unavailable, not 500, and runs nothing`, async () => {
+      const r = await ready();
+      r.store.mode = "miss";
+      r.wasm.next = () => refuse(code);
+      await assertProblem(await send(r), 503, "unavailable");
+      assert.equal(r.wasm.invokes.length, 0);
+    });
+  }
+});
+
+describe("invoking a component: outcomes settle as a script's do", () => {
+  const cases = [
+    ["cpu-budget", true, 429, "cpu-budget"],
+    ["memory-limit", true, 507, "memory-limit"],
+    ["trap", true, 500, "trap"],
+    ["timeout", true, 504, "timeout"],
+    ["unavailable", true, 503, "unavailable"],
+    ["internal", true, 500, "internal"],
+    // A code only the runner mints, returned by the verb itself, is the verb's own 422.
+    ["cpu-budget", false, 422, "invalid-input"],
+  ] as const;
+  for (const [code, minted, status, restact] of cases) {
+    it(`${minted ? "minted" : "forged"} ${code} is ${status} ${restact}`, async () => {
+      const r = await ready();
+      r.wasm.run = () => runErr(code, "m", minted);
+      await assertProblem(await send(r), status, restact);
+      assert.equal(r.wasm.invokes.length, 1);
+    });
+  }
+
+  it("a driver that throws is a host fault, not a crash", async () => {
+    const r = await ready();
+    r.wasm.run = () => {
+      throw new Error("boom");
+    };
+    const res = await send(r);
+    assert.equal(res.status, 500);
+    assert.equal(r.wasm.invokes.length, 1);
+  });
+});
+
+describe("invoking a component: only the granted imports are supplied (H5, H8)", () => {
+  const supplied = (r: { wasm: ReturnType<typeof fakeWasm> }) =>
+    Object.entries(r.wasm.invokes[0]?.opts.imports ?? {})
+      .filter(([, v]) => v !== undefined)
+      .map(([k]) => k)
+      .sort();
+  const withImports = (...names: string[]) => {
+    const w = fakeWasm();
+    w.next = () => envelope({ imports: names.map((n) => `rest-act:plugin/${n}@0.1.0`) });
+    return w;
+  };
+
+  const table = [
+    ["probe (host, compose)", ["host", "compose", "types"], ["compose"]],
+    ["objects (object)", ["object", "types"], ["object"]],
+    ["host only", ["host", "types"], []],
+    ["compose and object", ["compose", "object", "types"], ["compose", "object"]],
+  ] as const;
+  for (const [name, list, expected] of table) {
+    it(`${name} gets ${expected.length ? expected.join(" and ") : "no import"} and nothing else`, async () => {
+      const r = rigWith(undefined, { wasm: withImports(...list), composes: true });
+      await deployed(r, ROUTE);
+      assert.equal((await send(r)).status, 200);
+      assert.equal(r.wasm.invokes.length, 1);
+      assert.deepEqual(supplied(r), [...expected].sort());
+    });
+  }
+
+  it("compose=deny refuses the call as it does for a script: 403 forbidden, and the child never runs", async () => {
+    const r = rigWith(undefined, { wasm: withImports("compose", "types"), composes: true });
+    await put(r, "c:v", { src: "x" });
+    await deployed(r, ROUTE, "compose=deny&calls=c%3Av");
+    r.wasm.run = async (_i, o) => {
+      try {
+        await o.imports?.compose?.invoke?.("c:v", new Uint8Array(), { remainingMs: 1000 });
+        return { ok: true, value: new Uint8Array() };
+      } catch (e) {
+        const x = e as { code: string; message: string };
+        return runErr(x.code, x.message);
+      }
+    };
+    await assertProblem(await send(r), 403, "forbidden");
+    assert.equal(r.stub.calls.length, 0, "the child script never ran");
+  });
+
+  it("a verb whose record does not list compose cannot call it, whatever its code tries", async () => {
+    const r = rigWith(undefined, { wasm: withImports("host", "types"), composes: true });
+    await deployed(r, ROUTE);
+    let reached = false;
+    r.wasm.run = (_i, o) => {
+      reached = o.imports?.compose !== undefined;
+      return { ok: true, value: new Uint8Array() };
+    };
+    await send(r);
+    assert.equal(reached, false);
+    assert.equal(r.wasm.invokes.length, 1);
+  });
+});
+
+describe("invoking a component without a driver (ADR 0015 section 4 step 1)", () => {
+  it("a component record on a core whose runner has no wasmVerbs is 501 unsupported-feature", async () => {
+    const r = wasmRig({ wasm: null });
+    await putWasmRaw(r, ROUTE);
+    await assertProblem(await send(r), 501, "unsupported-feature");
+    assert.equal(r.stub.calls.length, 0, "the component's bytes never reached the script runner");
+  });
+
+  it("so is one on a core with a driver but no ArtifactStore, and core.invoke answers the same", async () => {
+    const r = wasmRig({ artifacts: null });
+    await putWasmRaw(r, ROUTE);
+    await assertProblem(await send(r), 501, "unsupported-feature");
+    const out = await r.core.invoke(ROUTE, enc("hi"), { principal: who("alice") });
+    assert.deepEqual(
+      { ok: out.ok, status: !out.ok && out.status, code: !out.ok && out.code },
+      { ok: false, status: 501, code: "unsupported-feature" },
+    );
+    assert.equal(r.wasm.invokes.length, 0);
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  it("a component HTTP verb written to the store is 501 and runs nothing", async () => {
+    const r = wasmRig();
+    await putWasmRaw(r, ROUTE, {
+      httpVerb: { requestHeaders: [], produces: ["text/plain"], redirects: "none" },
+    });
+    await assertProblem(await send(r), 501, "unsupported-feature");
+    assert.equal(r.wasm.invokes.length, 0);
+    assert.equal(r.wasm.compiles.length, 0);
+    assert.equal(r.stub.calls.length, 0);
+  });
+});
+
+// The real in-process runner and the real pool, one probe deploy each: echo through HTTP and through core.invoke.
+describe("invoking a component on the real drivers", { timeout: 60_000 }, () => {
+  let pool: Awaited<ReturnType<typeof makePool>>;
+  before(async () => {
+    pool = await makePool();
+  });
+  after(() => pool.close());
+  const echo = (s: string) => Uint8Array.from([0, ...enc(s)]);
+
+  for (const kind of ["pool", "in-process"] as const) {
+    it(`echoes through HTTP and through core.invoke on the ${kind}`, async () => {
+      const r = plainRig({ runner: (kind === "pool" ? pool : await makeRunner()) as never });
+      await deployed(r, ROUTE, "", fixture("probe"));
+      const res = await send(r, echo("hello"));
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), "hello");
+      const out = await r.core.invoke(ROUTE, echo("again"), { principal: who("alice") });
+      assert.ok(out.ok, JSON.stringify(out));
+      assert.equal(dec(out.output), "again");
+      assert.equal(out.contentType, "application/octet-stream");
+    });
+  }
+});
+
+// The real drivers decide each object read by the caller's policy and honor object=deny.
+describe("a component's objects import on the real drivers", { timeout: 60_000 }, () => {
+  let pool: Awaited<ReturnType<typeof makePool>>;
+  before(async () => {
+    pool = await makePool();
+  });
+  after(() => pool.close());
+
+  for (const kind of ["pool", "in-process"] as const) {
+    it(`on the ${kind}: the owner reads, another caller is refused, object=deny refuses`, async () => {
+      const r = plainRig({ runner: (kind === "pool" ? pool : await makeRunner()) as never });
+      await seed(r.inner, "/a/b", {
+        owner: "alice",
+        policy: { read: ["owner"] },
+        members: { s: "secret" },
+      });
+      await deployed(r, "a/b:v", "", fixture("objects"));
+      await deployed(r, "a/b:d", "object=deny", fixture("objects"));
+      const body = async (route: string, as: string) => {
+        const res = await send(r, "s", route, as);
+        assert.equal(res.status, 200, await res.clone().text());
+        return res.text();
+      };
+      assert.equal(await body("a/b:v", "alice"), "secret");
+      assert.equal(await body("a/b:v", "bob"), "", "the policy refused bob's read inside the verb");
+      assert.equal(await body("a/b:d", "alice"), "", "object=deny refuses even the owner");
+    });
+  }
+});
+
+// Composition on the pool: a script calls a component and a component calls a script, under one tree deadline.
+describe("composing a component on the real pool", { timeout: 60_000 }, () => {
+  let pool: Awaited<ReturnType<typeof makePool>>;
+  before(async () => {
+    pool = await makePool();
+  });
+  after(() => pool.close());
+  const edge = (...r: string[]) => `calls=${encodeURIComponent(r.join(","))}`;
+
+  it("a script calling a component gets its output", async () => {
+    const r = plainRig({ runner: pool as never });
+    await deployed(r, "w:v", "", fixture("probe"), "function");
+    await put(r, "p:v", {
+      src: "function invoke(input) { return compose('w:v', '\\u0000hi') }",
+      query: edge("w:v"),
+    });
+    const res = await send(r, "", "p:v");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), "hi");
+  });
+
+  it("a component calling a script gets its output", async () => {
+    const r = plainRig({ runner: pool as never });
+    await put(r, "s:v", { kind: "function", src: "function invoke(input) { return 'up' }" });
+    await deployed(r, "w:v", edge("s:v"), fixture("probe"));
+    // probe byte 5: the verb length, the verb, then the input it composes with.
+    const res = await send(r, Uint8Array.from([5, 3, ...enc("s:v"), ...enc("x")]), "w:v");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), "up");
+  });
+
+  it("the tree's deadline ends a looping component child: 504 near the parent's wall limit, and the pool serves on", async () => {
+    const r = plainRig({ runner: pool as never });
+    await deployed(r, "w:v", "", fixture("probe"), "function");
+    await put(r, "p:v", {
+      src: "function invoke(input) { return compose('w:v', '\\u0001') }",
+      query: `${edge("w:v")}&wall_ms=1000`,
+    });
+    const t0 = performance.now();
+    await assertProblem(await send(r, "", "p:v"), 504, "timeout");
+    assert.ok(performance.now() - t0 < 8_000, "ended in seconds, not left looping");
+    // w:v is a function, which is GET-only, so liveness goes through an action.
+    await deployed(r, "a:v", "", fixture("probe"));
+    const after = await send(r, Uint8Array.from([0, ...enc("ok")]), "a:v");
+    assert.equal(await after.text(), "ok", "the host is responsive afterwards");
+  });
+});
+
+// A composed child's recompile counts against the tree: the child's frame gets what is left after it.
+describe("composing a component: the recompile counts against the tree's deadline", () => {
+  it("a child's run is measured after its slow recompile", async () => {
+    const s = steerStore();
+    const w = fakeWasm();
+    const imps = ["rest-act:plugin/compose@0.1.0", "rest-act:plugin/types@0.1.0"];
+    w.next = () => envelope({ imports: imps });
+    const r = Object.assign(wasmRig({ wasm: w, composes: true, artifacts: s.wrap }), { store: s });
+    await deployed(r, "c:v");
+    await deployed(r, "p:v", "calls=c%3Av");
+    s.mode = "miss";
+    w.next = async () => {
+      await new Promise((f) => setTimeout(f, 600));
+      return envelope({ imports: imps });
+    };
+    const seen: number[] = [];
+    let n = 0;
+    w.run = async (_i, o) => {
+      seen.push(o.deadlineMs);
+      if (n++ === 0) {
+        try {
+          await o.imports?.compose?.invoke?.("c:v", new Uint8Array(), { remainingMs: 1000 });
+        } catch (e) {
+          const x = e as { code: string; message: string };
+          return runErr(x.code, x.message);
+        }
+      }
+      return { ok: true, value: new Uint8Array() };
+    };
+    await send(r, "x", "p:v");
+    assert.equal(seen.length, 2, "the parent and the child both ran");
+    assert.ok(
+      (seen[1] ?? 0) <= 450,
+      `child deadline ${seen[1]} ms: 1000 left minus a 600 ms recompile`,
+    );
+  });
+});

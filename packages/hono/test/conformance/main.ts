@@ -1,9 +1,6 @@
 // `pnpm conformance`: runs restact-conformance --profile core against this repository's core and exits 0 only when the
 // run is exactly the expected one (ADR 0008).
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   binaryEnv,
   deployPorts,
@@ -13,7 +10,6 @@ import {
   resolveInputs,
   type Server,
   startServer,
-  writePlaceholders,
 } from "./harness.ts";
 
 // The binary gets five minutes: a hung check must fail the run, not the CI job's own timeout.
@@ -21,17 +17,10 @@ const LIMIT_MS = 5 * 60_000;
 
 const main = async (): Promise<number> => {
   let server: Server | undefined;
-  let fixtureDir: string | undefined;
   try {
-    const { bin, counter, fixtures: real } = resolveInputs(process.env);
+    const { bin, fixtures } = resolveInputs(process.env);
     server = await startServer();
     await deployPorts(server.baseUrl, server.tokens.RESTACT_CONFORMANCE_TOKEN);
-    // Only the local mode needs placeholders; CI has the asset's real fixtures.
-    if (!real) fixtureDir = mkdtempSync(join(tmpdir(), "restact-fixtures-"));
-    const fixtures = real ?? {
-      ...(await writePlaceholders(fixtureDir as string)),
-      counter: counter as string,
-    };
     // Async: the server shares this process, and a synchronous spawn would starve it.
     const child = spawn(bin, ["--profile", "core"], {
       env: binaryEnv({
@@ -73,7 +62,6 @@ const main = async (): Promise<number> => {
     console.error(e instanceof Error ? e.message : e);
     return 2;
   } finally {
-    if (fixtureDir) rmSync(fixtureDir, { recursive: true, force: true });
     await server?.close();
   }
 };

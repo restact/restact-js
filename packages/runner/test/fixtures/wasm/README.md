@@ -1,0 +1,56 @@
+# Wasm test components
+
+Small components the wasm-verb tests run against. Each `.wasm` here is the build of its source in `src/` with
+the installed jco (`jco parse`, `jco embed`, `jco new`); `node build.ts` rebuilds them in place, and
+`test/wasm-fixtures.test.ts` fails when a committed file differs from a fresh build.
+
+`wit/rest-act.wit` holds the `rest-act:plugin@0.1.0` interfaces, copied from restactd's frozen `wit/`. Each
+fixture's world is `src/<world>.wit`. `wit/deps/` holds `wasi:random@0.2.12` and a stand-in
+`wasi:sockets/tcp@0.2.12` (one function, enough for the runner to see the import name).
+
+Every component exports `invoke(payload) -> result<payload, invocation-error>` and imports `rest-act:plugin/types`.
+
+## probe
+
+Imports `host`, `compose` and `wasi:random/random`. The first input byte picks the behaviour, and an empty
+input returns an empty payload.
+
+| Byte | Behaviour                                                                                                        |
+| ---- | ---------------------------------------------------------------------------------------------------------------- |
+| 0    | Return the rest of the input. Any byte not listed here does the same.                                            |
+| 1    | Loop forever.                                                                                                    |
+| 2    | Grow memory one page at a time until the host refuses, then return an empty payload.                             |
+| 3    | Trap with `unreachable`.                                                                                         |
+| 4    | Return `err {code: "cpu-budget", message: "forged"}`, a code only the runner may mint.                           |
+| 5    | Call `compose.invoke`. Byte 1 is the verb length, then the verb, then the input. Return its result or its error. |
+| 6    | Call `host.log` at info with the rest of the input, return an empty payload.                                     |
+| 7    | Return 16 bytes from `wasi:random/random`.                                                                       |
+| 8    | Add one to a global counter and return it as four little-endian bytes. A fresh instance returns 1.               |
+| 9    | restactd's D12 growth: to 7 pages, `memory.size + 1` until refused, then +1. Returns `memory.size` (u32 LE).     |
+| 10   | #44's growth: to 127 pages, then a page at a time until refused. Return `memory.size` (u32 LE).                  |
+
+## objects
+
+Imports `object`. Calls `get` with the whole input as the property name and returns the value's text, or an
+empty payload when the property is absent.
+
+## bytes
+
+Like `objects`, and also imports `object.get-bytes`, a method restact-js does not implement. VALIDATE accepts it; the core refuses it at deploy (H15, `403`).
+
+## identity
+
+Imports `identity`, which the runner accepts and the core refuses. Calls `subject` and returns it, or an empty
+payload for an anonymous caller. The world is `identity-reader` because `identity` is already an interface name.
+
+## sockets
+
+Imports `wasi:sockets/tcp`. The runner refuses it before compiling.
+
+## http
+
+Imports `request`. VALIDATE accepts it (the envelope lists `request#method`); the core refuses it at deploy (H16; `http=true` with a component is `501` first), and a mode 0x01 RUN of it is `internal`. Calls `method` and returns it.
+
+## not-a-component
+
+A core module, not a component. A compile of it is `invalid-component`.

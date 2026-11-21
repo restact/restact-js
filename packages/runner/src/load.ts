@@ -1,4 +1,4 @@
-import integrity from "../gen/integrity.js";
+import integrity, { wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { instantiate, type Root } from "../gen/js_runner.js";
 import { createWasiStubs, type LogEntry } from "./stubs.ts";
 
@@ -36,7 +36,17 @@ const fetchBytes = async (name: string) => {
 export const pluginFunctions = {
   compose: ["invoke"],
   event: ["publish"],
-  identity: ["actor", "claim", "groups", "invoker", "isAnonymous", "roles", "scopes", "subject"],
+  identity: [
+    "actor",
+    "claim",
+    "groups",
+    "invoker",
+    "isAnonymous",
+    "roles",
+    "scopes",
+    "subject",
+    "subjectKind",
+  ],
   llm: ["complete"],
   object: [
     "get",
@@ -50,6 +60,10 @@ export const pluginFunctions = {
     "set",
     "setAt",
     "setAtIf",
+    "setBytes", // the runtime build's only; the js runner never imports them
+    "setBytesAt",
+    "setSubject",
+    "setSubjectAt",
     "shape",
     "shapeAt",
   ],
@@ -61,7 +75,7 @@ export type PluginImports = Record<string, Record<string, (...args: never[]) => 
 
 // Until the embedder supplies the rest-act:plugin imports, every call is refused. jco lowers a thrown plain
 // object to `err` only for functions whose WIT type has a result (compose.invoke, event.publish,
-// llm.complete, object.set/setAt/setAtIf/remove/removeAt, request.header, response.set*); in the others
+// llm.complete, object.set/setAt/setAtIf/setBytes/setBytesAt/remove/removeAt, request.header, response.set*); in the others
 // (request.method among them) the throw aborts the invocation.
 const refuse = (fn: string) => () => {
   throw { code: "unsupported-feature", message: `${fn} is not supplied` };
@@ -76,15 +90,27 @@ const pluginStandIns: PluginImports = Object.fromEntries(
 // Hash-checks (or name-checks) and compiles the core modules; the pool does this once and posts them to workers.
 export async function compileModules(
   source: RunnerSource = { bytes: fetchBytes },
+  integrityMap: Record<string, string> = integrity,
 ): Promise<Record<string, WebAssembly.Module>> {
-  const names = Object.keys(integrity).sort();
+  const names = Object.keys(integrityMap).sort();
   let modules: Record<string, WebAssembly.Module>;
   if ("modules" in source) {
-    // Precompiled modules cannot be hashed; the names must at least be exactly the shipped set.
-    if (Object.keys(source.modules).sort().join() !== names.join()) {
+    // Precompiled modules cannot be hashed, so one source may hold several builds: each build needs every one of
+    // its names, and a key that belongs to no build is refused.
+    const known = new Set([
+      ...Object.keys(integrity),
+      ...Object.keys(wasmCompiler),
+      ...Object.keys(wasmRunner),
+    ]);
+    const have = (n: string) => Object.hasOwn(source.modules, n);
+    if (!Object.keys(source.modules).every((n) => known.has(n)) || !names.every(have)) {
       throw new RunnerIntegrityError("modules do not match the core modules in gen/integrity.js");
     }
-    modules = source.modules;
+    // Exactly this build's names: the map is used as given; a map that also holds other builds is narrowed to it.
+    modules =
+      Object.keys(source.modules).length === names.length
+        ? source.modules
+        : Object.fromEntries(names.map((n) => [n, source.modules[n] as WebAssembly.Module]));
   } else {
     const { bytes } = source;
     const entries = await Promise.all(
@@ -94,7 +120,7 @@ export async function compileModules(
         const b = new Uint8Array(await bytes(name));
         // Hash before compile: refused bytes never reach the WebAssembly compiler.
         const got = hex(await crypto.subtle.digest("SHA-256", b as BufferSource));
-        if (got !== integrity[name]) {
+        if (got !== integrityMap[name]) {
           throw new RunnerIntegrityError(`${name} does not match gen/integrity.js`);
         }
         return [name, b] as const;

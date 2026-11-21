@@ -11,6 +11,7 @@ export function handler(wasm?: { modules: Record<string, WebAssembly.Module> }) 
     objects: m.objects,
     verbs: m.verbs,
     artifacts: m.artifacts,
+    mcp: true,
     principal: {
       configured: false,
       identityFields: [],

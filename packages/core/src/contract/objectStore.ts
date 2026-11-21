@@ -16,7 +16,7 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
     });
 
     // The core caps a path at 1024 bytes without its leading slash. Its own shared-state key adds `/@shared/`
-    // (ADR 0017 section 8), so the longest key it sends at its default cap is 1033.
+    // (ADR 0018 section 8), so the longest key it sends at its default cap is 1033.
     t.it("keeps the longest key the core sends at its default cap (1033 bytes)", async () => {
       const s = await make();
       assert.ok(s.putObject, "a writable store has putObject");
@@ -26,7 +26,7 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
       assert.deepEqual((await s.getObject(key))?.members, { n: 7 });
     });
 
-    // The one key the grammar refuses that a store still sees: the core's own shared record (ADR 0017 section 8).
+    // The one key the grammar refuses that a store still sees: the core's own shared record (ADR 0018 section 8).
     t.it("round-trips a /@shared/a/{id} key and never lists it as a child of /a", async () => {
       const s = await make();
       assert.ok(s.putObject, "a writable store has putObject");

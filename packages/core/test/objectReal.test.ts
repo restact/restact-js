@@ -223,7 +223,7 @@ describe("object imports in process", () => {
   });
 });
 
-// ADR 0017 section 8, Q8: shared state on the real runner. A read-modify-write of one counter is optimistic.
+// ADR 0018 section 8, Q8: shared state on the real runner. A read-modify-write of one counter is optimistic.
 describe("a shared counter on the Node pool", () => {
   let p: Pool;
   before(async () => {

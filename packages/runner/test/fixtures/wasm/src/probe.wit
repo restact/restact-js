@@ -1,0 +1,9 @@
+package rest-act:plugin@0.1.0;
+
+world probe {
+    use types.{payload, invocation-error};
+    import host;
+    import compose;
+    import wasi:random/random@0.2.12;
+    export invoke: func(input: payload) -> result<payload, invocation-error>;
+}

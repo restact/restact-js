@@ -1,4 +1,4 @@
-// Declared data properties (ADR 0017): validation of the host's list and which declaration governs a name.
+// Declared data properties (ADR 0018): validation of the host's list and which declaration governs a name.
 import { norm, tooDeep } from "./json.ts";
 import { bestHead, overBytes, parseRoute } from "./path.ts";
 import { isPlain, type Matcher, parseAcl } from "./policy.ts";

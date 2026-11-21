@@ -3,7 +3,8 @@
 Hosts restactd's `js_runner.wasm` (QuickJS) through jco and runs REST:ACT verbs in it. Private and pre-release; it
 is not on npm. Design records: [ADR 0002](../../docs/decisions/0002-runner-provenance.md) (provenance and
 integrity) and [ADR 0003](../../docs/decisions/0003-drivers-and-bounds.md) (drivers and bounds). `@restact/core`
-builds on it; wasm components (#27) and async imports in process (#15) are not there yet.
+builds on it. It also hosts uploaded wasm components ([wasm verbs](#wasm-verbs)); async imports in process (#15) are
+not there yet.
 
 ## Node, in process
 
@@ -64,6 +65,66 @@ const fromModules = createRunner({ wasm: { modules } });
 ```
 
 Node's `fetch` cannot read `file:` URLs, so the default source fails there; use `@restact/runner/node`.
+
+## Wasm verbs
+
+Both drivers carry an optional `wasmVerbs` member that compiles a component and runs it. A core with an
+`ArtifactStore` uses it to accept `application/wasm` (see the [core README](../core/README.md)).
+
+Both calls, as a sketch (`component` and `input` are `Uint8Array`s you supply):
+
+```ts
+const runner = createRunner();
+const out = await runner.wasmVerbs.compile(component, { recompile: false });
+// `deadlineMs` on compile bounds it by the time a caller has left: the pool ends it there (at most the validate
+// limit), the in-process driver only refuses a compile with none left, since it cannot interrupt one.
+if (out.ok) {
+  const { artifactSha256, imports, functions, artifact } = out.value;
+  const run = await runner.wasmVerbs.invoke(artifact, input, {
+    deadlineMs: 2000,
+    expectedSha256: artifactSha256,
+    fuel: 200_000_000,
+    memoryBytes: runner.wasmVerbs.maxMemoryBytes,
+  });
+}
+```
+
+`vendor/wasm-runner/` holds restactd's pair unchanged: `wasm_compiler.wasm` (Wasmtime with Cranelift and Pulley),
+`wasm_runner.wasm` (Wasmtime's runtime and Pulley, no Cranelift), `wasm-runner.json` and `SHA256SUMS`. They come from
+restactd commit `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`, the
+[`nightly-20261120` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261120), asset
+`restactd-runners-v0.0.0-nightly.20261120.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
+evidence. The pin is the sha256 of `SHA256SUMS`, `410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870`,
+which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
+verb record's `runnerPin` holds it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
+
+A composed wasm verb runs on the fuel its own record sets (restactd's per-frame mode); the tree's deadline bounds the
+whole tree's compute, and fuel only ends a frame sooner.
+
+Pulley is a Wasmtime Tier 2 feature and gets no security advisories. The security boundary is the outer component, the
+runner instance, which the host bounds by size, fuel, memory and the deadline. Run untrusted wasm verbs on the Node pool
+or on workerd; in process on Node, Deno or Bun nothing ends an escaped verb's loop.
+
+| Driver     | Component cap | Memory ceiling | CPU bound                                             |
+| ---------- | ------------- | -------------- | ----------------------------------------------------- |
+| In process | 1 MiB         | 16 MiB         | fuel, 100,000,000 per second of the verb's wall limit |
+| Pool       | 2 MiB         | 512 MiB        | fuel (1e11 at most) and `terminate()` at the deadline |
+
+`maxMemoryBytes` is the ceiling; the driver clamps a larger `memoryBytes`, up to the header's 512 MiB, to it; a value
+outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each `<import>#<function>` the
+component declares, which the core checks at deploy (restactd's rule H15, in its
+[wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md)).
+
+A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
+the 1 MiB default. Every compile and every run gets a fresh instance, and there is no `invokeSync` for wasm.
+
+Pool worst case: a runner instance can reach under 4 times the memory ceiling while a verb grows, 2112 MiB with its
+own, and any deployer can write such a verb. One worker per deepest tree level is blocked at a time, so 9 concurrent
+runs (the default `maxWorkers`) can hold about 18.6 GiB. Lower `maxWorkers` to bound it: the worst case is
+`maxWorkers` times 2112 MiB, so 4 gives about 8.25 GiB, at the price of queueing and `503`s under load. In process the
+ceiling is 16 MiB and the 32 MiB default clamps to it. The worst growth measured at that ceiling, restactd's D12
+pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runner linear memory
+(`test/wasm-memory.test.ts`), inside the 84 MiB of a 128 MB isolate that ADR 0015 ruling K allows it.
 
 ## API
 

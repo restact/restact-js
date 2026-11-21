@@ -1,5 +1,7 @@
 // Deny-by-default WASI 0.2 imports for the runner: empty environment, no preopens, no cwd, no stdin,
 // stdout dropped, stderr to onLog. A verb gets no ambient authority from here; only clocks and randomness.
+import { VALIDATE_TRAP } from "./wasmFrame.ts";
+
 export type LogEntry = {
   stream: "log" | "stderr";
   level?: string;
@@ -69,12 +71,30 @@ class Descriptor {}
 class TerminalInput {}
 class TerminalOutput {}
 
+const MAX_RANDOM_BYTES = 65536n;
+
 // `deadline` throws when the invocation's time is spent; it runs in the clock stubs because a verb that only
 // reads the clock costs host time the runner's tick cap does not count.
 export function createWasiStubs(
-  opts: { onLog?: (e: LogEntry) => void; deadline?: () => void; wanted?: () => boolean } = {},
+  opts: {
+    onLog?: (e: LogEntry) => void;
+    deadline?: () => void;
+    wanted?: () => boolean;
+    capture?: boolean; // keep the first VALIDATE_TRAP.captureBytes of stderr for captured() (H14)
+  } = {},
 ) {
   const tick = () => opts.deadline?.();
+  // A `for(;;) getRandomBytes(64 KiB)` loop spends host time the tick cap does not count, so each call ticks.
+  const randomBytes = (len: bigint) => {
+    tick();
+    if (len > MAX_RANDOM_BYTES) throw new RangeError("random request over 64 KiB");
+    // getRandomValues takes 64 KiB at most per call, which is the cap.
+    return crypto.getRandomValues(new Uint8Array(Number(len)));
+  };
+  const randomU64 = () => {
+    tick();
+    return crypto.getRandomValues(new BigUint64Array(1))[0] as bigint;
+  };
   let lines = 0;
   let pending = "";
   let pendingBytes = 0;
@@ -122,8 +142,16 @@ export function createWasiStubs(
     }
   };
   // One deadline check per write: a `for(;;) write()` loop spends host time the tick cap does not count.
+  let kept = new Uint8Array();
   const stderr = new OutputStream((bytes) => {
     tick();
+    if (opts.capture && kept.length < VALIDATE_TRAP.captureBytes) {
+      const room = bytes.subarray(0, VALIDATE_TRAP.captureBytes - kept.length);
+      const next = new Uint8Array(kept.length + room.length);
+      next.set(kept);
+      next.set(room, kept.length);
+      kept = next;
+    }
     // `wanted` is fixed for a call, so with no sink the line budget is unobservable and the bytes are dropped.
     if (lines >= MAX_LINES || opts.wanted?.() === false) return;
     feed(decoder.decode(bytes, { stream: true }));
@@ -185,10 +213,16 @@ export function createWasiStubs(
         emit(message, false, level);
       },
     },
+    // The runtime build forwards a verb's entropy here; it caps a call at 64 KiB and so does this.
+    "wasi:random/random": { getRandomBytes: randomBytes, getRandomU64: randomU64 },
+    "wasi:random/insecure": {
+      getInsecureRandomBytes: randomBytes,
+      getInsecureRandomU64: randomU64,
+    },
     "wasi:random/insecure-seed": {
       // A constant seed would make QuickJS hash seeds predictable and let a verb flood object-key hashes.
       insecureSeed: () => [...crypto.getRandomValues(new BigUint64Array(2))] as [bigint, bigint],
     },
   } satisfies Record<string, Record<string, unknown>>;
-  return { ...imports, end };
+  return { ...imports, end, captured: () => kept };
 }

@@ -239,7 +239,7 @@ describe("PUT response tag follows the policy just written", () => {
   });
 });
 
-// ADR 0017 section 4 and 5: the PUT tag is the tag of the merged members, the one a GET gives next.
+// ADR 0018 section 4 and 5: the PUT tag is the tag of the merged members, the one a GET gives next.
 describe("PUT response tag follows the merge", () => {
   it("the tag of a merging PUT is the GET tag of the merged members, and carries the next If-Match", async () => {
     const r = rig({ etagKey: KEY });

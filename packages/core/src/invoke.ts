@@ -27,8 +27,16 @@ import { bestHead, concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
-import type { InvokeResult, Principal, VerbHeader, VerbLog, VerbRecord } from "./types.ts";
+import type {
+  InvokeResult,
+  Principal,
+  VerbHeader,
+  VerbLog,
+  VerbLogEntry,
+  VerbRecord,
+} from "./types.ts";
 import { allHeaders } from "./verbList.ts";
+import { MAX_FUEL, MAX_MEMORY, MIN_MEMORY, replaced, WASM } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
@@ -45,9 +53,96 @@ const logSafe = (s: string): string =>
 export const MAX_INPUT = 12 * 1024 * 1024;
 // The runner's MAX_SOURCE_BYTES and its fixed QuickJS heap.
 export const MAX_SOURCE = 256 * 1024;
-export const HEAP = 24 * 1024 * 1024;
+
 export const DEFAULT_WALL_MS = 2000;
 export const MAX_WALL_MS = 30000;
+// ADR 0015 section 5: the default memory; in process one second of wall time buys at most 1e8 fuel, since the
+// driver cannot end a run at the deadline and the fuel must.
+const WASM_MEMORY = 32 * 1024 * 1024;
+const FUEL_PER_SECOND = 1e8;
+type WasmCtx = VerbsCtx & { wasm: NonNullable<VerbsCtx["wasm"]> };
+
+// What a component's frame is given and what discovery shows: one formula, so they cannot disagree. Nothing on the
+// request reaches it.
+export function wasmLimits(
+  ctx: WasmCtx,
+  stored: { maxComputeUnits?: unknown; maxMemoryBytes?: unknown; maxDurationSeconds?: unknown },
+) {
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  const wall = num(stored.maxDurationSeconds);
+  const ownMs = wall === undefined ? DEFAULT_WALL_MS : Math.min(wall * 1000, MAX_WALL_MS);
+  let fuel = Math.min(num(stored.maxComputeUnits) ?? MAX_FUEL, MAX_FUEL);
+  if (ctx.runner.preempts !== true) fuel = Math.min(fuel, (ownMs / 1000) * FUEL_PER_SECOND);
+  // A stored value can come from another writer: the header takes an integer in its range, so clamp to it.
+  const memoryBytes = Math.floor(
+    Math.max(
+      MIN_MEMORY,
+      Math.min(
+        num(stored.maxMemoryBytes) ?? WASM_MEMORY,
+        ctx.wasm.driver.maxMemoryBytes,
+        MAX_MEMORY,
+      ),
+    ),
+  );
+  return { maxComputeUnits: Math.max(1, Math.floor(fuel)), maxMemoryBytes: memoryBytes };
+}
+
+// ADR 0015 section 4 steps 2 to 4: the artifact under the component's own hash and the pin, else a rebuild that must
+// reproduce the record's artifact hash before anything is stored or run. A record at another pin is rebuilt and moved
+// to the current one (section 6), and the run uses the envelope's hash.
+async function artifactOf(
+  ctx: WasmCtx,
+  rec: VerbRecord,
+  until?: number,
+): Promise<{ art: Uint8Array; sha: string } | Response> {
+  const { driver, artifacts } = ctx.wasm;
+  const stale = rec.runnerPin !== driver.pin;
+  // A store served read-only has nothing to move the record with (ADR 0005). Its methods are called on the store, not
+  // detached, so a class-based store keeps its receiver.
+  if (stale && !ctx.verbsWritable)
+    return problem(
+      500,
+      "internal",
+      {},
+      { detail: "the verb was compiled for another runner and the verb store is read-only" },
+    );
+  const key = `${await sha256Hex(rec.code)}-${driver.pin}`;
+  let hit: Uint8Array | undefined;
+  try {
+    hit = stale ? undefined : await artifacts.get(key);
+  } catch {
+    return unavailable();
+  }
+  if (hit) return { art: hit, sha: rec.artifactSha256 as string };
+  try {
+    const out = await driver.compile(rec.code, {
+      recompile: true,
+      // A composed child's recompile is bounded by the tree's time left (ADR 0015 section 6).
+      ...(until === undefined ? {} : { deadlineMs: until - performance.now() }),
+    });
+    if (!out.ok) {
+      const c = out.error.code;
+      return c === "timeout" || c === "unavailable" ? unavailable() : problem(500, "internal");
+    }
+    if (!stale && out.value.artifactSha256 !== rec.artifactSha256) return problem(500, "internal");
+    // The artifact is a cache of the record's build, so a failed put still runs.
+    try {
+      await artifacts.put(key, out.value.artifact);
+    } catch {}
+    // Any failed write, a lost race included, is ignored and not retried: compiles are deterministic, so the run uses
+    // the envelope's hash and the record moves on a later call.
+    if (stale)
+      try {
+        await ctx.verbs.put?.(
+          replaced(rec, { artifactSha256: out.value.artifactSha256, runnerPin: driver.pin }),
+          rec.version,
+        );
+      } catch {}
+    return { art: out.value.artifact, sha: out.value.artifactSha256 };
+  } catch {
+    return problem(500, "internal");
+  }
+}
 // The draft's example policy (l.2001-2002): no script, no frames from elsewhere, no forms.
 const CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src http: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
@@ -249,21 +344,28 @@ async function runVerb(
   }
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   let view: View = { method: rec.declarations.kind === "function" ? "GET" : "POST", fields: null };
+  // A component needs the driver and the store; an HTTP component is not run (ADR 0015 section 4 step 1).
+  const wasm = rec.lang === WASM ? ctx.wasm : undefined;
+  if (rec.lang === WASM && (!wasm || isHttpVerb(rec))) return problem(501, "unsupported-feature");
   // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
   if (o.request && isHttpVerb(rec)) {
     const v = entryView(ctx, rec, o.request.method, o.request.headers);
     if (v instanceof Response) return v;
     view = v;
   }
-  const caps = rec.declarations.capabilities as { maxDurationSeconds?: unknown } | undefined;
+  const caps = rec.declarations.capabilities as Parameters<typeof wasmLimits>[1] | undefined;
   const wall = caps?.maxDurationSeconds;
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
   const input = await o.input();
   if (input === null) return problem(413, "payload-too-large");
-  const source = utf8(rec.code);
-  if (source === undefined) return problem(500, "internal");
+  const source = wasm ? "" : utf8(rec.code);
+  if (
+    source === undefined ||
+    (wasm && rec.runnerPin === wasm.driver.pin && typeof rec.artifactSha256 !== "string")
+  )
+    return problem(500, "internal");
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
   const deadlineMs = o.until === undefined ? own : Math.min(own, o.until - performance.now());
   if (deadlineMs <= 0) return problem(504, "timeout");
@@ -276,26 +378,47 @@ async function runVerb(
   const fr = httpFrame(ctx, rec, view, record);
   const objects = objectImport(ctx, rec, record, route.pattern, p);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
+  // A throwing log sink must not fail the verb.
+  const onLog = sink
+    ? {
+        onLog: (e: VerbLogEntry) => {
+          try {
+            sink(e, frame);
+          } catch {}
+        },
+      }
+    : {};
+  const compose = composeImport(ctx, rec, record, at, p, sink, objects.stop);
   try {
-    out = await ctx.runner.invoke(source, input, {
-      deadlineMs,
-      ...(fr.isHttp ? { http: true } : {}),
-      imports: {
-        compose: composeImport(ctx, rec, record, at, p, sink, objects.stop),
-        object: objects.imports,
-        ...fr.imports,
-      },
-      // A throwing log sink must not fail the verb.
-      ...(sink
-        ? {
-            onLog: (e) => {
-              try {
-                sink(e, frame);
-              } catch {}
-            },
-          }
-        : {}),
-    });
+    if (wasm) {
+      const built = await artifactOf({ ...ctx, wasm }, rec, o.until);
+      if (built instanceof Response) return built;
+      // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
+      const left = o.until === undefined ? own : Math.min(own, o.until - performance.now());
+      if (left <= 0) return problem(504, "timeout");
+      // Only the interfaces the record imports; a withheld one answers its refusal inside the import.
+      const listed = rec.declarations.imports;
+      const has = (n: string) => Array.isArray(listed) && listed.includes(`rest-act:plugin/${n}`);
+      const lim = wasmLimits({ ...ctx, wasm }, caps ?? {});
+      out = await wasm.driver.invoke(built.art, input, {
+        expectedSha256: built.sha,
+        fuel: lim.maxComputeUnits,
+        memoryBytes: lim.maxMemoryBytes,
+        deadlineMs: left,
+        imports: {
+          ...(has("compose") ? { compose } : {}),
+          ...(has("object") ? { object: objects.imports } : {}),
+        },
+        ...onLog,
+      });
+    } else {
+      out = await ctx.runner.invoke(source, input, {
+        deadlineMs,
+        ...(fr.isHttp ? { http: true } : {}),
+        imports: { compose, object: objects.imports, ...fr.imports },
+        ...onLog,
+      });
+    }
   } catch {
     out = { ok: false, error: { code: "host-error", message: "", minted: true } };
   }
@@ -303,7 +426,7 @@ async function runVerb(
   const e = out.ok
     ? undefined
     : (out.error as { code?: unknown; message?: unknown; minted?: unknown } | undefined);
-  // A failed read (ADR 0013 section 5) or an ended frame (ADR 0017 section 9) outranks every other outcome.
+  // A failed read (ADR 0013 section 5) or an ended frame (ADR 0018 section 9) outranks every other outcome.
   const lost = objects.lostAnswer();
   if (lost) return lost;
   // ADR 0011 section 4: a trap, a limit or a runner failure outranks a refused setter; otherwise the first refusal
@@ -324,15 +447,17 @@ async function runVerb(
     return problem(500, "invalid-verb-response", {}, { detail: fr.st.refused });
   }
   if (out.ok) {
+    // An HTTP verb commits only below 400, and a Response drops the buffer (H§http-commit).
+    const h = fr.isHttp ? fr.outcome(out.value.length) : undefined;
+    if (h instanceof Response) return h;
+    if (h !== undefined && h.status >= 400) return { rec, output: out.value, http: h };
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
     // A child past the tree's deadline commits nothing: its parent is already ended.
     if (objects.pending() && o.until !== undefined && performance.now() >= o.until)
       return problem(504, "timeout");
     const refusedCommit = await objects.commit();
     if (refusedCommit) return refusedCommit;
-    if (!fr.isHttp) return { rec, output: out.value };
-    const h = fr.outcome(out.value.length);
-    return h instanceof Response ? h : { rec, output: out.value, http: h };
+    return h === undefined ? { rec, output: out.value } : { rec, output: out.value, http: h };
   }
   const s =
     typeof e?.code === "string" && typeof e.message === "string"
@@ -354,7 +479,7 @@ const HARD = new Set([
   "internal",
 ]);
 
-const contentTypeOf = (rec: VerbRecord) =>
+export const contentTypeOf = (rec: VerbRecord) =>
   typeof rec.declarations.produces === "string"
     ? rec.declarations.produces
     : "application/octet-stream";
@@ -395,8 +520,25 @@ export async function invokeRoute(
   };
 }
 
+// The MCP facet's entry: the inner invoke path with no HTTP request, so every frame sees the synthetic one, and no
+// method check. A refusal carries the verb as it does on `serveVerb`.
+export async function facetInvoke(
+  ctx: VerbsCtx,
+  route: Route,
+  input: Uint8Array,
+  p: Principal,
+): Promise<Response | { rec: VerbRecord; output: Uint8Array; http?: HttpOutcome }> {
+  const d = await runVerb(ctx, route, p, {
+    input: () => Promise.resolve(input.length > MAX_INPUT ? null : input),
+  });
+  return d instanceof Response ? tagged(d, `:${route.name}`) : d;
+}
+
 // Every problem the core builds on a verb path names the verb, and the property on a property path (draft
 // l.1658-1660). A 2xx is the verb's own output, which may be problem+json and is never parsed.
+export const verbTag = (r: { name: string; prop?: string }) =>
+  r.prop === undefined ? `:${r.name}` : `:${r.name}/${r.prop}`;
+
 export async function tagged(res: Response, tag: string): Promise<Response> {
   if (res.ok || !res.headers.get("content-type")?.startsWith("application/problem+json"))
     return res;

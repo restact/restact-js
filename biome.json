@@ -1,7 +1,15 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.5/schema.json",
   "files": {
-    "includes": ["**", "!**/dist", "!**/gen", "!pnpm-lock.yaml", "!.claude", "!.superpowers"]
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/gen",
+      "!packages/runner/vendor/wasm-runner",
+      "!pnpm-lock.yaml",
+      "!.claude",
+      "!.superpowers"
+    ]
   },
   "formatter": {
     "indentStyle": "space",

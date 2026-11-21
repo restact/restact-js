@@ -56,7 +56,7 @@ const same = (a: Json | undefined, b: Json | undefined) =>
     ? a === b
     : jcs(a) === jcs(b);
 
-// `owner` in a shared acl matches no principal (ADR 0017 Q5): a value no `p.sub` can equal, never null, which the
+// `owner` in a shared acl matches no principal (ADR 0018 Q5): a value no `p.sub` can equal, never null, which the
 // anonymous principal's sub would match.
 const NOBODY = Symbol("no owner") as unknown as string; // typed as the matcher's owner; only compared with ===
 // The one record holding every shared declaration of a pattern (section 8).
@@ -80,6 +80,7 @@ const SAY = {
   forbidden: [403, "the object call is not permitted"],
   "forbidden-side-effect": [403, "a function may not write"],
   "unsupported-feature": [501, "object writes are not available here"],
+  "unsupported-consistency": [501, "conditional writes are not available here"],
   unauthorized: [401, "authentication is required to write"],
   "not-found": [404, "no such object"],
   "invalid-input": [422, "the value is malformed"],
@@ -113,7 +114,7 @@ export function objectImport(
     readLost = true;
     return refuse("unavailable");
   };
-  // A refusal by a property acl or by `final` ends the frame (ADR 0017 section 9): the buffer is dropped and every
+  // A refusal by a property acl or by `final` ends the frame (ADR 0018 section 9): the buffer is dropped and every
   // later write or composed call gets the same code, even if the verb caught the refusal.
   let ended: Code | undefined;
   const end = (code: Code) => {
@@ -123,7 +124,7 @@ export function objectImport(
     return refuse(code);
   };
   // No write and no composed call follows a read that failed, since the verb may be acting on what it could not
-  // read, nor an acl or `final` refusal, which ends the frame (ADR 0017 section 9).
+  // read, nor an acl or `final` refusal, which ends the frame (ADR 0018 section 9).
   const stop = () => {
     if (readLost) throw refuse("unavailable");
     if (ended) throw refuse(ended);
@@ -158,7 +159,7 @@ export function objectImport(
         if (o && !d.canRead) return undefined;
         const g = ctx.props.at(key).get(name);
         if (g?.scope === "shared") {
-          // No stored object, no shared read: a free path answers as an unreadable one (ADR 0017 section 8).
+          // No stored object, no shared read: a free path answers as an unreadable one (ADR 0018 section 8).
           if (!o) return undefined;
           // The record is read even for a caller the acl refuses: any sight of it pins the version the commit holds.
           const sk = sharedKey(g);
@@ -203,7 +204,7 @@ export function objectImport(
   ): Code => {
     // A removal carries no value and a free path holds nothing to remove.
     if (remove) return "not-found";
-    // The property's write acl with the caller as owner, as at a free path (ADR 0017 section 7 step 9).
+    // The property's write acl with the caller as owner, as at a free path (ADR 0018 section 7 step 9).
     if (aclRefuses) return "forbidden";
     if (cas && cas.expected !== undefined) return "precondition-failed";
     if (big) return "object-too-large";
@@ -258,7 +259,7 @@ export function objectImport(
       if (aclRefuses(d.owner)) throw !acc || d.canRead ? end("forbidden") : asFree();
       // A non-reader's `expected` is never compared, so a mismatch cannot reveal the stored value. Decided on this
       // access read, before the members are read at its version.
-      // The member's own read acl is the same rule (ADR 0017 section 7 step 10); an inherited value is never compared.
+      // The member's own read acl is the same rule (ADR 0018 section 7 step 10); an inherited value is never compared.
       const decl = cas && ctx.props.at(key).get(cas.name);
       if (cas && acc && (!d.canRead || (decl && !admits(decl.read, p, d.owner)))) {
         throw refuse("precondition-failed");
@@ -337,10 +338,16 @@ export function objectImport(
   };
 
   // Steps 1 to 5, shared by every write: nothing here reaches a store.
-  const gate = (at: string | undefined, name: unknown) => {
+  const gate = (at: string | undefined, name: unknown, conditional = false) => {
     if (denied) throw refuse("forbidden");
     if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
-    if (isHttpVerb(rec) || !ctx.writable) throw refuse("unsupported-feature");
+    if (!ctx.writable) throw refuse("unsupported-feature");
+    // An HTTP verb writes only its bound object, held until its status is known (H§http-commit); no setAtIf there.
+    if (isHttpVerb(rec)) {
+      if (conditional) throw refuse("unsupported-consistency");
+      // `pathOf` never returns "", so an unbound verb (bound "") and an invalid path both land here.
+      if (at !== bound) throw refuse("unsupported-feature");
+    }
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");
     return { at, name };
@@ -382,7 +389,7 @@ export function objectImport(
     value: unknown,
     cond?: { expected: unknown },
   ): MaybePromise<void> => {
-    const { at, name } = gate(at0, name0);
+    const { at, name } = gate(at0, name0, cond !== undefined);
     const g = sharedAt(at, name, !!cond);
     // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: answer object-too-large at
     // step 13, after authority.

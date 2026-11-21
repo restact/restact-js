@@ -15,7 +15,8 @@ for (const f of readdirSync(join(packages, "core/src")))
   if (f.endsWith(".ts") && f !== "bearer.ts") modules.push([`core/src/${f}`, "esModule"]);
 for (const f of readdirSync(join(packages, "runner/src")))
   if (f.endsWith(".ts")) modules.push([`runner/src/${f}`, "esModule"]);
-for (const f of readdirSync(join(packages, "runner/gen"))) {
+// Recursive: the wasm verbs' compiler and runner live in gen/wasm_compiler/ and gen/wasm_runner/.
+for (const f of readdirSync(join(packages, "runner/gen"), { recursive: true }) as string[]) {
   if (f.endsWith(".js")) modules.push([`runner/gen/${f}`, "esModule"]);
   if (f.endsWith(".wasm")) modules.push([`runner/gen/${f}`, "wasm"]);
 }

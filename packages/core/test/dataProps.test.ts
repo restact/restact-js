@@ -1,4 +1,4 @@
-// ADR 0017 sections 1, 2 and 10: construction, which declaration governs a name, discovery tokens.
+// ADR 0018 sections 1, 2 and 10: construction, which declaration governs a name, discovery tokens.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CoreOptions, ObjectStore } from "../src/index.ts";
@@ -24,7 +24,7 @@ const refuses = (bad: unknown, over: Partial<CoreOptions> = {}) =>
     JSON.stringify(bad),
   );
 
-describe("dataProperties: construction (ADR 0017 section 1)", () => {
+describe("dataProperties: construction (ADR 0018 section 1)", () => {
   it("a valid list constructs, and so does no list", () => {
     assert.doesNotThrow(() => build(undefined));
     assert.doesNotThrow(() => build([]));
@@ -199,7 +199,7 @@ async function governs(winner: string, loser: string, path: string) {
   }
 }
 
-describe("dataProperties: which declaration governs (ADR 0017 section 2)", () => {
+describe("dataProperties: which declaration governs (ADR 0018 section 2)", () => {
   it("the deepest level that declares the name governs: a/b over a, for a/b/c", async () => {
     await governs("a/b", "a", "/a/b/c");
   });
@@ -235,7 +235,7 @@ describe("dataProperties: which declaration governs (ADR 0017 section 2)", () =>
   });
 });
 
-describe("dataProperties: discovery (ADR 0017 section 10, Q6)", () => {
+describe("dataProperties: discovery (ADR 0018 section 10, Q6)", () => {
   const features = async (r: ReturnType<typeof rig>) =>
     ((await (await discovery(r, "alice")).json()) as { service: { features: string[] } }).service
       .features;

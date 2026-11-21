@@ -1,0 +1,228 @@
+import { contentTypeOf, facetInvoke, outputHeaders, tagged, verbTag } from "./invoke.ts";
+import { parseJson } from "./json.ts";
+import { type CallToolResult, httpVerbResult, toToolResult } from "./mcpResult.ts";
+import { notFound, readBytes, serveObject } from "./objects.ts";
+import { grammarRefusal, splitObjectPath } from "./path.ts";
+import { problem } from "./problem.ts";
+import type { Json, Principal } from "./types.ts";
+import { serveModules, type VerbsCtx, verbEntries } from "./verbs.ts";
+
+export type McpCtx = { verbs: VerbsCtx; maxRequestBytes: number; origin: string };
+
+const VERSIONS = ["2025-06-18", "2025-11-25", "2026-07-28"] as const;
+// The @restact/core package version, reported as serverInfo.version.
+const CORE_VERSION = "0.0.0";
+const NEWEST = "2026-07-28";
+
+// The requested revision when supported, else the newest (ADR 0017 section 3).
+export function negotiate(requested: unknown): string {
+  return VERSIONS.find((v) => v === requested) ?? NEWEST;
+}
+
+const obj = (properties: Record<string, unknown>, required?: string[]) => ({
+  type: "object",
+  properties,
+  ...(required ? { required } : {}),
+  additionalProperties: false,
+});
+
+export const TOOLS = [
+  {
+    name: "invoke_verb",
+    description:
+      "Invoke one REST:ACT verb by its concrete route, with an optional JSON object as input.",
+    inputSchema: obj({ route: { type: "string" }, input: { type: "object" } }, ["route"]),
+  },
+  {
+    name: "list_verbs",
+    description: "List the verbs the caller may invoke.",
+    inputSchema: obj({}),
+  },
+  {
+    name: "list_objects",
+    description: "List the objects the caller may read, optionally under a path prefix.",
+    inputSchema: obj({
+      prefix: { type: "string" },
+      pageSize: { type: "integer", minimum: 1 },
+      pageToken: { type: "string" },
+    }),
+  },
+  {
+    name: "get_object",
+    description: "Read one object by its path.",
+    inputSchema: obj({ path: { type: "string" } }, ["path"]),
+  },
+];
+
+// The arguments against the tool's inputSchema (ADR 0017 section 4): only its members, the required ones, their types.
+function schemaOk(schema: ReturnType<typeof obj>, args: Record<string, Json>): boolean {
+  const props = schema.properties as Record<string, { type: string; minimum?: number }>;
+  if (schema.required?.some((k) => !(k in args))) return false;
+  return Object.entries(args).every(([k, v]) => {
+    const t = Object.hasOwn(props, k) ? props[k] : undefined;
+    if (!t) return false;
+    if (t.type === "string") return typeof v === "string";
+    if (t.type === "object") return v !== null && typeof v === "object" && !Array.isArray(v);
+    return Number.isInteger(v) && (v as number) >= (t.minimum ?? 0);
+  });
+}
+
+// Percent-encode only what a URL path cannot carry; `:` and `/` stay, so the URL reads as the route does.
+const pathUri = (ctx: McpCtx, path: string) =>
+  `${ctx.origin}${ctx.verbs.base}/v1/${path
+    .replace(/^\//, "")
+    .replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@/]/gu, encodeURIComponent)}`;
+
+const refused = (res: Response, version: string) => toToolResult(res, version, "");
+const JSON_TYPE = { headers: { "content-type": "application/json" } };
+
+// Neither `route` nor `path` is decoded; the HTTP grammar's refusals apply in HTTP's order, before authentication.
+async function callTool(
+  ctx: McpCtx,
+  name: string,
+  args: Record<string, Json>,
+  version: string,
+  authenticate: () => Promise<Principal | Response>,
+): Promise<CallToolResult | undefined> {
+  const tool = TOOLS.find((t) => t.name === name);
+  if (!tool) return undefined;
+  if (!schemaOk(tool.inputSchema, args)) return refused(problem(400, "invalid-input"), version);
+  const v = ctx.verbs;
+  const raw = (args.route ?? args.path) as string | undefined;
+  const rest = raw === undefined ? "" : raw.startsWith("/") ? raw : `/${raw}`;
+  // `<base>/v1/` names no object: HTTP answers it after authentication, so the tool does too.
+  const none = raw !== undefined && rest === "/";
+  const r = raw === undefined || none ? undefined : splitObjectPath(rest, v.maxPathBytes);
+  const refusal = grammarRefusal(r ?? null);
+  if (refusal) return refused(refusal, version);
+  const p = await authenticate();
+  if (p instanceof Response) return refused(p, version);
+  if (name === "list_objects") return refused(problem(501, "unsupported-feature"), version);
+  if (name === "list_verbs") {
+    const verbs = await verbEntries(v, p);
+    if (verbs instanceof Response) return refused(verbs, version);
+    return toToolResult(new Response(JSON.stringify({ verbs }), JSON_TYPE), version, "");
+  }
+  if (name === "get_object") {
+    if (none) return refused(problem(404, "not-found"), version);
+    // The grammar also names a verb path; an object read runs no verb (draft), so it is refused.
+    if (r?.kind !== "object") return refused(problem(400, "invalid-input"), version);
+    const req = new Request(`${ctx.origin}${v.base}/v1/`);
+    const res =
+      r.path === "/modules" ? await serveModules(v, req, p) : await serveObject(v, req, p, r.path);
+    return toToolResult(res, version, pathUri(ctx, rest));
+  }
+  // invoke_verb (ADR 0017 section 5): a route that names no invocable verb is a 404, tagged as HTTP's refusal on
+  // a verb path is.
+  if (r?.kind !== "verb") return refused(problem(404, "not-found"), version);
+  if (r.prop !== undefined || r.extra) {
+    return refused(await tagged(notFound(v), verbTag(r)), version);
+  }
+  const input = new TextEncoder().encode(
+    args.input === undefined ? "" : JSON.stringify(args.input),
+  );
+  const d = await facetInvoke(v, r, input, p);
+  if (d instanceof Response) return refused(d, version);
+  // The type the HTTP answer carries: the verb's own, else its `produces` (H§http-content-type).
+  if (d.http) {
+    // Through outputHeaders so an illegal stored type reads as the HTTP answer's (octet-stream), not raw.
+    const http = {
+      ...d.http,
+      contentType: outputHeaders(d.http.contentType ?? contentTypeOf(d.rec))["content-type"],
+    };
+    return httpVerbResult(http, d.output, pathUri(ctx, rest));
+  }
+  const res = new Response(new Uint8Array(d.output), {
+    headers: outputHeaders(contentTypeOf(d.rec)),
+  });
+  return toToolResult(res, version, pathUri(ctx, rest));
+}
+
+const reply = (id: Json, body: Record<string, unknown>, status = 200) =>
+  new Response(JSON.stringify({ jsonrpc: "2.0", id, ...body }), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+const fail = (id: Json, code: number, message: string, status = 200) =>
+  reply(id, { error: { code, message } }, status);
+
+// Stateless JSON-RPC over POST (ADR 0017 section 2). Only tools/call authenticates.
+export async function serveMcp(
+  ctx: McpCtx,
+  request: Request,
+  authenticate: () => Promise<Principal | Response>,
+): Promise<Response> {
+  if (request.method !== "POST") return problem(405, "method-not-allowed", { allow: "POST" });
+  const header = request.headers.get("mcp-protocol-version");
+  if (header !== null && !VERSIONS.some((v) => v === header)) return problem(400, "invalid-input");
+  // Bounded before the caller is known, and refused before reading when the length is declared.
+  const len = request.headers.get("content-length");
+  if (len !== null && Number(len) > ctx.maxRequestBytes) return problem(413, "payload-too-large");
+  const bytes = await readBytes(request, ctx.maxRequestBytes);
+  if (!bytes) return problem(413, "payload-too-large");
+
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return fail(null, -32700, "Parse error", 400);
+  }
+  const parsed = parseJson(text); // refuses a repeated member name; own-property copy, so no __proto__ pollution
+  if (parsed === undefined) return fail(null, -32700, "Parse error", 400);
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return fail(null, -32600, "Invalid Request", 400);
+  }
+  const msg = parsed as Record<string, Json>;
+  if (msg.jsonrpc !== "2.0") return fail(null, -32600, "Invalid Request", 400);
+  // A notification (a response carries an id and is refused below).
+  if (!("id" in msg)) return new Response(null, { status: 202 });
+  const { id, method } = msg;
+  if (typeof method !== "string" || (typeof id !== "string" && typeof id !== "number")) {
+    return fail(null, -32600, "Invalid Request", 400);
+  }
+  const p = msg.params;
+  const params: Record<string, Json> =
+    p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, Json>) : {};
+  switch (method) {
+    case "initialize":
+      return reply(id, {
+        result: {
+          protocolVersion: negotiate(params.protocolVersion),
+          capabilities: { tools: {} },
+          serverInfo: { name: "restact-js", version: CORE_VERSION },
+        },
+      });
+    case "ping":
+      return reply(id, { result: {} });
+    case "tools/list":
+      return reply(id, { result: { tools: TOOLS } });
+    case "tools/call": {
+      // 2026-07-28 may carry its revision per request, with no initialize before it.
+      const meta = params._meta as Record<string, Json> | undefined;
+      const asked = meta?.["io.modelcontextprotocol/protocolVersion"];
+      if (asked !== undefined && !VERSIONS.some((v) => v === asked)) {
+        return fail(id, -32602, "Unsupported protocol version");
+      }
+      const version = (asked ?? header ?? "2025-06-18") as string;
+      const args = params.arguments ?? {};
+      if (
+        typeof params.name !== "string" ||
+        args === null ||
+        typeof args !== "object" ||
+        Array.isArray(args)
+      ) {
+        return fail(id, -32602, "Invalid params");
+      }
+      const out = await callTool(
+        ctx,
+        params.name,
+        args as Record<string, Json>,
+        version,
+        authenticate,
+      );
+      return out ? reply(id, { result: out }) : fail(id, -32602, "Unknown tool");
+    }
+    default:
+      return fail(id, -32601, "Method not found");
+  }
+}

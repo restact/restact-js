@@ -12,6 +12,7 @@ const TITLES: Record<string, string> = {
   "object-too-large": "Object too large",
   "payload-too-large": "Payload too large",
   "unsupported-feature": "Unsupported feature",
+  "unsupported-consistency": "Unsupported consistency",
   "unsupported-language": "Unsupported language",
 };
 

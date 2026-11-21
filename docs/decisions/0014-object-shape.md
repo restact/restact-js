@@ -2,7 +2,7 @@
 
 Status: Accepted, 2026-11-15, for #129. Rulings under "Rulings" (Nathan, 2026-11-15).
 
-Amended by ADR 0017 section 6 (2026-11-20): `properties` lists the names a `getAt` returns.
+Amended by ADR 0018 section 6 (2026-11-20): `properties` lists the names a `getAt` returns.
 
 ## Context
 

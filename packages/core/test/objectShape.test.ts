@@ -114,7 +114,7 @@ describe("properties (section 1)", () => {
   });
 });
 
-describe("properties equals the names getAt returns (ADR 0017 section 6)", () => {
+describe("properties equals the names getAt returns (ADR 0018 section 6)", () => {
   const decls = [
     { pattern: "pets", name: "secret", acl: { read: ["sub:alice"] } },
     { pattern: "pets", name: "color", inherit: true },

@@ -102,7 +102,7 @@ export function parseWritten(p: unknown): ObjectPolicy | undefined {
   return policy;
 }
 
-// A declared property's ACL (ADR 0017 section 3): `readers:` and `prop:` are refused as in a written policy.
+// A declared property's ACL (ADR 0018 section 3): `readers:` and `prop:` are refused as in a written policy.
 export function parseAcl(acl: unknown): { read: Matcher[]; write: Matcher[] } | undefined {
   const src = acl === undefined ? {} : acl;
   if (!isPlain(src) || Object.keys(src).some((k) => k !== "read" && k !== "write"))

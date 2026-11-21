@@ -1,6 +1,7 @@
 # 0008. Conformance in CI
 
-Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33), and for the pinned nightly asset (#59), and 2026-11-15 for the skip count (#99), below.
+Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33) and the pinned nightly
+asset (#59), 2026-11-15 for the skip count (#99), and 2026-11-19 for the real fixtures in local mode (#27), below.
 
 ## Context
 
@@ -123,11 +124,10 @@ Amendment line, 2026-11-12 (#59): the job runs the pinned nightly asset of stack
 holds the token and runs `gh release download`, `sha256sum -c` and `tar`, then uploads the extracted directory.
 `conformance` downloads it, restores the execute bit and runs `pnpm conformance` with `RESTACT_CONFORMANCE_BIN` and
 `RESTACT_CONFORMANCE_FIXTURES`, the real wasm files and `counter.js` of the asset. `RESTACTD_DIR` stays for a
-developer with a built checkout, with the placeholders in that mode only; the harness requires exactly one mode and
-exits 2 otherwise. The token isolation ruling above stands. `RESTACTD_DIR` mode and the placeholders stay (Nathan,
-2026-11-12); #27 deletes the placeholders ([comment](https://github.com/stackumi/restact-js/issues/27)).
+developer with a built checkout; the harness requires exactly one binary and exits 2 otherwise. The token isolation
+ruling above stands.
 `RESTACTD_REF` is gone from the workflow. The sections "The CI job" and "Threat model" below are the record of the
-retired cargo job, not of the local mode or the asset job; "The stopgap binary" still describes the local mode.
+retired cargo job, not of the local mode or the asset job; "The stopgap binary" describes the local mode.
 The asset job's threat model: the job that holds the token runs the runner image's `gh`, `sha256sum` and `tar`, then
 `actions/upload-artifact`; the bytes are restactd's own build, pinned by sha256.
 
@@ -136,17 +136,23 @@ Amendment line, 2026-11-14 (#74, #70): the asset job pins release `nightly-20261
 `76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593`, in the workflow `env`.
 
 Amendment line, 2026-11-15 (#99): the judge also fails a run whose SKIP count differs from `EXPECTED_SKIPS`
-(`expected.ts`, 53 at the pin), beside the pass-count rule; a pin bump updates it with `EXPECTED_PASSES`. Test 18b
+(`expected.ts`, 50 at the pin), beside the pass-count rule; a pin bump updates it with `EXPECTED_PASSES`. Test 18b
 covers it.
+
+Amendment line, 2026-11-19 (#27): the core deploys wasm, so the placeholders are gone (Nathan, ADR 0015).
+`RESTACTD_DIR` takes the checkout's binary only, and `RESTACT_CONFORMANCE_FIXTURES` is required in both modes: all
+four fixtures come from the asset's `share/restact-conformance/fixtures`, and a missing one stops the harness with
+exit 2. The pinned run is 75 PASS, 17 FAIL, 2 WARN and 50 SKIP, 144 lines.
 
 ### The stopgap binary
 
-- The pin is restactd `3f510bdec90d492510d00cf65883f347bcf1fe78`, main on 2026-11-12, held once as `RESTACTD_REF`
-  in the workflow `env` of `.github/workflows/ci.yml`. At that commit the binary sends a function's
-  input in `?input=`, where older commits sent it as `GET` content, which the core refuses as §taxonomy allows,
-  and it expects `504` for a verb's timeout (restactd#1149). A bump is a PR that changes `RESTACTD_REF` and, in
-  the same PR, the expected-red list, `EXPECTED_PASSES` and `EXPECTED_SKIPS` as the run reports them. It is bumped
-  by hand when a restactd fix the list waits on lands; nothing bumps it automatically.
+- The local mode runs the debug binary of a restactd checkout at `fe29baba772393466d911e53d0b3fff8f3c8e8e5`, the
+  commit the pinned nightly asset was built from. At that commit the binary sends a function's input in `?input=`,
+  where older commits sent it as `GET` content, which the core refuses as §taxonomy allows, and it expects `504` for
+  a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin: a bump of
+  `RESTACT_CONFORMANCE_TAG` in `ci.yml` changes it, and in the same PR the expected-red list, `EXPECTED_PASSES` and
+  `EXPECTED_SKIPS` as the run reports them. It is bumped by hand when a restactd fix the list waits on lands;
+  nothing bumps it automatically.
 - The crate is `restact-conformance` (`conformance/`), which declares no features, built with
   `cargo build --locked -p restact-conformance` in the debug profile, as restactd's `scripts/conformance-test.sh`
   builds it. `--locked` holds every crate to restactd's `Cargo.lock` at the pin.
@@ -162,14 +168,9 @@ covers it.
   nothing from npm or cargo. `conformance` needs it, never names the secret, and downloads the artifact into
   `restactd/` before the rustup install and the cargo build.
 - The fixtures. A cargo checkout has no `share/restact-conformance/fixtures/`, and building the wasm fixtures needs
-  `cargo-component` and three guest builds. While the core answers every `application/wasm` upload `501` (#27) it
-  never reads the bytes, so the harness writes the three wasm fixtures as 8-byte placeholders (`\0asm` followed by
-  `0d 00 01 00`, a component preamble) into a temporary directory and points `RESTACT_FIX_DEMO`, `RESTACT_FIX_WC`
-  and `RESTACT_FIX_NET` at them. A placeholder cannot turn a check green, because the upload is refused before the
-  core looks at it. `RESTACT_FIX_COUNTER` is the checkout's `site/examples/counter.js`, the source the release
-  ships. This departs from "set to the release's wasm files" above for as long as the stopgap lasts (Nathan,
-  2026-11-12). The real fixtures come from stackumi/restactd#1445, a private nightly prerelease (shipped as
-  `nightly-20261112` on 2026-11-12), which #27 waits on.
+  `cargo-component` and three guest builds, so the local mode takes `demo.wasm`, `word_count.wasm`, `netizen.wasm` and
+  `counter.js` from the pinned nightly asset (stackumi/restactd#1445) through `RESTACT_CONFORMANCE_FIXTURES`; the
+  README gives the download, sha256 check and extraction. The harness writes no fixture of its own.
 - Cold build, measured: 7.1 s wall and 14.1 s CPU for 46 crates, with an empty `CARGO_HOME` and target directory,
   on an Apple-silicon laptop. Estimated on the 2-vCPU `ubuntu-latest` runner a private repository gets: 30 to 60 s
   to compile, 20 to 40 s for `rustup toolchain install` and about 10 s for the shallow checkout, so 1 to 2 minutes.
@@ -194,10 +195,9 @@ dependency of the core alone.
 
 The run, in order:
 
-1. Input: `RESTACTD_DIR`, the absolute path of a restactd checkout at `RESTACTD_REF` with the debug binary built.
-   A relative path, a missing binary or a missing `counter.js` stops the harness before the server starts. When
-   the release replaces the stopgap, this input becomes `RESTACT_CONFORMANCE_BIN`, the fixtures come from the
-   release layout, and the placeholder code is deleted.
+1. Input: the binary, `RESTACTD_DIR` (the absolute path of a restactd checkout with the debug binary built) or
+   `RESTACT_CONFORMANCE_BIN`, and `RESTACT_CONFORMANCE_FIXTURES`, the absolute path of the asset's fixtures directory.
+   A relative path, a missing binary or a missing fixture stops the harness before the server starts.
 2. The server: `createPool()` with its defaults (`maxWorkers` 9 holds one 8-deep tree), `memoryStore()`, and
    `bearerProvider` with a 32-byte secret from `crypto.getRandomValues`, issuer `restact-conformance`, audience
    `restact-js` and `algorithms: ["HS256"]`. `createCore` gets `basePath: "/restact"` and the default `hosts`, and
@@ -236,10 +236,10 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (64 at the pin). Fewer means a passing
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (75 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
-   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (53 at the pin). A check that starts or
+   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (50 at the pin). A check that starts or
      stops being skipped, such as a feature newly advertised or a fixture gone, moves the count, so it moves with the
      list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
@@ -247,33 +247,29 @@ The run, in order:
 
 WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting is a regression too.
 
-### Expected reds as of 2026-11-12
+### Expected reds as of 2026-11-19
 
-ADR 0008's list changes this way. `CORE/LIM-04` and `OPT/COMP-04` pass and leave it: restactd#1149 changed what
-the binary expects to the `504` the core already answers, the pin holds that change, and the runner wasm (#17)
-plays no part. stackumi/restact#97 and #98 were
-closed by stackumi/restact#104 and name no check: the ports leave out `fuel`, and the shared budget is
-`OPT/COMP-04`. The wasm group is now named check by check. Each entry below is FAIL unless it says WARN.
+The list is the reds of the run against nightly-20261114 with the asset's fixtures: 19 entries, 17 FAIL and 2 WARN.
+Each entry in `expected.ts` names the issue that clears it. Each entry below is FAIL unless it says WARN.
 
-- Until #27, because each uploads a wasm fixture and gets `501`: `CORE/METH-05`, `CORE/RES-05`, `OPT/CAP-01`,
-  `OPT/LIM-03`, `OPT/REQUIRES-01`, `OPT/VERB-DESCRIPTION`, `AUTHZ/OWNER-01`, `AUTHZ/REDEPLOY-NONGRANTEE-403`,
-  `AUTHZ/OWNER-FIXED-VERB`, `AUTHZ/OWNER-CLIENT-SUBJECT`, `DISCOVERY/FILTERED`, `DISCOVERY/EXEC-ONLY` and
-  `DISCOVERY/HIDDEN-INVOKE-403`.
-- Until #27, because they call `conf:secret`, which `AUTHZ/OWNER-01` deploys as wasm: `AUTHZ/ANON-401` and
-  `AUTHZ/OTHER-403`.
-- Until #27 and then stackumi/restactd#1446: `OPT/COND-02` and `OPT/HOOKNAME-01`.
+- Until stackumi/restactd#1745: `CORE/RES-05` and `OPT/REQUIRES-01`. Each redeploys an existing route and wants
+  `201`; the core answers `200` for a replacement, and the draft names no status.
+- Until stackumi/restactd#1746: `OPT/LIM-03`. The binary's client hits `Broken pipe` writing the oversize upload and
+  does not read the `413` the core already sent.
+- Until #181 (the pin bump past stackumi/restactd#1446): `OPT/COND-02`, `OPT/HOOKNAME-01`, `OPT/CODE-01`,
+  `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`, `OPT/TYPED-03`, `OPT/DATAPLANE-04`, `DISCOVERY/VARY`, and four
+  that re-save a policy and want `204` where the core answers `200` with the policy, as `OPT/POL-02` does:
+  `AUTHZ/OWNER-FIXED-VERB`, `DISCOVERY/FILTERED`, `DISCOVERY/EXEC-ONLY` and `DISCOVERY/HIDDEN-INVOKE-403`.
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
-- Until stackumi/restactd#1446: `OPT/CODE-01`, `OPT/COND-01`, `OPT/POL-02`, `AUTHZ/READERS-COMPOSE`,
-  `OPT/TYPED-03`, `OPT/DATAPLANE-04` and `DISCOVERY/VARY`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
   (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
   first.
-- WARN: `REC/IDEM-01` (stackumi/restactd#1446), since the core does not honour `Idempotency-Key`, which §taxonomy
-  leaves to the server.
+- WARN: `REC/IDEM-01` (#181, past stackumi/restactd#1446), since the core does not honour `Idempotency-Key`, which
+  §taxonomy leaves to the server.
 
-That is 27 entries, 25 FAIL and 2 WARN: the reds of the 2026-11-12 run, less `AUTHZ/NONREADER-PRECONDITION` (#58)
-and `OPT/ETAG-POLICY-01` (#48), which now pass. Each entry in `expected.ts` names the issue that clears it,
-by number once filed.
+The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-01`, `OPT/VERB-DESCRIPTION`,
+`AUTHZ/OWNER-01`, `AUTHZ/REDEPLOY-NONGRANTEE-403`, `AUTHZ/OWNER-CLIENT-SUBJECT`, `AUTHZ/ANON-401` and
+`AUTHZ/OTHER-403`.
 
 ### Findings
 
@@ -332,7 +328,7 @@ answer and the checks wait on restactd rather than the core copying the referenc
   unless the token is also stored as a Dependabot secret. It is stored as both (Nathan, 2026-11-12); it reaches
   only the `restactd-source` job.
 - Locally, a developer builds the binary in a restactd checkout at `RESTACTD_REF` and runs
-  `RESTACTD_DIR=/abs/path/to/restactd pnpm conformance`.
+  `RESTACTD_DIR=/abs/path/to/restactd RESTACT_CONFORMANCE_FIXTURES=<asset fixtures dir> pnpm conformance`.
 
 ### Threat model
 
@@ -373,18 +369,16 @@ answer and the checks wait on restactd rather than the core copying the referenc
 ### Consequences
 
 - The job runs before restactd#485, at the price of a Rust toolchain and a private checkout on every run.
-- The wasm checks fail on a placeholder until #27. #27 must bring real fixtures, the release's or built ones,
-  before they can pass.
 - Most of the list waits on restactd, not on this repository, and a bump of the nightly pin is how it shrinks.
 
 Revisit when, besides the list above:
 
 - stackumi/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
-  job to the nightly asset on 2026-11-12; #27 deletes the placeholders when `RESTACTD_DIR` mode no longer needs them.
-- stackumi/restactd#1446 is fixed: bump the nightly pin and drop its entries.
+  job to the nightly asset on 2026-11-12.
+- stackumi/restactd#1446 is fixed: #181 bumps the nightly pin and drops its entries.
 - The binary prints JSON: parse it instead of the table.
 - `CORE/LIM-02` leaves the WARN list when #17 closes.
-- The pinned nightly is deleted after 90 days: bump it before 2027-02-10, tracked by #70.
+- The pinned nightly is deleted 90 days after its release: bump it before then; #181 is the next bump.
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
   end that hand-off; it stops when this repository stays private or the asset is public.
@@ -421,9 +415,8 @@ Tokens and environment:
     hour out.
 12. The binary's environment holds exactly the variables of step 5, even when the parent's has
     `RESTACT_CONFORMANCE_ONLY`, `RESTACT_CONFORMANCE_NORMALIZED_PATHS` or another `RESTACT_` variable set.
-13. A relative `RESTACTD_DIR`, or a checkout without the binary or `counter.js`, stops the harness with a message
-    before the server starts.
-14. Each placeholder exists and begins with `\0asm`.
+13. A relative `RESTACTD_DIR`, or a checkout without the binary, stops the harness with a message before the server
+    starts.
 
 Server and ports, on the real pool:
 
@@ -448,8 +441,9 @@ Pass count and `main.ts`, run against a stand-in binary (a shell script at the p
 CI mode (the nightly asset, #59):
 
 20. `RESTACT_CONFORMANCE_BIN` and `RESTACT_CONFORMANCE_FIXTURES` resolve to the binary and the four real fixtures.
-21. `RESTACTD_DIR` mode keeps the checkout's binary and `counter.js` and returns no real fixtures.
-22. No mode, `RESTACTD_DIR` with either CI variable, and one CI variable alone are each a configuration error.
+21. `RESTACTD_DIR` with `RESTACT_CONFORMANCE_FIXTURES` returns the checkout's binary and the four real fixtures.
+22. No mode, both binaries, a binary without `RESTACT_CONFORMANCE_FIXTURES` (a checkout alone included), and a relative
+    or incomplete fixtures directory in local mode are each a configuration error.
 23. CI mode rejects a relative path, a missing binary, and each of the four fixtures missing in turn.
 24. `main.ts` in CI mode gives the binary the real fixture paths.
 25. `main.ts` with no mode exits 2 naming both modes.

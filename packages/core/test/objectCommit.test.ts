@@ -138,7 +138,7 @@ describe("the commit decides again on a fresh read (section 7)", () => {
     assert.deepEqual(await members(r), { n: 1 });
   });
 
-  it("a final property another invocation set during the verb fails the commit 409 property-final (ADR 0017 section 9)", async () => {
+  it("a final property another invocation set during the verb fails the commit 409 property-final (ADR 0018 section 9)", async () => {
     const r = objectRig({ dataProperties: [{ pattern: "a/b", name: "id", final: true }] });
     await seed(r.inner, "/a/b", { owner: "alice", members: { n: 1 } });
     r.use(async (o) => {
@@ -464,7 +464,7 @@ function writes(name: string, mk: () => Pool | Runner, spin: string, pool: boole
       assert.deepEqual(await members(r, "/x/shown"), { n: 1 });
     });
 
-    // ADR 0017 section 9: a refusal under a property acl or `final` ends the frame although the guest catches it.
+    // ADR 0018 section 9: a refusal under a property acl or `final` ends the frame although the guest catches it.
     for (const [what, decl, setup, src, status, code] of [
       [
         "an acl",
@@ -560,7 +560,7 @@ describe("object writes on the Node pool", () => {
   after(() => p.close());
   writes("the pool", () => p, "while (true) {}", true);
 
-  it("two concurrent first writes of a final member: one wins, the other is 409 property-final (ADR 0017 section 9)", async () => {
+  it("two concurrent first writes of a final member: one wins, the other is 409 property-final (ADR 0018 section 9)", async () => {
     // Whether the loser fails at its call or at its commit, the outcome is the same; the delay makes the commit race likely.
     const r = rig({
       runner: p as never,
@@ -645,7 +645,7 @@ describe("object writes in process", () => {
   });
 });
 
-// ADR 0017 section 8, Q8: a shared record commits only at the version the frame first saw.
+// ADR 0018 section 8, Q8: a shared record commits only at the version the frame first saw.
 describe("a shared record that moved since the frame first saw it is 409 conflict (Q8)", () => {
   const KEY = "/@shared/a/b";
   const decl = [{ pattern: "a/b", name: "count", scope: "shared", acl: { write: ["public"] } }];

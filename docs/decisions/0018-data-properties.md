@@ -1,4 +1,4 @@
-# 0017. Declared data properties
+# 0018. Declared data properties
 
 Status: Accepted, 2026-11-19, for #131. Implemented in P1 to P5, 2026-11-20.
 Rulings on Q1 to Q9 under "Rulings" (Nathan, 2026-11-19). It amends ADR 0005 (`PUT` semantics, core-owned store

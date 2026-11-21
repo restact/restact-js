@@ -1,4 +1,4 @@
-// ADR 0017 section 4: data-plane GET with declared properties, and the DELETE preconditions that share its tag.
+// ADR 0018 section 4: data-plane GET with declared properties, and the DELETE preconditions that share its tag.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
@@ -372,7 +372,7 @@ describe("walk shape (section 4 step 3)", () => {
   });
 });
 
-// ADR 0017 section 5 (P2). `put` is a plain PUT; `stored` reads the members back past the spy.
+// ADR 0018 section 5 (P2). `put` is a plain PUT; `stored` reads the members back past the spy.
 const put = (r: Rig, path: string, as: string | null, body: unknown, headers = {}) =>
   r.call("PUT", path, { as, body, headers });
 const stored = async (r: Rig, path = "/pets/fido") => (await r.inner.getObject(path))?.members;

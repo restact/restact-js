@@ -1,7 +1,6 @@
 // The conformance harness (ADR 0008, "The harness"): serves the core through @restact/hono, mints the binary's tokens,
 // builds its environment, and judges its table. Under test/, so `node:` imports are allowed here.
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { Hono } from "hono";
 import { bearerProvider } from "../../../core/src/bearer.ts";
@@ -222,67 +221,50 @@ export const binaryEnv = (a: {
   RESTACT_FIX_COUNTER: a.fixtures.counter,
 });
 
-// Throws with a message on a relative dir, or a missing binary or counter.js.
-export const checkInputs = (dir: string): { bin: string; counter: string } => {
+// Throws with a message on a relative dir or a missing binary.
+export const checkInputs = (dir: string): { bin: string } => {
   if (!isAbsolute(dir)) throw new Error(`RESTACTD_DIR must be an absolute path, got "${dir}"`);
   const bin = join(dir, "target/debug/restact-conformance");
-  const counter = join(dir, "site/examples/counter.js");
-  for (const p of [bin, counter]) {
-    if (!existsSync(p))
-      throw new Error(`RESTACTD_DIR: ${p} does not exist (build restact-conformance first)`);
-  }
-  return { bin, counter };
+  if (!existsSync(bin))
+    throw new Error(`RESTACTD_DIR: ${bin} does not exist (build restact-conformance first)`);
+  return { bin };
 };
 
-export type Inputs = { bin: string; counter?: string; fixtures?: Fixtures };
+export type Inputs = { bin: string; fixtures: Fixtures };
 
-// Exactly one mode: CI (the released binary and its fixtures directory) or a local restactd checkout. Throws with a
-// message otherwise; only the checkout mode lacks real wasm fixtures, so it returns `counter` and no `fixtures`.
+// One binary, a restactd checkout's (RESTACTD_DIR) or the released one (RESTACT_CONFORMANCE_BIN), and in both cases the
+// asset's fixtures directory: the binary's checks need real wasm. Throws with a message otherwise.
 export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
   const dir = env.RESTACTD_DIR;
-  const bin = env.RESTACT_CONFORMANCE_BIN;
   const fx = env.RESTACT_CONFORMANCE_FIXTURES;
-  if (dir && (bin || fx)) {
+  if (dir && env.RESTACT_CONFORMANCE_BIN) {
+    throw new Error("set exactly one of RESTACTD_DIR or RESTACT_CONFORMANCE_BIN, not both");
+  }
+  if (!dir && !env.RESTACT_CONFORMANCE_BIN && !fx) {
     throw new Error(
-      "set exactly one of RESTACTD_DIR or RESTACT_CONFORMANCE_BIN with RESTACT_CONFORMANCE_FIXTURES, not both",
+      "set RESTACTD_DIR (a built restactd checkout) or RESTACT_CONFORMANCE_BIN, with RESTACT_CONFORMANCE_FIXTURES (absolute paths)",
     );
   }
-  if (dir) return checkInputs(dir);
-  if (!bin && !fx) {
-    throw new Error(
-      "set RESTACTD_DIR (a built restactd checkout) or RESTACT_CONFORMANCE_BIN with RESTACT_CONFORMANCE_FIXTURES (absolute paths)",
-    );
-  }
+  const bin = dir ? checkInputs(dir).bin : env.RESTACT_CONFORMANCE_BIN;
+  if (!bin) throw new Error("RESTACT_CONFORMANCE_BIN must be set (or RESTACTD_DIR)");
+  if (!fx) throw new Error("RESTACT_CONFORMANCE_FIXTURES must be set with the binary");
   for (const [name, v] of [
     ["RESTACT_CONFORMANCE_BIN", bin],
     ["RESTACT_CONFORMANCE_FIXTURES", fx],
   ] as const) {
-    if (!v) throw new Error(`${name} must be set together with the other CI-mode variable`);
     if (!isAbsolute(v)) throw new Error(`${name} must be an absolute path, got "${v}"`);
   }
-  const f = (n: string) => join(fx as string, n);
+  const f = (n: string) => join(fx, n);
   const fixtures = {
     demo: f("demo.wasm"),
     wc: f("word_count.wasm"),
     net: f("netizen.wasm"),
     counter: f("counter.js"),
   };
-  for (const p of [bin as string, ...Object.values(fixtures)]) {
+  for (const p of [bin, ...Object.values(fixtures)]) {
     if (!existsSync(p)) throw new Error(`${p} does not exist`);
   }
-  return { bin: bin as string, fixtures };
-};
-
-// Component preamble only: the core answers every wasm upload 501 without reading it (#27), so no placeholder can pass.
-export const writePlaceholders = async (dir: string): Promise<Omit<Fixtures, "counter">> => {
-  await mkdir(dir, { recursive: true });
-  const preamble = Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00);
-  const one = async (name: string) => {
-    const p = join(dir, name);
-    await writeFile(p, preamble);
-    return p;
-  };
-  return { demo: await one("demo.wasm"), wc: await one("wc.wasm"), net: await one("net.wasm") };
+  return { bin, fixtures };
 };
 
 // Pool, memoryStore, bearerProvider on 127.0.0.1:0 under /restact.
@@ -294,6 +276,9 @@ export const startServer = async (): Promise<Server> => {
     basePath: BASE,
     runner: pool,
     etagKey: "k".repeat(32),
+    // ADR 0017: the pinned binary's MCP checks run only with verb-http-handler, which this harness does not
+    // enable (#191).
+    mcp: true,
     objects,
     verbs,
     artifacts,

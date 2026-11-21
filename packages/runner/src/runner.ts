@@ -21,6 +21,7 @@ import {
   type RunnerSource,
 } from "./load.ts";
 import type { LogEntry } from "./stubs.ts";
+import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
 
 export type RunnerError = { code: string; message: string; minted: boolean };
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: RunnerError };
@@ -74,6 +75,7 @@ export type Runner = {
   readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly asyncImports: false; // imports must return synchronously; the pool's may be async
   readonly preempts: false; // a running invocation is not ended at the deadline in process (ADR 0010 section 7)
+  readonly wasmVerbs: WasmVerbs;
   close(): Promise<void>;
 };
 
@@ -112,6 +114,8 @@ const RESULT_TYPED = new Set([
   "object.setAtIf",
   "object.remove",
   "object.removeAt",
+  "object.setBytes",
+  "object.setBytesAt",
   "request.header",
   "response.setContentType",
   "response.setHeader",
@@ -165,9 +169,15 @@ class Call {
   handed = new Set<string>(); // each (code, message) pair handed to the guest this call
   private imports: Record<string, Record<string, unknown> | undefined>;
   private deadlineAt: number;
-  constructor(imports: Record<string, Record<string, unknown> | undefined>, deadlineAt: number) {
+  private attested: ReadonlySet<string>; // codes the runner build mints itself; a verb's forgery of one is not
+  constructor(
+    imports: Record<string, Record<string, unknown> | undefined>,
+    deadlineAt: number,
+    attested: ReadonlySet<string> = RUNNER_CODES,
+  ) {
     this.imports = imports;
     this.deadlineAt = deadlineAt;
+    this.attested = attested;
   }
 
   check() {
@@ -246,7 +256,7 @@ class Call {
     if (p && typeof p.code === "string") {
       // Minted only when this exact pair was handed to the guest; a made-up message is the verb's own.
       const handed = this.handed.has(JSON.stringify([p.code, p.message]));
-      return { code: p.code, message: p.message, minted: handed || RUNNER_CODES.has(p.code) };
+      return { code: p.code, message: p.message, minted: handed || this.attested.has(p.code) };
     }
     if (e instanceof WebAssembly.RuntimeError) {
       return { code: "trap", message: e.message, minted: true };
@@ -256,18 +266,34 @@ class Call {
 }
 
 type Slot = { call?: Call };
-type Spare = { inst: Awaited<ReturnType<RunnerComponent["instantiate"]>>; slot: Slot };
+export type Spare = { inst: Awaited<ReturnType<RunnerComponent["instantiate"]>>; slot: Slot };
 
 export const failed = (code: string, message: string): { ok: false; error: RunnerError } => ({
   ok: false,
   error: { code, message, minted: true },
 });
 
+// What a framing throw means to the caller; shared by the js and wasm paths.
+export const frameFailure = (e: unknown) =>
+  e instanceof PayloadTooLargeError
+    ? failed("payload-too-large", e.message)
+    : failed("host-error", "the request could not be framed");
+
 const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error;
+
+// Not exported from the package entries: only the pool's worker can raise the in-process component cap, which a
+// caller's thread cannot preempt. A string key in the options would be reachable by any embedder.
+export const poolCap = Symbol("poolCap");
 
 export function createRunner(
   opts: { wasm?: RunnerSource; onLog?: (e: LogEntry) => void } = {},
 ): Runner {
+  const seam = (opts as { [poolCap]?: { component?: unknown; memory?: unknown } })[poolCap];
+  // The memory ceiling is its own field, never inferred from the component cap.
+  const field = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+  const cap = field(seam?.component);
+  const ceiling = field(seam?.memory);
   let component: Promise<RunnerComponent> | undefined;
   let closed = false;
   let permanent: unknown; // the cached integrity failure: invokeSync reports it instead of waiting
@@ -348,8 +374,9 @@ export function createRunner(
     imports: Imports | undefined,
     deadlineAt: number,
     sink: ((e: LogEntry) => void) | undefined,
+    attested?: ReadonlySet<string>,
   ): Outcome<Uint8Array> => {
-    const call = new Call(imports ?? {}, deadlineAt);
+    const call = new Call(imports ?? {}, deadlineAt, attested);
     call.sink = sink;
     slot.call = call;
     try {
@@ -375,8 +402,7 @@ export function createRunner(
     try {
       return { bytes: frame() };
     } catch (e) {
-      if (e instanceof PayloadTooLargeError) return failed("payload-too-large", e.message);
-      return failed("host-error", "the request could not be framed");
+      return frameFailure(e);
     }
   };
 
@@ -478,9 +504,12 @@ export function createRunner(
         return runOn(spareInst, framed.bytes, p.imports, p.deadlineAt, p.sink);
       } catch (e) {
         if (e instanceof RunnerNotReadyError) throw e;
+        // The overflow can land again while mapping the first one to an outcome.
+        if (isOverflow(e)) return failed("memory-limit", "call stack exhausted");
         return failed("host-error", "the host failed during the call");
       }
     },
+    wasmVerbs: createWasmVerbs(opts.wasm, () => closed, undefined, { wire, runOn }, cap, ceiling),
     httpFrames: true,
     asyncImports: false,
     preempts: false,

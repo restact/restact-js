@@ -132,8 +132,10 @@ stores `declarations.httpVerb = { requestHeaders, produces, redirects }`: the de
 listed, then the grant. A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
 redeploy re-declares it, which `replaced()` and `serveModules` already do (H§http-deploy last paragraph).
 
-The accessor rules (no `3xx`, `201` only for `create`) and the refusal of a component that imports `request` without
-`http` (H§http-guest) cannot arise yet: the grammar refuses accessor names and `application/wasm` is `501` until #27.
+The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names. A component
+that imports `request` or `response` is refused at deploy (ADR 0015 section 3 step 4.2, H16): `403` on a core without
+`verb-http-handler`, and the `400` naming `http` that H§http-guest asks for on a core with it (amended 2026-11-20,
+Nathan). `http=true` with a component is `501`, so restact-js has no wasm HTTP verbs.
 
 ### 4. The frame
 
@@ -303,6 +305,11 @@ frame beneath it, hold its writes and events until the frame returns and commit 
 and refuse a conditional write it cannot include in that commit. A test pins that an HTTP verb's frame receives exactly
 `compose`, `request` and `response`, so the first writer that is added fails it.
 
+Amendment, 2026-11-19: the `object` import now writes in an HTTP verb's frame under this invariant: bound-object
+writes are held and committed only for a status below `400`, and `setAtIf` and writes to other paths are refused
+(ADR 0013, amendment 2026-11-19). The first paragraph's "supplies no import that writes" and the pinned import list
+describe the state before that change.
+
 ### 9. Other entries
 
 H§http-entries, H§http-request, H§http-features.
@@ -321,8 +328,10 @@ H§http-entries, H§http-request, H§http-features.
 - A stored HTTP verb on a core that does not advertise the token, as in a store shared with another host, is `501`
   `unsupported-feature` naming `verb-http-handler` on every entry, at the `requires` step, and is left out of
   discovery (H§http-features).
-- Lifecycle hooks, subscriptions, schedules, accessor dispatch and the MCP facet are not served. Each gives an HTTP
-  verb the synthetic view and the table's code for `400` or more when it arrives.
+- Lifecycle hooks, subscriptions, schedules and accessor dispatch are not served. Each gives an HTTP verb the
+  synthetic view and the table's code for `400` or more when it arrives.
+- Amended 2026-11-19 for #107: the MCP facet now serves an HTTP verb through `invoke_verb`, with the result form of
+  ADR 0017 section 6.
 
 ### 10. Discovery and codes
 

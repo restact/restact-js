@@ -149,7 +149,7 @@ const preconditionFails = (r: Request, current: string | null, hidden: boolean) 
   ifMatchFails(r, current, hidden) || ifNoneMatchHits(r, current, hidden);
 const hasPrecondition = (r: Request) => r.headers.has("if-match") || r.headers.has("if-none-match");
 
-// The members `p` receives (ADR 0017 section 4): stored ones its property read admits, then inherited values
+// The members `p` receives (ADR 0018 section 4): stored ones its property read admits, then inherited values
 // and defaults. A fault on any ancestor is FAIL: the walk never hands the question to a farther holder. It chains
 // through `after`, so a `sync` store gives a synchronous answer for the imports. `only` narrows the inherited
 // names to one, so an import's read of a name never fails on another name's ancestor.

@@ -222,8 +222,8 @@ importers:
   packages/runner:
     devDependencies:
       '@bytecodealliance/jco':
-        specifier: 1.40.0
-        version: 1.40.0
+        specifier: 1.41.0
+        version: 1.41.0
       workerd:
         specifier: 1.20261029.1
         version: 1.20261029.1
@@ -438,18 +438,18 @@ packages:
       '@bytecodealliance/preview2-shim':
         optional: true
 
-  '@bytecodealliance/jco-transpile@0.21.0':
-    resolution: {integrity: sha512-uzPsODpWcGAfiO5Yt4HSRFTrTJCb0PxMt6joHEb7f7IAqFz8wT5W/O0f0PqPkz+EctLd9PKOGylzCJRPu2B/8w==}
+  '@bytecodealliance/jco-transpile@0.23.0':
+    resolution: {integrity: sha512-0Vd3W2EA+OMfcGxScTUClo48cHoviJ44HpcF9P0kkYm8tZMzJhT7LLQPzJPV34ynzghARyOf+jpGr83bbYyLhQ==}
 
-  '@bytecodealliance/jco@1.40.0':
-    resolution: {integrity: sha512-yC3hSK09KL8ER5YwT7DL/RZkJJKR2JuhSNxcWSpWlq7zol79G7hkAvmA172uWAJ02N/3FcetTHgA1doZXFJB3g==}
+  '@bytecodealliance/jco@1.41.0':
+    resolution: {integrity: sha512-hsl9PEj5kOQLMsUhMqaho6yYooQ8SqULjPCuUuUSXu0D3huVQKFwmbUH0B9JTBpLPZPuJJNfnpKnZx6rV53VOA==}
     hasBin: true
 
   '@bytecodealliance/preview2-shim@0.31.0':
     resolution: {integrity: sha512-9Gv4wn/DCz1NOqTZFcPSIko9jsTwmps67QZ6PPytypmmWLSz5AQf3Xn2EjItfudWwSh5d+9EPD3BrNlvqKWNtA==}
 
-  '@bytecodealliance/preview3-shim@0.12.0':
-    resolution: {integrity: sha512-qZ7rXS0++63x4O9YVsRhF+qlHdChoD61MGDiBpQWR5edmXxzguXTPttKFbyZSWHwisxBUSXKujBZNIIbU/MnLA==}
+  '@bytecodealliance/preview3-shim@0.13.0':
+    resolution: {integrity: sha512-XcpvwlsjlVqzV1NeHItgdWCQMPq/imPSoCsB/6vh1eLnB/GjsbApEHXPoAH5h7mdkug2RPlmA+DWI5PEtg8cBg==}
 
   '@bytecodealliance/weval@0.5.1':
     resolution: {integrity: sha512-Hb8qRoF3b2UgkZqeDTzaTKGITa31KCLcoyfFstE/uO/aYVUyHweaNDchF4SNrPQfEpiBwRnMUilI4Jbbl8Hl6w==}
@@ -2162,14 +2162,14 @@ snapshots:
 
   '@bytecodealliance/componentize-js@0.19.3':
     dependencies:
-      '@bytecodealliance/jco': 1.40.0
+      '@bytecodealliance/jco': 1.41.0
       '@bytecodealliance/wizer': 10.0.0
       es-module-lexer: 1.7.0
       oxc-parser: 0.76.0
 
   '@bytecodealliance/componentize-js@0.23.0':
     dependencies:
-      '@bytecodealliance/jco': 1.40.0
+      '@bytecodealliance/jco': 1.41.0
       '@bytecodealliance/weval': 0.5.1
       '@bytecodealliance/wizer': 10.0.0
       es-module-lexer: 1.7.0
@@ -2224,19 +2224,19 @@ snapshots:
     optionalDependencies:
       '@bytecodealliance/preview2-shim': 0.31.0
 
-  '@bytecodealliance/jco-transpile@0.21.0':
+  '@bytecodealliance/jco-transpile@0.23.0':
     dependencies:
       '@bytecodealliance/preview2-shim': 0.31.0
-      '@bytecodealliance/preview3-shim': 0.12.0
+      '@bytecodealliance/preview3-shim': 0.13.0
       binaryen: 132.0.0
       oxc-minify: 0.151.0
 
-  '@bytecodealliance/jco@1.40.0':
+  '@bytecodealliance/jco@1.41.0':
     dependencies:
       '@bytecodealliance/componentize-js': 0.23.0
       '@bytecodealliance/componentize-js-0-19-3': '@bytecodealliance/componentize-js@0.19.3'
       '@bytecodealliance/jco-std': 0.10.0(@bytecodealliance/preview2-shim@0.31.0)
-      '@bytecodealliance/jco-transpile': 0.21.0
+      '@bytecodealliance/jco-transpile': 0.23.0
       '@bytecodealliance/preview2-shim': 0.31.0
       binaryen: 132.0.0
       commander: 14.0.3
@@ -2252,7 +2252,7 @@ snapshots:
     dependencies:
       '@bytecodealliance/jco-node-fs': 0.3.2
 
-  '@bytecodealliance/preview3-shim@0.12.0':
+  '@bytecodealliance/preview3-shim@0.13.0':
     dependencies:
       '@bytecodealliance/jco-node-fs': 0.3.2
       '@bytecodealliance/preview2-shim': 0.31.0

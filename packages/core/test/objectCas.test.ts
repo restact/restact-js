@@ -7,7 +7,6 @@ import { makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore, Stored } from "../src/index.ts";
 import { rig } from "./dataPlane.helpers.ts";
-import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
@@ -119,7 +118,7 @@ describe("a non-reader never has `expected` compared (section 8, #43)", () => {
   });
 });
 
-describe("a member acl that hides the property is the same rule (ADR 0017 section 7 step 10, #43 b)", () => {
+describe("a member acl that hides the property is the same rule (ADR 0018 section 7 step 10, #43 b)", () => {
   // The object is open to all; only the member `n` is unreadable to bob, who may write it.
   const decls = [
     { pattern: "x", name: "n", acl: { read: ["owner", "sub:carol"], write: ["public"] } },
@@ -197,7 +196,7 @@ describe("a member acl that hides the property is the same rule (ADR 0017 sectio
   }
 });
 
-describe("a set final property that bob may write and not read (ADR 0017 section 7 steps 10 and 13, #43 a)", () => {
+describe("a set final property that bob may write and not read (ADR 0018 section 7 steps 10 and 13, #43 a)", () => {
   const decls = [
     { pattern: "x", name: "n", final: true, acl: { read: ["owner"], write: ["public"] } },
   ];
@@ -540,23 +539,6 @@ describe("a frame that may not write, and the grant (section 6 steps 1 to 4)", (
     const res = await run(r, "a/b:f", "alice", "GET");
     assert.equal((res.out as { code: string }).code, "forbidden-side-effect");
     assert.deepEqual(r.spy.calls, []);
-    assert.equal(await members(r), undefined);
-  });
-
-  it("an HTTP verb's frame is unsupported-feature (Q2) and nothing is stored", async () => {
-    const r = objectRig({ http: true });
-    let saw: unknown;
-    r.use(async (o, c) => {
-      assert.equal(c.opts.http, true, "the frame is an HTTP frame");
-      saw = await cas(o, "x/y", "n", text("z"));
-      return "x";
-    });
-    const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
-    assert.equal(d.status, 201, await d.clone().text());
-    r.spy.calls.length = 0;
-    await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
-    assert.equal((saw as { code: string }).code, "unsupported-feature");
-    assert.equal(puts(r), 0);
     assert.equal(await members(r), undefined);
   });
 

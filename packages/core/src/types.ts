@@ -89,6 +89,40 @@ export type InvokeResult =
   | { ok: true; output: Uint8Array; contentType: string; status?: number }
   | { ok: false; status: number; code: string; detail?: string };
 
+export type WasmOutcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: { code: string; message: string; minted: boolean } };
+// The wasm verb driver the core deploys through (ADR 0015); the package runner satisfies it structurally, so the
+// core takes no runtime dependency on it.
+export type WasmVerbs = {
+  readonly pin: string;
+  readonly maxComponentBytes: number;
+  readonly maxMemoryBytes: number;
+  compile(
+    component: Uint8Array,
+    opts: { recompile: boolean; deadlineMs?: number },
+  ): Promise<
+    WasmOutcome<{
+      artifactSha256: string;
+      imports: string[];
+      functions: string[];
+      artifact: Uint8Array;
+    }>
+  >;
+  invoke(
+    artifact: Uint8Array,
+    input: Uint8Array,
+    opts: {
+      expectedSha256: string;
+      fuel: number;
+      memoryBytes: number;
+      deadlineMs: number;
+      imports?: unknown;
+      onLog?: (e: VerbLogEntry) => void;
+    },
+  ): Promise<WasmOutcome<Uint8Array>>;
+};
+
 // The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
 export type Runner = {
   // Composition is advertised only when both are true (ADR 0010 section 7); a runner without them gets none.
@@ -96,6 +130,7 @@ export type Runner = {
   readonly preempts?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
+  readonly wasmVerbs?: WasmVerbs;
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
     source: string,
@@ -118,7 +153,7 @@ export type Runner = {
   >;
 };
 
-// ADR 0017 section 1: a host-configured declaration of a data property under a verb pattern.
+// ADR 0018 section 1: a host-configured declaration of a data property under a verb pattern.
 export type DataProperty = {
   pattern: string;
   name: string;
@@ -153,8 +188,10 @@ export type CoreOptions<H = unknown> = {
   // Secret for object ETags (HMAC key; a string is its UTF-8 bytes). Instances sharing a store must share it.
   // Absent, a random key per core is used and tags change on restart.
   etagKey?: string | Uint8Array;
-  // ADR 0017: declared data properties (scope, final, inherit, default, per-property ACL). Validated at construction.
+  // ADR 0018: declared data properties (scope, final, inherit, default, per-property ACL). Validated at construction.
   dataProperties?: readonly DataProperty[];
+  // ADR 0017: absent or false, `mcp-facet` is neither advertised nor served. maxRequestBytes defaults to 4 MiB.
+  mcp?: boolean | { maxRequestBytes?: number };
   // ADR 0011 section 2: absent, `verb-http-handler` is neither advertised nor accepted (N5).
   httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] };
 };

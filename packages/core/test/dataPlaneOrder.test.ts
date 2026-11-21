@@ -6,7 +6,7 @@ import { assertProblem } from "./helpers.ts";
 
 // ADR 0005's five-step write order, observed through the calls the store receives.
 describe("order of store calls on a write", () => {
-  // ADR 0017 section 5: a merge needs the stored members, so an update past authority reads them once.
+  // ADR 0018 section 5: a merge needs the stored members, so an update past authority reads them once.
   it("with getAccess: the access read, one member read for the merge, then the write", async () => {
     const r = rig();
     await seed(r.inner, PATH);
@@ -377,7 +377,7 @@ describe("compare-and-swap races", () => {
   });
 });
 
-// ADR 0017 section 5: authority, then the precondition, then final, then size, each refusal hiding the later ones.
+// ADR 0018 section 5: authority, then the precondition, then final, then size, each refusal hiding the later ones.
 describe("order of refusals on a merge", () => {
   const decls = [
     { pattern: "pets", name: "locked", acl: { write: ["sub:alice"] } },

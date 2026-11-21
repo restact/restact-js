@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import type { Core, CoreOptions, ObjectStore, Principal, Stored, VerbStore } from "../src/index.ts";
+import type {
+  ArtifactStore,
+  Core,
+  CoreOptions,
+  ObjectStore,
+  Principal,
+  Stored,
+  VerbStore,
+} from "../src/index.ts";
 import { createCore, memoryStore } from "../src/index.ts";
 import { ANON, BASE, fakeProvider, type Stub, spyStore, stubRunner } from "./helpers.ts";
 
@@ -51,17 +59,20 @@ export function rig(
     objects?: (inner: ObjectStore) => ObjectStore;
     // Wraps the verb registry (a read-only or failing one); the spy sees the wrapped store.
     verbs?: (inner: VerbStore) => VerbStore;
+    // Wraps the artifact store; null leaves the core without one. Default: the memory store.
+    artifacts?: ((inner: ArtifactStore) => ArtifactStore) | null;
     configured?: boolean;
     identityFields?: string[];
     maxObjectBytes?: number;
     maxShapeChildren?: number;
     maxPathBytes?: number;
-    // ADR 0017 declarations; unknown because the bobSees and tree fixtures build them untyped.
+    // ADR 0018 declarations; unknown because the bobSees and tree fixtures build them untyped.
     dataProperties?: unknown;
     // The runner the core calls; the default is a stub that answers "out" and records its calls.
     runner?: CoreOptions["runner"];
     log?: CoreOptions["log"];
     httpVerbs?: CoreOptions["httpVerbs"];
+    mcp?: CoreOptions["mcp"];
     // Server secret for the entity tag (#48). Defaults to a fixed key to keep the unset-key warning out of the output.
     etagKey?: string | Uint8Array;
     // Leaves etagKey unset, for the tests that exercise the random per-core key.
@@ -73,6 +84,8 @@ export function rig(
   const objects = over.objects ? over.objects(m.objects) : m.objects;
   const spy = spyStore(objects);
   const verbs = spyStore(over.verbs ? over.verbs(m.verbs) : m.verbs);
+  const artifacts =
+    over.artifacts === null ? undefined : spyStore(over.artifacts?.(m.artifacts) ?? m.artifacts);
   const provider = fakeProvider((req) => ({ principal: principalFor(req.headers.get("x-as")) }), {
     ...(over.configured === undefined ? {} : { configured: over.configured }),
     ...(over.identityFields ? { identityFields: over.identityFields } : {}),
@@ -91,10 +104,11 @@ export function rig(
       runner: over.runner ?? stub,
       ...(over.log ? { log: over.log } : {}),
       ...(over.httpVerbs ? { httpVerbs: over.httpVerbs } : {}),
+      ...(over.mcp === undefined ? {} : { mcp: over.mcp }),
       ...(over.noEtagKey ? {} : { etagKey: over.etagKey === undefined ? RIG_KEY : over.etagKey }),
       objects: spy,
       verbs,
-      artifacts: m.artifacts,
+      ...(artifacts ? { artifacts } : {}),
       principal: provider,
       // spread: leave the option out entirely, not undefined, when the test sets no cap
       ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
@@ -125,15 +139,26 @@ export function rig(
     const body =
       init.body === undefined
         ? undefined
-        : typeof init.body === "string"
-          ? init.body
+        : typeof init.body === "string" || init.body instanceof Uint8Array
+          ? (init.body as BodyInit)
           : JSON.stringify(init.body);
     if (body !== undefined) headers["content-type"] ??= "application/json";
     const req = new Request(`http://localhost${target}`, { method, headers, body });
     return core.fetch(req, {}, target);
   }
   // `inner` is the store without the spy, so seeding and reading back leave `spy.calls` alone.
-  return { core, call, inner: m.objects, innerVerbs: m.verbs, spy, verbs, provider, stub };
+  return {
+    core,
+    call,
+    inner: m.objects,
+    innerVerbs: m.verbs,
+    innerArtifacts: m.artifacts,
+    artifacts,
+    spy,
+    verbs,
+    provider,
+    stub,
+  };
 }
 
 export async function seed(

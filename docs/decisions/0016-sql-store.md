@@ -248,7 +248,7 @@ d1Store(db, opts?); d1Schema(opts?);
 
 ### 7. Key lengths
 
-Amended by ADR 0017 section 8 (2026-11-20): object keys are 8 bytes longer for `/@shared/`.
+Amended by ADR 0018 section 8 (2026-11-20): object keys are 8 bytes longer for `/@shared/`.
 
 At its default `maxPathBytes` of 1024 the core sends a store object keys of at most 1025 bytes (`/` and 1024 bytes),
 patterns of at most 1024 bytes and verb names of at most 256 bytes (ADR 0005). With a namespace of at most 255 bytes,

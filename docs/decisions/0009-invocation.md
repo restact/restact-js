@@ -193,8 +193,8 @@ never tagged.
 - `conditional-requests` whenever `data-plane` is advertised: the data plane already evaluates `If-Match` and
   `If-None-Match`, and a function's preconditions and an action's refusal hold with or without it (l.680, l.1551).
 - `source-languages`, and `service.acceptedSourceLanguages: ["text/javascript"]`, whenever the VerbStore is writable,
-  since only then is a language accepted on upload (l.299-301, l.1791-1792). `application/wasm` joins the list
-  with #27.
+  since only then is a language accepted on upload (l.299-301, l.1791-1792). `application/wasm` is listed first when
+  the runner has `wasmVerbs` and the core has an ArtifactStore (ADR 0015); otherwise it is `501`.
 - Not advertised: `composition` (T5, the pool only, ADR 0007), `verb-not-deployed`, `caller-identity` and
   `caller-groups` (no `identity` import), `object-data-access`, `runs-as-owner`, `verb-private-default` (the born
   policy is the simple profile's default), `operations`, `verb-conditional-requests`, `verb-schemas`. `Idempotency-Key`

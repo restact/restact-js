@@ -1,0 +1,7 @@
+// A stand-in: the fixture only needs the import name `wasi:sockets/tcp@0.2.12`, which the runner refuses
+// before it reads any signature.
+package wasi:sockets@0.2.12;
+
+interface tcp {
+    open: func() -> u32;
+}

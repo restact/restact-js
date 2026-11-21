@@ -3,7 +3,7 @@
 The REST:ACT core profile as a function from a Fetch `Request` to a `Response`. The package imports nothing from
 `node:`, so it loads on Node, Deno, Bun and workerd; the Hono and Express adapters only convert requests and mount
 the core. CI runs `core.fetch` behind Deno.serve, Bun.serve and workerd (`test/smoke`, #95). Private and
-pre-release. The wasm runner (#27) is not there yet.
+pre-release.
 Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the seam),
 [ADR 0005](../../docs/decisions/0005-stores.md) (stores) and
 [ADR 0006](../../docs/decisions/0006-principal-provider.md) (principals),
@@ -19,7 +19,7 @@ version of the companion extension the document targets), `features` (`query-inp
 `typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable (and the four
 `object-*` tokens, under the conditions in the object-import paragraph below); `code-management`,
 `verb-reference-deployment` and `source-languages` while the VerbStore is writable; `verb-http-handler` with the
-`httpVerbs` option; nothing the core refuses),
+`httpVerbs` option; `mcp-facet` with the `mcp` option; nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
 `maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the
@@ -285,11 +285,16 @@ Any other parameter, `calls` elsewhere included, is `400`. The four HTTP paramet
 `object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
 reads return none and writes are `forbidden`; discovery and `meta` show no `grants`. `requires` is a comma-separated
 list of lower kebab-case feature tokens (an entry of any other form, an empty one included, is `400`); a repeated token
-is stored once and the list is stored sorted. `fuel`, the first `requires` token (in sorted order) the core does not
-advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the memory limit on every call, so `mem_mb` of
-24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces` must be one media type that is a legal header
-value (ASCII 0x20-0x7E and tab). `application/wasm` is `501` until the wasm runner lands; other languages, and
-JavaScript in a charset other than UTF-8, are `415`. A name that is an accessor or a lifecycle hook (`get`, `list`,
+is stored once and the list is stored sorted. For a script, `fuel`, the first `requires` token (in sorted order) the
+core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the memory limit on every call,
+so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces` must be one media type that
+is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` deploys a component when the runner has
+`wasmVerbs` and the core has an `artifacts` store, and it is then listed first in `acceptedSourceLanguages`. The
+component is validated and its imports are checked before anything is stored. `fuel` and `mem_mb` are stored clamped
+to 1e11 and 512 MiB. `http=true` is `501`, and so is a component that replaces an HTTP verb's code. The body is capped
+at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without both, `application/wasm` is `501`.
+Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
+carries fuel or a memory limit below 24 MiB (`501`). A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid UTF-8 is `400`; source
 over 256 KiB is `413`. When the runner has an optional `validate(source)`, a deploy parses the source after the checks
 above and before the write: a syntax error is `422` `invalid-source` whose detail is the runner's message, which names
@@ -300,6 +305,46 @@ policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, 
 form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x` name the same verb on the
 object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%2B`.
 
+A component runs through the driver's `invoke` under the same checks as a script. The core reads its artifact from the
+`artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss it recompiles, and the build
+must hash to the record's `artifactSha256` or the call is `500` and nothing is stored or run. The run frame always
+expects the record's hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
+interfaces its record imports, and `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
+another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
+that replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
+preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
+`maxComputeUnits` only on a core that does not compose: a composing core (the Node pool) omits it, since each frame gets
+its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19). A component record on a
+core without a driver or an `artifacts` store, or a component HTTP verb, is `501`. Nothing on the request changes any of
+this.
+
+A component's imports are checked at deploy in this order, before any store call. Each refusal names the first entry it
+refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3 step 4). H15, H16
+and H19 are rules of restactd's
+[wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
+
+1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request` and
+   `response` is `403` `disallowed-import`, so `identity`, `event`, `llm` and `webhook` are refused.
+2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, and `400`
+   naming the `http` parameter on a core with it (H16).
+3. Every function entry outside `wasi:` is `403` `disallowed-import` unless restact-js implements it (H15): `log` on
+   `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
+   `shape` and `shape-at` on `object`. `types` has none. `get-bytes`, `set-bytes`, `query` and `set-subject` on
+   `object` are refused at deploy.
+
+The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
+`500`, so a core never reads a missing list as no methods.
+
+The runner's pin is part of the record. When a new `@restact/runner` changes it, the next invocation of a verb with the
+old `runnerPin` recompiles the stored component, writes the new `artifactSha256` and `runnerPin` back through the
+`VerbStore` (owner, policy and code unchanged) and runs. On a read-only `VerbStore` nothing can be written, so the verb
+is `500` until it is redeployed. The `ArtifactStore` has no delete, so entries for an old pin stay until the host
+expires them.
+
+On Cloudflare Workers a wasm deploy needs the paid plan: compiling a 64 KiB component took 167 ms in the calibration's
+workerd column, against the free plan's 10 ms of CPU. A KV namespace works as the `ArtifactStore`. See ADR 0015,
+section 8.
+
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
 the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
@@ -308,15 +353,17 @@ that `get` reads back and that commits as one conditional write, decided again, 
 and never the buffer, always commits at the call. A caller who may write but not read never has `expected` compared: its
 `setAtIf` is `precondition-failed` whatever `expected` is. A write refused returns a catchable `forbidden`,
 `unauthorized`, `not-found`, `invalid-input`, `precondition-failed`, `object-too-large`, `conflict` (the third lost
-race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, and
-an HTTP verb's or a read-only store's is `unsupported-feature`. `remove` and `removeAt` delete one property: removing an
+race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, a read-only
+store's is `unsupported-feature`, and an HTTP verb's `setAtIf` is `unsupported-consistency`. `remove` and `removeAt` delete one property: removing an
 unset property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's
 own object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
 supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A caller
 who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals nothing
 stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
-removal is never refused for size. An HTTP verb reads and cannot write, so that no write outlives a status of `400` or
-more. `query`, `getBytes` and `getBytesAt` are not supplied (`501`).
+removal is never refused for size. An HTTP verb writes its bound object: the writes are held and commit only when the
+status is below `400`. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a write to any other path is
+`unsupported-feature`, both with no store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied
+(`501`); a component that declares them is refused at deploy (H15).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,
@@ -562,7 +609,7 @@ found as verb resolution finds a verb. A name with no declaration keeps the obje
   [#186](https://github.com/stackumi/restact-js/issues/186), which waits on
   [#185](https://github.com/stackumi/restact-js/issues/185).
 
-The rules are in [ADR 0017](../../docs/decisions/0017-data-properties.md).
+The rules are in [ADR 0018](../../docs/decisions/0018-data-properties.md).
 
 ## Verbs: resolution and invocation
 
@@ -601,6 +648,65 @@ A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `cor
 every byte outside 0x21-0x7E, and `%`, percent-encoded, so a caller's path cannot add a line or a terminal escape
 to a log. `depth` is 0 until composition. A sink that throws does not change the answer. Log lines never enter a
 response.
+
+## MCP
+
+`mcp: true` serves the [MCP facet](../../docs/decisions/0017-mcp-facet.md) at `<base>/mcp` and adds `mcp-facet` to the
+discovery `features`. It is off by default; with it off, `<base>/mcp` is a path the core does not serve.
+
+```ts
+createCore({
+  // ...
+  mcp: true, // or { maxRequestBytes: 8 * 1024 * 1024 }
+});
+```
+
+```sh
+# BASE is the server's base URL (for example http://localhost:3000/restact) and TOKEN a bearer token.
+curl -s "$BASE/mcp" -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}'
+curl -s "$BASE/mcp" -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_verbs","arguments":{}}}'
+```
+
+The endpoint is stateless JSON-RPC over `POST`: one JSON response per request, no session. Any other method is `405`.
+`initialize`, `ping` and `tools/list` need no credential. Each `tools/call` is authenticated on its own, with the
+same provider and policy as the equivalent HTTP request, and a refusal comes back as a tool error (`isError: true`)
+whose structured content is the Problem Details object HTTP would have sent. The principal provider sees the
+`POST <base>/mcp` request for every tool call, so a provider that scopes authority by path or method must refuse at
+`/mcp` (for instance, a credential carrying less than full authority is refused); `bearerProvider` is not affected.
+
+The four tools are the same for every caller:
+
+| Tool           | Arguments                          | Returns                                                                       |
+| -------------- | ---------------------------------- | ----------------------------------------------------------------------------- |
+| `invoke_verb`  | `route`, optional `input` (object) | the verb's output; a function runs as a `GET` would and an action as a `POST` |
+| `list_verbs`   | none                               | `{ "verbs": [...] }`, the discovery document's `verbs` for the caller         |
+| `get_object`   | `path`                             | the object, as `GET` on its path; a path naming a verb is `400`               |
+| `list_objects` | `prefix`, `pageSize`, `pageToken`  | `501 unsupported-feature` until the core has object listing                   |
+
+`route` and `path` are not percent-decoded: a `%` in one names a `%` in the object. A JSON result is
+`structuredContent` (any JSON value under revision `2026-07-28`, only an object under the older ones) and its raw
+bytes are always the text item. Non-JSON UTF-8 is a text item; other bytes are an `image`, `audio` or embedded
+resource item, base64 encoded.
+
+An HTTP verb called through `invoke_verb` sees a synthetic request with no header fields and no query. Its result is
+`{ status, location?, body? }` as structured content, never the bare body, with
+`_meta["restact/http-response"]` holding `status`, `location` and `contentType`. A status of `400` or more is a tool
+error.
+
+Revisions `2025-06-18`, `2025-11-25` and `2026-07-28` are supported. `initialize` answers the requested one, else the
+newest. An `MCP-Protocol-Version` header naming another revision is `400`; a request with no header is read as
+`2025-06-18`.
+
+`maxRequestBytes` caps the request body, 4 MiB by default. The body is read before authentication, so a body over
+the cap is `413` (`payload-too-large`) as an HTTP response, not a tool error. This leaves a gap: verb input between
+4 MiB and the 12 MiB HTTP limit works over HTTP and is refused over MCP. Raise `maxRequestBytes` to close it, which
+also raises what the core reads before it knows the caller.
+
+Every cross-origin request to `/mcp` is `403` (`forbidden`), safe methods included, unless its origin is in
+`origins`. A browser MCP client served from
+another origin needs that origin in the core's [`origins`](#cross-site-requests).
 
 ## Stores
 

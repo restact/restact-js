@@ -71,7 +71,7 @@ describe("a code the verb returns is settled by the five rules (l.1696-1725)", (
     "script-frame",
     "payload-too-large",
     "precondition-failed",
-    "property-final", // ADR 0017 section 7: the server's own code, never a verb's
+    "property-final", // ADR 0018 section 7: the server's own code, never a verb's
     "method-not-allowed",
     "cpu-budget",
   ]) {

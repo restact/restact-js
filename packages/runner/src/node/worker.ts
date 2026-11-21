@@ -8,8 +8,10 @@ import {
 } from "node:worker_threads";
 import { pluginFunctions } from "../load.ts";
 import type { Imports } from "../runner.ts";
-import { createRunner, failed } from "../runner.ts";
+import { createRunner, failed, poolCap } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
+import { MAX_MEMORY } from "../wasmFrame.ts";
+import type { WasmJob } from "./pool.ts";
 
 const { modules, sab, port, crash } = workerData as {
   modules: Record<string, WebAssembly.Module>;
@@ -61,19 +63,38 @@ port0.on(
     log: boolean;
     ms: number;
     http?: boolean;
+    wasm?: WasmJob;
   }) => {
     if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
     let outcome: unknown;
     try {
-      outcome =
-        m.kind === "run"
-          ? await runner.invoke(m.source, m.input, {
-              deadlineMs: m.ms,
-              imports,
-              onLog: m.log ? sink : undefined,
-              http: m.http,
-            })
-          : await runner.validate(m.source);
+      if (m.wasm) {
+        // The main thread's compiled build only: the shim stays empty, and the pool's limits apply (ADR 0015 section 5).
+        const w = m.wasm;
+        // poolCap is a symbol key, so it is outside createRunner's public option type.
+        const v = createRunner({
+          wasm: { modules: w.mods },
+          [poolCap]: { component: w.cap, memory: MAX_MEMORY },
+        } as never).wasmVerbs;
+        outcome =
+          w.op === "compile"
+            ? await v.compile(w.bytes, { recompile: w.recompile === true })
+            : await v.invoke(w.bytes, m.input as Uint8Array, {
+                ...(w.call as NonNullable<typeof w.call>),
+                deadlineMs: m.ms,
+                imports,
+                onLog: m.log ? sink : undefined,
+              });
+      } else
+        outcome =
+          m.kind === "run"
+            ? await runner.invoke(m.source, m.input, {
+                deadlineMs: m.ms,
+                imports,
+                onLog: m.log ? sink : undefined,
+                http: m.http,
+              })
+            : await runner.validate(m.source);
     } catch {
       outcome = failed("host-error", "the worker failed");
     }

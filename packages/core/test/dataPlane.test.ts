@@ -190,7 +190,7 @@ describe("PUT: create, replace, ownership", () => {
     assert.deepEqual(got?.members, { n: 9 });
   });
 
-  // ADR 0017 section 5 supersedes ADR 0005's full replace.
+  // ADR 0018 section 5 supersedes ADR 0005's full replace.
   it("is a merge: a member the body leaves out is kept, and a named one is overwritten", async () => {
     const r = rig();
     await r.call("PUT", PATH, { as: "alice", body: { a: 1, b: 2 } });

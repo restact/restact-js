@@ -1,4 +1,4 @@
-// ADR 0017 section 5 (Q2): the data-plane PUT is a member-wise merge, and a null member removes its property.
+// ADR 0018 section 5 (Q2): the data-plane PUT is a member-wise merge, and a null member removes its property.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { PATH, rig, seed, snapshot } from "./dataPlane.helpers.ts";

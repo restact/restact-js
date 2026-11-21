@@ -1,0 +1,297 @@
+// The in-process driver's wasm-verb member (ADR 0015 section 2): VALIDATE through the pinned compiler build.
+// No node: imports, so it loads on any runtime.
+import { pin, wasmCompiler, wasmRunner } from "../gen/integrity.js";
+import { instantiate } from "../gen/wasm_compiler/wasm_compiler.js";
+import {
+  type ImportObject,
+  instantiate as instantiateRunner,
+} from "../gen/wasm_runner/wasm_runner.js";
+import {
+  compileModules,
+  loadFailure,
+  type PluginImports,
+  RunnerIntegrityError,
+  type RunnerSource,
+} from "./load.ts";
+import {
+  type CallOptions,
+  checkCallOptions,
+  frameFailure,
+  isU8,
+  type Outcome,
+  type RunnerError,
+  type Spare,
+} from "./runner.ts";
+import { createWasiStubs } from "./stubs.ts";
+import {
+  decodeEnvelope,
+  encodeRun,
+  encodeValidate,
+  FUEL_IMPORT,
+  MAX_MEMORY,
+  VALIDATE_TRAP,
+  WasmFrameError,
+} from "./wasmFrame.ts";
+
+export type Envelope = {
+  artifactSha256: string;
+  imports: string[];
+  functions: string[];
+  artifact: Uint8Array;
+};
+
+type FuelImport = ImportObject["restactd:wasm-runner/fuel@0.1.0"];
+
+// The runtime build's per-frame fuel import: a verb's compose goes to the embedder's compose. `lent` never reaches
+// the embedder (the core meters by the wall clock) and comes straight back as `back`, so no fuel is credited or lost.
+export function fuelImport(invoke: (verb: string, input: Uint8Array) => unknown) {
+  return {
+    compose(verb: string, input: Uint8Array, lent: bigint) {
+      try {
+        return { reply: invoke(verb, input) as { tag: "ok"; val: Uint8Array }, back: lent };
+      } catch (e) {
+        // Only a refusal carrying its own payload is the verb's err; a host failure ends the run.
+        const p = Object.hasOwn(e ?? {}, "payload")
+          ? (e as { payload: unknown }).payload
+          : undefined;
+        const { code, message } = (p ?? {}) as { code?: unknown; message?: unknown };
+        if (typeof code !== "string" || typeof message !== "string") throw e;
+        return { reply: { tag: "err" as const, val: { code, message } }, back: lent };
+      }
+    },
+    settle(_left: bigint): void {},
+  } satisfies FuelImport;
+}
+// RUN carries only what the header holds (H11): the hash the compile recorded, the fuel and the memory cap.
+export type WasmCall = Omit<CallOptions, "http"> & {
+  expectedSha256: string;
+  fuel: number;
+  memoryBytes: number;
+};
+export type WasmVerbs = {
+  readonly pin: string; // sha256 of the pair's SHA256SUMS
+  readonly maxComponentBytes: number; // refused before VALIDATE
+  readonly maxMemoryBytes: number; // the ceiling a verb's memory is clamped to
+  // `deadlineMs` bounds a composed child's recompile by the tree's time left. In process a compile cannot be preempted,
+  // so it only refuses a compile that has no time left; the pool ends one at the deadline.
+  compile(
+    component: Uint8Array,
+    opts: { recompile: boolean; deadlineMs?: number },
+  ): Promise<Outcome<Envelope>>;
+  invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
+};
+
+// The runtime build mints these four (H7); a verb's own forgery of one is invalid-input, not minted.
+const WASM_CODES: ReadonlySet<string> = new Set(["cpu-budget", "memory-limit", "trap", "internal"]);
+
+// What the js driver shares with the wasm one: the per-call imports wiring and the one outcome mapper.
+export type WasmHost = {
+  wire(): { slot: Spare["slot"]; plugin: PluginImports } & NonNullable<
+    Parameters<typeof createWasiStubs>[0]
+  >;
+  runOn(
+    spare: Spare,
+    bytes: Uint8Array<ArrayBuffer>,
+    imports: CallOptions["imports"],
+    deadlineAt: number,
+    sink: CallOptions["onLog"],
+    attested: ReadonlySet<string>,
+  ): Outcome<Uint8Array>;
+};
+
+const MiB = 1024 * 1024;
+const fail = (code: string, message: string): { ok: false; error: RunnerError } => ({
+  ok: false,
+  error: { code, message, minted: true },
+});
+
+// H14: a trapped VALIDATE is classified by what the compiler wrote to stderr before it died.
+export function mapValidateTrap(o: { capture: Uint8Array; recompile: boolean }): RunnerError {
+  const text = new TextDecoder().decode(o.capture);
+  const t = o.recompile
+    ? VALIDATE_TRAP.recompile
+    : VALIDATE_TRAP.markers.some((m) => text.includes(m))
+      ? VALIDATE_TRAP.outOfMemory
+      : VALIDATE_TRAP.other;
+  return { code: t.code, message: t.message, minted: true };
+}
+
+type Stubs = ReturnType<typeof createWasiStubs>;
+
+type Mods = Record<string, WebAssembly.Module>;
+// One lazy, cached load per build. A {modules} source that bundles only the js runner's modules holds
+// neither build: scripts keep working and a wasm call is refused as unavailable (ADR 0015 section 8).
+// The pool uses it on the main thread so a build is fetched and compiled once, however many jobs race.
+export const lazyModules = (source: RunnerSource | undefined, map: Record<string, string>) => {
+  let modules: Promise<Mods> | undefined;
+  return {
+    present: () =>
+      !(source && "modules" in source) ||
+      Object.keys(map).some((n) => Object.hasOwn(source.modules, n)),
+    get(): Promise<Mods> {
+      if (modules) return modules;
+      const p = compileModules(source, map);
+      modules = p;
+      // Tampered bytes never improve on retry and stay cached; any other failure is retried.
+      p.catch((e) => {
+        if (modules === p && !(e instanceof RunnerIntegrityError)) modules = undefined;
+      });
+      return p;
+    },
+  };
+};
+
+// `hook` sees each compile's stubs before the instance is built; tests use it to make the compiler's stderr
+// receive a marker and trap. Nothing in the package passes one.
+export function createWasmVerbs(
+  source: RunnerSource | undefined,
+  isClosed: () => boolean,
+  hook?: (stubs: Stubs) => void,
+  host?: WasmHost,
+  componentCap?: number, // the pool worker's 2 MiB (ADR 0015 section 5); in process it stays 1 MiB
+  memoryCeiling: number = 16 * MiB, // the pool worker's 512 MiB; set explicitly, never inferred from componentCap
+): WasmVerbs {
+  const maxComponentBytes = componentCap ?? 1 * MiB;
+  const maxMemoryBytes = memoryCeiling;
+  const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
+  const compiler = lazyBuild(wasmCompiler);
+  const runtime = lazyBuild(wasmRunner);
+  const closed = () => fail("unavailable", "the runner is closed");
+
+  return {
+    pin,
+    maxComponentBytes,
+    maxMemoryBytes,
+    async invoke(artifact, input, o) {
+      try {
+        if (isClosed()) return closed();
+        // Options are read once: a getter must not change between the check and the use.
+        const {
+          deadlineMs,
+          onLog: sink,
+          imports,
+          expectedSha256,
+          fuel,
+          memoryBytes,
+        } = o ?? ({} as WasmCall);
+        const bad = checkCallOptions(input, deadlineMs, sink);
+        if (bad) return bad;
+        if (!isU8(artifact)) return fail("host-error", "the artifact must be a Uint8Array");
+        const deadlineAt = performance.now() + deadlineMs;
+        // The header is checked before anything loads: a refused one fetches no module (H11).
+        let frame: Uint8Array<ArrayBuffer>;
+        try {
+          frame = encodeRun({
+            hash: expectedSha256,
+            fuel,
+            // An out-of-range ask stays out of range so encodeRun still refuses it; only a valid one is clamped.
+            memory:
+              Number.isInteger(memoryBytes) && memoryBytes <= MAX_MEMORY
+                ? Math.min(memoryBytes, maxMemoryBytes)
+                : memoryBytes,
+            artifact,
+            input,
+          });
+        } catch (e) {
+          return frameFailure(e);
+        }
+        if (!host) return fail("unavailable", "this host cannot run wasm verbs");
+        if (!runtime.present()) return fail("unavailable", "this host has no wasm runner");
+        let mods: Mods;
+        try {
+          mods = await runtime.get();
+        } catch (e) {
+          const f = loadFailure(e);
+          return fail(f.code, f.message);
+        }
+        if (isClosed()) return closed(); // a load finishing after close() is dropped
+        // An already-spent deadline refuses before the verb's instance exists.
+        if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
+        // A fresh runner instance per RUN, never shared across callers (H4).
+        const { slot, ...w } = host.wire();
+        const stubs = createWasiStubs(w);
+        const root = await instantiateRunner(
+          (name) => {
+            const m = mods[`wasm_runner/${name}`];
+            if (!m) throw new Error(`missing core module ${name}`);
+            return m;
+          },
+          {
+            ...stubs,
+            ...w.plugin,
+            // wire() always supplies compose; the cast narrows the wiring's generic signature.
+            [FUEL_IMPORT]: fuelImport(
+              w.plugin["rest-act:plugin/compose"]?.invoke as (v: string, i: Uint8Array) => unknown,
+            ),
+          } as never,
+        ); // jco's ImportObject keys carry @version suffixes it does not read
+        if (isClosed()) return closed();
+        return host.runOn(
+          { inst: Object.assign(root, { end: stubs.end }), slot },
+          frame,
+          imports,
+          deadlineAt,
+          sink,
+          WASM_CODES,
+        );
+      } catch {
+        return fail("host-error", "the host failed during the call");
+      }
+    },
+    async compile(component, o) {
+      if (isClosed()) return closed();
+      // The cap comes first: nothing over it is fetched or compiled (H12).
+      let frame: Uint8Array;
+      try {
+        frame = encodeValidate(component, maxComponentBytes);
+      } catch (e) {
+        return frameFailure(e);
+      }
+      // A Worker that bundles only the js runner's modules has no compiler: scripts keep working and a
+      // deploy is refused as unavailable (ADR 0015 section 8).
+      if (!compiler.present()) return fail("unavailable", "this host has no wasm compiler");
+      if (typeof o.deadlineMs === "number" && !(o.deadlineMs > 0))
+        return fail("timeout", "deadline exceeded");
+      let mods: Mods;
+      try {
+        mods = await compiler.get();
+      } catch (e) {
+        const f = loadFailure(e);
+        return fail(f.code, f.message);
+      }
+      if (isClosed()) return closed(); // a load finishing after close() is dropped
+      // A fresh compiler instance per VALIDATE, never shared across callers (H4).
+      const stubs = createWasiStubs({ capture: true });
+      hook?.(stubs);
+      try {
+        const root = await instantiate((name) => {
+          const m = mods[`wasm_compiler/${name}`];
+          if (!m) throw new Error(`missing core module ${name}`);
+          return m;
+        }, stubs as never); // jco's ImportObject keys carry @version suffixes it does not read
+        if (isClosed()) return closed();
+        const env = decodeEnvelope(root.invoke(frame));
+        return {
+          ok: true,
+          value: {
+            artifactSha256: env.hash,
+            imports: env.imports,
+            functions: env.functions,
+            artifact: env.artifact.slice(),
+          },
+        };
+      } catch (e) {
+        if (e instanceof WasmFrameError)
+          return fail("internal", "the compiler returned a malformed envelope");
+        // The compiler's own refusal arrives as an err the glue throws with a payload.
+        const p = (e as { payload?: { code?: unknown; message?: unknown } } | null)?.payload;
+        if (typeof p?.code === "string" && typeof p.message === "string")
+          return fail(p.code, p.message);
+        return {
+          ok: false,
+          error: mapValidateTrap({ capture: stubs.captured(), recompile: o.recompile }),
+        };
+      }
+    },
+  };
+}

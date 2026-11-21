@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { memoryStore } from "../src/index.ts";
-import { ANON, assertProblem, DISCOVERY, fakeProvider, get, makeCore } from "./helpers.ts";
+import { ANON, assertProblem, BASE, DISCOVERY, fakeProvider, get, makeCore } from "./helpers.ts";
 
 const ok = { principal: ANON };
 const valid = {
@@ -92,9 +92,20 @@ describe("principal provider", () => {
     assert.equal(res.headers.get("www-authenticate"), 'Bearer realm="restact"');
   });
 
-  describe("a refusal names the identity fields in Vary", () => {
-    const fields = (res: Response) =>
-      (res.headers.get("vary") ?? "").toLowerCase().split(/\s*,\s*/);
+  describe("a refusal carries the discovery 200's Vary", () => {
+    const extra = { identityFields: ["X-User"] };
+    // The reference: whatever the discovery 200 itself says.
+    const ref = async () => {
+      const res = await makeCore({ principal: fakeProvider(undefined, extra) }).fetch(
+        get(DISCOVERY),
+        {},
+        null,
+      );
+      assert.equal(res.status, 200);
+      const v = res.headers.get("vary");
+      assert.equal(v, "Authorization, X-User");
+      return v;
+    };
     const cases: [string, () => unknown, number][] = [
       ["401", () => ({ refuse: "unauthorized" }), 401],
       [
@@ -104,30 +115,63 @@ describe("principal provider", () => {
         },
         503,
       ],
-      ["500", () => null, 500],
+      ["500 for a null answer", () => null, 500],
+      ["500 for an unknown refuse reason", () => ({ refuse: "bogus" }), 500],
+      ["500 for an empty challenge", () => ({ refuse: "unauthorized", challenge: "" }), 500],
+      [
+        "500 for a principal getter that throws",
+        () => ({
+          get principal() {
+            throw new Error("getter");
+          },
+        }),
+        500,
+      ],
     ];
-    it("a discovery listing that fails with 503 carries them too", async () => {
+    for (const [name, answer, code] of cases) {
+      it(`a discovery ${name} varies like the 200`, async () => {
+        const p = fakeProvider(answer as never, extra);
+        const res = await makeCore({ principal: p }).fetch(get(DISCOVERY), {}, null);
+        assert.equal(res.status, code);
+        assert.equal(res.headers.get("vary"), await ref());
+      });
+    }
+
+    it("a discovery listing that fails with 503 varies like the 200", async () => {
       const m = memoryStore();
       const verbs = {
         ...m.verbs,
-        atomicConditional: m.verbs.atomicConditional,
         list: () => {
           throw new Error("store down");
         },
       };
-      const p = fakeProvider(undefined, { identityFields: ["authorization", "X-User"] });
+      const p = fakeProvider(undefined, extra);
       const res = await makeCore({ principal: p, verbs }).fetch(get(DISCOVERY), {}, null);
       assert.equal(res.status, 503);
-      assert.deepEqual(fields(res), ["authorization", "x-user"]);
+      assert.equal(res.headers.get("vary"), await ref());
     });
-    for (const [name, answer, code] of cases) {
-      it(`a discovery ${name} carries Authorization and the provider's extra field`, async () => {
-        const p = fakeProvider(answer as never, { identityFields: ["authorization", "X-User"] });
-        const res = await makeCore({ principal: p }).fetch(get(DISCOVERY), {}, null);
-        assert.equal(res.status, code);
-        assert.deepEqual(fields(res), ["authorization", "x-user"]);
-      });
-    }
+
+    it("a discovery 405 varies like the 200", async () => {
+      const p = fakeProvider(undefined, extra);
+      const res = await makeCore({ principal: p }).fetch(
+        get(DISCOVERY, "localhost", { method: "POST" }),
+        {},
+        null,
+      );
+      assert.equal(res.status, 405);
+      assert.equal(res.headers.get("vary"), await ref());
+    });
+
+    it("an anonymous data-plane PUT under authentication is a 401 that varies like the 200", async () => {
+      const p = fakeProvider(undefined, extra);
+      const res = await makeCore({ principal: p }).fetch(
+        get(`${BASE}/v1/thing`, "localhost", { method: "PUT", body: "{}" }),
+        {},
+        null,
+      );
+      assert.equal(res.status, 401);
+      assert.equal(res.headers.get("vary"), await ref());
+    });
   });
 
   for (const bad of ["", 5, null]) {

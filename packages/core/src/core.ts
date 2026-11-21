@@ -390,7 +390,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
             headers: { "content-type": "application/json", ...PRIVATE(objectsCtx) },
           });
         }
-        return problem(405, "method-not-allowed", { allow: "GET, HEAD" });
+        return problem(405, "method-not-allowed", { allow: "GET, HEAD", vary: objectsCtx.vary });
       }
       if (route?.kind === "object" && route.path === "/modules") {
         return serveModules(verbsCtx, request, auth);

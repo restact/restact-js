@@ -1,0 +1,8 @@
+package rest-act:plugin@0.1.0;
+
+world http-handler {
+    use types.{payload, invocation-error};
+    import request;
+    import response;
+    export invoke: func(input: payload) -> result<payload, invocation-error>;
+}

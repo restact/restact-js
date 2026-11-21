@@ -17,6 +17,7 @@ export const FIXTURES: Record<string, string | null> = {
   identity: "identity-reader",
   sockets: "sockets",
   http: "http",
+  "http-handler": "http-handler",
   "not-a-component": null,
 };
 

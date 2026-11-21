@@ -36,6 +36,20 @@ export const IMPORTS = [
 ];
 export const STORED_IMPORTS = ["rest-act:plugin/host", "rest-act:plugin/object"];
 
+// What an HTTP handler component's compile gives and its record stores (the http-handler fixture's own).
+export const HTTP_IMPORTS = [
+  "rest-act:plugin/types@0.1.0",
+  "rest-act:plugin/request@0.1.0",
+  "rest-act:plugin/response@0.1.0",
+];
+export const HTTP_FUNCTIONS = [
+  "rest-act:plugin/request@0.1.0#method",
+  "rest-act:plugin/request@0.1.0#header",
+  "rest-act:plugin/response@0.1.0#set-status",
+  "rest-act:plugin/response@0.1.0#set-content-type",
+];
+export const STORED_HTTP_IMPORTS = ["rest-act:plugin/request", "rest-act:plugin/response"];
+
 // The envelope v2 function list: "<import>#<function>", as the compiler lists them.
 export const FUNCTIONS = [
   "rest-act:plugin/object@0.1.0#get",
@@ -82,6 +96,7 @@ export type RunCall = {
   fuel: number;
   memoryBytes: number;
   deadlineMs: number;
+  http?: boolean; // mode 0x03 (H17): set for a verb whose record carries `http`
   imports?: Record<string, Record<string, (...a: unknown[]) => unknown> | undefined>;
 };
 export const runErr = (code: string, message = `fake ${code}`, minted = true): RunOutcome => ({

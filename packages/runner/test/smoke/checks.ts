@@ -7,7 +7,14 @@ const D = 30_000;
 const verb = (body: string) => `function invoke(input) { ${body} }`;
 
 // `probe` and `probeSha` are test/fixtures/wasm/probe.wasm and its artifacts.json hash; each runtime loads them its own way.
-export async function smoke(r: Runner, probe: Uint8Array, probeSha: string): Promise<string[]> {
+// `handler` and `handlerSha` are http-handler.wasm and its hash: the HTTP frame (mode 0x03) runs in process on each runtime.
+export async function smoke(
+  r: Runner,
+  probe: Uint8Array,
+  probeSha: string,
+  handler: Uint8Array,
+  handlerSha: string,
+): Promise<string[]> {
   const log: string[] = [];
   const check = (name: string, pass: boolean, detail: unknown) => {
     log.push(`${pass ? "ok" : "FAIL"} ${name}${pass ? "" : ` ${JSON.stringify(detail)}`}`);
@@ -76,6 +83,23 @@ export async function smoke(r: Runner, probe: Uint8Array, probeSha: string): Pro
   );
   const next = await w.invoke(c.value.artifact, Uint8Array.of(0, ...enc.encode("hi")), call);
   check("the isolate serves the next run", next.ok && dec.decode(next.value) === "hi", next);
+
+  const h = await w.compile(handler, { recompile: false });
+  check(
+    "http-handler compile hash matches artifacts.json",
+    h.ok && h.value.artifactSha256 === handlerSha,
+    h.ok ? h.value.artifactSha256 : h.error,
+  );
+  if (h.ok) {
+    // Op 0 returns request.method(); the import is the embedder's, and only a mode 0x03 frame supplies it.
+    const m = await w.invoke(h.value.artifact, Uint8Array.of(0), {
+      ...call,
+      expectedSha256: h.value.artifactSha256,
+      http: true,
+      imports: { request: { method: () => "PATCH" } },
+    } as never);
+    check("wasm http frame sees the request method", m.ok && dec.decode(m.value) === "PATCH", m);
+  }
   log.push(`probe ${c.value.artifactSha256}`);
   return log;
 }

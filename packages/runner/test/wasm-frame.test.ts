@@ -7,7 +7,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { FRAME_RUN, FRAME_VALIDATE, MAX_INPUT_BYTES, PayloadTooLargeError } from "../src/frame.ts";
+import {
+  FRAME_HTTP,
+  FRAME_RUN,
+  FRAME_VALIDATE,
+  MAX_INPUT_BYTES,
+  PayloadTooLargeError,
+} from "../src/frame.ts";
 import {
   decodeEnvelope,
   ENVELOPE_VERSION,
@@ -35,6 +41,8 @@ const HASH = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0"
 test("constants equal the vendored manifest", () => {
   assert.equal(FRAME_RUN, manifest.frame.mode_run);
   assert.equal(FRAME_VALIDATE, manifest.frame.mode_validate);
+  // A guard: the constant already exists, so this passes before the HTTP mode is wired.
+  assert.equal(FRAME_HTTP, manifest.frame.mode_http);
   assert.equal(HEADER_VERSION, 1);
   assert.equal(ENVELOPE_VERSION, 2);
   assert.equal(HEADER_VERSION, manifest.frame.header_version);
@@ -86,6 +94,33 @@ test("encodeRun lays out the 52-byte header at the documented offsets", () => {
     "112233",
   ].join("");
   assert.equal(hex(f), expected);
+});
+
+// H17: mode 0x03 is the only difference from a plain RUN. Built as variables so the option's absence from
+// today's type does not break typecheck.
+test("encodeRun frames mode 0x03 for http: true and is otherwise byte-identical to mode 0x01", () => {
+  const base = {
+    hash: HASH,
+    fuel: 1000,
+    memory: 65536,
+    artifact: Uint8Array.of(0xaa, 0xbb),
+    input: Uint8Array.of(0x11, 0x22, 0x33),
+  };
+  const withHttp = { ...base, http: true };
+  const plain = encodeRun(base);
+  const http = encodeRun(withHttp);
+  assert.equal(plain[2], 0x01);
+  assert.equal(http[2], 0x03);
+  assert.equal(hex(http.subarray(3)), hex(plain.subarray(3)));
+  assert.equal(http.length, plain.length);
+});
+
+test("encodeRun frames mode 0x01 for an http that is not exactly true", () => {
+  const base = { hash: HASH, fuel: 1000, memory: 65536, artifact: Uint8Array.of(1) };
+  for (const http of ["yes", 1, undefined, false]) {
+    const o = { ...base, http } as unknown as Parameters<typeof encodeRun>[0];
+    assert.equal(encodeRun(o)[2], 0x01, JSON.stringify(http));
+  }
 });
 
 test("encodeRun carries fuel and memory at the range ends", () => {

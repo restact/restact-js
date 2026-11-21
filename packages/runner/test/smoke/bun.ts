@@ -6,12 +6,16 @@ import { readFileSync } from "node:fs";
 import { createRunner } from "../../src/index.ts";
 import { smoke } from "./checks.ts";
 
+const artifacts = JSON.parse(
+  readFileSync(new URL("../fixtures/wasm/artifacts.json", import.meta.url), "utf8"),
+);
 const r = createRunner();
 const log = await smoke(
   r,
   new Uint8Array(readFileSync(new URL("../fixtures/wasm/probe.wasm", import.meta.url))),
-  JSON.parse(readFileSync(new URL("../fixtures/wasm/artifacts.json", import.meta.url), "utf8"))
-    .probe,
+  artifacts.probe,
+  new Uint8Array(readFileSync(new URL("../fixtures/wasm/http-handler.wasm", import.meta.url))),
+  artifacts["http-handler"],
 );
 r.close();
 console.log(log.join("\n"));

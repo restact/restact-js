@@ -61,3 +61,10 @@ interface request {
     method: func() -> string;
     header: func(name: string) -> result<option<string>, invocation-error>;
 }
+
+interface response {
+    use types.{invocation-error};
+    set-status: func(status: u16) -> result<_, invocation-error>;
+    set-header: func(name: string, value: string) -> result<_, invocation-error>;
+    set-content-type: func(value: string) -> result<_, invocation-error>;
+}

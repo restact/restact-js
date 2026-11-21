@@ -91,6 +91,30 @@ describe("principal provider", () => {
     assert.equal(res.headers.get("www-authenticate"), 'Bearer realm="restact"');
   });
 
+  describe("a refusal names the identity fields in Vary", () => {
+    const fields = (res: Response) =>
+      (res.headers.get("vary") ?? "").toLowerCase().split(/\s*,\s*/);
+    const cases: [string, () => unknown, number][] = [
+      ["401", () => ({ refuse: "unauthorized" }), 401],
+      [
+        "503",
+        () => {
+          throw new Error("backend down");
+        },
+        503,
+      ],
+      ["500", () => null, 500],
+    ];
+    for (const [name, answer, code] of cases) {
+      it(`a discovery ${name} carries Authorization and the provider's extra field`, async () => {
+        const p = fakeProvider(answer as never, { identityFields: ["authorization", "X-User"] });
+        const res = await makeCore({ principal: p }).fetch(get(DISCOVERY), {}, null);
+        assert.equal(res.status, code);
+        assert.deepEqual(fields(res), ["authorization", "x-user"]);
+      });
+    }
+  });
+
   for (const bad of ["", 5, null]) {
     it(`a refuse whose challenge is ${JSON.stringify(bad)} is 500, not 401`, async () => {
       const { res } = await status(() => ({ refuse: "unauthorized", challenge: bad }));

@@ -24,7 +24,7 @@ version of the companion extension the document targets), `features` (`query-inp
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
 `maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the
 caller may read or execute, or owns. Every discovery response, the anonymous one included, is `Cache-Control: private`
-and varies on `Authorization` and the provider's identity fields.
+and varies on `Authorization` and the provider's identity fields, as does the `401` that refuses a credential.
 
 ```ts
 import { createCore, memoryStore } from "@restact/core";

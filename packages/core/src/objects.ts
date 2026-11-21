@@ -87,7 +87,10 @@ export async function serveObject(
 
 export function refuseAnon(ctx: ObjectsCtx, p: Principal): Response | null {
   return ctx.provider.configured && p.sub === null
-    ? problem(401, "unauthorized", { "www-authenticate": ctx.provider.challenge })
+    ? problem(401, "unauthorized", {
+        "www-authenticate": ctx.provider.challenge,
+        vary: ctx.vary,
+      })
     : null;
 }
 

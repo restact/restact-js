@@ -670,6 +670,14 @@ test("pool: host.log escapes DEL, C1 controls and U+2028/U+2029", async () => {
   assert.equal(seen[0]?.line, '"\\u007f\\u009b\\u2028\\u2029"');
 });
 
+test("pool: host.log escapes Unicode format characters, an astral one as a surrogate pair", async () => {
+  const seen: { line: string }[] = [];
+  await withPool({ onLog: (e) => void seen.push(e) }, async (p) => {
+    ok(await p.invoke(verb(`log('\\u200b\\u202e\\u{e0001}')`), bytes(""), { deadlineMs: D }));
+  });
+  assert.equal(seen[0]?.line, '"\\u200b\\u202e\\udb40\\udc01"');
+});
+
 // #148: after the sink fails, later log lines of the same call never reach it.
 test("pool: after a throwing onLog, later log lines are dropped", async () => {
   const lines: string[] = [];

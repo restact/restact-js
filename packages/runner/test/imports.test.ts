@@ -178,3 +178,11 @@ test("host.log escapes DEL, C1 controls and U+2028/U+2029", async () => {
   const logs = seen.filter((e) => e.stream === "log");
   assert.equal(logs[0]?.line, '"\\u007f\\u009b\\u2028\\u2029"');
 });
+
+test("host.log escapes Unicode format characters, an astral one as a surrogate pair", async () => {
+  const seen: LogEntry[] = [];
+  const r = await makeRunner({ onLog: (e) => seen.push(e) });
+  ok(await r.invoke(verb(`log('\\u200b\\u202e\\u{e0001}')`), bytes(""), { deadlineMs: D }));
+  const logs = seen.filter((e) => e.stream === "log");
+  assert.equal(logs[0]?.line, '"\\u200b\\u202e\\udb40\\udc01"');
+});

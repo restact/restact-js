@@ -38,11 +38,14 @@ describe("composition on the Node pool", () => {
 
   it("a chain of 8 frames completes on the default pool (size 2, maxWorkers 9)", async () => {
     const r = pr(pool);
+    // Seven frames wait on a cold worker start, and every frame's own wall (2 s by default) spans the frames below
+    // it, so a loaded machine can exhaust the default. Each takes the maximum: this checks that the chain completes,
+    // not how fast.
     for (let i = 0; i < 8; i++) {
       const last = i === 7;
       await put(r, `k${i}:v`, {
         src: verb(last ? "return 'leaf'" : `return compose('k${i + 1}:v', input)`),
-        query: edges(...(last ? [] : [`k${i + 1}:v`])),
+        query: [edges(...(last ? [] : [`k${i + 1}:v`])), "wall_ms=30000"].filter(Boolean).join("&"),
       });
     }
     const res = await post(r, "k0:v");

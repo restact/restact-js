@@ -8,7 +8,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "node ../runner/scripts/ensure-gen.ts && tsc --noEmit",
-    "test": "tsc -p ../core/tsconfig.build.json && node ../runner/scripts/ensure-gen.ts && node --test test/*.test.ts"
+    "test": "tsc -p ../core/tsconfig.build.json && node ../runner/scripts/ensure-gen.ts && node --test test/*.test.ts",
+    "test:coverage": "tsc -p ../core/tsconfig.build.json && node ../runner/scripts/ensure-gen.ts && node --experimental-test-coverage --test-coverage-include=\"src/**\" --test test/*.test.ts"
   },
   "peerDependencies": {
     "@restact/core": "workspace:^",

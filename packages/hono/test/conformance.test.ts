@@ -705,10 +705,18 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
 
   test("12: main.ts gives the binary exactly the harness's environment, not the parent's", () => {
     const r = runMain("env");
+    const ignored = [
+      "PWD",
+      "SHLVL",
+      "_",
+      ...(process.env.NODE_V8_COVERAGE ? ["NODE_V8_COVERAGE"] : []),
+    ];
     const keys = r.stdout
       .split("\n")
       .map((l) => /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(l)?.[1])
-      .filter((k): k is string => !!k && !["PWD", "SHLVL", "_"].includes(k))
+      // Node adds NODE_V8_COVERAGE to every child it spawns under coverage, whatever env is passed;
+      // outside coverage it is not ignored, so a real leak of it still fails.
+      .filter((k): k is string => !!k && !ignored.includes(k))
       .sort();
     assert.deepEqual(
       keys,

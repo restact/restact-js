@@ -408,8 +408,8 @@ async function runVerb(
         imports: {
           ...(has("compose") ? { compose } : {}),
           ...(has("object") ? { object: objects.imports } : {}),
-          ...(has("request") ? { request: fr.imports.request } : {}),
-          ...(has("response") ? { response: fr.imports.response } : {}),
+          ...(fr.isHttp && has("request") ? { request: fr.imports.request } : {}),
+          ...(fr.isHttp && has("response") ? { response: fr.imports.response } : {}),
         },
         ...(fr.isHttp ? { http: true } : {}),
         ...onLog,

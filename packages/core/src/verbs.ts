@@ -436,7 +436,7 @@ async function validated(
     if (!name.endsWith("/types")) imports.add(name);
     if (http === undefined && HTTP_IFACES.has(name)) http = full;
   }
-  // H16 runs before the store is read, so an HTTP verb's component gets the same answer.
+  // H16 without the token, and a POST's 400, need no store read; a PUT's 400 waits for the record (ADR 0015 step 4.2).
   if (http !== undefined && !ctx.features.includes("verb-http-handler")) {
     return problem(
       403,

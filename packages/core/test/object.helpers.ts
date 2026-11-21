@@ -1,9 +1,13 @@
 // Shared rig for the object-import tests (ADR 0013). A stub runner whose handler is plain JS calling
 // `opts.imports.object.*`, as the real runner's bridge does, over a real core and `memoryStore()`.
 import assert from "node:assert/strict";
+import { subscribe } from "node:diagnostics_channel";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach } from "node:test";
+import { ensureGen } from "../../runner/test/helpers.ts";
 import { makeRunner } from "../../runner/test/invoke-helpers.ts";
-import { makePool } from "../../runner/test/pool-helpers.ts";
+import { makePool, type PoolOpts } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore, Stored, VerbStore } from "../src/index.ts";
 import { type Flags, IN_PROCESS } from "./compose.helpers.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
@@ -201,8 +205,9 @@ export async function run(r: Rig, route: string, as: string | null = "alice", me
 
 // The core turns any runner failure it does not mint a status for into `500 internal "the verb failed"` and drops the
 // runner's own code and message, so a flaky 500 shows nothing of why (#217). The runner is host-supplied, so the real
-// drivers are wrapped here to note each failed or thrown call and every log or stderr line the worker sent; the notes
-// are printed only when the test fails.
+// drivers are wrapped here to note each failed or thrown call, each worker's error and exit, each load error and the
+// guest's log and stderr lines (a pool-level onLog turns log forwarding on in the workers); the notes are printed
+// only when the test fails.
 const trail: string[] = [];
 const note = (s: string) => trail.push(`+${Math.round(performance.now())}ms ${s}`);
 
@@ -213,7 +218,10 @@ function watched(imports: unknown) {
   if (!imports || typeof imports !== "object") return imports;
   const out: Record<string, Record<string, unknown>> = {};
   for (const [iface, fns] of Object.entries(imports as Record<string, Record<string, unknown>>)) {
-    if (!fns || typeof fns !== "object") continue;
+    if (!fns || typeof fns !== "object") {
+      out[iface] = fns;
+      continue;
+    }
     out[iface] = {};
     for (const [fn, f] of Object.entries(fns)) {
       out[iface][fn] =
@@ -239,23 +247,22 @@ function watched(imports: unknown) {
   return out;
 }
 
-type Invoker = {
-  invoke(...a: never[]): Promise<unknown>;
-  validate(...a: never[]): Promise<unknown>;
-};
-function traced<T extends Invoker>(driver: T, label: string): T {
+function traced<T extends object>(driver: T, label: string): T {
+  const call = driver as unknown as Record<
+    "invoke" | "validate",
+    (...a: unknown[]) => Promise<unknown>
+  >;
   return new Proxy(driver, {
     get(target, key) {
       const v = Reflect.get(target, key, target);
       if (key !== "invoke" && key !== "validate")
         return typeof v === "function" ? v.bind(target) : v;
-      return async (...a: never[]) => {
-        const o = (a as unknown[])[2] as { imports?: unknown } | undefined;
-        if (key === "invoke" && o?.imports)
-          a = [a[0], a[1], { ...o, imports: watched(o.imports) }] as never[];
+      return async (...a: unknown[]) => {
+        const o = a[2] as { imports?: unknown } | undefined;
+        if (key === "invoke" && o?.imports) a = [a[0], a[1], { ...o, imports: watched(o.imports) }];
         const t0 = performance.now();
         try {
-          const out = (await target[key](...a)) as { ok?: boolean; error?: unknown };
+          const out = (await call[key](...a)) as { ok?: boolean; error?: unknown };
           if (out?.ok === false) {
             note(
               `${label} ${key} failed after ${Math.round(performance.now() - t0)}ms: ${JSON.stringify(out.error)}`,
@@ -274,12 +281,33 @@ function traced<T extends Invoker>(driver: T, label: string): T {
 }
 const onLog = (e: unknown) => note(`worker log: ${JSON.stringify(e)}`);
 
-export async function tracedPool(): Promise<Awaited<ReturnType<typeof makePool>>> {
-  return traced((await makePool({ onLog })) as never, "pool") as never;
-}
-export async function tracedRunner(): Promise<Awaited<ReturnType<typeof makeRunner>>> {
-  return traced((await makeRunner({ onLog })) as never, "in-process runner") as never;
-}
+// A main-thread load error is reduced to "the runner could not be built (Error)"; note its message first.
+const wasm = {
+  bytes: async (n: string) => {
+    try {
+      return new Uint8Array(readFileSync(join(ensureGen(), n)));
+    } catch (e) {
+      note(`wasm.bytes(${n}) threw: ${thrown(e)}`);
+      throw e;
+    }
+  },
+};
+
+// A worker's own error and exit code never reach the pool's caller; the diagnostics channel announces each worker.
+subscribe("worker_threads", (m) => {
+  const w = (m as { worker: import("node:worker_threads").Worker }).worker;
+  note(`worker ${w.threadId} started`);
+  w.on("error", (e) => note(`worker ${w.threadId} error: ${thrown(e)}`));
+  w.on("exit", (code) => note(`worker ${w.threadId} exit ${code}`));
+});
+
+export const tracedPool = async (opts: PoolOpts = {}) =>
+  traced(await makePool({ wasm, onLog, ...opts }), "pool");
+export const tracedRunner = async () =>
+  traced(
+    await makeRunner({ wasm, onLog } as Parameters<typeof makeRunner>[0]),
+    "in-process runner",
+  );
 
 // Call once at the top of a test file that uses the traced drivers; a passing test prints nothing.
 export function keepEvidence() {

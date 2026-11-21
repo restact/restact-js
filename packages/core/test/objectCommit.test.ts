@@ -28,6 +28,8 @@ import {
   tracedRunner,
 } from "./object.helpers.ts";
 
+keepEvidence();
+
 const HIDDEN = { read: ["owner"], write: ["owner"] };
 const OPEN = { read: ["public"], write: ["public"] };
 const NO_WRITE = { read: ["public"], write: ["owner"] };
@@ -412,8 +414,6 @@ describe("a composed child's write (section 7)", () => {
 });
 
 // --- the real runner ---------------------------------------------------------------------------------------------
-
-keepEvidence();
 
 type Pool = Awaited<ReturnType<typeof tracedPool>>;
 type Runner = Awaited<ReturnType<typeof tracedRunner>>;

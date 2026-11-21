@@ -1,10 +1,16 @@
 name: Slow
 
-# The tick-cap test of @restact/runner takes minutes, so it stays out of pull request CI (ADR 0001). A daily run
-# catches a runner whose interrupt stopped ending a pure loop.
+# The tick-cap test of @restact/runner takes minutes, so it stays out of pull request CI (ADR 0001). It runs when the
+# pinned runner or the test changes on main, which is when an interrupt can stop ending a pure loop, and weekly.
 on:
+  push:
+    branches: [main]
+    paths:
+      - packages/runner/vendor/**
+      - packages/runner/test/deadline.test.ts
+      - .github/workflows/slow.yml
   schedule:
-    - cron: "17 7 * * *" # off the top of the hour, when scheduled runs queue longest
+    - cron: "17 7 * * 1" # Mondays, off the top of the hour, when scheduled runs queue longest
   workflow_dispatch:
 
 concurrency:

@@ -285,7 +285,7 @@ so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `p
 is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` deploys a component when the runner has
 `wasmVerbs` and the core has an `artifacts` store, and it is then listed first in `acceptedSourceLanguages`. The
 component is validated and its imports are checked before anything is stored. `fuel` and `mem_mb` are stored clamped
-to 1e11 and 512 MiB. `http=true` is `501`, and so is a component that replaces an HTTP verb's code. The body is capped
+to 1e11 and 512 MiB. A component deployed with `http=true` is an HTTP verb and runs in mode `0x03` with its frame's `request` and `response`. A `PUT …:verb/code` of a component importing either is `400` naming `http` over a verb without the declaration, and the authority check comes first. The body is capped
 at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without both, `application/wasm` is `501`.
 Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
 carries fuel or a memory limit below 24 MiB (`501`). A name that is an accessor or a lifecycle hook (`get`, `list`,
@@ -303,13 +303,13 @@ A component runs through the driver's `invoke` under the same checks as a script
 `artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss it recompiles, and the build
 must hash to the record's `artifactSha256` or the call is `500` and nothing is stored or run. The run frame always
 expects the record's hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
-interfaces its record imports, and `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
+interfaces its record imports, and `request` and `response` only in an HTTP verb's frame, and `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
 another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
 that replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
 preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
 `maxComputeUnits` only on a core that does not compose: a composing core (the Node pool) omits it, since each frame gets
 its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19). A component record on a
-core without a driver or an `artifacts` store, or a component HTTP verb, is `501`. Nothing on the request changes any of
+core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of
 this.
 
 A component's imports are checked at deploy in this order, before any store call. Each refusal names the first entry it

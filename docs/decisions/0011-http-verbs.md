@@ -135,7 +135,7 @@ redeploy re-declares it, which `replaced()` and `serveModules` already do (H§ht
 The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names. A component
 that imports `request` or `response` is refused at deploy (ADR 0015 section 3 step 4.2, H16): `403` on a core without
 `verb-http-handler`, and the `400` naming `http` that H§http-guest asks for on a core with it (amended 2026-11-20,
-Nathan). `http=true` with a component is `501`, so restact-js has no wasm HTTP verbs.
+Nathan). A component deployed with `http=true` is an HTTP verb and runs in mode `0x03` (ADR 0015 section 4).
 
 ### 4. The frame
 

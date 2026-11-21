@@ -1,7 +1,8 @@
 # 0015. Wasm verbs
 
 Status: Accepted, 2026-11-19, for #27. Amended 2026-11-20 (Nathan), for #190: the pair from restactd
-`nightly-20261120` and its host contract at `3d3c8bea5`. Amended 2026-11-20 (Nathan), for #174 (ruling M): a component can be an HTTP verb and runs in mode `0x03`. Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
+`nightly-20261120` and its host contract at `3d3c8bea5`. Amended 2026-11-20 (Nathan), for #174 (ruling M): a
+component can be an HTTP verb and runs in mode `0x03`. Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
 2026-11-19 and 2026-11-20) are under "Rulings"; the 2026-11-16 ruling on `maxComputeUnits` is in section 5.
 
 ## Context
@@ -178,8 +179,11 @@ type Envelope = {
    3. H15. Each function entry is split at its last `#`. Entries on `wasi:` interfaces are not checked. Any other
       entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
       method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
-      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` on `object`; every other
-      interface, `types` included, has none. At this pin the verb world's `object` also declares `get-bytes`,
+      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` on `object`, `method`
+      and `header` on `request`, and `set-status`, `set-header` and `set-content-type` on `response`; every other
+      interface, `types` included, has none. A `request` or `response` method entry counts only when the component
+      also imports that interface: H16 judges the import list, and VALIDATE never produces an envelope in which the
+      two disagree. At this pin the verb world's `object` also declares `get-bytes`,
       `get-bytes-at` (`object-binary`), `set-bytes`, `set-bytes-at` (`object-binary-write`), `query`
       (`verb-object-query`), `set-subject` and `set-subject-at` (`object-set-subject`), and each is refused.
       A method a later pair adds is refused until restact-js implements it, since the draft gives every added method
@@ -487,7 +491,8 @@ does. It is not part of this record.
 - restactd's conformance fixture `http_probe.wasm` imports `event` and `object.set-bytes-at`, which restact-js does
   not implement, so §capabilities has the core refuse it `403` at step 4. Every `OPT/HTTPV-*` check that deploys it
   stays red for that reason until the fixture or restact-js changes; restact-js's own tests carry the evidence for
-  this record.
+  this record. A narrower HTTP probe is tracked in
+  [stackumi/restactd#1759](https://github.com/stackumi/restactd/issues/1759).
 - A component that declares a method restact-js does not implement (an object byte method, `query`, `set-subject`)
   is refused `403` at deploy (H15), including one built by hand that declares a method it never calls.
 - In a composed tree each wasm frame runs on its own record's fuel, so a tree can spend more than its root's fuel;
@@ -556,7 +561,8 @@ For #174 (Nathan, 2026-11-20):
 - In-process composition is advertised (ADR 0007): a synchronous child would need a `sync` ArtifactStore and an
   `invokeSync` for wasm.
 - A Dynamic Workers driver exists: VALIDATE and RUN move out of the request's isolate.
-- restactd's `http_probe.wasm` imports only what this core implements, or restact-js implements `event` and
+- restactd's `http_probe.wasm` imports only what this core implements (a narrower probe is
+  [stackumi/restactd#1759](https://github.com/stackumi/restactd/issues/1759)), or restact-js implements `event` and
   `object-binary-write`: the `OPT/HTTPV-*` checks then run against sections 3 and 4.
 - restact-js meters script frames in a unit it can charge to one fuel pool: H18's ledger would then let the pool
   advertise `maxComputeUnits` (H19).

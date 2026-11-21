@@ -9,6 +9,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "node ../runner/scripts/ensure-gen.ts && tsc --noEmit",
     "test": "node --test test/*.test.ts",
+    "test:coverage": "node --experimental-test-coverage --test-coverage-include=\"src/**\" --test test/*.test.ts",
     "smoke:deno": "node ../runner/scripts/ensure-gen.ts && deno run --allow-net=127.0.0.1 --allow-read=../runner/gen --allow-env=JCO_DEBUG test/smoke/deno.ts",
     "smoke:bun": "node ../runner/scripts/ensure-gen.ts && bun test/smoke/bun.ts",
     "smoke:workerd": "node ../runner/scripts/ensure-gen.ts && node --disable-warning=ExperimentalWarning test/smoke/workerd.ts"

@@ -1,7 +1,7 @@
 {
   "name": "@restact/runner",
   "version": "0.0.0",
-  "description": "Hosts restactd's JavaScript runner (QuickJS) through jco and runs REST:ACT verbs in it.",
+  "description": "Runs REST:ACT JavaScript verbs in restactd's QuickJS runner, and WebAssembly verbs, through jco.",
   "private": true,
   "license": "Apache-2.0",
   "repository": {

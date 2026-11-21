@@ -14,7 +14,7 @@ pnpm build
 pnpm test
 ```
 
-Run all five before you ask for review. `pnpm check:pack` (after `pnpm build`) checks what each package's tarball holds. `pnpm test` runs the suite; `pnpm test:coverage` runs it again with a coverage table per package (no threshold), which CI does on its Node 22 test step. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
+Run all five before you ask for review. `pnpm check:pack` (after `pnpm build`) checks what each package's tarball holds; the runner's `prepack` rebuilds its own `dist`, so a runner pass does not prove the build was complete. `pnpm test` runs the suite; `pnpm test:coverage` runs it again with a coverage table per package (no threshold), which CI does on its Node 22 test step. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
 
 ## Pull requests
 
@@ -38,18 +38,20 @@ Say why, in a line or two, where the code can't show it. Leave out history ("pre
 
 ## Releasing
 
-Nothing is published until the release ruling (stackumi/restactd#476) is approved, and every package stays `"private": true` at version `0.0.0` until then. Publishing from CI with trusted publishing is #3.
+Nothing is published until the package-name ruling (stackumi/restactd#476) is approved, and every package stays `"private": true` at version `0.0.0` until then. Publishing from CI with trusted publishing is #3.
 
 A release will:
 
-1. Bump the version in each package's `package.json`.
+1. Set the new version in the `package.json` of each package being released.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
 3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the core's version. A core test fails when the two differ.
-4. Run `pnpm build` and `pnpm check:pack`, which packs each package and checks the tarball holds the licence, the README, `package.json` and the built entry points.
+4. Run `pnpm build` and `pnpm check:pack`, which packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name.
 
-<!-- PLACEHOLDER: the 0.x version-bump rule is pending a maintainer decision (see issue #108) -->
+The first release also removes `"private": true` from each published package and the "Private and pre-release" and "not on npm" notes from the READMEs.
 
-The rule for how versions move while the API is `0.x` is not decided yet.
+<!-- PLACEHOLDER: the 0.x versioning rule is pending a maintainer decision (see issue #108): what a bump means while the API is 0.x, and whether the five packages share one version -->
+
+Two things are not decided yet: what a version bump means while the API is `0.x`, and whether the five packages share one version.
 
 ## Licence and sign-off
 

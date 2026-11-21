@@ -2,15 +2,13 @@
 
 All notable changes to restact-js are recorded here, in the form of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Versioning
+<!-- PLACEHOLDER: the 0.x versioning rule is pending a maintainer decision (see issue #108): what a bump means while the API is 0.x, and whether the five packages share one version -->
 
-<!-- PLACEHOLDER: the 0.x version-bump rule is pending a maintainer decision (see issue #108) -->
-
-The rule for how versions move while the API is `0.x` is not decided yet. Every package is at `0.0.0` and private.
+Two things are not decided yet: what a version bump means while the API is `0.x`, and whether the five packages share one version. Every package is at `0.0.0` and private.
 
 ## Unreleased
 
-Nothing is published yet. The workspace has five packages:
+### Added
 
 - `@restact/runner` runs REST:ACT JavaScript and WebAssembly verbs through jco.
 - `@restact/core` is the core profile as a function from a Fetch `Request` to a `Response`, with the MCP facet.

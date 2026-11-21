@@ -14,7 +14,7 @@ pnpm build
 pnpm test
 ```
 
-Run all five before you ask for review. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
+Run all five before you ask for review. `pnpm test` prints a coverage table per package; there is no threshold. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
 
 ## Pull requests
 

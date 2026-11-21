@@ -700,7 +700,8 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     const keys = r.stdout
       .split("\n")
       .map((l) => /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(l)?.[1])
-      .filter((k): k is string => !!k && !["PWD", "SHLVL", "_"].includes(k))
+      // NODE_V8_COVERAGE: node adds it to every child it spawns while the suite runs under coverage, whatever env is passed.
+      .filter((k): k is string => !!k && !["PWD", "SHLVL", "_", "NODE_V8_COVERAGE"].includes(k))
       .sort();
     assert.deepEqual(
       keys,

@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p ../core/tsconfig.build.json && node --test test/*.test.ts"
+    "test": "tsc -p ../core/tsconfig.build.json && node --experimental-test-coverage --test-coverage-include=\"src/**\" --test test/*.test.ts"
   },
   "peerDependencies": {
     "@restact/core": "workspace:^"

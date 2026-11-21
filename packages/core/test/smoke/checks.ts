@@ -79,7 +79,9 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
   const stored = await raw(port, "/restact/v1/smoke/obj", true);
   check(
     "object verb's set is stored",
-    stored.status === 200 && /"n"\s*:\s*7\b/.test(stored.body) && /"s"\s*:\s*"hi"/.test(stored.body),
+    stored.status === 200 &&
+      /"n"\s*:\s*7\b/.test(stored.body) &&
+      /"s"\s*:\s*"hi"/.test(stored.body),
     stored,
   );
 

@@ -381,7 +381,11 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (url.pathname === discovery) {
         if (request.method === "GET" || request.method === "HEAD") {
           const verbs = await verbEntries(verbsCtx, auth);
-          if (verbs instanceof Response) return verbs;
+          if (verbs instanceof Response) {
+            // Computed for this caller like the 200, so it varies on the same fields.
+            verbs.headers.set("vary", objectsCtx.vary);
+            return verbs;
+          }
           return new Response(JSON.stringify({ service, verbs }), {
             headers: { "content-type": "application/json", ...PRIVATE(objectsCtx) },
           });

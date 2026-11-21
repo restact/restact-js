@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { memoryStore } from "../src/index.ts";
 import { ANON, assertProblem, DISCOVERY, fakeProvider, get, makeCore } from "./helpers.ts";
 
 const ok = { principal: ANON };
@@ -105,6 +106,20 @@ describe("principal provider", () => {
       ],
       ["500", () => null, 500],
     ];
+    it("a discovery listing that fails with 503 carries them too", async () => {
+      const m = memoryStore();
+      const verbs = {
+        ...m.verbs,
+        atomicConditional: m.verbs.atomicConditional,
+        list: () => {
+          throw new Error("store down");
+        },
+      };
+      const p = fakeProvider(undefined, { identityFields: ["authorization", "X-User"] });
+      const res = await makeCore({ principal: p, verbs }).fetch(get(DISCOVERY), {}, null);
+      assert.equal(res.status, 503);
+      assert.deepEqual(fields(res), ["authorization", "x-user"]);
+    });
     for (const [name, answer, code] of cases) {
       it(`a discovery ${name} carries Authorization and the provider's extra field`, async () => {
         const p = fakeProvider(answer as never, { identityFields: ["authorization", "X-User"] });

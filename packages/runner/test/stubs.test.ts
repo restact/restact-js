@@ -3,7 +3,7 @@
 // instance, so the 64-line log budget is per instance. Function names are jco's camelCase lowering.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWasiStubs, type LogEntry } from "../src/stubs.ts";
+import { createWasiStubs, FORMAT_CHAR_RANGES, type LogEntry } from "../src/stubs.ts";
 import { enc, iface } from "./helpers.ts";
 
 function stubs() {
@@ -238,6 +238,49 @@ test("DEL, C1 controls and U+2028/U+2029 are \\u-escaped; the line stays ASCII b
   stderr(s).blockingWriteAndFlush(enc(`${raw}\n`));
   assert.equal(logs[0]?.line, '"~a\\u007f\\u0080\\u009b[31m\\u009f\\u2028\\u2029\u00a0\u00e9"');
   assert.equal(JSON.parse(logs[0]?.line ?? ""), raw);
+});
+
+test("Unicode format characters are \\u-escaped; an astral one as its surrogate pair", () => {
+  const { s, logs } = stubs();
+  const raw = "a\u00ad\u200b\u202e\u2066\ufeffb\u{e0001}\u{110bd}c";
+  stderr(s).blockingWriteAndFlush(enc(`${raw}\n`));
+  assert.equal(
+    logs[0]?.line,
+    '"a\\u00ad\\u200b\\u202e\\u2066\\ufeffb\\udb40\\udc01\\ud804\\udcbdc"',
+  );
+  assert.equal(JSON.parse(logs[0]?.line ?? ""), raw);
+});
+
+test("a visible neighbour of a format range is left alone", () => {
+  const { s, logs } = stubs();
+  stderr(s).blockingWriteAndFlush(
+    enc("\u00ac\u00ae\u200a\u2010\u2065\u2070\ufefe\u{e0000}\u{e0080}\n"),
+  );
+  assert.equal(logs[0]?.line, '"\u00ac\u00ae\u200a\u2010\u2065\u2070\ufefe\u{e0000}\u{e0080}"');
+});
+
+test("the pinned format-character table holds 170 code points in 21 ranges", () => {
+  assert.equal(FORMAT_CHAR_RANGES.length, 21);
+  assert.equal(
+    FORMAT_CHAR_RANGES.reduce((n, [lo, hi]) => n + hi - lo + 1, 0),
+    170,
+  );
+});
+
+test("the 4096-byte cut lands before an escaped format character, never inside it", () => {
+  const { s, logs } = stubs();
+  // 4093 'a' plus the quotes is 4095 bytes, so the six-byte escape of U+202E no longer fits.
+  stderr(s).blockingWriteAndFlush(enc(`${"a".repeat(4093)}\u202e\u{e0001}\n`));
+  const e = logs[0];
+  assert.equal(e?.truncated, true);
+  assert.equal(e?.line, `"${"a".repeat(4093)}"`);
+  JSON.parse(e?.line ?? "");
+  // 4082 'a' plus the quotes and a twelve-byte pair escape is exactly 4096, so the pair stays and 'x' is cut.
+  const l2 = stubs();
+  stderr(l2.s).blockingWriteAndFlush(enc(`${"a".repeat(4082)}\u{e0001}x\n`));
+  assert.equal(l2.logs[0]?.line, `"${"a".repeat(4082)}\\udb40\\udc01"`);
+  assert.equal(l2.logs[0]?.truncated, true);
+  JSON.parse(l2.logs[0]?.line ?? "");
 });
 
 // H14 (ADR 0015 section 2): the compiler build's stderr is captured, first 4 KiB, and a write never fails.

@@ -4,14 +4,20 @@ import { connect } from "node:net";
 
 export type Runtime = "deno" | "bun" | "workerd";
 
-function raw(port: number, target: string, host: boolean, post?: string) {
+function raw(
+  port: number,
+  target: string,
+  host: boolean,
+  post?: string,
+  type = "application/json",
+) {
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
     const chunks: Buffer[] = [];
     const sock = connect(port, "127.0.0.1", () =>
       sock.write(
         post === undefined
           ? `GET ${target} HTTP/1.1\r\n${host ? "Host: localhost\r\n" : ""}Connection: close\r\n\r\n`
-          : `POST ${target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${post.length}\r\nConnection: close\r\n\r\n${post}`,
+          : `POST ${target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: ${type}\r\nContent-Length: ${Buffer.byteLength(post)}\r\nConnection: close\r\n\r\n${post}`,
       ),
     );
     sock.on("data", (d) => chunks.push(d));
@@ -46,6 +52,36 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
     tools = (JSON.parse(j) as { result: { tools: unknown[] } }).result.tools.length;
   } catch {}
   check("mcp tools/list lists four tools", t.status === 200 && tools === 4, t);
+
+  // ADR 0013: the object import runs in process wherever the core does, on a sync store. Deploy a verb bound to
+  // /smoke/obj, call path, get and set, then read the committed result back over the data plane.
+  const src =
+    "function invoke(input) { const before = obj.get('n'); obj.set('n', 7); obj.set('s', 'hi');" +
+    " return JSON.stringify([obj.path(), before, obj.get('n')]); }";
+  const dep = await raw(
+    port,
+    "/restact/v1/modules?verb=smoke%2Fobj%3Av&kind=action",
+    true,
+    src,
+    "text/javascript",
+  );
+  check("object verb deploys", dep.status === 201, dep);
+  const inv = await raw(port, "/restact/v1/smoke/obj:v", true, "x");
+  let out: unknown;
+  try {
+    out = JSON.parse(inv.body.slice(inv.body.indexOf("["), inv.body.lastIndexOf("]") + 1));
+  } catch {}
+  check(
+    "object verb returns path, get and set",
+    inv.status === 200 && JSON.stringify(out) === '["smoke/obj",null,7]',
+    inv,
+  );
+  const stored = await raw(port, "/restact/v1/smoke/obj", true);
+  check(
+    "object verb's set is stored",
+    stored.status === 200 && /"n"\s*:\s*7/.test(stored.body) && /"s"\s*:\s*"hi"/.test(stored.body),
+    stored,
+  );
 
   // Deno and workerd hand over the URL unparsed, so the core refuses; Bun normalizes first (documented, not a bug).
   const refuses = rt !== "bun";

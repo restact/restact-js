@@ -243,8 +243,8 @@ quotas govern (l.1871-1875).
   any other.
 - workerd: as in process. Durable Object SQL storage is synchronous and untested; KV and D1 get `path` alone until
   JSPI (#15). No Dynamic Workers driver exists.
-- Node runs the full suite. The Deno, Bun and workerd smokes invoke no verb, so the object imports run under test on
-  Node only.
+- Node runs the full suite. The Deno, Bun and workerd smokes each deploy a verb that calls `path`, `get` and `set` on
+  `memoryStore()` and read the stored result back.
 
 ## Alternatives considered
 

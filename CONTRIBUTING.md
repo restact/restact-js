@@ -14,7 +14,7 @@ pnpm build
 pnpm test
 ```
 
-Run all five before you ask for review. `pnpm test` prints a coverage table per package; there is no threshold. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
+Run all five before you ask for review. `pnpm test` runs the suite; `pnpm test:coverage` runs it again with a coverage table per package (no threshold), which CI does on its Node 22 test step. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
 
 ## Pull requests
 

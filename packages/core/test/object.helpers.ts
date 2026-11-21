@@ -1,6 +1,13 @@
 // Shared rig for the object-import tests (ADR 0013). A stub runner whose handler is plain JS calling
 // `opts.imports.object.*`, as the real runner's bridge does, over a real core and `memoryStore()`.
 import assert from "node:assert/strict";
+import { subscribe } from "node:diagnostics_channel";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach } from "node:test";
+import { ensureGen } from "../../runner/test/helpers.ts";
+import { makeRunner } from "../../runner/test/invoke-helpers.ts";
+import { makePool, type PoolOpts } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore, Stored, VerbStore } from "../src/index.ts";
 import { type Flags, IN_PROCESS } from "./compose.helpers.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
@@ -194,4 +201,127 @@ export async function run(r: Rig, route: string, as: string | null = "alice", me
     out = body;
   }
   return { status: res.status, out, res };
+}
+
+// The core turns any runner failure it does not mint a status for into `500 internal "the verb failed"` and drops the
+// runner's own code and message, so a flaky 500 shows nothing of why (#217). The runner is host-supplied, so the real
+// drivers are wrapped here to note each failed or thrown call, each worker's error and exit, each load error and the
+// guest's log and stderr lines (a pool-level onLog turns log forwarding on in the workers); the notes are printed
+// only when the test fails.
+const trail: string[] = [];
+const note = (s: string) => trail.push(`+${Math.round(performance.now())}ms ${s}`);
+
+const thrown = (e: unknown) => (e instanceof Error ? (e.stack ?? e.message) : JSON.stringify(e));
+// The core's imports as the runner sees them. Both drivers reduce a non-refusal throw from one to a bare
+// `host-error` and drop the error, so the throw is noted here, where it is still whole.
+function watched(imports: unknown) {
+  if (!imports || typeof imports !== "object") return imports;
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [iface, fns] of Object.entries(imports as Record<string, Record<string, unknown>>)) {
+    if (!fns || typeof fns !== "object") {
+      out[iface] = fns;
+      continue;
+    }
+    out[iface] = {};
+    for (const [fn, f] of Object.entries(fns)) {
+      out[iface][fn] =
+        typeof f !== "function"
+          ? f
+          : (...a: unknown[]) => {
+              try {
+                const v = f.apply(fns, a);
+                if (typeof (v as PromiseLike<unknown>)?.then === "function") {
+                  return (v as Promise<unknown>).then(undefined, (e: unknown) => {
+                    note(`import ${iface}.${fn} rejected: ${thrown(e)}`);
+                    throw e;
+                  });
+                }
+                return v;
+              } catch (e) {
+                note(`import ${iface}.${fn} threw: ${thrown(e)}`);
+                throw e;
+              }
+            };
+    }
+  }
+  return out;
+}
+
+function traced<T extends object>(driver: T, label: string): T {
+  const call = driver as unknown as Record<
+    "invoke" | "validate",
+    (...a: unknown[]) => Promise<unknown>
+  >;
+  return new Proxy(driver, {
+    get(target, key) {
+      const v = Reflect.get(target, key, target);
+      if (key !== "invoke" && key !== "validate")
+        return typeof v === "function" ? v.bind(target) : v;
+      return async (...a: unknown[]) => {
+        const o = a[2] as { imports?: unknown } | undefined;
+        if (key === "invoke" && o?.imports) a = [a[0], a[1], { ...o, imports: watched(o.imports) }];
+        const t0 = performance.now();
+        try {
+          const out = (await call[key](...a)) as { ok?: boolean; error?: unknown };
+          if (out?.ok === false) {
+            note(
+              `${label} ${key} failed after ${Math.round(performance.now() - t0)}ms: ${JSON.stringify(out.error)}`,
+            );
+          }
+          return out;
+        } catch (e) {
+          note(
+            `${label} ${key} threw after ${Math.round(performance.now() - t0)}ms: ${(e as Error)?.stack ?? e}`,
+          );
+          throw e;
+        }
+      };
+    },
+  });
+}
+const onLog = (e: unknown) => note(`worker log: ${JSON.stringify(e)}`);
+
+// A main-thread load error is reduced to "the runner could not be built (Error)"; note its message first.
+const wasm = {
+  bytes: async (n: string) => {
+    try {
+      return new Uint8Array(readFileSync(join(ensureGen(), n)));
+    } catch (e) {
+      note(`wasm.bytes(${n}) threw: ${thrown(e)}`);
+      throw e;
+    }
+  },
+};
+
+// A worker's own error and exit code never reach the pool's caller; the diagnostics channel announces each worker.
+subscribe("worker_threads", (m) => {
+  const w = (m as { worker: import("node:worker_threads").Worker }).worker;
+  // threadId reads -1 once the worker has exited, so keep the one it started with.
+  const id = w.threadId;
+  note(`worker ${id} started`);
+  w.on("error", (e) => note(`worker ${id} error: ${thrown(e)}`));
+  w.on("exit", (code) => note(`worker ${id} exit ${code}`));
+});
+
+export const tracedPool = async (opts: PoolOpts = {}) =>
+  traced(await makePool({ wasm, onLog, ...opts }), "pool");
+export const tracedRunner = async () =>
+  traced(
+    await makeRunner({ wasm, onLog } as Parameters<typeof makeRunner>[0]),
+    "in-process runner",
+  );
+
+// Call once at the top of a test file that uses the traced drivers; a passing test prints nothing.
+export function keepEvidence() {
+  beforeEach(() => {
+    trail.length = 0;
+  });
+  afterEach((t) => {
+    // `passed` is set on a hook's context at run time but missing from @types/node's SuiteContext | TestContext.
+    if ((t as { passed?: boolean }).passed === false) {
+      console.error(
+        `runner evidence for "${t.name}":\n  ${trail.join("\n  ") || "(nothing recorded)"}`,
+      );
+    }
+  });
 }

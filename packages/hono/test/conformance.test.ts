@@ -100,22 +100,30 @@ async function sign(claims: Record<string, unknown>, secret: Uint8Array) {
 describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   test("1: the pinned binary's output parses to every result line, ids of any length", () => {
     const p = parseOutput(pinned);
-    assert.equal(p.results.length, 144);
-    assert.equal(new Set(p.results.map((r) => r.id)).size, 144);
+    assert.equal(p.results.length, 160);
+    assert.equal(new Set(p.results.map((r) => r.id)).size, 160);
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
     assert.equal(by.get("CORE/LIM-01")?.outcome, "FAIL");
-    assert.equal(by.get("REC/IDEM-01")?.outcome, "WARN");
+    assert.equal(by.get("CORE/LIM-05")?.outcome, "WARN");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 76, failed: 17, warned: 2, skipped: 49 });
+    assert.deepEqual(p.summary, { passed: 87, failed: 4, warned: 2, skipped: 67 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
-  test("1: the 19 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
+  test("1: the 6 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
     assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
+  });
+
+  test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
+    const text = table([`\x1b[32m${line("PASS", "A/1")}\x1b[0m`]);
+    assert.deepEqual(
+      parseOutput(text).results.map((r) => [r.id, r.outcome]),
+      [["A/1", "PASS"]],
+    );
   });
 
   test("2: a missing summary is an error", () => {
@@ -164,7 +172,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /75 checks passed, expected 76/,
+      /86 checks passed, expected 87/,
     );
   });
 
@@ -184,7 +192,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /48 checks skipped, expected 49/,
+      /66 checks skipped, expected 67/,
     );
   });
 
@@ -289,11 +297,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: expected.ts holds the 19 entries, 17 FAIL and 2 WARN, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 19);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 17);
+  test("8: expected.ts holds the 6 entries, 4 FAIL and 2 WARN, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 6);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 4);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 19);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 6);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
     }

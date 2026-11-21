@@ -68,7 +68,8 @@ jobs:
       - run: pnpm build
       - run: pnpm test
       # The runtimes the tests above do not cover: the in-process runner (#11: one validate, one invoke and a
-      # stack-overflow verb) and core.fetch behind each real server (#95: discovery, dot segments, `\`, no Host; #133: a verb on the object import).
+      # stack-overflow verb) and core.fetch behind each real server (#95: discovery, dot segments, `\`, no Host;
+      # #133: a verb on the object import).
       # Steps in this job, not a job of their own, for the billing reason in ADR 0001.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:

@@ -296,9 +296,11 @@ const wasm = {
 // A worker's own error and exit code never reach the pool's caller; the diagnostics channel announces each worker.
 subscribe("worker_threads", (m) => {
   const w = (m as { worker: import("node:worker_threads").Worker }).worker;
-  note(`worker ${w.threadId} started`);
-  w.on("error", (e) => note(`worker ${w.threadId} error: ${thrown(e)}`));
-  w.on("exit", (code) => note(`worker ${w.threadId} exit ${code}`));
+  // threadId reads -1 once the worker has exited, so keep the one it started with.
+  const id = w.threadId;
+  note(`worker ${id} started`);
+  w.on("error", (e) => note(`worker ${id} error: ${thrown(e)}`));
+  w.on("exit", (code) => note(`worker ${id} exit ${code}`));
 });
 
 export const tracedPool = async (opts: PoolOpts = {}) =>

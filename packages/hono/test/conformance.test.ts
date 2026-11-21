@@ -15,7 +15,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { bearerProvider } from "../../core/src/bearer.ts";
-import { EXPECTED, type Expected, REQUIRED_FEATURES } from "./conformance/expected.ts";
+import {
+  EXPECTED,
+  type Expected,
+  HTTPV_EXPECTED,
+  HTTPV_ONLY,
+  HTTPV_PASSES,
+  HTTPV_REQUIRED_FEATURES,
+  HTTPV_SKIPS,
+  REQUIRED_FEATURES,
+} from "./conformance/expected.ts";
 import {
   AUDIENCE,
   binaryEnv,
@@ -35,6 +44,7 @@ import { problemCode } from "./harness.ts";
 
 const here = new URL(".", import.meta.url).pathname;
 const pinned = readFileSync(`${here}conformance/pinned-run.txt`, "utf8");
+const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
 
 const FEATURES = [
@@ -312,6 +322,68 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 });
 
+describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11-21)", () => {
+  test("the pinned second run parses to its OPT/HTTPV- results", () => {
+    const p = parseOutput(pinnedHttp);
+    assert.equal(p.results.length, HTTPV_EXPECTED.length + HTTPV_PASSES + HTTPV_SKIPS);
+    assert.ok(p.results.every((r) => r.id.startsWith("OPT/HTTPV-")));
+    assert.deepEqual(p.summary, {
+      passed: HTTPV_PASSES,
+      failed: HTTPV_EXPECTED.length,
+      warned: 0,
+      skipped: HTTPV_SKIPS,
+    });
+    const by = new Map(p.results.map((r) => [r.id, r.outcome]));
+    assert.equal(by.get("OPT/HTTPV-DISCOVERY-SERVICE"), "PASS");
+    assert.equal(by.get("OPT/HTTPV-ABSENT"), "SKIP");
+    // The MCP facet's checks are inside the prefix.
+    assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "FAIL");
+    assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "FAIL");
+  });
+
+  test("the second list is exactly the pinned second run's FAIL lines, with its own counts", () => {
+    assert.deepEqual(
+      judge(parseOutput(pinnedHttp), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
+      [],
+    );
+    assert.equal(HTTPV_PASSES, 1);
+    assert.equal(HTTPV_SKIPS, 1);
+  });
+
+  test("the second list stays out of the first's judgement, and the first's out of the second's", () => {
+    assert.ok(judge(parseOutput(pinnedHttp), ok, EXPECTED).length > 0);
+    assert.ok(judge(parseOutput(pinned), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).length > 0);
+  });
+
+  test("an unexpected pass of a listed check is a problem, and the counts move with it", () => {
+    const passed = pinnedHttp.replace(/FAIL (OPT\/HTTPV-CACHING) /, "PASS $1 ");
+    const out = judge(parseOutput(passed), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).join(
+      "\n",
+    );
+    assert.match(out, /OPT\/HTTPV-CACHING is expected FAIL but came out PASS/);
+    assert.match(out, /2 checks passed, expected 1/);
+  });
+
+  test("every entry names the check's prefix and an issue, once", () => {
+    assert.equal(HTTPV_EXPECTED.length, 20);
+    assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, 20);
+    for (const e of HTTPV_EXPECTED) {
+      assert.ok(e.id.startsWith("OPT/HTTPV-"), e.id);
+      assert.match(e.issue, /^[\w.-]+\/[\w.-]+#\d+$/, e.id);
+    }
+    // The probe-deploying checks cite the narrower probe issue.
+    assert.equal(HTTPV_EXPECTED.filter((e) => e.issue === "stackumi/restactd#1759").length, 19);
+    assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-"]);
+  });
+
+  test("the second pass requires the first's features and verb-http-handler", () => {
+    assert.deepEqual(
+      [...HTTPV_REQUIRED_FEATURES].sort(),
+      [...FEATURES, "verb-http-handler"].sort(),
+    );
+  });
+});
+
 describe("tokens (ADR 0008 amendment, test list 9-11)", () => {
   const secret = crypto.getRandomValues(new Uint8Array(32));
 
@@ -392,6 +464,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     wc: "/f/wc.wasm",
     net: "/f/net.wasm",
     counter: "/r/counter.js",
+    http: "/f/http_probe.wasm",
   };
 
   test("12: the environment holds exactly the listed variables, whatever the parent has", async () => {
@@ -433,6 +506,28 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(env.RESTACT_FIX_COUNTER, "/r/counter.js");
     assert.equal(env.RESTACT_CONFORMANCE_REQUIRE_FEATURES, FEATURES.join(","));
     assert.equal(env.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_ALICE);
+  });
+
+  test("12b: the second pass adds the check selection, its features and the probe fixture, and nothing else", async () => {
+    const tokens = await mintTokens(newSecret());
+    const base = { parent: { PATH: "/usr/bin" }, baseUrl: "http://127.0.0.1:1/restact", tokens };
+    const core = binaryEnv({ ...base, fixtures });
+    const http = binaryEnv({
+      ...base,
+      fixtures,
+      only: HTTPV_ONLY,
+      requireFeatures: HTTPV_REQUIRED_FEATURES,
+    });
+    assert.deepEqual(
+      Object.keys(http)
+        .filter((k) => !(k in core))
+        .sort(),
+      ["RESTACT_CONFORMANCE_ONLY", "RESTACT_FIX_HTTP"],
+    );
+    assert.equal(http.RESTACT_CONFORMANCE_ONLY, "OPT/HTTPV-");
+    assert.equal(http.RESTACT_FIX_HTTP, "/f/http_probe.wasm");
+    assert.equal(http.RESTACT_CONFORMANCE_REQUIRE_FEATURES, HTTPV_REQUIRED_FEATURES.join(","));
+    assert.equal(core.RESTACT_CONFORMANCE_REQUIRE_FEATURES, FEATURES.join(","));
   });
 
   const temps: string[] = [];
@@ -481,7 +576,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     for (const f of files) writeFileSync(join(d, "fixtures", f), "");
     return d;
   };
-  const all = ["counter.js", "demo.wasm", "netizen.wasm", "word_count.wasm"];
+  const all = ["counter.js", "demo.wasm", "http_probe.wasm", "netizen.wasm", "word_count.wasm"];
 
   test("20: BIN and FIXTURES name the binary and the real fixtures", () => {
     const d = fakeAsset(true, all);
@@ -495,10 +590,11 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       wc: join(d, "fixtures/word_count.wasm"),
       net: join(d, "fixtures/netizen.wasm"),
       counter: join(d, "fixtures/counter.js"),
+      http: join(d, "fixtures/http_probe.wasm"),
     });
   });
 
-  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all four real fixtures", () => {
+  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all five real fixtures", () => {
     const d = fakeCheckout(true);
     const a = fakeAsset(false, all);
     const r = resolveInputs({
@@ -511,6 +607,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       wc: join(a, "fixtures/word_count.wasm"),
       net: join(a, "fixtures/netizen.wasm"),
       counter: join(a, "fixtures/counter.js"),
+      http: join(a, "fixtures/http_probe.wasm"),
     });
   });
 
@@ -655,11 +752,47 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     });
   };
   const pinnedFile = `${here}conformance/pinned-run.txt`;
+  const pinnedHttpFile = `${here}conformance/pinned-run-http-verbs.txt`;
+  // The stand-in answers each pass with its own pinned table; the second pass is the one run without `--profile`.
+  const bothPasses = (core = pinnedFile, http = pinnedHttpFile) =>
+    `if [ "$1" = "--profile" ]; then cat '${core}'; else cat '${http}'; fi; exit 1`;
 
-  test("13: main.ts exits 0 when the binary's run is exactly the expected one", () => {
-    const r = runMain(`cat '${pinnedFile}'; exit 1`);
+  test("13: main.ts exits 0 when both passes' runs are exactly the expected ones", () => {
+    const r = runMain(bothPasses());
     assert.equal(r.status, 0, r.stdout.slice(-500) + r.stderr);
-    assert.match(r.stdout, /conformance: as expected/);
+    assert.match(r.stdout, /conformance: core: as expected/);
+    assert.match(r.stdout, /conformance: http-verbs: as expected/);
+  });
+
+  test("13b: main.ts exits non-zero when only the second pass is off, and still runs both", () => {
+    const off = pinnedHttp.replace(/FAIL (OPT\/HTTPV-CACHING) /, "PASS $1 ");
+    const file = join(fakeCheckout(false), "off.txt");
+    writeFileSync(file, off);
+    const r = runMain(bothPasses(pinnedFile, file));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /conformance: core: as expected/);
+    assert.match(r.stdout, /conformance: http-verbs: \d+ problem/);
+    assert.match(r.stderr, /OPT\/HTTPV-CACHING/);
+  });
+
+  test("13c: main.ts exits non-zero when only the first pass is off", () => {
+    const off = pinned.replace(/FAIL (CORE\/LIM-01) /, "PASS $1 ");
+    const file = join(fakeCheckout(false), "off.txt");
+    writeFileSync(file, off);
+    const r = runMain(bothPasses(file, pinnedHttpFile));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /conformance: http-verbs: as expected/);
+    assert.match(r.stderr, /CORE\/LIM-01/);
+  });
+
+  test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to OPT/HTTPV-", () => {
+    const r = runMain(
+      'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP]"; exit 0',
+    );
+    const runs = r.stdout.split("\n").filter((l) => l.startsWith("ARGS="));
+    assert.equal(runs.length, 2);
+    assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\]$/);
+    assert.match(runs[1] ?? "", /^ARGS=\[\] ONLY=\[OPT\/HTTPV-\] HTTP=\[\/.*\/http_probe\.wasm\]$/);
   });
 
   test("13: main.ts exits non-zero when the run has problems, such as a binary that crashed", () => {
@@ -718,16 +851,19 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       // outside coverage it is not ignored, so a real leak of it still fails.
       .filter((k): k is string => !!k && !ignored.includes(k))
       .sort();
+    // Both passes print the table: the union of their environments, the second pass's two extras included.
     assert.deepEqual(
-      keys,
+      [...new Set(keys)],
       [
         "PATH",
         "RESTACT_BASE_URL",
         "RESTACT_CONFORMANCE_NO_SETUP",
+        "RESTACT_CONFORMANCE_ONLY",
         "RESTACT_CONFORMANCE_REQUIRE_FEATURES",
         "RESTACT_CONFORMANCE_TIMING",
         "RESTACT_FIX_COUNTER",
         "RESTACT_FIX_DEMO",
+        "RESTACT_FIX_HTTP",
         "RESTACT_FIX_NET",
         "RESTACT_FIX_WC",
         "RESTACT_TOKEN_ALICE",

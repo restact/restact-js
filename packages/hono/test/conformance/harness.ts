@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { Hono } from "hono";
 import { bearerProvider } from "../../../core/src/bearer.ts";
-import { createCore, memoryStore } from "../../../core/src/index.ts";
+import { type CoreOptions, createCore, memoryStore } from "../../../core/src/index.ts";
 import { createPool } from "../../../runner/src/node/index.ts";
 import { restact } from "../../src/index.ts";
 import { listen } from "../harness.ts";
@@ -36,7 +36,13 @@ export type Tokens = {
   RESTACT_TOKEN_GROUPS: string;
   RESTACT_TOKEN_DELEGATED_AUD: string;
 };
-export type Fixtures = { demo: string; wc: string; net: string; counter: string };
+export type Fixtures = {
+  demo: string;
+  wc: string;
+  net: string;
+  counter: string;
+  http: string;
+};
 export type Port = { q: string; source: "demo" | "wc" };
 
 export type Server = {
@@ -121,6 +127,7 @@ export const judge = (
   expected: readonly Expected[] = EXPECTED,
   passes: number = EXPECTED_PASSES,
   skips: number = EXPECTED_SKIPS,
+  names: { passes: string; skips: string } = { passes: "EXPECTED_PASSES", skips: "EXPECTED_SKIPS" },
 ): string[] => {
   const out: string[] = [];
   const count = (o: Outcome) => p.results.filter((r) => r.outcome === o).length;
@@ -158,9 +165,9 @@ export const judge = (
   }
   // A passing check that turns into a SKIP or vanishes leaves no FAIL to catch it; more passes means the list is stale.
   if (count("PASS") !== passes)
-    out.push(`${count("PASS")} checks passed, expected ${passes} (update EXPECTED_PASSES)`);
+    out.push(`${count("PASS")} checks passed, expected ${passes} (update ${names.passes})`);
   if (count("SKIP") !== skips)
-    out.push(`${count("SKIP")} checks skipped, expected ${skips} (update EXPECTED_SKIPS)`);
+    out.push(`${count("SKIP")} checks skipped, expected ${skips} (update ${names.skips})`);
   for (const [id, outcome] of want) {
     const got = p.results.find((r) => r.id === id)?.outcome;
     if (got !== outcome)
@@ -207,18 +214,23 @@ export const binaryEnv = (a: {
   baseUrl: string;
   tokens: Tokens;
   fixtures: Fixtures;
+  // The second pass's selection (ADR 0008, "The second pass"); the core pass sets neither.
+  only?: readonly string[];
+  requireFeatures?: readonly string[];
 }): Record<string, string> => ({
   PATH: a.parent.PATH ?? "",
   RESTACT_BASE_URL: a.baseUrl,
   RESTACT_CONFORMANCE_NO_SETUP: "1",
   RESTACT_CONFORMANCE_TIMING: "1",
   // Required, not computed from discovery: a core that loses a feature then fails its checks instead of skipping.
-  RESTACT_CONFORMANCE_REQUIRE_FEATURES: REQUIRED_FEATURES.join(","),
+  RESTACT_CONFORMANCE_REQUIRE_FEATURES: (a.requireFeatures ?? REQUIRED_FEATURES).join(","),
+  ...(a.only ? { RESTACT_CONFORMANCE_ONLY: a.only.join(",") } : {}),
   ...a.tokens,
   RESTACT_FIX_DEMO: a.fixtures.demo,
   RESTACT_FIX_WC: a.fixtures.wc,
   RESTACT_FIX_NET: a.fixtures.net,
   RESTACT_FIX_COUNTER: a.fixtures.counter,
+  ...(a.only ? { RESTACT_FIX_HTTP: a.fixtures.http } : {}),
 });
 
 // Throws with a message on a relative dir or a missing binary.
@@ -260,6 +272,7 @@ export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
     wc: f("word_count.wasm"),
     net: f("netizen.wasm"),
     counter: f("counter.js"),
+    http: f("http_probe.wasm"),
   };
   for (const p of [bin, ...Object.values(fixtures)]) {
     if (!existsSync(p)) throw new Error(`${p} does not exist`);
@@ -268,7 +281,9 @@ export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
 };
 
 // Pool, memoryStore, bearerProvider on 127.0.0.1:0 under /restact.
-export const startServer = async (): Promise<Server> => {
+export const startServer = async (
+  opts: { httpVerbs?: NonNullable<CoreOptions["httpVerbs"]> } = {},
+): Promise<Server> => {
   const secret = newSecret();
   const pool = createPool();
   const { objects, verbs, artifacts } = memoryStore();
@@ -276,9 +291,9 @@ export const startServer = async (): Promise<Server> => {
     basePath: BASE,
     runner: pool,
     etagKey: "k".repeat(32),
-    // ADR 0017: the pinned binary's MCP checks run only with verb-http-handler, which this harness does not
-    // enable (#191).
+    // The MCP checks run only with verb-http-handler (ADR 0017), so the second pass turns `httpVerbs` on.
     mcp: true,
+    ...(opts.httpVerbs ? { httpVerbs: opts.httpVerbs } : {}),
     objects,
     verbs,
     artifacts,

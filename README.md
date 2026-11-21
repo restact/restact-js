@@ -74,7 +74,7 @@ verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, uploaded WebAsse
 `wasmVerbs` and `createCore` gets an `artifacts` store (deployed and invoked, including as HTTP verbs, in mode `0x03`), an MCP endpoint
 (`mcp-facet`) when `createCore` gets `mcp`, the Hono and Express adapters, `@restact/store-sql` (objects, verbs and
 artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which runs restactd's
-`restact-conformance --profile core` against the core in CI.
+`restact-conformance` against the core in CI, once with `--profile core` and once for the HTTP Verbs checks.
 The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
 
 Preemption: a runner in process cannot interrupt a verb that never calls an import, and `createCore` logs a warning

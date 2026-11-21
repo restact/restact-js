@@ -109,9 +109,11 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 ## Conformance run
 
 `pnpm conformance` (from the repository root) serves the core through this adapter on Node and runs restactd's
-`restact-conformance --profile core` against it. It exits 0 only when the run matches the expected-red list in
-`test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass count other than
-`EXPECTED_PASSES`, a skip count other than `EXPECTED_SKIPS`, or a harness fault each fail it. Design:
+`restact-conformance` against it twice: `--profile core`, then the full profile narrowed to the `OPT/HTTPV-` checks
+(HTTP Verbs and the MCP facet) against a core with `httpVerbs` on. It exits 0 only when both runs match their
+expected-red lists in `test/conformance/expected.ts`: an unlisted failure, a listed check that stopped failing, a pass
+count other than `EXPECTED_PASSES` or `HTTPV_PASSES`, a skip count other than `EXPECTED_SKIPS` or `HTTPV_SKIPS`, or a
+harness fault each fail it. Design:
 [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode

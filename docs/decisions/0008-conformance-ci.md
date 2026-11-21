@@ -3,7 +3,8 @@
 Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33) and the pinned nightly
 asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtures in local mode (#27), and
 2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the
-pinned run has one more PASS and one fewer SKIP.
+pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second pass over the HTTP Verbs and MCP checks
+(#191).
 
 ## Context
 
@@ -160,6 +161,20 @@ honour the key. `IDENT/*`, `COMPOSE/CALLS-COMMA` and `DISC/IDENTITY-CONSISTENCY`
 binary. The binary also takes `--format json`; the harness still parses the table. The `--profile core` run never
 includes the `OPT/HTTPV-*` checks, which belong to the HTTP Verbs document, so enabling `httpVerbs` in the harness
 does not change this run (#191).
+
+Amendment line, 2026-11-21 (#191): `pnpm conformance` runs the binary twice, each against its own server. The first pass
+is `--profile core`. The second runs the binary's default (full) profile with `RESTACT_CONFORMANCE_ONLY` set
+to `OPT/HTTPV-`, which keeps the HTTP Verbs document's checks, the MCP facet's `OPT/HTTPV-MCP-RESPONSE` and
+`OPT/HTTPV-MCP-BINARY` among them; the webhook checks (`OPT/WEBHOOK-`) are not selected. The core for that pass is
+created with `httpVerbs: {}`, so it advertises `verb-http-handler`, and the binary gets `RESTACT_FIX_HTTP`
+(`http_probe.wasm` from the asset) and the first pass's required features plus `verb-http-handler`. The pass has its own
+data in `expected.ts` (`HTTPV_EXPECTED`, `HTTPV_PASSES`, `HTTPV_SKIPS`) and its own pinned run,
+`pinned-run-http-verbs.txt`, judged by the same rules. Both passes always run and the exit is the worse of the two. At
+the pin the second run is 1 PASS, 20 FAIL and 1 SKIP. Nineteen FAIL entries are the checks that deploy restactd's
+probe, which imports `rest-act:plugin/event` and `object.set-bytes-at`, so the core refuses it `403`
+`disallowed-import` (stackumi/restactd#1759); `OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS` wants `201` for a replacing deploy
+(stackumi/restactd#1772). The SKIP is `OPT/HTTPV-ABSENT`, which runs only against a server without the token. A pin bump
+re-checks both lists. Tests: the second pass's judge, its environment and `main.ts`'s two runs.
 
 ### The stopgap binary
 
@@ -448,11 +463,11 @@ Pass count and `main.ts`, run against a stand-in binary (a shell script at the p
 
 CI mode (the nightly asset, #59):
 
-20. `RESTACT_CONFORMANCE_BIN` and `RESTACT_CONFORMANCE_FIXTURES` resolve to the binary and the four real fixtures.
-21. `RESTACTD_DIR` with `RESTACT_CONFORMANCE_FIXTURES` returns the checkout's binary and the four real fixtures.
+20. `RESTACT_CONFORMANCE_BIN` and `RESTACT_CONFORMANCE_FIXTURES` resolve to the binary and the five real fixtures.
+21. `RESTACTD_DIR` with `RESTACT_CONFORMANCE_FIXTURES` returns the checkout's binary and the five real fixtures.
 22. No mode, both binaries, a binary without `RESTACT_CONFORMANCE_FIXTURES` (a checkout alone included), and a relative
     or incomplete fixtures directory in local mode are each a configuration error.
-23. CI mode rejects a relative path, a missing binary, and each of the four fixtures missing in turn.
+23. CI mode rejects a relative path, a missing binary, and each of the five fixtures missing in turn.
 24. `main.ts` in CI mode gives the binary the real fixture paths.
 25. `main.ts` with no mode exits 2 naming both modes.
 

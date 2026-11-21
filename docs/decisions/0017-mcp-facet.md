@@ -2,10 +2,10 @@
 
 Status: Accepted, 2026-11-19 (Nathan), for #107. Rulings M1 to M6 (Nathan, 2026-11-19).
 Conformance: the pinned restact-conformance (nightly-20261121) has MCP checks, `OPT/HTTPV-MCP-RESPONSE` and
-`OPT/HTTPV-MCP-BINARY`, in its HTTPV group, which runs only when the server advertises `verb-http-handler`. The Hono
-conformance harness sets `mcp: true` and requires the `mcp-facet` feature token, but runs `--profile core`, which
-excludes the HTTPV group (it belongs to the HTTP Verbs document), so none of those checks runs; restact-js#191
-tracks enabling it.
+`OPT/HTTPV-MCP-BINARY`, in its HTTPV group, which runs only when the server advertises `verb-http-handler`. The
+`--profile core` pass cannot select them, since the group belongs to the HTTP Verbs document. The harness's second
+pass (ADR 0008, #191) runs them against a core with `mcp: true` and `httpVerbs` on; both checks deploy restactd's probe,
+which the core refuses with `403` `disallowed-import` (stackumi/restactd#1759), so both are on that pass's expected list.
 Done, Tasks 1 to 4: the endpoint (7d3ef61..7a5fbda), tool calls (2f0f809..041bfab), HTTP verbs (1870557,
 22d041a, 552b4a9, 127a201), adapters and runtimes (727166c), docs (177b80c) and the conformance harness (15978d4).
 
@@ -167,8 +167,8 @@ change amends section 9 to point at section 6 above.
 
 ### 8. Tests
 
-- Conformance (`packages/hono/test/conformance`) with `mcp: true`, if the pinned restact-conformance carries MCP
-  checks; the builder checks and records the answer.
+- Conformance (`packages/hono/test/conformance`) with `mcp: true`: the pinned restact-conformance's MCP checks run in
+  the second pass, with `httpVerbs` on (ADR 0008).
 - Black-box through `core.fetch` (`packages/core/test/mcp.test.ts`): the token only with `mcp` set; `/mcp` `404`
   without it; `GET` `405`; cross-origin `POST` `403` before the provider is called; `tools/list` the same for
   anonymous and authenticated callers; `413` over `maxRequestBytes`; a repeated member `400`. The Hono and Express

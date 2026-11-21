@@ -118,12 +118,12 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # restact-conformance --profile core against this repository's core (ADR 0008). Its own job so a conformance red does
-  # not hide the unit tests.
+  # restact-conformance against this repository's core, in two passes: --profile core, then the HTTP Verbs checks (ADR
+  # 0008). Its own job so a conformance red does not hide the unit tests.
   conformance:
     needs: restactd-asset
     runs-on: ubuntu-latest
-    # The harness kills the binary at 5 minutes, so a hung check fails there first.
+    # The harness kills the binary at 5 minutes per pass, so a hung check fails there first.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

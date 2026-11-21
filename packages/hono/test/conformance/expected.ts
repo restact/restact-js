@@ -49,3 +49,47 @@ export const REQUIRED_FEATURES: string[] = [
   "typed-values",
   "verb-reference-deployment",
 ];
+
+// The second pass (ADR 0008, "The second pass"): the full profile, narrowed to the HTTP Verbs document's `OPT/HTTPV-`
+// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), against a core with `httpVerbs` on. The webhook checks
+// of the same document use `OPT/WEBHOOK-` and are not part of it. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
+export const HTTPV_ONLY: string[] = ["OPT/HTTPV-"];
+
+// restactd's http_probe.wasm imports `rest-act:plugin/event` and `object.set-bytes-at`, which this core implements
+// neither of, so a check that deploys it is refused 403 `disallowed-import`; no change to this core turns one green.
+const probe = (...ids: string[]) => fail("stackumi/restactd#1759", ...ids);
+
+export const HTTPV_EXPECTED: Expected[] = [
+  ...probe(
+    "OPT/HTTPV-DEPLOY-PARAMS",
+    "OPT/HTTPV-GUEST-DECL",
+    "OPT/HTTPV-SETTER-STICKY",
+    "OPT/HTTPV-STATUS-BASELINE",
+    "OPT/HTTPV-STATUS-REFUSED",
+    "OPT/HTTPV-HEADERS",
+    "OPT/HTTPV-LOCATION",
+    "OPT/HTTPV-LOCATION-GRANT",
+    "OPT/HTTPV-CONTENT-TYPE",
+    "OPT/HTTPV-CACHING",
+    "OPT/HTTPV-COMMIT",
+    "OPT/HTTPV-IDEMPOTENCY",
+    "OPT/HTTPV-COMPOSE",
+    "OPT/HTTPV-ASYNC",
+    "OPT/HTTPV-REQUEST-ACCESS",
+    "OPT/HTTPV-REQUEST-FRAMES",
+    "OPT/HTTPV-DISCOVERY-VERB",
+    "OPT/HTTPV-MCP-RESPONSE",
+    "OPT/HTTPV-MCP-BINARY",
+  ),
+  // Wants 201 for each replacing deploy of the script verb, which the draft names no status for.
+  ...fail("stackumi/restactd#1772", "OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS"),
+];
+
+// PASS lines of the second pass: OPT/HTTPV-DISCOVERY-SERVICE.
+export const HTTPV_PASSES = 1;
+
+// SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`.
+export const HTTPV_SKIPS = 1;
+
+// The first pass's features and `verb-http-handler`, so a core that loses it fails the pass instead of skipping.
+export const HTTPV_REQUIRED_FEATURES: string[] = [...REQUIRED_FEATURES, "verb-http-handler"];

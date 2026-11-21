@@ -119,6 +119,7 @@ export type WasmVerbs = {
       deadlineMs: number;
       imports?: unknown;
       onLog?: (e: VerbLogEntry) => void;
+      http?: boolean; // run as an HTTP verb (RUN mode 0x03), decided by the record
     },
   ): Promise<WasmOutcome<Uint8Array>>;
 };

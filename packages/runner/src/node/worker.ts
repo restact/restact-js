@@ -84,6 +84,7 @@ port0.on(
                 deadlineMs: m.ms,
                 imports,
                 onLog: m.log ? sink : undefined,
+                http: m.http === true,
               });
       } else
         outcome =

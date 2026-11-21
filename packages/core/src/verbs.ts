@@ -362,6 +362,7 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
 }
 
 type Component = {
+  http?: string; // the first request/response import, as declared; set only when the declaration is unknown
   imports: string[];
   artifactSha256: string;
   runnerPin: string;
@@ -371,6 +372,8 @@ const PLUGIN = "rest-act:plugin/";
 const HTTP_IFACES = new Set([`${PLUGIN}request`, `${PLUGIN}response`]);
 // H15 allow-list: the methods this core implements; any other non-wasi function entry is refused at deploy.
 const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
+  [`${PLUGIN}request`, new Set(["method", "header"])],
+  [`${PLUGIN}response`, new Set(["set-status", "set-header", "set-content-type"])],
   [`${PLUGIN}host`, new Set(["log"])],
   [`${PLUGIN}compose`, new Set(["invoke"])],
   [
@@ -391,13 +394,23 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
 ]);
 // Step 1: the interfaces a component may import at all; `types` has no functions.
 const ALLOWED = new Set([`${PLUGIN}types`, ...HTTP_IFACES, ...IMPLEMENTED.keys()]);
+const httpUndeclared = (name: string) =>
+  bad(
+    "http",
+    `the component imports ${name} but is deployed without the http parameter (http=true)`,
+  );
 const strip = (n: string) => n.replace(/@[^@/]*$/, "");
 const refusedImport = (name: string) =>
   problem(403, "disallowed-import", {}, { detail: `import ${name} is not allowed` });
 
 // VALIDATE, then the core's own import check (H8), so a component is recorded only on the core's own say. The
 // record's hash and pin come from the envelope and the driver alone.
-async function validated(ctx: VerbsCtx, code: Uint8Array): Promise<Response | Component> {
+// `declared` is whether the write declares `http`; a PUT of code cannot know, so H16's 400 is left to its callback.
+async function validated(
+  ctx: VerbsCtx,
+  code: Uint8Array,
+  declared: boolean | undefined,
+): Promise<Response | Component> {
   const wasm = ctx.wasm as NonNullable<VerbsCtx["wasm"]>;
   let out: Awaited<ReturnType<WasmVerbs["compile"]>>;
   try {
@@ -424,19 +437,15 @@ async function validated(ctx: VerbsCtx, code: Uint8Array): Promise<Response | Co
     if (http === undefined && HTTP_IFACES.has(name)) http = full;
   }
   // H16 runs before the store is read, so an HTTP verb's component gets the same answer.
-  if (http !== undefined) {
-    return ctx.features.includes("verb-http-handler")
-      ? bad(
-          "http",
-          `the component imports ${http} but is deployed without the http parameter (http=true)`,
-        )
-      : problem(
-          403,
-          "disallowed-import",
-          {},
-          { detail: `module imports forbidden interface '${http}'` },
-        );
+  if (http !== undefined && !ctx.features.includes("verb-http-handler")) {
+    return problem(
+      403,
+      "disallowed-import",
+      {},
+      { detail: `module imports forbidden interface '${http}'` },
+    );
   }
+  if (http !== undefined && declared === false) return httpUndeclared(http);
   // Fail closed: a missing or malformed function list is never read as "no methods".
   const fns: unknown = out.value.functions;
   if (!Array.isArray(fns)) return problem(500, "internal");
@@ -447,7 +456,11 @@ async function validated(ctx: VerbsCtx, code: Uint8Array): Promise<Response | Co
     // Every non-wasi interface, so a function of `types` or any unlisted name is refused too (Map: no prototype keys).
     const iface = strip(entry.slice(0, i));
     if (iface.startsWith("wasi:")) continue;
-    if (!IMPLEMENTED.get(iface)?.has(entry.slice(i + 1)))
+    // A request/response method counts only under the import that H16 tied to `http`; a bare entry is not one.
+    if (
+      !IMPLEMENTED.get(iface)?.has(entry.slice(i + 1)) ||
+      (HTTP_IFACES.has(iface) && !imports.has(iface))
+    )
       return problem(
         403,
         "disallowed-import",
@@ -459,6 +472,7 @@ async function validated(ctx: VerbsCtx, code: Uint8Array): Promise<Response | Co
   const pin = wasm.driver.pin;
   const key = `${await sha256Hex(code)}-${pin}`;
   return {
+    ...(declared === undefined && http !== undefined ? { http } : {}),
     imports: [...imports].sort(),
     artifactSha256,
     runnerPin: pin,
@@ -577,14 +591,6 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("lang", "parameter lang does not match the Content-Type");
   }
   // A limit the core cannot enforce is 501 after every 400 and 415 (§deployment): `fuel`, and `mem_mb` below the heap.
-  if (wasm && http) {
-    return bad(
-      "http",
-      "parameter http is not supported for a component",
-      501,
-      "unsupported-feature",
-    );
-  }
   if (q.has("fuel") && !wasm)
     return bad("fuel", "parameter fuel is not supported", 501, "unsupported-feature");
   if (memTooSmall) {
@@ -606,7 +612,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   let built: Component | undefined;
   if (wasm) {
     if (code === null) return problem(413, "payload-too-large");
-    const v = await validated(ctx, code);
+    const v = await validated(ctx, code, http !== undefined);
     if (v instanceof Response) return v;
     built = v;
     decl.imports = v.imports;
@@ -733,7 +739,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     let built: Component | undefined;
     if (wasm) {
       if (code === null) return problem(413, "payload-too-large");
-      const v = await validated(ctx, code);
+      const v = await validated(ctx, code, undefined);
       if (v instanceof Response) return v;
       built = v;
     } else {
@@ -747,15 +753,8 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
       if (code === null) return problem(413, "payload-too-large");
-      // A component cannot serve an HTTP verb (ruling J), so it never replaces one's code.
-      if (built && cur && isHttpVerb(cur)) {
-        return bad(
-          "http",
-          "a component cannot replace the code of an http verb",
-          501,
-          "unsupported-feature",
-        );
-      }
+      // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
+      if (built?.http !== undefined && !(cur && isHttpVerb(cur))) return httpUndeclared(built.http);
       // A fresh script deploy refuses fuel and a memory limit below the heap, so a script never inherits them.
       const stored = cur?.declarations.capabilities as Record<string, unknown> | null | undefined;
       if (!built && stored && typeof stored === "object") {

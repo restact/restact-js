@@ -63,7 +63,7 @@ export function fuelImport(invoke: (verb: string, input: Uint8Array) => unknown)
   } satisfies FuelImport;
 }
 // RUN carries only what the header holds (H11): the hash the compile recorded, the fuel and the memory cap.
-export type WasmCall = Omit<CallOptions, "http"> & {
+export type WasmCall = CallOptions & {
   expectedSha256: string;
   fuel: number;
   memoryBytes: number;
@@ -173,6 +173,7 @@ export function createWasmVerbs(
           expectedSha256,
           fuel,
           memoryBytes,
+          http,
         } = o ?? ({} as WasmCall);
         const bad = checkCallOptions(input, deadlineMs, sink);
         if (bad) return bad;
@@ -191,6 +192,7 @@ export function createWasmVerbs(
                 : memoryBytes,
             artifact,
             input,
+            http: http === true,
           });
         } catch (e) {
           return frameFailure(e);

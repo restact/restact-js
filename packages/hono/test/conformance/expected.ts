@@ -12,8 +12,6 @@ export const EXPECTED: Expected[] = [
   // Declares through `PUT :verb/props`, which the draft leaves server-defined; the core takes declarations from its
   // configuration.
   ...fail("stackumi/restactd#1767", "OPT/DATAPLANE-04"),
-  // The core's discovery 401 carries no `Vary: Authorization`.
-  ...fail("#204", "DISCOVERY/VARY"),
   // The JavaScript runner reports heap exhaustion as 422 `script-error`, not the 507 `memory-limit` the check wants.
   ...fail("#17", "CORE/LIM-01"),
   // WARN, a SHOULD the core meets a different way.
@@ -25,7 +23,7 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 86;
+export const EXPECTED_PASSES = 87;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR.

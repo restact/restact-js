@@ -149,8 +149,8 @@ exit 2. The pinned run is 76 PASS, 17 FAIL, 2 WARN and 49 SKIP, 144 lines.
 Amendment line, 2026-11-21 (#181): the asset job pins release `nightly-20261121` (built from
 `b21caaefd0957730cec1018e0049b95a7c750e38`), asset
 `restact-conformance-v0.0.0-nightly.20261121-x86_64-unknown-linux-gnu.tar.gz`, sha256
-`8807a6be9c5324fbd5159f2c258086c9779b6920e17aae4edc0f33d16e541bf2`. The pinned run is 86 PASS, 5 FAIL, 2 WARN and
-67 SKIP, 160 lines; `EXPECTED_PASSES` is 86 and `EXPECTED_SKIPS` is 67. The pin carries the fixes of
+`8807a6be9c5324fbd5159f2c258086c9779b6920e17aae4edc0f33d16e541bf2`. The pinned run is 87 PASS, 4 FAIL, 2 WARN and
+67 SKIP, 160 lines; `EXPECTED_PASSES` is 87 and `EXPECTED_SKIPS` is 67. The pin carries the fixes of
 stackumi/restactd#1446: the checks of `verb-conditional-requests`, `readers-matchers` and `object-query` skip
 because the core does not advertise those tokens, and the four policy re-saves accept `200`. The binary sends a
 function's input as `?input=` (restactd#1429), so `CORE/METH-01`, `CORE/METH-03`, `CORE/METH-06`, `CORE/RES-02`,
@@ -253,7 +253,7 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (86 at the pin). Fewer means a passing
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (87 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
    - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (67 at the pin). A check that starts or
@@ -266,13 +266,12 @@ WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting
 
 ### Expected reds as of 2026-11-21
 
-The list is the reds of the run against nightly-20261121 with the asset's fixtures: 7 entries, 5 FAIL and 2 WARN.
+The list is the reds of the run against nightly-20261121 with the asset's fixtures: 6 entries, 4 FAIL and 2 WARN.
 Each entry in `expected.ts` names the issue that clears it. Each entry below is FAIL unless it says WARN.
 
 - Until stackumi/restactd#1767 is in a nightly: `COMPOSE/EDGE-KIND` and `OPT/HOOKNAME-01` want `201` for a
   replacing deploy, which the draft names no status for. `OPT/DATAPLANE-04` declares through `PUT :verb/props`,
   which the draft leaves server-defined; the core takes declarations from its configuration.
-- Until #204 is fixed: `DISCOVERY/VARY`. The core's discovery `401` carries no `Vary: Authorization`.
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
   (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
@@ -311,10 +310,10 @@ A MUST the core misses, filed as #58:
   succeeds and carries the object's `ETag`. §non-reader: the server MUST NOT send that caller the object's `ETag`.
   Fixed by #58, which leaves the `ETag` off that answer.
 
-A core bug, filed as #204: `DISCOVERY/VARY` fails because the discovery `401` carries no `Vary: Authorization`.
-It is not suite strictness.
+A core bug, filed as #204: `DISCOVERY/VARY` failed because the discovery `401` carried no `Vary: Authorization`.
+It was not suite strictness, and #209 fixed it; the check passes at nightly-20261121.
 
-Where the draft is silent and restactd's check is stricter (`OPT/POL-02`, `DISCOVERY/VARY`), the core keeps its
+Where the draft is silent and restactd's check is stricter (`OPT/POL-02`), the core keeps its
 answer and the checks wait on restactd rather than the core copying the reference host (Nathan,
 2026-11-12).
 

@@ -109,7 +109,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(by.get("CORE/LIM-05")?.outcome, "WARN");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 86, failed: 5, warned: 2, skipped: 67 });
+    assert.deepEqual(p.summary, { passed: 87, failed: 4, warned: 2, skipped: 67 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
@@ -164,7 +164,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /85 checks passed, expected 86/,
+      /86 checks passed, expected 87/,
     );
   });
 
@@ -289,11 +289,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: expected.ts holds the 7 entries, 5 FAIL and 2 WARN, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 7);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 5);
+  test("8: expected.ts holds the 6 entries, 4 FAIL and 2 WARN, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 6);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 4);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 7);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 6);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
     }

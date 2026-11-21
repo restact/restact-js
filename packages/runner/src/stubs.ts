@@ -14,7 +14,7 @@ const MAX_LINES = 64;
 const utf8 = new TextEncoder();
 
 // Unicode format characters (general category Cf), pinned to Unicode 17.0 so every runtime escapes the same
-// set (an engine's own \p{Cf} follows its Unicode version) and matching restactd's server-side rule.
+// set (an engine's own \p{Cf} follows its Unicode version). The table matches restactd's server-side rule.
 export const FORMAT_CHAR_RANGES: readonly (readonly [number, number])[] = [
   [0x00ad, 0x00ad],
   [0x0600, 0x0605],
@@ -43,8 +43,8 @@ const isFormatChar = (cp: number) => FORMAT_CHAR_RANGES.some(([lo, hi]) => cp >=
 // JSON.stringify per code point so the cut can never land inside an escape (`\"`, `\u009b`), then stop
 // before MAX_LINE_BYTES (one byte kept for the closing quote). DEL, the C1 controls (U+009B is the 8-bit
 // CSI), U+2028/U+2029 and the format characters (bidi overrides, zero-width and tag characters, which could
-// reorder or hide part of a log row) are \u-escaped, an astral one as its surrogate pair so the line stays
-// valid JSON, so none reaches a terminal or a line-splitting log reader raw.
+// reorder or hide part of a log row) are \u-escaped, so none reaches a terminal or a line-splitting log reader
+// raw. An astral one is escaped as its surrogate pair, which keeps the line valid JSON.
 const RAW_CONTROL = /[\u007f-\u009f\u2028\u2029]/;
 const u4 = (unit: number) => `\\u${unit.toString(16).padStart(4, "0")}`;
 function escapeChar(ch: string): string {

@@ -2,6 +2,7 @@
 // full profile narrowed to the HTTP Verbs and MCP checks, and exits 0 only when both runs are exactly the expected ones
 // (ADR 0008).
 import { spawn } from "node:child_process";
+import type { CoreOptions } from "../../../core/src/index.ts";
 import {
   EXPECTED,
   EXPECTED_PASSES,
@@ -18,6 +19,7 @@ import {
   binaryEnv,
   deployPorts,
   type Exit,
+  type Inputs,
   judge,
   parseOutput,
   resolveInputs,
@@ -25,7 +27,7 @@ import {
   startServer,
 } from "./harness.ts";
 
-// The binary gets five minutes: a hung check must fail the run, not the CI job's own timeout.
+// The binary gets five minutes per pass: a hung check must fail the run, not the CI job's own timeout.
 const LIMIT_MS = 5 * 60_000;
 
 type Pass = {
@@ -33,7 +35,8 @@ type Pass = {
   args: string[];
   only?: readonly string[];
   requireFeatures: readonly string[];
-  httpVerbs?: object;
+  httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>;
+  names: { passes: string; skips: string };
   expected: readonly Expected[];
   passes: number;
   skips: number;
@@ -47,6 +50,7 @@ const PASSES: Pass[] = [
     expected: EXPECTED,
     passes: EXPECTED_PASSES,
     skips: EXPECTED_SKIPS,
+    names: { passes: "EXPECTED_PASSES", skips: "EXPECTED_SKIPS" },
   },
   {
     name: "http-verbs",
@@ -57,14 +61,15 @@ const PASSES: Pass[] = [
     expected: HTTPV_EXPECTED,
     passes: HTTPV_PASSES,
     skips: HTTPV_SKIPS,
+    names: { passes: "HTTPV_PASSES", skips: "HTTPV_SKIPS" },
   },
 ];
 
 // Returns the pass's problems, each already printed.
-const runPass = async (pass: Pass): Promise<number> => {
+const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
   let server: Server | undefined;
   try {
-    const { bin, fixtures } = resolveInputs(process.env);
+    const { bin, fixtures } = inputs;
     console.log(`\nconformance: pass ${pass.name}`);
     server = await startServer(pass.httpVerbs ? { httpVerbs: pass.httpVerbs } : {});
     await deployPorts(server.baseUrl, server.tokens.RESTACT_CONFORMANCE_TOKEN);
@@ -98,7 +103,14 @@ const runPass = async (pass: Pass): Promise<number> => {
       child.on("error", reject);
       child.on("close", (c, signal) => resolve({ code: c, signal }));
     }).finally(() => clearTimeout(timer));
-    const problems = judge(parseOutput(text), exit, pass.expected, pass.passes, pass.skips);
+    const problems = judge(
+      parseOutput(text),
+      exit,
+      pass.expected,
+      pass.passes,
+      pass.skips,
+      pass.names,
+    );
     if (timedOut) problems.push(`the binary ran past ${LIMIT_MS / 1000} s and was killed`);
     for (const p of problems) console.error(`conformance: ${p}`);
     console.log(
@@ -117,8 +129,15 @@ const runPass = async (pass: Pass): Promise<number> => {
 
 // Both passes always run, so one red does not hide the other; the worst exit wins.
 const main = async (): Promise<number> => {
+  let inputs: Inputs;
+  try {
+    inputs = resolveInputs(process.env);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : e);
+    return 2;
+  }
   let worst = 0;
-  for (const pass of PASSES) worst = Math.max(worst, await runPass(pass));
+  for (const pass of PASSES) worst = Math.max(worst, await runPass(pass, inputs));
   return worst;
 };
 

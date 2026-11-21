@@ -323,11 +323,16 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
 });
 
 describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11-21)", () => {
-  test("the pinned second run parses to its 22 OPT/HTTPV- results", () => {
+  test("the pinned second run parses to its OPT/HTTPV- results", () => {
     const p = parseOutput(pinnedHttp);
-    assert.equal(p.results.length, 22);
+    assert.equal(p.results.length, HTTPV_EXPECTED.length + HTTPV_PASSES + HTTPV_SKIPS);
     assert.ok(p.results.every((r) => r.id.startsWith("OPT/HTTPV-")));
-    assert.deepEqual(p.summary, { passed: 1, failed: 20, warned: 0, skipped: 1 });
+    assert.deepEqual(p.summary, {
+      passed: HTTPV_PASSES,
+      failed: HTTPV_EXPECTED.length,
+      warned: 0,
+      skipped: HTTPV_SKIPS,
+    });
     const by = new Map(p.results.map((r) => [r.id, r.outcome]));
     assert.equal(by.get("OPT/HTTPV-DISCOVERY-SERVICE"), "PASS");
     assert.equal(by.get("OPT/HTTPV-ABSENT"), "SKIP");

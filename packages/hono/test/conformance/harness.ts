@@ -127,6 +127,7 @@ export const judge = (
   expected: readonly Expected[] = EXPECTED,
   passes: number = EXPECTED_PASSES,
   skips: number = EXPECTED_SKIPS,
+  names: { passes: string; skips: string } = { passes: "EXPECTED_PASSES", skips: "EXPECTED_SKIPS" },
 ): string[] => {
   const out: string[] = [];
   const count = (o: Outcome) => p.results.filter((r) => r.outcome === o).length;
@@ -164,9 +165,9 @@ export const judge = (
   }
   // A passing check that turns into a SKIP or vanishes leaves no FAIL to catch it; more passes means the list is stale.
   if (count("PASS") !== passes)
-    out.push(`${count("PASS")} checks passed, expected ${passes} (update EXPECTED_PASSES)`);
+    out.push(`${count("PASS")} checks passed, expected ${passes} (update ${names.passes})`);
   if (count("SKIP") !== skips)
-    out.push(`${count("SKIP")} checks skipped, expected ${skips} (update EXPECTED_SKIPS)`);
+    out.push(`${count("SKIP")} checks skipped, expected ${skips} (update ${names.skips})`);
   for (const [id, outcome] of want) {
     const got = p.results.find((r) => r.id === id)?.outcome;
     if (got !== outcome)

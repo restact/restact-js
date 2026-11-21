@@ -82,7 +82,7 @@ export const HTTPV_EXPECTED: Expected[] = [
     "OPT/HTTPV-MCP-BINARY",
   ),
   // Wants 201 for each replacing deploy of the script verb, which the draft names no status for.
-  ...fail("stackumi/restactd#1767", "OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS"),
+  ...fail("stackumi/restactd#1772", "OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS"),
 ];
 
 // PASS lines of the second pass: OPT/HTTPV-DISCOVERY-SERVICE.

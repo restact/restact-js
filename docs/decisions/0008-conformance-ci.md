@@ -147,20 +147,6 @@ Amendment line, 2026-11-19 (#27): the core deploys wasm, so the placeholders are
 four fixtures come from the asset's `share/restact-conformance/fixtures`, and a missing one stops the harness with
 exit 2. The pinned run is 76 PASS, 17 FAIL, 2 WARN and 49 SKIP, 144 lines.
 
-Amendment line, 2026-11-21 (#191): `pnpm conformance` runs the binary twice, each against its own server. The first pass
-is `--profile core` as before. The second runs the binary's default (full) profile with `RESTACT_CONFORMANCE_ONLY` set
-to `OPT/HTTPV-`, which keeps the HTTP Verbs document's checks, the MCP facet's `OPT/HTTPV-MCP-RESPONSE` and
-`OPT/HTTPV-MCP-BINARY` among them; the webhook checks (`OPT/WEBHOOK-`) are not selected. The core for that pass is
-created with `httpVerbs: {}`, so it advertises `verb-http-handler`, and the binary gets `RESTACT_FIX_HTTP`
-(`http_probe.wasm` from the asset) and the first pass's required features plus `verb-http-handler`. The pass has its own
-data in `expected.ts` (`HTTPV_EXPECTED`, `HTTPV_PASSES`, `HTTPV_SKIPS`) and its own pinned run,
-`pinned-run-http-verbs.txt`, judged by the same rules. Both passes always run and the exit is the worse of the two. At
-the pin the second run is 1 PASS, 20 FAIL and 1 SKIP. Nineteen FAIL entries are the checks that deploy restactd's
-probe, which imports `rest-act:plugin/event` and `object.set-bytes-at`, so the core refuses it `403`
-`disallowed-import` (stackumi/restactd#1759); `OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS` wants `201` for a replacing deploy
-(stackumi/restactd#1767). The SKIP is `OPT/HTTPV-ABSENT`, which runs only against a server without the token. A pin bump
-re-checks both lists. Tests: the second pass's judge, its environment and `main.ts`'s two runs.
-
 Amendment line, 2026-11-21 (#181): the asset job pins release `nightly-20261121` (built from
 `b21caaefd0957730cec1018e0049b95a7c750e38`), asset
 `restact-conformance-v0.0.0-nightly.20261121-x86_64-unknown-linux-gnu.tar.gz`, sha256
@@ -175,6 +161,20 @@ honour the key. `IDENT/*`, `COMPOSE/CALLS-COMMA` and `DISC/IDENTITY-CONSISTENCY`
 binary. The binary also takes `--format json`; the harness still parses the table. The `--profile core` run never
 includes the `OPT/HTTPV-*` checks, which belong to the HTTP Verbs document, so enabling `httpVerbs` in the harness
 does not change this run (#191).
+
+Amendment line, 2026-11-21 (#191): `pnpm conformance` runs the binary twice, each against its own server. The first pass
+is `--profile core`. The second runs the binary's default (full) profile with `RESTACT_CONFORMANCE_ONLY` set
+to `OPT/HTTPV-`, which keeps the HTTP Verbs document's checks, the MCP facet's `OPT/HTTPV-MCP-RESPONSE` and
+`OPT/HTTPV-MCP-BINARY` among them; the webhook checks (`OPT/WEBHOOK-`) are not selected. The core for that pass is
+created with `httpVerbs: {}`, so it advertises `verb-http-handler`, and the binary gets `RESTACT_FIX_HTTP`
+(`http_probe.wasm` from the asset) and the first pass's required features plus `verb-http-handler`. The pass has its own
+data in `expected.ts` (`HTTPV_EXPECTED`, `HTTPV_PASSES`, `HTTPV_SKIPS`) and its own pinned run,
+`pinned-run-http-verbs.txt`, judged by the same rules. Both passes always run and the exit is the worse of the two. At
+the pin the second run is 1 PASS, 20 FAIL and 1 SKIP. Nineteen FAIL entries are the checks that deploy restactd's
+probe, which imports `rest-act:plugin/event` and `object.set-bytes-at`, so the core refuses it `403`
+`disallowed-import` (stackumi/restactd#1759); `OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS` wants `201` for a replacing deploy
+(stackumi/restactd#1772). The SKIP is `OPT/HTTPV-ABSENT`, which runs only against a server without the token. A pin bump
+re-checks both lists. Tests: the second pass's judge, its environment and `main.ts`'s two runs.
 
 ### The stopgap binary
 

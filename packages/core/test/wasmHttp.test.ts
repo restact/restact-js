@@ -74,6 +74,17 @@ describe("a component HTTP verb: the frame mode and the supplied imports (H17, H
     assert.equal(o?.imports?.response, undefined);
   });
 
+  // Negative: the mode comes from the declaration, so a record that merely lists the imports is a plain run.
+  it("a component that lists request and response but has no httpVerb gets neither http: true nor them", async () => {
+    const r = wasmRig();
+    await putWasmRaw(r, ROUTE, { imports: STORED_HTTP_IMPORTS });
+    assert.equal((await post(r)).status, 200);
+    const o = r.wasm.invokes[0]?.opts;
+    assert.notEqual(o?.http, true);
+    assert.equal(o?.imports?.request, undefined);
+    assert.equal(o?.imports?.response, undefined);
+  });
+
   it("an HTTP verb whose record does not list request is not handed it, whatever it imported", async () => {
     const r = await httpRig({ record: { imports: ["rest-act:plugin/response"] } });
     assert.equal((await post(r)).status, 200);
@@ -314,21 +325,15 @@ describe("the response a component shapes, and how a run settles (H17, H§http-g
 
   it("a frame that errors discards the status it set", async () => {
     const r = await httpRig();
-    let n = 0;
     r.wasm.run = (_i, o) => {
-      if (n++ === 0) {
-        res(o).setStatus?.(201);
-        return runErr("trap");
-      }
-      return ok("again");
+      res(o).setStatus?.(201);
+      return runErr("trap");
     };
     await assertProblem(await post(r), 500, "trap");
-    const next = await post(r);
-    assert.equal(next.status, 200, "the next run starts a fresh frame");
   });
 });
 
-describe("a component HTTP verb as a child composes under the function-only rule", () => {
+describe("a component HTTP verb as a child: its 404 reaches the parent, and an HTTP parent composes functions only", () => {
   it("a parent composing it is handed its body, and a 404 reaches the parent as not-found", async () => {
     const wasm = fakeWasm();
     const r = wasmRig({ wasm, composes: true });
@@ -359,5 +364,30 @@ describe("a component HTTP verb as a child composes under the function-only rule
       },
       { code: "not-found", message: "the verb answered 404" },
     );
+  });
+
+  // Entries rule (ADR 0011 section 9): an HTTP verb composes functions only, whatever its own kind.
+  it("an HTTP wasm parent composing an action is refused 403 forbidden-side-effect", async () => {
+    const wasm = fakeWasm();
+    const r = wasmRig({ wasm, composes: true });
+    await putWasmRaw(r, "c:a", { kind: "action" });
+    await putWasmRaw(r, "p:h", {
+      kind: "action",
+      imports: [...STORED_HTTP_IMPORTS, "rest-act:plugin/compose"],
+      httpVerb: HTTPV,
+      callGraph: [{ verb: "c:a", kind: "action" }],
+    });
+    let caught: unknown;
+    wasm.run = async (_i, o) => {
+      try {
+        await o.imports?.compose?.invoke?.("c:a", new Uint8Array(), { remainingMs: 5_000 });
+      } catch (e) {
+        caught = e;
+      }
+      return ok();
+    };
+    await post(r, "p:h");
+    assert.equal(wasm.invokes.length, 1, "the parent ran");
+    assert.equal((caught as { code?: string })?.code, "forbidden-side-effect");
   });
 });

@@ -51,6 +51,17 @@ describe("an HTTP component on the real drivers", { timeout: 120_000 }, () => {
       assert.match(res.headers.get("cache-control") ?? "", /no-store/);
     });
 
+    it(`on the ${kind}: set-content-type with a declared type answers with that Content-Type`, async () => {
+      const r = plainRig({
+        runner: (kind === "pool" ? pool : await makeRunner()) as never,
+        httpVerbs: {},
+      });
+      await deployed(r, ROUTE, "http-handler", "http=true&produces=text/plain");
+      const res = await post(r, ROUTE, cat(Uint8Array.of(2), enc("text/plain")));
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.match(res.headers.get("content-type") ?? "", /^text\/plain/);
+    });
+
     it(`on the ${kind}: a refused 101 then 200 is 500 invalid-verb-response (the first refusal sticks)`, async () => {
       const r = await make();
       await assertProblem(await post(r, ROUTE, Uint8Array.of(5)), 500, "invalid-verb-response");

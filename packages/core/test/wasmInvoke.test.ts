@@ -272,7 +272,7 @@ describe("invoking a component without a driver (ADR 0015 section 4 step 1)", ()
     assert.equal(r.stub.calls.length, 0);
   });
 
-  // Replaces the 501 this pinned (#174): an HTTP component now runs, in an HTTP frame (more in wasmHttp.test.ts).
+  // An HTTP component runs in an HTTP frame (more in wasmHttp.test.ts).
   it("a component HTTP verb written to the store runs on the driver in an HTTP frame, never the script runner", async () => {
     const r = wasmRig();
     await putWasmRaw(r, ROUTE, {

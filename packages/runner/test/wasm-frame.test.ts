@@ -41,7 +41,6 @@ const HASH = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0"
 test("constants equal the vendored manifest", () => {
   assert.equal(FRAME_RUN, manifest.frame.mode_run);
   assert.equal(FRAME_VALIDATE, manifest.frame.mode_validate);
-  // A guard: the constant already exists, so this passes before the HTTP mode is wired.
   assert.equal(FRAME_HTTP, manifest.frame.mode_http);
   assert.equal(HEADER_VERSION, 1);
   assert.equal(ENVELOPE_VERSION, 2);
@@ -96,8 +95,7 @@ test("encodeRun lays out the 52-byte header at the documented offsets", () => {
   assert.equal(hex(f), expected);
 });
 
-// H17: mode 0x03 is the only difference from a plain RUN. Built as variables so the option's absence from
-// today's type does not break typecheck.
+// H17: mode 0x03 is the only difference from a plain RUN.
 test("encodeRun frames mode 0x03 for http: true and is otherwise byte-identical to mode 0x01", () => {
   const base = {
     hash: HASH,

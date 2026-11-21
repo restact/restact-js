@@ -119,8 +119,7 @@ describe("component deploy: the order of refusals (ADR 0015 section 3)", () => {
     assert.equal(r.wasm.compiles.length, 0);
   });
 
-  // Replaces the 501 this pinned (#174); the full HTTP deploy cases are in "component deploy: http=true" below.
-  it("http=true with a component is no longer 501: it compiles once and records", async () => {
+  it("http=true with a component compiles once and records", async () => {
     const r = wasmRig();
     const res = await deployWasm(r, ROUTE, { query: "http=true" });
     assert.equal(res.status, 201, await res.clone().text());
@@ -318,33 +317,31 @@ describe("component deploy: H16, request and response imports", () => {
     await refusedAfterOneCompile(r);
   });
 
-  // The record the write would replace decides H16's 400 on a PUT (D5); over an HTTP verb the write is accepted (below).
+  // The record the write would replace decides H16's 400 on a PUT; over an HTTP verb the write is accepted (below).
   it("PUT .../code of such a component over a non-HTTP component verb is the same 400", async () => {
-    for (const over of ["component"]) {
-      const r = wasmRig();
-      await deployWasm(r, ROUTE);
-      const before = await rec(r);
-      const writesBefore = r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
-      r.wasm.compiles.length = 0;
-      r.wasm.next = () => withImports(REQ);
-      const b = await assertProblem(
-        await putWasm(r, VERB, { src: COMPONENT2 }),
-        400,
-        "invalid-input",
-      );
-      assert.match(String(b.detail), /http=true/, over);
-      assert.equal(r.wasm.compiles.length, 1, `${over}: compiled once`);
-      assert.equal(calls(r.artifacts, "put"), over === "component" ? 1 : 0, `${over}: no new put`);
-      assert.equal(
-        r.verbs.calls.filter((c) => c !== "get" && c !== "list").length,
-        writesBefore,
-        `${over}: no VerbStore write`,
-      );
-      const after = await rec(r);
-      for (const k of ["code", "artifactSha256", "runnerPin", "lang"] as const)
-        assert.deepEqual(after?.[k], before?.[k], `${over}: ${k} kept`);
-      assert.deepEqual(after?.declarations.imports, before?.declarations.imports, over);
-    }
+    const r = wasmRig();
+    await deployWasm(r, ROUTE);
+    const before = await rec(r);
+    const writesBefore = r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
+    r.wasm.compiles.length = 0;
+    r.wasm.next = () => withImports(REQ);
+    const b = await assertProblem(
+      await putWasm(r, VERB, { src: COMPONENT2 }),
+      400,
+      "invalid-input",
+    );
+    assert.match(String(b.detail), /http=true/);
+    assert.equal(r.wasm.compiles.length, 1, "compiled once");
+    assert.equal(calls(r.artifacts, "put"), 1, "no new put");
+    assert.equal(
+      r.verbs.calls.filter((c) => c !== "get" && c !== "list").length,
+      writesBefore,
+      "no VerbStore write",
+    );
+    const after = await rec(r);
+    for (const k of ["code", "artifactSha256", "runnerPin", "lang"] as const)
+      assert.deepEqual(after?.[k], before?.[k], `${k} kept`);
+    assert.deepEqual(after?.declarations.imports, before?.declarations.imports);
   });
 
   it("an unimplemented interface outranks H16: identity with request is 403 naming identity", async () => {
@@ -415,7 +412,7 @@ describe("component deploy: http=true (#174)", () => {
   });
 });
 
-// D5: the record a PUT would replace decides H16's 400, after authority and the size check.
+// The record a PUT would replace decides H16's 400, after authority and the size check (ADR 0015 section 3 step 4.2).
 describe("PUT .../code of a component over an HTTP verb (#174, H§http-deploy)", () => {
   const importing = () => fakeWasm(HTTP_ENV);
 
@@ -485,7 +482,7 @@ describe("PUT .../code of a component over an HTTP verb (#174, H§http-deploy)",
     assert.deepEqual(r.artifacts?.calls, []);
   });
 
-  // Q1 (Nathan, 2026-11-20): H15 and H16 both refuse a write; H16's read of the record no longer comes first.
+  // H15 and H16 both refuse a write; H16's read of the record does not come first.
   it("an importing component that also declares object#get-bytes over a non-HTTP verb is 403 naming the method", async () => {
     const OBJ = "rest-act:plugin/object@0.1.0";
     const r = wasmRig({

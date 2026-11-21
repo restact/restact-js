@@ -201,10 +201,10 @@ d1Store(db, opts?); d1Schema(opts?);
 ### 6. Artifacts
 
 - An artifact is stored in chunks of at most 1 MiB (1,048,576 bytes) on every backend. A D1 row holds at most
-  2,000,000 bytes and draft ADR 0015 allows artifacts up to 32 MiB, so one row per artifact cannot work there, and one
-  code path for all three is simpler than a D1 special case. The 32 MiB figure follows ADR 0015. 1 MiB is under
-  D1's documented 2,000,000-byte limit on a value or row, which miniflare does not enforce, so the limit is stated
-  as documented and not measured.
+  2,000,000 bytes, and an artifact can be larger: ADR 0015 accepts a component of up to 2 MiB on the pool, and its
+  artifact measured about 1.7 times the component's size. One row per artifact cannot work there, and one code path for
+  all three is simpler than a D1 special case. 1 MiB is under D1's documented 2,000,000-byte limit on a value or
+  row, which miniflare does not enforce, so the limit is stated as documented and not measured.
 - D1 returns a BLOB as a plain array of numbers. The D1 driver passes rows through, and the store converts each array to
   a `Uint8Array` and checks every element is a byte (a verb's `code` and each chunk). Through miniflare, one `SELECT` of
   32 chunks of 1 MiB kills the local runtime, and reading costs about 0.3 s per MiB whatever the group size. The D1
@@ -373,7 +373,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   change on the way through Postgres alone.
 - A children index on `(ns, parent, path)`: each entry holds a key and its parent, about two keys, so on Postgres a
   raised `maxPathBytes` would overflow it at about 1,200 bytes.
-- One row per artifact: a D1 row cannot hold a 32 MiB artifact.
+- One row per artifact: a D1 row cannot hold an artifact over 2,000,000 bytes.
 - An artifact put that upserts the head and then deletes every other generation of the key: two interleaved puts can
   each delete the other's chunks and leave the key a miss until it is put again.
 - The store creating its tables on every backend: a production Postgres or D1 role often cannot run DDL.

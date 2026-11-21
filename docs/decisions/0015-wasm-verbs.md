@@ -1,7 +1,7 @@
 # 0015. Wasm verbs
 
 Status: Accepted, 2026-11-19, for #27. Amended 2026-11-20 (Nathan), for #190: the pair from restactd
-`nightly-20261120` and its host contract at `3d3c8bea5`. Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
+`nightly-20261120` and its host contract at `3d3c8bea5`. Amended 2026-11-20 (Nathan), for #174 (ruling M): a component can be an HTTP verb and runs in mode `0x03`. Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
 2026-11-19 and 2026-11-20) are under "Rulings"; the 2026-11-16 ruling on `maxComputeUnits` is in section 5.
 
 ## Context
@@ -24,9 +24,11 @@ accepted 2026-11-11 and amended 2026-11-13; the host contract is restactd `docs/
 - `wasm_runner.wasm`: Wasmtime's runtime and Pulley, no Cranelift. Frame mode `0x01` (RUN) takes a 52-byte header
   (version, expected sha256, fuel, memory bytes) and the artifact. It hashes its own copy of the artifact,
   deserializes it only when the hash equals the header's, refuses an artifact that imports `request` or `response`
-  (those run only in mode `0x03`, RUN HTTP), and runs `invoke` under the header's fuel and memory cap. Its world,
-  `restactd:wasm-runner/runner`, imports `host`, `object`, `event`, `llm`, `identity`, `request` and `response`, and
-  in place of `compose` its own `restactd:wasm-runner/fuel@0.1.0`. A verb's `compose.invoke` reaches the host as
+  (those run only in mode `0x03`, RUN HTTP), and runs `invoke` under the header's fuel and memory cap. Mode `0x03`
+  takes the same header and artifact and links `rest-act:plugin/request` and `rest-act:plugin/response` into the verb;
+  the runner forwards each of their calls to the host's import of the same name, and the verb's payload is the
+  response body. Its world, `restactd:wasm-runner/runner`, imports `host`, `object`, `event`, `llm`, `identity`,
+  `request` and `response`, and in place of `compose` its own `restactd:wasm-runner/fuel@0.1.0`. A verb's `compose.invoke` reaches the host as
   `fuel.compose(verb, input, lent)`, which answers the reply and the fuel the frame resumes with, and a RUN that built
   its store ends with `fuel.settle(left)`. A host binds every one of these imports to instantiate the build.
 - `wasm-runner.json` (Wasmtime 50.0.2, the engine config, frame versions, the worlds, limits, the VALIDATE trap
@@ -51,9 +53,10 @@ that reference says the pair with the HTTP handler world has not been re-measure
 the pinned pair, and this record takes the figures as measured on it.
 
 Section references are to `draft-byrd-restact-protocol-00.md` at stackumi/restact `ea711356`; `H§` is
-`draft-byrd-restact-http-verbs-00.md` at the same commit. A verb, an object value and a request are untrusted. Host
-code and the stores are trusted, except that whoever writes the ArtifactStore is never trusted to choose bytes that
-run (ADR 0005).
+`draft-byrd-restact-http-verbs-00.md` at the same commit. At `7459e88` H§http-guest also states the `400` for a code
+replacement that would leave such a component under a record without the `http` declaration, which at `ea711356`
+follows from H§http-deploy. A verb, an object value and a request are untrusted. Host code and the stores are
+trusted, except that whoever writes the ArtifactStore is never trusted to choose bytes that run (ADR 0005).
 
 ## Decision
 
@@ -69,10 +72,10 @@ run (ADR 0005).
   unless `SHA256SUMS` hashes to the pin and every file it lists hashes to its line. It transpiles both components
   into `gen/` and writes each core module's sha256 and the pin into `gen/integrity.js`. Load checks the core modules
   as ADR 0002 says: by hash with `{bytes}`, by name with `{modules}`. restact-js never rebuilds or patches the pair.
-- The constants the code takes from `wasm-runner.json` (frame and envelope versions, the 52-byte header, the fuel
-  and memory ranges, the `validate_trap` markers and texts, the runtime build's world and WIT package) are written in
-  the source, and a test compares them with the vendored file, so a re-pin that changes one fails until the code
-  follows. `frame.mode_http` is in the file and not in the code: restact-js sends no RUN HTTP frame (section 4).
+- The constants the code takes from `wasm-runner.json` (frame and envelope versions, the frame modes `mode_run`,
+  `mode_validate` and `mode_http`, the 52-byte header, the fuel and memory ranges, the `validate_trap` markers and
+  texts, the runtime build's world and WIT package) are written in the source, and a test compares them with the
+  vendored file, so a re-pin that changes one fails until the code follows.
 - The tarball ships `gen/` and the pin file, not the vendored wasm, as for `js_runner.wasm`.
 
 ### 2. The driver seam
@@ -118,9 +121,9 @@ type Envelope = {
   `object`, `event`, `llm`, `identity`, `request` and `response` go through the per-call import wiring scripts use,
   so a function the core does not supply is refused `unsupported-feature`. The wiring covers every function the
   runtime build's typings declare, `object.setSubject`, `object.setSubjectAt` and `identity.subjectKind` among them,
-  and a test compares the two lists. The core never supplies `request` or
-  `response` to a component, and mode `0x01` never links them into the verb, so nothing a deployed verb calls reaches
-  those stand-ins.
+  and a test compares the two lists. The core supplies `request` and `response` only to the RUN of an HTTP verb
+  whose record imports them, built from that frame's own state (section 4). Mode `0x01` never links them into the
+  verb, so in any other RUN nothing reaches the stand-ins.
 - `restactd:wasm-runner/fuel` is the driver's own, in restactd's per-frame mode (section 5). `fuel.compose(verb,
   input, lent)` sends the verb's `compose.invoke` through the same wiring, with the tree's remaining time, as a
   script's compose goes, and returns `{ reply, back: lent }`. `reply` takes jco's form of a `result` inside a record,
@@ -131,9 +134,10 @@ type Envelope = {
   build, so a re-pin that changes those imports fails the typecheck until the binding follows (restactd "Version
   policy").
 - The frame encoders are the wasm ones: a VALIDATE frame carries the component and no input; a RUN frame carries the
-  header, the artifact and the input, always in mode `0x01`. The driver refuses a header value outside
-  `wasm-runner.json`'s ranges, or an expected hash that is not 64 lowercase hex digits, as `host-error` before it
-  builds a frame. The envelope decoder is strict: a version other than 2, a count, a name or an entry that runs past
+  header, the artifact and the input, in mode `0x03` when the call's `http` is `true` and in mode `0x01` otherwise,
+  as a script's frame is chosen (ADR 0011 section 1). The pool posts `http` to its worker with the job. The driver
+  refuses a header value outside `wasm-runner.json`'s ranges, or an expected hash that is not 64 lowercase hex
+  digits, as `host-error` before it builds a frame. The envelope decoder is strict: a version other than 2, a count, a name or an entry that runs past
   the buffer, a name or an entry that is not UTF-8, an entry with no `#`, or an empty artifact is `internal`. It keeps
   names and entries byte for byte, in order and with duplicates, and `compile` returns a copy of the artifact.
 
@@ -143,8 +147,8 @@ type Envelope = {
 `wasmVerbs` and that has an ArtifactStore. Without either, the answer stays `501` (`unsupported-feature`). In order:
 
 1. Every refusal the core makes today before reading the body (ADR 0005 step 1, ADR 0009), and the anonymous
-   caller's `401`. `http=true` with a component is `501` (`unsupported-feature`) naming `http`: restact-js sends no
-   RUN HTTP frame until #174 (ruling J). `fuel` and `mem_mb` follow section 5.
+   caller's `401`. `http`, `request_headers`, `http_produces` and `redirects` follow ADR 0011 section 3 for a
+   component as for a script. `fuel` and `mem_mb` follow section 5.
 2. The body, read up to the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`; over it is `413`
    (`payload-too-large`) and nothing is compiled (H12). The UTF-8 check is for scripts only.
 3. VALIDATE, on a pool worker under the pool's 10 s validate limit on Node, in the request's isolate on workerd.
@@ -161,12 +165,16 @@ type Envelope = {
       has refused it already, so this is a second check, not the first. A `rest-act:plugin/` interface outside
       `types`, `host`, `compose`, `object`, `request` and `response` is `403` naming it: restact-js does not implement
       `identity`, `event`, `llm` or `webhook`. This check stands where H16 puts the `llm` connector check.
-   2. H16. An import of `rest-act:plugin/request` or `rest-act:plugin/response` is `403` (`disallowed-import`),
-      "module imports forbidden interface '<name>'", on a core that does not advertise `verb-http-handler`, and `400`
-      (`invalid-input`) naming `http`, "the component imports <name> but is deployed without the http parameter
-      (http=true)", on one that does. A component with `http=true` stops at step 1 and never gets here. A
-      `PUT …:verb/code` carries no `http` parameter, and a component never takes an HTTP verb's code (section 4), so
-      it gets the same `400` whatever the stored record holds.
+   2. H16 and H§http-guest. An import of `rest-act:plugin/request` or `rest-act:plugin/response` is `403`
+      (`disallowed-import`), "module imports forbidden interface '<name>'", on a core that does not advertise
+      `verb-http-handler`. On a core that does, it is `400` (`invalid-input`) naming `http`, "the component imports
+      <name> but is deployed without the http parameter (http=true)", when the write would leave the component under
+      a record without the `http` declaration. A `POST /v1/modules` declares it with `http=true`, so a deploy without
+      it is refused here. A `PUT …:verb/code` carries no `http` parameter and keeps the stored declaration
+      (H§http-deploy), so its `400` is decided against the record it would replace, after the store read and the
+      authority decision of step 5: over an HTTP verb the component is accepted, and over any other verb, or at a
+      route with no verb, it is refused and nothing is written. On that write step 4.3 runs first, so H15 can
+      refuse before this check. The `403` needs no record and stays here on both writes.
    3. H15. Each function entry is split at its last `#`. Entries on `wasi:` interfaces are not checked. Any other
       entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
       method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
@@ -186,27 +194,27 @@ type Envelope = {
    record holds the component as `code`, `lang: "application/wasm"`, the envelope's hash as `artifactSha256`, the
    driver's `pin` as `runnerPin`, and `declarations.imports`: the component's `rest-act:plugin/` interfaces without
    their versions, sorted and each once. VALIDATE and step 4 run before the store read, as restactd validates before
-   its authority decision, so a refused component touches no store.
+   its authority decision, so a refused component touches no store. The one exception is the `400` of step 4.2 on a
+   `PUT …:verb/code`, which reads the record the write would replace.
 6. After a successful write, the artifact is put in the ArtifactStore under its key (section 4). A failed put does
    not fail the deploy; the first invocation recompiles.
 
 A code replacement replaces `imports`, `artifactSha256` and `runnerPin` with the code, and a replacement by a script
 drops all three. A policy write keeps them (ADR 0005's `replaced`). A component that replaces a script drops the
-script's `maxMemoryBytes`, which the script's heap capped, so it gets the 32 MiB default. `GET …:verb/code` serves the
-component. These two writes are the only ones that set a verb's code or its `http` declaration, so step 4 runs on
-every one H16 names.
+script's `maxMemoryBytes`, which the script's heap capped, so it gets the 32 MiB default. A component that replaces an
+HTTP verb's code keeps the verb an HTTP verb, whether or not it imports `request` or `response`. `GET …:verb/code`
+serves the component. These two writes are the only ones that set a verb's code or its `http` declaration, so step 4
+runs on every one H16 names.
 
 ### 4. Invoke
 
 Resolution, authority, `requires`, the tree's admission, the input cap and the deadline run as for a script
 (ADR 0009, ADR 0010). A record that is `application/wasm` then:
 
-1. Is `501` (`unsupported-feature`) on a core whose runner has no `wasmVerbs`, and `501` when it is an HTTP verb:
-   every RUN is mode `0x01`, and H17's mode `0x03` comes with #174. A deploy refuses the same case: a component
-   deployed with `http=true`, or by `PUT …:verb/code` over an HTTP verb, is `501` naming `http`, so the core never
-   writes such a record. A store written out of band can still hold one, which is why invoke refuses it. A script
-   cannot replace a component whose record carries fuel or a memory limit below the heap: that `PUT` is `501` naming
-   `fuel` or `mem_mb`, as a fresh script deploy refuses both.
+1. Is `501` (`unsupported-feature`) on a core whose runner has no `wasmVerbs`. A stored HTTP verb on a core that
+   does not advertise `verb-http-handler` has already been refused `501` naming the token, before it runs, on every
+   entry (ADR 0011 section 9, H17). A script cannot replace a component whose record carries fuel or a memory limit
+   below the heap: that `PUT` is `501` naming `fuel` or `mem_mb`, as a fresh script deploy refuses both.
 2. Moves to the current pin when `runnerPin` differs from the driver's (section 6).
 3. Reads the ArtifactStore under the key `<component sha256>-<runnerPin>`, the component hashed with WebCrypto on
    each invocation (H2). A store failure is `503` (`unavailable`).
@@ -214,16 +222,28 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
    whose hash differs from `artifactSha256` is `500` (`internal`) and runs nothing: determinism is broken
    (ADR 0005). Otherwise the artifact is put back, a failed put ignored, and the run uses it.
 5. Builds the header from the record and the driver alone (H11): `artifactSha256` as the expected hash (H3), the
-   fuel and the memory of section 5. Nothing from the request or the artifact reaches the header.
-6. Supplies the imports through the builders scripts use (`composeImport`, `objectImport`), each only when the
-   record's `imports` lists its interface. The verb's compose reaches `composeImport` through the driver's
-   `fuel.compose` (section 2). A withheld grant refuses as it does for a script. Every other interface gets the
-   driver's stand-in, which refuses every call (H5).
+   fuel and the memory of section 5. Nothing from the request or the artifact reaches the header. The mode comes from
+   the record alone (H17): `0x03` for an HTTP verb (a record with `httpVerb`, ADR 0011 section 3) and `0x01` for
+   any other, on every entry that runs it: a route, a composed call, `core.invoke` and the MCP facet's
+   `invoke_verb`, which all run through one invoke path. Lifecycle hooks, subscriptions, schedules and accessor
+   dispatch are not served (ADR 0011 section 9).
+6. Supplies the imports through the builders scripts use, each only when the record's `imports` lists its interface:
+   `composeImport`, `objectImport`, and for an HTTP verb the frame's `request` and `response` of ADR 0011 section 4.
+   Those two are built for this frame and no other: the root of a route entry reads the request's method and
+   declared fields, and every other frame, a composed child, `core.invoke` and the MCP facet included, reads the
+   synthetic view. The verb's compose reaches `composeImport` through the driver's `fuel.compose` (section 2). A
+   withheld grant refuses as it does for a script. Every other interface gets the driver's stand-in, which refuses
+   every call (H5).
 7. Settles the outcome as today. The driver marks `cpu-budget`, `memory-limit`, `trap` and `internal` from the runner
    minted (H7). That list is the runner's four codes, not the script runners' list, which holds
    `invalid-verb-response` (H17). The runner turns a verb's forged code into `invalid-input`, which settles as a
-   verb's own `422`. An artifact that fails the runner's hash check is `internal`, so `500`, and so is an artifact
-   that imports `request` or `response`, which only a record written out of band can hold.
+   verb's own `422`. An artifact that fails the runner's hash check is `internal`, so `500`, and so is a mode `0x01`
+   RUN of an artifact that imports `request` or `response`, which only a record written out of band can hold. For an
+   HTTP verb the outcome rules of ADR 0011 section 4 apply through the code a script's frame uses: a failed object
+   read first, then a trap, limit or runner failure over a refused setter, then the first refused setter, which is
+   sticky, then the assembled checks on success; a status of `400` or more commits none of the frame's held writes
+   (H§http-commit). The runner never mints `invalid-verb-response`, so a verb that returns it without a refused
+   setter is `422` `invalid-input` (H7, H17).
 
 ### 5. Limits
 
@@ -285,6 +305,10 @@ misses. The record moves on its next invocation (H10; see ruling B):
 - `capabilities.interfaces` for a wasm verb is `declarations.imports`, the imported capability interface ids
   (§discovery). For a script it stays the computed grant (ADR 0010). `entryOf` drops the stored `imports` member
   from the declarations it passes through, as it drops `grants`.
+- An HTTP component's descriptor and `meta` carry `httpVerb` as a script's do (ADR 0011 section 10). Its
+  `interfaces`, being its imports, list each of `request` and `response` that it imports and no other
+  (H§http-guest); a source-only HTTP verb lists both. While `verb-http-handler` is not advertised the verb is left
+  out of discovery, whatever its language (H§http-features).
 - `service.acceptedSourceLanguages` lists `application/wasm` first while the VerbStore is writable and wasm is
   enabled, as restactd does.
 
@@ -310,11 +334,12 @@ workerd column; nothing here was measured on Cloudflare's platform:
 
 ### 9. Where the changes land
 
-- `@restact/runner`: the vendored pair and its pin, the transpile and load checks, the wasm frames and envelope
-  decoder, `wasmVerbs` on both drivers, the runtime build's import bindings (`fuel` among them), the random stubs and
-  the stderr capture.
+- `@restact/runner`: the vendored pair and its pin, the transpile and load checks, the wasm frames (modes `0x01`,
+  `0x02` and `0x03`) and envelope decoder, `wasmVerbs` on both drivers with the `http` call option, the runtime
+  build's import bindings (`fuel` among them), the random stubs and the stderr capture.
 - `@restact/core`: the structural `wasmVerbs`, deploy and `PUT …:verb/code` for components with the import, H16 and
-  H15 checks, the run path, the cache, the re-pin rewrite, the limits, discovery.
+  H15 checks, the run path with the HTTP frame's imports and mode, the cache, the re-pin rewrite, the limits,
+  discovery.
 - `@restact/hono`: the conformance harness's fixtures (ruling C) and the expected-red list.
 - `@restact/express`: nothing; the adapters stay thin.
 
@@ -333,13 +358,24 @@ workerd column; nothing here was measured on Cloudflare's platform:
   the runner's declared 2112 MiB maximum or the isolate's limit. In process on Node, Deno or Bun nothing ends an
   escaped verb's loop, which is why untrusted wasm verbs belong on the pool or on workerd, as ADR 0003 says for
   scripts.
+- An HTTP component. Its RUN is mode `0x03` only when its record carries `http`, so a request cannot choose the
+  mode. Its `request` and `response` imports are the frame's own closures, the ones a script HTTP verb gets, so it
+  gains what ADR 0011's threat model gives a verb's code: a status in its kind's baseline, four response fields
+  under fixed rules, a declared content type, its body, and the declared request fields at the root of a route
+  entry only. A verb that escapes Pulley calls the same closures and meets the same checks; the assembled checks
+  run in the core after it returns. It cannot claim a server refusal: the runner never mints
+  `invalid-verb-response`, so without a refused setter that code is the verb's own and `422`. A record whose
+  `imports` omit an interface its artifact imports, which only an out-of-band write produces, gets the driver's
+  stand-in, which refuses.
 - A deployer. Only an authenticated caller reaches VALIDATE, and the component cap comes first. A deployer cannot
   supply an artifact: both deploy interfaces take a component, and the artifact comes only from the paired compiler
   (H1). The core refuses every interface and every separately tokened method it does not implement, so a component's
   manifest never claims an authority the server does not mediate. A component that subverts the compiler could
   return lists that hide an import or a method. It gains nothing: the core supplies only what the record's `imports`
   name, an unimplemented method answers `unsupported-feature`, and mode `0x01` refuses an artifact that imports
-  `request` or `response`.
+  `request` or `response`. A `PUT …:verb/code` cannot turn a verb into an HTTP verb, since the declaration comes
+  only from a `POST` with `http=true`. Its H16 check reads the record after the authority decision, so a caller who
+  may not write the verb gets `403` and learns nothing of whether it is an HTTP verb.
 - A caller. The input reaches the verb unchanged. The header comes from the record and the driver only, so a request
   cannot choose the fuel, the memory or the expected hash (H11). A caller who may execute a verb can cause one
   recompile and one record rewrite per verb per re-pin, and the rewrite writes only the hash and the pin.
@@ -359,8 +395,13 @@ None of these gives a verb, a value, a deployer or a caller authority beyond the
 | workerd         | in process | the request's isolate | fuel; the platform's CPU limit       | 1 MiB         | 16 MiB         |
 | Node, Deno, Bun | in process | the calling thread    | fuel only; trusted verbs only        | 1 MiB         | 16 MiB         |
 
+Mode `0x03` adds no import that waits: `request` and `response` are synchronous and read no store, so an HTTP
+component runs on every driver in the table, in process on workerd, Deno and Bun without `worker_threads`, and on
+the pool, which posts the mode to its worker and bridges the two interfaces as it does the others.
+
 Browsers would work as in process; nothing tests them. A Dynamic Workers driver would give workerd a fresh isolate
-per frame, so a hostile compile would kill only its own; it is not part of this record.
+per frame, so a hostile compile would kill only its own; it would carry the mode and the two interfaces as the pool
+does. It is not part of this record.
 
 ## Alternatives considered
 
@@ -387,9 +428,23 @@ per frame, so a hostile compile would kill only its own; it is not part of this 
 - H15 against the advertised tokens in place of the implemented methods: a core on a read-only ObjectStore
   advertises none of `object-self-path`, `object-cas` or `object-remove`, and would refuse components whose methods
   it implements and §capabilities lets it accept.
-- H16's `400` for a `PUT …:verb/code` decided after the store read, so that a component over an HTTP verb gets the
-  `501` of section 4: H16 must come before H15, which runs before the store read, and both answers refuse the same
-  write. #174 revisits the order when components can serve HTTP verbs.
+- H16's `400` for a `PUT …:verb/code` decided before the store read, as for a `POST`, which keeps H16 ahead of H15
+  on every write: the `PUT` carries no `http` parameter and keeps the stored declaration (H§http-deploy), so before
+  the read the core cannot tell a code replacement under an HTTP verb, which H§http-guest accepts, from any other,
+  which it refuses. The draft orders neither refusal against the other.
+- Read the record before VALIDATE so that H16 keeps its place on a `PUT`: a second read that the write is not tied
+  to, and a caller without write authority would learn from `400` against `403` whether the verb is an HTTP verb.
+- Refuse a component as the code of an HTTP verb: H§http-deploy keeps the `http` declaration across a code
+  replacement, which makes the replacement a deployment with the declaration, and H§http-guest refuses only one
+  without it.
+- An `httpFrames` flag on `wasmVerbs`, as a script runner has: every pair from this pin on knows mode `0x03`, and a
+  driver that ignores `http` fails closed, since mode `0x01` refuses an artifact that imports `request` or
+  `response` (`500`) and runs any other artifact as mode `0x03` would.
+- Supply `request` and `response` to every RUN whatever the record imports: H5 binds the runner's imports by the
+  recorded grants, and a record that omits an interface its artifact imports should fail closed.
+- Test HTTP components against restactd's `http_probe.wasm`: the core refuses it at deploy, since it imports `event`
+  and `object.set-bytes-at`, and it would bring a restactd build into the test fixtures. The test component is WAT,
+  as the others are.
 - H18's fuel ledger in place of per-frame mode: a restact-js tree can hold script frames, metered in js_runner's
   interrupt ticks, which report no use, so a ledger would bound only the wasm frames and H19 would still forbid
   `maxComputeUnits` on the pool. It would add per-tree bookkeeping to a composition that knows nothing of fuel, and
@@ -424,8 +479,15 @@ per frame, so a hostile compile would kill only its own; it is not part of this 
   deployer can write such a verb. The runner README states it and how `maxWorkers` bounds it (see ruling D).
 - In process a verb's memory is at most 16 MiB, so a verb that fits restactd's 32 MiB default can answer
   `memory-limit` in process where it runs on restactd and on the pool. Discovery shows the 16 MiB.
-- A component that imports `request` or `response` is refused at deploy (`403`, or `400` naming `http`, H16), so
-  restact-js has no wasm HTTP verbs until #174. A script can still be one (ADR 0011).
+- A component deployed with `http=true` is an HTTP verb and runs in mode `0x03` on every entry. A component that
+  imports `request` or `response` without the declaration is refused (`403` on a core without `verb-http-handler`,
+  else `400` naming `http`, H16), at a `POST` and at a `PUT …:verb/code` over a verb without the declaration.
+- A mode `0x03` RUN costs a mode `0x01` RUN plus two linked interfaces and a host crossing per call of them
+  (restactd "Calibration"). Nothing here was measured for it.
+- restactd's conformance fixture `http_probe.wasm` imports `event` and `object.set-bytes-at`, which restact-js does
+  not implement, so §capabilities has the core refuse it `403` at step 4. Every `OPT/HTTPV-*` check that deploys it
+  stays red for that reason until the fixture or restact-js changes; restact-js's own tests carry the evidence for
+  this record.
 - A component that declares a method restact-js does not implement (an object byte method, `query`, `set-subject`)
   is refused `403` at deploy (H15), including one built by hand that declares a method it never calls.
 - In a composed tree each wasm frame runs on its own record's fuel, so a tree can spend more than its root's fuel;
@@ -470,7 +532,7 @@ For #190 (Nathan, 2026-11-19 and 2026-11-20):
   This closes #154.
 - **J. H16.** `request` and `response` imports are refused at deploy (section 3 step 4.2), the runtime build's
   `request` and `response` imports are bound to stand-ins that refuse, and mode `0x03` stays out of this record
-  (#174).
+  (#174). Superseded in part by ruling M.
 - **K. Memory.** The in-process ceiling is 16 MiB, the pool's stays 512 MiB, and the 32 MiB default clamps to the
   ceiling (section 5). The ceiling is a constant; an option for it is #193. This closes #44: workerd, Deno and Bun
   run #44's growth tests at 16 MiB, and on Node the runner's linear memory peaks at or under 84 MiB.
@@ -479,6 +541,14 @@ For #190 (Nathan, 2026-11-19 and 2026-11-20):
 
 The artifact cache of #182 is not part of this amendment.
 
+For #174 (Nathan, 2026-11-20):
+
+- M. HTTP components. A component deployed with `http=true` is an HTTP verb. It runs in mode `0x03` with `request`
+  and `response` bound to its own frame, and its outcome follows ADR 0011 section 4 (section 4). Both `501`s for an
+  HTTP component go. A `PUT …:verb/code` decides H16's `400` against the record it would replace, after the
+  authority decision, so on that write H15 can refuse first (section 3 step 4.2). This replaces ruling J's stand-ins
+  for an HTTP verb's RUN and its exclusion of mode `0x03`; J's deploy refusals stand.
+
 ## Revisit when
 
 - restactd#485 ships a release: re-pin to it and point the evidence at it.
@@ -486,7 +556,7 @@ The artifact cache of #182 is not part of this amendment.
 - In-process composition is advertised (ADR 0007): a synchronous child would need a `sync` ArtifactStore and an
   `invokeSync` for wasm.
 - A Dynamic Workers driver exists: VALIDATE and RUN move out of the request's isolate.
-- #174 lands: mode `0x03` runs component HTTP verbs, `request` and `response` are bound to each RUN's own frame state,
-  and H16's `400` for `PUT …:verb/code` reads the stored record.
+- restactd's `http_probe.wasm` imports only what this core implements, or restact-js implements `event` and
+  `object-binary-write`: the `OPT/HTTPV-*` checks then run against sections 3 and 4.
 - restact-js meters script frames in a unit it can charge to one fuel pool: H18's ledger would then let the pool
   advertise `maxComputeUnits` (H19).

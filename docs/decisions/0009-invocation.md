@@ -302,8 +302,9 @@ Node runs the full suite; Deno, Bun and workerd run a smoke.
 Rulings (Nathan, 2026-11-11):
 
 - N1: `mem_mb` below 24 is refused `501` naming the parameter, as above; restactd is asked for a per-call heap cap
-  in the run frame (stackumi/restactd#1428), after which the core honours lower values. Nothing in the conformance
-  suite sets `mem_mb`.
+  in the run frame (stackumi/restactd#1428), after which the core honours lower values. In the conformance suite only
+  CORE/LIM-05, a SHOULD check from nightly-20261120 on, sets `mem_mb` (16); it is an expected WARN until then
+  (ADR 0008).
 - N2: a function's input sent as `GET` content is refused `400` naming `?input=`, the form l.689-691 requires
   (content is a MAY, l.691). restactd is asked to move `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and
   `CORE/RES-05` to `?input=` (stackumi/restactd#1429, closed 2026-11-12); they stay red until the pinned nightly is bumped (#70). The answer is the same on every

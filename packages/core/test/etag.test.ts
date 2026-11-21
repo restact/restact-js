@@ -239,6 +239,45 @@ describe("PUT response tag follows the policy just written", () => {
   });
 });
 
+// ADR 0018 section 4 and 5: the PUT tag is the tag of the merged members, the one a GET gives next.
+describe("PUT response tag follows the merge", () => {
+  it("the tag of a merging PUT is the GET tag of the merged members, and carries the next If-Match", async () => {
+    const r = rig({ etagKey: KEY });
+    await seed(r.inner, PATH, { owner: "alice", members: { a: 1, b: 2 }, policy });
+    const res = await r.call("PUT", PATH, { as: "alice", body: { b: 3 } });
+    assert.equal(res.status, 200);
+    const t = res.headers.get("etag");
+    assert.ok(t);
+    assert.equal(t, await tagNow(r), "the members the body left out are in the tag");
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, { a: 1, b: 3 });
+    const next = await r.call("PUT", PATH, {
+      as: "alice",
+      headers: { "if-match": t },
+      body: { c: 4 },
+    });
+    assert.ok(ok(next), `If-Match with the PUT's own tag ${next.status}`);
+  });
+
+  it("a removal moves the tag, and the old If-Match is 412; a removal of an unset member leaves it", async () => {
+    const r = rig({ etagKey: KEY });
+    await seed(r.inner, PATH, { owner: "alice", members: { a: 1, b: 2 }, policy });
+    const old = await tagNow(r);
+    const noop = await r.call("PUT", PATH, { as: "alice", body: { zz: null } });
+    assert.equal(noop.status, 200);
+    assert.equal(await tagNow(r), old, "nothing changed, so the tag did not");
+    const res = await r.call("PUT", PATH, { as: "alice", body: { b: null } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("etag"), await tagNow(r));
+    assert.notEqual(await tagNow(r), old);
+    const stale = await r.call("PUT", PATH, {
+      as: "alice",
+      headers: { "if-match": old },
+      body: {},
+    });
+    assert.equal(stale.status, 412);
+  });
+});
+
 describe("entity tag key import failure", () => {
   afterEach(() => mock.restoreAll());
   const real = crypto.subtle.importKey.bind(crypto.subtle) as (

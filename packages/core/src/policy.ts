@@ -1,7 +1,7 @@
 import type { ObjectPolicy, Principal } from "./types.ts";
 
 // Simple profile only (§simple-profile): one allow list per action, no deny rules.
-type Matcher = (p: Principal, owner: string | null) => boolean;
+export type Matcher = (p: Principal, owner: string | null) => boolean;
 export type Rules = { read: Matcher[]; write: Matcher[]; delete: Matcher[]; publicRead: boolean };
 
 const PUBLIC: Matcher = () => true;
@@ -100,6 +100,16 @@ export function parseWritten(p: unknown): ObjectPolicy | undefined {
     else return undefined;
   }
   return policy;
+}
+
+// A declared property's ACL (ADR 0018 section 3): `readers:` and `prop:` are refused as in a written policy.
+export function parseAcl(acl: unknown): { read: Matcher[]; write: Matcher[] } | undefined {
+  const src = acl === undefined ? {} : acl;
+  if (!isPlain(src) || Object.keys(src).some((k) => k !== "read" && k !== "write"))
+    return undefined;
+  const read = list(src.read === undefined ? "public" : src.read, false);
+  const write = list(src.write === undefined ? "owner" : src.write, false);
+  return read && write ? { read, write } : undefined;
 }
 
 export const admits = (rules: Matcher[], p: Principal, owner: string | null) =>

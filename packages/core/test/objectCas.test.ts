@@ -118,6 +118,136 @@ describe("a non-reader never has `expected` compared (section 8, #43)", () => {
   });
 });
 
+describe("a member acl that hides the property is the same rule (ADR 0018 section 7 step 10, #43 b)", () => {
+  // The object is open to all; only the member `n` is unreadable to bob, who may write it.
+  const decls = [
+    { pattern: "x", name: "n", acl: { read: ["owner", "sub:carol"], write: ["public"] } },
+  ];
+  const expecteds: [string, Val | undefined][] = [
+    ["the stored value", text("x")],
+    ["a wrong value", text("y")],
+    ["none", undefined],
+  ];
+  const setup = async () => {
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/x/y", { owner: "alice", policy: OPEN, members: { n: "x", m: "x" } });
+    return r;
+  };
+
+  for (const [what, exp] of expecteds) {
+    it(`bob's expected ${what} is precondition-failed and the value stays`, async () => {
+      const r = await setup();
+      r.use((o) => cas(o, "x/y", "n", text("z"), exp));
+      await put(r, "z:v");
+      r.spy.calls.length = 0;
+      const res = await run(r, "z:v", "bob");
+      assert.equal((res.out as { code: string }).code, "precondition-failed");
+      assert.deepEqual(await members(r), { n: "x", m: "x" });
+      assert.equal(puts(r), 0);
+      assert.ok(r.spy.calls.length > 0, "the store was reached (the intercept fired)");
+      // the gate sits on the access read, before any member is read, so the three cases cost the same
+      assert.ok(r.spy.calls.includes("getAccess"));
+      assert.ok(!r.spy.calls.includes("getObject"), "no member is read before the gate");
+    });
+  }
+
+  it("write authority comes first: a writer refused by the object policy gets forbidden, not precondition-failed", async () => {
+    // bob may read the object (public) and not write it (owner); the member acl also hides `n` from him.
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/x/y", { owner: "alice", policy: NO_WRITE, members: { n: "x" } });
+    r.use((o) => cas(o, "x/y", "n", text("z"), text("x")));
+    await put(r, "z:v");
+    r.spy.calls.length = 0;
+    const res = await run(r, "z:v", "bob");
+    assert.equal((res.out as { code: string }).code, "forbidden");
+    assert.deepEqual(await members(r), { n: "x" });
+    assert.equal(puts(r), 0);
+    assert.ok(r.spy.calls.length > 0, "the store was reached (the intercept fired)");
+  });
+
+  it("the hidden-member refusal and a reader's mismatch on another member are one sentence", async () => {
+    const r = await setup();
+    r.use(async (o) => [
+      await cas(o, "x/y", "n", text("z"), text("x")),
+      await cas(o, "x/y", "m", text("z"), text("nope")),
+    ]);
+    await put(r, "z:v");
+    const [a, b] = (await run(r, "z:v", "bob")).out as { code: string; message: string }[];
+    assert.deepEqual([a?.code, b?.code], ["precondition-failed", "precondition-failed"]);
+    assert.equal(a?.message, b?.message);
+  });
+
+  for (const who of ["alice", "carol"]) {
+    it(`${who}, whom the read acl admits, gets the normal comparison`, async () => {
+      const r = await setup();
+      r.use(async (o) => [
+        (await cas(o, "x/y", "n", text("z"), text("y"))).code,
+        (await cas(o, "x/y", "n", text("z"))).code,
+        (await cas(o, "x/y", "n", text("z"), text("x"))).code,
+      ]);
+      await put(r, "z:v");
+      assert.deepEqual((await run(r, "z:v", who)).out, [
+        "precondition-failed",
+        "precondition-failed",
+        "ok",
+      ]);
+      assert.deepEqual(await members(r), { n: "z", m: "x" });
+    });
+  }
+});
+
+describe("a set final property that bob may write and not read (ADR 0018 section 7 steps 10 and 13, #43 a)", () => {
+  const decls = [
+    { pattern: "x", name: "n", final: true, acl: { read: ["owner"], write: ["public"] } },
+  ];
+  const expecteds: [string, Val | undefined][] = [
+    ["the stored value", text("x")],
+    ["a wrong value", text("y")],
+    ["none", undefined],
+  ];
+  const setup = async () => {
+    const r = objectRig({ dataProperties: decls });
+    await seed(r.inner, "/x/y", { owner: "alice", policy: OPEN, members: { n: "x" } });
+    return r;
+  };
+
+  it("bob's expected equal, wrong and none are each precondition-failed, never property-final, and the frame goes on", async () => {
+    const r = await setup();
+    r.use(async (o) => [
+      (await cas(o, "x/y", "n", text("z"), text("x"))).code,
+      (await cas(o, "x/y", "n", text("z"), text("y"))).code,
+      (await cas(o, "x/y", "n", text("z"))).code,
+    ]);
+    await put(r, "z:v");
+    const res = await run(r, "z:v", "bob");
+    assert.deepEqual(res.out, Array(3).fill("precondition-failed"));
+    assert.deepEqual(await members(r), { n: "x" });
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+
+  it("alice, who may read, gets property-final for a match, ending the frame, and nothing changes", async () => {
+    const r = await setup();
+    r.use((o) => cas(o, "x/y", "n", text("z"), text("x")));
+    await put(r, "z:v");
+    await verbProblem((await run(r, "z:v", "alice")).res, 409, "property-final", ":v");
+    assert.deepEqual(await members(r), { n: "x" });
+  });
+
+  for (const [what, exp] of expecteds.slice(1)) {
+    it(`alice's expected ${what} is precondition-failed: the comparison comes before final`, async () => {
+      const r = await setup();
+      r.use((o) => cas(o, "x/y", "n", text("z"), exp));
+      await put(r, "z:v");
+      const res = await run(r, "z:v", "alice");
+      assert.deepEqual(
+        [res.status, (res.out as { code: string }).code],
+        [200, "precondition-failed"],
+      );
+      assert.deepEqual(await members(r), { n: "x" });
+    });
+  }
+});
+
 describe("write authority is decided before the rule (section 6 steps 9 and 10)", () => {
   const cases = [
     ["neither read nor write", HIDDEN, "not-found"],

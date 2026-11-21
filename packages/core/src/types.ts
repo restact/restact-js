@@ -154,6 +154,19 @@ export type Runner = {
   >;
 };
 
+// ADR 0018 section 1: a host-configured declaration of a data property under a verb pattern.
+export type DataProperty = {
+  pattern: string;
+  name: string;
+  scope?: "instance" | "shared";
+  final?: boolean;
+  inherit?: boolean;
+  default?: Json;
+  // Advisory; not checked.
+  type?: string;
+  acl?: { read?: string | readonly string[]; write?: string | readonly string[] };
+};
+
 export type CoreOptions<H = unknown> = {
   basePath: string;
   runner: Runner;
@@ -176,6 +189,8 @@ export type CoreOptions<H = unknown> = {
   // Secret for object ETags (HMAC key; a string is its UTF-8 bytes). Instances sharing a store must share it.
   // Absent, a random key per core is used and tags change on restart.
   etagKey?: string | Uint8Array;
+  // ADR 0018: declared data properties (scope, final, inherit, default, per-property ACL). Validated at construction.
+  dataProperties?: readonly DataProperty[];
   // ADR 0017: absent or false, `mcp-facet` is neither advertised nor served. maxRequestBytes defaults to 4 MiB.
   mcp?: boolean | { maxRequestBytes?: number };
   // ADR 0011 section 2: absent, `verb-http-handler` is neither advertised nor accepted (N5).

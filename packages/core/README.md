@@ -186,22 +186,27 @@ string, an empty array, or a segment that is not a non-empty string; a value of 
 ## Object data and policy
 
 Objects are served at `<basePath>/v1/<path>` with `GET`, `HEAD`, `PUT`, `DELETE` and `OPTIONS`; `PATCH` and `POST` are
-`405`. `PUT` is a full replace: a member the body leaves out is removed, and a `PUT` without `$policy` keeps the stored
-policy, except a `PUT` whose only member is `$policy` (below). The creator owns the object, and ownership never
-changes. The `ETag` is a strong tag: the hex HMAC-SHA-256 of the object path, the RFC 8785 form of the members, the
-stored `$owner` and the stored `$policy`. It changes when any of them changes and reveals nothing about owner or
-policy beyond that. The key is the `etagKey` option, a string (its UTF-8 bytes) or a `Uint8Array` of at least 32
-bytes; `createCore` throws a `TypeError` for any other key. Instances that serve one store must share the key, and
-each store should have its own. Without the option, and with a writable object store, `createCore` logs a warning
-once. The core then draws a random key on its first tag, so tags change on restart: an old `If-Match` gets `412` and
-an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its own instance, so the random default
-gives each isolate its own tags; set `etagKey` there.
+`405`. `PUT` is a member-wise merge: the members the body names are written, the members it leaves out are kept, and a
+`null` member removes its property (an unset one is a no-op, and a removal never deletes the object). A `PUT` without
+`$policy` keeps the stored policy, and `"$policy": null` removes it (owner only); a `PUT` whose only member is `$policy`
+or its removal is handled below. A `null` for `$owner` or any other `$` name is `400`. The `If-Match` and
+`If-None-Match` of a `PUT` or `DELETE` are compared against the caller's tag, the one a `GET` by that caller returns. A
+caller who may write the object but not read it as written gets `200` (`201` on a create) with the members it sent and
+no `ETag`. The creator owns the object, and ownership never changes. The `ETag` is a strong tag: the hex HMAC-SHA-256 of
+the object path, the RFC 8785 form of the members, the stored `$owner` and the stored `$policy`. It changes when any of
+them changes and reveals nothing about owner or policy beyond that. The key is the `etagKey` option, a string (its UTF-8
+bytes) or a `Uint8Array` of at least 32 bytes; `createCore` throws a `TypeError` for any other key. Instances that serve
+one store must share the key, and each store should have its own. Without the option, and with a writable object store,
+`createCore` logs a warning once. The core then draws a random key on its first tag, so tags change on restart: an old
+`If-Match` gets `412` and an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its own instance,
+so the random default gives each isolate its own tags; set `etagKey` there.
 
 `createCore` also logs one warning when it serves the verb store writable and the runner does not report
 `preempts: true`: an uploaded verb could then run past the deadline inside a native builtin call. Run untrusted verbs
 on the Node pool (`createPool`), or make the verb store read-only.
 
-`maxObjectBytes` (default 1 MiB) caps a request body; larger is `413` (`object-too-large`).
+`maxObjectBytes` (default 1 MiB) caps a request body and the object a `PUT` leaves after the merge; either over it is
+`413` (`object-too-large`).
 `maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
 `createCore` throws a `TypeError` unless it is a positive integer.
 
@@ -220,10 +225,11 @@ slash. The answer depends on the entry point, and none of them reaches a store f
 - `core.invoke` returns `{ ok: false, status: 400, code: "invalid-input" }`.
 - The object import gives its existing malformed-path answer.
 
-The default is restactd's cap, so a path within the cap on one implementation is within it on the other. At the
-default a store sees object keys of at most 1025 bytes and patterns of at most 1024. A verb name is capped at 256
-bytes, fixed; that limit is this implementation's own. `createCore` throws a `TypeError` unless the option is a
-positive integer. A host that raises it past what its store can index gets `503` for the longer keys.
+The default is restactd's cap, so a path within the cap on one implementation is within it on the other. At the default
+a store sees object keys of at most 1033 bytes (the core's own `/@shared/<pattern>` records are the longest) and
+patterns of at most 1024. A verb name is capped at 256 bytes, fixed; that limit is this implementation's own.
+`createCore` throws a `TypeError` unless the option is a positive integer. A host that raises it past what its store can
+index gets `503` for the longer keys.
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.
@@ -237,12 +243,12 @@ deciding. There are no deny rules and the core does not advertise `policy-deny-r
 A stored policy the core cannot parse, with a member outside the profile, a stored `deny`, or a present `null`
 or non-profile value, is `503`.
 
-Only the owner may set `$policy`; the creator at a free path is the owner. A `PUT` whose only member is `$policy` is the
-owner's `manage` action: it needs no `read` or `write` grant, keeps the stored members, and answers `204` with no body
-and no `ETag`; `If-Match` and `If-None-Match` still apply. A non-owner who may read the object gets
-`403`, one who may not gets the answer a free path gives, and nothing is written. A `$policy` replaces the stored
-policy as a whole, so `{}` resets the object to the defaults. Ownership is fixed: `$owner` may only restate the owner
-(a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is `403`), and an
+Only the owner may set `$policy`; the creator at a free path is the owner. A `PUT` whose only member is `$policy` or
+`"$policy": null` is the owner's `manage` action: it needs no `read` or `write` grant, keeps the stored members, and
+answers `204` with no body and no `ETag`; `If-Match` and `If-None-Match` still apply. A non-owner who may read the
+object gets `403`, one who may not gets the answer a free path gives, and nothing is written. A `$policy` replaces the
+stored policy as a whole, so `{}` resets the object to the defaults. Ownership is fixed: `$owner` may only restate the
+owner (a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is `403`), and an
 `owner` member in `$policy` is `400` like any other unknown member.
 
 A caller who may not read an object gets the answer the same request gets at an absent path. That is usually `404`,
@@ -365,13 +371,21 @@ status is below `400`. In an HTTP verb a `setAtIf` is `unsupported-consistency` 
 (`501`); a component that declares them is refused at deploy (H15).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
-`properties` are the readable member names in `GET` order. `children` are the direct child paths (no leading `/`) the
-caller may read, from the ObjectStore's `children`; the core examines at most `maxShapeChildren` keys per call, readable
+`properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,
+inherited values and set `shared` values, in `GET` order, for an object stored at the path that the caller may read.
+`children` are the direct child paths (no leading `/`) the caller may read, from the ObjectStore's `children`; the
+core examines at most `maxShapeChildren` keys per call, readable
 or not, and lists the readable ones among them. `verbs` are the names of the verbs invokable on the object that
 discovery lists to the caller. A caller who may not read an object gets the shape of a path with none: no properties,
 the same children and verbs. An invalid path, `object=deny` and `shape()` of a verb with no bound path give the empty
 shape. A store failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, even where
 the verb catches it, and no later write or composed call runs.
+
+Where a [declared property](#declared-data-properties) governs a name, the imports apply its rules. A write that a
+property `acl` refuses, or that `final` refuses (`property-final`, `409`), ends the frame: later object writes and
+composed calls are refused with the same code, the frame's buffers are discarded, and the invocation answers that
+status whatever the verb returns. Writes the verb already committed with an earlier `setAt` stay. A refusal by the
+object's own policy is not one of these and stays catchable.
 
 The tokens `object-data-access`, `object-self-path`, `object-cas` and `object-remove` are advertised together when the
 ObjectStore is writable and has `children`, and the runner has `asyncImports` or both the ObjectStore and the VerbStore
@@ -535,6 +549,72 @@ as above. The runner calls `handle` only for an HTTP verb; a verb that does not 
 `invoke`, which can call `response.setStatus`, `response.setHeader` and `response.setContentType` itself.
 The design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md); the black-box tests are
 `packages/hono/test/httpVerbs.test.ts`.
+
+## Declared data properties
+
+```ts
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  objects,
+  verbs,
+  artifacts,
+  dataProperties: [
+    // A pet that has no color of its own shows its shelter's.
+    { pattern: "shelters/{id}/pets/{id}", name: "color", inherit: true, default: "unknown" },
+    // Set once, then refused.
+    { pattern: "shelters/{id}/pets/{id}", name: "chip", final: true },
+    // One counter for every pet; only role admin may write it.
+    {
+      pattern: "shelters/{id}/pets/{id}",
+      name: "adoptions",
+      scope: "shared",
+      acl: { write: ["role:admin"] },
+    },
+  ],
+});
+```
+
+`dataProperties` lists declarations the host configures; no request can add one. Each has a `pattern` (a verb pattern:
+literal segments and `{id}`, no leading `/`) and a `name`, and may have `scope` (`instance`, the default, or
+`shared`), `final`, `inherit`, `default`, `type` and `acl` with `read` and `write` lists of the object-policy
+matchers. `createCore` throws a `TypeError` naming the entry for a member outside that list, so a misspelt `acl`
+cannot leave a property public. It also throws for a `default` without `inherit`, `inherit` on a `shared`
+declaration, an `acl` that uses `readers:` or `prop:`, and two entries with one `pattern` and `name`. `type` is
+advisory and not checked.
+
+For a name on a path, the declaration that governs is the most specific one at the nearest level that has any,
+found as verb resolution finds a verb. A name with no declaration keeps the object's policy alone.
+
+- An omitted `acl.read` is public and an omitted `acl.write` is `owner`, for every scope. A property `acl` narrows the
+  object's policy and never widens it: a caller needs both. `owner` matches the object's `$owner`, or the caller at a
+  path that holds no object. In a `shared` acl `owner` matches no one, so a `shared` property that anyone should write
+  names its writers.
+- `GET` leaves out the members whose `read` refuses the caller and adds the inherited ones. `PUT` merges and `null`
+  removes; a `PUT` that names a property whose `write` refuses the caller is `403`. A `shared` name is left out of
+  `GET` and is `403` in a `PUT`.
+- An `inherit` property that an object does not hold, or holds where the caller may not read it, takes the value of
+  the nearest ancestor object that holds one the caller may read. With none, it takes `default` where that is
+  declared. An object that does not exist inherits nothing. A fault on any ancestor is `503`.
+- A `final` property that is set can be neither changed nor removed: `409` `property-final`. Removing one that is not
+  set succeeds.
+- The values of the `shared` properties of one pattern live in one object-store record at `/@shared/<pattern>`
+  (`/@shared` for the root pattern). Clients and verbs cannot name that key; a path segment that starts with `@` is
+  `400`. A verb reads and writes them with `get`, `set`, `remove`, and `setAt` or `removeAt` of its own bound path;
+  `setAtIf` and a `shared` name at another path are `forbidden`. A shared read needs an object stored at the path
+  that the caller may read, and is none otherwise.
+- A frame buffers its `shared` writes and commits them when the verb returns, each at the version the frame first saw.
+  If another invocation moved a record meanwhile, the frame ends `409` `conflict` and the output is dropped, so of two
+  concurrent read-modify-writes of one counter one commits and the other fails. The names of one pattern share a
+  record, so writers of different names on it can conflict. Records that committed before the conflict stay written.
+- Discovery advertises `data-properties`, `put-null-removes` and `property-inheritance` with the writable data plane.
+  It does not advertise `property-defaults`; a `default` is served all the same.
+- The core has no `props` verb property: `GET <path>:verb/props` is `404`, and declarations come from this option
+  only. Declaring them from a verb's author is the post-release work in
+  [#186](https://github.com/stackumi/restact-js/issues/186), which waits on
+  [#185](https://github.com/stackumi/restact-js/issues/185).
+
+The rules are in [ADR 0018](../../docs/decisions/0018-data-properties.md).
 
 ## Verbs: resolution and invocation
 

@@ -132,12 +132,12 @@ export const routeKey = (r: { pattern: string; name: string }) => `${r.pattern}:
 
 // The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
 // (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
-export function bestHead(
-  heads: readonly VerbHeader[],
+export function bestHead<T extends { pattern: string; name: string }>(
+  heads: readonly T[],
   pattern: string,
   name: string,
-): VerbHeader | undefined {
-  let best: VerbHeader | undefined;
+): T | undefined {
+  let best: T | undefined;
   let bs: string[] = [];
   // No pattern is deeper than the deepest one stored, so a long path costs no more than that depth.
   let deepest = 0;

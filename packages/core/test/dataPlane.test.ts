@@ -190,11 +190,13 @@ describe("PUT: create, replace, ownership", () => {
     assert.deepEqual(got?.members, { n: 9 });
   });
 
-  it("is a full replace: a member the body leaves out is removed", async () => {
+  // ADR 0018 section 5 supersedes ADR 0005's full replace.
+  it("is a merge: a member the body leaves out is kept, and a named one is overwritten", async () => {
     const r = rig();
     await r.call("PUT", PATH, { as: "alice", body: { a: 1, b: 2 } });
-    await r.call("PUT", PATH, { as: "alice", body: { a: 3 } });
-    assert.deepEqual((await r.inner.getObject(PATH))?.members, { a: 3 });
+    const res = await r.call("PUT", PATH, { as: "alice", body: { a: 3 } });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, { a: 3, b: 2 });
   });
 
   it("an anonymous creator on an open server owns as the anonymous identity", async () => {
@@ -416,7 +418,9 @@ describe("representation refusals (nothing written, no store call)", () => {
     ["an integer below -(2^53-1)", '{"n":-9007199254740992}'],
     ["a large integer inside an array", '{"n":[1,[9007199254740993]]}'],
     ["a non-finite number", '{"n":1e999}'],
-    ["a null member", '{"a":null}'],
+    // a null member removes it now (putNull.test.ts); only a null for a reserved name stays refused
+    ["a null $-prefixed member", '{"$x":null}'],
+    ["a null @-prefixed member", '{"@x":null}'],
     ["a $-prefixed member", '{"$uid":"x"}'],
     ["an @-prefixed member", '{"@internal":1}'],
     ["a body that is not an object", "[1,2]"],
@@ -529,7 +533,7 @@ describe("preconditions", () => {
       headers: { "if-match": await tagNow(r) },
     });
     assert.ok(ok(good));
-    assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 2 });
+    assert.deepEqual((await r.inner.getObject(PATH))?.members, { ...members, n: 2 });
   });
 
   it("If-Match: * writes an existing object and is 412 for an absent one", async () => {

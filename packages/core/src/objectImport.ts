@@ -10,11 +10,14 @@ import {
   membersAt,
   readAccess,
   refuseAnon,
+  represent,
 } from "./objects.ts";
 import { bestHead, overBytes } from "./path.ts";
+import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
+import type { Decl } from "./props.ts";
 import type { Settled } from "./settle.ts";
-import type { Json, MaybePromise, Principal, VerbHeader, VerbRecord } from "./types.ts";
+import type { Json, MaybePromise, Principal, Stored, VerbHeader, VerbRecord } from "./types.ts";
 import { allHeaders } from "./verbList.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
@@ -37,6 +40,7 @@ const NEVER = Symbol("never") as unknown as Json;
 // A removal in the buffer or in `add`: it wins over an earlier set and is dropped when the members are built.
 const REMOVED: unique symbol = Symbol("removed");
 type Held = Json | typeof REMOVED;
+const hasSets = (b: Map<string, Held>) => [...b.values()].some((v) => v !== REMOVED);
 type Opts = {
   hold?: boolean;
   big?: boolean;
@@ -52,6 +56,23 @@ const same = (a: Json | undefined, b: Json | undefined) =>
     ? a === b
     : jcs(a) === jcs(b);
 
+// `owner` in a shared acl matches no principal (ADR 0018 Q5): a value no `p.sub` can equal, never null, which the
+// anonymous principal's sub would match.
+const NOBODY = Symbol("no owner") as unknown as string; // typed as the matcher's owner; only compared with ===
+// The one record holding every shared declaration of a pattern (section 8).
+const sharedKey = (g: Decl) => (g.pattern === "" ? "/@shared" : `/@shared/${g.pattern}`);
+const wire = (v: Json) =>
+  typeof v === "string" ? { tag: "text", val: v } : { tag: "json", val: jcs(v) };
+// The members of `o` with a buffer's sets and removals applied.
+function view(o: Stored | undefined, b?: ReadonlyMap<string, Held>) {
+  const m = new Map(Object.entries(o?.members ?? {}));
+  for (const [k, v] of b ?? []) {
+    if (v === REMOVED) m.delete(k);
+    else m.set(k, v);
+  }
+  return m;
+}
+
 type Shape = { properties: string[]; children: string[]; verbs: string[] };
 
 // One sentence per code, never naming the path or the property, so a non-reader's answers equal the free path's.
@@ -66,13 +87,14 @@ const SAY = {
   "precondition-failed": [412, "the precondition failed"],
   "object-too-large": [413, "the object would be too large"],
   conflict: [409, "the object changed during the write"],
+  "property-final": [409, "a final property is already set"],
   unavailable: [503, "the object store is unavailable"],
 } as const;
 type Code = keyof typeof SAY;
 
-// The `object` import of one frame (ADR 0013), and the commit of its bound-path writes. One implementation: it awaits
-// only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like compose's, so the frame
-// answers it when the verb lets it out.
+// The `object` import of one frame (ADR 0013), and the commit of its shared records and bound-path writes. One
+// implementation: it awaits only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like
+// compose's, so the frame answers it when the verb lets it out.
 export function objectImport(
   ctx: VerbsCtx,
   rec: VerbRecord,
@@ -92,30 +114,83 @@ export function objectImport(
     readLost = true;
     return refuse("unavailable");
   };
-  // No write and no composed call follows a read that failed: the verb may be acting on what it could not read.
+  // A refusal by a property acl or by `final` ends the frame (ADR 0018 section 9): the buffer is dropped and every
+  // later write or composed call gets the same code, even if the verb caught the refusal.
+  let ended: Code | undefined;
+  const end = (code: Code) => {
+    ended ??= code;
+    buffer.clear();
+    sbuf.clear();
+    return refuse(code);
+  };
+  // No write and no composed call follows a read that failed, since the verb may be acting on what it could not
+  // read, nor an acl or `final` refusal, which ends the frame (ADR 0018 section 9).
   const stop = () => {
     if (readLost) throw refuse("unavailable");
+    if (ended) throw refuse(ended);
   };
   const denied = objectWithheld(rec);
   const path = () => (denied || bound === "" ? undefined : bound);
   // The frame's writes to its own object wait here until the verb returns (section 7).
   const buffer = new Map<string, Held>();
+  // Shared records: the first sight of each (a read or a write) and the writes waiting per record (section 8). The
+  // commit holds each to the version first seen, so a moved record is a conflict and no update is lost (Q8).
+  const firstSeen = new Map<string, Stored | undefined>();
+  const sbuf = new Map<string, Map<string, Held>>();
+  const sight = (key: string): MaybePromise<Stored | undefined | typeof FAIL> =>
+    firstSeen.has(key)
+      ? firstSeen.get(key)
+      : after(
+          guard(() => ctx.store.getObject(key)),
+          (o) => {
+            if (o !== FAIL) firstSeen.set(key, o);
+            return o;
+          },
+        );
   const read = (at: string | undefined, name: unknown) => {
     if (denied || at === undefined || !readable(name)) return undefined;
-    const done = (o: Awaited<ReturnType<typeof ctx.store.getObject>> | typeof FAIL) => {
-      if (o === FAIL) throw lost();
-      const d = decide(o, p);
-      if (!d) throw lost(); // an unparseable policy is never allow and never none
-      if (o && !d.canRead) return undefined;
-      const held = at === bound && buffer.has(name);
-      if (!held && !(o && Object.hasOwn(o.members, name))) return undefined;
-      const v = held ? buffer.get(name) : o?.members[name];
-      if (v === REMOVED) return undefined;
-      return typeof v === "string" ? { tag: "text", val: v } : { tag: "json", val: jcs(v as Json) };
-    };
+    const key = `/${at}`;
     return after(
-      guard(() => ctx.store.getObject(`/${at}`)),
-      done,
+      guard(() => ctx.store.getObject(key)),
+      (o) => {
+        if (o === FAIL) throw lost();
+        const d = decide(o, p);
+        if (!d) throw lost(); // an unparseable policy is never allow and never none
+        if (o && !d.canRead) return undefined;
+        const g = ctx.props.at(key).get(name);
+        if (g?.scope === "shared") {
+          // No stored object, no shared read: a free path answers as an unreadable one (ADR 0018 section 8).
+          if (!o) return undefined;
+          // The record is read even for a caller the acl refuses: any sight of it pins the version the commit holds.
+          const sk = sharedKey(g);
+          return after(sight(sk), (s) => {
+            if (s === FAIL) throw lost();
+            if (!admits(g.read, p, NOBODY)) return undefined;
+            const m = view(s, sbuf.get(sk));
+            return m.has(name) ? wire(m.get(name) as Json) : undefined;
+          });
+        }
+        // The bound path is read with the frame's buffer applied; a buffered set on a free path makes it exist.
+        let seen: Stored | undefined = o;
+        if (at === bound && buffer.size > 0) {
+          const m = new Map(Object.entries(o?.members ?? {}));
+          for (const [k, v] of buffer) {
+            if (v === REMOVED) m.delete(k);
+            else m.set(k, v);
+          }
+          const sets = hasSets(buffer);
+          seen =
+            o || sets
+              ? { owner: d.owner, version: "", ...o, members: Object.fromEntries(m) }
+              : undefined;
+        }
+        if (!seen) return undefined;
+        return after(represent(ctx, key, seen, p, d.owner, name), (rep) => {
+          if (rep === FAIL) throw lost();
+          if (!Object.hasOwn(rep.members, name)) return undefined;
+          return wire(rep.members[name] as Json);
+        });
+      },
     );
   };
 
@@ -125,9 +200,12 @@ export function objectImport(
     at: string,
     add: ReadonlyMap<string, Held>,
     { big, cas, remove }: Opts,
+    aclRefuses: boolean,
   ): Code => {
     // A removal carries no value and a free path holds nothing to remove.
     if (remove) return "not-found";
+    // The property's write acl with the caller as owner, as at a free path (ADR 0018 section 7 step 9).
+    if (aclRefuses) return "forbidden";
     if (cas && cas.expected !== undefined) return "precondition-failed";
     if (big) return "object-too-large";
     const all = at === bound && !cas ? [...buffer, ...add] : [...add];
@@ -155,19 +233,37 @@ export function objectImport(
       if (acc === FAIL) throw refuse("unavailable");
       // Judged on stored state with the buffer applied, before authority: a free path with buffered sets holds an
       // object. A removal finding none is not-found; the commit, with only removals left, writes nothing.
-      if (!acc && !(at === bound && [...buffer.values()].some((v) => v !== REMOVED))) {
+      if (!acc && !(at === bound && hasSets(buffer))) {
         if (remove) throw refuse("not-found");
         if (add.size === 0) return;
       }
       const d = decide(acc, p);
       if (!d) throw refuse("unavailable");
+      // The names this call writes; a commit (no `add`) writes the whole buffer, each decided again.
+      const gov = ctx.props.at(key);
+      const names = [...add.keys(), ...(at === bound && add.size === 0 ? buffer.keys() : [])];
+      const aclRefuses = (who: string | null) =>
+        names.some((n) => {
+          const g = gov.get(n);
+          return !!g && !admits(g.write, p, who);
+        });
+      // The free path's answer, judged with the caller as owner; its `forbidden` is the property acl's, which ends
+      // the frame.
+      const asFree = () => {
+        const c = freePathCode(at, add, o, aclRefuses(p.sub));
+        return c === "forbidden" ? end(c) : refuse(c);
+      };
       // Authority comes before any read of stored state; a non-reader gets the answer a free path would give.
-      if (acc && !d.canWrite) {
-        throw refuse(d.canRead ? "forbidden" : freePathCode(at, add, o));
-      }
+      // The object's own policy refusal stays catchable; a property acl refusal does not.
+      if (acc && !d.canWrite) throw d.canRead ? refuse("forbidden") : asFree();
+      if (aclRefuses(d.owner)) throw !acc || d.canRead ? end("forbidden") : asFree();
       // A non-reader's `expected` is never compared, so a mismatch cannot reveal the stored value. Decided on this
       // access read, before the members are read at its version.
-      if (cas && acc && !d.canRead) throw refuse("precondition-failed");
+      // The member's own read acl is the same rule (ADR 0018 section 7 step 10); an inherited value is never compared.
+      const decl = cas && ctx.props.at(key).get(cas.name);
+      if (cas && acc && (!d.canRead || (decl && !admits(decl.read, p, d.owner)))) {
+        throw refuse("precondition-failed");
+      }
       return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
         if (stored === FAIL) throw refuse("unavailable");
         if (stored === null) return again();
@@ -175,6 +271,14 @@ export function objectImport(
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
           if (!same(cur, cas.expected)) throw refuse("precondition-failed");
         }
+        // Judged on the stored members, plus the frame's buffer for a call on the bound path; a commit's own buffer is
+        // not "already set".
+        const isSet = (n: string) => {
+          if (Object.hasOwn(stored, n)) return true;
+          const b = at === bound && add.size > 0 ? buffer.get(n) : undefined;
+          return b !== undefined && b !== REMOVED;
+        };
+        if (names.some((n) => gov.get(n)?.final && isSet(n))) throw end("property-final");
         if (big) throw refuse("object-too-large");
         const next: Record<string, Json> = { ...stored };
         for (const [k, v] of at === bound && !cas ? [...buffer, ...add] : add) {
@@ -249,6 +353,35 @@ export function objectImport(
     return { at, name };
   };
 
+  // Steps 7 to 15 for a shared name: the declaration's acl alone gates it (the bound object's policy is not
+  // consulted), and `owner` in it matches no one. The write waits in the shared buffer for the commit.
+  const sharedWrite = (g: Decl, name: string, v: Held, big: boolean): MaybePromise<void> => {
+    stop();
+    if (!admits(g.write, p, NOBODY)) throw end("forbidden");
+    const sk = sharedKey(g);
+    return after(sight(sk), (s) => {
+      if (s === FAIL) throw refuse("unavailable");
+      const m = view(s, sbuf.get(sk));
+      if (g.final && m.has(name)) throw end("property-final");
+      if (big) throw refuse("object-too-large");
+      if (v !== REMOVED) {
+        m.set(name, v);
+        if (new TextEncoder().encode(JSON.stringify(Object.fromEntries(m))).length > ctx.maxBytes) {
+          throw refuse("object-too-large");
+        }
+      }
+      sbuf.set(sk, (sbuf.get(sk) ?? new Map()).set(name, v));
+    });
+  };
+
+  // Step 5 for a shared name, from configuration alone: only the bound path reaches it, and never by setAtIf.
+  const sharedAt = (at: string, name: string, cas: boolean) => {
+    const g = ctx.props.at(`/${at}`).get(name);
+    if (g?.scope !== "shared") return undefined;
+    if (cas || at !== bound) throw refuse("forbidden");
+    return g;
+  };
+
   // Steps 1 to 6: nothing here reaches a store. `cond` is a setAtIf's `expected`, absent for the other writes.
   const write = (
     at0: string | undefined,
@@ -257,11 +390,13 @@ export function objectImport(
     cond?: { expected: unknown },
   ): MaybePromise<void> => {
     const { at, name } = gate(at0, name0, cond !== undefined);
+    const g = sharedAt(at, name, !!cond);
     // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: answer object-too-large at
     // step 13, after authority.
     const { parsed, long } = parse(value);
     const big = long || name.length > ctx.maxBytes;
     if (parsed === undefined) throw refuse("invalid-input");
+    if (g) return sharedWrite(g, name, parsed, big);
     let cas: { name: string; expected: Json | undefined } | undefined;
     if (cond) {
       // none arrives as undefined (jco lifts none as undefined); == null also takes null
@@ -276,14 +411,29 @@ export function objectImport(
   // A removal has no value: only the path and the name are checked, and it is held like a set for the bound path.
   const unset = (at0: string | undefined, name0: unknown): MaybePromise<void> => {
     const { at, name } = gate(at0, name0);
+    const g = sharedAt(at, name, false);
+    if (g) return sharedWrite(g, name, REMOVED, false);
     return go(at, new Map([[name, REMOVED]]), { hold: at === bound, remove: true });
   };
 
-  // The bound path's buffer, decided again on a fresh read; a refusal is the frame's answer.
+  // The shared records at their first-seen versions, then the bound path's buffer decided again on a fresh read; a
+  // refusal is the frame's answer.
   const commit = async (): Promise<Response | undefined> => {
-    if (buffer.size === 0) return undefined;
     try {
-      await go(bound, new Map(), {});
+      // Shared records first: a conflict leaves the bound writes uncommitted (section 8).
+      for (const [key, b] of sbuf) {
+        const o = firstSeen.get(key);
+        const next = Object.fromEntries(view(o, b));
+        if (!o && Object.keys(next).length === 0) continue;
+        const v = await guard(
+          () =>
+            ctx.store.putObject?.(key, { owner: null, members: next }, o ? o.version : null) ??
+            false,
+        );
+        if (v === FAIL) throw refuse("unavailable");
+        if (v === false) throw refuse("conflict");
+      }
+      if (buffer.size > 0) await go(bound, new Map(), {});
     } catch (e) {
       const code = (e as { code?: unknown }).code;
       const c: Code =
@@ -305,7 +455,25 @@ export function objectImport(
           if (o === FAIL) throw lost();
           const d = decide(o, p);
           if (!d) throw lost(); // an unparseable policy is never readable
-          return o && d.canRead ? Object.keys(o.members).filter(readable) : [];
+          if (!o || !d.canRead) return [];
+          return after(represent(ctx, key, o, p, d.owner), (rep) => {
+            if (rep === FAIL) throw lost();
+            const names = Object.keys(rep.members).filter(readable);
+            // The shared names in effect with a set value the caller may read (section 6).
+            const sh = [...ctx.props.at(key).values()].filter(
+              (g) => g.scope === "shared" && admits(g.read, p, NOBODY),
+            );
+            const add = (i: number): MaybePromise<string[]> => {
+              const g = sh[i];
+              if (!g) return names;
+              return after(sight(sharedKey(g)), (s) => {
+                if (s === FAIL) throw lost();
+                if (s && Object.hasOwn(s.members, g.name)) names.push(g.name);
+                return add(i + 1);
+              });
+            };
+            return add(0);
+          });
         },
       );
     // At most maxShapeChildren keys are examined across all pages, readable or not, so a caller cannot make one call
@@ -405,8 +573,13 @@ export function objectImport(
             : {}),
         }
       : { path };
-  // The frame's answer once a read failed, whatever the verb did after (checked before any other outcome).
+  // The frame's answer once a read failed or a refusal ended the frame, whatever the verb did after (checked before
+  // any other outcome).
   const lostAnswer = () =>
-    readLost ? problem(503, "unavailable", {}, { detail: SAY.unavailable[1] }) : undefined;
-  return { imports, commit, lostAnswer, stop, pending: () => buffer.size > 0 };
+    readLost
+      ? problem(503, "unavailable", {}, { detail: SAY.unavailable[1] })
+      : ended
+        ? problem(SAY[ended][0], ended, {}, { detail: SAY[ended][1] })
+        : undefined;
+  return { imports, commit, lostAnswer, stop, pending: () => buffer.size > 0 || sbuf.size > 0 };
 }

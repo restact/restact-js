@@ -1,7 +1,9 @@
 # 0008. Conformance in CI
 
 Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the harness (#33) and the pinned nightly
-asset (#59), 2026-11-15 for the skip count (#99), and 2026-11-19 for the real fixtures in local mode (#27), below.
+asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtures in local mode (#27), and
+2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the
+pinned run has one more PASS and one fewer SKIP.
 
 ## Context
 
@@ -136,13 +138,13 @@ Amendment line, 2026-11-14 (#74, #70): the asset job pins release `nightly-20261
 `76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593`, in the workflow `env`.
 
 Amendment line, 2026-11-15 (#99): the judge also fails a run whose SKIP count differs from `EXPECTED_SKIPS`
-(`expected.ts`, 50 at the pin), beside the pass-count rule; a pin bump updates it with `EXPECTED_PASSES`. Test 18b
+(`expected.ts`, 49 at the pin), beside the pass-count rule; a pin bump updates it with `EXPECTED_PASSES`. Test 18b
 covers it.
 
 Amendment line, 2026-11-19 (#27): the core deploys wasm, so the placeholders are gone (Nathan, ADR 0015).
 `RESTACTD_DIR` takes the checkout's binary only, and `RESTACT_CONFORMANCE_FIXTURES` is required in both modes: all
 four fixtures come from the asset's `share/restact-conformance/fixtures`, and a missing one stops the harness with
-exit 2. The pinned run is 75 PASS, 17 FAIL, 2 WARN and 50 SKIP, 144 lines.
+exit 2. The pinned run is 76 PASS, 17 FAIL, 2 WARN and 49 SKIP, 144 lines.
 
 ### The stopgap binary
 
@@ -219,7 +221,10 @@ The run, in order:
    `RESTACT_CONFORMANCE_TIMING=1`, the five tokens, the four fixture variables, and
    `RESTACT_CONFORMANCE_REQUIRE_FEATURES` set to the features the core advertises with the pool and a writable
    `memoryStore()`: `atomic-conditional`, `code-management`, `composition`, `conditional-requests`, `data-plane`,
-   `object-policy`, `query-input`, `source-languages`, `typed-values` and `verb-reference-deployment`. A server
+   `data-properties`, `object-cas`, `object-data-access`, `object-policy`, `object-remove`, `object-self-path`,
+   `property-inheritance`, `put-null-removes`, `query-input`, `source-languages`, `typed-values` and
+   `verb-reference-deployment` (`REQUIRED_FEATURES` in `packages/hono/test/conformance/expected.ts`; list updated
+   2026-11-20). A server
    that lost one of them then fails its checks instead of skipping them. Nothing else of the caller's environment
    reaches the binary, `RESTACT_CONFORMANCE_ONLY` and `RESTACT_CONFORMANCE_NORMALIZED_PATHS` in particular. Its
    stdout and stderr are printed as they come.
@@ -233,10 +238,10 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (75 at the pin). Fewer means a passing
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (76 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
-   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (50 at the pin). A check that starts or
+   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (49 at the pin). A check that starts or
      stops being skipped, such as a feature newly advertised or a fixture gone, moves the count, so it moves with the
      list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not

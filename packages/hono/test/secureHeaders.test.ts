@@ -1,4 +1,5 @@
-// The Mount rule of packages/hono/README.md: secureHeaders scoped to the host's own paths leaves the core's CSP alone.
+// The Mount rule of packages/hono/README.md: secureHeaders scoped to the host's own paths, or passed `overwrite: false`
+// (hono 4.13.19 and later), leaves the core's CSP alone.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { Hono } from "hono";

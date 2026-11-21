@@ -214,6 +214,8 @@ so the random default gives each isolate its own tags; set `etagKey` there.
 `preempts: true`: an uploaded verb could then run past the deadline inside a native builtin call. Run untrusted verbs
 on the Node pool (`createPool`), or make the verb store read-only.
 
+### Size and path limits
+
 `maxObjectBytes` (default 1 MiB) caps a request body and the object a `PUT` leaves after the merge; either over it is
 `413` (`object-too-large`).
 `maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
@@ -262,7 +264,8 @@ answers `204` with no body and no `ETag`; `If-Match` and `If-None-Match` still a
 object gets `403`, one who may not gets the answer a free path gives, and nothing is written. A `$policy` replaces the
 stored policy as a whole, so `{}` resets the object to the defaults. Ownership is fixed: `$owner` may only restate the
 owner (a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is `403`), and an
-`owner` member in `$policy` is `400` like any other unknown member.
+`owner` member in `$policy` is `400` like any other unknown member. The core does not serve a policy back: reading an
+object's policy is an optional feature it does not offer.
 
 ### Reads the caller may not make
 
@@ -270,7 +273,7 @@ A caller who may not read an object gets the answer the same request gets at an 
 and `403` only where a free path answers `403` too, such as a `$owner` that names someone else. A request the caller
 is authorized to make proceeds whether or not it may read: `PUT` needs `write`, `DELETE` needs `delete`.
 
-### Content types and preconditions
+### Request bodies and preconditions
 
 A non-empty `PUT` body needs exactly one `Content-Type`, and it must be `application/json`, `text/json` or a `+json`
 type, with no `charset` other than `utf-8`. Any other type or charset, a list of types, or no `Content-Type` is
@@ -674,6 +677,8 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 the same path, so it refuses exactly as HTTP does for that principal. It returns
 `{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or `{ ok: false, status, code, detail? }`. The
 runner gets the `compose`, `object`, `request` and `response` imports and nothing else.
+
+### Verb logs
 
 A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `core.invoke` call, as
 `(entry, { route, depth })`. `entry.line` is the runner's JSON string literal. `route` is the invoked route with

@@ -2,7 +2,8 @@
 
 This guide takes you from a checkout to a running REST:ACT endpoint: mount the core, deploy a function, call it,
 write an object and restrict who can read it. Every command below was run against the example server, and the output
-shown is what it printed. A token or an `ETag` is different on every run.
+shown is what it printed. Response headers such as `Date` are left out, and a token or an `ETag` differs on every
+run.
 
 None of the packages is on npm yet, so everything runs from a checkout of this repository. You need Node 22 and
 pnpm 12 (`mise install` reads the versions from `mise.toml`) and `curl`.
@@ -18,6 +19,7 @@ pnpm --filter @restact/example-hono-node start
 ```
 
 ```text
+$ node ../../packages/runner/scripts/ensure-gen.ts && node src/server.ts
 listening on http://127.0.0.1:8787/restact
 TOKEN=eyJhbGciOiJIUzI1NiJ9...
 ```
@@ -47,6 +49,7 @@ curl -sS -i -X PUT -H 'Content-Type: application/json' --data '{"a":1}' "$BASE/v
 HTTP/1.1 401 Unauthorized
 content-type: application/problem+json
 www-authenticate: Bearer
+Content-Length: 88
 
 {"type":"about:blank","title":"Unauthorized","status":401,"restact_code":"unauthorized"}
 ```
@@ -158,12 +161,11 @@ The matchers (`public`, `owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>
 defaults are in the core README under [The policy profile](../packages/core/README.md#the-policy-profile) and
 [Setting a policy](../packages/core/README.md#setting-a-policy).
 
+The core does not serve a policy back: reading an object's policy is an optional feature it does not offer.
+
 Stop the server with Ctrl-C.
 
 ## Mounting
-
-This section is here and not in the core README because the choice of host comes up when you set a server up, and the
-README is a list of rules, not a place to follow along.
 
 `@restact/core` has no HTTP server in it. `core.fetch(request, host, target)` takes a standard `Request` and returns
 a `Response`, so any host that gives you a `Request` can serve it. The Hono and Express packages are thin adapters
@@ -172,7 +174,7 @@ that do the same thing. The three arguments:
 - `request` is the `Request`, unread.
 - `host` is whatever your principal provider wants to look at. `bearerProvider` reads nothing from it, so `{}` is
   enough; an adapter passes the framework's context.
-- `target` is the request-target as the server received it, or `null`. The core refuses a `.` or `..` segment and a
+- `target` is the request-target as the server received it, or `null`. The core refuses a `.` or `..` segment (percent-encoded too) and a
   `\` in the path, but URL parsing removes dot segments before a `Request` exists, so a server that has the raw
   target passes it, and one that only has a `Request` passes `null` and the core reads the `Request`'s own `url`.
   Deno and workerd hand over `url` as received, so `null` still catches those paths there. Bun normalizes the URL
@@ -187,13 +189,12 @@ parameter because each host takes a different one:
 // core.ts
 import { createCore, memoryStore } from "@restact/core";
 import { bearerProvider } from "@restact/core/bearer";
-import type { Runner } from "@restact/runner";
 import { SignJWT } from "jose";
 
 // For local development only: a fresh key on every start, so a printed token dies with the process.
 const key = crypto.getRandomValues(new Uint8Array(32));
 
-export function makeCore(runner: Runner) {
+export function makeCore(runner: Parameters<typeof createCore>[0]["runner"]) {
   return createCore({
     basePath: "/restact",
     runner,
@@ -213,8 +214,7 @@ export const token = await new SignJWT()
 ```
 
 Deno and Bun run the in-process runner from `@restact/runner`, which has no `node:` imports. Both servers bind
-loopback. Start each in its own terminal from `examples/hono-node/mount`, after generating the runner files once with
-`node ../../../packages/runner/scripts/ensure-gen.ts`.
+loopback. Start each in its own terminal from `examples/hono-node/mount`, after `pnpm build` at the root.
 
 ### Deno
 
@@ -251,32 +251,56 @@ bun bun.ts
 
 ### Node `http`
 
-Node hands you an `IncomingMessage`, not a `Request`, so you convert it, and convert the `Response` back. This is the
-smallest form that is correct for the core's purposes: it keeps repeated header lines, streams the body in, and passes
-`req.url` as the target. It does not handle a client that aborts mid-body or HTTP/2; the Express adapter is the
-maintained version of this code, and `@hono/node-server` another.
+Node hands you an `IncomingMessage`, not a `Request`, so you convert it, and convert the `Response` back. This form
+keeps repeated header lines, streams the body in, passes `req.url` as the target and answers `400` for a request
+Fetch cannot represent. It differs from the Express adapter in these ways:
+
+- `TRACE` gets `400` here, where Express answers `405`.
+- The response is buffered, not piped.
+- The scheme is always `http`. Behind `https.createServer` it must come from `req.socket.encrypted`, or the core's
+  cross-site check sees the wrong origin.
+- There is no HTTP/2.
+
+For production use the [Express adapter](../packages/express/README.md).
 
 ```ts
 // node.ts
 import { createServer } from "node:http";
-import { Readable } from "node:stream";
+import { problem } from "@restact/core";
 import { createPool } from "@restact/runner/node";
 import { makeCore, token } from "./core.ts";
 
 const core = makeCore(createPool({ size: 2 }));
+// Node 22 has ReadableStream.from; the DOM typings do not declare it yet.
+const streamFrom = (
+  ReadableStream as unknown as { from(s: AsyncIterable<unknown>): ReadableStream }
+).from;
 
 createServer(async (req, res) => {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(req.headersDistinct))
-    for (const v of value ?? []) headers.append(name, v);
-  const hasBody = req.method !== "GET" && req.method !== "HEAD";
-  const request = new Request(`http://${req.headers.host ?? "127.0.0.1"}${req.url}`, {
-    method: req.method,
-    headers,
-    body: hasBody ? (Readable.toWeb(req) as ReadableStream) : undefined,
-    duplex: "half",
-  } as RequestInit);
-  const response = await core.fetch(request, req, req.url ?? null);
+  const target = req.url ?? "";
+  let response: Response;
+  try {
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(req.headersDistinct))
+      for (const v of value ?? []) headers.append(name, v);
+    // An absolute-form target is the URL itself; an origin-form one needs a Host.
+    const url = /^https?:\/\//i.test(target)
+      ? target
+      : req.headers.host
+        ? `http://${req.headers.host}${target}`
+        : "";
+    const hasBody = req.method !== "GET" && req.method !== "HEAD";
+    const request = new Request(url, {
+      method: req.method,
+      headers,
+      body: hasBody ? streamFrom(req) : undefined,
+      duplex: "half",
+    } as RequestInit);
+    response = await core.fetch(request, req, target);
+  } catch {
+    // A URL or method Fetch refuses (TRACE), or a client that went away mid-body.
+    response = problem(400, "invalid-input");
+  }
   res.writeHead(response.status, [...response.headers].flat());
   res.end(Buffer.from(await response.arrayBuffer()));
 }).listen(8791, "127.0.0.1");
@@ -292,8 +316,9 @@ The Node server uses the worker pool, as the example does. On Node 22 `node node
 ### Calling each one
 
 Each prints `TOKEN=...` when it is ready. Deno and Bun also log a warning that the in-process runner cannot preempt a
-verb that never calls an import; run untrusted verbs on the Node pool. Set `BASE` to the server's port (8789 for
-Deno, 8790 for Bun, 8791 for Node) and `TOKEN` to its token, then deploy and call the same function as above:
+running verb (a long call into a native builtin runs past the deadline); run untrusted verbs on the Node pool. Set
+`BASE` to the server's port (8789 for Deno, 8790 for Bun, 8791 for Node) and `TOKEN` to its token, then deploy and
+call the same function as above:
 
 ```sh
 BASE=http://127.0.0.1:8789/restact   # Deno; the others differ only in the port
@@ -303,22 +328,16 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javasc
 curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/demo:greet?input=world"
 ```
 
-Deno and Bun printed this. The in-process runner has no `compose` import, so it is missing from the capabilities:
+Deno and Bun printed this:
 
 ```text
 {"route":"demo:greet","verb":{"name":"greet","kind":"function","capabilities":{"interfaces":["rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
 hello, world
 ```
 
-Node `http` printed the same output as the Hono example, with `compose` listed:
-
-```text
-{"route":"demo:greet","verb":{"name":"greet","kind":"function","capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
-hello, world
-```
-
-A `PUT` to an object through the Node server also answered `201` with the body it stored. Stop each server with
-Ctrl-C.
+Node `http` printed the same, except that its `capabilities` also list `rest-act:plugin/compose`. The core advertises
+composition, and so lists `compose`, only for a runner that preempts, which the worker pool does and the in-process
+runner does not (see [Composition](../packages/core/README.md#composition)). Stop each server with Ctrl-C.
 
 ## Where next
 

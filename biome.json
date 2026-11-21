@@ -24,7 +24,7 @@
           "options": {
             "patterns": [
               {
-                "group": ["node:*"],
+                "group": ["node:*", "node:*/**"],
                 "message": "The core must load on runtimes without node: modules; use src/node/."
               }
             ]
@@ -48,6 +48,26 @@
     }
   },
   "overrides": [
+    {
+      "includes": ["packages/core/src/contract/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["node:*", "node:*/**", "!node:assert/strict"],
+                    "message": "src/contract may import only node:assert/strict (ADR 0005)"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     {
       "includes": [
         "packages/*/src/node/**",

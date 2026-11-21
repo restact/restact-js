@@ -1,6 +1,7 @@
 // ADR 0011, "Black box, hono, after T0": HTTP verbs deployed and called over HTTP through restact(core) on a Hono app,
 // on the real js_runner.wasm, in process (createRunner) and on the Node pool (createPool).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
 import type { Core, Principal, PrincipalProvider } from "@restact/core";
 import { Hono } from "hono";
@@ -315,5 +316,62 @@ describe("the same HTTP verbs on createRunner and on createPool", () => {
     const b = answers.get("createPool");
     assert.ok(a && b, "both drivers filled their tables");
     assert.deepEqual(b, a);
+  });
+});
+
+// #174: the same black box with an HTTP verb that is a wasm component, on the real pool. The byte ops of the
+// http-handler fixture are in runner/test/fixtures/wasm/README.md; op 1 sets the status (u16 LE) and returns the rest.
+describe("a wasm component HTTP verb over Hono on the real pool (#174)", () => {
+  it("deployed with http=true as an action, it answers the status it set with its body", async () => {
+    const runner = (await makePool()) as unknown as Closable;
+    const m = memoryStore();
+    const real = createCore({
+      basePath: BASE,
+      runner: runner as never,
+      etagKey: "k".repeat(32),
+      objects: m.objects,
+      verbs: m.verbs,
+      artifacts: m.artifacts,
+      principal: {
+        configured: true,
+        identityFields: ["authorization"],
+        challenge: 'Bearer realm="restact"',
+        authenticate: () => Promise.resolve({ principal: ALICE }),
+      },
+      httpVerbs: {},
+    });
+    // Counts what reached the core, so a rename of the seam fails this test loudly.
+    let served = 0;
+    const core: Core = {
+      ...real,
+      fetch(request, host, target) {
+        served++;
+        return real.fetch(request, host, target);
+      },
+    };
+    const app = new Hono();
+    app.all(`${BASE}/*`, restact(core));
+    const server = await listen(app);
+    try {
+      const wasm = readFileSync(
+        new URL("../../runner/test/fixtures/wasm/http-handler.wasm", import.meta.url),
+      );
+      const dep = await fetch(
+        `${server.origin}${BASE}/v1/modules?verb=${encodeURIComponent("a:h")}&kind=action&http=true`,
+        { method: "POST", headers: { "content-type": "application/wasm" }, body: wasm },
+      );
+      assert.equal(dep.status, 201, await dep.text());
+      const before = served;
+      const res = await fetch(`${server.origin}${BASE}/v1/a:h`, {
+        method: "POST",
+        body: Uint8Array.from([1, 202, 0, ...new TextEncoder().encode("accepted")]),
+      });
+      assert.equal(res.status, 202, await res.clone().text());
+      assert.equal(await res.text(), "accepted");
+      assert.equal(served, before + 1, "the request reached core.fetch");
+    } finally {
+      await server.close();
+      await runner.close();
+    }
   });
 });

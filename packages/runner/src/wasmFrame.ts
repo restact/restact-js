@@ -1,6 +1,12 @@
 // Frames for the pinned wasm-runner (restactd docs/reference/wasm-runner.md). Constants are hardcoded so the
 // module needs no filesystem; test/wasm-frame.test.ts checks them against the vendored manifest.
-import { FRAME_RUN, FRAME_VALIDATE, MAX_INPUT_BYTES, PayloadTooLargeError } from "./frame.ts";
+import {
+  FRAME_HTTP,
+  FRAME_RUN,
+  FRAME_VALIDATE,
+  MAX_INPUT_BYTES,
+  PayloadTooLargeError,
+} from "./frame.ts";
 
 export const ENVELOPE_VERSION = 2;
 // The runtime build's fuel import (jco strips the @0.1.0 the manifest's package carries).
@@ -80,6 +86,7 @@ export function encodeRun(o: {
   memory: number;
   artifact: Uint8Array;
   input?: Uint8Array;
+  http?: boolean;
 }): Uint8Array<ArrayBuffer> {
   checkRun(o);
   const input = o.input ?? new Uint8Array();
@@ -90,7 +97,7 @@ export function encodeRun(o: {
   dv.setBigUint64(36, BigInt(o.fuel), true);
   dv.setBigUint64(44, BigInt(o.memory), true);
   script.set(o.artifact, HEADER_LEN);
-  return frame(FRAME_RUN, script, input);
+  return frame(o.http === true ? FRAME_HTTP : FRAME_RUN, script, input);
 }
 
 export function decodeEnvelope(buf: Uint8Array): {

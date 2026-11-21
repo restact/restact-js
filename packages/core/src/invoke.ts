@@ -344,9 +344,9 @@ async function runVerb(
   }
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   let view: View = { method: rec.declarations.kind === "function" ? "GET" : "POST", fields: null };
-  // A component needs the driver and the store; an HTTP component is not run (ADR 0015 section 4 step 1).
+  // A component needs the driver and the store.
   const wasm = rec.lang === WASM ? ctx.wasm : undefined;
-  if (rec.lang === WASM && (!wasm || isHttpVerb(rec))) return problem(501, "unsupported-feature");
+  if (rec.lang === WASM && !wasm) return problem(501, "unsupported-feature");
   // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
   if (o.request && isHttpVerb(rec)) {
     const v = entryView(ctx, rec, o.request.method, o.request.headers);
@@ -408,7 +408,10 @@ async function runVerb(
         imports: {
           ...(has("compose") ? { compose } : {}),
           ...(has("object") ? { object: objects.imports } : {}),
+          ...(fr.isHttp && has("request") ? { request: fr.imports.request } : {}),
+          ...(fr.isHttp && has("response") ? { response: fr.imports.response } : {}),
         },
+        ...(fr.isHttp ? { http: true } : {}),
         ...onLog,
       });
     } else {

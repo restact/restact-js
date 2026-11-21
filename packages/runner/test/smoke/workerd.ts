@@ -19,6 +19,7 @@ for (const f of readdirSync(join(pkg, "gen"), { recursive: true }) as string[]) 
 // Bytes, not a WebAssembly.Module: the probe is the input to a compile.
 modules.push(
   ["test/fixtures/wasm/probe.wasm", "data"],
+  ["test/fixtures/wasm/http-handler.wasm", "data"],
   ["test/fixtures/wasm/artifacts.json", "json"],
 );
 
@@ -26,6 +27,11 @@ const code = await withWorkerd(pkg, modules, async (port, signal) => {
   const res = await fetch(`http://127.0.0.1:${port}/`, { signal });
   const body = await res.text();
   console.log(body);
-  return res.ok && !body.includes("FAIL") && body.includes("ok wasm loop is cpu-budget");
+  return (
+    res.ok &&
+    !body.includes("FAIL") &&
+    body.includes("ok wasm loop is cpu-budget") &&
+    body.includes("ok wasm http frame sees the request method")
+  );
 });
 process.exit(code);

@@ -272,14 +272,17 @@ describe("invoking a component without a driver (ADR 0015 section 4 step 1)", ()
     assert.equal(r.stub.calls.length, 0);
   });
 
-  it("a component HTTP verb written to the store is 501 and runs nothing", async () => {
+  // An HTTP component runs in an HTTP frame (more in wasmHttp.test.ts).
+  it("a component HTTP verb written to the store runs on the driver in an HTTP frame, never the script runner", async () => {
     const r = wasmRig();
     await putWasmRaw(r, ROUTE, {
+      imports: ["rest-act:plugin/request", "rest-act:plugin/response"],
       httpVerb: { requestHeaders: [], produces: ["text/plain"], redirects: "none" },
     });
-    await assertProblem(await send(r), 501, "unsupported-feature");
-    assert.equal(r.wasm.invokes.length, 0);
-    assert.equal(r.wasm.compiles.length, 0);
+    const res = await send(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.wasm.invokes.length, 1);
+    assert.equal(r.wasm.invokes[0]?.opts.http, true);
     assert.equal(r.stub.calls.length, 0);
   });
 });

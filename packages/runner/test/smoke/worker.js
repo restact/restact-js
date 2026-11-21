@@ -12,6 +12,7 @@ import runner_2 from "../../gen/wasm_runner/wasm_runner.core2.wasm";
 import runner_3 from "../../gen/wasm_runner/wasm_runner.core3.wasm";
 import { createRunner } from "../../src/index.ts";
 import artifacts from "../fixtures/wasm/artifacts.json";
+import handler from "../fixtures/wasm/http-handler.wasm";
 import probe from "../fixtures/wasm/probe.wasm";
 import { smoke } from "./checks.ts";
 
@@ -31,7 +32,17 @@ export default {
     };
     const r = createRunner({ wasm: { modules } });
     try {
-      return new Response((await smoke(r, new Uint8Array(probe), artifacts.probe)).join("\n"));
+      return new Response(
+        (
+          await smoke(
+            r,
+            new Uint8Array(probe),
+            artifacts.probe,
+            new Uint8Array(handler),
+            artifacts["http-handler"],
+          )
+        ).join("\n"),
+      );
     } catch (e) {
       return new Response(`FAIL smoke threw ${e?.stack ?? e}`, { status: 500 });
     } finally {

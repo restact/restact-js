@@ -33,11 +33,14 @@ import {
   envelope,
   FUNCTIONS,
   fakeWasm,
+  HTTP_FUNCTIONS,
+  HTTP_IMPORTS,
   IMPORTS,
   MiB,
   PIN,
   putWasm,
   refuse,
+  STORED_HTTP_IMPORTS,
   STORED_IMPORTS,
   sha256,
   wasmRig,
@@ -116,16 +119,11 @@ describe("component deploy: the order of refusals (ADR 0015 section 3)", () => {
     assert.equal(r.wasm.compiles.length, 0);
   });
 
-  it("refuses http=true with a component 501 naming http, compiling nothing", async () => {
+  it("http=true with a component compiles once and records", async () => {
     const r = wasmRig();
-    const b = await assertProblem(
-      await deployWasm(r, ROUTE, { query: "http=true" }),
-      501,
-      "unsupported-feature",
-    );
-    assert.match(String(b.detail), /http/);
-    assert.equal(r.wasm.compiles.length, 0);
-    await touchedNothing(r);
+    const res = await deployWasm(r, ROUTE, { query: "http=true" });
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(r.wasm.compiles.length, 1);
   });
 
   it("refuses a component over the driver's cap 413 with no compile and no store call", async () => {
@@ -319,34 +317,31 @@ describe("component deploy: H16, request and response imports", () => {
     await refusedAfterOneCompile(r);
   });
 
-  // The import checks run before the store is read, so an HTTP verb's 501 never gets the chance (Nathan, 2026-11-20).
-  it("PUT .../code of such a component is the same 400, over a component verb and over an HTTP script verb", async () => {
-    for (const over of ["component", "http script"]) {
-      const r = wasmRig();
-      if (over === "component") await deployWasm(r, ROUTE);
-      else assert.equal((await deploy(r, ROUTE, { as: "alice", query: "http=true" })).status, 201);
-      const before = await rec(r);
-      const writesBefore = r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
-      r.wasm.compiles.length = 0;
-      r.wasm.next = () => withImports(REQ);
-      const b = await assertProblem(
-        await putWasm(r, VERB, { src: COMPONENT2 }),
-        400,
-        "invalid-input",
-      );
-      assert.match(String(b.detail), /http=true/, over);
-      assert.equal(r.wasm.compiles.length, 1, `${over}: compiled once`);
-      assert.equal(calls(r.artifacts, "put"), over === "component" ? 1 : 0, `${over}: no new put`);
-      assert.equal(
-        r.verbs.calls.filter((c) => c !== "get" && c !== "list").length,
-        writesBefore,
-        `${over}: no VerbStore write`,
-      );
-      const after = await rec(r);
-      for (const k of ["code", "artifactSha256", "runnerPin", "lang"] as const)
-        assert.deepEqual(after?.[k], before?.[k], `${over}: ${k} kept`);
-      assert.deepEqual(after?.declarations.imports, before?.declarations.imports, over);
-    }
+  // The record the write would replace decides H16's 400 on a PUT; over an HTTP verb the write is accepted (below).
+  it("PUT .../code of such a component over a non-HTTP component verb is the same 400", async () => {
+    const r = wasmRig();
+    await deployWasm(r, ROUTE);
+    const before = await rec(r);
+    const writesBefore = r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
+    r.wasm.compiles.length = 0;
+    r.wasm.next = () => withImports(REQ);
+    const b = await assertProblem(
+      await putWasm(r, VERB, { src: COMPONENT2 }),
+      400,
+      "invalid-input",
+    );
+    assert.match(String(b.detail), /http=true/);
+    assert.equal(r.wasm.compiles.length, 1, "compiled once");
+    assert.equal(calls(r.artifacts, "put"), 1, "no new put");
+    assert.equal(
+      r.verbs.calls.filter((c) => c !== "get" && c !== "list").length,
+      writesBefore,
+      "no VerbStore write",
+    );
+    const after = await rec(r);
+    for (const k of ["code", "artifactSha256", "runnerPin", "lang"] as const)
+      assert.deepEqual(after?.[k], before?.[k], `${k} kept`);
+    assert.deepEqual(after?.declarations.imports, before?.declarations.imports);
   });
 
   it("an unimplemented interface outranks H16: identity with request is 403 naming identity", async () => {
@@ -356,6 +351,152 @@ describe("component deploy: H16, request and response imports", () => {
     const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
     assert.equal(b.detail, "import rest-act:plugin/identity@0.1.0 is not allowed");
     await refusedAfterOneCompile(r);
+  });
+});
+
+const HTTP_ENV = () => envelope({ imports: HTTP_IMPORTS, functions: HTTP_FUNCTIONS });
+const NEITHER = () => envelope({ imports: ["rest-act:plugin/types@0.1.0"], functions: [] });
+const ifacesOf = async (r: R, route = ROUTE) => {
+  const entry = await entryFor(r, route, "alice");
+  const meta = (await (await r.call("GET", `/${route}/meta`, { as: "alice" })).json()) as Record<
+    string,
+    unknown
+  >;
+  const of = (o: Record<string, unknown> | undefined) =>
+    (member(o, "capabilities") as { interfaces?: string[] } | undefined)?.interfaces;
+  assert.deepEqual(of(meta), of(entry), "discovery and meta agree");
+  return { entry, interfaces: of(entry) };
+};
+
+// #174: a component that imports request or response is an HTTP verb when the write declares it (H16, H§http-deploy).
+describe("component deploy: http=true (#174)", () => {
+  it("a component importing request and response is 201 and the record holds httpVerb and both imports", async () => {
+    const r = wasmRig({ wasm: fakeWasm(HTTP_ENV) });
+    const res = await deployWasm(r, ROUTE, { query: "http=true" });
+    assert.equal(res.status, 201, await res.clone().text());
+    const rc = await rec(r);
+    assert.ok(rc?.declarations.httpVerb, "the declaration is stored");
+    assert.deepEqual(rc?.declarations.imports, STORED_HTTP_IMPORTS);
+    assert.equal(rc?.lang, "application/wasm");
+    const { entry, interfaces } = await ifacesOf(r);
+    assert.ok(member(entry, "httpVerb"), "discovery shows httpVerb");
+    assert.deepEqual(
+      interfaces,
+      STORED_HTTP_IMPORTS,
+      "interfaces lists each of request and response",
+    );
+  });
+
+  it("a component importing neither is 201 as an HTTP verb and interfaces lists neither", async () => {
+    const r = wasmRig({ wasm: fakeWasm(NEITHER) });
+    assert.equal((await deployWasm(r, ROUTE, { query: "http=true" })).status, 201);
+    const { entry, interfaces } = await ifacesOf(r);
+    assert.ok(member(entry, "httpVerb"));
+    assert.ok(!(interfaces ?? []).some((i) => /\/(request|response)$/.test(i)), String(interfaces));
+  });
+
+  it("without http, and with http=false, an importing component stays 400 naming http and stores nothing", async () => {
+    for (const query of ["", "http=false"]) {
+      const r = wasmRig({ wasm: fakeWasm(HTTP_ENV) });
+      const b = await assertProblem(await deployWasm(r, ROUTE, { query }), 400, "invalid-input");
+      assert.equal((b.errors as { source: { parameter: string } }[])[0]?.source.parameter, "http");
+      await refusedAfterOneCompile(r);
+    }
+  });
+
+  it("without verb-http-handler an importing component is 403 and http is an unrecognized parameter (400)", async () => {
+    const r = wasmRig({ httpVerbs: undefined, wasm: fakeWasm(HTTP_ENV) });
+    await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+    const r2 = wasmRig({ httpVerbs: undefined, wasm: fakeWasm(NEITHER) });
+    await assertProblem(await deployWasm(r2, ROUTE, { query: "http=true" }), 400, "invalid-input");
+  });
+});
+
+// The record a PUT would replace decides H16's 400, after authority and the size check (ADR 0015 section 3 step 4.2).
+describe("PUT .../code of a component over an HTTP verb (#174, H§http-deploy)", () => {
+  const importing = () => fakeWasm(HTTP_ENV);
+
+  for (const over of ["script", "component"] as const) {
+    it(`an importing component over an HTTP ${over} is 200, keeps httpVerb, and replaces imports, hash and pin`, async () => {
+      const r = wasmRig({ wasm: importing() });
+      if (over === "script")
+        assert.equal((await deploy(r, ROUTE, { as: "alice", query: "http=true" })).status, 201);
+      else assert.equal((await deployWasm(r, ROUTE, { query: "http=true" })).status, 201);
+      const before = await rec(r);
+      r.wasm.pin = "pin-2";
+      r.wasm.next = () =>
+        envelope({ artifactSha256: ENV_SHA2, imports: HTTP_IMPORTS, functions: HTTP_FUNCTIONS });
+      const res = await putWasm(r, VERB, { src: COMPONENT2 });
+      assert.equal(res.status, 200, await res.clone().text());
+      const after = await rec(r);
+      assert.deepEqual(
+        after?.declarations.httpVerb,
+        before?.declarations.httpVerb,
+        "declaration kept",
+      );
+      assert.deepEqual(after?.declarations.imports, STORED_HTTP_IMPORTS);
+      assert.equal(after?.lang, "application/wasm");
+      assert.equal(after?.artifactSha256, ENV_SHA2);
+      assert.equal(after?.runnerPin, "pin-2");
+      assert.deepEqual(after?.code, COMPONENT2);
+    });
+  }
+
+  it("a component importing neither over an HTTP verb is 200 and the verb stays an HTTP verb", async () => {
+    const r = wasmRig({ wasm: fakeWasm(NEITHER) });
+    assert.equal((await deploy(r, ROUTE, { as: "alice", query: "http=true" })).status, 201);
+    const res = await putWasm(r, VERB, { src: COMPONENT2 });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.ok((await rec(r))?.declarations.httpVerb, "still an HTTP verb");
+    assert.equal((await rec(r))?.lang, "application/wasm");
+  });
+
+  it("an importing component over a non-HTTP script verb, or to a route with no verb, is 400 naming http and writes nothing", async () => {
+    for (const setup of ["script", "none"]) {
+      const r = wasmRig({ wasm: importing() });
+      if (setup === "script") assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+      const before = await rec(r);
+      const writes = () => r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
+      const writesBefore = writes();
+      const b = await assertProblem(await putWasm(r, VERB), 400, "invalid-input");
+      assert.match(String(b.detail), /http=true/, setup);
+      assert.equal(r.wasm.compiles.length, 1, `${setup}: compiled once`);
+      assert.equal(calls(r.artifacts, "put"), 0, `${setup}: no artifact put`);
+      assert.equal(writes(), writesBefore, `${setup}: no VerbStore write`);
+      assert.deepEqual(await rec(r), before, `${setup}: the record is untouched`);
+    }
+  });
+
+  // Negative: the 400 would tell a caller who may not write whether the verb is an HTTP verb.
+  it("bob, who may not write alice's non-HTTP verb, gets 403 forbidden and not the 400", async () => {
+    const r = wasmRig({ wasm: importing() });
+    assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+    await assertProblem(await putWasm(r, VERB, { as: "bob" }), 403, "forbidden");
+    assert.equal(calls(r.artifacts, "put"), 0);
+  });
+
+  it("on a core without the token an importing component is 403 disallowed-import with no store read", async () => {
+    const r = wasmRig({ httpVerbs: undefined, wasm: importing() });
+    await assertProblem(await putWasm(r, VERB), 403, "disallowed-import");
+    assert.deepEqual(r.verbs.calls, [], "the VerbStore was not read");
+    assert.deepEqual(r.artifacts?.calls, []);
+  });
+
+  // H15 and H16 both refuse a write; H16's read of the record does not come first.
+  it("an importing component that also declares object#get-bytes over a non-HTTP verb is 403 naming the method", async () => {
+    const OBJ = "rest-act:plugin/object@0.1.0";
+    const r = wasmRig({
+      wasm: fakeWasm(() =>
+        envelope({
+          imports: [...HTTP_IMPORTS, OBJ],
+          functions: [...HTTP_FUNCTIONS, `${OBJ}#get-bytes`],
+        }),
+      ),
+    });
+    assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+    const b = await assertProblem(await putWasm(r, VERB), 403, "disallowed-import");
+    assert.equal(b.detail, `module imports forbidden method '${OBJ}#get-bytes'`);
+    assert.equal(calls(r.artifacts, "put"), 0);
   });
 });
 
@@ -697,19 +838,6 @@ describe("replacing a component", () => {
     const rc = await rec(r);
     assert.equal(rc?.artifactSha256, undefined);
     assert.equal(rc?.declarations.imports, undefined);
-  });
-
-  it("a component replacing an HTTP verb's code is 501 naming http and changes nothing", async () => {
-    const r = wasmRig();
-    assert.equal((await deploy(r, ROUTE, { as: "alice", query: "http=true" })).status, 201);
-    const b = await assertProblem(
-      await putWasm(r, VERB, { src: COMPONENT2 }),
-      501,
-      "unsupported-feature",
-    );
-    assert.match(String(b.detail), /http/);
-    assert.equal((await rec(r))?.lang, "text/javascript");
-    assert.equal(calls(r.artifacts, "put"), 0);
   });
 
   for (const [query, param] of [

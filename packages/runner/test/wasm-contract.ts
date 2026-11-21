@@ -79,7 +79,7 @@ export function defineCompileContract(label: string, make: () => Promise<WasmRun
   test(`${label}: each accepted fixture hashes as artifacts.json records, and a second compile agrees`, async () => {
     // Compile first so a missing wasmVerbs, not a missing record, is the failure while the driver is absent.
     const got: Record<string, string> = {};
-    for (const name of ["identity", "objects", "probe"]) {
+    for (const name of ["http-handler", "identity", "objects", "probe"]) {
       got[name] = must(await compile(name)).artifactSha256;
     }
     assert.equal(must(await compile("probe")).artifactSha256, got.probe);
@@ -98,6 +98,21 @@ export function defineCompileContract(label: string, make: () => Promise<WasmRun
     const e = must(await compile("http"));
     assert.deepEqual(e.imports, ["rest-act:plugin/types@0.1.0", "rest-act:plugin/request@0.1.0"]);
     assert.deepEqual(e.functions, ["rest-act:plugin/request@0.1.0#method"]);
+  });
+
+  test(`${label}: http-handler compiles: the envelope lists request and response and the setters it calls`, async () => {
+    const e = must(await compile("http-handler"));
+    assert.deepEqual(e.imports, [
+      "rest-act:plugin/types@0.1.0",
+      "rest-act:plugin/request@0.1.0",
+      "rest-act:plugin/response@0.1.0",
+    ]);
+    assert.deepEqual(e.functions, [
+      "rest-act:plugin/request@0.1.0#method",
+      "rest-act:plugin/request@0.1.0#header",
+      "rest-act:plugin/response@0.1.0#set-status",
+      "rest-act:plugin/response@0.1.0#set-content-type",
+    ]);
   });
 
   test(`${label}: a core module is invalid-component`, async () => {
@@ -353,6 +368,111 @@ export function defineRunContract(label: string, make: () => Promise<WasmRunner>
     assert.equal(e.code, "internal");
     assert.equal(e.minted, true);
     assert.ok(e.message.includes("runs only in an HTTP frame (mode 0x03)"), e.message);
+  });
+
+  // HTTP frames (mode 0x03, H17). http-handler's byte table is in fixtures/wasm/README.md.
+  const fx = new Map<string, Promise<Envelope>>();
+  const compiled = (name: string) => {
+    let p = fx.get(name);
+    if (!p) {
+      p = (async () => {
+        const o = await wasmVerbsOf((await setup()).r).compile(fixture(name), { recompile: false });
+        assert.ok(o.ok, `${name} must compile, got ${JSON.stringify(!o.ok && o.error)}`);
+        return o.value;
+      })();
+      fx.set(name, p);
+    }
+    return p;
+  };
+  const runFx = async (name: string, input: Uint8Array, o: Record<string, unknown> = {}) => {
+    const env = await compiled(name);
+    return wasmVerbsOf((await setup()).r).invoke(env.artifact, input, {
+      expectedSha256: env.artifactSha256,
+      fuel: FUEL,
+      memoryBytes: MEM,
+      deadlineMs: 20_000,
+      ...o,
+    } as WasmCall);
+  };
+  const u16 = (n: number) => b(n & 0xff, n >> 8);
+  const dec = (u: Uint8Array) => new TextDecoder().decode(u);
+
+  test(`${label}: http: true runs an artifact that imports request, and it sees that call's method`, async () => {
+    const imports = { request: { method: () => "PATCH" } } as never;
+    assert.equal(dec(value(await runFx("http", b(), { http: true, imports }))), "PATCH");
+  });
+
+  test(`${label}: two concurrent HTTP runs each see their own request`, async () => {
+    const run1 = (method: string) =>
+      runFx("http", b(), { http: true, imports: { request: { method: () => method } } });
+    const [x, y] = await Promise.all([run1("GET"), run1("DELETE")]);
+    assert.equal(dec(value(x)), "GET");
+    assert.equal(dec(value(y)), "DELETE");
+  });
+
+  test(`${label}: http-handler without http: true is refused, since it needs mode 0x03`, async () => {
+    const e = err(await runFx("http-handler", b(0)));
+    assert.equal(e.code, "internal");
+    assert.ok(e.message.includes("mode 0x03"), e.message);
+  });
+
+  test(`${label}: http-handler op 1 reaches response.setStatus and returns the body bytes`, async () => {
+    const seen: number[] = [];
+    const imports = {
+      response: {
+        setStatus(n: number) {
+          seen.push(n);
+        },
+      },
+    } as never;
+    const out = value(
+      await runFx("http-handler", cat(b(1), u16(201), utf8("made")), { http: true, imports }),
+    );
+    assert.deepEqual(seen, [201]);
+    assert.equal(dec(out), "made");
+  });
+
+  test(`${label}: http-handler op 2 reaches response.setContentType with the string the guest passed`, async () => {
+    const seen: string[] = [];
+    const imports = {
+      response: {
+        setContentType(t: string) {
+          seen.push(t);
+        },
+      },
+    } as never;
+    value(await runFx("http-handler", cat(b(2), utf8("text/plain")), { http: true, imports }));
+    assert.deepEqual(seen, ["text/plain"]);
+  });
+
+  test(`${label}: a refusal the embedder's setStatus throws reaches the verb and is its answer, minted`, async () => {
+    const imports = {
+      response: {
+        setStatus() {
+          throw { code: "invalid-verb-response", message: "m" };
+        },
+      },
+    } as never;
+    const e = err(await runFx("http-handler", cat(b(4), u16(101)), { http: true, imports }));
+    assert.equal(e.code, "invalid-verb-response");
+    assert.equal(e.message, "m");
+    assert.equal(e.minted, true);
+  });
+
+  test(`${label}: a verb that forges invalid-verb-response with no setter is not minted`, async () => {
+    const e = err(await runFx("http-handler", b(7), { http: true, imports: {} as never }));
+    assert.equal(e.code, "invalid-verb-response");
+    assert.equal(e.minted, false);
+  });
+
+  test(`${label}: request.header gives the embedder's string, and an empty body for none`, async () => {
+    const got = (v: string | undefined) =>
+      runFx("http-handler", cat(b(3), utf8("x-a")), {
+        http: true,
+        imports: { request: { header: () => v } } as never,
+      });
+    assert.equal(dec(value(await got("hello"))), "hello");
+    assert.deepEqual(value(await got(undefined)), b());
   });
 
   test(`${label}: an unsupplied compose is refused as unsupported-feature, minted`, async () => {

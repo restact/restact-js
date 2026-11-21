@@ -85,6 +85,7 @@ if (out.ok) {
     expectedSha256: artifactSha256,
     fuel: 200_000_000,
     memoryBytes: runner.wasmVerbs.maxMemoryBytes,
+    // http: true runs an HTTP verb in mode 0x03; any other value runs mode 0x01.
   });
 }
 ```

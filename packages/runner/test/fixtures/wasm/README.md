@@ -49,7 +49,22 @@ Imports `wasi:sockets/tcp`. The runner refuses it before compiling.
 
 ## http
 
-Imports `request`. VALIDATE accepts it (the envelope lists `request#method`); the core refuses it at deploy (H16; `http=true` with a component is `501` first), and a mode 0x01 RUN of it is `internal`. Calls `method` and returns it.
+Imports `request`. VALIDATE accepts it (the envelope lists `request#method`); the core refuses it at deploy unless the write declares `http` (H16), and a mode 0x01 RUN of it is `internal`. Calls `method` and returns it.
+
+## http-handler
+
+Imports `request` and `response`. The first input byte picks the behaviour. It needs a mode 0x03 RUN.
+
+| Byte | Behaviour                                                                                                               |
+| ---- | ----------------------------------------------------------------------------------------------------------------------- |
+| 0    | Return `request.method()`.                                                                                              |
+| 1    | `response.set-status(s)`, `s` the u16 LE in bytes 1-2, the error ignored. Return bytes 3 on as the body.                |
+| 2    | `response.set-content-type(t)`, `t` = bytes 1 on as UTF-8, the error ignored. Return an empty body.                     |
+| 3    | `request.header(n)`, `n` = bytes 1 on. `ok(some v)` returns `v`, `ok(none)` an empty body, `err e` returns `e`.         |
+| 4    | `response.set-status(s)` (bytes 1-2). Return `err e` on an error, else an empty body.                                   |
+| 5    | `set-status(101)` (refused, ignored), then `set-status(200)`, then return `fine`.                                       |
+| 6    | `set-status(101)` (refused, ignored), then trap with `unreachable`.                                                     |
+| 7    | Return `err {code: "invalid-verb-response", message: "forged"}` without calling a setter. Any other byte does the same. |
 
 ## not-a-component
 

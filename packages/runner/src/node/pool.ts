@@ -414,7 +414,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       try {
         if (closed) return gone();
         // Options are read once: a getter must not change between the check and the use.
-        const { deadlineMs: ms, onLog, imports, expectedSha256, fuel, memoryBytes } = o;
+        const { deadlineMs: ms, onLog, imports, expectedSha256, fuel, memoryBytes, http } = o;
         const bad = checkCallOptions(input, ms, onLog);
         if (bad) return bad;
         if (!isU8(artifact)) return failed("host-error", "the artifact must be a Uint8Array");
@@ -425,7 +425,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           return frameFailure(e);
         }
         if (!runtime.present()) return failed("unavailable", "this host has no wasm runner");
-        return await submit("run", "", input, imports, ms, onLog, false, {
+        return await submit("run", "", input, imports, ms, onLog, http === true, {
           build: runtime,
           job: {
             op: "run",

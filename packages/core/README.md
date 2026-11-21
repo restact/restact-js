@@ -285,7 +285,7 @@ so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `p
 is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` deploys a component when the runner has
 `wasmVerbs` and the core has an `artifacts` store, and it is then listed first in `acceptedSourceLanguages`. The
 component is validated and its imports are checked before anything is stored. `fuel` and `mem_mb` are stored clamped
-to 1e11 and 512 MiB. `http=true` is `501`, and so is a component that replaces an HTTP verb's code. The body is capped
+to 1e11 and 512 MiB. A component deployed with `http=true` is an HTTP verb and runs in mode `0x03` with its frame's `request` and `response`. A `PUT …:verb/code` of a component importing either is `400` naming `http` over a verb without the declaration or at a route with no verb, and the authority check comes first. The body is capped
 at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without both, `application/wasm` is `501`.
 Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
 carries fuel or a memory limit below 24 MiB (`501`). A name that is an accessor or a lifecycle hook (`get`, `list`,
@@ -303,27 +303,32 @@ A component runs through the driver's `invoke` under the same checks as a script
 `artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss it recompiles, and the build
 must hash to the record's `artifactSha256` or the call is `500` and nothing is stored or run. The run frame always
 expects the record's hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
-interfaces its record imports, and `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
+interfaces its record imports, and `request` and `response` only in an HTTP verb's frame whose record imports them. `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
 another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
 that replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
 preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
 `maxComputeUnits` only on a core that does not compose: a composing core (the Node pool) omits it, since each frame gets
 its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19). A component record on a
-core without a driver or an `artifacts` store, or a component HTTP verb, is `501`. Nothing on the request changes any of
+core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of
 this.
 
-A component's imports are checked at deploy in this order, before any store call. Each refusal names the first entry it
+A component's imports are checked at deploy in this order, before any store call, except a `PUT`'s `400` in item 2, which
+is decided after the record read and the authority check. Each refusal names the first entry it
 refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3 step 4). H15, H16
 and H19 are rules of restactd's
 [wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
 
 1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request` and
    `response` is `403` `disallowed-import`, so `identity`, `event`, `llm` and `webhook` are refused.
-2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, and `400`
-   naming the `http` parameter on a core with it (H16).
+2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, with no
+   store read. On a core with it, the import is `400` naming the `http` parameter for a `POST` without `http=true` (no
+   store read), and for a `PUT …:verb/code` over a verb without the declaration or at a route with no verb (H16). A
+   `POST` with `http=true` is accepted.
 3. Every function entry outside `wasi:` is `403` `disallowed-import` unless restact-js implements it (H15): `log` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
-   `shape` and `shape-at` on `object`. `types` has none. `get-bytes`, `set-bytes`, `query` and `set-subject` on
+   `shape` and `shape-at` on `object`, `method` and `header` on `request`, and `set-status`, `set-header` and
+   `set-content-type` on `response`. A `request` or `response` entry counts only when its interface is imported. `types`
+   has none. `get-bytes`, `set-bytes`, `query` and `set-subject` on
    `object` are refused at deploy.
 
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
@@ -524,7 +529,7 @@ CORS stays the host's. A host that exposes response fields to cross-origin scrip
 `Access-Control-Expose-Headers` should expose `Content-Disposition` and `Location`, and must not vary the list by verb
 (H§http-caching); the core sends no CORS field.
 
-Every frame, HTTP or not and with the token or without it, gets the `request` and `response` imports beside `compose`;
+A script's frame, HTTP or not and with the token or without it, gets the `request` and `response` imports beside `compose`;
 where the token is off they throw `unsupported-feature`, and where the verb is not an HTTP verb they end the invocation
 as above. The runner calls `handle` only for an HTTP verb; a verb that does not define it, or any other verb, runs
 `invoke`, which can call `response.setStatus`, `response.setHeader` and `response.setContentType` itself.

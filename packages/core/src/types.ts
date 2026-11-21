@@ -101,7 +101,14 @@ export type WasmVerbs = {
   compile(
     component: Uint8Array,
     opts: { recompile: boolean; deadlineMs?: number },
-  ): Promise<WasmOutcome<{ artifactSha256: string; imports: string[]; artifact: Uint8Array }>>;
+  ): Promise<
+    WasmOutcome<{
+      artifactSha256: string;
+      imports: string[];
+      functions: string[];
+      artifact: Uint8Array;
+    }>
+  >;
   invoke(
     artifact: Uint8Array,
     input: Uint8Array,

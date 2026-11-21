@@ -288,7 +288,12 @@ export const poolCap = Symbol("poolCap");
 export function createRunner(
   opts: { wasm?: RunnerSource; onLog?: (e: LogEntry) => void } = {},
 ): Runner {
-  const cap = (opts as { [poolCap]?: unknown })[poolCap];
+  const seam = (opts as { [poolCap]?: { component?: unknown; memory?: unknown } })[poolCap];
+  // The memory ceiling is its own field, never inferred from the component cap.
+  const field = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+  const cap = field(seam?.component);
+  const ceiling = field(seam?.memory);
   let component: Promise<RunnerComponent> | undefined;
   let closed = false;
   let permanent: unknown; // the cached integrity failure: invokeSync reports it instead of waiting
@@ -504,13 +509,7 @@ export function createRunner(
         return failed("host-error", "the host failed during the call");
       }
     },
-    wasmVerbs: createWasmVerbs(
-      opts.wasm,
-      () => closed,
-      undefined,
-      { wire, runOn },
-      typeof cap === "number" && Number.isFinite(cap) && cap > 0 ? cap : undefined,
-    ),
+    wasmVerbs: createWasmVerbs(opts.wasm, () => closed, undefined, { wire, runOn }, cap, ceiling),
     httpFrames: true,
     asyncImports: false,
     preempts: false,

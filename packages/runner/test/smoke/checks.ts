@@ -49,6 +49,33 @@ export async function smoke(r: Runner, probe: Uint8Array, probeSha: string): Pro
   check("wasm echo", e.ok && dec.decode(e.value) === "hi", e);
   const l = await w.invoke(c.value.artifact, Uint8Array.of(1), { ...call, fuel: 1_000_000 });
   check("wasm loop is cpu-budget", !l.ok && l.error.code === "cpu-budget", l);
+
+  // #44: both growth patterns complete at the in-process ceiling, and the isolate then serves the next run.
+  check(
+    "the in-process ceiling is 16 MiB",
+    w.maxMemoryBytes === 16 * 1024 * 1024,
+    w.maxMemoryBytes,
+  );
+  const grow = { ...call, memoryBytes: w.maxMemoryBytes, fuel: 10_000_000_000 };
+  // The probe returns its final memory.size (u32 LE); 256 pages is the 16 MiB ceiling, so the growth really got there.
+  const pages = (o: { ok: boolean; value?: Uint8Array }) =>
+    o.ok && o.value?.length === 4
+      ? new DataView(o.value.buffer, o.value.byteOffset, 4).getUint32(0, true)
+      : -1;
+  const g10 = await w.invoke(c.value.artifact, Uint8Array.of(10), grow);
+  check(
+    "wasm grows a page at a time from 127 pages to the in-process ceiling and returns",
+    pages(g10) === 256,
+    g10,
+  );
+  const g9 = await w.invoke(c.value.artifact, Uint8Array.of(9), grow);
+  check(
+    "wasm grows by memory.size + 1, then a page, to the in-process ceiling and returns",
+    pages(g9) === 256,
+    g9,
+  );
+  const next = await w.invoke(c.value.artifact, Uint8Array.of(0, ...enc.encode("hi")), call);
+  check("the isolate serves the next run", next.ok && dec.decode(next.value) === "hi", next);
   log.push(`probe ${c.value.artifactSha256}`);
   return log;
 }

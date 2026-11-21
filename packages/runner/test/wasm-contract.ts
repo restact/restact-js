@@ -10,7 +10,12 @@ import { fileURLToPath } from "node:url";
 import type { CallOptions } from "../src/runner.ts";
 import type { LogEntry, Outcome } from "./contract.ts";
 
-export type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Array };
+export type Envelope = {
+  artifactSha256: string;
+  imports: string[];
+  functions: string[];
+  artifact: Uint8Array;
+};
 export type WasmVerbs = {
   readonly pin: string;
   readonly maxComponentBytes: number;
@@ -38,6 +43,12 @@ export const PROBE_IMPORTS = [
   "rest-act:plugin/compose@0.1.0",
   "wasi:random/random@0.2.12",
 ];
+// From `wasm-tools component wit probe.wasm`, never from the code under test.
+export const PROBE_FUNCTIONS = [
+  "rest-act:plugin/host@0.1.0#log",
+  "rest-act:plugin/compose@0.1.0#invoke",
+  "wasi:random/random@0.2.12#get-random-bytes",
+];
 
 export function wasmVerbsOf(r: WasmRunner): WasmVerbs {
   assert.ok(r.wasmVerbs, "the driver must expose wasmVerbs");
@@ -57,10 +68,11 @@ export function defineCompileContract(label: string, make: () => Promise<WasmRun
     return o.value;
   };
 
-  test(`${label}: a compile gives the hash, the imports in declaration order and an artifact`, async () => {
+  test(`${label}: a compile gives the hash, the imports and the function entries in declaration order and an artifact`, async () => {
     const e = must(await compile("probe"));
     assert.match(e.artifactSha256, /^[0-9a-f]{64}$/);
     assert.deepEqual(e.imports, PROBE_IMPORTS);
+    assert.deepEqual(e.functions, PROBE_FUNCTIONS);
     assert.ok(e.artifact.length > 0);
   });
 
@@ -74,16 +86,18 @@ export function defineCompileContract(label: string, make: () => Promise<WasmRun
     assert.deepEqual(recorded(), got);
   });
 
-  test(`${label}: sockets and http are disallowed-import, naming the interface`, async () => {
-    for (const [name, iface] of [
-      ["sockets", "wasi:sockets/tcp"],
-      ["http", "rest-act:plugin/request"],
-    ] as const) {
-      const o = await compile(name);
-      assert.ok(!o.ok, `${name} must be refused`);
-      assert.equal(o.error.code, "disallowed-import");
-      assert.ok(o.error.message.includes(iface), o.error.message);
-    }
+  test(`${label}: sockets is disallowed-import, naming wasi:sockets/tcp`, async () => {
+    const o = await compile("sockets");
+    assert.ok(!o.ok, "sockets must be refused");
+    assert.equal(o.error.code, "disallowed-import");
+    assert.ok(o.error.message.includes("wasi:sockets/tcp"), o.error.message);
+  });
+
+  // VALIDATE accepts request; the host refuses it under H16 (core tests), so the envelope must list it.
+  test(`${label}: http compiles: the envelope lists request and its method, and the host applies H16`, async () => {
+    const e = must(await compile("http"));
+    assert.deepEqual(e.imports, ["rest-act:plugin/types@0.1.0", "rest-act:plugin/request@0.1.0"]);
+    assert.deepEqual(e.functions, ["rest-act:plugin/request@0.1.0#method"]);
   });
 
   test(`${label}: a core module is invalid-component`, async () => {
@@ -165,15 +179,24 @@ export function defineRunContract(label: string, make: () => Promise<WasmRunner>
     assert.deepEqual(value(await run(cat(b(0), utf8("ok")))), utf8("ok"));
   });
 
-  // The probe starts at 2 pages and catches a refused grow, so the cap shows in how far the grow loop gets
-  // before fuel ends it: at 2,000 fuel a 1 MiB cap lets it finish and a 512 MiB cap does not (measured, stable
-  // from fuel 500 to 50,000). The boundary is the initial memory: instantiation is refused below it.
+  // Intent: the memory cap bounds the grow loop. The probe starts at 2 pages and catches a refused grow, so the
+  // cap shows in how far the loop gets before fuel ends it: at 1,000 fuel a 1 MiB cap lets it finish, and the
+  // driver's own ceiling (16 MiB in process, 512 MiB on the pool, from wasmVerbs.maxMemoryBytes) does not.
+  // Fuel 1,000 sits in the window measured for both ceilings (300 to 1,500 in process).
+  // The boundary is the initial memory: instantiation is refused below it.
   test(`${label}: the memory cap bounds the grow loop`, async () => {
-    assert.deepEqual(value(await run(b(2), { memoryBytes: 1024 * 1024, fuel: 2_000 })), b());
-    assert.equal(
-      err(await run(b(2), { memoryBytes: 512 * 1024 * 1024, fuel: 2_000 })).code,
-      "cpu-budget",
-    );
+    const ceiling = wasmVerbsOf((await setup()).r).maxMemoryBytes;
+    assert.ok(ceiling > 1024 * 1024);
+    assert.deepEqual(value(await run(b(2), { memoryBytes: 1024 * 1024, fuel: 1_000 })), b());
+    assert.equal(err(await run(b(2), { memoryBytes: ceiling, fuel: 1_000 })).code, "cpu-budget");
+  });
+
+  // A non-integer or non-number size must be refused, not coerced into range by a clamp.
+  test(`${label}: a memoryBytes that is not an integer number is host-error`, async () => {
+    for (const memoryBytes of ["33554432", [33554432], 16 * 1024 * 1024 + 0.5]) {
+      const e = err(await run(b(0), { memoryBytes: memoryBytes as never }));
+      assert.equal(e.code, "host-error", JSON.stringify(memoryBytes));
+    }
   });
 
   test(`${label}: a cap below the verb's initial memory is memory-limit, minted`, async () => {
@@ -252,6 +275,84 @@ export function defineRunContract(label: string, make: () => Promise<WasmRunner>
     assert.equal(seen[0]?.verb, "child");
     assert.deepEqual(seen[0]?.input, utf8("xyz"));
     assert.ok((seen[0]?.remainingMs ?? 0) > 0 && (seen[0]?.remainingMs ?? 0) <= 20_000);
+  });
+
+  test(`${label}: a refused compose reaches the verb as its err and passing it up is minted`, async () => {
+    const e = err(
+      await run(cat(b(5, 1), utf8("c")), {
+        imports: {
+          compose: {
+            invoke() {
+              // An embedder refusal is a plain {code, message}; an Error is a host failure.
+              throw { code: "forbidden", message: "not you" };
+            },
+          },
+        },
+      }),
+    );
+    assert.equal(e.code, "forbidden");
+    assert.equal(e.message, "not you");
+    assert.equal(e.minted, true);
+  });
+
+  // An embedder Error is a host failure even when it carries refusal-shaped fields; it must never reach the verb
+  // as its err (that would leak host text and mint a reserved code).
+  test(`${label}: an embedder Error with a payload or its own code and message ends host-error, not the verb's err`, async () => {
+    const thrown = [
+      Object.assign(new Error("x"), { payload: { code: "forbidden", message: "not you" } }),
+      Object.assign(new Error("y"), { code: "forbidden", message: "not you" }),
+    ];
+    for (const t of thrown) {
+      const e = err(
+        await run(cat(b(5, 1), utf8("c")), {
+          imports: {
+            compose: {
+              invoke() {
+                throw t;
+              },
+            },
+          },
+        }),
+      );
+      assert.equal(e.code, "host-error");
+      assert.equal(e.minted, true);
+      assert.ok(!e.message.includes("not you"), e.message);
+    }
+  });
+
+  test(`${label}: a compose import that fails in the host ends the run host-error`, async () => {
+    const e = err(
+      await run(cat(b(5, 1), utf8("c")), {
+        imports: {
+          compose: {
+            invoke() {
+              throw new Error("boom");
+            },
+          },
+        },
+      }),
+    );
+    assert.equal(e.code, "host-error");
+    assert.equal(e.minted, true);
+  });
+
+  // Mode 0x01 is not an HTTP frame, so the runtime build must refuse an artifact that imports request.
+  test(`${label}: a run of an artifact that imports request is internal: mode 0x01 never runs it`, async () => {
+    const r = (await setup()).r;
+    const c = await wasmVerbsOf(r).compile(fixture("http"), { recompile: false });
+    assert.ok(c.ok, "the http fixture must compile");
+    const http = c.value;
+    const e = err(
+      await wasmVerbsOf((await setup()).r).invoke(http.artifact, b(), {
+        expectedSha256: http.artifactSha256,
+        fuel: FUEL,
+        memoryBytes: MEM,
+        deadlineMs: 20_000,
+      }),
+    );
+    assert.equal(e.code, "internal");
+    assert.equal(e.minted, true);
+    assert.ok(e.message.includes("runs only in an HTTP frame (mode 0x03)"), e.message);
   });
 
   test(`${label}: an unsupplied compose is refused as unsupported-feature, minted`, async () => {

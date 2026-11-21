@@ -42,6 +42,26 @@ test("pool: the limits and the pin are ADR 0015 section 5's", async () => {
   }
 });
 
+// The worker runs the in-process code, so its 16 MiB clamp must not apply: the pool's ceiling is 512 MiB.
+test("pool: a 32 MiB run is not clamped to the in-process 16 MiB", async () => {
+  const p = await pool({ size: 1 });
+  try {
+    const v = wasmVerbs(p);
+    const e = await v.compile(fixture("probe"), { recompile: false });
+    assert.ok(e.ok);
+    const o = await v.invoke(e.value.artifact, b(9), {
+      expectedSha256: e.value.artifactSha256,
+      fuel: 10_000_000_000,
+      memoryBytes: 32 * MiB,
+      deadlineMs: 60_000,
+    });
+    assert.ok(o.ok, JSON.stringify(o));
+    assert.equal(new DataView(o.value.buffer, o.value.byteOffset, 4).getUint32(0, true), 512);
+  } finally {
+    await p.close();
+  }
+});
+
 test("pool: a loop at the maximum fuel ends timeout at the deadline, and the worker is replaced", async () => {
   const p = await pool({ size: 1 }); // one slot: the echo below can only run on a replacement worker
   try {

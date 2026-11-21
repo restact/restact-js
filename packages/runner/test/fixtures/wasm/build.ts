@@ -13,6 +13,7 @@ const jco = join(here, "..", "..", "..", "node_modules", ".bin", "jco");
 export const FIXTURES: Record<string, string | null> = {
   probe: "probe",
   objects: "objects",
+  bytes: "bytes",
   identity: "identity-reader",
   sockets: "sockets",
   http: "http",

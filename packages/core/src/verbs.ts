@@ -368,8 +368,30 @@ type Component = {
   put: () => Promise<void>;
 };
 const PLUGIN = "rest-act:plugin/";
-// ADR 0015 section 3: an `object` byte method is an open gap (#154); until it closes, an object import is allowed.
-const GRANTED = new Set(["types", "host", "compose", "object"]);
+const HTTP_IFACES = new Set([`${PLUGIN}request`, `${PLUGIN}response`]);
+// H15 allow-list: the methods this core implements; any other non-wasi function entry is refused at deploy.
+const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
+  [`${PLUGIN}host`, new Set(["log"])],
+  [`${PLUGIN}compose`, new Set(["invoke"])],
+  [
+    `${PLUGIN}object`,
+    new Set([
+      "path",
+      "get",
+      "get-at",
+      "set",
+      "set-at",
+      "set-at-if",
+      "remove",
+      "remove-at",
+      "shape",
+      "shape-at",
+    ]),
+  ],
+]);
+// Step 1: the interfaces a component may import at all; `types` has no functions.
+const ALLOWED = new Set([`${PLUGIN}types`, ...HTTP_IFACES, ...IMPLEMENTED.keys()]);
+const strip = (n: string) => n.replace(/@[^@/]*$/, "");
 const refusedImport = (name: string) =>
   problem(403, "disallowed-import", {}, { detail: `import ${name} is not allowed` });
 
@@ -392,13 +414,46 @@ async function validated(ctx: VerbsCtx, code: Uint8Array): Promise<Response | Co
     return problem(500, "internal");
   }
   const imports = new Set<string>();
+  let http: string | undefined; // the first HTTP import, as declared
   for (const full of out.value.imports) {
-    const name = full.replace(/@[^@/]*$/, "");
+    const name = strip(full);
     if (name.startsWith("wasi:")) continue;
-    if (!name.startsWith(PLUGIN)) return refusedImport(name);
-    const iface = name.slice(PLUGIN.length);
-    if (!GRANTED.has(iface)) return refusedImport(name);
-    if (iface !== "types") imports.add(name);
+    if (!name.startsWith(PLUGIN)) return refusedImport(full);
+    if (!ALLOWED.has(name)) return refusedImport(full);
+    if (!name.endsWith("/types")) imports.add(name);
+    if (http === undefined && HTTP_IFACES.has(name)) http = full;
+  }
+  // H16 runs before the store is read, so an HTTP verb's component gets the same answer.
+  if (http !== undefined) {
+    return ctx.features.includes("verb-http-handler")
+      ? bad(
+          "http",
+          `the component imports ${http} but is deployed without the http parameter (http=true)`,
+        )
+      : problem(
+          403,
+          "disallowed-import",
+          {},
+          { detail: `module imports forbidden interface '${http}'` },
+        );
+  }
+  // Fail closed: a missing or malformed function list is never read as "no methods".
+  const fns: unknown = out.value.functions;
+  if (!Array.isArray(fns)) return problem(500, "internal");
+  for (const entry of fns) {
+    if (typeof entry !== "string") return problem(500, "internal");
+    const i = entry.lastIndexOf("#");
+    if (i < 0) return problem(500, "internal");
+    // Every non-wasi interface, so a function of `types` or any unlisted name is refused too (Map: no prototype keys).
+    const iface = strip(entry.slice(0, i));
+    if (iface.startsWith("wasi:")) continue;
+    if (!IMPLEMENTED.get(iface)?.has(entry.slice(i + 1)))
+      return problem(
+        403,
+        "disallowed-import",
+        {},
+        { detail: `module imports forbidden method '${entry}'` },
+      );
   }
   const { artifactSha256, artifact } = out.value;
   const pin = wasm.driver.pin;
@@ -692,7 +747,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
       if (code === null) return problem(413, "payload-too-large");
-      // A component cannot serve an HTTP verb (ruling E), so it never replaces one's code.
+      // A component cannot serve an HTTP verb (ruling J), so it never replaces one's code.
       if (built && cur && isHttpVerb(cur)) {
         return bad(
           "http",

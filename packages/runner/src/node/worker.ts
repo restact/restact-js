@@ -10,6 +10,7 @@ import { pluginFunctions } from "../load.ts";
 import type { Imports } from "../runner.ts";
 import { createRunner, failed, poolCap } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
+import { MAX_MEMORY } from "../wasmFrame.ts";
 import type { WasmJob } from "./pool.ts";
 
 const { modules, sab, port, crash } = workerData as {
@@ -71,7 +72,10 @@ port0.on(
         // The main thread's compiled build only: the shim stays empty, and the pool's limits apply (ADR 0015 section 5).
         const w = m.wasm;
         // poolCap is a symbol key, so it is outside createRunner's public option type.
-        const v = createRunner({ wasm: { modules: w.mods }, [poolCap]: w.cap } as never).wasmVerbs;
+        const v = createRunner({
+          wasm: { modules: w.mods },
+          [poolCap]: { component: w.cap, memory: MAX_MEMORY },
+        } as never).wasmVerbs;
         outcome =
           w.op === "compile"
             ? await v.compile(w.bytes, { recompile: w.recompile === true })

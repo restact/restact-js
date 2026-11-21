@@ -1,11 +1,11 @@
 {
   "repo": "stackumi/restactd",
-  "commit": "70d8a5c2100b5f32687f5411a6fa26db15d1aa50",
-  "workflowRun": "https://github.com/stackumi/restactd/actions/runs/43741551545",
-  "release": "nightly-20261115",
-  "asset": "restactd-runners-v0.0.0-nightly.20261115.tar.gz",
-  "assetSha256": "bb087391c359660723bc9afd58e0a2b7f5553823e8c2f10a48a1153787cbf4e8",
-  "sha256SUMS": "d66f46a2dbf3a7ee6d902e7e1973022502f6bb8500fef598e3b4ccd4d9546c2c",
-  "retrieved": "2026-11-15",
-  "evidence": "https://github.com/stackumi/restact-js/issues/27#issuecomment-6904415483"
+  "commit": "fcb8f2505bcdfd38a812a3b7a890feb5afaf3450",
+  "workflowRun": "https://github.com/stackumi/restactd/actions/runs/44666374396",
+  "release": "nightly-20261120",
+  "asset": "restactd-runners-v0.0.0-nightly.20261120.tar.gz",
+  "assetSha256": "11e6b43859e0ce7e573bf0826d497547160a1f42dfad2c8905640a1aa4cb5242",
+  "sha256SUMS": "410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870",
+  "retrieved": "2026-11-20",
+  "evidence": "https://github.com/stackumi/restact-js/issues/190#issuecomment-7047538988"
 }

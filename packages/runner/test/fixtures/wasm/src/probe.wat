@@ -90,6 +90,31 @@
         (local.set $t (call $alloc (i32.const 4)))
         (i32.store (local.get $t) (global.get $counter))
         (return (call $ok (local.get $r) (local.get $t) (i32.const 4)))))
+    ;; 9 restactd's D12 pattern: grow by memory.size + 1 until refused, then by one page until refused, then return
+    ;; memory.size as four little-endian bytes. The one-page tail is what doubles the host's backing Vec.
+    ;; The module starts at 2 pages (byte 2's cap test needs that), so growing to 7 pages first puts the backing Vec's capacity on D12's 7, 15, 31 steps.
+    (if (i32.eq (local.get $m) (i32.const 9))
+      (then
+        (drop (memory.grow (i32.sub (i32.const 7) (memory.size))))
+        (block $a (loop $la
+          (br_if $a (i32.eq (memory.grow (i32.add (memory.size) (i32.const 1))) (i32.const -1)))
+          (br $la)))
+        (block $b (loop $lb
+          (br_if $b (i32.eq (memory.grow (i32.const 1)) (i32.const -1)))
+          (br $lb)))
+        (local.set $t (call $alloc (i32.const 4)))
+        (i32.store (local.get $t) (memory.size))
+        (return (call $ok (local.get $r) (local.get $t) (i32.const 4)))))
+    ;; 10 #44's pattern: reach 127 pages in one grow, then grow a page at a time until refused; return memory.size
+    (if (i32.eq (local.get $m) (i32.const 10))
+      (then
+        (drop (memory.grow (i32.sub (i32.const 127) (memory.size))))
+        (block $c (loop $lc
+          (br_if $c (i32.eq (memory.grow (i32.const 1)) (i32.const -1)))
+          (br $lc)))
+        (local.set $t (call $alloc (i32.const 4)))
+        (i32.store (local.get $t) (memory.size))
+        (return (call $ok (local.get $r) (local.get $t) (i32.const 4)))))
     ;; any other byte echoes the rest
     (call $ok (local.get $r) (i32.add (local.get $p) (i32.const 1)) (i32.sub (local.get $n) (i32.const 1))))
 )

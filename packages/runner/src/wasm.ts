@@ -2,7 +2,10 @@
 // No node: imports, so it loads on any runtime.
 import { pin, wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { instantiate } from "../gen/wasm_compiler/wasm_compiler.js";
-import { instantiate as instantiateRunner } from "../gen/wasm_runner/wasm_runner.js";
+import {
+  type ImportObject,
+  instantiate as instantiateRunner,
+} from "../gen/wasm_runner/wasm_runner.js";
 import {
   compileModules,
   loadFailure,
@@ -24,11 +27,41 @@ import {
   decodeEnvelope,
   encodeRun,
   encodeValidate,
+  FUEL_IMPORT,
+  MAX_MEMORY,
   VALIDATE_TRAP,
   WasmFrameError,
 } from "./wasmFrame.ts";
 
-export type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Array };
+export type Envelope = {
+  artifactSha256: string;
+  imports: string[];
+  functions: string[];
+  artifact: Uint8Array;
+};
+
+type FuelImport = ImportObject["restactd:wasm-runner/fuel@0.1.0"];
+
+// The runtime build's per-frame fuel import: a verb's compose goes to the embedder's compose. `lent` never reaches
+// the embedder (the core meters by the wall clock) and comes straight back as `back`, so no fuel is credited or lost.
+export function fuelImport(invoke: (verb: string, input: Uint8Array) => unknown) {
+  return {
+    compose(verb: string, input: Uint8Array, lent: bigint) {
+      try {
+        return { reply: invoke(verb, input) as { tag: "ok"; val: Uint8Array }, back: lent };
+      } catch (e) {
+        // Only a refusal carrying its own payload is the verb's err; a host failure ends the run.
+        const p = Object.hasOwn(e ?? {}, "payload")
+          ? (e as { payload: unknown }).payload
+          : undefined;
+        const { code, message } = (p ?? {}) as { code?: unknown; message?: unknown };
+        if (typeof code !== "string" || typeof message !== "string") throw e;
+        return { reply: { tag: "err" as const, val: { code, message } }, back: lent };
+      }
+    },
+    settle(_left: bigint): void {},
+  } satisfies FuelImport;
+}
 // RUN carries only what the header holds (H11): the hash the compile recorded, the fuel and the memory cap.
 export type WasmCall = Omit<CallOptions, "http"> & {
   expectedSha256: string;
@@ -116,8 +149,10 @@ export function createWasmVerbs(
   hook?: (stubs: Stubs) => void,
   host?: WasmHost,
   componentCap?: number, // the pool worker's 2 MiB (ADR 0015 section 5); in process it stays 1 MiB
+  memoryCeiling: number = 16 * MiB, // the pool worker's 512 MiB; set explicitly, never inferred from componentCap
 ): WasmVerbs {
   const maxComponentBytes = componentCap ?? 1 * MiB;
+  const maxMemoryBytes = memoryCeiling;
   const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);
@@ -126,7 +161,7 @@ export function createWasmVerbs(
   return {
     pin,
     maxComponentBytes,
-    maxMemoryBytes: 32 * MiB,
+    maxMemoryBytes,
     async invoke(artifact, input, o) {
       try {
         if (isClosed()) return closed();
@@ -146,7 +181,17 @@ export function createWasmVerbs(
         // The header is checked before anything loads: a refused one fetches no module (H11).
         let frame: Uint8Array<ArrayBuffer>;
         try {
-          frame = encodeRun({ hash: expectedSha256, fuel, memory: memoryBytes, artifact, input });
+          frame = encodeRun({
+            hash: expectedSha256,
+            fuel,
+            // An out-of-range ask stays out of range so encodeRun still refuses it; only a valid one is clamped.
+            memory:
+              Number.isInteger(memoryBytes) && memoryBytes <= MAX_MEMORY
+                ? Math.min(memoryBytes, maxMemoryBytes)
+                : memoryBytes,
+            artifact,
+            input,
+          });
         } catch (e) {
           return frameFailure(e);
         }
@@ -171,7 +216,14 @@ export function createWasmVerbs(
             if (!m) throw new Error(`missing core module ${name}`);
             return m;
           },
-          { ...stubs, ...w.plugin } as never,
+          {
+            ...stubs,
+            ...w.plugin,
+            // wire() always supplies compose; the cast narrows the wiring's generic signature.
+            [FUEL_IMPORT]: fuelImport(
+              w.plugin["rest-act:plugin/compose"]?.invoke as (v: string, i: Uint8Array) => unknown,
+            ),
+          } as never,
         ); // jco's ImportObject keys carry @version suffixes it does not read
         if (isClosed()) return closed();
         return host.runOn(
@@ -221,7 +273,12 @@ export function createWasmVerbs(
         const env = decodeEnvelope(root.invoke(frame));
         return {
           ok: true,
-          value: { artifactSha256: env.hash, imports: env.imports, artifact: env.artifact.slice() },
+          value: {
+            artifactSha256: env.hash,
+            imports: env.imports,
+            functions: env.functions,
+            artifact: env.artifact.slice(),
+          },
         };
       } catch (e) {
         if (e instanceof WasmFrameError)

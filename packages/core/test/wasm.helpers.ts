@@ -36,19 +36,38 @@ export const IMPORTS = [
 ];
 export const STORED_IMPORTS = ["rest-act:plugin/host", "rest-act:plugin/object"];
 
-export type Envelope = { artifactSha256: string; imports: string[]; artifact: Uint8Array };
+// The envelope v2 function list: "<import>#<function>", as the compiler lists them.
+export const FUNCTIONS = [
+  "rest-act:plugin/object@0.1.0#get",
+  "wasi:random/random@0.2.12#get-random-bytes",
+  "rest-act:plugin/host@0.1.0#log",
+];
+
+export type Envelope = {
+  artifactSha256: string;
+  imports: string[];
+  functions: string[];
+  artifact: Uint8Array;
+};
 export type CompileOutcome =
   | { ok: true; value: Envelope }
   | { ok: false; error: { code: string; message: string; minted: boolean } };
-export const envelope = (over: Partial<Envelope> = {}): CompileOutcome => ({
-  ok: true,
-  value: {
-    artifactSha256: ENV_SHA,
-    imports: IMPORTS,
-    artifact: new Uint8Array([7, 7, 7]),
-    ...over,
-  },
-});
+// `functions: null` omits the member, as a driver that predates envelope v2 would (the fail-closed test).
+export const envelope = (
+  over: Partial<Omit<Envelope, "functions">> & { functions?: string[] | null } = {},
+): CompileOutcome => {
+  const { functions = FUNCTIONS, ...rest } = over;
+  return {
+    ok: true,
+    value: {
+      artifactSha256: ENV_SHA,
+      imports: IMPORTS,
+      artifact: new Uint8Array([7, 7, 7]),
+      ...rest,
+      ...(functions === null ? {} : { functions }),
+    } as Envelope,
+  };
+};
 export const refuse = (code: string, message = `fake ${code}`): CompileOutcome => ({
   ok: false,
   error: { code, message, minted: true },

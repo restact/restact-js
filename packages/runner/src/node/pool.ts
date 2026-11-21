@@ -16,7 +16,7 @@ import {
 } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
-import { checkRun, checkValidate } from "../wasmFrame.ts";
+import { checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
 import { nodeSource } from "./source.ts";
 
 export type PoolOptions = {
@@ -386,7 +386,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const wasmVerbs: PoolWasmVerbs = {
     pin,
     maxComponentBytes: 2 * MiB, // ruling D: a verb's ceiling; the pinned compiler's own is MAX_COMPONENT_BYTES
-    maxMemoryBytes: 512 * MiB,
+    maxMemoryBytes: MAX_MEMORY,
     async compile(component, o) {
       if (closed) return gone();
       // The cap comes first: nothing over it is fetched or compiled (H12).

@@ -26,11 +26,17 @@ input returns an empty payload.
 | 6    | Call `host.log` at info with the rest of the input, return an empty payload.                                     |
 | 7    | Return 16 bytes from `wasi:random/random`.                                                                       |
 | 8    | Add one to a global counter and return it as four little-endian bytes. A fresh instance returns 1.               |
+| 9    | restactd's D12 growth: to 7 pages, `memory.size + 1` until refused, then +1. Returns `memory.size` (u32 LE).     |
+| 10   | #44's growth: to 127 pages, then a page at a time until refused. Return `memory.size` (u32 LE).                  |
 
 ## objects
 
 Imports `object`. Calls `get` with the whole input as the property name and returns the value's text, or an
 empty payload when the property is absent.
+
+## bytes
+
+Like `objects`, and also imports `object.get-bytes`, a method restact-js does not implement. VALIDATE accepts it; the core refuses it at deploy (H15, `403`).
 
 ## identity
 
@@ -43,7 +49,7 @@ Imports `wasi:sockets/tcp`. The runner refuses it before compiling.
 
 ## http
 
-Imports `request`. The runner refuses it. Calls `method` and returns it.
+Imports `request`. VALIDATE accepts it (the envelope lists `request#method`); the core refuses it at deploy (H16; `http=true` with a component is `501` first), and a mode 0x01 RUN of it is `internal`. Calls `method` and returns it.
 
 ## not-a-component
 

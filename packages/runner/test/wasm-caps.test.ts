@@ -14,7 +14,7 @@ for (const [label, entry] of [
     for (const component of [1e9, Number.NaN]) {
       const r = entry.createRunner({ __wasmCaps: { component, memory: 1e12 } } as never);
       assert.equal(r.wasmVerbs.maxComponentBytes, 1 * MiB);
-      assert.equal(r.wasmVerbs.maxMemoryBytes, 32 * MiB);
+      assert.equal(r.wasmVerbs.maxMemoryBytes, 16 * MiB);
     }
   });
 

@@ -218,7 +218,7 @@ describe("deployment: request_headers (H§http-deploy l.314-352, ADR 0011 sectio
 });
 it("authorization, a proxy field, and a name outside the ceiling are 400 with the same detail (l.340-346)", async () => {
   const details: string[] = [];
-  for (const n of ["authorization", "x-forwarded-access-token", "x-not-in-the-ceiling"]) {
+  for (const n of ["authorization", "x-forwarded-access-token", "x-not-in-the-ceiling", "x-*"]) {
     const r = httpRig();
     const b = await refusedDeploy(
       r,
@@ -250,7 +250,7 @@ it("the count is of the names as written, so 17 repeats of one allowed name are 
     await dep(r, "a:v", `http=true&request_headers=${Array(17).fill("accept").join(",")}`),
     "request_headers",
   );
-  assert.match(String(b.detail), /^request_headers .*16/);
+  assert.equal(b.detail, "request_headers names more than 16 header fields");
 });
 it("a token that is not one is 400, and the detail names request_headers", async () => {
   for (const bad of ["a%20b", "a%3Ab", "accept,,accept"]) {
@@ -260,7 +260,7 @@ it("a token that is not one is 400, and the detail names request_headers", async
       await dep(r, "a:v", `http=true&request_headers=${bad}`),
       "request_headers",
     );
-    assert.match(String(b.detail), /^request_headers /, String(b.detail));
+    assert.equal(b.detail, "request_headers must be a comma-separated list of header field names");
   }
 });
 it("the syntax check comes before the ceiling: a malformed name is not called a ceiling miss", async () => {
@@ -270,7 +270,7 @@ it("the syntax check comes before the ceiling: a malformed name is not called a 
     await dep(r, "a:v", "http=true&request_headers=a%20b"),
     "request_headers",
   );
-  assert.ok(!String(b.detail).includes(NOT_ALLOWED), String(b.detail));
+  assert.equal(b.detail, "request_headers must be a comma-separated list of header field names");
 });
 
 describe("deployment: every refusal's detail names its parameter (H§http-deploy)", () => {

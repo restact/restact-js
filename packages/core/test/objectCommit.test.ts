@@ -5,8 +5,7 @@
 // and the host answering).
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
-import { makePool } from "../../runner/test/pool-helpers.ts";
+import { verb } from "../../runner/test/invoke-helpers.ts";
 import type { ObjectStore, Stored } from "../src/index.ts";
 import { calls } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
@@ -15,6 +14,7 @@ import {
   asyncStore,
   fail,
   json,
+  keepEvidence,
   losing,
   moving,
   NONE,
@@ -24,7 +24,11 @@ import {
   run,
   seed,
   text,
+  tracedPool,
+  tracedRunner,
 } from "./object.helpers.ts";
+
+keepEvidence();
 
 const HIDDEN = { read: ["owner"], write: ["owner"] };
 const OPEN = { read: ["public"], write: ["public"] };
@@ -411,8 +415,8 @@ describe("a composed child's write (section 7)", () => {
 
 // --- the real runner ---------------------------------------------------------------------------------------------
 
-type Pool = Awaited<ReturnType<typeof makePool>>;
-type Runner = Awaited<ReturnType<typeof makeRunner>>;
+type Pool = Awaited<ReturnType<typeof tracedPool>>;
+type Runner = Awaited<ReturnType<typeof tracedRunner>>;
 const delayedPut = (i: ObjectStore): ObjectStore => ({
   ...asyncStore(i),
   putObject: (p, n, v) =>
@@ -555,7 +559,7 @@ function writes(name: string, mk: () => Pool | Runner, spin: string, pool: boole
 describe("object writes on the Node pool", () => {
   let p: Pool;
   before(async () => {
-    p = await makePool();
+    p = await tracedPool();
   });
   after(() => p.close());
   writes("the pool", () => p, "while (true) {}", true);
@@ -627,7 +631,7 @@ describe("object writes on the Node pool", () => {
 describe("object writes in process", () => {
   let runner: Runner;
   before(async () => {
-    runner = await makeRunner();
+    runner = await tracedRunner();
   });
   after(() => runner.close());
   writes("in process", () => runner, "for (;;) Date.now()", false);

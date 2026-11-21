@@ -3,16 +3,17 @@
 // stub tests (objectRead.test.ts) so those stay fast.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
-import { makePool } from "../../runner/test/pool-helpers.ts";
+import { verb } from "../../runner/test/invoke-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { calls } from "./compose.helpers.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
 import { put, putFn, verbProblem } from "./invoke.helpers.ts";
-import { asyncStore, run } from "./object.helpers.ts";
+import { asyncStore, keepEvidence, run, tracedPool, tracedRunner } from "./object.helpers.ts";
 
-type Pool = Awaited<ReturnType<typeof makePool>>;
-type Runner = Awaited<ReturnType<typeof makeRunner>>;
+keepEvidence();
+
+type Pool = Awaited<ReturnType<typeof tracedPool>>;
+type Runner = Awaited<ReturnType<typeof tracedRunner>>;
 const delayed = (i: ObjectStore): ObjectStore => {
   const a = asyncStore(i);
   return {
@@ -161,7 +162,7 @@ function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
 describe("object imports on the Node pool", () => {
   let pool: Pool;
   before(async () => {
-    pool = await makePool();
+    pool = await tracedPool();
   });
   after(() => pool.close());
   reads("the pool", () => ({ runner: () => pool }));
@@ -194,7 +195,7 @@ describe("object imports on the Node pool", () => {
 describe("object imports in process", () => {
   let runner: Runner;
   before(async () => {
-    runner = await makeRunner();
+    runner = await tracedRunner();
   });
   after(() => runner.close());
   // The in-process runner is not an `asyncImports` runner, so a sync store is what carries the import.
@@ -227,7 +228,7 @@ describe("object imports in process", () => {
 describe("a shared counter on the Node pool", () => {
   let p: Pool;
   before(async () => {
-    p = await makePool();
+    p = await tracedPool();
   });
   after(() => p.close());
   const OPEN = { read: ["public"], write: ["public"] };

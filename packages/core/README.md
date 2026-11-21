@@ -13,6 +13,8 @@ Design records: [ADR 0004](../../docs/decisions/0004-core-and-http-seam.md) (the
 The core applies the request checks below, serves the object data plane, deploy and the discovery document at
 `<base>/.well-known/restact`.
 
+## Discovery document
+
 The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the
 version of the companion extension the document targets), `features` (`query-input` always; `data-plane`,
 `atomic-conditional`,
@@ -25,6 +27,8 @@ declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDuration
 `maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the
 caller may read or execute, or owns. Every discovery response, the anonymous one included, is `Cache-Control: private`
 and varies on `Authorization` and the provider's identity fields.
+
+## Creating a core
 
 ```ts
 import { createCore, memoryStore } from "@restact/core";
@@ -135,6 +139,8 @@ The provider is asked once per request and its answer never falls back to the an
 `createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
 Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation.
 
+### The bearer provider
+
 `bearerProvider` verifies a JWT with `jose` and needs the issuer, the audience, an algorithm allowlist (never `none`)
 and either a `key` or a `jwksUrl`, not both; it throws without them. A `Uint8Array` key takes only `HS*` algorithms.
 Every HMAC key, bytes or `CryptoKey`, must be at least as long as the hash output (RFC 7518 §3.2: 32, 48 or 64 bytes),
@@ -148,6 +154,8 @@ timeout, a network error, a non-200 response or an invalid key set is `503`; an 
 malformed token, a repeated field, a failed signature, an expired token, or an `aud` that contains `restact-delegated`
 (which is also refused as the provider's own `audience`). To run without an identity provider, the repository
 [README](../../README.md) generates an HS256 key at start and signs its own token.
+
+### Mapping claims
 
 Identity providers name roles, groups and scopes differently, and `claims` maps them. This accepts a Keycloak token
 (`realm_access.roles`), with scopes from the default `scope` string:
@@ -234,6 +242,8 @@ index gets `503` for the longer keys.
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.
 
+### The policy profile
+
 Policy is the simple profile: `read`, `write` and `delete`, each a matcher or a list of them (any one admits), set
 through `$policy` on a `PUT`. The defaults are `read: public`, `write: owner`, `delete: owner`; only an absent member
 takes its default. Matchers are `public`, `owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and
@@ -243,6 +253,8 @@ deciding. There are no deny rules and the core does not advertise `policy-deny-r
 A stored policy the core cannot parse, with a member outside the profile, a stored `deny`, or a present `null`
 or non-profile value, is `503`.
 
+### Setting a policy
+
 Only the owner may set `$policy`; the creator at a free path is the owner. A `PUT` whose only member is `$policy` or
 `"$policy": null` is the owner's `manage` action: it needs no `read` or `write` grant, keeps the stored members, and
 answers `204` with no body and no `ETag`; `If-Match` and `If-None-Match` still apply. A non-owner who may read the
@@ -251,9 +263,13 @@ stored policy as a whole, so `{}` resets the object to the defaults. Ownership i
 owner (a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is `403`), and an
 `owner` member in `$policy` is `400` like any other unknown member.
 
+### Reads the caller may not make
+
 A caller who may not read an object gets the answer the same request gets at an absent path. That is usually `404`,
 and `403` only where a free path answers `403` too, such as a `$owner` that names someone else. A request the caller
 is authorized to make proceeds whether or not it may read: `PUT` needs `write`, `DELETE` needs `delete`.
+
+### Content types and preconditions
 
 A non-empty `PUT` body needs exactly one `Content-Type`, and it must be `application/json`, `text/json` or a `+json`
 type, with no `charset` other than `utf-8`. Any other type or charset, a list of types, or no `Content-Type` is
@@ -277,6 +293,8 @@ at a route such as `animals/dogs/fido:noise` or `pets/{id}:feed`; `201` creates,
 new verb, which is born with `read: public`, `execute: public`, `write: owner`. A replacement is authorized against the
 existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`, and
 `exec` from anyone else is `400`.
+
+### Deploy parameters
 
 Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or `owner`), `produces`, `requires`,
 `description` (at most 4096 characters), `lang`, `compose`, `object` and, where `composition` is advertised, `calls`.
@@ -304,6 +322,8 @@ included, is `503` with nothing stored. A runner without `validate` stores sourc
 policy bodies are capped by `maxObjectBytes`. `a/:x` names the verb `x` on `a`, in paths and in `verb=`. `verb=` is
 form-decoded once, as every query parameter is, so `verb=a%5Cb%3Ax` and the path `/a%5Cb:x` name the same verb on the
 object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%2B`.
+
+### WebAssembly components
 
 A component runs through the driver's `invoke` under the same checks as a script. The core reads its artifact from the
 `artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss it recompiles, and the build
@@ -349,6 +369,8 @@ expires them.
 On Cloudflare Workers a wasm deploy needs the paid plan: compiling a 64 KiB component took 167 ms in the calibration's
 workerd column, against the free plan's 10 ms of CPU. A KV namespace works as the `ArtifactStore`. See ADR 0015,
 section 8.
+
+### The object import
 
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
@@ -441,6 +463,8 @@ child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. S
 concurrent tree.
 
 `core.invoke` of a route with an unescaped brace (`a/{id}:v`) is `400`.
+
+### Verb properties
 
 Verb properties, at `<base>/v1/<path>:<verb>/<property>`:
 
@@ -642,6 +666,8 @@ carries a weak `ETag`, with `If-None-Match` (`304`) and `If-Match` (`412`) evalu
 outcome is settled by the table in ADR 0009: a code only the server attests is never passed on from a verb. Every
 problem the core builds on a verb path carries `restact_verb`: `:v` on the bare path, `:v/code`, `:v/meta` or
 `:v/policy` on a property path. A verb's own `application/problem+json` output is its result and is passed on unchanged.
+
+### Invoking from host code
 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
 the same path, so it refuses exactly as HTTP does for that principal. It returns

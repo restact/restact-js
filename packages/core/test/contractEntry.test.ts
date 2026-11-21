@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 
 const root = join(import.meta.dirname, "..");
@@ -8,8 +8,34 @@ const ts = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true, recursive: true })
     .filter((e) => e.isFile() && e.name.endsWith(".ts"))
     .map((e) => join(e.parentPath, e.name));
-const imports = (f: string) =>
-  [...readFileSync(f, "utf8").matchAll(/from\s+"(node:[^"]+)"/g)].map((m) => m[1]);
+// Every module specifier a file names: `from "x"`, a side-effect `import "x"` and a dynamic `import("x")`.
+const specifiers = (f: string) =>
+  [...readFileSync(f, "utf8").matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g)].map(
+    (m) => m[1] as string,
+  );
+const imports = (f: string) => specifiers(f).filter((s) => s.startsWith("node:"));
+// The source file a relative specifier names: `./x.js` is x.ts, and a directory is its index.ts.
+const target = (from: string, spec: string) => {
+  const base = resolve(from, "..", spec);
+  for (const c of [base.replace(/\.js$/, ".ts"), `${base}.ts`, join(base, "index.ts")]) {
+    if (existsSync(c) && statSync(c).isFile()) return c;
+  }
+  return undefined;
+};
+// Every file the main entry loads, found through its relative imports.
+const reachable = (entry: string) => {
+  const seen = new Set<string>();
+  const walk = (f: string) => {
+    if (seen.has(f)) return;
+    seen.add(f);
+    for (const s of specifiers(f)) {
+      const t = s.startsWith(".") ? target(f, s) : undefined;
+      if (t) walk(t);
+    }
+  };
+  walk(entry);
+  return [...seen];
+};
 
 // The suites ship in the package, so they run on any runtime and import nothing Node-only but assert.
 describe("the shipped contract suites", () => {
@@ -44,10 +70,13 @@ describe("the shipped contract suites", () => {
     }
   });
 
-  it("the main entry does not import ./contract", () => {
-    assert.equal(
-      /from\s+"\.\/contract[/"]/.test(readFileSync(join(root, "src/index.ts"), "utf8")),
-      false,
+  it("nothing the main entry loads, directly or through another module, is under src/contract", () => {
+    const entry = join(root, "src/index.ts");
+    const files = reachable(entry);
+    assert.ok(files.length > 1, "the walk followed the entry's imports");
+    assert.deepEqual(
+      files.filter((f) => f.startsWith(`${dir}/`)),
+      [],
     );
   });
 

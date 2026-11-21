@@ -468,9 +468,9 @@ does. It is not part of this record.
 
 ## Consequences
 
-- The 15 wasm entries left the expected-red list (ADR 0008). Eight checks pass. Seven moved to other causes: four to
-  stackumi/restact-js#181 (the pin bump past stackumi/restactd#1446), CORE/RES-05 and OPT/REQUIRES-01 to
-  stackumi/restactd#1745, and OPT/LIM-03 to stackumi/restactd#1746.
+- The 15 wasm entries left the expected-red list (ADR 0008). Eight checks pass. Seven moved to other causes, and the
+  `nightly-20261121` pin (stackumi/restact-js#181) cleared them: four through stackumi/restactd#1446, CORE/RES-05 and
+  OPT/REQUIRES-01 through #1745, and OPT/LIM-03 through #1746.
 - The repository carries 7.9 MB more binary in history per re-pin of the pair.
 - A wasm deploy costs a compile: 0.18 s at 64 KiB to 4.68 s at the 2 MiB cap on Node, 0.16 s to 2.2 s at 1 MiB on
   workerd. A first invocation after a cache miss or a re-pin costs the same.

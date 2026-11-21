@@ -1,7 +1,27 @@
 {
   "name": "@restact/store-sql",
   "version": "0.0.0",
+  "description": "Object, verb and artifact stores for @restact/core that keep their data in SQLite, Postgres or Cloudflare D1.",
   "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stackumi/restact-js.git",
+    "directory": "packages/store-sql"
+  },
+  "homepage": "https://github.com/stackumi/restact-js/tree/main/packages/store-sql#readme",
+  "keywords": [
+    "restact",
+    "rest",
+    "webassembly",
+    "sql",
+    "sqlite",
+    "postgres",
+    "d1"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

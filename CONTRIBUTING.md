@@ -14,7 +14,7 @@ pnpm build
 pnpm test
 ```
 
-Run all five before you ask for review. `pnpm test` runs the suite; `pnpm test:coverage` runs it again with a coverage table per package (no threshold), which CI does on its Node 22 test step. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
+Run all five before you ask for review. `pnpm check:pack` (after `pnpm build`) checks what each package's tarball holds. `pnpm test` runs the suite; `pnpm test:coverage` runs it again with a coverage table per package (no threshold), which CI does on its Node 22 test step. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
 
 ## Pull requests
 
@@ -35,6 +35,21 @@ By contributing you agree to the project's [code of conduct](CODE_OF_CONDUCT.md)
 ## Comments
 
 Say why, in a line or two, where the code can't show it. Leave out history ("previously", "before this change") and internal stage, round or review-finding labels. Keep the reason a security check exists, shortened, never dropped.
+
+## Releasing
+
+Nothing is published until the release ruling (stackumi/restactd#476) is approved, and every package stays `"private": true` at version `0.0.0` until then. Publishing from CI with trusted publishing is #3.
+
+A release will:
+
+1. Bump the version in each package's `package.json`.
+2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
+3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the core's version. A core test fails when the two differ.
+4. Run `pnpm build` and `pnpm check:pack`, which packs each package and checks the tarball holds the licence, the README, `package.json` and the built entry points.
+
+<!-- PLACEHOLDER: the 0.x version-bump rule is pending a maintainer decision (see issue #108) -->
+
+The rule for how versions move while the API is `0.x` is not decided yet.
 
 ## Licence and sign-off
 

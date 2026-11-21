@@ -141,7 +141,11 @@ describe("a stored memory limit outside the header's range", () => {
   }
 });
 
-// One probe deploy per driver, sized so each case ends quickly: a 1 s wall limit and an 8 MiB memory cap.
+// One probe deploy per driver, sized so each case ends quickly: an 8 MiB memory cap, and the limit that ends a loop.
+// The pool's deadline does, so it takes a 1 s wall. In process only the fuel can, and a fuel exhaustion after the
+// deadline reads as timeout, so the wall is the allowed maximum and the fuel is small enough to run out long before
+// it, however slow the machine.
+const LIMITS = { pool: "wall_ms=1000", "in process": "wall_ms=30000&fuel=20000000" } as const;
 const probe = (...n: number[]) => Uint8Array.from(n);
 function runaway(name: Driver, make: () => Promise<unknown>) {
   describe(`runaway components on the real ${name} driver`, { timeout: 90_000 }, () => {
@@ -150,7 +154,7 @@ function runaway(name: Driver, make: () => Promise<unknown>) {
     before(async () => {
       runner = (await make()) as typeof runner;
       r = plainRig({ runner: runner as never });
-      await deployed(r, "wall_ms=1000&mem_mb=8", fixture("probe"));
+      await deployed(r, `${LIMITS[name]}&mem_mb=8`, fixture("probe"));
     });
     after(() => runner.close?.());
     const alive = async () => {

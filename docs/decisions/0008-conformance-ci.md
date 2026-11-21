@@ -138,7 +138,7 @@ Amendment line, 2026-11-14 (#74, #70): the asset job pins release `nightly-20261
 `76914019f2aa65a4aab1abf843ff7fa853a6ae9de3f8e6f2868c614c43df2593`, in the workflow `env`.
 
 Amendment line, 2026-11-15 (#99): the judge also fails a run whose SKIP count differs from `EXPECTED_SKIPS`
-(`expected.ts`, 67 at the pin), beside the pass-count rule; a pin bump updates it with `EXPECTED_PASSES`. Test 18b
+(`expected.ts`, 49 at the pin), beside the pass-count rule; a pin bump updates it with `EXPECTED_PASSES`. Test 18b
 covers it.
 
 Amendment line, 2026-11-19 (#27): the core deploys wasm, so the placeholders are gone (Nathan, ADR 0015).
@@ -277,7 +277,8 @@ Each entry in `expected.ts` names the issue that clears it. Each entry below is 
   (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
   first.
 - WARN, a `SHOULD`: `CORE/LIM-05`, since the probe deploys `mem_mb=16` and the core refuses `mem_mb` below 24 with
-  `501` (ADR 0009 N1). The `507` `memory-limit` the check wants needs restactd#1239 in a runner re-pin (#17).
+  `501` (ADR 0009 N1). The core honours a lower `mem_mb` once restactd#1428 (the per-call heap cap) is in the runner pin (#17 tracks the
+  re-pin); restactd#1239 only turns the later heap exhaustion into a `507`.
 
 The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-01`, `OPT/VERB-DESCRIPTION`,
 `AUTHZ/OWNER-01`, `AUTHZ/REDEPLOY-NONGRANTEE-403`, `AUTHZ/OWNER-CLIENT-SUBJECT`, `AUTHZ/ANON-401` and
@@ -285,10 +286,11 @@ The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-0
 
 ### Findings
 
-Checks the core fails today that ADR 0008 did not list. Each is on the list above.
+Checks the core failed at the first pins that ADR 0008 did not list.
 
 Checks that assert behaviour the core draft leaves optional, filed as stackumi/restactd#1446 with an item per
-check (the first four are fixed in the pin; the rest are on the list above):
+check (the first three items are fixed in the pin: their checks skip behind the tokens the core does not advertise, and
+`OPT/POL-02` passes; `OPT/DATAPLANE-04` is on the list above):
 
 - `OPT/CODE-01`, `OPT/COND-01` and `OPT/COND-02` want an `ETag` on `GET :verb/code`, `304` for its
   `If-None-Match` and `412` for an `If-Match` on `PUT …/code`, gated on `code-management` and
@@ -313,8 +315,8 @@ A MUST the core misses, filed as #58:
 A core bug, filed as #204: `DISCOVERY/VARY` failed because the discovery `401` carried no `Vary: Authorization`.
 It was not suite strictness, and #209 fixed it; the check passes at nightly-20261121.
 
-Where the draft is silent and restactd's check is stricter (`OPT/POL-02`), the core keeps its
-answer and the checks wait on restactd rather than the core copying the reference host (Nathan,
+Where the draft is silent and restactd's check is stricter (`OPT/HOOKNAME-01`, `COMPOSE/EDGE-KIND` and
+`OPT/DATAPLANE-04`), the core keeps its answer and the checks wait on restactd rather than the core copying the reference host (Nathan,
 2026-11-12).
 
 ### The CI job
@@ -383,7 +385,7 @@ Revisit when, besides the list above:
   job to the nightly asset on 2026-11-12.
 - stackumi/restactd#1767 is in a nightly: bump the pin and drop its entries.
 - The harness parses `--format json`, which the pinned binary prints, instead of the table.
-- `CORE/LIM-02` leaves the WARN list when #17 closes.
+- `CORE/LIM-02` and `CORE/LIM-05` leave the WARN list when #17 closes.
 - The pinned nightly is deleted 90 days after its release: bump it before then.
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not

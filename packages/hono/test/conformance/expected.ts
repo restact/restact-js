@@ -16,8 +16,8 @@ export const EXPECTED: Expected[] = [
   ...fail("#17", "CORE/LIM-01"),
   // WARN, a SHOULD the core meets a different way.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
-  // The probe deploys mem_mb=16; the core refuses a limit below 24 with 501 (ADR 0009), and the 507 `memory-limit`
-  // the check wants needs restactd#1239 in a runner re-pin.
+  // The probe deploys mem_mb=16; the core refuses a limit below 24 with 501 (ADR 0009), and the deploy stays refused
+  // until restactd#1428 (the per-call heap cap) is in a runner re-pin; restactd#1239 only makes the later exhaustion 507.
   { id: "CORE/LIM-05", outcome: "WARN", issue: "#17" },
 ];
 

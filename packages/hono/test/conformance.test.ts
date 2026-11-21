@@ -114,8 +114,16 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
-  test("1: the 10 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
+  test("1: the 6 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
     assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
+  });
+
+  test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
+    const text = table([`\x1b[32m${line("PASS", "A/1")}\x1b[0m`]);
+    assert.deepEqual(
+      parseOutput(text).results.map((r) => [r.id, r.outcome]),
+      [["A/1", "PASS"]],
+    );
   });
 
   test("2: a missing summary is an error", () => {

@@ -215,7 +215,7 @@ runs on every one H16 names.
 Resolution, authority, `requires`, the tree's admission, the input cap and the deadline run as for a script
 (ADR 0009, ADR 0010). A record that is `application/wasm` then:
 
-1. Is `501` (`unsupported-feature`) on a core whose runner has no `wasmVerbs`. A stored HTTP verb on a core that
+1. Is `501` (`unsupported-feature`) on a core whose runner has no `wasmVerbs` or no ArtifactStore. A stored HTTP verb on a core that
    does not advertise `verb-http-handler` has already been refused `501` naming the token, before it runs, on every
    entry (ADR 0011 section 9, H17). A script cannot replace a component whose record carries fuel or a memory limit
    below the heap: that `PUT` is `501` naming `fuel` or `mem_mb`, as a fresh script deploy refuses both.

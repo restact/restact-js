@@ -89,9 +89,14 @@ test("a nested child that outlives the tree's remaining time ends timeout itself
   // child did, so only the child's Outcome and the import flag show the child enforced its deadline.
   let childOut: Outcome<Uint8Array> | undefined;
   let reached = false;
-  const child = verb(`${BURN} ${BURN} ${BURN} publish('t','n','d'); return 'late'`);
+  // The parent's budget is generous so it always reaches compose; the child burns wall-clock past it, so
+  // whatever remains of the budget the child is over its own deadline when it calls publish.
+  const budgetMs = 250;
+  const child = verb(
+    `var t = Date.now(); while (Date.now() - t < ${budgetMs + 50}) {} publish('t','n','d'); return 'late'`,
+  );
   await r.invoke(verb("compose('c', ''); return 'parent'"), bytes(""), {
-    deadlineMs: 20,
+    deadlineMs: budgetMs,
     imports: {
       compose: {
         invoke: (_v: string, input: Uint8Array, call: { remainingMs: number }) => {

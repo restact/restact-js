@@ -1,7 +1,24 @@
 {
   "name": "@restact/core",
   "version": "0.0.0",
+  "description": "The REST:ACT core profile as a function from a Fetch Request to a Response.",
   "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stackumi/restact-js.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://github.com/stackumi/restact-js/tree/main/packages/core#readme",
+  "keywords": [
+    "restact",
+    "rest",
+    "webassembly",
+    "fetch"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

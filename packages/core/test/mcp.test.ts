@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { CoreOptions, Principal } from "../src/index.ts";
 import { assertProblem, BASE, DISCOVERY, fakeProvider, get, makeCore } from "./helpers.ts";
@@ -50,6 +51,7 @@ type Key =
   | "capabilities"
   | "tools"
   | "serverInfo"
+  | "version"
   | "name"
   | "properties"
   | "route"
@@ -175,6 +177,11 @@ describe("mcp facet: initialize", () => {
     const r = await init("2025-06-18");
     assert.ok(r.capabilities && typeof r.capabilities.tools === "object");
     assert.equal(r.serverInfo.name, "restact-js");
+  });
+
+  it("serverInfo.version is the version in this package's package.json", async () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    assert.equal((await init("2025-06-18")).serverInfo.version, pkg.version);
   });
 });
 

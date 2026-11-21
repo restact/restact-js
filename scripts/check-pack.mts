@@ -1,0 +1,62 @@
+// Packs each workspace package and checks the tarball holds what a consumer needs: LICENSE, README, package.json
+// and every built file `main`, `types` and `exports` name. Needs `pnpm build` first, and the runner's `prepack`
+// rebuilds its own dist, so a runner pass does not prove the build was complete. pnpm adds the workspace root's
+// LICENSE to a package that has none, so the check relies on that rather than keeping a copy per package.
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// The string leaves of an `exports` value, through subpaths and conditions.
+const targets = (x: unknown): string[] =>
+  typeof x === "string" ? [x] : x && typeof x === "object" ? Object.values(x).flatMap(targets) : [];
+
+const root = join(import.meta.dirname, "..");
+const out = mkdtempSync(join(tmpdir(), "restact-pack-"));
+const failures: string[] = [];
+
+try {
+  const dirs = readdirSync(join(root, "packages"), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+  for (const dir of dirs) {
+    const cwd = join(root, "packages", dir);
+    const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as {
+      name: string;
+      main?: string;
+      types?: string;
+      exports?: unknown;
+    };
+    const dest = join(out, dir);
+    const pack = spawnSync("pnpm", ["pack", "--pack-destination", dest], { cwd, encoding: "utf8" });
+    if (pack.error || pack.status !== 0) {
+      const why = pack.error ? pack.error.message : `${pack.stdout}${pack.stderr}`;
+      failures.push(`${pkg.name}: pnpm pack failed: ${why}`);
+      continue;
+    }
+    const tarball = join(dest, readdirSync(dest)[0] ?? "");
+    const list = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8" });
+    if (list.error || list.status !== 0) {
+      failures.push(`${pkg.name}: tar failed: ${list.error ? list.error.message : list.stderr}`);
+      continue;
+    }
+    const files = new Set(list.stdout.split("\n").filter(Boolean));
+    const missing: string[] = [];
+    if (!files.has("package/LICENSE") && !files.has("package/LICENSE.md"))
+      missing.push("package/LICENSE");
+    const need = new Set(["package/package.json", "package/README.md"]);
+    for (const f of [pkg.main, pkg.types, ...targets(pkg.exports)])
+      if (f) need.add(`package/${f.replace(/^\.\//, "")}`);
+    for (const f of need) if (!files.has(f)) missing.push(f);
+    for (const f of missing) failures.push(`${pkg.name}: tarball lacks ${f}`);
+    console.log(`${pkg.name}: ${files.size} files${missing.length > 0 ? ", incomplete" : ""}`);
+  }
+} finally {
+  rmSync(out, { recursive: true, force: true });
+}
+
+if (failures.length > 0) {
+  console.error(failures.join("\n"));
+  process.exit(1);
+}

@@ -1,7 +1,25 @@
 {
   "name": "@restact/runner",
   "version": "0.0.0",
+  "description": "Runs REST:ACT JavaScript verbs in restactd's QuickJS runner, and WebAssembly verbs, through jco.",
   "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stackumi/restact-js.git",
+    "directory": "packages/runner"
+  },
+  "homepage": "https://github.com/stackumi/restact-js/tree/main/packages/runner#readme",
+  "keywords": [
+    "restact",
+    "rest",
+    "webassembly",
+    "jco",
+    "quickjs"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

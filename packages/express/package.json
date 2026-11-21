@@ -1,7 +1,24 @@
 {
   "name": "@restact/express",
   "version": "0.0.0",
+  "description": "Mounts a @restact/core instance in an Express 4 or 5 app on Node.",
   "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stackumi/restact-js.git",
+    "directory": "packages/express"
+  },
+  "homepage": "https://github.com/stackumi/restact-js/tree/main/packages/express#readme",
+  "keywords": [
+    "restact",
+    "rest",
+    "webassembly",
+    "express"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

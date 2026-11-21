@@ -432,6 +432,19 @@ export function defineRunContract(label: string, make: () => Promise<WasmRunner>
     assert.equal(dec(out), "made");
   });
 
+  test(`${label}: http-handler op 2 reaches response.setContentType with the string the guest passed`, async () => {
+    const seen: string[] = [];
+    const imports = {
+      response: {
+        setContentType(t: string) {
+          seen.push(t);
+        },
+      },
+    } as never;
+    value(await runFx("http-handler", cat(b(2), utf8("text/plain")), { http: true, imports }));
+    assert.deepEqual(seen, ["text/plain"]);
+  });
+
   test(`${label}: a refusal the embedder's setStatus throws reaches the verb and is its answer, minted`, async () => {
     const imports = {
       response: {

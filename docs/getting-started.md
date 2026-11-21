@@ -48,6 +48,7 @@ curl -sS -i -X PUT -H 'Content-Type: application/json' --data '{"a":1}' "$BASE/v
 ```text
 HTTP/1.1 401 Unauthorized
 content-type: application/problem+json
+vary: authorization
 www-authenticate: Bearer
 Content-Length: 88
 
@@ -174,12 +175,12 @@ that do the same thing. The three arguments:
 - `request` is the `Request`, unread.
 - `host` is whatever your principal provider wants to look at. `bearerProvider` reads nothing from it, so `{}` is
   enough; an adapter passes the framework's context.
-- `target` is the request-target as the server received it, or `null`. The core refuses a `.` or `..` segment (percent-encoded too) and a
-  `\` in the path, but URL parsing removes dot segments before a `Request` exists, so a server that has the raw
-  target passes it, and one that only has a `Request` passes `null` and the core reads the `Request`'s own `url`.
-  Deno and workerd hand over `url` as received, so `null` still catches those paths there. Bun normalizes the URL
-  first, so with `null` the core serves the path as Bun normalized it. Node's `req.url` is the raw target, so Node
-  passes it. [Dot segments](../packages/core/README.md#dot-segments) has the detail.
+- `target` is the request-target as the server received it, or `null`. The core refuses a `.` or `..` segment
+  (percent-encoded too) and a `\` in the path, but URL parsing removes dot segments before a `Request` exists, so a
+  server that has the raw target passes it, and one that only has a `Request` passes `null` and the core reads the
+  `Request`'s own `url`. Deno and workerd hand over `url` as received, so `null` still catches those paths there. Bun
+  normalizes the URL first, so with `null` the core serves the path as Bun normalized it. Node's `req.url` is the raw
+  target, so Node passes it. [Dot segments](../packages/core/README.md#dot-segments) has the detail.
 
 The snippets share one module. Put these files in a new directory, `examples/hono-node/mount`, which already has
 the packages they import. The first file builds the core, the same one as in the example, and the runner is a

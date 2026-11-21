@@ -127,6 +127,8 @@ is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (
 - `redirects`: `none` (the default), `same-origin` or `listed-origins`.
 - Any of the last three without `http=true` is `400` naming it. An HTTP verb whose `produces` is one of the three
   server types is `400` naming `produces`.
+- An accessor name with `redirects` other than `none` is `400` naming `redirects` (H§http-deploy); any other accessor
+  name stays `400` naming `verb`.
 - An HTTP verb's `calls` edges are recorded `function`, as a function's are, and an edge that resolves to a deployed
   action is `400` `invalid-call-graph` naming `calls` (ADR 0010 section 1, run for every HTTP verb). `compose-patterns`
   is not advertised, so no `*:` edge exists to refuse.
@@ -137,10 +139,11 @@ stores `declarations.httpVerb = { requestHeaders, produces, redirects }`: the de
 listed, then the grant. A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
 redeploy re-declares it, which `replaced()` and `serveModules` already do (H§http-deploy last paragraph).
 
-The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names. A component
-that imports `request` or `response` without the `http` declaration is refused at deploy (ADR 0015 section 3 step 4.2, H16): `403` on a core without
-`verb-http-handler`, and the `400` naming `http` that H§http-guest asks for on a core with it (amended 2026-11-20,
-Nathan). A component deployed with `http=true` is an HTTP verb and runs in mode `0x03` (ADR 0015 section 4).
+The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names (a redirect
+grant on one is refused naming `redirects` first). A component that imports `request` or `response` without the `http`
+declaration is refused at deploy (ADR 0015 section 3 step 4.2, H16): `403` on a core without `verb-http-handler`, and
+the `400` naming `http` that H§http-guest asks for on a core with it (amended 2026-11-20, Nathan). A component
+deployed with `http=true` is an HTTP verb and runs in mode `0x03` (ADR 0015 section 4).
 
 ### 4. The frame
 
@@ -605,6 +608,8 @@ Deployment and configuration, stub:
 - `http_produces=application/problem+json`, `produces=application/problem+json` on an HTTP verb, `text/event-stream`, a
   value with a comma inside a quoted parameter, and 17 types are `400` naming the parameter.
 - `request_headers` without `http=true`, and `http=TRUE`, are `400`; `redirects=all` is `400`.
+- `a:get` with `redirects=same-origin` is `400` naming `redirects`; `a:get` with `http=true` alone, or `a//:get` with
+  the grant, is `400` naming `verb`.
 - An HTTP action with `calls` to a deployed action is `400` `invalid-call-graph`; to a function it deploys with a
   `function` edge.
 - Discovery and `meta` carry `httpVerb` with the sorted names, `produces` first and the grant;

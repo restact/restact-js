@@ -317,7 +317,8 @@ to 1e11 and 512 MiB. A component deployed with `http=true` is an HTTP verb and r
 at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without both, `application/wasm` is `501`.
 Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
 carries fuel or a memory limit below 24 MiB (`501`). A name that is an accessor or a lifecycle hook (`get`, `list`,
-`set`, `create`, `update`, `delete`, `on...`) is refused for every kind. Source that is not valid UTF-8 is `400`; source
+`set`, `create`, `update`, `delete`, `on...`) is refused for every kind, naming `verb`, or `redirects` when the deploy
+carries a redirect grant other than `none`. Source that is not valid UTF-8 is `400`; source
 over 256 KiB is `413`. When the runner has an optional `validate(source)`, a deploy parses the source after the checks
 above and before the write: a syntax error is `422` `invalid-source` whose detail is the runner's message, which names
 the line and column where the parser reports one; a memory-limit outcome is `422` `invalid-source` with the fixed

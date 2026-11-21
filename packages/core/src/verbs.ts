@@ -26,7 +26,14 @@ import {
   utf8,
   utf8Only,
 } from "./objects.ts";
-import { bestHead, concreteRoute, type ObjectRoute, parseRoute, routeKey } from "./path.ts";
+import {
+  ACCESSOR,
+  bestHead,
+  concreteRoute,
+  type ObjectRoute,
+  parseRoute,
+  routeKey,
+} from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { TOKEN } from "./settle.ts";
@@ -511,9 +518,25 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     if (seen.has(k)) return bad(k, `parameter ${k} is repeated`);
     seen.add(k);
   }
-  const route = parseRoute(q.get("verb") ?? "", ctx.maxPathBytes);
+  const verb = q.get("verb") ?? "";
+  const route = parseRoute(verb, ctx.maxPathBytes);
   if (route && "tooLong" in route) return bad("verb", route.tooLong);
-  if (!route) return bad("verb", "parameter verb is missing or is not a route this server accepts");
+  if (!route) {
+    // An accessor name is refused as a route; H§http-deploy has a redirect grant on one refused naming `redirects`.
+    // Only when the accessor name is the route's sole fault, so any other bad route keeps the `verb` refusal.
+    const i = verb.lastIndexOf(":");
+    const redirects = q.get("redirects");
+    if (
+      i >= 0 &&
+      ACCESSOR.test(verb.slice(i + 1)) &&
+      redirects !== null &&
+      redirects !== "none" &&
+      parseRoute(`${verb.slice(0, i)}:x`, ctx.maxPathBytes)
+    ) {
+      return bad("redirects", "parameter redirects must be none on an accessor name");
+    }
+    return bad("verb", "parameter verb is missing or is not a route this server accepts");
+  }
   const kind = q.get("kind") ?? "action";
   if (kind !== "action" && kind !== "function")
     return bad("kind", "parameter kind must be action or function");

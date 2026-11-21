@@ -89,7 +89,9 @@ export function splitObjectPath(path: string, max: number): ObjectRoute {
 
 const NAME = /^[a-z][A-Za-z0-9]*$/;
 // Accessor and lifecycle-hook names (§grammar). The core serves neither, so no verb may take one.
-const RESERVED = /^(?:get|list|set|create|update|delete|on[A-Z].*)$/;
+const ACCESSOR_NAMES = "get|list|set|create|update|delete";
+export const ACCESSOR = new RegExp(`^(?:${ACCESSOR_NAMES})$`);
+const RESERVED = new RegExp(`^(?:${ACCESSOR_NAMES}|on[A-Z].*)$`);
 
 // `tooLong` is the 400 detail for a pattern or name over its cap; the cap is checked before the grammar.
 export function parseRoute(

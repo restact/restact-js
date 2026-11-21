@@ -369,6 +369,47 @@ describe("deployment: http, redirects, and the parameters that need http=true (l
   }
 });
 
+describe("deployment: an accessor name takes no redirect grant (H§http-deploy l.338-340)", () => {
+  for (const name of ["get", "list", "set", "create", "update", "delete"]) {
+    it(`${name} with redirects=same-origin is 400 naming redirects in the detail`, async () => {
+      const r = httpRig();
+      const b = await refusedDeploy(
+        r,
+        await dep(r, `a:${name}`, "http=true&redirects=same-origin", "function"),
+        "redirects",
+      );
+      assert.ok(String(b.detail).includes("redirects"), String(b.detail));
+    });
+  }
+  it("a pattern with {id} still names redirects", async () => {
+    const r = httpRig();
+    await refusedDeploy(
+      r,
+      await dep(r, "a/{id}:get", "http=true&redirects=same-origin", "function"),
+      "redirects",
+    );
+  });
+  it("without http=true, the redirects refusal still names redirects", async () => {
+    const r = httpRig();
+    await refusedDeploy(r, await dep(r, "a:get", "redirects=same-origin", "function"), "redirects");
+  });
+  for (const [label, route, q] of [
+    ["no redirect grant", "a:get", "http=true"],
+    ["redirects=none", "a:get", "http=true&redirects=none"],
+    ["an empty segment", "a//:get", "http=true&redirects=same-origin"],
+    ["no pattern or colon", "get", "http=true&redirects=same-origin"],
+    ["a colon in the pattern", "a:b:get", "http=true&redirects=same-origin"],
+    ["a brace segment", "{x}:get", "http=true&redirects=same-origin"],
+    ["an @ segment", "a/@b:get", "http=true&redirects=same-origin"],
+  ] as const) {
+    it(`an accessor route refused for another reason (${label}) names verb`, async () => {
+      const r = httpRig();
+      const b = await refusedDeploy(r, await dep(r, route, q, "function"), "verb");
+      assert.match(String(b.detail), /not a route/);
+    });
+  }
+});
+
 describe("deployment: calls of an HTTP verb (H§http-deploy l.341-344, ADR 0010 section 1)", () => {
   const calls = (...r: string[]) => `calls=${r.map(encodeURIComponent).join(",")}`;
   it("an HTTP action that calls a deployed action is 400 invalid-call-graph naming calls", async () => {

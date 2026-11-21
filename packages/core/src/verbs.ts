@@ -26,7 +26,7 @@ import {
   utf8,
   utf8Only,
 } from "./objects.ts";
-import { bestHead, concreteRoute, type ObjectRoute, parseRoute, routeKey } from "./path.ts";
+import { ACCESSOR, bestHead, concreteRoute, type ObjectRoute, parseRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { TOKEN } from "./settle.ts";
@@ -87,7 +87,6 @@ const PARAMS = new Set([
   "object",
 ]);
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
-const ACCESSOR = /^(?:get|list|set|create|update|delete)$/;
 const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
 
 // Form-decoding as URLSearchParams does it, so one entry decodes exactly as a whole parameter would.
@@ -512,16 +511,20 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     if (seen.has(k)) return bad(k, `parameter ${k} is repeated`);
     seen.add(k);
   }
-  const route = parseRoute(q.get("verb") ?? "", ctx.maxPathBytes);
+  const verb = q.get("verb") ?? "";
+  const route = parseRoute(verb, ctx.maxPathBytes);
   if (route && "tooLong" in route) return bad("verb", route.tooLong);
   if (!route) {
-    // The core serves no accessor, so the route is refused; a redirect grant on one is the refusal the draft names.
+    // An accessor name is refused as a route; H§http-deploy has a redirect grant on one refused naming `redirects`.
+    // Only when the accessor name is the route's sole fault, so any other bad route keeps the `verb` refusal.
+    const i = verb.lastIndexOf(":");
     const redirects = q.get("redirects");
     if (
-      ctx.http &&
+      i >= 0 &&
+      ACCESSOR.test(verb.slice(i + 1)) &&
       redirects !== null &&
       redirects !== "none" &&
-      ACCESSOR.test((q.get("verb") ?? "").slice((q.get("verb") ?? "").lastIndexOf(":") + 1))
+      parseRoute(`${verb.slice(0, i)}:x`, ctx.maxPathBytes)
     ) {
       return bad("redirects", "parameter redirects must be none on an accessor name");
     }

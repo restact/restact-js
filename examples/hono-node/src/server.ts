@@ -6,7 +6,7 @@ import { createPool } from "@restact/runner/node";
 import { Hono } from "hono";
 import { SignJWT } from "jose";
 
-// A fresh key on every start, so the printed token stops working when the process ends.
+// For local development only: a fresh key on every start, so a printed token dies with the process.
 const key = crypto.getRandomValues(new Uint8Array(32));
 
 const core = createCore({
@@ -19,7 +19,7 @@ const core = createCore({
 
 const app = new Hono();
 app.all("/restact/*", restact(core));
-serve({ fetch: app.fetch, port: 8787 });
+serve({ fetch: app.fetch, port: 8787, hostname: "127.0.0.1" });
 
 const token = await new SignJWT()
   .setProtectedHeader({ alg: "HS256" })
@@ -28,4 +28,4 @@ const token = await new SignJWT()
   .setSubject("dev-user")
   .setExpirationTime("1h")
   .sign(key);
-console.log(`listening on http://localhost:8787/restact\nTOKEN=${token}`);
+console.log(`listening on http://127.0.0.1:8787/restact\nTOKEN=${token}`);

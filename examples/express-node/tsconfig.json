@@ -6,7 +6,6 @@
     "paths": {
       "@restact/core": ["../../packages/core/src/index.ts"],
       "@restact/core/bearer": ["../../packages/core/src/bearer.ts"],
-      "@restact/hono": ["../../packages/hono/src/index.ts"],
       "@restact/express": ["../../packages/express/src/index.ts"],
       "@restact/runner/node": ["../../packages/runner/src/node/index.ts"]
     }

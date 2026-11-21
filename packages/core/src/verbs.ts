@@ -328,15 +328,26 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
   }
   const raw = q.get("request_headers");
   const names = new Set<string>();
-  for (const n of raw ? raw.split(",") : []) {
+  const written = raw ? raw.split(",") : [];
+  // The count comes first, over the names as written, so a long list is never reported as a ceiling miss.
+  if (written.length > MAX_HTTP_LIST) {
+    return bad("request_headers", `request_headers names more than ${MAX_HTTP_LIST} header fields`);
+  }
+  for (const n of written) {
+    if (!isToken(n)) {
+      return bad(
+        "request_headers",
+        "request_headers must be a comma-separated list of header field names",
+      );
+    }
     // One wording for the fixed deny and for a name outside the ceiling, so a refusal never says which is which.
-    if (!isToken(n) || !ctx.http.ceiling.includes(n.toLowerCase())) {
-      return bad("request_headers", "not in this server's request-header allowlist");
+    if (!ctx.http.ceiling.includes(n.toLowerCase())) {
+      return bad(
+        "request_headers",
+        `request_headers: '${n}' is not in this server's request-header allowlist`,
+      );
     }
     names.add(n.toLowerCase());
-  }
-  if (names.size > MAX_HTTP_LIST) {
-    return bad("request_headers", `parameter request_headers is over ${MAX_HTTP_LIST} names`);
   }
   if (produces && SERVER_TYPES.includes(essence(produces))) {
     return bad("produces", "parameter produces is a type only the server sends");

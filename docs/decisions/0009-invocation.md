@@ -308,9 +308,8 @@ Rulings (Nathan, 2026-11-11):
   (#17; ADR 0008).
 - N2: a function's input sent as `GET` content is refused `400` naming `?input=`, the form l.689-691 requires
   (content is a MAY, l.691). restactd is asked to move `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and
-  `CORE/RES-05` to `?input=` (stackumi/restactd#1429, closed 2026-11-12). At nightly-20261120 all but `CORE/RES-05`
-  pass; that one waits on the `201` for a replacing deploy (ADR 0008). The answer is the same on every runtime,
-  which the seam change above could not give.
+  `CORE/RES-05` to `?input=` (stackumi/restactd#1429, closed 2026-11-12). All four pass at nightly-20261121
+  (ADR 0008). The answer is the same on every runtime, which the seam change above could not give.
 
 Revisit when restactd#1239 or a per-call heap cap is re-pinned, the conformance checks send `?input=`, or #27 adds
 `application/wasm`.

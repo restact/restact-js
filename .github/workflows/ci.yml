@@ -20,9 +20,9 @@ permissions:
 env:
   # The restactd nightly prerelease the conformance binary comes from, its asset and the asset's sha256 (from the
   # release's checksums.txt). A bump changes all three and the expected-red list in the same PR (ADR 0008).
-  RESTACT_CONFORMANCE_TAG: nightly-20261120
-  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261120-x86_64-unknown-linux-gnu.tar.gz
-  RESTACT_CONFORMANCE_SHA256: f042a2c0537d869c3571a3698908e5d6d69f83b33ce55a9616bb4912e2d94f77
+  RESTACT_CONFORMANCE_TAG: nightly-20261121
+  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261121-x86_64-unknown-linux-gnu.tar.gz
+  RESTACT_CONFORMANCE_SHA256: 8807a6be9c5324fbd5159f2c258086c9779b6920e17aae4edc0f33d16e541bf2
 
 # No cache of any kind, enforced by GitHub rather than by each step's settings: a later run must never read a
 # cache a pull request could have written.

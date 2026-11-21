@@ -1,7 +1,7 @@
 # 0017. MCP facet
 
 Status: Accepted, 2026-11-19 (Nathan), for #107. Rulings M1 to M6 (Nathan, 2026-11-19).
-Conformance: the pinned restact-conformance (nightly-20261120) has MCP checks, `OPT/HTTPV-MCP-RESPONSE` and
+Conformance: the pinned restact-conformance (nightly-20261121) has MCP checks, `OPT/HTTPV-MCP-RESPONSE` and
 `OPT/HTTPV-MCP-BINARY`, in its HTTPV group, which runs only when the server advertises `verb-http-handler`. The Hono
 conformance harness sets `mcp: true` and requires the `mcp-facet` feature token, but runs `--profile core`, which
 excludes the HTTPV group (it belongs to the HTTP Verbs document), so none of those checks runs; restact-js#191

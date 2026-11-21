@@ -15,7 +15,8 @@ rulings keep their words and are marked. See "Amendment, 2026-11-15" before the 
 The HTTP Verbs extension lets a verb deployed with `http=true` read the request header fields it declared and set its
 own status, four response header fields and a content type, under fixed rules (`verb-http-handler`). A second token,
 `webhook-verification`, has the server check a webhook signature before the verb runs. Neither token is implemented by
-restactd yet, so restact-js would implement them first, and the conformance job (#33) has no checks for them.
+restactd yet, so restact-js would implement them first, and the conformance job (#33) runs none of the pinned
+binary's checks for them, since it uses `--profile core` (#191).
 
 References: "H§x" is a section of `draft-byrd-restact-http-verbs-00.md`, "§x" one of
 `draft-byrd-restact-protocol-00.md` and "C§x" one of `draft-byrd-restact-connectors-00.md`, all by section anchor at

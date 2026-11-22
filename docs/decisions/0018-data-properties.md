@@ -393,8 +393,8 @@ on every runtime.
   client retries.
 - The object contract suite and ADR 0016's key-length figures change by one case and 8 bytes.
 - The conformance checks `OPT/DATAPROP-*` and `OPT/PUTNULL-FINAL` declare through `props`, so they cannot run here;
-  they are outside `--profile core`. `OPT/PUTNULL-01` to `-05` can. `OPT/DATAPLANE-04` is in the Core document, so it
-  runs and fails on the `props` declaration route; it is listed until stackumi/restactd#1767.
+  they are outside `--profile core`. `OPT/PUTNULL-01` to `-05` can. `OPT/DATAPLANE-04` is in the Core document and
+  skips at nightly-20261122 (stackumi/restactd#1767).
 - Follow-up issues: #185 (object-binding modes and the root-scope gate) and #186 (multi-tenant verb authors and
   `props`), both post-release (Q1); the spec questions below, each filed in
   stackumi/restact once ruled.

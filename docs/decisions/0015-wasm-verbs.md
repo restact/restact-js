@@ -488,11 +488,8 @@ does. It is not part of this record.
   else `400` naming `http`, H16), at a `POST` and at a `PUT …:verb/code` over a verb without the declaration.
 - A mode `0x03` RUN costs a mode `0x01` RUN plus two linked interfaces and a host crossing per call of them
   (restactd "Calibration"). Nothing here was measured for it.
-- restactd's conformance fixture `http_probe.wasm` imports `event` and `object.set-bytes-at`, which restact-js does
-  not implement, so §capabilities has the core refuse it `403` at step 4. Every `OPT/HTTPV-*` check that deploys it
-  stays red for that reason until the fixture or restact-js changes; restact-js's own tests carry the evidence for
-  this record. A narrower HTTP probe is tracked in
-  [stackumi/restactd#1759](https://github.com/stackumi/restactd/issues/1759).
+- restactd's conformance fixture `http_probe.wasm` deploys on this core at `nightly-20261122` (stackumi/restactd#1759),
+  so the `OPT/HTTPV-*` checks run against it.
 - A component that declares a method restact-js does not implement (an object byte method, `query`, `set-subject`)
   is refused `403` at deploy (H15), including one built by hand that declares a method it never calls.
 - In a composed tree each wasm frame runs on its own record's fuel, so a tree can spend more than its root's fuel;
@@ -561,8 +558,5 @@ For #174 (Nathan, 2026-11-20):
 - In-process composition is advertised (ADR 0007): a synchronous child would need a `sync` ArtifactStore and an
   `invokeSync` for wasm.
 - A Dynamic Workers driver exists: VALIDATE and RUN move out of the request's isolate.
-- restactd's `http_probe.wasm` imports only what this core implements (a narrower probe is
-  [stackumi/restactd#1759](https://github.com/stackumi/restactd/issues/1759)), or restact-js implements `event` and
-  `object-binary-write`: the `OPT/HTTPV-*` checks then run against sections 3 and 4.
 - restact-js meters script frames in a unit it can charge to one fuel pool: H18's ledger would then let the pool
   advertise `maxComputeUnits` (H19).

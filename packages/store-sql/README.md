@@ -124,7 +124,8 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   what the `createCore` warning is about.
 - Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
   `consistency: "conditional"`.
-- D1 documents a 2,000,000-byte limit on a value or row. It bounds an object's data and a verb's code. Artifacts are
+- D1 documents a 2,000,000-byte limit on a value or row. A record's fields share one row (an object's data and its
+  policy; a verb's code, policy and declarations), so the limit bounds their sum, not each field alone. Artifacts are
   stored in 1 MiB chunks, which fit.
 - Artifacts cost one query per MiB to write and one per MiB to read. D1 limits a Worker invocation to 50 queries on the
   free plan and 1,000 on the paid plan, so a large artifact uses a large share of that. The first call on a store

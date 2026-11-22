@@ -51,8 +51,8 @@ export const REQUIRED_FEATURES: string[] = [
 export const HTTPV_ONLY: string[] = ["OPT/HTTPV-"];
 
 export const HTTPV_EXPECTED: Expected[] = [
-  // The draft requires a plain set-at/remove-at to another path to commit when the HTTP verb's frame ends 2xx; this
-  // core's frame refuses it, so the write never lands (#225, a maintainer decision).
+  // A status below 400 commits the frame's writes (draft §The commit predicate). This core's HTTP frame refuses a
+  // set-at or remove-at to another path, so the check's write to another path never lands (#225, a maintainer decision).
   { id: "OPT/HTTPV-COMMIT", outcome: "FAIL", issue: "stackumi/restact-js#225" },
 ];
 

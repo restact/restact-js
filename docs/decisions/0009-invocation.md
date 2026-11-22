@@ -309,7 +309,7 @@ Rulings (Nathan, 2026-11-11):
   into a `507`.
 - N2: a function's input sent as `GET` content is refused `400` naming `?input=`, the form l.689-691 requires
   (content is a MAY, l.691). restactd is asked to move `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and
-  `CORE/RES-05` to `?input=` (stackumi/restactd#1429, closed 2026-11-12). All four pass at nightly-20261121
+  `CORE/RES-05` to `?input=` (stackumi/restactd#1429, closed 2026-11-12). All four pass at the pin
   (ADR 0008). The answer is the same on every runtime, which the seam change above could not give.
 
 Revisit when restactd#1428 or restactd#1239 is re-pinned.

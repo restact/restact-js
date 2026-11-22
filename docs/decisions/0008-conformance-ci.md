@@ -4,7 +4,7 @@ Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the h
 asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtures in local mode (#27), and
 2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the
 pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second pass over the HTTP Verbs and MCP checks
-(#191).
+(#191), and 2026-11-22 for the nightly-20261122 pin (#231).
 
 ## Context
 
@@ -170,15 +170,26 @@ created with `httpVerbs: {}`, so it advertises `verb-http-handler`, and the bina
 (`http_probe.wasm` from the asset) and the first pass's required features plus `verb-http-handler`. The pass has its own
 data in `expected.ts` (`HTTPV_EXPECTED`, `HTTPV_PASSES`, `HTTPV_SKIPS`) and its own pinned run,
 `pinned-run-http-verbs.txt`, judged by the same rules. Both passes always run and the exit is the worse of the two. At
-the pin the second run is 1 PASS, 20 FAIL and 1 SKIP. Nineteen FAIL entries are the checks that deploy restactd's
+nightly-20261121 the second run is 1 PASS, 20 FAIL and 1 SKIP. Nineteen FAIL entries are the checks that deploy restactd's
 probe, which imports `rest-act:plugin/event` and `object.set-bytes-at`, so the core refuses it `403`
 `disallowed-import` (stackumi/restactd#1759); `OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS` wants `201` for a replacing deploy
 (stackumi/restactd#1772). The SKIP is `OPT/HTTPV-ABSENT`, which runs only against a server without the token. A pin bump
 re-checks both lists. Tests: the second pass's judge, its environment and `main.ts`'s two runs.
 
+Amendment line, 2026-11-22 (#231): the asset job pins release `nightly-20261122` (built from
+`d273ef68094eee911cb803278d8bda4537af56eb`), asset
+`restact-conformance-v0.0.0-nightly.20261122-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`6f16f8f9722dcbc2d2436104719e6976d6989d1a30ddebeaefb53f8045eb54bb`. The first pass is 89 PASS, 1 FAIL, 2 WARN and
+68 SKIP, 160 lines; `EXPECTED_PASSES` is 89 and `EXPECTED_SKIPS` is 68. Stackumi/restactd#1767 is in the pin:
+`COMPOSE/EDGE-KIND` and `OPT/HOOKNAME-01` pass and `OPT/DATAPLANE-04` skips. The second pass is 20 PASS, 1 FAIL, 0 WARN
+and 1 SKIP, 22 lines; `HTTPV_PASSES` is 20 and `HTTPV_SKIPS` is 1. Restactd#1759 is in the pin, so the probe deploys
+and its checks run, `OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS` passes through restactd#1772, and `OPT/HTTPV-REQUEST-ACCESS` passes
+through restactd#1780. The one red of the second pass is `OPT/HTTPV-COMMIT`, listed against #225: an HTTP verb's frame
+refuses a plain `set-at` or `remove-at` to another path, and the draft's commit predicate (a status below `400`) commits the frame's writes.
+
 ### The stopgap binary
 
-- The local mode runs the debug binary of a restactd checkout at `b21caaefd0957730cec1018e0049b95a7c750e38`, the
+- The local mode runs the debug binary of a restactd checkout at `d273ef68094eee911cb803278d8bda4537af56eb`, the
   commit the pinned nightly asset was built from. At that commit the binary sends a function's input in `?input=`,
   where older commits sent it as `GET` content, which the core refuses as §taxonomy allows, and it expects `504` for
   a verb's timeout (restactd#1149). The checkout's commit moves with the asset pin: a bump of
@@ -268,10 +279,10 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (87 at the pin). Fewer means a passing
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (89 at the pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
-   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (67 at the pin). A check that starts or
+   - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (68 at the pin). A check that starts or
      stops being skipped, such as a feature newly advertised or a fixture gone, moves the count, so it moves with the
      list in the same PR;
    - a SKIP's reason names a `RESTACT_FIX_` or `RESTACT_TOKEN_` variable, which means the harness is broken, not
@@ -279,14 +290,12 @@ The run, in order:
 
 WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting is a regression too.
 
-### Expected reds as of 2026-11-21
+### Expected reds as of 2026-11-22
 
-The list is the reds of the run against nightly-20261121 with the asset's fixtures: 6 entries, 4 FAIL and 2 WARN.
-Each entry in `expected.ts` names the issue that clears it. Each entry below is FAIL unless it says WARN.
+The first pass's list is the reds of the run against nightly-20261122 with the asset's fixtures: 3 entries, 1 FAIL and
+2 WARN. The second pass's list is 1 entry, a FAIL. Each entry in `expected.ts` names the issue that clears it. Each
+entry below is FAIL unless it says WARN.
 
-- Until stackumi/restactd#1767 is in a nightly: `COMPOSE/EDGE-KIND` and `OPT/HOOKNAME-01` want `201` for a
-  replacing deploy, which the draft names no status for. `OPT/DATAPLANE-04` declares through `PUT :verb/props`,
-  which the draft leaves server-defined; the core takes declarations from its configuration.
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
   (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
@@ -294,6 +303,8 @@ Each entry in `expected.ts` names the issue that clears it. Each entry below is 
 - WARN, a `SHOULD`: `CORE/LIM-05`, since the probe deploys `mem_mb=16` and the core refuses `mem_mb` below 24 with
   `501` (ADR 0009 N1). The core honours a lower `mem_mb` once restactd#1428 (the per-call heap cap) is in the runner pin (#17 tracks the
   re-pin); restactd#1239 only turns the later heap exhaustion into a `507`.
+- Second pass, until #225 is decided: `OPT/HTTPV-COMMIT`. An HTTP verb's frame refuses a plain `set-at` or `remove-at`
+  to another path, and the draft's commit predicate (a status below `400`) commits the frame's writes.
 
 The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-01`, `OPT/VERB-DESCRIPTION`,
 `AUTHZ/OWNER-01`, `AUTHZ/REDEPLOY-NONGRANTEE-403`, `AUTHZ/OWNER-CLIENT-SUBJECT`, `AUTHZ/ANON-401` and
@@ -305,7 +316,7 @@ Checks the core failed at the first pins that ADR 0008 did not list.
 
 Checks that assert behaviour the core draft leaves optional, filed as stackumi/restactd#1446 with an item per
 check (the first three items are fixed in the pin: their checks skip behind the tokens the core does not advertise, and
-`OPT/POL-02` passes; `OPT/DATAPLANE-04` is on the list above):
+`OPT/POL-02` passes; `OPT/DATAPLANE-04` skips at the pin):
 
 - `OPT/CODE-01`, `OPT/COND-01` and `OPT/COND-02` want an `ETag` on `GET :verb/code`, `304` for its
   `If-None-Match` and `412` for an `If-Match` on `PUT …/code`, gated on `code-management` and
@@ -328,10 +339,10 @@ A MUST the core misses, filed as #58:
   Fixed by #58, which leaves the `ETag` off that answer.
 
 A core bug, filed as #204: `DISCOVERY/VARY` failed because the discovery `401` carried no `Vary: Authorization`.
-It was not suite strictness, and #209 fixed it; the check passes at nightly-20261121.
+It was not suite strictness, and #209 fixed it; the check passes at the pin.
 
 Where the draft is silent and restactd's check is stricter (`OPT/HOOKNAME-01`, `COMPOSE/EDGE-KIND` and
-`OPT/DATAPLANE-04`), the core keeps its answer and the checks wait on restactd rather than the core copying the reference host (Nathan,
+`OPT/DATAPLANE-04`), the core keeps its answer, and restactd#1767 relaxed the checks: the first two pass and `OPT/DATAPLANE-04` skips (Nathan,
 2026-11-12).
 
 ### The CI job
@@ -398,7 +409,6 @@ Revisit when, besides the list above:
 
 - stackumi/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
   job to the nightly asset on 2026-11-12.
-- stackumi/restactd#1767 is in a nightly: bump the pin and drop its entries.
 - The harness parses `--format json`, which the pinned binary prints, instead of the table.
 - `CORE/LIM-02` and `CORE/LIM-05` leave the WARN list when #17 closes.
 - The pinned nightly is deleted 90 days after its release: bump it before then.

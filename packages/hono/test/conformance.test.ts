@@ -119,12 +119,12 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(by.get("CORE/LIM-05")?.outcome, "WARN");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 87, failed: 4, warned: 2, skipped: 67 });
+    assert.deepEqual(p.summary, { passed: 89, failed: 1, warned: 2, skipped: 68 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
-  test("1: the 6 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
+  test("1: the 3 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
     assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
   });
 
@@ -182,7 +182,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /86 checks passed, expected 87/,
+      /88 checks passed, expected 89/,
     );
   });
 
@@ -202,7 +202,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /66 checks skipped, expected 67/,
+      /67 checks skipped, expected 68/,
     );
   });
 
@@ -307,11 +307,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: expected.ts holds the 6 entries, 4 FAIL and 2 WARN, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 6);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 4);
+  test("8: expected.ts holds the 3 entries, 1 FAIL and 2 WARN, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 3);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 1);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 6);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 3);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
     }
@@ -337,8 +337,8 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     assert.equal(by.get("OPT/HTTPV-DISCOVERY-SERVICE"), "PASS");
     assert.equal(by.get("OPT/HTTPV-ABSENT"), "SKIP");
     // The MCP facet's checks are inside the prefix.
-    assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "FAIL");
-    assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "FAIL");
+    assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "PASS");
+    assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "PASS");
   });
 
   test("the second list is exactly the pinned second run's FAIL lines, with its own counts", () => {
@@ -346,7 +346,7 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
       judge(parseOutput(pinnedHttp), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
       [],
     );
-    assert.equal(HTTPV_PASSES, 1);
+    assert.equal(HTTPV_PASSES, 20);
     assert.equal(HTTPV_SKIPS, 1);
   });
 
@@ -356,23 +356,26 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
   });
 
   test("an unexpected pass of a listed check is a problem, and the counts move with it", () => {
-    const passed = pinnedHttp.replace(/FAIL (OPT\/HTTPV-CACHING) /, "PASS $1 ");
+    const passed = pinnedHttp.replace(/FAIL (OPT\/HTTPV-COMMIT) /, "PASS $1 ");
     const out = judge(parseOutput(passed), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).join(
       "\n",
     );
-    assert.match(out, /OPT\/HTTPV-CACHING is expected FAIL but came out PASS/);
-    assert.match(out, /2 checks passed, expected 1/);
+    assert.match(out, /OPT\/HTTPV-COMMIT is expected FAIL but came out PASS/);
+    assert.match(out, /21 checks passed, expected 20/);
   });
 
   test("every entry names the check's prefix and an issue, once", () => {
-    assert.equal(HTTPV_EXPECTED.length, 20);
-    assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, 20);
+    assert.equal(HTTPV_EXPECTED.length, 1);
+    assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, 1);
     for (const e of HTTPV_EXPECTED) {
       assert.ok(e.id.startsWith("OPT/HTTPV-"), e.id);
       assert.match(e.issue, /^[\w.-]+\/[\w.-]+#\d+$/, e.id);
     }
-    // The probe-deploying checks cite the narrower probe issue.
-    assert.equal(HTTPV_EXPECTED.filter((e) => e.issue === "stackumi/restactd#1759").length, 19);
+    // The one expected red cites this repository's issue.
+    assert.deepEqual(
+      HTTPV_EXPECTED.map((e) => [e.id, e.issue]),
+      [["OPT/HTTPV-COMMIT", "stackumi/restact-js#225"]],
+    );
     assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-"]);
   });
 
@@ -765,14 +768,14 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   test("13b: main.ts exits non-zero when only the second pass is off, and still runs both", () => {
-    const off = pinnedHttp.replace(/FAIL (OPT\/HTTPV-CACHING) /, "PASS $1 ");
+    const off = pinnedHttp.replace(/FAIL (OPT\/HTTPV-COMMIT) /, "PASS $1 ");
     const file = join(fakeCheckout(false), "off.txt");
     writeFileSync(file, off);
     const r = runMain(bothPasses(pinnedFile, file));
     assert.notEqual(r.status, 0);
     assert.match(r.stdout, /conformance: core: as expected/);
     assert.match(r.stdout, /conformance: http-verbs: \d+ problem/);
-    assert.match(r.stderr, /OPT\/HTTPV-CACHING/);
+    assert.match(r.stderr, /OPT\/HTTPV-COMMIT/);
   });
 
   test("13c: main.ts exits non-zero when only the first pass is off", () => {

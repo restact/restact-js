@@ -127,21 +127,21 @@ RESTACT_CONFORMANCE_FIXTURES=/abs/dir/share/restact-conformance/fixtures \
 pnpm conformance
 ```
 
-Local mode, on any OS, runs a restactd checkout's debug binary built at `b21caaefd0957730cec1018e0049b95a7c750e38`, the
+Local mode, on any OS, runs a restactd checkout's debug binary built at `d273ef68094eee911cb803278d8bda4537af56eb`, the
 commit the pinned nightly was built from (a pin bump moves it with the tag), against the real fixtures of the same
 asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it; the binary inside is
 Linux x86_64 and only its fixtures are used:
 
 ```sh
-RESTACT_CONFORMANCE_TAG=nightly-20261121
-RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261121-x86_64-unknown-linux-gnu.tar.gz
-RESTACT_CONFORMANCE_SHA256=8807a6be9c5324fbd5159f2c258086c9779b6920e17aae4edc0f33d16e541bf2
+RESTACT_CONFORMANCE_TAG=nightly-20261122
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261122-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=6f16f8f9722dcbc2d2436104719e6976d6989d1a30ddebeaefb53f8045eb54bb
 fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
   && mkdir asset \
   && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)
-(cd /abs/path/to/restactd && git checkout b21caaefd0957730cec1018e0049b95a7c750e38 \
+(cd /abs/path/to/restactd && git checkout d273ef68094eee911cb803278d8bda4537af56eb \
   && cargo build --locked -p restact-conformance)
 # From the repository root:
 RESTACTD_DIR=/abs/path/to/restactd \

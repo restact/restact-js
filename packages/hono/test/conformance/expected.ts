@@ -1,4 +1,4 @@
-// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261121 (ADR 0008,
+// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261122 (ADR 0008,
 // "Expected reds"), and the features the core advertises, which the binary must find or fail. A bump of
 // RESTACT_CONFORMANCE_TAG in ci.yml re-checks both.
 export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
@@ -7,11 +7,6 @@ const fail = (issue: string, ...ids: string[]): Expected[] =>
   ids.map((id) => ({ id, outcome: "FAIL", issue }));
 
 export const EXPECTED: Expected[] = [
-  // Wants 201 for a replacing deploy, which the draft names no status for.
-  ...fail("stackumi/restactd#1767", "COMPOSE/EDGE-KIND", "OPT/HOOKNAME-01"),
-  // Declares through `PUT :verb/props`, which the draft leaves server-defined; the core takes declarations from its
-  // configuration.
-  ...fail("stackumi/restactd#1767", "OPT/DATAPLANE-04"),
   // The JavaScript runner reports heap exhaustion as 422 `script-error`, not the 507 `memory-limit` the check wants.
   ...fail("#17", "CORE/LIM-01"),
   // WARN, a SHOULD the core meets a different way.
@@ -23,11 +18,11 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 87;
+export const EXPECTED_PASSES = 89;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR.
-export const EXPECTED_SKIPS = 67;
+export const EXPECTED_SKIPS = 68;
 
 export const REQUIRED_FEATURES: string[] = [
   "atomic-conditional",
@@ -55,38 +50,14 @@ export const REQUIRED_FEATURES: string[] = [
 // of the same document use `OPT/WEBHOOK-` and are not part of it. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = ["OPT/HTTPV-"];
 
-// restactd's http_probe.wasm imports `rest-act:plugin/event` and `object.set-bytes-at`, which this core implements
-// neither of, so a check that deploys it is refused 403 `disallowed-import`; no change to this core turns one green.
-const probe = (...ids: string[]) => fail("stackumi/restactd#1759", ...ids);
-
 export const HTTPV_EXPECTED: Expected[] = [
-  ...probe(
-    "OPT/HTTPV-DEPLOY-PARAMS",
-    "OPT/HTTPV-GUEST-DECL",
-    "OPT/HTTPV-SETTER-STICKY",
-    "OPT/HTTPV-STATUS-BASELINE",
-    "OPT/HTTPV-STATUS-REFUSED",
-    "OPT/HTTPV-HEADERS",
-    "OPT/HTTPV-LOCATION",
-    "OPT/HTTPV-LOCATION-GRANT",
-    "OPT/HTTPV-CONTENT-TYPE",
-    "OPT/HTTPV-CACHING",
-    "OPT/HTTPV-COMMIT",
-    "OPT/HTTPV-IDEMPOTENCY",
-    "OPT/HTTPV-COMPOSE",
-    "OPT/HTTPV-ASYNC",
-    "OPT/HTTPV-REQUEST-ACCESS",
-    "OPT/HTTPV-REQUEST-FRAMES",
-    "OPT/HTTPV-DISCOVERY-VERB",
-    "OPT/HTTPV-MCP-RESPONSE",
-    "OPT/HTTPV-MCP-BINARY",
-  ),
-  // Wants 201 for each replacing deploy of the script verb, which the draft names no status for.
-  ...fail("stackumi/restactd#1772", "OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS"),
+  // A status below 400 commits the frame's writes (draft §The commit predicate). This core's HTTP frame refuses a
+  // set-at or remove-at to another path, so the check's write to another path never lands (#225, a maintainer decision).
+  { id: "OPT/HTTPV-COMMIT", outcome: "FAIL", issue: "stackumi/restact-js#225" },
 ];
 
-// PASS lines of the second pass: OPT/HTTPV-DISCOVERY-SERVICE.
-export const HTTPV_PASSES = 1;
+// PASS lines of the second pass: every `OPT/HTTPV-` check but OPT/HTTPV-COMMIT and OPT/HTTPV-ABSENT.
+export const HTTPV_PASSES = 20;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`.
 export const HTTPV_SKIPS = 1;

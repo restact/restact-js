@@ -259,7 +259,7 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
   Node, and a workerd isolate holds 128 MB. While a verb grows, the runner instance holds just under four times the
   inner cap, and growth by `memory.size + 1` is the worst case (restactd "Memory"). At 16 MiB that is about 64 MiB
   of inner memory; with the runner's own use, three copies of the artifact and a 12 MiB input held twice it is about
-  110 MiB by estimate, under the isolate's 122.1 MiB. At 32 MiB the inner memory alone passes 127 MiB. A verb that
+  132 MiB by estimate, over the isolate's 122.1 MiB (#195). At 32 MiB the inner memory alone passes 127 MiB. A verb that
   asks for more, the 32 MiB default included, runs at 16 MiB in process.
 - Fuel (§limits, §deployment). `fuel` is accepted for a component as any positive integer, clamped to
   100,000,000,000 (restactd's `RESTACT_MAX_VERB_FUEL`, the header's maximum), and stored as

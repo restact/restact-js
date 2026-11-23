@@ -325,51 +325,57 @@ describe("an HTTP verb's writes to other paths are held and commit below 400 (#2
       assert.equal(await members(r, "/h/p64"), undefined);
     });
 
-    it("the names and values of all held foreign paths share one budget of maxObjectBytes", async () => {
-      const r = await rigged({ maxObjectBytes: 200 });
-      const big = "x".repeat(120);
+    it("the names and values of all held foreign paths share one budget of maxObjectBytes, each entry counting 32 more", async () => {
+      // Two entries of 1 + 60 + 32 bytes fill 186 exactly; a third, even empty, does not fit.
+      const r = await rigged({ maxObjectBytes: 186 });
+      const v = "x".repeat(60);
       let seen: unknown[] = [];
       r.use(async (o, c) => {
         seen = [
-          await refusal(() => o.setAt?.("h/a", "v", text(big))),
-          await refusal(() => o.setAt?.("h/b", "v", text(big))),
+          await refusal(() => o.setAt?.("h/a", "v", text(v))),
+          await refusal(() => o.setAt?.("h/b", "v", text(v))),
+          await refusal(() => o.setAt?.("h/c", "v", text(""))),
         ];
         res(c).setStatus(201);
         return "made";
       });
       assert.equal((await post(r)).status, 201);
-      assert.deepEqual(seen.map(code), ["ok", "object-too-large"]);
-      assert.deepEqual(await members(r, "/h/a"), { v: big });
-      assert.equal(await members(r, "/h/b"), undefined);
+      assert.deepEqual(seen.map(code), ["ok", "ok", "object-too-large"]);
+      assert.deepEqual(await members(r, "/h/a"), { v });
+      assert.deepEqual(await members(r, "/h/b"), { v });
+      assert.equal(await members(r, "/h/c"), undefined);
     });
 
-    it("removals on a foreign path count by their names", async () => {
-      const r = await rigged({ maxObjectBytes: 64 });
+    it("removals on a foreign path count by their names, each entry counting 32 more", async () => {
+      // Two entries of 40 + 32 bytes fill 144 exactly.
+      const r = await rigged({ maxObjectBytes: 144 });
       await seed(r.inner, "/x/y", { members: OTHER });
       let seen: unknown[] = [];
       r.use(async (o) => {
         seen = [
           await refusal(() => o.removeAt?.("x/y", "n".repeat(40))),
           await refusal(() => o.removeAt?.("x/y", "m".repeat(40))),
+          await refusal(() => o.removeAt?.("x/y", "k")),
         ];
         return "x";
       });
       await post(r);
-      assert.deepEqual(seen.map(code), ["ok", "object-too-large"]);
+      assert.deepEqual(seen.map(code), ["ok", "ok", "object-too-large"]);
     });
 
     it("removals on the bound path count by their names against the same cap", async () => {
-      const r = await rigged({ maxObjectBytes: 64 });
+      const r = await rigged({ maxObjectBytes: 144 });
       let seen: unknown[] = [];
       r.use(async (o) => {
         seen = [
           await refusal(() => o.remove?.("n".repeat(40))),
           await refusal(() => o.remove?.("m".repeat(40))),
+          await refusal(() => o.remove?.("k")),
         ];
         return "x";
       });
       await post(r);
-      assert.deepEqual(seen.map(code), ["ok", "object-too-large"]);
+      assert.deepEqual(seen.map(code), ["ok", "ok", "object-too-large"]);
     });
   });
 
@@ -409,7 +415,7 @@ describe("an HTTP verb's writes to other paths are held and commit below 400 (#2
           ...i,
           putObject: async (p, next, v) => {
             const ok = (await i.putObject?.(p, next, v)) ?? false;
-            if (p === "/x/y") await new Promise((res) => setTimeout(res, 500));
+            if (p === "/x/y") await new Promise((res) => setTimeout(res, 1000));
             return ok;
           },
         }),

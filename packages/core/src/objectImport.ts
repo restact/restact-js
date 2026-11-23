@@ -40,6 +40,8 @@ const NEVER = Symbol("never") as unknown as Json;
 // A removal in the buffer or in `add`: it wins over an earlier set and is dropped when the members are built.
 const REMOVED: unique symbol = Symbol("removed");
 type Held = Json | typeof REMOVED;
+// Bytes each held entry counts beyond its name and value, so a million tiny names cost what they cost the heap.
+const ENTRY_OVERHEAD = 32;
 // Other paths one HTTP frame may hold writes for.
 const MAX_HELD_PATHS = 64;
 const hasSets = (b: ReadonlyMap<string, Held>) => [...b.values()].some((v) => v !== REMOVED);
@@ -150,6 +152,7 @@ export function objectImport(
   let boundBytes = 0;
   const enc = new TextEncoder();
   const entryBytes = (k: string, v: Held) =>
+    ENTRY_OVERHEAD +
     enc.encode(k).length +
     (v === REMOVED ? 0 : enc.encode(typeof v === "string" ? v : JSON.stringify(v)).length);
   const bufOf = (at: string): ReadonlyMap<string, Held> =>
@@ -325,7 +328,13 @@ export function objectImport(
           let target = at === bound ? buffer : held.get(at);
           let delta = 0;
           for (const [k, v] of add) {
-            delta += entryBytes(k, v) - (target?.has(k) ? entryBytes(k, target.get(k) as Held) : 0);
+            // The bound path's sets are already bounded by the size of the object they build; only its removals,
+            // which build nothing, are counted.
+            const counted = (x: Held) => at !== bound || x === REMOVED;
+            const old = target?.get(k);
+            delta +=
+              (counted(v) ? entryBytes(k, v) : 0) -
+              (old !== undefined && counted(old) ? entryBytes(k, old) : 0);
           }
           if ((at === bound ? boundBytes : heldBytes) + delta > ctx.maxBytes) {
             throw refuse("object-too-large");

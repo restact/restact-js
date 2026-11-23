@@ -204,12 +204,12 @@ the `compose` import records its own (ADR 0010 section 5), since a refused capab
 | `forbidden`               | 403    | the grant, a path or name, a reader without `write`                                          |
 | `forbidden-side-effect`   | 403    | a write in a function's frame                                                                |
 | `unsupported-consistency` | 501    | a `setAtIf` in an HTTP verb's frame                                                          |
-| `unsupported-feature`     | 501    | a write in an HTTP verb's frame to a path other than its bound path, or to a read-only store |
+| `unsupported-feature`     | 501    | a path that does not parse in an HTTP verb's frame, or a read-only store                     |
 | `unauthorized`            | 401    | an anonymous write on a server with authentication configured                                |
 | `not-found`               | 404    | the free-path answer where that call succeeds; nothing to remove                             |
 | `invalid-input`           | 422    | a malformed value or `expected`                                                              |
 | `precondition-failed`     | 412    | a `setAtIf` mismatch; any `setAtIf` by a writer who may not read                             |
-| `object-too-large`        | 413    | the members after the write over `maxObjectBytes`                                            |
+| `object-too-large`        | 413    | the members after the write over `maxObjectBytes`; an HTTP frame's held writes over a bound  |
 | `conflict`                | 409    | a third lost race                                                                            |
 | `unavailable`             | 503    | a store failure or an unparseable stored policy                                              |
 
@@ -320,12 +320,12 @@ Nathan, 2026-11-19, replaces ruling Q2 (restact-js #130):
 - A function HTTP verb still writes nothing (`forbidden-side-effect`, step 2), and an HTTP verb still composes
   functions only.
 - Holding writes to other objects until the status, as restactd does, needs a multi-object store transaction. That is
-  out of scope here.
+  out of scope here. Replaced by the amendment of 2026-11-23.
 
 ## Amendment, 2026-11-23
 
-Nathan, 2026-11-23, replaces the third and fourth bullets of the amendment of 2026-11-19 for a valid path (restact-js
-#225, ruling on #230):
+Nathan ruled on 2026-11-22 (restact-js #230), and the change is recorded on 2026-11-23 for #225. It replaces the third
+and sixth bullets of the amendment of 2026-11-19 for a valid path:
 
 - In an HTTP verb's frame a `setAt` or `removeAt` of a path other than the bound object is held per path, in the
   frame's buffer for that path, and applied at the commit only when the status is below `400`. At `400` or more, and on
@@ -341,6 +341,11 @@ Nathan, 2026-11-23, replaces the third and fourth bullets of the amendment of 20
 - The commit runs in this order: the shared records, the bound path, then each other path in the order the verb first
   wrote it. Each is one conditional `putObject`, decided again on a fresh read; a lost race is retried as for the bound
   path.
+- A frame holds a bounded amount. The names and values of all its held writes to other paths share one budget of
+  `maxObjectBytes`, a removal counting by its name, over at most 64 paths; the bound path's held writes, removals
+  included, have a budget of `maxObjectBytes` of their own. A call past a limit is `object-too-large` and catchable,
+  and the frame goes on with what it holds. The commit checks the frame's deadline before each path after the first
+  and, past it, stops: the frame answers `504` `timeout`, and the writes already committed stay.
 - Two objects do not commit as one. The core advertises `conditional`, and the core draft asks for all-or-nothing only
   at `atomic-invocation`. A commit that is refused after an earlier one landed (a lost race that ends `conflict`, an
   `acl`, `final` or policy refusal decided again, a store failure) is the frame's answer, as a refused bound commit

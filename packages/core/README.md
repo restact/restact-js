@@ -395,7 +395,11 @@ stored. The size cap `maxObjectBytes` applies to the text a verb sends and to th
 removal is never refused for size. An HTTP verb's writes, to its bound object and to other paths, are held per path
 and commit only when the status is below `400`, the bound path first and then the others in the order written; `get`
 and `getAt` of a path read its held writes. Two objects do not commit as one: if a later commit is refused, the earlier
-ones stay and the caller gets the refusal's status, not the verb's. In an HTTP verb a `setAtIf` is
+ones stay and the caller gets the refusal's status, not the verb's.
+A frame holds a bounded amount: held writes to other paths share a budget of `maxObjectBytes` (names and values, a
+removal counting by its name) over at most 64 paths, and the bound path's held writes have a budget of their own; a call
+past a limit is a catchable `object-too-large`. The commit stops at the frame's deadline with `504`. In an HTTP verb a
+`setAtIf` is
 `unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied
 (`501`); a component that declares them is refused at deploy (H15).
 

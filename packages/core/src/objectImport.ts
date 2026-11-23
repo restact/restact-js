@@ -40,7 +40,7 @@ const NEVER = Symbol("never") as unknown as Json;
 // A removal in the buffer or in `add`: it wins over an earlier set and is dropped when the members are built.
 const REMOVED: unique symbol = Symbol("removed");
 type Held = Json | typeof REMOVED;
-const hasSets = (b: Map<string, Held>) => [...b.values()].some((v) => v !== REMOVED);
+const hasSets = (b: ReadonlyMap<string, Held>) => [...b.values()].some((v) => v !== REMOVED);
 type Opts = {
   hold?: boolean;
   big?: boolean;
@@ -120,6 +120,7 @@ export function objectImport(
   const end = (code: Code) => {
     ended ??= code;
     buffer.clear();
+    held.clear();
     sbuf.clear();
     return refuse(code);
   };
@@ -133,6 +134,11 @@ export function objectImport(
   const path = () => (denied || bound === "" ? undefined : bound);
   // The frame's writes to its own object wait here until the verb returns (section 7).
   const buffer = new Map<string, Held>();
+  // An HTTP frame's writes to other paths wait the same way, one buffer per path, in call order (H§http-commit).
+  const held = new Map<string, Map<string, Held>>();
+  const NONE: ReadonlyMap<string, Held> = new Map();
+  const bufOf = (at: string): ReadonlyMap<string, Held> =>
+    at === bound ? buffer : (held.get(at) ?? NONE);
   // Shared records: the first sight of each (a read or a write) and the writes waiting per record (section 8). The
   // commit holds each to the version first seen, so a moved record is a conflict and no update is lost (Q8).
   const firstSeen = new Map<string, Stored | undefined>();
@@ -170,15 +176,16 @@ export function objectImport(
             return m.has(name) ? wire(m.get(name) as Json) : undefined;
           });
         }
-        // The bound path is read with the frame's buffer applied; a buffered set on a free path makes it exist.
+        // A path is read with the frame's buffer for it applied; a buffered set on a free path makes it exist.
         let seen: Stored | undefined = o;
-        if (at === bound && buffer.size > 0) {
+        const held1 = bufOf(at);
+        if (held1.size > 0) {
           const m = new Map(Object.entries(o?.members ?? {}));
-          for (const [k, v] of buffer) {
+          for (const [k, v] of held1) {
             if (v === REMOVED) m.delete(k);
             else m.set(k, v);
           }
-          const sets = hasSets(buffer);
+          const sets = hasSets(held1);
           seen =
             o || sets
               ? { owner: d.owner, version: "", ...o, members: Object.fromEntries(m) }
@@ -208,7 +215,7 @@ export function objectImport(
     if (aclRefuses) return "forbidden";
     if (cas && cas.expected !== undefined) return "precondition-failed";
     if (big) return "object-too-large";
-    const all = at === bound && !cas ? [...buffer, ...add] : [...add];
+    const all = !cas ? [...bufOf(at), ...add] : [...add];
     const size = new TextEncoder().encode(JSON.stringify(Object.fromEntries(all))).length;
     return size > ctx.maxBytes ? "object-too-large" : "not-found";
   };
@@ -225,6 +232,7 @@ export function objectImport(
     stop();
     const { hold, big, cas, remove } = o;
     const key = `/${at}`;
+    const buf = bufOf(at);
     const again = () => {
       if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
       return go(at, add, o, tries + 1);
@@ -233,7 +241,7 @@ export function objectImport(
       if (acc === FAIL) throw refuse("unavailable");
       // Judged on stored state with the buffer applied, before authority: a free path with buffered sets holds an
       // object. A removal finding none is not-found; the commit, with only removals left, writes nothing.
-      if (!acc && !(at === bound && hasSets(buffer))) {
+      if (!acc && !hasSets(buf)) {
         if (remove) throw refuse("not-found");
         if (add.size === 0) return;
       }
@@ -241,7 +249,7 @@ export function objectImport(
       if (!d) throw refuse("unavailable");
       // The names this call writes; a commit (no `add`) writes the whole buffer, each decided again.
       const gov = ctx.props.at(key);
-      const names = [...add.keys(), ...(at === bound && add.size === 0 ? buffer.keys() : [])];
+      const names = [...add.keys(), ...(add.size === 0 ? buf.keys() : [])];
       const aclRefuses = (who: string | null) =>
         names.some((n) => {
           const g = gov.get(n);
@@ -275,13 +283,13 @@ export function objectImport(
         // not "already set".
         const isSet = (n: string) => {
           if (Object.hasOwn(stored, n)) return true;
-          const b = at === bound && add.size > 0 ? buffer.get(n) : undefined;
+          const b = add.size > 0 ? buf.get(n) : undefined;
           return b !== undefined && b !== REMOVED;
         };
         if (names.some((n) => gov.get(n)?.final && isSet(n))) throw end("property-final");
         if (big) throw refuse("object-too-large");
         const next: Record<string, Json> = { ...stored };
-        for (const [k, v] of at === bound && !cas ? [...buffer, ...add] : add) {
+        for (const [k, v] of !cas ? [...buf, ...add] : add) {
           if (v === REMOVED) {
             delete next[k];
             continue;
@@ -293,14 +301,14 @@ export function objectImport(
             configurable: true,
           });
         }
-        // A removal only shrinks the object; a bound one is checked again at the commit, with its sets.
-        const grows =
-          !remove && (at !== bound || cas || [...buffer, ...add].some(([, v]) => v !== REMOVED));
+        // A removal only shrinks the object; a held one is checked again at the commit, with its sets.
+        const grows = !remove && (cas || [...buf, ...add].some(([, v]) => v !== REMOVED));
         if (grows && new TextEncoder().encode(JSON.stringify(next)).length > ctx.maxBytes) {
           throw refuse("object-too-large");
         }
         if (hold) {
-          for (const [k, v] of add) buffer.set(k, v);
+          const target = at === bound ? buffer : (held.get(at) ?? held.set(at, new Map()).get(at));
+          for (const [k, v] of add) target?.set(k, v);
           return;
         }
         const body = {
@@ -342,11 +350,11 @@ export function objectImport(
     if (denied) throw refuse("forbidden");
     if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
     if (!ctx.writable) throw refuse("unsupported-feature");
-    // An HTTP verb writes only its bound object, held until its status is known (H§http-commit); no setAtIf there.
+    // An HTTP verb's writes are held until its status is known (H§http-commit); no setAtIf there.
     if (isHttpVerb(rec)) {
       if (conditional) throw refuse("unsupported-consistency");
-      // `pathOf` never returns "", so an unbound verb (bound "") and an invalid path both land here.
-      if (at !== bound) throw refuse("unsupported-feature");
+      // An invalid path, and any path of an unbound verb's own, is no object to write.
+      if (at === undefined) throw refuse("unsupported-feature");
     }
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");
@@ -405,7 +413,11 @@ export function objectImport(
       if (e && e.parsed === undefined) throw refuse("invalid-input");
       cas = { name, expected: e ? (e.long ? NEVER : (e.parsed as Json)) : undefined };
     }
-    return go(at, new Map([[name, parsed]]), { hold: !cas && at === bound, big, cas });
+    return go(at, new Map([[name, parsed]]), {
+      hold: !cas && (at === bound || isHttpVerb(rec)),
+      big,
+      cas,
+    });
   };
 
   // A removal has no value: only the path and the name are checked, and it is held like a set for the bound path.
@@ -413,11 +425,14 @@ export function objectImport(
     const { at, name } = gate(at0, name0);
     const g = sharedAt(at, name, false);
     if (g) return sharedWrite(g, name, REMOVED, false);
-    return go(at, new Map([[name, REMOVED]]), { hold: at === bound, remove: true });
+    return go(at, new Map([[name, REMOVED]]), {
+      hold: at === bound || isHttpVerb(rec),
+      remove: true,
+    });
   };
 
-  // The shared records at their first-seen versions, then the bound path's buffer decided again on a fresh read; a
-  // refusal is the frame's answer.
+  // The shared records at their first-seen versions, then the bound path's buffer and the other held paths, each decided
+  // again on a fresh read; a refusal is the frame's answer.
   const commit = async (): Promise<Response | undefined> => {
     try {
       // Shared records first: a conflict leaves the bound writes uncommitted (section 8).
@@ -434,6 +449,9 @@ export function objectImport(
         if (v === false) throw refuse("conflict");
       }
       if (buffer.size > 0) await go(bound, new Map(), {});
+      // The other paths, each decided again on a fresh read, in the order the verb first wrote them. One that is
+      // refused leaves the earlier commits in the store: no write spans two objects.
+      for (const at of held.keys()) await go(at, new Map(), {});
     } catch (e) {
       const code = (e as { code?: unknown }).code;
       const c: Code =
@@ -581,5 +599,11 @@ export function objectImport(
       : ended
         ? problem(SAY[ended][0], ended, {}, { detail: SAY[ended][1] })
         : undefined;
-  return { imports, commit, lostAnswer, stop, pending: () => buffer.size > 0 || sbuf.size > 0 };
+  return {
+    imports,
+    commit,
+    lostAnswer,
+    stop,
+    pending: () => buffer.size > 0 || held.size > 0 || sbuf.size > 0,
+  };
 }

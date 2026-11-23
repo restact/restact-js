@@ -144,7 +144,7 @@ describe("an HTTP verb's bound writes (#130)", () => {
     assert.deepEqual(await members(r), SEEDED);
   });
 
-  it("an unbound HTTP verb's set is unsupported-feature", async () => {
+  it("an unbound HTTP verb has no object of its own: set is unsupported-feature, a held write to a path is not", async () => {
     const r = await rigged();
     r.use(async (o) => [
       code(await refusal(() => o.set?.("n", json("2")))),
@@ -155,8 +155,8 @@ describe("an HTTP verb's bound writes (#130)", () => {
     assert.equal(d.status, 201, await d.clone().text());
     r.spy.calls.length = 0;
     const a = await post(r, ":h");
-    assert.deepEqual(await a.json(), Array(3).fill("unsupported-feature"));
-    assert.equal(puts(r), 0);
+    assert.deepEqual(await a.json(), ["unsupported-feature", "unsupported-feature", "ok"]);
+    assert.deepEqual(await members(r, "/x/y"), { n: 2 });
   });
 });
 
@@ -251,21 +251,77 @@ describe("an HTTP verb's writes to other paths are held and commit below 400 (#2
     assert.ok(puts(r) >= 1, "the commit wrote it");
   });
 
+  it("a read of a path with held writes sees them; a held set on a free path makes the object exist", async () => {
+    const r = await withOther();
+    let saw: unknown[] = [];
+    r.use(async (o, c) => {
+      await o.setAt?.("x/y", "v", text("new"));
+      await o.removeAt?.("x/y", "w");
+      await o.setAt?.("free/p", "q", text("1"));
+      saw = [
+        o.getAt?.("x/y", "v"),
+        o.getAt?.("x/y", "w"),
+        o.getAt?.("free/p", "q"),
+        await refusal(() => o.removeAt?.("free/none", "q")),
+      ];
+      res(c).setStatus(201);
+      return "made";
+    });
+    assert.equal((await post(r)).status, 201);
+    assert.deepEqual(saw.slice(0, 3), [text("new"), undefined, text("1")]);
+    assert.equal(code(saw[3]), "not-found", "a removal of a property on a free path is not-found");
+    assert.deepEqual(await members(r, "/x/y"), { v: "new" });
+    assert.deepEqual(await members(r, "/free/p"), { q: "1" });
+    assert.equal(await members(r, "/free/none"), undefined);
+  });
+
+  it("a commit refused on a later path answers 409 conflict and leaves the earlier commits in the store", async () => {
+    // Order: the bound path, then the other paths in call order, stopping at the first refusal. A store that refuses
+    // z/w stands for a lost race there; no write spans two objects, so what landed before it stays.
+    const refusing =
+      (path: string) =>
+      (i: ObjectStore): ObjectStore => ({
+        ...i,
+        putObject: (p, next, v) => (p === path ? false : (i.putObject?.(p, next, v) ?? false)),
+      });
+    const r = await rigged({ objects: refusing("/z/w") });
+    await seed(r.inner, "/x/y", { members: OTHER });
+    await seed(r.inner, "/z/w", { members: { c: "d" } });
+    r.use(async (o, c) => {
+      await o.setAt?.("z/w", "c", text("e"));
+      await o.setAt?.("x/y", "v", text("new"));
+      await o.set?.("n", json("2"));
+      await o.setAt?.("p/q", "k", text("late"));
+      res(c).setStatus(201);
+      return "made";
+    });
+    const a = await assertProblem(await post(r), 409, "conflict");
+    assert.ok(!JSON.stringify(a).includes("made"), "the verb's body is dropped");
+    assert.deepEqual(await members(r), { n: 2, keep: "k" }, "the bound path landed first");
+    assert.deepEqual(await members(r, "/z/w"), { c: "d" }, "the refused path is unchanged");
+    assert.deepEqual(
+      await members(r, "/x/y"),
+      OTHER,
+      "after the refused path in call order: not written",
+    );
+    assert.equal(await members(r, "/p/q"), undefined, "likewise");
+  });
+
   // setAtIf on another path stays refused: the existing test "setAtIf on any path is unsupported-consistency with no
   // store call, and no compare" in "what an HTTP verb's frame cannot hold (#130)" pins it, so it is not repeated.
 });
 
 describe("what an HTTP verb's frame cannot hold (#130)", () => {
-  it("a foreign or invalid path is unsupported-feature with no store call", async () => {
+  it("an invalid path is unsupported-feature with no store call", async () => {
     const r = await rigged();
     let saw: unknown[] = [];
     let used = -1;
     r.use(async (o: Obj) => {
       const before = r.spy.calls.length;
       saw = [
-        await refusal(() => o.setAt?.("x/y", "n", json("2"))),
-        await refusal(() => o.removeAt?.("x/y", "n")),
         await refusal(() => o.setAt?.("a/../b", "n", json("2"))),
+        await refusal(() => o.removeAt?.("a/./b", "n")),
+        await refusal(() => o.setAt?.("x/{id}", "n", json("2"))),
       ];
       used = r.spy.calls.length - before;
       return "x";
@@ -273,7 +329,6 @@ describe("what an HTTP verb's frame cannot hold (#130)", () => {
     await post(r);
     assert.deepEqual(saw.map(code), Array(3).fill("unsupported-feature"));
     assert.equal(used, 0, "the refusals reach no store");
-    assert.equal(await members(r, "/x/y"), undefined);
     assert.deepEqual(await members(r), SEEDED);
   });
 
@@ -324,7 +379,7 @@ describe("the order of an HTTP frame's write checks (#130)", () => {
     assert.deepEqual(await members(r), SEEDED);
   });
 
-  it("an anonymous caller's foreign setAt is unsupported-feature and its bound set is unauthorized", async () => {
+  it("an anonymous caller's foreign setAt and its bound set are both unauthorized", async () => {
     const r = await rigged();
     let saw: unknown[] = [];
     r.use(async (o) => {
@@ -336,7 +391,7 @@ describe("the order of an HTTP frame's write checks (#130)", () => {
     });
     r.spy.calls.length = 0;
     await r.call("POST", "/a/b:h", { body: "x" });
-    assert.deepEqual(saw.map(code), ["unsupported-feature", "unauthorized"]);
+    assert.deepEqual(saw.map(code), ["unauthorized", "unauthorized"]);
     assert.equal(puts(r), 0);
     assert.deepEqual(await members(r), SEEDED);
   });

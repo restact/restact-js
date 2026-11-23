@@ -381,8 +381,8 @@ A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
 the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
 that `get` reads back and that commits as one conditional write, decided again, when the verb returns successfully; a
-`setAt` of another path commits at the call, and `setAtIf`, a compare-and-set of one property that reads committed state
-and never the buffer, always commits at the call. A caller who may write but not read never has `expected` compared: its
+`setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a compare-and-set of one
+property that reads committed state and never the buffer, always commits at the call. A caller who may write but not read never has `expected` compared: its
 `setAtIf` is `precondition-failed` whatever `expected` is. A write refused returns a catchable `forbidden`,
 `unauthorized`, `not-found`, `invalid-input`, `precondition-failed`, `object-too-large`, `conflict` (the third lost
 race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, a read-only
@@ -392,9 +392,11 @@ own object is buffered like `set` and, with no object stored and only removals l
 supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A caller
 who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals nothing
 stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
-removal is never refused for size. An HTTP verb writes its bound object: the writes are held and commit only when the
-status is below `400`. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a write to any other path is
-`unsupported-feature`, both with no store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied
+removal is never refused for size. An HTTP verb's writes, to its bound object and to other paths, are held per path
+and commit only when the status is below `400`, the bound path first and then the others in the order written; `get`
+and `getAt` of a path read its held writes. Two objects do not commit as one: if a later commit is refused, the earlier
+ones stay and the caller gets the refusal's status, not the verb's. In an HTTP verb a `setAtIf` is
+`unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied
 (`501`); a component that declares them is refused at deploy (H15).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.

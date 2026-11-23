@@ -4,6 +4,7 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 2026-11-14 and 2026-11-15).
 
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
+Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
 
 ## Context
 
@@ -70,8 +71,8 @@ is trusted.
 - A function's frame reads and never writes: every write is `forbidden-side-effect` and nothing is written
   (l.732-737). A frame is a function's when its record's `kind` is `function`; a function composes only functions.
 - An HTTP verb's frame writes only its bound object, held and committed after its status is known and only below
-  `400` (H l.585-606, ADR 0011 section 8). A `setAtIf` there is `unsupported-consistency` and a write to any other
-  path is `unsupported-feature` (amendment, 2026-11-19).
+  `400` (H l.585-606, ADR 0011 section 8). A `setAtIf` there is `unsupported-consistency`; a `setAt` or `removeAt`
+  of any other path is held per path and commits with the rest (amendment, 2026-11-23).
 - The anonymous principal writes nothing on a server with authentication configured: `unauthorized` (l.1451-1454),
   answered `401` with the provider's challenge as `runVerb` already does. Reads follow the policy.
 
@@ -113,7 +114,7 @@ for `remove`:
 1. The `object` grant: `forbidden`.
 2. A function's frame: `forbidden-side-effect`.
 3. A store that is not writable (ADR 0005): `unsupported-feature`. Then, in an HTTP verb's frame, `setAtIf`:
-   `unsupported-consistency`; then a path other than the bound path: `unsupported-feature` (amendment, 2026-11-19).
+   `unsupported-consistency`; then a path that does not parse: `unsupported-feature` (amendment, 2026-11-23).
 4. The anonymous principal on a server with authentication configured: `unauthorized`.
 5. The path and the name (section 4): `forbidden`.
 6. The value and `expected` (section 4): `invalid-input`.
@@ -148,8 +149,9 @@ Steps 1 to 6 call no store. Authority comes before every check on stored state (
   reaches its parent's `compose` call. Two invocations that write one property race, and the later commit wins (O
   l.603-605). With no object stored at commit and only removals buffered, nothing is written (O l.886-889); after a set
   and a remove of one name on a free path the frame sees no object, so a further `remove` is `not-found`.
-- `setAt` and `removeAt` of any other path, and every `setAtIf`, commit at the call and are not rolled back when the
-  verb later fails (O l.605-609, O l.618-621). A buffered write of a property a `setAtIf` wrote commits after it and
+- Outside an HTTP verb's frame, `setAt` and `removeAt` of any other path, and every `setAtIf`, commit at the call and
+  are not rolled back when the verb later fails (O l.605-609, O l.618-621). In an HTTP verb's frame a `setAt` or
+  `removeAt` of another path is held (amendment, 2026-11-23). A buffered write of a property a `setAtIf` wrote commits after it and
   wins.
 - A write needs a writable store, and a writable store has `atomicConditional` (ADR 0005), so every version check and
   its write are one step. On a store whose `consistency` is `eventual` a read can be stale; a write decided on a stale
@@ -269,8 +271,8 @@ quotas govern (l.1871-1875).
 - A verb bound to an object reads and writes it with the caller's authority on the pool, and in process on a `sync`
   store. Discovery does not say so until `shape` lands (Q1).
 - Every frame carries an `object` import, so the test that pins an HTTP frame's imports lists `compose`, `object`,
-  `request` and `response` (ADR 0011 section 8); there its bound writes commit only below `400` and its other writes
-  refuse (amendment, 2026-11-19).
+  `request` and `response` (ADR 0011 section 8); there its writes, to the bound path and to other paths, commit only
+  below `400` (amendment, 2026-11-23).
 - The data-plane `put` and `get` call the shared decision; their behaviour does not change, and `dataPlane`,
   `dataPlaneOrder` and `nonReader` tests stay green unchanged.
 - #43's cases for a `final` property and a member `acl` cannot be built without `data-properties`; they move to the
@@ -287,7 +289,7 @@ quotas govern (l.1871-1875).
 Nathan, 2026-11-14:
 
 - Q1. The four tokens are advertised together once `shape` and `shapeAt` are supplied, and none before.
-- Q2. HTTP verbs read and never write in this increment. Replaced by the amendment of 2026-11-19.
+- Q2. HTTP verbs read and never write in this increment. Replaced by the amendment of 2026-11-19, and for other paths by that of 2026-11-23.
 - Q3. The size disclosure of the threat model is accepted, and the question goes to stackumi/restact.
 - Q4. `remove` and `removeAt` ship in this increment as dispatch D4.
 - #43 closes with D3. Its `final` and per-property `acl` cases move to the `data-properties` follow-up.
@@ -312,12 +314,40 @@ Nathan, 2026-11-19, replaces ruling Q2 (restact-js #130):
   and restactd have it: the operation is not admitted at the server's consistency level.
 - A write to any other path in an HTTP verb's frame, an invalid path included, and every write of an HTTP verb with no
   bound object, is `unsupported-feature` (501). The `ObjectStore` commits per object, so writes to two objects cannot
-  commit as one, and H§http-commit forbids keeping any write before the frame returns.
+  commit as one, and H§http-commit forbids keeping any write before the frame returns. Replaced by the amendment of
+  2026-11-23 for the paths that are valid.
 - Both refusals make no store call. They come after the store-writable check and before step 4 of section 6.
 - A function HTTP verb still writes nothing (`forbidden-side-effect`, step 2), and an HTTP verb still composes
   functions only.
 - Holding writes to other objects until the status, as restactd does, needs a multi-object store transaction. That is
   out of scope here.
+
+## Amendment, 2026-11-23
+
+Nathan, 2026-11-23, replaces the third and fourth bullets of the amendment of 2026-11-19 for a valid path (restact-js
+#225, ruling on #230):
+
+- In an HTTP verb's frame a `setAt` or `removeAt` of a path other than the bound object is held per path, in the
+  frame's buffer for that path, and applied at the commit only when the status is below `400`. At `400` or more, and on
+  every other outcome that discards the bound writes, it is discarded with them. A path of an HTTP verb with no bound
+  object is written the same way; `set` and `remove` there stay `unsupported-feature`, since the verb has no object.
+- Each call is decided when it is made, with the checks a held bound write gets: authority, the property `acl`,
+  `final`, the size cap and the anonymous refusal (`unauthorized`). A removal of a property at a path holding no object
+  is `not-found`, and a held set at a free path makes the object exist for the rest of the frame.
+- Reads see the buffer as they do for the bound path: `get` and `getAt` of a path with held writes return the held
+  values over the stored ones, and the other paths are read from the store.
+- `setAtIf` in an HTTP verb's frame is still `unsupported-consistency` at every path, and a path that does not parse
+  (a dot segment, an empty segment, `:`, braces) is still `unsupported-feature`; both make no store call.
+- The commit runs in this order: the shared records, the bound path, then each other path in the order the verb first
+  wrote it. Each is one conditional `putObject`, decided again on a fresh read; a lost race is retried as for the bound
+  path.
+- Two objects do not commit as one. The core advertises `conditional`, and the core draft asks for all-or-nothing only
+  at `atomic-invocation`. A commit that is refused after an earlier one landed (a lost race that ends `conflict`, an
+  `acl`, `final` or policy refusal decided again, a store failure) is the frame's answer, as a refused bound commit
+  is after the shared records landed: the status and code are the refusal's (`409 conflict`, `403 forbidden`,
+  `503 unavailable` and so on), the verb's body is dropped, and the writes already committed stay. The commit stops at
+  the refusal, so the paths after it in that order are not written. The caller never gets the verb's own status when
+  any held write was dropped.
 
 ## Tests
 
@@ -356,7 +386,7 @@ Writes:
   `removeAt` of a free path gets, and no `getObject` runs; a drop-box writer (`read: "owner"`, `write: "public"`)
   writes (l.931-939).
 - stub: in a function every write is `forbidden-side-effect` and nothing is stored, a free path included; in an HTTP
-  action a write to the bound path is held and a write to another path is `unsupported-feature`; reads work in both.
+  action a write to the bound path or to another path is held; reads work in both.
 - stub: an anonymous `set` with bearer authentication is `401` with `WWW-Authenticate`; on an open server it creates
   an object owned by the anonymous identity (l.1446-1454).
 - stub: `$policy`, `$owner` and `@x` are `forbidden` with no store call; `__proto__` is stored as a member and

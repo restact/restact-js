@@ -282,7 +282,8 @@ buffers are discarded, and the frame answers the refusal's status and code whate
 read and before every other outcome. A data-plane `PUT` is one request and is refused whole already.
 
 A refusal by the object's own policy is not an `acl` refusal and stays catchable, as ADR 0013 decides. A write the verb
-made at the call before the refusal (`setAt`, `setAtIf` or `removeAt` of another path) is already committed and stays,
+made at the call before the refusal (`setAt`, `setAtIf` or `removeAt` of another path, outside an HTTP verb's frame,
+where those writes are held) is already committed and stays,
 as at the `conditional` level any write at the call does (O l.753-757). A composed child's abort reaches its parent as
 the child's failure through `compose`, which the parent may catch: the "invocation" of O l.1047 is the frame, as
 `atomic-invocation` is a single verb invocation (l.1773-1777).

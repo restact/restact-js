@@ -342,10 +342,11 @@ and sixth bullets of the amendment of 2026-11-19 for a valid path:
   wrote it. Each is one conditional `putObject`, decided again on a fresh read; a lost race is retried as for the bound
   path.
 - A frame holds a bounded amount. The names and values of all its held writes to other paths share one budget of
-  `maxObjectBytes`, a removal counting by its name and every entry counting a fixed 32 bytes more, over at most 64 paths; the bound path's held removals, counted
-  the same way, have a budget of `maxObjectBytes` of their own (its sets are bounded by the object they build). A call past a limit is `object-too-large` and catchable,
-  and the frame goes on with what it holds. The commit checks the frame's deadline before each path after the first
-  and, past it, stops: the frame answers `504` `timeout`, and the writes already committed stay.
+  `maxObjectBytes`, a removal counting by its name and every entry counting a fixed 32 bytes more, over at most 64
+  paths; the bound path's held removals, counted the same way, have a budget of `maxObjectBytes` of their own (its
+  sets are bounded by the object they build). A call past a limit is `object-too-large` and catchable, and the frame
+  goes on with what it holds. The commit checks the frame's deadline before each path after the first and, past it,
+  stops: the frame answers `504` `timeout`, and the writes already committed stay.
 - Two objects do not commit as one. The core advertises `conditional`, and the core draft asks for all-or-nothing only
   at `atomic-invocation`. A commit that is refused after an earlier one landed (a lost race that ends `conflict`, an
   `acl`, `final` or policy refusal decided again, a store failure) is the frame's answer, as a refused bound commit

@@ -227,7 +227,7 @@ on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not c
 
 ### Waiting on other work
 
-- `query` ([#111](https://github.com/stackumi/restact-js/issues/111)).
+- `query`, which the store interface does not have yet ([#111](https://github.com/stackumi/restact-js/issues/111)).
 - The artifact prune helper ([#27](https://github.com/stackumi/restact-js/issues/27)).
 - Publishing to npm, which is blocked on stackumi/restactd#476.
 

@@ -42,12 +42,12 @@ import type {
   Json,
   ObjectPolicy,
   Principal,
-  Runner,
   VerbHeader,
   VerbLog,
   VerbRecord,
+  VerbRunner,
   VerbStore,
-  WasmVerbs,
+  WasmVerbDriver,
 } from "./types.ts";
 import { allHeaders } from "./verbList.ts";
 import {
@@ -66,9 +66,9 @@ export type VerbsCtx = ObjectsCtx & {
   // The feature tokens the core advertises; a deployed verb may require only these.
   features: readonly string[];
   base: string;
-  runner: Runner;
+  runner: VerbRunner;
   // Present when components can be deployed: a driver and an artifact store.
-  wasm?: { driver: WasmVerbs; artifacts: ArtifactStore };
+  wasm?: { driver: WasmVerbDriver; artifacts: ArtifactStore };
   // Present when `verb-http-handler` is advertised: the request-header ceiling (ADR 0011 section 2).
   http?: HttpConfig;
   log?: VerbLog;
@@ -430,7 +430,7 @@ async function validated(
   declared: boolean | undefined,
 ): Promise<Response | Component> {
   const wasm = ctx.wasm as NonNullable<VerbsCtx["wasm"]>;
-  let out: Awaited<ReturnType<WasmVerbs["compile"]>>;
+  let out: Awaited<ReturnType<WasmVerbDriver["compile"]>>;
   try {
     out = await wasm.driver.compile(code, { recompile: false });
   } catch {

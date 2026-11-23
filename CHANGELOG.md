@@ -8,6 +8,14 @@ Two things are not decided yet: what a version bump means while the API is `0.x`
 
 ## Unreleased
 
+### Changed
+
+- `@restact/core` names its structural driver types `VerbRunner` and `WasmVerbDriver`, so they no longer share names with the `Runner` and `WasmVerbs` of `@restact/runner` ([#51](https://github.com/stackumi/restact-js/issues/51)).
+
+### Removed
+
+- `ObjectStore.query` and the `Query` and `QueryPage` types are gone from `@restact/core`; nothing called them ([#111](https://github.com/stackumi/restact-js/issues/111)).
+
 ### Added
 
 - `@restact/runner` runs REST:ACT JavaScript and WebAssembly verbs through jco.

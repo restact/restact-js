@@ -199,7 +199,7 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 ### 8. Where the changes land
 
 - `@restact/runner`: a `readonly preempts` on both drivers, their types and the README; the README's pool sizing text.
-- `@restact/core`: the structural `Runner` type gains optional `asyncImports` and `preempts`; the concrete-route parse
+- `@restact/core`: the structural `VerbRunner` type gains optional `asyncImports` and `preempts`; the concrete-route parse
   (no `{` or `}`) shared by `core.invoke`, `calls` entries and the compose target; the deploy's `calls` handling and
   edge kinds; the frame, the compose import and the boundary lookup in `invoke.ts`; the feature condition in `core.ts`;
   the README's composition section.

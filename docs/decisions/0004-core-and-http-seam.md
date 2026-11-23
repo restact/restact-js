@@ -2,6 +2,9 @@
 
 Status: Accepted, 2026-11-10.
 
+Amended 2026-11-22 (#111): `target` stays a required, positional argument of `core.fetch`. The Hono, Express and fetch callers were
+checked again and each can supply it, so the decision stands.
+
 ## Context
 
 restact-js serves the REST:ACT core profile from inside other applications: Hono on any runtime, Express on

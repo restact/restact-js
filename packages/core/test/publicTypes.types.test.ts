@@ -1,11 +1,10 @@
-// Compile-time only (pnpm typecheck): the core's public type names and the surface it no longer has (#111, #51).
+// Compile-time only (pnpm typecheck): the core's public type names and the members it does not have (#111, #51).
 // node --test finds no tests here and passes; the pins are the tsc errors.
 import type { Runner, WasmVerbs } from "../../runner/src/index.ts";
 import type { Core, ObjectStore, VerbRunner, WasmVerbDriver } from "../src/index.ts";
 
 // #51: the core's driver types and the runner package's own Runner and WasmVerbs import side by side, no aliasing.
-// The package values must satisfy the core's structural types (httpReal.test.ts casts with `as never`, so it
-// pins nothing here).
+// The package values must satisfy the core's structural types.
 export function sideBySide(r: Runner, w: WasmVerbs): [VerbRunner, WasmVerbDriver] {
   return [r, w];
 }
@@ -13,14 +12,14 @@ export function runnerCarriesItsDriver(r: Runner): WasmVerbDriver {
   return r.wasmVerbs;
 }
 
-// #111: the old core names are gone; the runner package keeps its own, which is why the core must not reuse them.
-// @ts-expect-error the core no longer exports Runner
+// #111: the core exports no Runner, WasmVerbs, Query or QueryPage; the runner package owns the first two names.
+// @ts-expect-error the core exports no Runner
 export type NoRunner = import("../src/index.ts").Runner;
-// @ts-expect-error the core no longer exports WasmVerbs
+// @ts-expect-error the core exports no WasmVerbs
 export type NoWasmVerbs = import("../src/index.ts").WasmVerbs;
-// @ts-expect-error the unused Query shape is removed
+// @ts-expect-error the core exports no Query
 export type NoQuery = import("../src/index.ts").Query;
-// @ts-expect-error the unused QueryPage shape is removed
+// @ts-expect-error the core exports no QueryPage
 export type NoQueryPage = import("../src/index.ts").QueryPage;
 
 // ObjectStore has no query member: the key check is tighter than an excess-property literal, which a spread skips.
@@ -30,7 +29,7 @@ export function noQueryLiteral(): ObjectStore {
     consistency: "eventual",
     atomicConditional: false,
     getObject: () => undefined,
-    // @ts-expect-error excess property: ObjectStore.query is removed
+    // @ts-expect-error excess property: ObjectStore has no query member
     query: () => ({}),
   };
 }

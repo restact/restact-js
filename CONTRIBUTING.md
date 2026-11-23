@@ -42,16 +42,18 @@ Nothing is published until the package-name ruling (stackumi/restactd#476) is ap
 
 A release will:
 
-1. Set the new version in the `package.json` of each package being released.
+1. Set the new version in the `package.json` of all five packages.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
 3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the core's version. A core test fails when the two differ.
 4. Run `pnpm build` and `pnpm check:pack`, which packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name.
 
 The first release also removes `"private": true` from each published package and the "Private and pre-release" and "not on npm" notes from the READMEs.
 
-<!-- PLACEHOLDER: the 0.x versioning rule is pending a maintainer decision (see issue #108): what a bump means while the API is 0.x, and whether the five packages share one version -->
+### Version rule
 
-Two things are not decided yet: what a version bump means while the API is `0.x`, and whether the five packages share one version.
+The five packages (core, runner, hono, express and store-sql) share one version, and every release bumps all of them together. While the version is `0.x`, a breaking change bumps the minor and any other change bumps the patch. That matches npm's caret on `0.x`: `^0.3.1` accepts `0.3.x` and not `0.4.0`.
+
+A change is breaking when it removes or renames an export, changes a signature, narrows what an export accepts, or changes HTTP behaviour that the conformance suite or the REST:ACT draft pins.
 
 ## Licence and sign-off
 

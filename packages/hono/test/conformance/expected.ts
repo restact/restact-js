@@ -50,14 +50,10 @@ export const REQUIRED_FEATURES: string[] = [
 // of the same document use `OPT/WEBHOOK-` and are not part of it. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = ["OPT/HTTPV-"];
 
-export const HTTPV_EXPECTED: Expected[] = [
-  // A status below 400 commits the frame's writes (draft §The commit predicate). This core's HTTP frame refuses a
-  // set-at or remove-at to another path, so the check's write to another path never lands (#225, a maintainer decision).
-  { id: "OPT/HTTPV-COMMIT", outcome: "FAIL", issue: "stackumi/restact-js#225" },
-];
+export const HTTPV_EXPECTED: Expected[] = [];
 
-// PASS lines of the second pass: every `OPT/HTTPV-` check but OPT/HTTPV-COMMIT and OPT/HTTPV-ABSENT.
-export const HTTPV_PASSES = 20;
+// PASS lines of the second pass: every `OPT/HTTPV-` check but OPT/HTTPV-ABSENT.
+export const HTTPV_PASSES = 21;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`.
 export const HTTPV_SKIPS = 1;

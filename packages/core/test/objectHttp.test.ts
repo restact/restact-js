@@ -160,6 +160,101 @@ describe("an HTTP verb's bound writes (#130)", () => {
   });
 });
 
+describe("an HTTP verb's writes to other paths are held and commit below 400 (#225)", () => {
+  const OTHER = { v: "old", w: "keep" };
+  const withOther = async () => {
+    const r = await rigged();
+    await seed(r.inner, "/x/y", { members: OTHER });
+    return r;
+  };
+
+  it("a setAt of another path answered 201 is in the store after the request", async () => {
+    const r = await withOther();
+    let seen: unknown;
+    r.use(async (o, c) => {
+      await o.set?.("n", json("2"));
+      seen = await refusal(() => o.setAt?.("x/y", "v", text("new")));
+      res(c).setStatus(201);
+      return "made";
+    });
+    assert.equal((await post(r)).status, 201);
+    assert.equal(code(seen), "ok");
+    assert.deepEqual(await members(r, "/x/y"), { v: "new", w: "keep" });
+    assert.deepEqual(await members(r), { n: 2, keep: "k" });
+  });
+
+  it("a setAt of another path answered 400 or more writes neither that path nor the bound one", async () => {
+    for (const status of [400, 409, 500]) {
+      const r = await withOther();
+      r.use(async (o, c) => {
+        await o.set?.("n", json("2"));
+        await o.setAt?.("x/y", "v", text("new"));
+        res(c).setStatus(status);
+        return "refused";
+      });
+      r.spy.calls.length = 0;
+      assert.equal((await post(r)).status, status);
+      assert.equal(puts(r), 0, `${status} stores nothing`);
+      assert.deepEqual(await members(r, "/x/y"), OTHER, `${status}`);
+      assert.deepEqual(await members(r), SEEDED, `${status}`);
+    }
+  });
+
+  it("a removeAt of a property on another path answered below 400 removes it", async () => {
+    const r = await withOther();
+    let seen: unknown;
+    r.use(async (o, c) => {
+      seen = await refusal(() => o.removeAt?.("x/y", "v"));
+      res(c).setStatus(201);
+      return "made";
+    });
+    assert.equal((await post(r)).status, 201);
+    assert.equal(code(seen), "ok");
+    assert.deepEqual(await members(r, "/x/y"), { w: "keep" });
+  });
+
+  it("a removeAt of a property on another path answered 400 or more leaves it", async () => {
+    for (const status of [400, 409, 500]) {
+      const r = await withOther();
+      r.use(async (o, c) => {
+        await o.removeAt?.("x/y", "v");
+        res(c).setStatus(status);
+        return "refused";
+      });
+      r.spy.calls.length = 0;
+      assert.equal((await post(r)).status, status);
+      assert.equal(puts(r), 0, `${status}`);
+      assert.deepEqual(await members(r, "/x/y"), OTHER, `${status}`);
+    }
+  });
+
+  it("the write reaches the store at the commit, not at the call", async () => {
+    const r = await withOther();
+    let putsAtCall = -1;
+    let storedAtCall: unknown;
+    r.use(async (o, c) => {
+      r.spy.calls.length = 0;
+      await o.setAt?.("x/y", "v", text("new"));
+      putsAtCall = puts(r);
+      storedAtCall = await members(r, "/x/y");
+      res(c).setStatus(201);
+      return "made";
+    });
+    assert.equal((await post(r)).status, 201);
+    assert.equal(putsAtCall, 0, "no putObject when setAt returns");
+    assert.deepEqual(storedAtCall, OTHER);
+    assert.deepEqual(
+      await members(r, "/x/y"),
+      { v: "new", w: "keep" },
+      "written once the frame commits",
+    );
+    assert.ok(puts(r) >= 1, "the commit wrote it");
+  });
+
+  // setAtIf on another path stays refused: the existing test "setAtIf on any path is unsupported-consistency with no
+  // store call, and no compare" in "what an HTTP verb's frame cannot hold (#130)" pins it, so it is not repeated.
+});
+
 describe("what an HTTP verb's frame cannot hold (#130)", () => {
   it("a foreign or invalid path is unsupported-feature with no store call", async () => {
     const r = await rigged();

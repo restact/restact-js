@@ -92,8 +92,8 @@ Objects:
   answers `204`; the store sees one `putObject`. Because the body is the whole new object otherwise, the size check
   and the `ETag` a `PUT` response carries are computed from the body and need no further read.
 - `children` is in the interface so that stores written now fit the Objects draft's listing. The core calls it for
-  `shape` and `shapeAt` (ADR 0014). The interface has no `query`; it is added when the core serves the Objects
-  draft's query (#111).
+  `shape` and `shapeAt` (ADR 0014). A `query` method joins the interface when the core serves the Objects draft's
+  query.
 - `owner` and `policy` are stored beside `members`, never inside them.
 - Stores are trusted host code. They make no authorization decision and never see a path the grammar refuses.
 
@@ -360,6 +360,6 @@ Revisit when:
 
 - JSPI lands (#15): in-process composition, over sync or async stores alike. The pool already composes over any
   store (ADR 0010).
-- The core serves the Objects draft's listing or query: a `query` method is added to the store interface and gets a caller, and the listing reads `children` as
-  `shape` does.
+- The core serves the Objects draft's listing or query: the store interface gains a `query` method with a caller,
+  and the listing reads `children` as `shape` does.
 - #6 builds the composite store.

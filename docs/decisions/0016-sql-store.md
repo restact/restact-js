@@ -421,7 +421,7 @@ Revisit when:
 
 - #27's record fixes the artifact key format: the prune helper, and a cache in front of the `ArtifactStore`, since a
   SQL store moves the whole artifact over the connection on every read.
-- The core gains a store `query` method (#111), or the store interface changes for #41 or #134.
+- The core gains a store `query` method, or the store interface changes for #41 or #134.
 - A backend or capability planned below lands.
 
 ## Extension path
@@ -472,7 +472,7 @@ Each has an issue, and each fits the seam without changing it. The package READM
 
 ### Waiting on other work
 
-- `query` on the SQL store: added with the store interface method, when the core serves the Objects query (#111).
+- `query` on the SQL store: added with the store interface method, when the core serves the Objects query.
 - An R2 or KV `ArtifactStore`, a cache in front of the `ArtifactStore`, and the artifact prune helper: #27 decides.
 - Storing the ETag (#41) and fewer reads per write (#134): each changes the store interface.
 - Publishing to npm: blocked on stackumi/restactd#476.

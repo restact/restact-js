@@ -2,8 +2,8 @@
 
 Status: Accepted, 2026-11-10.
 
-Amended 2026-11-22 (#111): `target` stays a required, positional argument of `core.fetch`. The Hono, Express and fetch callers were
-checked again and each can supply it, so the decision stands.
+Amended 2026-11-22 (#111): `target` stays a required, positional argument of `core.fetch`. The Hono, Express and fetch
+callers were checked again: each passes the target it has, or `null`, so the decision stands.
 
 ## Context
 

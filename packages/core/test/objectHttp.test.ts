@@ -19,10 +19,10 @@ const code = (v: unknown) => (v as { code: string }).code;
 const SEEDED = { n: 1, keep: "k" };
 
 // An HTTP verb a/b:h over /a/b, which holds SEEDED, owned by alice (the default owner of seed()).
-async function rigged(o: Parameters<typeof objectRig>[0] = {}) {
+async function rigged(o: Parameters<typeof objectRig>[0] = {}, query = "http=true") {
   const r = objectRig({ ...o, http: true });
   await seed(r.inner, "/a/b", { members: SEEDED });
-  const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
+  const d = await deploy(r, "a/b:h", { as: "alice", query });
   assert.equal(d.status, 201, await d.clone().text());
   return r;
 }
@@ -305,6 +305,121 @@ describe("an HTTP verb's writes to other paths are held and commit below 400 (#2
       "after the refused path in call order: not written",
     );
     assert.equal(await members(r, "/p/q"), undefined, "likewise");
+  });
+
+  describe("what a frame may hold (bounds on held writes)", () => {
+    it("holds at most 64 paths; the 65th is object-too-large and the frame still commits the rest", async () => {
+      const r = await rigged();
+      let seen: unknown[] = [];
+      r.use(async (o, c) => {
+        seen = [];
+        for (let i = 0; i < 65; i++)
+          seen.push(await refusal(() => o.setAt?.(`h/p${i}`, "v", text("1"))));
+        res(c).setStatus(201);
+        return "made";
+      });
+      assert.equal((await post(r)).status, 201);
+      assert.deepEqual(seen.slice(0, 64).map(code), Array(64).fill("ok"));
+      assert.equal(code(seen[64]), "object-too-large");
+      assert.deepEqual(await members(r, "/h/p63"), { v: "1" });
+      assert.equal(await members(r, "/h/p64"), undefined);
+    });
+
+    it("the names and values of all held foreign paths share one budget of maxObjectBytes", async () => {
+      const r = await rigged({ maxObjectBytes: 200 });
+      const big = "x".repeat(120);
+      let seen: unknown[] = [];
+      r.use(async (o, c) => {
+        seen = [
+          await refusal(() => o.setAt?.("h/a", "v", text(big))),
+          await refusal(() => o.setAt?.("h/b", "v", text(big))),
+        ];
+        res(c).setStatus(201);
+        return "made";
+      });
+      assert.equal((await post(r)).status, 201);
+      assert.deepEqual(seen.map(code), ["ok", "object-too-large"]);
+      assert.deepEqual(await members(r, "/h/a"), { v: big });
+      assert.equal(await members(r, "/h/b"), undefined);
+    });
+
+    it("removals on a foreign path count by their names", async () => {
+      const r = await rigged({ maxObjectBytes: 64 });
+      await seed(r.inner, "/x/y", { members: OTHER });
+      let seen: unknown[] = [];
+      r.use(async (o) => {
+        seen = [
+          await refusal(() => o.removeAt?.("x/y", "n".repeat(40))),
+          await refusal(() => o.removeAt?.("x/y", "m".repeat(40))),
+        ];
+        return "x";
+      });
+      await post(r);
+      assert.deepEqual(seen.map(code), ["ok", "object-too-large"]);
+    });
+
+    it("removals on the bound path count by their names against the same cap", async () => {
+      const r = await rigged({ maxObjectBytes: 64 });
+      let seen: unknown[] = [];
+      r.use(async (o) => {
+        seen = [
+          await refusal(() => o.remove?.("n".repeat(40))),
+          await refusal(() => o.remove?.("m".repeat(40))),
+        ];
+        return "x";
+      });
+      await post(r);
+      assert.deepEqual(seen.map(code), ["ok", "object-too-large"]);
+    });
+  });
+
+  describe("a refused or late commit of a later path", () => {
+    const setup = async (objects: (i: ObjectStore) => ObjectStore, query = "http=true") => {
+      const r = await rigged({ objects }, query);
+      await seed(r.inner, "/x/y", { members: OTHER });
+      await seed(r.inner, "/z/w", { members: { c: "d" } });
+      r.use(async (o, c) => {
+        await o.setAt?.("x/y", "v", text("new"));
+        await o.setAt?.("z/w", "c", text("e"));
+        await o.set?.("n", json("2"));
+        res(c).setStatus(201);
+        return "made";
+      });
+      return r;
+    };
+
+    it("a putObject that throws on a later path answers 503 unavailable; earlier commits stay, later are not written", async () => {
+      const r = await setup((i) => ({
+        ...i,
+        putObject: (p, next, v) => {
+          if (p === "/z/w") throw new Error("down");
+          return i.putObject?.(p, next, v) ?? false;
+        },
+      }));
+      const a = await assertProblem(await post(r), 503, "unavailable");
+      assert.ok(!JSON.stringify(a).includes("made"));
+      assert.deepEqual(await members(r), { n: 2, keep: "k" }, "bound landed first");
+      assert.deepEqual(await members(r, "/x/y"), { v: "new", w: "keep" }, "earlier in call order");
+      assert.deepEqual(await members(r, "/z/w"), { c: "d" }, "the failing path");
+    });
+
+    it("past the frame's deadline between path commits the answer is 504 timeout and later paths are not written", async () => {
+      const r = await setup(
+        (i) => ({
+          ...i,
+          putObject: async (p, next, v) => {
+            const ok = (await i.putObject?.(p, next, v)) ?? false;
+            if (p === "/x/y") await new Promise((res) => setTimeout(res, 500));
+            return ok;
+          },
+        }),
+        "http=true&wall_ms=300",
+      );
+      await assertProblem(await post(r), 504, "timeout");
+      assert.deepEqual(await members(r), { n: 2, keep: "k" });
+      assert.deepEqual(await members(r, "/x/y"), { v: "new", w: "keep" });
+      assert.deepEqual(await members(r, "/z/w"), { c: "d" });
+    });
   });
 
   // setAtIf on another path stays refused: the existing test "setAtIf on any path is unsupported-consistency with no

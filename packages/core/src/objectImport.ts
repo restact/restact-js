@@ -40,6 +40,8 @@ const NEVER = Symbol("never") as unknown as Json;
 // A removal in the buffer or in `add`: it wins over an earlier set and is dropped when the members are built.
 const REMOVED: unique symbol = Symbol("removed");
 type Held = Json | typeof REMOVED;
+// Other paths one HTTP frame may hold writes for.
+const MAX_HELD_PATHS = 64;
 const hasSets = (b: ReadonlyMap<string, Held>) => [...b.values()].some((v) => v !== REMOVED);
 type Opts = {
   hold?: boolean;
@@ -89,10 +91,11 @@ const SAY = {
   conflict: [409, "the object changed during the write"],
   "property-final": [409, "a final property is already set"],
   unavailable: [503, "the object store is unavailable"],
+  timeout: [504, "the invocation ran out of time"],
 } as const;
 type Code = keyof typeof SAY;
 
-// The `object` import of one frame (ADR 0013), and the commit of its shared records and bound-path writes. One
+// The `object` import of one frame (ADR 0013), and the commit of its shared records and held writes. One
 // implementation: it awaits only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like
 // compose's, so the frame answers it when the verb lets it out.
 export function objectImport(
@@ -101,6 +104,7 @@ export function objectImport(
   record: Map<string, Settled>,
   bound: string,
   p: Principal,
+  until?: number,
 ) {
   const refuse = (code: Code) => {
     const [status, message] = SAY[code];
@@ -121,6 +125,8 @@ export function objectImport(
     ended ??= code;
     buffer.clear();
     held.clear();
+    heldBytes = 0;
+    boundBytes = 0;
     sbuf.clear();
     return refuse(code);
   };
@@ -137,6 +143,15 @@ export function objectImport(
   // An HTTP frame's writes to other paths wait the same way, one buffer per path, in call order (H§http-commit).
   const held = new Map<string, Map<string, Held>>();
   const NONE: ReadonlyMap<string, Held> = new Map();
+  // What a frame may hold: the names and values of every held write to other paths, and of the bound path's, each
+  // within `maxBytes`, and at most MAX_HELD_PATHS other paths, so a verb cannot pile data in the host's heap (removals
+  // count by their names).
+  let heldBytes = 0;
+  let boundBytes = 0;
+  const enc = new TextEncoder();
+  const entryBytes = (k: string, v: Held) =>
+    enc.encode(k).length +
+    (v === REMOVED ? 0 : enc.encode(typeof v === "string" ? v : JSON.stringify(v)).length);
   const bufOf = (at: string): ReadonlyMap<string, Held> =>
     at === bound ? buffer : (held.get(at) ?? NONE);
   // Shared records: the first sight of each (a read or a write) and the writes waiting per record (section 8). The
@@ -220,7 +235,7 @@ export function objectImport(
     return size > ctx.maxBytes ? "object-too-large" : "not-found";
   };
 
-  // Steps 7 to 14 of section 6 for the object at `at`: its stored members, the buffer if `at` is the bound path, and
+  // Steps 7 to 14 of section 6 for the object at `at`: its stored members, the frame's buffer for `at`, and
   // `add`, written by one conditional putObject, or held in the buffer when `hold`. A lost race is decided again.
   // `cas` is a setAtIf: it compares committed members only, so it never merges the buffer.
   const go = (
@@ -279,7 +294,7 @@ export function objectImport(
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
           if (!same(cur, cas.expected)) throw refuse("precondition-failed");
         }
-        // Judged on the stored members, plus the frame's buffer for a call on the bound path; a commit's own buffer is
+        // Judged on the stored members, plus the frame's buffer for `at`; a commit's own buffer is
         // not "already set".
         const isSet = (n: string) => {
           if (Object.hasOwn(stored, n)) return true;
@@ -307,8 +322,19 @@ export function objectImport(
           throw refuse("object-too-large");
         }
         if (hold) {
-          const target = at === bound ? buffer : (held.get(at) ?? held.set(at, new Map()).get(at));
-          for (const [k, v] of add) target?.set(k, v);
+          let target = at === bound ? buffer : held.get(at);
+          let delta = 0;
+          for (const [k, v] of add) {
+            delta += entryBytes(k, v) - (target?.has(k) ? entryBytes(k, target.get(k) as Held) : 0);
+          }
+          if ((at === bound ? boundBytes : heldBytes) + delta > ctx.maxBytes) {
+            throw refuse("object-too-large");
+          }
+          if (!target && held.size >= MAX_HELD_PATHS) throw refuse("object-too-large");
+          if (!target) held.set(at, (target = new Map()));
+          for (const [k, v] of add) target.set(k, v);
+          if (at === bound) boundBytes += delta;
+          else heldBytes += delta;
           return;
         }
         const body = {
@@ -420,7 +446,7 @@ export function objectImport(
     });
   };
 
-  // A removal has no value: only the path and the name are checked, and it is held like a set for the bound path.
+  // A removal has no value: only the path and the name are checked, and it is held like a set in an HTTP frame and on the bound path.
   const unset = (at0: string | undefined, name0: unknown): MaybePromise<void> => {
     const { at, name } = gate(at0, name0);
     const g = sharedAt(at, name, false);
@@ -451,7 +477,11 @@ export function objectImport(
       if (buffer.size > 0) await go(bound, new Map(), {});
       // The other paths, each decided again on a fresh read, in the order the verb first wrote them. One that is
       // refused leaves the earlier commits in the store: no write spans two objects.
-      for (const at of held.keys()) await go(at, new Map(), {});
+      // Past the frame's deadline the rest is not attempted.
+      for (const at of held.keys()) {
+        if (until !== undefined && performance.now() >= until) throw refuse("timeout");
+        await go(at, new Map(), {});
+      }
     } catch (e) {
       const code = (e as { code?: unknown }).code;
       const c: Code =

@@ -331,7 +331,10 @@ export function objectImport(
             throw refuse("object-too-large");
           }
           if (!target && held.size >= MAX_HELD_PATHS) throw refuse("object-too-large");
-          if (!target) held.set(at, (target = new Map()));
+          if (!target) {
+            target = new Map();
+            held.set(at, target);
+          }
           for (const [k, v] of add) target.set(k, v);
           if (at === bound) boundBytes += delta;
           else heldBytes += delta;

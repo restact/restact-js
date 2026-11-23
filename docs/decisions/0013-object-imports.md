@@ -199,19 +199,19 @@ Each refusal is a fixed sentence per code that never names the path or the prope
 the `compose` import records its own (ADR 0010 section 5), since a refused capability call raises its code in the tree
 (l.1792-1803). One sentence per code keeps a non-reader's answer equal to the free-path answer.
 
-| Code                      | Status | Raised by                                                                                    |
-| ------------------------- | ------ | -------------------------------------------------------------------------------------------- |
-| `forbidden`               | 403    | the grant, a path or name, a reader without `write`                                          |
-| `forbidden-side-effect`   | 403    | a write in a function's frame                                                                |
-| `unsupported-consistency` | 501    | a `setAtIf` in an HTTP verb's frame                                                          |
-| `unsupported-feature`     | 501    | a path that does not parse in an HTTP verb's frame, or a read-only store                     |
-| `unauthorized`            | 401    | an anonymous write on a server with authentication configured                                |
-| `not-found`               | 404    | the free-path answer where that call succeeds; nothing to remove                             |
-| `invalid-input`           | 422    | a malformed value or `expected`                                                              |
-| `precondition-failed`     | 412    | a `setAtIf` mismatch; any `setAtIf` by a writer who may not read                             |
-| `object-too-large`        | 413    | the members after the write over `maxObjectBytes`; an HTTP frame's held writes over a bound  |
-| `conflict`                | 409    | a third lost race                                                                            |
-| `unavailable`             | 503    | a store failure or an unparseable stored policy                                              |
+| Code                      | Status | Raised by                                                                                   |
+| ------------------------- | ------ | ------------------------------------------------------------------------------------------- |
+| `forbidden`               | 403    | the grant, a path or name, a reader without `write`                                         |
+| `forbidden-side-effect`   | 403    | a write in a function's frame                                                               |
+| `unsupported-consistency` | 501    | a `setAtIf` in an HTTP verb's frame                                                         |
+| `unsupported-feature`     | 501    | a path that does not parse in an HTTP verb's frame, or a read-only store                    |
+| `unauthorized`            | 401    | an anonymous write on a server with authentication configured                               |
+| `not-found`               | 404    | the free-path answer where that call succeeds; nothing to remove                            |
+| `invalid-input`           | 422    | a malformed value or `expected`                                                             |
+| `precondition-failed`     | 412    | a `setAtIf` mismatch; any `setAtIf` by a writer who may not read                            |
+| `object-too-large`        | 413    | the members after the write over `maxObjectBytes`; an HTTP frame's held writes over a bound |
+| `conflict`                | 409    | a third lost race                                                                           |
+| `unavailable`             | 503    | a store failure or an unparseable stored policy                                             |
 
 ### 10. Where the changes land
 

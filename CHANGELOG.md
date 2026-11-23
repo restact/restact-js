@@ -14,3 +14,8 @@ Two things are not decided yet: what a version bump means while the API is `0.x`
 - `@restact/core` is the core profile as a function from a Fetch `Request` to a `Response`, with the MCP facet.
 - `@restact/hono` and `@restact/express` mount a core in a Hono or Express app.
 - `@restact/store-sql` keeps objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1.
+
+### Changed
+
+- `@restact/core` names its structural driver types `VerbRunner` and `WasmVerbDriver`, so a host can import them beside `@restact/runner`'s `Runner` and `WasmVerbs` without aliasing (#51).
+- `@restact/core` drops `ObjectStore.query` and the `Query` and `QueryPage` types; nothing called them (#111).

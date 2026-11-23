@@ -84,7 +84,7 @@ trusted, except that whoever writes the ArtifactStore is never trusted to choose
 Both drivers gain one optional member. A sketch, illustrative and not the implementation:
 
 ```ts
-type WasmVerbs = {
+type WasmVerbDriver = {
   readonly pin: string; // sha256 of the pair's SHA256SUMS
   readonly maxComponentBytes: number; // refused before VALIDATE
   readonly maxMemoryBytes: number; // the ceiling a verb's memory is clamped to
@@ -106,7 +106,7 @@ type Envelope = {
 };
 ```
 
-- The core's structural `Runner` type gains `wasmVerbs?`. A runner without it keeps `application/wasm` at `501`.
+- The core's structural `VerbRunner` type gains `wasmVerbs?`. A runner without it keeps `application/wasm` at `501`.
 - In process (`createRunner`): `maxComponentBytes` 1 MiB, `maxMemoryBytes` 16 MiB (section 5). On the pool
   (`createPool`): 2 MiB and 512 MiB (ruling D).
 - Every VALIDATE gets a fresh compiler instance and every RUN a fresh runner instance (H4). There is no spare

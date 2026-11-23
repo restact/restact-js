@@ -691,7 +691,7 @@ ts-engineer makes them pass; code-reviewer reviews against this record and the d
   and the README lists the two interfaces and the `http` option.
 - T1. `packages/core/src/http.ts`, pure. Tests first: the "Response rules, pure" group. Depends on nothing. Done when
   every vector of H§http-location passes.
-- T2. Configuration, deploy and discovery: `types.ts` (`httpVerbs` option, `Runner.httpFrames`, the `http` call
+- T2. Configuration, deploy and discovery: `types.ts` (`httpVerbs` option, `VerbRunner.httpFrames`, the `http` call
   option), `core.ts` (ceiling, deny, origins, the token), `verbs.ts` (the four parameters, `httpVerb`, the `calls`
   rule, omission when unadvertised), `settle.ts` (the two codes). Tests first: "Deployment and configuration". Depends
   on nothing; it runs beside T1.

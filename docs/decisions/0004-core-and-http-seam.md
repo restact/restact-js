@@ -35,7 +35,9 @@ The seam is `core.fetch(request, host, target)`: a Fetch `Request` in, a `Respon
 context. Express builds a `Request` and passes `req`.
 
 `target` is the request-target as the server received it, before URL parsing, or `null`. It is required, so every
-caller decides; leaving it out cannot silently skip the check. WHATWG URL parsing removes `.` and `..` segments, `%2e`
+caller decides; leaving it out cannot silently skip the check. The Hono and Express adapters each pass a target on
+every call, and a fetch-style host passes `null` on purpose (`docs/getting-started.md`); the requirement was re-checked
+against those callers on 2026-11-22 and stands (#111). WHATWG URL parsing removes `.` and `..` segments, `%2e`
 forms included, so the `Request` alone cannot show the core a path §grammar refuses. With a target, the core refuses
 with `400` (`invalid-input`) one whose path has a `.` or `..` segment, literal or percent-encoded in either case, right
 after the `hosts` check and before the base path. It refuses a `\` there too: it is no `pchar`, so §grammar does not

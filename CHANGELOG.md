@@ -18,4 +18,7 @@ Two things are not decided yet: what a version bump means while the API is `0.x`
 ### Changed
 
 - `@restact/core` names its structural driver types `VerbRunner` and `WasmVerbDriver`, so a host can import them beside `@restact/runner`'s `Runner` and `WasmVerbs` without aliasing (#51).
+
+### Removed
+
 - `@restact/core` drops `ObjectStore.query` and the `Query` and `QueryPage` types; nothing called them (#111).

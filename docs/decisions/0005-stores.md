@@ -2,7 +2,7 @@
 
 Status: Accepted, 2026-11-10. "Uploaded components" follows [0015](0015-wasm-verbs.md).
 
-Amended 2026-11-22 (#111): `ObjectStore` has no `query` member.
+Amended 2026-11-22 (#111): `ObjectStore` has no `query` member. See "Amendment, 2026-11-22".
 
 Amended by ADR 0018 section 5 (2026-11-20): `PUT` is a member-wise merge, not a full replace; the core-owned
 `/@shared/` keys (section 8) are an exception to the store's path rule.
@@ -369,5 +369,4 @@ Revisit when:
 
 Nathan, 2026-11-22, for #111 (ruling on #230): `ObjectStore` drops `query?(q: Query)`, and `@restact/core` stops exporting
 `Query` and `QueryPage`. Nothing called the member, and its argument and result types fixed a shape before the core
-serves the Objects draft's query. A store written against the earlier interface still type-checks, since it only
-has an extra method.
+serves the Objects draft's query. A store class with a `query` method still type-checks; an object literal annotated `ObjectStore` with one, or code that imports `Query` or `QueryPage`, does not.

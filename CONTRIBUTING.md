@@ -44,16 +44,16 @@ A release will:
 
 1. Set the new version in the `package.json` of all five packages.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
-3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the core's version. A core test fails when the two differ.
+3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the shared version. A core test fails when the two differ.
 4. Run `pnpm build` and `pnpm check:pack`, which packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name.
 
 The first release also removes `"private": true` from each published package and the "Private and pre-release" and "not on npm" notes from the READMEs.
 
 ### Version rule
 
-The five packages (core, runner, hono, express and store-sql) share one version, and every release bumps all of them together. While the version is `0.x`, a breaking change bumps the minor and any other change bumps the patch. That matches npm's caret on `0.x`: `^0.3.1` accepts `0.3.x` and not `0.4.0`.
+The five packages (core, runner, hono, express and store-sql) share one version, and every release bumps all of them together. While the version is `0.x`, a breaking change bumps the minor and any other change bumps the patch. That matches npm's caret on `0.x`: `^0.3.1` accepts `0.3.1` and later `0.3` patches, and not `0.4.0`. The first release is `0.1.0`, since on `0.0.x` the caret accepts one exact version.
 
-A change is breaking when it removes or renames an export, changes a signature, narrows what an export accepts, or changes HTTP behaviour that the conformance suite or the REST:ACT draft pins.
+A change is breaking when code built against the last release can fail with it, as a caller or as an implementer of an interface such as `ObjectStore`, `VerbStore`, `ArtifactStore` or the runner driver types. That covers removing or renaming an export, narrowing what a function or option accepts, widening what it returns or passes to a callback, adding a required field to an input type or a required member to an interface users implement, changing a default, raising `engines.node` or narrowing a peer range, changing store-sql's schema in a way that needs a migration, and changing HTTP behaviour that the conformance suite, the REST:ACT draft or a package README pins. Widening what an export accepts is not breaking.
 
 ## Licence and sign-off
 

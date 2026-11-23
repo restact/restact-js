@@ -14,3 +14,11 @@ Two things are not decided yet: what a version bump means while the API is `0.x`
 - `@restact/core` is the core profile as a function from a Fetch `Request` to a `Response`, with the MCP facet.
 - `@restact/hono` and `@restact/express` mount a core in a Hono or Express app.
 - `@restact/store-sql` keeps objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1.
+
+### Changed
+
+- `@restact/core` names its structural driver types `VerbRunner` and `WasmVerbDriver`, so they no longer share names with the `Runner` and `WasmVerbs` of `@restact/runner` ([#51](https://github.com/stackumi/restact-js/issues/51)).
+
+### Removed
+
+- `ObjectStore.query` and the `Query` and `QueryPage` types are removed from `@restact/core`; nothing called them ([#111](https://github.com/stackumi/restact-js/issues/111)).

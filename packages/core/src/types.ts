@@ -3,9 +3,6 @@ export type Json = unknown;
 export type MaybePromise<T> = T | Promise<T>;
 export type ObjectPolicy = Record<string, Json>;
 export type Page<T> = { items: T[]; next?: string };
-// Shapes belong to the query route; the core does not use them yet.
-export type Query = Json;
-export type QueryPage = Json;
 export type Access = { owner: string | null; policy?: ObjectPolicy; version: string };
 export type Stored = Access & { members: Record<string, Json> };
 
@@ -25,7 +22,6 @@ export interface ObjectStore {
   // stored data, each once across pages, in an order stable across pages; `next` is set while more remain, and a page
   // is never empty while it is. Optional: only a store with it can serve `shape`.
   children?(path: string, cursor?: string): MaybePromise<Page<string>>;
-  query?(q: Query): MaybePromise<QueryPage>;
 }
 
 export type VerbHeader = {
@@ -94,7 +90,7 @@ export type WasmOutcome<T> =
   | { ok: false; error: { code: string; message: string; minted: boolean } };
 // The wasm verb driver the core deploys through (ADR 0015); the package runner satisfies it structurally, so the
 // core takes no runtime dependency on it.
-export type WasmVerbs = {
+export type WasmVerbDriver = {
   readonly pin: string;
   readonly maxComponentBytes: number;
   readonly maxMemoryBytes: number;
@@ -125,13 +121,13 @@ export type WasmVerbs = {
 };
 
 // The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
-export type Runner = {
+export type VerbRunner = {
   // Composition is advertised only when both are true (ADR 0010 section 7); a runner without them gets none.
   readonly asyncImports?: boolean;
   readonly preempts?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
-  readonly wasmVerbs?: WasmVerbs;
+  readonly wasmVerbs?: WasmVerbDriver;
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
     source: string,
@@ -169,7 +165,7 @@ export type DataProperty = {
 
 export type CoreOptions<H = unknown> = {
   basePath: string;
-  runner: Runner;
+  runner: VerbRunner;
   objects: ObjectStore;
   verbs: VerbStore;
   artifacts?: ArtifactStore;

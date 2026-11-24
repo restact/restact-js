@@ -17,7 +17,7 @@ type Build =
 // `out` never rejects, so a caller that stopped waiting leaves nothing unhandled; `at` is when it started.
 export type Flight = { out: Promise<Build>; at: number };
 
-// ADR 0015 section 4 step 1: the hash this pin's compiler produced for the record. `undefined` is unlisted. `null`
+// ADR 0015 section 4 step 2: the hash this pin's compiler produced for the record. `undefined` is unlisted. `null`
 // is a list that is not of the shape the core wrote, which no pin may trust.
 function trustedHash(rec: VerbRecord, pin: string): string | undefined | null {
   const list: unknown = rec.artifactHashes;

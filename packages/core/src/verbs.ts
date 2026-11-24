@@ -70,7 +70,7 @@ export type VerbsCtx = ObjectsCtx & {
   base: string;
   runner: VerbRunner;
   // Present when components can be deployed: a driver and an artifact store.
-  // `builds` holds the compiles in flight, one per component and pin (ADR 0015 section 4).
+  // `builds` holds the compiles in flight, one per component and pin (ADR 0015 section 6).
   wasm?: { driver: WasmVerbDriver; artifacts: ArtifactStore; builds: Map<string, Flight> };
   // Present when `verb-http-handler` is advertised: the request-header ceiling (ADR 0011 section 2).
   http?: HttpConfig;

@@ -481,6 +481,31 @@ are `sync`; `shape` and `shapeAt` are supplied exactly then. Where they are, eac
 `rest-act:plugin/object` unless it was deployed with `object=deny`. See [ADR
 0013](../../docs/decisions/0013-object-imports.md) and [ADR 0014](../../docs/decisions/0014-object-shape.md).
 
+### Partial commits and retries
+
+A verb's writes do not commit as one unit. When the verb returns, the core writes each `shared` record on the bound
+pattern one at a time, each at the version the frame first saw, and then the bound object. It stops at the first
+refusal: a record that another request moved first (`409` `conflict`), a policy that changed against the caller, or a
+store failure (`503`). Everything written before that point stays written, the paths after it are not written, and the
+caller gets the refusal's status with the verb's own body dropped. A client that retries the request runs the verb
+again against the records the first attempt already changed.
+
+That makes a read-modify-write unsafe to replay. Say a verb adds one to the shared `adoptions` counter and also sets a
+shared `last-pet` name on the same pattern, and the `last-pet` record loses a race. The counter record is already
+written, the caller sees `409`, and a retry that succeeds counts the adoption twice. A verb that appends to a list or
+keeps a running total has the same problem.
+
+The core offers no transactional write set and no idempotency key. An author who needs a retry to be safe has two
+tools:
+
+- Write an absolute value that the request determines, not one computed from the stored value. Setting `status` to
+  `"adopted"`, or `adopted-by` to the caller's subject, gives the same record on every replay.
+- Guard a single property with `setAtIf`, the compare-and-set of one property. It reads committed state, never the
+  frame's buffer, and writes at the call only when the stored value equals `expected`. A stale `expected` is
+  `precondition-failed` and writes nothing, so a replay that finds the value already moved is refused, not applied
+  twice. It decides one property only and does not make the verb's other writes atomic. It is `unsupported-consistency`
+  in an HTTP verb and is refused for a `shared` name.
+
 ### Composition
 
 `composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the Node pool of

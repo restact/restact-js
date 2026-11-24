@@ -749,6 +749,20 @@ describe("artifactOf: the flight's lifecycle", () => {
     assert.equal(led.status, 503);
   });
 
+  it("a record write that never settles holds a composed follower no longer than its until", {
+    timeout: 5000,
+  }, async () => {
+    const f = fake();
+    (f.ctx.verbs as { put: unknown }).put = () => new Promise(() => {});
+    const lead = artifactOf(f.ctx, recordOf(), performance.now() + 150);
+    await until(() => f.s.compiles === 1, "the build");
+    const follow = await artifactOf(f.ctx, recordOf(), performance.now() + 100);
+    assert.ok(follow instanceof Response, "the follower stopped at its own until");
+    assert.equal(follow.status, 503);
+    assert.ok((await lead) instanceof Response);
+    assert.equal(f.s.compiles, 1);
+  });
+
   it("the wait's timer is cleared once the build answers", async () => {
     const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
     const before = timers();

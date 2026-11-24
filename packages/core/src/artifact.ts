@@ -19,7 +19,7 @@ export type Flight = { out: Promise<Build>; at: number };
 
 // ADR 0015 section 4 step 1: the hash this pin's compiler produced for the record. `undefined` is unlisted. `null`
 // is a list that is not of the shape the core wrote, which no pin may trust.
-export function trustedHash(rec: VerbRecord, pin: string): string | undefined | null {
+function trustedHash(rec: VerbRecord, pin: string): string | undefined | null {
   const list: unknown = rec.artifactHashes;
   if (list === undefined) return undefined;
   if (!Array.isArray(list)) return null;
@@ -85,23 +85,28 @@ export async function artifactOf(
     led = own.out.then((b) => store(ctx, rec, key, listed, b));
     led.then(() => forget(builds, key, own));
   }
-  const held = flight;
+  // A caller's own record write counts against its wait, as the leader's does.
+  const mine =
+    led ??
+    flight.out.then(async (b) => {
+      if (listed === undefined && typeof b !== "string") await enlist(ctx, rec, b.sha);
+      return b;
+    });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const out = await Promise.race([
-    led ?? held.out,
+    mine,
     new Promise<"expired">((resolve) => {
       timer = setTimeout(() => resolve("expired"), wait);
     }),
   ]).finally(() => clearTimeout(timer));
   if (out === "expired") {
-    if (wait >= MAX_WALL_MS) forget(builds, key, held);
+    if (wait >= MAX_WALL_MS) forget(builds, key, flight);
     return unavailable();
   }
   if (out === "unavailable") return unavailable();
   if (out === "internal") return problem(500, "internal");
   // Every caller holds the build to its own record, whoever started it.
   if (listed !== undefined && out.sha !== listed) return problem(500, "internal");
-  if (listed === undefined && !led) await enlist(ctx, rec, out.sha);
   return out;
 }
 

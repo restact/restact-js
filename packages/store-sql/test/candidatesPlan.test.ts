@@ -112,3 +112,84 @@ describe("the plan check itself", () => {
     assert.doesNotThrow(() => assertIndexed(ok, plan(db, ok, ["", "n", "a"])));
   });
 });
+
+// The statement's work must not grow with rows no path asks for. node:sqlite reports no page counts, so the work
+// proxy is the time of a batch of lookups, as a median of several batches, at 100,000 rows against 1,000 rows.
+// A scan of the crowd costs far more than the generous factor and constant allow.
+describe("the lookup's time does not grow with unrelated rows", () => {
+  const SMALL = 1_000;
+  const LARGE = 100_000;
+  const BATCH = 20;
+  const RUNS = 7;
+  const BASE: Catalog = [
+    ["", "pick"],
+    ["a", "pick"],
+    ["a/{id}", "pick"],
+    ["a/b/{id}", "pick"],
+  ];
+  const CROWDS: Record<string, string> = {
+    "same-name rows elsewhere": "'other/x' || n || '/leaf', 'pick'",
+    "other-name rows under the walked prefix": "'a/b/x' || n || '', 'other' || (n % 9)",
+  };
+
+  // The crowd is inserted with its pattern and name expressions side by side.
+  function fill(db: ReturnType<typeof freshDb>, crowd: string, rows: number) {
+    const [pattern, name] =
+      crowd === "same-name rows elsewhere"
+        ? ["'other/x' || n || '/leaf'", "'pick'"]
+        : ["'a/b/x' || n", "'other' || (n % 9)"];
+    db.exec(
+      `WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n < ${rows}) ` +
+        "INSERT INTO restact_verbs (ns, name, pattern, owner, policy, declarations, lang, code, extra, version, " +
+        `created_at, updated_at) SELECT '', ${name}, ${pattern}, 'alice', NULL, '{"kind":"action"}', 'javascript', ` +
+        "x'00', '{}', 'v', 0, 0 FROM g",
+    );
+  }
+
+  const median = (xs: number[]) =>
+    [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] as number;
+
+  function timed(crowd: string, rows: number, analyze: boolean, path: string, name?: string) {
+    const db = freshDb();
+    bulk(db, BASE);
+    fill(db, crowd, rows);
+    if (analyze) db.exec("ANALYZE");
+    const rec = recorder(db);
+    const cand = candidatesOf(sqlStore(rec.driver, sqliteDialect).verbs);
+    const cat: Catalog = [...BASE];
+    if (path === "other/x5/leaf" && crowd === "same-name rows elsewhere") cat.push([path, "pick"]);
+    assert.deepEqual(
+      idsOf(cand(path, name) as never),
+      expectedFor(cat, path, name),
+      "the answer is exact",
+    );
+    rec.reads.length = 0;
+    const samples: number[] = [];
+    for (let r = 0; r < RUNS; r++) {
+      const t0 = performance.now();
+      for (let i = 0; i < BATCH; i++) cand(path, name);
+      samples.push(performance.now() - t0);
+    }
+    assert.equal(rec.reads.length, RUNS * BATCH, "every lookup sent one statement");
+    const [{ sql, params }] = rec.reads as [{ sql: string; params: readonly unknown[] }];
+    assertIndexed(sql, plan(db, sql, params));
+    return median(samples);
+  }
+
+  for (const crowd of Object.keys(CROWDS)) {
+    for (const analyze of [false, true]) {
+      for (const name of ["pick", undefined]) {
+        for (const path of ["a/b/c", "other/x5/leaf", "zzz/b/c"]) {
+          it(`${crowd}, ${analyze ? "after" : "without"} ANALYZE, ${name === undefined ? "unnamed" : "named"}, path ${JSON.stringify(path)}`, () => {
+            const small = timed(crowd, SMALL, analyze, path, name);
+            const large = timed(crowd, LARGE, analyze, path, name);
+            assert.ok(
+              large <= 10 * small + 5,
+              `${large.toFixed(1)} ms for ${BATCH} lookups at ${LARGE} rows, ${small.toFixed(1)} ms at ${SMALL}`,
+            );
+          });
+        }
+      }
+    }
+  }
+});

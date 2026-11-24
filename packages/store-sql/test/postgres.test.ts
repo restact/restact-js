@@ -934,6 +934,23 @@ if (!URL) {
     Plans?: Plan[];
   };
   const walk = (n: Plan): Plan[] => [n, ...(n.Plans ?? []).flatMap(walk)];
+  // A condition that only bounds the pattern from below reads on to the end of the index unless a LIMIT stops it,
+  // so such a node must sit under a Limit node.
+  function lowerOnlyOutsideLimit(prefix: string, root: Plan): string[] {
+    const bad: string[] = [];
+    const visit = (n: Plan, limited: boolean) => {
+      const cond = n["Index Cond"] ?? "";
+      const mine =
+        n["Relation Name"] === `${prefix}verbs` ||
+        String(n["Index Name"] ?? "").startsWith(`${prefix}verbs`);
+      if (mine && />/.test(cond) && !/</.test(cond) && !limited) {
+        bad.push(`${n["Node Type"]}: ${cond}`);
+      }
+      for (const c of n.Plans ?? []) visit(c, limited || n["Node Type"] === "Limit");
+    };
+    visit(root, false);
+    return bad;
+  }
   const produced = (n: Plan) => (n["Actual Rows"] ?? 0) * (n["Actual Loops"] ?? 1);
 
   describe("the lookup is bounded by the walk and the rows of the name", () => {
@@ -1142,8 +1159,14 @@ if (!URL) {
             String(n["Index Name"] ?? "").startsWith(`${prefix}verbs`),
         );
         assert.ok(mine.length >= 1, "the plan reads the verbs table");
-        // The equality probe may use either index; the range probe is the one that crosses the crowd.
+        // The equality probe may use either index; the range probe is the one that crosses the crowd. A condition with
+        // only a lower bound is a range probe too.
         const ranges = mine.filter((n) => /[<>]/.test(n["Index Cond"] ?? ""));
+        assert.deepEqual(
+          lowerOnlyOutsideLimit(prefix, top),
+          [],
+          "a lower-only range sits under a LIMIT",
+        );
         assert.ok(ranges.length >= 1, "the plan holds a range probe on the verbs table");
         for (const n of ranges) {
           assert.equal(
@@ -1161,6 +1184,126 @@ if (!URL) {
         const blocks = (top["Shared Hit Blocks"] ?? 0) + (top["Shared Read Blocks"] ?? 0);
         assert.ok(blocks <= 150, `${blocks} buffers`);
       });
+    }
+  });
+
+  // The lookup's work must not grow with rows no path asks for: 100,000 rows of the same name elsewhere in the
+  // namespace, or 100,000 rows of other names under the walked prefix a/b/. Buffers are the server's own count of
+  // pages touched, so the bound holds whatever the machine's speed.
+  describe("the lookup's work does not grow with unrelated rows", () => {
+    const SMALL = 1_000;
+    const LARGE = 100_000;
+    const BASE: Catalog = [
+      ["", "pick"],
+      ["a", "pick"],
+      ["a/{id}", "pick"],
+      ["a/b/{id}", "pick"],
+    ];
+    const CROWDS = {
+      "same-name rows elsewhere": (n: number): Catalog =>
+        Array.from({ length: n }, (_, i) => [`other/x${i}/leaf`, "pick"]),
+      "other-name rows under the walked prefix": (n: number): Catalog =>
+        Array.from({ length: n }, (_, i) => [`a/b/x${i}`, `other${i % 9}`]),
+    };
+    const SQL_CROWD = {
+      "same-name rows elsewhere": "'other/x' || g || '/leaf', 'pick'",
+      "other-name rows under the walked prefix": "'a/b/x' || g, 'other' || (g % 9)",
+    };
+    const PATHS3 = ["a/b/c", "other/x5/leaf", "zzz/b/c"];
+    const BUFFER_SLACK = 100; // an index grows a page per probe between the sizes
+    const ROWS_BOUND = 100; // two probes per walked node, a few walked nodes, and the matching rows
+
+    const blocksOf = (n: Plan) => (n["Shared Hit Blocks"] ?? 0) + (n["Shared Read Blocks"] ?? 0);
+    const readFromVerbs = (prefix: string, top: Plan) =>
+      walk(top)
+        .filter((n) => n["Relation Name"] === `${prefix}verbs`)
+        .reduce((a, n) => {
+          const loops = n["Actual Loops"] ?? 1;
+          const x = n as Plan & {
+            "Rows Removed by Filter"?: number;
+            "Rows Removed by Index Recheck"?: number;
+          };
+          return (
+            a +
+            ((n["Actual Rows"] ?? 0) +
+              (x["Rows Removed by Filter"] ?? 0) +
+              (x["Rows Removed by Index Recheck"] ?? 0)) *
+              loops
+          );
+        }, 0);
+
+    async function table(crowd: keyof typeof CROWDS, n: number, analyze: boolean) {
+      const prefix = freshPrefix();
+      await install(prefix);
+      // Without ANALYZE the planner works from its defaults, so autovacuum must not analyze behind the test.
+      await pool.query(`ALTER TABLE ${prefix}verbs SET (autovacuum_enabled = false)`);
+      await bulkPg(prefix, BASE);
+      await pool.query(
+        `INSERT INTO ${prefix}verbs (ns, name, pattern, owner, policy, declarations, lang, code, extra, version, ` +
+          `created_at, updated_at) SELECT '', t.n, t.p, 'alice', NULL, '{"kind":"action"}', 'javascript', ` +
+          `'\\x00'::bytea, '{}', 'v', 0, 0 FROM (SELECT ${SQL_CROWD[crowd]} FROM generate_series(1, $1) g) AS t(p, n)`,
+        [n],
+      );
+      if (analyze) await pool.query(`ANALYZE ${prefix}verbs`);
+      const seen: { sql: string; params: unknown[] }[] = [];
+      const { verbs } = await storeOn(prefix, (sql, params) => {
+        seen.push({ sql, params });
+        return query(sql, params);
+      });
+      const cat: Catalog = [...BASE, ...CROWDS[crowd](n)];
+      const cand = candidatesOf(verbs);
+      await cand("a", "pick"); // the first call also runs the memoised schema check
+      return async (path: string, name: string | undefined) => {
+        seen.length = 0;
+        const got = await cand(path, name);
+        assert.deepEqual(idsOf(got), expectedFor(cat, path, name), "the answer is exact");
+        assert.equal(seen.length, 1, "one statement, so the plan is the one sent");
+        const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
+        const { rows } = await pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, params);
+        const top = (rows[0]?.["QUERY PLAN"] as { Plan: Plan }[] | undefined)?.[0]?.Plan;
+        assert.ok(top, "the server returned a plan");
+        assert.ok(
+          walk(top).some((n) => n["Relation Name"] === `${prefix}verbs`),
+          "the plan reads the verbs table",
+        );
+        return { prefix, top, buffers: blocksOf(top), rows: readFromVerbs(prefix, top) };
+      };
+    }
+
+    for (const crowd of Object.keys(CROWDS) as (keyof typeof CROWDS)[]) {
+      for (const analyze of [false, true]) {
+        let ready:
+          | Promise<[Awaited<ReturnType<typeof table>>, Awaited<ReturnType<typeof table>>]>
+          | undefined;
+        const both = () => {
+          ready ??= Promise.all([table(crowd, SMALL, analyze), table(crowd, LARGE, analyze)]);
+          return ready;
+        };
+        for (const name of ["pick", undefined]) {
+          for (const path of PATHS3) {
+            it(`${crowd}, ${analyze ? "after" : "without"} ANALYZE, ${name === undefined ? "unnamed" : "named"}, path ${JSON.stringify(path)}`, {
+              timeout: 120_000,
+            }, async () => {
+              const [small, large] = await both();
+              const s = await small(path, name);
+              const l = await large(path, name);
+              assert.ok(
+                l.buffers <= 2 * s.buffers + BUFFER_SLACK,
+                `${l.buffers} buffers at ${LARGE} rows against ${s.buffers} at ${SMALL}`,
+              );
+              assert.ok(
+                l.rows <= ROWS_BOUND,
+                `${l.rows} verbs rows read at ${LARGE} rows (${s.rows} at ${SMALL})`,
+              );
+              assert.deepEqual(
+                lowerOnlyOutsideLimit(l.prefix, l.top),
+                [],
+                "a lower-only range sits under a LIMIT",
+              );
+            });
+          }
+        }
+      }
     }
   });
 }

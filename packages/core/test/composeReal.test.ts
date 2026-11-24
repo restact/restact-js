@@ -202,7 +202,7 @@ const src = {
     m === "stub" ? prog(["err", code, "x", false]) : verb(forge(code, "x")),
 };
 // Every frame takes the maximum wall: its own 2 s default spans the frames below it, and each deeper frame waits on a
-// cold pool worker start that a loaded machine stretches. The depth limit, not a deadline, must end the chain.
+// cold pool worker start that a loaded machine stretches, so a deadline never ends the chain.
 const chainOf =
   (n: number): Scn["setup"] =>
   async (r, m) => {

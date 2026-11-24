@@ -29,7 +29,7 @@ export class SmokeError extends Error {
 
 const root = join(import.meta.dirname, "..");
 const PORTS: Record<App, number> = { hono: 8787, express: 8788 };
-const DEPS = ["core", "express", "hono", "runner", "store-sql"];
+const PACKAGE_DIRS = ["core", "express", "hono", "runner", "store-sql"];
 const DEPENDENCY_FIELDS = ["dependencies", "peerDependencies", "optionalDependencies"];
 const PNPM_MS = 180_000;
 const IMPORT_MS = 30_000;
@@ -38,18 +38,64 @@ const HTTP_MS = 10_000;
 
 type Manifest = { name: string; exports?: Record<string, unknown> } & Record<string, unknown>;
 
+// What the process holds live. A signal or a normal exit kills the groups and removes the dirs synchronously,
+// so a cancelled run leaves no server on the port and no temp project.
+const children = new Set<Child>();
+const dirs = new Set<string>();
+let hooked = false;
+function cleanup(): void {
+  for (const c of children) c.killGroup();
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+}
+// Registered on first use, so importing this module has no side effect. The exit handler alone does not run on
+// a signal, hence process.exit.
+function hook(): void {
+  if (hooked) return;
+  hooked = true;
+  process.on("exit", cleanup);
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    process.on(sig, () => process.exit(1));
+}
+
+const killTree = (pid: number | undefined): void => {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {} // ESRCH: the group is already gone
+};
+
+// One pnpm store per process, so installs share downloads and the user's store is never written.
+let store: string | undefined;
+function storeDir(): string {
+  if (!store) {
+    store = mkdtempSync(join(tmpdir(), "restact-store-"));
+    dirs.add(store);
+  }
+  return store;
+}
+
 export function packAll(dest: string): Tarballs {
   const out = new Map<string, string>();
-  for (const dir of DEPS) {
+  for (const dir of PACKAGE_DIRS) {
     const cwd = join(root, "packages", dir);
     const name = (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as Manifest).name;
     const to = join(dest, dir);
-    const r = spawnSync("pnpm", ["pack", "--pack-destination", to], { cwd, encoding: "utf8" });
-    if (r.error || r.status !== 0)
-      throw new SmokeError(
-        "pack",
-        `${name}: pnpm pack failed: ${r.error?.message ?? ""}${r.stdout}${r.stderr}`,
-      );
+    // detached works in spawnSync but is missing from its types; it makes pnpm a group leader we can kill.
+    const opts = {
+      cwd,
+      encoding: "utf8",
+      detached: true,
+      timeout: PNPM_MS,
+      killSignal: "SIGKILL",
+    } as const;
+    const r = spawnSync("pnpm", ["pack", "--pack-destination", to], opts);
+    if (r.error || r.status !== 0) {
+      if (r.error) killTree(r.pid);
+      const why = r.error
+        ? `timed out after ${PNPM_MS} ms or failed to run: ${r.error.message}`
+        : "failed";
+      throw new SmokeError("pack", `${name}: pnpm pack ${why}\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+    }
     out.set(name, join(to, readdirSync(to)[0] ?? ""));
   }
   return out;
@@ -61,8 +107,9 @@ class Child {
   readonly exited: Promise<void>;
   private text = "";
   done = false;
-  constructor(cmd: string, args: string[], cwd: string) {
-    this.proc = spawn(cmd, args, { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  constructor(cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) {
+    this.proc = spawn(cmd, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    children.add(this);
     for (const s of [this.proc.stdout, this.proc.stderr]) s?.on("data", (d) => (this.text += d));
     this.exited = new Promise((ok) => {
       this.proc.once("error", (e) => {
@@ -72,6 +119,7 @@ class Child {
       });
       this.proc.once("close", () => {
         this.done = true;
+        children.delete(this);
         ok();
       });
     });
@@ -82,14 +130,14 @@ class Child {
   get code(): number | null {
     return this.proc.exitCode;
   }
+  killGroup(): void {
+    if (!this.done) killTree(this.proc.pid);
+  }
   async kill(): Promise<void> {
-    if (!this.done && this.proc.pid) {
-      try {
-        process.kill(-this.proc.pid, "SIGKILL");
-      } catch {
-        this.proc.kill("SIGKILL");
-      }
-    }
+    this.killGroup();
+    // A descendant that outlives the kill can hold the pipes open and stall "close".
+    this.proc.stdout?.destroy();
+    this.proc.stderr?.destroy();
     await this.exited;
   }
 }
@@ -101,16 +149,24 @@ async function run(
   args: string[],
   cwd: string,
   ms: number,
+  env?: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const c = new Child(cmd, args, cwd);
-  const timer = setTimeout(() => void c.kill(), ms);
+  const c = new Child(cmd, args, cwd, env);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    void c.kill();
+  }, ms);
   await c.exited;
   clearTimeout(timer);
-  if (c.code !== 0)
-    throw new SmokeError(
-      stage,
-      `${cmd} ${args.join(" ")} exited ${c.code} (deadline ${ms} ms)\n${c.output}`,
-    );
+  if (c.code !== 0) {
+    const how = timedOut
+      ? `timed out after ${ms} ms`
+      : c.code === null
+        ? "did not run"
+        : `exited ${c.code}`;
+    throw new SmokeError(stage, `${cmd} ${args.join(" ")} ${how}\n${c.output}`);
+  }
 }
 
 const tarFile = (tgz: string, file: string) =>
@@ -150,16 +206,13 @@ async function install(app: App, tarballs: Tarballs, dir: string): Promise<void>
   writeFileSync(join(dir, ".npmrc"), "@restact:registry=http://127.0.0.1:9/\n");
   writeFileSync(
     join(dir, "pnpm-workspace.yaml"),
-    "minimumReleaseAge: 4320\nhoist: false\nvirtualStoreDir: ../vstore\nfetchRetries: 0\n",
+    `minimumReleaseAge: 4320\nhoist: false\nvirtualStoreDir: ../vstore\nfetchRetries: 0\nstoreDir: ${storeDir()}\n`,
   );
-  await run(
-    "install",
-    "pnpm",
-    ["install", "--ignore-scripts", "--no-frozen-lockfile"],
-    dir,
-    PNPM_MS,
-  );
+  await run("install", "pnpm", ["install", "--ignore-scripts"], dir, PNPM_MS);
 }
+
+// No ambient environment for the code under test; node needs nothing but its own path.
+const bareEnv = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH ?? "" });
 
 // Imports every exports key of every package by name, from the project, in one child.
 async function importAll(tarballs: Tarballs, dir: string): Promise<void> {
@@ -170,7 +223,7 @@ for (const name of ${JSON.stringify([...tarballs.keys()])}) {
   for (const key of Object.keys(m.exports)) await import(key === "." ? name : name + key.slice(1));
 }`;
   writeFileSync(join(dir, "import-all.mjs"), script);
-  await run("import", process.execPath, ["import-all.mjs"], dir, IMPORT_MS);
+  await run("import", process.execPath, ["import-all.mjs"], dir, IMPORT_MS, bareEnv());
 }
 
 const free = (port: number) =>
@@ -235,28 +288,39 @@ async function invoke(base: string, token: string): Promise<void> {
 }
 
 export async function smoke(app: App, tarballs: Tarballs): Promise<void> {
+  hook();
   const tmp = mkdtempSync(join(tmpdir(), "restact-smoke-"));
+  dirs.add(tmp);
   const dir = join(tmp, "app");
   const port = PORTS[app];
   const base = `http://127.0.0.1:${port}/restact/v1`;
+  let stage: Stage = "manifest";
   let server: Child | undefined;
   try {
     manifest(tarballs);
+    stage = "install";
     await install(app, tarballs, dir);
+    stage = "import";
     await importAll(tarballs, dir);
+    stage = "start";
     await free(port);
-    server = new Child(process.execPath, ["src/server.ts"], dir);
+    server = new Child(process.execPath, ["src/server.ts"], dir, bareEnv());
     const token = await start(server, port);
-    try {
-      await deploy(base, token);
-      await invoke(base, token);
-    } catch (e) {
-      // The server's own output usually says why a verb failed.
-      if (e instanceof SmokeError) e.message += `\n${server.output}`;
-      throw e;
-    }
+    stage = "deploy";
+    await deploy(base, token);
+    stage = "invoke";
+    await invoke(base, token);
+  } catch (e) {
+    const err = e instanceof SmokeError ? e : new SmokeError(stage, describe(e));
+    // The server's own output usually says why a request failed or never answered.
+    if (server && (stage === "deploy" || stage === "invoke")) err.message += `\n${server.output}`;
+    throw err;
   } finally {
     await server?.kill();
     rmSync(tmp, { recursive: true, force: true });
+    dirs.delete(tmp);
   }
 }
+
+const describe = (e: unknown): string =>
+  e instanceof Error ? `${e.message}${e.cause ? `: ${String(e.cause)}` : ""}` : String(e);

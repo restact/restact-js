@@ -13,6 +13,6 @@
     "@restact/hono": "workspace:*",
     "@restact/runner": "workspace:*",
     "hono": "4.13.19",
-    "jose": "6.2.15"
+    "jose": "6.2.18"
   }
 }

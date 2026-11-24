@@ -189,10 +189,11 @@ const driver: Driver = {
 const { objects, verbs, artifacts } = sqlStore(driver, sqliteDialect);
 ```
 
-A `Dialect` supplies the parameter placeholder (`?` or `$1`), the binary column type, the key text type and three
-fragments the route lookup uses: `segments` (a JSON array bound as one parameter, read as rows), `empty` (the empty
-prefix, in the key collation) and `fetch` (the join from the walked prefixes to the stored rows, written so the planner
-probes an index for each prefix).
+A `Dialect` supplies `param(i)` (the placeholder, `?` or `$1`), `blob` (the binary column type), `keyText` (the key text
+type) and three fragments the route lookup uses: `segments` (one `?` bound to a JSON array of strings, read as rows
+`(i, s)` in the key collation; on Postgres the parameter is cast through text), `empty` (the empty prefix, in the key
+collation) and `fetch(table, on)` (the join from the walked prefixes to the stored rows, written so the planner probes
+an index for each prefix). A custom dialect must supply all three.
 `sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count,
 or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
 
@@ -210,9 +211,12 @@ installed. Two errors tell an operator what to do:
 
 ## Route lookup and its index
 
-`verbs.candidates(path, name?)` answers in one statement on every backend: a recursive walk over the path's segments
-keeps a prefix only while a stored pattern equals it or lies below it, then reads the rows whose pattern equals a kept
-prefix. The named form uses the primary key `(ns, name, pattern)`. The unnamed form, which `shape` uses, reads the
+`verbs.candidates(path, name?)` answers in one statement on every backend: a recursive walk over the first 8 segments of
+the path keeps a prefix only while a stored pattern equals it or lies below it, then reads the rows whose pattern equals
+a kept prefix. For a path longer than 8 segments the statement also reads the rows below each prefix kept at depth 8,
+and the store keeps only exact matches before it parses any JSON. So definitions that share a path's first 8 matched
+segments are read even when they do not match, and an unnamed lookup (`shape`) reads every name there. The cap keeps a
+deployer from making a lookup cost more than the old read of one name. The named form uses the primary key `(ns, name, pattern)`. The unnamed form, which `shape` uses, reads the
 index `<prefix>verbs_pattern` on `(ns, pattern, name)`. An invocation costs 2 reads of the verbs table, and a composed
 call to one child costs 4. The cost grows with the stored patterns whose prefix matches the path, so a catalog with many
 `{id}` segments costs more than one of literals. Discovery and the deploy `calls` check still read every header.

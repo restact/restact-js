@@ -915,10 +915,14 @@ reads `list` in full for discovery and for the deploy `calls` check, so a databa
 The store returns every header whose pattern matches `path`, with `name` when one is given. A pattern matches when it is
 no deeper than `path` and each of its segments equals the path's segment byte for byte or is exactly `{id}`; the root
 pattern `""` matches every path. The answer is one array in any order, with no paging. Headers are copies without
-code. Extra headers are allowed, so a small store may filter its own `list`; a missing match is a contract violation,
+code: they omit `lang`, `code` and `artifactHashes`, and `verbStoreContract` checks that. Extra headers are allowed, so a
+small store may filter its own `list`; a missing match is a contract violation,
 because the core would run a less specific definition in its place. A `sync` store answers with a value, not a promise.
 The method takes no principal: the core chooses the winner (the deepest pattern, then the more literal one) before it
-evaluates authority. A throw, a rejection or an answer that is not an array is `503` for an invocation. A path segment
+evaluates authority. A throw, a rejection or an answer that is not an array is `503` for an invocation, and so is any
+entry that is not an object with a string `name` and a string `pattern`, whatever the entry's name. The core reads
+those fields once, so a class instance with getters is fine. For `shape` and `shapeAt` each of these ends in the
+lost-store answer. A path segment
 that is the text `{id}` matches a `{id}` pattern segment once, so return that header once.
 
 ```ts

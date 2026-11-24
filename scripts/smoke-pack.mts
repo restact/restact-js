@@ -229,7 +229,7 @@ function cooldown(): string {
 
 // hoist: false and a virtual store outside the project keep a package from importing what the app installed.
 // The @restact registry points at a closed port, so an unsatisfied @restact dependency fails instead of resolving
-// on npm, where the scope is unowned.
+// on npm.
 async function install(app: App, tarballs: Tarballs, dir: string): Promise<void> {
   const example = join(root, "examples", `${app}-node`);
   const ex = JSON.parse(readFileSync(join(example, "package.json"), "utf8")) as {

@@ -7,7 +7,8 @@ Status: Accepted, 2026-11-23, for #238. Approved by Nathan, 2026-11-23.
 `pnpm check:pack` lists what each tarball holds. It does not install a tarball, so it cannot show that a consumer
 outside the workspace gets a working package. A file missing from the tarball that the workspace still has, a
 dependency a package imports but does not declare, and a `workspace:` range in a packed manifest all pass inside the
-workspace and fail for a user. Nothing is on npm yet, so the first publish would be the first test.
+workspace and fail for a user. `packages/runner/test/pack-install.test.ts` installs the
+runner's tarball only. Nothing is on npm yet, so for the other packages the first publish would be the first test.
 
 ## Decision
 
@@ -74,7 +75,7 @@ the billing reason in ADR 0001: a hosted job bills by the rounded-up minute. It 
 ## Consequences
 
 - `scripts/smoke-pack.test.mts` also holds the cases that must fail, each at its stage: a missing runner wasm
-  (`deploy`), the wasm compiler and runner modules removed (`import`), a missing `dist` file (`import`), an
+  (`import`), the wasm compiler and runner modules removed (`import`), a missing `dist` file (`import`), an
   unresolvable `@restact` dependency (`install`), a `workspace:` range (`manifest`), an undeclared import
   (`import`), a taken port (`start`), a crashing handler (`deploy`, with its output) and a signal to the smoke
   process (children stopped, files removed).

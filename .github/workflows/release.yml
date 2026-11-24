@@ -1,0 +1,89 @@
+name: Release
+
+# A version tag publishes every package. Awaiting the maintainers' choice of trigger: to publish by hand instead,
+# replace the `push` block with `workflow_dispatch:` and the tag guard below with an input.
+on:
+  push:
+    tags: ["v*"]
+
+# One release at a time, and a started release is never cancelled halfway through the packages.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The `npm` environment can require a reviewer before the job starts, and is the name the npm trusted-publisher
+    # entries of each package bind to.
+    environment: npm
+    # The slowest steps are the two test runs of ci.yml's job; this job runs one.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # The OIDC token npm exchanges for a short-lived publish credential, and that provenance is signed with.
+      id-token: write
+    services:
+      postgres:
+        image: postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac # postgres:17 index
+        env:
+          POSTGRES_PASSWORD: restact
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RESTACT_PG_URL: postgres://postgres:restact@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      # Trusted publishing needs npm 11.5.1 or later; the npm bundled with Node 22 is older.
+      - run: npm install --global npm@11.19.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm check:pack
+      - run: pnpm smoke:pack
+        timeout-minutes: 5
+      # Refuses a tag that does not name the shared version, and a package still marked private, which npm would
+      # skip without failing the job.
+      - name: Check the tag against the packages
+        run: |
+          node --input-type=module <<'JS'
+            import { readFileSync, readdirSync } from "node:fs";
+            const want = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            const bad = [];
+            for (const d of readdirSync("packages")) {
+              const p = JSON.parse(readFileSync(`packages/${d}/package.json`, "utf8"));
+              if (p.version !== want) bad.push(`${p.name} is ${p.version}, the tag is ${want}`);
+              if (p.private) bad.push(`${p.name} is still private`);
+            }
+            if (bad.length) { console.error(bad.join("\n")); process.exit(1); }
+          JS
+      # `pnpm pack` rewrites `workspace:` ranges into versions and `npm publish` does not, so each tarball is packed
+      # by pnpm and published by npm, which does the OIDC exchange and provenance. Dependency order: core first, so a
+      # failure partway leaves no published package whose dependency is missing.
+      - name: Publish
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/tarballs"
+          for p in core runner hono express store-sql; do
+            (cd "packages/$p" && pnpm pack --pack-destination "$RUNNER_TEMP/tarballs")
+          done
+          for p in core runner hono express store-sql; do
+            npm publish "$RUNNER_TEMP/tarballs/restact-$p-${GITHUB_REF_NAME#v}.tgz" --provenance --access public
+          done

@@ -40,6 +40,8 @@ Say why, in a line or two, where the code can't show it. Leave out history ("pre
 
 Nothing is published until the package-name ruling (stackumi/restactd#476) is approved, and every package stays `"private": true` at version `0.0.0` until then. Publishing from CI with trusted publishing is #3.
 
+Pushing a tag `vX.Y.Z` runs [`.github/workflows/release.yml`](.github/workflows/release.yml). It reruns the checks, refuses a tag that differs from the packages' version or a package still marked private, then publishes each package with npm trusted publishing.
+
 A release will:
 
 1. Set the new version in the `package.json` of each package being released.

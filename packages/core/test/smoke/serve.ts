@@ -8,6 +8,7 @@ export function handler(wasm?: { modules: Record<string, WebAssembly.Module> }) 
   const core = createCore({
     basePath: "/restact",
     runner: createRunner(wasm ? { wasm } : {}),
+    trustedVerbs: true, // this smoke deploys its own verb; the in-process runner cannot preempt (ADR 0019)
     objects: m.objects,
     verbs: m.verbs,
     artifacts: m.artifacts,

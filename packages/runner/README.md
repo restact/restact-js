@@ -105,7 +105,9 @@ whole tree's compute, and fuel only ends a frame sooner.
 
 Pulley is a Wasmtime Tier 2 feature and gets no security advisories. The security boundary is the outer component, the
 runner instance, which the host bounds by size, fuel, memory and the deadline. Run untrusted wasm verbs on the Node pool
-or on workerd; in process on Node, Deno or Bun nothing ends an escaped verb's loop.
+only: in process, on Node, Deno, Bun or workerd, nothing the core controls ends an escaped verb's loop. `createCore`
+refuses an in-process runner unless the host sets `trustedVerbs: true`
+([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)).
 
 | Driver     | Component cap | Memory ceiling | CPU bound                                             |
 | ---------- | ------------- | -------------- | ----------------------------------------------------- |
@@ -154,9 +156,10 @@ pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runn
 - `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.
-- `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a running
-  invocation is not ended at the deadline. `@restact/core` advertises composition only for a runner with both
-  `asyncImports` and `preempts` true.
+- `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a pure-JS
+  loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run) but
+  a native builtin call is not. `@restact/core` throws for a runner that does not report `true` unless its host sets
+  `trustedVerbs: true`, and advertises composition only for a runner with both `asyncImports` and `preempts` true.
 - `close()`: refuses later calls with `unavailable`. On the pool it also resolves queued calls and composed
   children with `unavailable`, lets in-flight calls finish or reach their own deadlines (so a long deadline delays
   shutdown), then terminates the workers.
@@ -245,9 +248,9 @@ pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured.
 interrupt (restactd#906), so one long builtin call runs past the deadline. On workerd `performance.now()` and
 `Date.now()` are frozen during synchronous code, so the in-process deadline does not fire at all, and the platform's
 CPU limit ends the request with no `504`. `RESTACT_JS_MAX_TICKS` (restactd#899) has no effect, because the guest's
-WASI environment is empty. Untrusted verbs belong on the pool, whose wall-clock deadline preempts a native builtin
-call, a loop and a hung import alike. Across a composition tree in process the overrun is a native builtin call
-per frame (ADR 0003).
+WASI environment is empty. Untrusted verbs, wasm included, belong on the pool only, whose wall-clock deadline preempts a
+native builtin call, a loop and a hung import alike; `createCore` requires `trustedVerbs: true` for an in-process
+runner. Across a composition tree in process the overrun is a native builtin call per frame (ADR 0003).
 
 Deno needs two permissions:
 

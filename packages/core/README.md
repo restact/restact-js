@@ -39,7 +39,7 @@ const { objects, verbs, artifacts } = memoryStore();
 
 const core = createCore({
   basePath: "/restact",
-  runner, // from @restact/runner; createCore throws unless it has an invoke function
+  runner, // createPool() from @restact/runner/node; createCore throws unless it has an invoke function
   objects,
   verbs,
   artifacts,
@@ -62,6 +62,31 @@ console.log(res.status); // 200, as the anonymous principal
 
 The second argument of `core.fetch` is the adapter's host value (Hono's context, Express's `req`). The core passes it
 to the principal provider and reads nothing from it.
+
+## Trusted verbs
+
+A runner that does not report `preempts: true` cannot end a verb that is inside a native builtin call when the deadline
+passes, so `createCore` throws a `TypeError` for it unless the host vouches for the code:
+
+```ts
+createCore({
+  // ...
+  runner: createRunner(), // in process: preempts is false
+  trustedVerbs: true, // every verb this store can return is the operator's own code
+});
+```
+
+Trusting the code does not bound a caller's input. In process, a native builtin call sized by the input runs past the
+deadline and blocks every other request: `text.includes(q)` over a 1,010,019-byte input with a 300 ms deadline took
+29 to 75 s in process and about 300 ms on the pool (measured on one laptop, idle and under load).
+
+The Node pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
+control. The rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
+another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
+`trustedVerbs: true` also says that everyone policy lets deploy is trusted. `trustedVerbs` must be a boolean when
+present (any other value is a `TypeError`), and it is accepted and ignored with a preempting runner. It changes nothing
+else: composition and discovery read `preempts`, not this option. An accepted opt-in logs nothing. The option does not
+isolate tenants or authorize deployment. See [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 
 ## Problem Details
 
@@ -220,10 +245,6 @@ one store must share the key, and each store should have its own. Without the op
 `createCore` logs a warning once. The core then draws a random key on its first tag, so tags change on restart: an old
 `If-Match` gets `412` and an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its own instance,
 so the random default gives each isolate its own tags; set `etagKey` there.
-
-`createCore` also logs one warning when it serves the verb store writable and the runner does not report
-`preempts: true`: an uploaded verb could then run past the deadline inside a native builtin call. Run untrusted verbs
-on the Node pool (`createPool`), or make the verb store read-only.
 
 ### Size and path limits
 
@@ -587,7 +608,7 @@ header fields and a content type. The feature is off unless `createCore` gets `h
 ```ts
 createCore({
   // ...
-  runner, // createRunner() or createPool() from @restact/runner/node: both have httpFrames
+  runner, // createPool() from @restact/runner/node, or createRunner() with trustedVerbs: true; both have httpFrames
   httpVerbs: {
     requestHeaders: ["x-my-signature"], // added to the reference ceiling
     redirectOrigins: ["https://partner.example"], // https origins for the listed-origins grant; empty by default

@@ -74,7 +74,7 @@ export type Runner = {
   invokeSync(source: string, input: Uint8Array, opts: CallOptions): Outcome<Uint8Array>;
   readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly asyncImports: false; // imports must return synchronously; the pool's may be async
-  readonly preempts: false; // a running invocation is not ended at the deadline in process (ADR 0010 section 7)
+  readonly preempts: false; // in process a native builtin call runs past the deadline (ADR 0010 section 7)
   readonly wasmVerbs: WasmVerbs;
   close(): Promise<void>;
 };

@@ -99,13 +99,21 @@ Every dialect answers `candidates` with one statement.
   join. `keyText` is `COLLATE "C"` on Postgres, so the byte ranges hold; the segments are cast to the same collation.
 - Each kept-prefix check is a scalar subquery with `LIMIT 1`. "A pattern lies below the prefix" is a successor probe:
   the first pattern at or after `prefix || '/'` (in the order of the index, within the name when one is given) must
-  be less than `prefix || '0'`. "A pattern equals the prefix" is, for a named lookup, `IS NOT NULL` on the primary
-  key. For an unnamed lookup it is the successor form too,
-  `(SELECT x.pattern ... WHERE x.ns = ? AND x.pattern >= np ORDER BY x.pattern LIMIT 1) = np`, and the Postgres
-  fetch uses a degenerate range, `x.pattern >= u.p AND x.pattern <= u.p`, through the dialect's `point`. Plain
-  equality lets Postgres choose a Seq Scan per probe when the table has few distinct patterns. The review measured
-  `shapeAt` with 5,000 names on one pattern and 16 mixed patterns: 100 ms analyzed against 16.5 ms on main, and
-  about 3 ms after the change. An unnamed probe reads one index row. Three other forms were tried and rejected:
+  be less than `prefix || '0'`. "A pattern equals the prefix" is, for an unnamed lookup, the successor form too,
+  `(SELECT x.pattern ... WHERE x.ns = ? AND x.pattern >= np ORDER BY x.pattern LIMIT 1) = np`. At 1,000,000 rows the
+  point form of this probe went to JIT (22.5 ms against 5.8 ms), so the unnamed walk probe keeps the successor form.
+  The named walk probe and both fetches test equality through the dialect's `point`. An unnamed probe reads one index
+  row.
+- `Dialect.point(col, value)` is the equality test. SQLite writes plain equality. Postgres writes
+  `x = v AND x >= v AND x <= v`: the equality, then a degenerate range. Each half fixes a different fault.
+  - Equality alone: Postgres multiplies the selectivities of `ns`, `name` and `pattern` as if they were independent,
+    so on fresh statistics, with several namespaces in one table, it chose a Seq Scan per probe. The review measured 1.07
+    s through `createCore` against 1.3 ms on main. With the form above there is no scan, and the same call takes 1.5
+    to 3.5 ms.
+  - The range alone: the planner priced the probes as a range, which made it JIT-compile large benign catalogs (16 ms
+    at 600,000 rows, 250 to 280 ms at 2.5 million rows). Equality plus the range does not at 600,000 rows (0.8 ms).
+    The named form may use either index (the primary key or `verbs_pattern`) for a point probe.
+    Three other forms were tried and rejected:
   - `EXISTS`, which Postgres can turn into a hashed subplan that reads the whole namespace.
   - A bounded range (`pattern >= lo AND pattern < hi`), where the planner chose `verbs_pattern` under stale statistics.
   - A row comparison on `(name, pattern)`, which reads every row of the name on Postgres: 65, 293 and 2,633 buffers at
@@ -131,13 +139,18 @@ Consequences of the cap:
 - Cost still grows with the stored prefixes that match the path, not with the catalog. A catalog heavy in `{id}`
   segments keeps more prefixes alive at each level, so it costs more than one of literals.
 
-Limits, measured in review and not part of the shipped suite:
+Limits, measured by the implementer on one machine and not part of the shipped suite:
 
-- Until `ANALYZE` after a bulk load, a named probe and the read below depth 8 can read other names' rows through
-  `verbs_pattern`: about 14 ms per 100,000 rows.
-- The cost is not always below a full read of the name. Before the degenerate range, at 100 to 500 hostile patterns
-  Postgres took 5 to 33 ms against 1.5 to 13 ms for a full read of the name. A small hostile catalog costs a bounded
-  constant more than reading the name whole.
+- The probes are bounded: at most 511 walk nodes, two probes each, whatever is stored.
+- A lookup over a small catalog costs a bounded constant more than reading the name whole, and does not always cost
+  less. A catalog of 1 to 100 or so patterns took 1 to 6 ms against 0.2 to 1 ms for reading the name. A hostile
+  catalog of 1,000 patterns took 35 to 40 ms against 22 ms, and one at the 5,000 level 121 to 141 ms against 108 to
+  158 ms.
+- Under stale statistics a named probe can read other names' rows through `verbs_pattern`. With one row of the name
+  analyzed and then 100,000 rows of other names loaded, one named lookup took 16.7 ms against 5.1 ms for reading the
+  name. `ANALYZE` clears it.
+- SQLite databases must use the default UTF-8 encoding. The byte-range tests assume that byte order and code point
+  order agree. On UTF-16le a row can be returned twice.
 
 Measured, for scale only:
 

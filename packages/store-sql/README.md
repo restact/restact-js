@@ -195,9 +195,8 @@ type) and four fragments the route lookup uses. `segments` is one `?` bound to a
 key collation. `fetch(table, on)` is the join from the walked prefixes, alias `u` with column `u.p`, to the stored
 rows, alias `x`; `on` refers to `x` and `u.p`, and the fragment yields the columns of the exported `HEADER_COLS`.
 It must make the planner probe an index for each prefix and never hash, merge or scan the table: SQLite needs
-`CROSS JOIN`, Postgres a `LATERAL` subquery with `OFFSET 0`. `point(col, value)` tests that a column equals a value
-without letting the planner choose a sequential scan from statistics that say the column has few distinct values:
-Postgres gives a degenerate range, SQLite plain equality. A custom dialect must supply all four.
+`CROSS JOIN`, Postgres a `LATERAL` subquery with `OFFSET 0`. `point(col, value)` tests that a column equals a value without letting the planner choose a sequential scan from the
+statistics: SQLite writes plain equality, Postgres writes `col = v AND col >= v AND col <= v`. A custom dialect must supply all four.
 `sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count,
 or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
 
@@ -226,11 +225,20 @@ costs 2 reads of the verbs table, and a composed call to one child costs 4. The 
 whose prefix matches the path, so a catalog with many `{id}` segments costs more than one of literals. Discovery and
 the deploy `calls` check still read every header.
 
-The unnamed equality check uses a successor probe, and the Postgres fetch a degenerate range, because plain equality
-lets the planner choose a Seq Scan per probe when the table has few distinct patterns. Limits: until `ANALYZE` after a
-bulk load, a named probe and the read below depth 8 can read other names' rows through `verbs_pattern` (about 14 ms
-per 100,000 rows, measured in review). A small hostile catalog costs a bounded constant more than reading the name
-whole: at 100 to 500 hostile patterns Postgres took 5 to 33 ms against 1.5 to 13 ms for a full read of the name.
+The unnamed walk probe is a successor probe. Every other point test is written by `Dialect.point`, which on Postgres is
+the equality plus a degenerate range. Postgres multiplies the selectivities of `ns`, `name` and `pattern` as if they
+were independent and chose a Seq Scan per probe when namespaces shared a table, and the range alone made it JIT-compile
+large catalogs; the two together do neither. The named form may use either index for a point probe.
+
+Limits, measured by the implementer on one machine:
+
+- The probes are bounded: at most 511 walk nodes, two probes each.
+- A lookup over a small catalog costs a bounded constant more than reading the name whole, and does not always cost
+  less: 1 to 6 ms against 0.2 to 1 ms; 1,000 hostile patterns 35 to 40 ms against 22 ms; the 5,000 level 121 to 141 ms
+  against 108 to 158 ms.
+- Under stale statistics (one row of the name analyzed, then 100,000 rows of other names) one named lookup took 16.7 ms
+  against 5.1 ms for reading the name. Run `ANALYZE` after a bulk load.
+- SQLite databases must use the default UTF-8 encoding. On UTF-16le a row can be returned twice.
 
 The index is part of `schema()`. A host that ran the schema before it existed, on Postgres or D1, runs the exported
 schema again (the statements are safe to repeat) to create it, and it must: without the index a host can see `shape`

@@ -704,3 +704,31 @@ describe("a PUT that only removes members is not refused for size (code review)"
     assert.deepEqual(await stored(r), { b: big });
   });
 });
+
+// #246 (draft l.1501): a member acl of claim:act=<v> parses but, the act claim being unexposed, admits nobody.
+describe("a member acl on claim:act (#246)", () => {
+  const decls = [
+    { pattern: "pets", name: "secret", acl: { read: ["claim:act=x", "claim:tier=gold"] } },
+  ];
+  const as = (claims: Record<string, unknown>) => JSON.stringify({ sub: "d", claims });
+  const read = async (claims: Record<string, unknown>) => {
+    const r = rig({ dataProperties: decls });
+    await seed(r.inner, "/pets/fido", {
+      owner: "zed",
+      policy: PUBLIC,
+      members: { secret: "s1", n: 1 },
+    });
+    return get(r, "/pets/fido", as(claims));
+  };
+
+  for (const act of ["x", { sub: "x" }]) {
+    it(`hides the member from a principal whose only match is act=${JSON.stringify(act)}`, async () => {
+      const { status, body } = await read({ act });
+      assert.equal(status, 200);
+      assert.deepEqual(body, { n: 1 });
+    });
+    it(`still shows it when another matcher in the acl matches (act=${JSON.stringify(act)})`, async () => {
+      assert.deepEqual((await read({ act, tier: "gold" })).body, { secret: "s1", n: 1 });
+    });
+  }
+});

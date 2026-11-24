@@ -332,8 +332,8 @@ object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%
 
 A component runs through the driver's `invoke` under the same checks as a script. The core reads its artifact from the
 `artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss it recompiles, and the build
-must hash to the record's `artifactSha256` or the call is `500` and nothing is stored or run. The run frame always
-expects the record's hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
+must hash to the hash the record lists for this runner's pin or the call is `500` and nothing is stored or run. The run
+frame always expects that hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
 interfaces its record imports, and `request` and `response` only in an HTTP verb's frame whose record imports them. `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
 another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
 that replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
@@ -365,11 +365,33 @@ and H19 are rules of restactd's
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
 `500`, so a core never reads a missing list as no methods.
 
-The runner's pin is part of the record. When a new `@restact/runner` changes it, the next invocation of a verb with the
-old `runnerPin` recompiles the stored component, writes the new `artifactSha256` and `runnerPin` back through the
-`VerbStore` (owner, policy and code unchanged) and runs. On a read-only `VerbStore` nothing can be written, so the verb
-is `500` until it is redeployed. The `ArtifactStore` has no delete, so entries for an old pin stay until the host
-expires them.
+The record's `artifactHashes` lists one trusted hash per runner pin, each from that pin's own compiler. A pin the record
+does not list builds the component, puts the artifact and adds its entry with one conditional write through the
+`VerbStore` (owner, policy and code unchanged), then runs. A pin it lists writes nothing. See
+[ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 6, and "Upgrading the runner" below.
+
+#### Upgrading the runner
+
+A new `@restact/runner` carries a new pin. Replicas on up to 4 pins can share one `VerbStore` and one `ArtifactStore`
+while a rollout runs:
+
+- Each verb builds once per pin, in the first call to reach each process. After that the pin's calls compile and write
+  nothing, and the record's version stays put.
+- A replica on a pin the record does not list answers `500` when its `VerbStore` is read-only, with nothing compiled.
+  List the pin first: call the verb on a writable core of that pin, or redeploy the component from one.
+- A component deployed mid-rollout lists only the pin of the core that deployed it. Replicas on other pins list
+  themselves on their first call, or answer `500` if they are read-only.
+- Concurrent calls in one core share one build of a component for a pin. A core created per request shares nothing, so
+  it builds on every call that misses.
+- A call waits for a build until its tree's deadline, or 30 s when it has none, and answers `503` when that passes. A
+  composed child whose tree deadline has gone answers `504`. The compile itself runs under the driver's validate limit.
+- A record lists at most 4 pins. A fifth drops the oldest entry by its place in the list, not by use, so five live
+  pins keep rebuilding.
+- Every replica sharing a store must run the same core record format. A custom `VerbStore` must keep
+  `artifactHashes` through `put` and `get`, and leave it off the headers `list` returns; one that drops it makes every
+  call compile and write. `@restact/core/contract`'s verb store suite checks both.
+- Share the `ArtifactStore` across replicas. It has no delete, so entries for an old pin stay until the host expires
+  them (#182, #173).
 
 On Cloudflare Workers a wasm deploy needs the paid plan: compiling a 64 KiB component took 167 ms in the calibration's
 workerd column, against the free plan's 10 ms of CPU. A KV namespace works as the `ArtifactStore`. See ADR 0015,

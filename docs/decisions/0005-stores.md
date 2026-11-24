@@ -5,6 +5,9 @@ Status: Accepted, 2026-11-10. "Uploaded components" follows [0015](0015-wasm-ver
 Amended by ADR 0018 section 5 (2026-11-20): `PUT` is a member-wise merge, not a full replace; the core-owned
 `/@shared/` keys (section 8) are an exception to the store's path rule.
 
+Amended 2026-11-24 (Nathan), for #242: a record keeps one artifact hash per runner pin in `artifactHashes`, in place of
+`artifactSha256` and `runnerPin`.
+
 ## Context
 
 The core keeps object data and a registry of deployed verbs, and each host brings its own storage: a
@@ -66,8 +69,7 @@ interface VerbStore {
 type VerbRecord = VerbHeader & {
   lang: string;
   code: Uint8Array; // JavaScript source, or the uploaded component for application/wasm
-  artifactSha256?: string; // application/wasm only
-  runnerPin?: string; // application/wasm only
+  artifactHashes?: readonly { pin: string; sha256: string }[]; // application/wasm only: one trusted hash per runner pin
 };
 
 interface ArtifactStore {
@@ -250,17 +252,18 @@ Uploaded components:
 - At deploy, the compiler build checks the component's imports and refuses a disallowed one with `403`
   (`disallowed-import`, §capabilities), and bytes that are not a component with `400`
   (`invalid-component`). It returns an envelope: the artifact's SHA-256, the component's import names and the
-  artifact. The core records the envelope's SHA-256 as `artifactSha256`, never one it computes, and as
-  `runnerPin` the sha256 of the release's `SHA256SUMS` for the pair, which fixes the compiler build, the runner
-  build and `wasm-runner.json` together.
+  artifact. The core records the envelope's SHA-256, never one it computes, in `artifactHashes` beside the runner
+  pin: the sha256 of the release's `SHA256SUMS` for the pair, which fixes the compiler build, the runner build and
+  `wasm-runner.json` together. The list holds one entry per pin, so replicas on different pins share the record
+  (ADR 0015 section 6).
 - The artifact is a cache, kept in the ArtifactStore under a key made of the component's SHA-256 and the
   runner pin. Losing an entry costs a recompile from the component, never a wrong result. A missing entry is
   recompiled and put back.
 - The cache and the hash check depend on deterministic compilation: a recompile after a miss must produce the
-  bytes whose hash the VerbRecord holds. restactd#1262 (item 5) requires byte-identical artifacts across
+  bytes whose hash the VerbRecord lists for this pin. restactd#1262 (item 5) requires byte-identical artifacts across
   hosts and keeps that as a test. A compiler build that breaks it fails closed here: every recompiled artifact
   mismatches, and its verb answers `500` until it is redeployed.
-- The core passes the recorded `artifactSha256` as the run header's expected hash, never a hash computed from
+- The core passes the hash recorded for its own pin as the run header's expected hash, never a hash computed from
   the bytes it loaded. The runner hashes its own copy of the artifact, inside its instance, and deserializes it
   only when the two agree, so nothing that holds the store's buffer can change the bytes between the check and
   the deserialize. On a mismatch nothing runs, and the runner's `internal` makes the call fail closed with `500`
@@ -284,7 +287,9 @@ Uploaded components:
   caller's deploy at the same route cannot replace that verb's code or owner without passing the replacement
   rule against it (§security "Verb seizure").
 - A verb: it reaches a store only through imports the core gates on the caller's policy decision, and
-  resolving a child reads the VerbStore and writes nothing.
+  resolving a child reads the VerbStore and writes nothing. Running a composed wasm child whose record does not list
+  the core's runner pin adds that pin's hash to the child's record (ADR 0015 section 6); the verb chooses neither the
+  pin nor the hash.
 - Whoever can write the ArtifactStore, such as another tenant of a shared KV namespace: the hash recorded in
   the VerbStore stops a planted artifact before Wasmtime deserializes it, because the runner checks its own
   copy of the bytes against that hash. They can cause misses, which cost recompiles, and failed calls, but
@@ -353,8 +358,9 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   artifact on every run frame, outside the verb's fuel (ADR 0015).
 - The hash check needs nothing synchronous from the core, since the runner makes it. Composing into a wasm verb
   in process would still need a `sync` ArtifactStore, because the child runs inside a synchronous import call.
-- `artifactSha256` and `runnerPin` describe one runner pin. After a re-pin of the wasm runner every key misses,
-  and the recorded hash belongs to the old pin. ADR 0015 says how a record moves to the new pin.
+- `artifactHashes` holds one hash per runner pin, four at most. After a re-pin of the wasm runner every key of the new
+  pin misses, and the record lists no hash for it. ADR 0015 section 6 says how the new pin adds its entry, and what a
+  read-only VerbStore does.
 
 Revisit when:
 

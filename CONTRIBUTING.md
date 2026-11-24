@@ -40,14 +40,13 @@ Say why, in a line or two, where the code can't show it. Leave out history ("pre
 
 Nothing is published until the package-name ruling (stackumi/restactd#476) is approved, and every package stays `"private": true` at version `0.0.0` until then. Publishing from CI with trusted publishing is #3.
 
-Pushing a tag `vX.Y.Z` runs [`.github/workflows/release.yml`](.github/workflows/release.yml). It reruns the checks, refuses a tag that differs from the packages' version or a package still marked private, then publishes each package with npm trusted publishing.
-
 A release will:
 
 1. Set the new version in the `package.json` of each package being released.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
 3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the core's version. A core test fails when the two differ.
 4. Run `pnpm build`, `pnpm check:pack` and `pnpm smoke:pack`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them.
+5. Merge, then push the `vX.Y.Z` tag. [`.github/workflows/release.yml`](.github/workflows/release.yml) reruns the checks, refuses a tag that differs from the packages' version or a package still marked private, then publishes each package with npm trusted publishing.
 
 The first release also removes `"private": true` from each published package and the "Private and pre-release" and "not on npm" notes from the READMEs.
 

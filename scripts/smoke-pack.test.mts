@@ -117,7 +117,7 @@ test("a missing runner wasm fails", slow, async () => {
     assert.ok(gone.length > 0, "fixture: the runner tarball has gen/js_runner*.wasm");
     for (const f of gone) rmSync(join(gen, f));
   });
-  await rejectsAt(smoke("hono", bad), "deploy");
+  await rejectsAt(smoke("hono", bad), "import");
 });
 
 // The pair loads lazily, for wasm verbs only, so no verb call would notice it gone.

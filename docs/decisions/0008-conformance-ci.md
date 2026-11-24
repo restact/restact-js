@@ -4,7 +4,8 @@ Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the h
 asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtures in local mode (#27), and
 2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the
 pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second pass over the HTTP Verbs and MCP checks
-(#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225).
+(#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225),
+and 2026-MM-DD (flip day) for the token-free download once restactd is public (#114).
 
 ## Context
 
@@ -29,6 +30,8 @@ The binary:
 - The job waits on restactd#485. While the repositories are private it needs a CI secret holding a
   fine-grained token with `Contents: read` on restactd alone. GitHub grants release assets under that
   permission, so the token reads restactd's code as well as its releases; it writes to neither repository.
+  Superseded 2026-MM-DD (flip day, #114): restactd and its release assets are public and the download sends no
+  token (see the amendment line below).
 - restactd is not built from source in CI. As Chris ruled, the one exception is #33 being otherwise ready
   before restactd#485 ships a release: a cargo build from a pinned commit then stands in until the release
   exists.
@@ -82,7 +85,8 @@ The binary comes from another repository's release, so the sha256 check runs bef
 read restactd's code and releases and cannot write to either repository; it is scoped to restactd alone. The
 run talks to a server on `127.0.0.1` and holds no long-lived signing secret, since the HS256 secret lives for
 one run. A port that drifted from its fixture could hide a failure. The wasm checks stay red rather than
-skipped, and once #27 lands the runner's own fixtures run.
+skipped, and once #27 lands the runner's own fixtures run. From 2026-MM-DD (flip day, #114) there is no token: the
+asset is public and the only guard is the sha256 check.
 
 ## Alternatives considered
 
@@ -98,7 +102,8 @@ skipped, and once #27 lands the runner's own fixtures run.
 
 ## Consequences
 
-- The job cannot run until restactd#485 ships and the read token exists. Until then the core's own black-box
+- The job cannot run until restactd#485 ships and the read token exists (the token is gone from 2026-MM-DD (flip day,
+  #114)). Until then the core's own black-box
   tests are the gate.
 - The ports can drift from the fixtures they copy, so a check can pass on a port that would fail on the
   fixture.
@@ -111,7 +116,7 @@ Revisit when:
 - #27 lands: the run uses the runner's own setup and the wasm fixtures, and whether the ports stay as a second
   run over the JavaScript runner is decided then.
 - restactd#1239 is fixed and re-pinned (#17): `CORE/LIM-01` leaves the list.
-- The repositories become public: drop the token.
+- The repositories become public: drop the token. Done 2026-MM-DD (flip day, #114).
 
 ## Amendment, 2026-11-12: the stopgap build and the harness (#33)
 
@@ -191,6 +196,16 @@ Amendment line, 2026-11-23 (#225): an HTTP verb's `set-at` and `remove-at` to an
 `400` (ADR 0013, amendment 2026-11-23), so `OPT/HTTPV-COMMIT` passes. The second pass is 21 PASS, 0 FAIL, 0 WARN and
 1 SKIP, 22 lines; `HTTPV_EXPECTED` is empty and `HTTPV_PASSES` is 21. The first pass is unchanged.
 
+Amendment line, 2026-MM-DD (flip day, #114): restactd and its release assets are public, so `restactd-asset` downloads
+the pinned asset with `curl -fsSL` from its `releases/download` URL and sends no credential. The step has no `env`
+secret, the job keeps `permissions: {}`, and `conformance` runs on fork pull requests, since nothing it needs is a
+secret. The sha256 check still runs before `tar` and before anything executes the binary. The job stays separate from
+`conformance` because it is the one place the downloaded bytes are verified before the job that runs them starts; it
+runs no npm, cargo or repository code. The `RESTACTD_READ_TOKEN` repository secret and Dependabot secret are deleted
+(an admin step done on flip day). The retired-job notes below, which describe `restactd-source` and its token, record
+that job as it was. The threat model is now: the binary comes from a public release, pinned by sha256 in the workflow,
+and no job holds a secret.
+
 ### The stopgap binary
 
 - The local mode runs the debug binary of a restactd checkout at `d273ef68094eee911cb803278d8bda4537af56eb`, the
@@ -207,7 +222,7 @@ Amendment line, 2026-11-23 (#225): an HTTP verb's `set-at` and `remove-at` to an
   nothing here repeats it. The job runs `rustup toolchain install --profile minimal --no-self-update` in the
   checkout, which with no toolchain named installs the one that file names, with the components and target it
   lists, and leaves the image's rustup as it is.
-- The token is the read-only token the Decision above describes, in the secret `RESTACTD_READ_TOKEN`. Any code that
+- (Retired 2026-MM-DD, #114: the secret is deleted.) The token is the read-only token the Decision above describes, in the secret `RESTACTD_READ_TOKEN`. Any code that
   runs later in a job that referenced a secret can recover it from the runner's memory with sudo (GitHub,
   "compromised runners"), so the job that holds it runs nothing else (Nathan, 2026-11-12). `restactd-source` is
   `actions/checkout` of restactd at `RESTACTD_REF` with the token and `persist-credentials: false`, then
@@ -359,9 +374,9 @@ Where the draft is silent and restactd's check is stricter (`OPT/HOOKNAME-01`, `
   harness's 5-minute limit on the binary ends a hung check first.
 - Node from `mise.toml` only (22.23.4). The run checks protocol behaviour; the Node 22 and 24 split stays with
   the unit tests (ADR 0001).
-- A fork PR has no secret, so `restactd-source` fails at its checkout and `conformance` is skipped. GitHub counts a
+- (Retired 2026-MM-DD, #114: `conformance` runs on fork PRs now, with no secret.) A fork PR has no secret, so `restactd-source` fails at its checkout and `conformance` is skipped. GitHub counts a
   skipped job as passing a required check, so a branch rule must require both jobs, never `conformance` alone.
-- GitHub passes no Actions secret to a run Dependabot triggers, so the restactd checkout fails on Dependabot PRs
+- (Retired 2026-MM-DD, #114: the Dependabot secret is deleted.) GitHub passes no Actions secret to a run Dependabot triggers, so the restactd checkout fails on Dependabot PRs
   unless the token is also stored as a Dependabot secret. It is stored as both (Nathan, 2026-11-12); it reaches
   only the `restactd-source` job.
 - Locally, a developer builds the binary in a restactd checkout at `RESTACTD_REF` and runs
@@ -417,7 +432,8 @@ Revisit when, besides the list above:
 - The pinned nightly is deleted 90 days after its release: bump it before then.
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
-  end that hand-off; it stops when this repository stays private or the asset is public.
+  end that hand-off; it stops when this repository stays private or the asset is public. Closed 2026-MM-DD (flip day,
+  #114): the asset is public.
 - The jobs move to self-hosted runners (ADR 0001's `runs-on` change): the isolation rests on each job having a runner
   of its own, so those runners must be ephemeral and take one job each.
 

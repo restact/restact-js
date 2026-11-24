@@ -99,20 +99,17 @@ jobs:
           package-manager-cache: false
       - run: pnpm test
 
-  # Holds the restactd read token and runs only `gh release download`, `sha256sum` and tar, plus GitHub's upload action:
-  # code that runs later in a job that referenced a secret can recover it from the runner's memory, so `conformance`
-  # never sees the secret. It runs no npm, cargo or repository code.
+  # Its own job so the downloaded asset is checked by sha256 before anything runs it: the job fetches, verifies and
+  # unpacks, then uploads, and runs no npm, cargo or repository code. The release is public, so the download sends no
+  # credential and a fork pull request runs it too.
   restactd-asset:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # The job needs no GITHUB_TOKEN scope; the read token is the secret passed to gh.
     permissions: {}
     steps:
       - name: Download the pinned asset and check its sha256
-        env:
-          GH_TOKEN: ${{ secrets.RESTACTD_READ_TOKEN }}
         run: |
-          gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET"
+          curl -fsSL --retry 3 -o "$RESTACT_CONFORMANCE_ASSET" "https://github.com/stackumi/restactd/releases/download/$RESTACT_CONFORMANCE_TAG/$RESTACT_CONFORMANCE_ASSET"
           echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | sha256sum -c -
           mkdir restact-conformance
           tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C restact-conformance --strip-components=1

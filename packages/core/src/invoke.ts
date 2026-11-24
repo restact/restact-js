@@ -489,7 +489,11 @@ export const verbTag = (r: { name: string; prop?: string }) =>
 const verbOwn = new WeakSet<Response>();
 
 export async function tagged(res: Response, tag: string): Promise<Response> {
-  if (verbOwn.has(res) || res.ok || !res.headers.get("content-type")?.startsWith("application/problem+json"))
+  if (
+    verbOwn.has(res) ||
+    res.ok ||
+    !res.headers.get("content-type")?.startsWith("application/problem+json")
+  )
     return res;
   const body = (await res.json()) as object;
   return new Response(JSON.stringify({ ...body, restact_verb: tag }), res);

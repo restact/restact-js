@@ -16,7 +16,7 @@ const opts = { issuer: ISS, audience: AUD, algorithms: ["HS256"], key: secret } 
 type Claims = Record<string, unknown>;
 async function mint(
   claims: Claims = {},
-  o: { alg?: string; key?: Uint8Array; exp?: string | null; sub?: string | null } = {},
+  o: { alg?: string; key?: Uint8Array; exp?: string | number | null; sub?: string | null } = {},
 ) {
   const jwt = new SignJWT({ ...claims })
     .setProtectedHeader({ alg: o.alg ?? "HS256" })
@@ -908,5 +908,90 @@ describe("bearerProvider claim mapping", () => {
     assert.equal((await read({ realm_access: { roles: ["admin"] } })).status, 200);
     // Same role under the default name must not count once roles is mapped.
     assert.equal((await read({ roles: ["admin"] })).status, 404);
+  });
+});
+
+// #246 (draft l.1501): an act claim on a token this core did not issue confers nothing and is never exposed.
+describe("bearerProvider actor claim", () => {
+  const ACTS: [string, unknown][] = [
+    ["a string", "x"],
+    ["a number", 7],
+    ["a boolean", true],
+    ["an object", { sub: "admin" }],
+    ["an array", ["admin"]],
+    ["null", null],
+  ];
+  // One fixed exp for every mint: two tokens minted across a second boundary would differ in exp.
+  const exp = Math.floor(Date.now() / 1000) + 300;
+  const principalOf = async (c: Claims, p = bearerProvider(opts)) => {
+    const out = await auth(p as never)(withAuth(`Bearer ${await mint(c, { exp })}`));
+    assert.ok("principal" in out, "a token is never refused because of act");
+    return out.principal;
+  };
+  const base = { tier: "gold", scope: "read write", roles: ["r"], groups: ["g"] };
+
+  for (const [what, act] of ACTS) {
+    it(`a token whose act is ${what} authenticates exactly as without it, act absent from claims`, async () => {
+      const [plain, withAct] = [await principalOf(base), await principalOf({ ...base, act })];
+      assert.equal(withAct.claims.has("act"), false);
+      assert.deepEqual(withAct, plain);
+      assert.equal(withAct.sub, "alice");
+    });
+  }
+
+  it("only the exact name is reserved: actor, act2, Act and may_act stay ordinary claims", async () => {
+    const p = await principalOf({ actor: "a", act2: "b", Act: "c", may_act: "d" });
+    assert.deepEqual(
+      ["actor", "act2", "Act", "may_act"].map((k) => p.claims.get(k)),
+      ["a", "b", "c", "d"],
+    );
+  });
+
+  describe("claims mapping cannot read it", () => {
+    const k = (claims: object) => () => bearerProvider({ ...opts, claims } as never);
+    for (const [name, claims, key] of [
+      ["roles as the string act", { roles: "act" }, "roles"],
+      ["groups as the string act", { groups: "act" }, "groups"],
+      ["scopes as the string act", { scopes: "act" }, "scopes"],
+      ["roles as a path starting at act", { roles: ["act", "roles"] }, "roles"],
+      ["scopes as the one-segment path act", { scopes: ["act"] }, "scopes"],
+    ] as [string, object, string][]) {
+      it(`refuses ${name} at construction`, () => {
+        assert.throws(k(claims), new RegExp(`claims\\.${key} cannot read the act claim`));
+      });
+    }
+
+    it("leaves a nested act, and look-alike names, ordinary", async () => {
+      assert.doesNotThrow(k({ roles: ["realm", "act"], groups: "actor", scopes: "may_act" }));
+      assert.doesNotThrow(k({ roles: "act2" }));
+      assert.doesNotThrow(k({ roles: "Act" }));
+      const p = await principalOf(
+        { realm: { act: ["x"] } },
+        bearerProvider({ ...opts, claims: { roles: ["realm", "act"] } } as never),
+      );
+      assert.deepEqual(p.roles, ["x"]);
+    });
+  });
+
+  it("through the core, a claim:act policy never admits an act holder and a claim:tier policy still does", async () => {
+    const m = memoryStore();
+    await seed(m.objects, PATH, { owner: "zed", policy: { read: ["claim:act=x"] } });
+    await seed(m.objects, "/pets/rex", { owner: "zed", policy: { read: ["claim:tier=gold"] } });
+    const core = makeCore({
+      principal: bearerProvider(opts) as never,
+      objects: m.objects,
+      verbs: m.verbs,
+      artifacts: m.artifacts,
+    });
+    const read = async (path: string) =>
+      core.fetch(
+        get(`${BASE}/v1${path}`, "localhost", {
+          headers: { authorization: `Bearer ${await mint({ act: "x", tier: "gold" })}` },
+        }),
+        {},
+        `${BASE}/v1${path}`,
+      );
+    assert.equal((await read(PATH)).status, 404);
+    assert.equal((await read("/pets/rex")).status, 200, "control: the other claims still match");
   });
 });

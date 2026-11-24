@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { type ArtifactStore, memoryStore, type VerbStore } from "../src/index.ts";
+import { type ArtifactStore, memoryStore, type VerbRecord, type VerbStore } from "../src/index.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy, putCode } from "./deploy.helpers.ts";
 import { stubRunner } from "./helpers.ts";
@@ -204,7 +204,12 @@ export async function putWasmRaw(
       code: over.code ?? COMPONENT,
       ...(over.artifactHashes === null
         ? {}
-        : { artifactHashes: over.artifactHashes ?? [{ pin: PIN, sha256: ENV_SHA }] }),
+        : {
+            // Stored as given, so a test can plant a malformed list.
+            artifactHashes: (over.artifactHashes ?? [
+              { pin: PIN, sha256: ENV_SHA },
+            ]) as VerbRecord["artifactHashes"],
+          }),
     },
     null,
   );

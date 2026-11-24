@@ -37,9 +37,8 @@ export const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   lang: cur.lang,
   code: cur.code,
   // The artifact belongs to the code it was built from, so it survives only when the code does.
-  ...(over.code === undefined && cur.artifactSha256 !== undefined
-    ? { artifactSha256: cur.artifactSha256 }
+  ...(over.code === undefined && cur.artifactHashes !== undefined
+    ? { artifactHashes: cur.artifactHashes }
     : {}),
-  ...(over.code === undefined && cur.runnerPin !== undefined ? { runnerPin: cur.runnerPin } : {}),
   ...over,
 });

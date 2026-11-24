@@ -1,3 +1,4 @@
+import { artifactOf, trustedHash, type WasmCtx } from "./artifact.ts";
 import {
   answered,
   composeWithheld,
@@ -36,7 +37,7 @@ import type {
   VerbRecord,
 } from "./types.ts";
 import { allHeaders } from "./verbList.ts";
-import { MAX_FUEL, MAX_MEMORY, MIN_MEMORY, replaced, WASM } from "./verbRecord.ts";
+import { MAX_FUEL, MAX_MEMORY, MIN_MEMORY, WASM } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
@@ -60,7 +61,6 @@ export const MAX_WALL_MS = 30000;
 // driver cannot end a run at the deadline and the fuel must.
 const WASM_MEMORY = 32 * 1024 * 1024;
 const FUEL_PER_SECOND = 1e8;
-type WasmCtx = VerbsCtx & { wasm: NonNullable<VerbsCtx["wasm"]> };
 
 // What a component's frame is given and what discovery shows: one formula, so they cannot disagree. Nothing on the
 // request reaches it.
@@ -87,62 +87,6 @@ export function wasmLimits(
   return { maxComputeUnits: Math.max(1, Math.floor(fuel)), maxMemoryBytes: memoryBytes };
 }
 
-// ADR 0015 section 4 steps 2 to 4: the artifact under the component's own hash and the pin, else a rebuild that must
-// reproduce the record's artifact hash before anything is stored or run. A record at another pin is rebuilt and moved
-// to the current one (section 6), and the run uses the envelope's hash.
-async function artifactOf(
-  ctx: WasmCtx,
-  rec: VerbRecord,
-  until?: number,
-): Promise<{ art: Uint8Array; sha: string } | Response> {
-  const { driver, artifacts } = ctx.wasm;
-  const stale = rec.runnerPin !== driver.pin;
-  // A store served read-only has nothing to move the record with (ADR 0005). Its methods are called on the store, not
-  // detached, so a class-based store keeps its receiver.
-  if (stale && !ctx.verbsWritable)
-    return problem(
-      500,
-      "internal",
-      {},
-      { detail: "the verb was compiled for another runner and the verb store is read-only" },
-    );
-  const key = `${await sha256Hex(rec.code)}-${driver.pin}`;
-  let hit: Uint8Array | undefined;
-  try {
-    hit = stale ? undefined : await artifacts.get(key);
-  } catch {
-    return unavailable();
-  }
-  if (hit) return { art: hit, sha: rec.artifactSha256 as string };
-  try {
-    const out = await driver.compile(rec.code, {
-      recompile: true,
-      // A composed child's recompile is bounded by the tree's time left (ADR 0015 section 6).
-      ...(until === undefined ? {} : { deadlineMs: until - performance.now() }),
-    });
-    if (!out.ok) {
-      const c = out.error.code;
-      return c === "timeout" || c === "unavailable" ? unavailable() : problem(500, "internal");
-    }
-    if (!stale && out.value.artifactSha256 !== rec.artifactSha256) return problem(500, "internal");
-    // The artifact is a cache of the record's build, so a failed put still runs.
-    try {
-      await artifacts.put(key, out.value.artifact);
-    } catch {}
-    // Any failed write, a lost race included, is ignored and not retried: compiles are deterministic, so the run uses
-    // the envelope's hash and the record moves on a later call.
-    if (stale)
-      try {
-        await ctx.verbs.put?.(
-          replaced(rec, { artifactSha256: out.value.artifactSha256, runnerPin: driver.pin }),
-          rec.version,
-        );
-      } catch {}
-    return { art: out.value.artifact, sha: out.value.artifactSha256 };
-  } catch {
-    return problem(500, "internal");
-  }
-}
 // The draft's example policy (l.2001-2002): no script, no frames from elsewhere, no forms.
 const CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src http: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
@@ -361,10 +305,7 @@ async function runVerb(
   const input = await o.input();
   if (input === null) return problem(413, "payload-too-large");
   const source = wasm ? "" : utf8(rec.code);
-  if (
-    source === undefined ||
-    (wasm && rec.runnerPin === wasm.driver.pin && typeof rec.artifactSha256 !== "string")
-  )
+  if (source === undefined || (wasm && trustedHash(rec, wasm.driver.pin) === null))
     return problem(500, "internal");
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
   const deadlineMs = o.until === undefined ? own : Math.min(own, o.until - performance.now());

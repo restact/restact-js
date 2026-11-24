@@ -3,6 +3,8 @@
 // shows in the recorded invoke.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { artifactOf, type WasmCtx } from "../src/artifact.ts";
+import type { VerbRecord } from "../src/index.ts";
 import { deploy, ROUTE, VERB } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import {
@@ -439,5 +441,50 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
     w.next = () => envelope({ imports: imps });
     await ok(await rootCall(r, "c:v"));
     assert.equal(w.compiles.length, 2, "the stranded flight was removed");
+  });
+});
+
+describe("artifactOf", () => {
+  it("answers 503 for a caller whose until has passed and starts nothing", async () => {
+    let compiled = 0;
+    let fetched = 0;
+    // Only the members artifactOf reads; the cast stands in for a whole core.
+    const ctx = {
+      verbsWritable: true,
+      verbs: {},
+      wasm: {
+        driver: {
+          pin: A,
+          compile: async () => {
+            compiled++;
+            return refuse("trap");
+          },
+        },
+        artifacts: {
+          get: async () => {
+            fetched++;
+            return undefined;
+          },
+          put: async () => {},
+        },
+        builds: new Map(),
+      },
+    } as unknown as WasmCtx;
+    const rec = {
+      pattern: PATTERN,
+      name: NAME,
+      declarations: {},
+      owner: null,
+      lang: WASM,
+      code: COMPONENT,
+      version: "1",
+      artifactHashes: [{ pin: A, sha256: hashOf(1) }],
+    } as VerbRecord;
+    const out = await artifactOf(ctx, rec, performance.now() - 1);
+    assert.ok(out instanceof Response);
+    await assertProblem(out, 503, "unavailable");
+    assert.equal(compiled, 0);
+    assert.equal(fetched, 0);
+    assert.equal(ctx.wasm.builds.size, 0);
   });
 });

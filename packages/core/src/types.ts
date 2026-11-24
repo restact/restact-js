@@ -32,11 +32,13 @@ export type VerbHeader = {
   policy?: ObjectPolicy;
   version: string;
 };
+// The hash one runner pin's compiler produced for a component (ADR 0015 section 6).
+export type ArtifactHash = { pin: string; sha256: string };
 export type VerbRecord = VerbHeader & {
   lang: string;
   code: Uint8Array;
-  artifactSha256?: string;
-  runnerPin?: string;
+  // application/wasm only, oldest first; at most one entry per pin.
+  artifactHashes?: readonly ArtifactHash[];
 };
 export interface VerbStore {
   readonly sync?: true;

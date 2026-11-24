@@ -77,8 +77,10 @@ artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which 
 `restact-conformance` against the core in CI, once with `--profile core` and once for the HTTP Verbs checks.
 The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
 
-Preemption: a runner in process cannot interrupt a verb that never calls an import, and `createCore` logs a warning
-when the verb store is writable and the runner does not preempt. Run untrusted verbs on the Node pool.
+Preemption: a runner in process cannot end a long native builtin call, and on workerd its clock does not advance during
+a run, so `createCore` throws unless the runner preempts (the Node pool does) or the host sets `trustedVerbs: true`, for
+a writable and a read-only verb store alike. Run untrusted verbs on the Node pool. See
+[ADR 0019](docs/decisions/0019-trusted-verbs.md).
 
 What is not there yet:
 

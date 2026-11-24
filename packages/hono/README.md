@@ -29,8 +29,12 @@ exist only inside a request, so build the core on the first request and keep it 
 with `wrangler secret put ETAG_KEY`. A Worker also needs a store that outlives an isolate; `memoryStore` does not. Use
 [`@restact/store-sql/d1`](../store-sql/README.md#cloudflare-d1) with a D1 binding, as below. A Worker runs the runner in
 process (the example's `runner` is the in-process one from the [runner README](../runner/README.md#any-runtime)), which
-cannot preempt a verb, so `createCore` logs a warning when the verb store is writable. Make the verb store read-only
-there; untrusted verbs belong on the Node pool.
+cannot preempt a verb, so the core needs `trustedVerbs: true`. The option asserts that every verb in the table is the
+operator's own code, so the operator must control who writes it, from another host too. A Worker never preempts: its
+clock does not advance during a run, so `wall_ms` does not end a script there, and the platform's CPU limit ends
+a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel, which bounds a run; only the platform's CPU
+limit ends a compile or an escaped verb. Untrusted verbs belong on the Node pool. See
+[ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 
 ```ts
 import { d1Store, type D1Like } from "@restact/store-sql/d1";
@@ -47,9 +51,16 @@ app.all("/restact/*", (c) => {
       createCore({
         basePath: "/restact",
         runner,
+        // The in-process runner cannot preempt; the verbs in this table are the operator's own.
+        trustedVerbs: true,
         objects,
-        // Read-only by intent: no write methods, so this Worker cannot deploy verbs and logs no warning.
-        verbs: { atomicConditional: false, list: verbs.list, candidates: verbs.candidates, get: verbs.get },
+        // Read-only by intent: no write methods, so this Worker cannot deploy verbs.
+        verbs: {
+          atomicConditional: false,
+          list: verbs.list,
+          candidates: verbs.candidates,
+          get: verbs.get,
+        },
         artifacts,
         principal,
         etagKey: c.env.ETAG_KEY,

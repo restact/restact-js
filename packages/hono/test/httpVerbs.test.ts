@@ -110,6 +110,8 @@ for (const d of drivers) {
       const real = createCore({
         basePath: BASE,
         runner: runner as never,
+        // The in-process runner cannot preempt (ADR 0019); the pool can and needs no opt-in.
+        ...(d.name === "createRunner" ? { trustedVerbs: true } : {}),
         etagKey: "k".repeat(32),
         objects: m.objects,
         verbs: m.verbs,
@@ -270,6 +272,7 @@ describe("the same HTTP verbs on createRunner and on createPool", () => {
       const real = createCore({
         basePath: BASE,
         runner: runner as never,
+        ...(d.name === "createRunner" ? { trustedVerbs: true } : {}),
         etagKey: "k".repeat(32),
         objects: m.objects,
         verbs: m.verbs,

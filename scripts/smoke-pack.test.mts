@@ -18,7 +18,7 @@ let scratch = "";
 let tarballs: Tarballs;
 let tmpBefore: string[] = [];
 const squatters: ReturnType<typeof createServer>[] = [];
-// Runs in an exit handler, where a throw would hide the module's own cleanup.
+// The module's own cleanup runs before this exit handler; a throw here would only skip the later handlers.
 const clean = () => {
   try {
     rmSync(scratch, { recursive: true, force: true });
@@ -118,6 +118,25 @@ test("a missing runner wasm fails", slow, async () => {
     for (const f of gone) rmSync(join(gen, f));
   });
   await rejectsAt(smoke("hono", bad), "deploy");
+});
+
+// The pair loads lazily, for wasm verbs only, so no verb call would notice it gone.
+test("a missing wasm pair fails", slow, async () => {
+  const bad = rewrite("@restact/runner", (p) => {
+    let gone = 0;
+    for (const half of ["wasm_compiler", "wasm_runner"]) {
+      const dir = join(p, "gen", half);
+      for (const f of readdirSync(dir).filter((f) => f.endsWith(".wasm"))) {
+        rmSync(join(dir, f));
+        gone++;
+      }
+    }
+    assert.ok(
+      gone > 0,
+      "fixture: the runner tarball has gen/wasm_compiler and gen/wasm_runner .wasm",
+    );
+  });
+  await rejectsAt(smoke("hono", bad), "import");
 });
 
 test("a missing dist file fails", slow, async () => {

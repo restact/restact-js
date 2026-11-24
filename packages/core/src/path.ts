@@ -134,19 +134,28 @@ export const routeKey = (r: { pattern: string; name: string }) => `${r.pattern}:
 
 // A candidates answer from a store, copied and checked before any of it is used. Every entry must be an object with a
 // string name and a string pattern, whatever its name: a dropped entry could hide the definition that wins and let a
-// less specific one run. Each property is read once, here, so a getter cannot answer differently later. Throws on
-// anything else; the callers turn that into their fail-closed answer.
+// less specific one run. The six header fields are read once each by property access, so a getter or a class instance
+// (an ORM row) works and a getter cannot answer differently later. Throws on anything else; the callers turn that
+// into their fail-closed answer.
 export function checkedHeaders(heads: unknown): VerbHeader[] {
   if (!Array.isArray(heads)) throw new TypeError("candidates is not an array");
   const out: VerbHeader[] = [];
   for (const h of heads as unknown[]) {
     if (typeof h !== "object" || h === null)
       throw new TypeError("candidates entry is not an object");
-    const copy = { ...h } as VerbHeader;
-    if (typeof copy.name !== "string" || typeof copy.pattern !== "string") {
+    const o = h as Partial<VerbHeader>;
+    const { pattern, name, declarations, owner, policy, version } = o;
+    if (typeof name !== "string" || typeof pattern !== "string") {
       throw new TypeError("candidates entry has no string name and pattern");
     }
-    out.push(copy);
+    out.push({
+      pattern,
+      name,
+      declarations,
+      owner,
+      ...(policy === undefined ? {} : { policy }),
+      version,
+    } as VerbHeader);
   }
   return out;
 }

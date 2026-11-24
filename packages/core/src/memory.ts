@@ -154,9 +154,8 @@ export function memoryStore(): {
           if (r) out.push(headerOf(r));
         }
         if (!n.deep) return;
-        for (const [nm, byPattern] of n.deep) {
-          if (name !== undefined && nm !== name) continue;
-          for (const r of byPattern.values())
+        for (const byPattern of name === undefined ? n.deep.values() : [n.deep.get(name)]) {
+          for (const r of byPattern?.values() ?? [])
             if (deepMatches(r.pattern, segs)) out.push(headerOf(r));
         }
       };

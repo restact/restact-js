@@ -43,12 +43,19 @@ type Manifest = { name: string; exports?: Record<string, unknown> } & Record<str
 const children = new Set<Child>();
 const dirs = new Set<string>();
 let hooked = false;
-// Retries ride out a pnpm still writing into the tree. One failing dir must not skip the others or the kills,
-// and an exit handler must not throw.
+// Retries the whole removal, because a pnpm still writing can add a file after rmSync listed the tree. A dir that
+// still fails stays in `dirs` for the exit handler. One failing dir must not skip the others or the kills, and
+// an exit handler must not throw.
 function remove(dir: string): void {
-  try {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-  } catch {}
+  for (let i = 0; i < 10; i++) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      dirs.delete(dir);
+      return;
+    } catch {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
 }
 function cleanup(): void {
   for (const c of children) c.killGroup();
@@ -142,6 +149,11 @@ class Child {
   get output(): string {
     return this.text;
   }
+  // How the child ended, for an error message.
+  get ended(): string {
+    if (this.failed) return "could not start";
+    return this.proc.signalCode ? `was killed by ${this.proc.signalCode}` : `exited ${this.code}`;
+  }
   get code(): number | null {
     return this.proc.exitCode;
   }
@@ -175,13 +187,7 @@ async function run(
   await c.exited;
   clearTimeout(timer);
   if (c.code !== 0) {
-    const how = timedOut
-      ? `timed out after ${ms} ms`
-      : c.failed
-        ? "could not start"
-        : c.proc.signalCode
-          ? `was killed by ${c.proc.signalCode}`
-          : `exited ${c.code}`;
+    const how = timedOut ? `timed out after ${ms} ms` : c.ended;
     throw new SmokeError(stage, `${cmd} ${args.join(" ")} ${how}\n${c.output}`);
   }
 }
@@ -264,8 +270,7 @@ const listening = (port: number) =>
 async function start(server: Child, port: number): Promise<string> {
   const deadline = Date.now() + START_MS;
   while (Date.now() < deadline) {
-    if (server.done)
-      throw new SmokeError("start", `server exited ${server.code}\n${server.output}`);
+    if (server.done) throw new SmokeError("start", `server ${server.ended}\n${server.output}`);
     const token = /TOKEN=(\S+)/.exec(server.output)?.[1];
     if (token && (await listening(port))) return token;
     await new Promise((ok) => setTimeout(ok, 100));
@@ -335,7 +340,6 @@ export async function smoke(app: App, tarballs: Tarballs): Promise<void> {
   } finally {
     await server?.kill();
     remove(tmp);
-    dirs.delete(tmp);
   }
 }
 

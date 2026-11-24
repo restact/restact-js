@@ -18,7 +18,9 @@ let scratch = "";
 let tarballs: Tarballs;
 let tmpBefore: string[] = [];
 const squatters: ReturnType<typeof createServer>[] = [];
-const clean = () => rmSync(scratch, { recursive: true, force: true });
+// pnpm helpers may still be writing under scratch when a signal arrives, hence the retries.
+const clean = () =>
+  rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 
 // Resolves true when nothing holds the port.
 const portFree = (port: number) =>
@@ -90,14 +92,10 @@ function editManifest(pkgDir: string, change: (m: Record<string, Record<string, 
 }
 
 // The stage is the point: a bare rejection could be any incidental failure.
-async function rejectsAt(p: Promise<void>, stage: Stage | Stage[], message?: RegExp) {
-  const stages = [stage].flat();
+async function rejectsAt(p: Promise<void>, stage: Stage, message?: RegExp) {
   await assert.rejects(p, (e) => {
     assert.ok(e instanceof SmokeError, `expected SmokeError, got ${String(e)}`);
-    assert.ok(
-      stages.includes(e.stage),
-      `stage ${e.stage}, wanted ${stages.join(" or ")}: ${e.message}`,
-    );
+    assert.ok(e.stage === stage, `stage ${e.stage}, wanted ${stage}: ${e.message}`);
     if (message) assert.match(e.message, message);
     return true;
   });
@@ -130,7 +128,7 @@ test("an unresolvable workspace dependency fails", slow, async () => {
       m.dependencies = { ...m.dependencies, "@restact/missing": "0.0.0" };
     }),
   );
-  await // The dead registry is what keeps the unowned @restact scope off the real npm.
+  // The dead registry is what keeps the unowned @restact scope off the real npm.
   await rejectsAt(smoke("hono", bad), "install", /127\.0\.0\.1:9\/@restact/);
 });
 
@@ -165,22 +163,28 @@ test("a taken port fails", slow, async () => {
   await rejectsAt(smoke("hono", tarballs), "start", /port 8787 is not free/);
 });
 
-test("a crashing verb handler keeps its stage and output", slow, async () => {
-  const marker = "SMOKE-CRASH-MARKER";
-  const bad = rewrite("@restact/hono", (p) => {
+// Replaces what the mounted Hono handler returns, in a copy of the hono tarball.
+function withHandler(body: string): Tarballs {
+  return rewrite("@restact/hono", (p) => {
     const file = join(p, "dist/index.js");
     const src = readFileSync(file, "utf8");
     const call = "return core.fetch(c.req.raw, c, target);";
     assert.ok(src.includes(call), "fixture: hono's handler still ends in core.fetch");
-    writeFileSync(file, src.replace(call, `console.error("${marker}"); process.exit(1);`));
+    writeFileSync(file, src.replace(call, body));
   });
+}
+
+test("a crashing verb handler keeps its stage and output", slow, async () => {
+  const marker = "SMOKE-CRASH-MARKER";
+  const bad = withHandler(`console.error("${marker}"); process.exit(1);`);
   await rejectsAt(smoke("hono", bad), "deploy", new RegExp(marker));
 });
 
 // Ctrl-C or a CI cancel must stop the server and remove the project, not leave 8787 held.
 test("a signal to the smoke process stops its server and removes its files", slow, async () => {
   const pairs = join(scratch, "tarballs.json");
-  writeFileSync(pairs, JSON.stringify([...tarballs]));
+  // A handler that never answers keeps the smoke running, so the signal cannot arrive after a normal finish.
+  writeFileSync(pairs, JSON.stringify([...withHandler("return new Promise(() => {});")]));
   const script = join(scratch, "sig-child.mts");
   const mod = pathToFileURL(join(import.meta.dirname, "smoke-pack.mts")).href;
   writeFileSync(
@@ -215,8 +219,16 @@ await smoke("hono", new Map(JSON.parse(readFileSync(${JSON.stringify(pairs)}, "u
       await sleep(200);
     }
     child.kill("SIGINT");
-    const exited = await Promise.race([gone, sleep(10_000).then(() => false)]);
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const exited = await Promise.race([
+      gone,
+      new Promise<boolean>((ok) => {
+        late = setTimeout(() => ok(false), 10_000);
+      }),
+    ]);
+    clearTimeout(late);
     assert.ok(exited, "the smoke process outlived SIGINT by 10 s");
+    assert.equal(child.exitCode, 1, `exit code after SIGINT\n${out}`);
     // The server group is killed synchronously in the exit handler; allow the OS a moment to free the port.
     for (let i = 0; i < 20 && !(await portFree(8787)); i++) await sleep(100);
     assert.ok(await portFree(8787), "the server still holds 8787 after SIGINT");

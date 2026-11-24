@@ -24,7 +24,7 @@ import {
   utf8,
   weak,
 } from "./objects.ts";
-import { bestHead, concreteRoute, routeKey } from "./path.ts";
+import { bestHead, checkedHeaders, concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
@@ -118,11 +118,8 @@ export async function resolve(
   let best: VerbHeader | undefined;
   try {
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
-    const heads = await ctx.verbs.candidates(pattern, name);
-    if (!Array.isArray(heads)) return unavailable();
-    // bestHead ignores other names and repeats. A malformed entry throws here and ends as 503: dropping it could let
-    // a less specific definition run in place of the one the store lost.
-    best = bestHead(heads, pattern, name);
+    // A malformed entry of any name throws in checkedHeaders and ends as 503.
+    best = bestHead(checkedHeaders(await ctx.verbs.candidates(pattern, name)), pattern, name);
   } catch {
     return unavailable();
   }

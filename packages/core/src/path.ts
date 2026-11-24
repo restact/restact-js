@@ -132,35 +132,54 @@ export function concreteRoute(
 // One spelling of a route as text, shared by deploy edges, run-time edge checks and the cycle check.
 export const routeKey = (r: { pattern: string; name: string }) => `${r.pattern}:${r.name}`;
 
+// A candidates answer from a store, copied and checked before any of it is used. Every entry must be an object with a
+// string name and a string pattern, whatever its name: a dropped entry could hide the definition that wins and let a
+// less specific one run. Each property is read once, here, so a getter cannot answer differently later. Throws on
+// anything else; the callers turn that into their fail-closed answer.
+export function checkedHeaders(heads: unknown): VerbHeader[] {
+  if (!Array.isArray(heads)) throw new TypeError("candidates is not an array");
+  const out: VerbHeader[] = [];
+  for (const h of heads as unknown[]) {
+    if (typeof h !== "object" || h === null)
+      throw new TypeError("candidates entry is not an object");
+    const copy = { ...h } as VerbHeader;
+    if (typeof copy.name !== "string" || typeof copy.pattern !== "string") {
+      throw new TypeError("candidates entry has no string name and pattern");
+    }
+    out.push(copy);
+  }
+  return out;
+}
+
 // The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
 // (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
+// One pass: each same-name pattern is split once and the path once, so the cost is linear in their total size.
 export function bestHead<T extends { pattern: string; name: string }>(
   heads: readonly T[],
   pattern: string,
   name: string,
 ): T | undefined {
-  let best: T | undefined;
-  let bs: string[] = [];
-  // No pattern is deeper than the deepest one stored, so a long path costs no more than that depth.
+  const cands: [T, string[]][] = [];
+  // No pattern is deeper than the deepest one of the name, so the path is split no further than that.
   let deepest = 0;
   for (const h of heads) {
-    if (h.name === name)
-      deepest = Math.max(deepest, h.pattern === "" ? 0 : h.pattern.split("/").length);
+    if (h.name !== name) continue;
+    const c = h.pattern === "" ? [] : h.pattern.split("/");
+    cands.push([h, c]);
+    if (c.length > deepest) deepest = c.length;
   }
+  if (cands.length === 0) return undefined;
   const segs = pattern === "" ? [] : pattern.split("/", deepest);
-  for (let k = segs.length; k >= 0 && !best; k--) {
-    for (const h of heads) {
-      if (h.name !== name) continue;
-      const c = h.pattern === "" ? [] : h.pattern.split("/");
-      if (c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) {
-        continue;
-      }
-      // Both match the same path, so where they differ one is the literal and the other `{id}`.
-      const i = best ? c.findIndex((s, j) => s !== bs[j]) : -1;
-      if (!best || (i >= 0 && c[i] !== "{id}")) {
-        best = h;
-        bs = c;
-      }
+  let best: T | undefined;
+  let bs: string[] = [];
+  for (const [h, c] of cands) {
+    if (c.length > segs.length || (best && c.length < bs.length)) continue;
+    if (!c.every((s, i) => s === "{id}" || s === segs[i])) continue;
+    // Both match the same path, so where they differ one is the literal and the other `{id}`.
+    const i = best && c.length === bs.length ? c.findIndex((s, j) => s !== bs[j]) : -1;
+    if (!best || c.length > bs.length || (i >= 0 && c[i] !== "{id}")) {
+      best = h;
+      bs = c;
     }
   }
   return best;

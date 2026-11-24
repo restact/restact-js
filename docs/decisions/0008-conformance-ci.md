@@ -4,7 +4,7 @@ Status: Accepted, 2026-11-10. Amended 2026-11-12 for the stopgap build and the h
 asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtures in local mode (#27), and
 2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the
 pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second pass over the HTTP Verbs and MCP checks
-(#191), and 2026-11-22 for the nightly-20261122 pin (#231).
+(#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225).
 
 ## Context
 
@@ -187,6 +187,10 @@ and its checks run, `OPT/HTTPV-SCRIPT-NO-HTTP-TRAPS` passes through restactd#177
 through restactd#1780. The one red of the second pass is `OPT/HTTPV-COMMIT`, listed against #225: an HTTP verb's frame
 refuses a plain `set-at` or `remove-at` to another path, and the draft's commit predicate (a status below `400`) commits the frame's writes.
 
+Amendment line, 2026-11-23 (#225): an HTTP verb's `set-at` and `remove-at` to another path are held and commit below
+`400` (ADR 0013, amendment 2026-11-23), so `OPT/HTTPV-COMMIT` passes. The second pass is 21 PASS, 0 FAIL, 0 WARN and
+1 SKIP, 22 lines; `HTTPV_EXPECTED` is empty and `HTTPV_PASSES` is 21. The first pass is unchanged.
+
 ### The stopgap binary
 
 - The local mode runs the debug binary of a restactd checkout at `d273ef68094eee911cb803278d8bda4537af56eb`, the
@@ -290,10 +294,10 @@ The run, in order:
 
 WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting is a regression too.
 
-### Expected reds as of 2026-11-22
+### Expected reds as of 2026-11-23
 
 The first pass's list is the reds of the run against nightly-20261122 with the asset's fixtures: 3 entries, 1 FAIL and
-2 WARN. The second pass's list is 1 entry, a FAIL. Each entry in `expected.ts` names the issue that clears it. Each
+2 WARN. The second pass's list is empty. Each entry in `expected.ts` names the issue that clears it. Each
 entry below is FAIL unless it says WARN.
 
 - Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
@@ -303,8 +307,7 @@ entry below is FAIL unless it says WARN.
 - WARN, a `SHOULD`: `CORE/LIM-05`, since the probe deploys `mem_mb=16` and the core refuses `mem_mb` below 24 with
   `501` (ADR 0009 N1). The core honours a lower `mem_mb` once restactd#1428 (the per-call heap cap) is in the runner pin (#17 tracks the
   re-pin); restactd#1239 only turns the later heap exhaustion into a `507`.
-- Second pass, until #225 is decided: `OPT/HTTPV-COMMIT`. An HTTP verb's frame refuses a plain `set-at` or `remove-at`
-  to another path, and the draft's commit predicate (a status below `400`) commits the frame's writes.
+- Second pass: none.
 
 The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-01`, `OPT/VERB-DESCRIPTION`,
 `AUTHZ/OWNER-01`, `AUTHZ/REDEPLOY-NONGRANTEE-403`, `AUTHZ/OWNER-CLIENT-SUBJECT`, `AUTHZ/ANON-401` and

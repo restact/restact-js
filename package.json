@@ -12,6 +12,7 @@
     "test": "pnpm -r --workspace-concurrency=1 test",
     "test:coverage": "pnpm -r --workspace-concurrency=1 test:coverage",
     "check:pack": "node scripts/check-pack.mts",
+    "smoke:pack": "node --test scripts/smoke-pack.test.mts",
     "conformance": "pnpm --filter @restact/hono conformance"
   },
   "devDependencies": {

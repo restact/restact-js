@@ -2,16 +2,21 @@
 // A fake driver records each run's options and lets the test play the guest, calling the imports the core supplied
 // the way a runner would. The real drivers are in wasmHttpReal.test.ts.
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
+import type { ArtifactStore } from "../src/index.ts";
 import { ROUTE } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { who } from "./invoke.helpers.ts";
 import { json, seed } from "./object.helpers.ts";
 import {
+  artifactKey,
+  COMPONENT,
+  COMPONENT2,
   envelope,
   fakeWasm,
   HTTP_FUNCTIONS,
   HTTP_IMPORTS,
+  PIN,
   putWasmRaw,
   type RunCall,
   type RunOutcome,
@@ -389,5 +394,197 @@ describe("a component HTTP verb as a child: its 404 reaches the parent, and an H
     await post(r, "p:h");
     assert.equal(wasm.invokes.length, 1, "the parent ran");
     assert.equal((caught as { code?: string })?.code, "forbidden-side-effect");
+  });
+});
+
+// ADR 0013, amendment of 2026-11-23: an HTTP frame's commit stops at the frame's deadline. A root's deadline is its wall limit
+// counted from the start of the run, so the time a first call spends building or reading its artifact is not part of it.
+// The clock is a counter the test advances from inside the driver and the stores, so no case waits.
+describe("a component HTTP verb: the commit deadline and the build", () => {
+  const ROUTE_B = "a/b:v";
+  const IMPORTS_B = [...STORED_HTTP_IMPORTS, "rest-act:plugin/object"];
+  const SLOW = 5000;
+  const nowOf = (t: TestContext) => {
+    const clock = { skew: 0, fired: t.mock.method(performance, "now", () => real() + clock.skew) };
+    return clock;
+  };
+  const real = performance.now.bind(performance);
+  const WALL = { capabilities: { maxDurationSeconds: 1 } };
+
+  // The verb writes the bound path and one other, then answers 201; each step may move the clock.
+  async function rigged(
+    t: TestContext,
+    o: {
+      artifacts?: (clock: ReturnType<typeof nowOf>) => (i: ArtifactStore) => ArtifactStore;
+      hashes?: unknown;
+      build?: number;
+      run?: number;
+      putSlow?: string;
+      record?: object;
+    } = {},
+  ) {
+    const clock = nowOf(t);
+    const wasm = fakeWasm(() => {
+      clock.skew += o.build ?? 0;
+      return envelope({ imports: HTTP_IMPORTS, functions: HTTP_FUNCTIONS });
+    });
+    const r = wasmRig({
+      wasm,
+      objects: (i) => ({
+        ...i,
+        putObject: async (p, next, v) => {
+          const out = await i.putObject?.(p, next, v);
+          if (p === o.putSlow) clock.skew += SLOW;
+          return out ?? false;
+        },
+      }),
+      ...(o.artifacts ? { artifacts: o.artifacts(clock) } : {}),
+    });
+    await putWasmRaw(
+      r,
+      ROUTE_B,
+      { imports: IMPORTS_B, httpVerb: HTTPV, ...WALL, ...o.record },
+      o.hashes === undefined ? {} : { artifactHashes: o.hashes },
+    );
+    await seed(r.inner, "/a/b", { members: { n: 1 } });
+    await seed(r.inner, "/x/y", { members: { v: "old" } });
+    wasm.run = async (_i, c) => {
+      const obj = (c.imports as Imports).object;
+      await obj?.setAt?.("x/y", "v", { tag: "text", val: "new" });
+      await obj?.set?.("n", json("2"));
+      res(c).setStatus?.(201);
+      clock.skew += o.run ?? 0;
+      return ok("made");
+    };
+    return { r, clock, wasm };
+  }
+  const members = async (r: Rig, path: string) => (await r.inner.getObject(path))?.members;
+  const built = (c: ReturnType<typeof nowOf>) =>
+    assert.ok(c.fired.mock.callCount() > 0, "the clock this test moves is the one the core reads");
+
+  it("a first call whose build outlasts the wall limit still commits every path and answers 201", async (t) => {
+    const { r, clock, wasm } = await rigged(t, {
+      build: SLOW,
+      hashes: [{ pin: "pin-other", sha256: "cd".repeat(32) }],
+    });
+    const a = await post(r, ROUTE_B);
+    assert.equal(wasm.compiles.length, 1, "the pin was not listed, so the call built");
+    assert.ok(clock.skew >= SLOW, "the build used up more than the 1 s wall limit");
+    built(clock);
+    assert.equal(a.status, 201, await a.clone().text());
+    assert.deepEqual(await members(r, "/a/b"), { n: 2 });
+    assert.deepEqual(await members(r, "/x/y"), { v: "new" });
+  });
+
+  it("a listed pin whose artifact read outlasts the wall limit still commits every path and answers 201", async (t) => {
+    let reads = 0;
+    const { r, clock, wasm } = await rigged(t, {
+      artifacts: (c) => (inner) => ({
+        get(k) {
+          reads++;
+          c.skew += SLOW;
+          return inner.get(k);
+        },
+        put: (k, b) => inner.put(k, b),
+      }),
+    });
+    await r.innerArtifacts.put(artifactKey(COMPONENT, PIN), new Uint8Array([7, 7, 7]));
+    const a = await post(r, ROUTE_B);
+    assert.equal(reads, 1, "the artifact was read from the store");
+    assert.equal(wasm.compiles.length, 0, "a hit builds nothing");
+    built(clock);
+    assert.equal(a.status, 201, await a.clone().text());
+    assert.deepEqual(await members(r, "/a/b"), { n: 2 });
+    assert.deepEqual(await members(r, "/x/y"), { v: "new" });
+  });
+
+  // The limit still holds: time the run or a path write uses up after the build stops the commit.
+  it("a run that outlasts the wall limit stops the commit with 504 after the bound path", async (t) => {
+    const { r, clock } = await rigged(t, { run: SLOW });
+    await assertProblem(await post(r, ROUTE_B), 504, "timeout");
+    built(clock);
+    assert.deepEqual(await members(r, "/a/b"), { n: 2 }, "bound landed first");
+    assert.deepEqual(await members(r, "/x/y"), { v: "old" }, "the other path is not attempted");
+  });
+
+  it("a build then a path write that outlasts the wall limit stops the commit with 504", async (t) => {
+    const { r, clock } = await rigged(t, {
+      build: SLOW,
+      hashes: [{ pin: "pin-other", sha256: "cd".repeat(32) }],
+      putSlow: "/a/b",
+    });
+    await assertProblem(await post(r, ROUTE_B), 504, "timeout");
+    built(clock);
+    assert.deepEqual(await members(r, "/a/b"), { n: 2 });
+    assert.deepEqual(await members(r, "/x/y"), { v: "old" });
+  });
+});
+
+describe("a composed HTTP child: the commit deadline stays inside the tree's", () => {
+  it("a child whose first path write uses up the tree's time writes no further path, whatever its wall limit", async (t) => {
+    const real = performance.now.bind(performance);
+    let skew = 0;
+    const fired = t.mock.method(performance, "now", () => real() + skew);
+    const wasm = fakeWasm(() => {
+      skew += 1000; // each build costs a second, inside the child's 3 s
+      return envelope({
+        imports: [...HTTP_IMPORTS, "rest-act:plugin/compose@0.1.0", "rest-act:plugin/object@0.1.0"],
+        functions: HTTP_FUNCTIONS,
+      });
+    });
+    const r = wasmRig({
+      wasm,
+      composes: true,
+      objects: (i) => ({
+        ...i,
+        putObject: async (p, next, v) => {
+          const out = await i.putObject?.(p, next, v);
+          if (p === "/a/b") skew += 2500; // past what the build left of the 3 s, not past 3 s from its end
+          return out ?? false;
+        },
+      }),
+    });
+    await putWasmRaw(r, "a/b:parent", {
+      imports: ["rest-act:plugin/compose"],
+      callGraph: [{ verb: "a/b:child", kind: "action" }],
+      capabilities: { maxDurationSeconds: 10 },
+    });
+    // Its own component, so the child's frame builds too.
+    await putWasmRaw(
+      r,
+      "a/b:child",
+      {
+        imports: [...STORED_HTTP_IMPORTS, "rest-act:plugin/object"],
+        httpVerb: HTTPV,
+        capabilities: { maxDurationSeconds: 10 },
+      },
+      { code: COMPONENT2 },
+    );
+    await seed(r.inner, "/a/b", { members: { n: 1 } });
+    await seed(r.inner, "/x/y", { members: { v: "old" } });
+    let child: unknown = "never ran";
+    wasm.run = async (_i, c) => {
+      const imp = c.imports as Imports;
+      if (imp.compose) {
+        try {
+          await imp.compose.invoke?.("a/b:child", new Uint8Array(), { remainingMs: 3000 });
+          child = "answered";
+        } catch (e) {
+          child = e;
+        }
+        return ok("parent");
+      }
+      await imp.object?.setAt?.("x/y", "v", { tag: "text", val: "new" });
+      await imp.object?.set?.("n", json("2"));
+      res(c).setStatus?.(201);
+      return ok("child");
+    };
+    await post(r, "a/b:parent");
+    assert.ok(fired.mock.callCount() > 0, "the clock this test moves is the one the core reads");
+    assert.notEqual(child, "never ran", "the parent ran");
+    assert.equal(wasm.compiles.length, 2, "the parent and the child each built");
+    assert.notEqual(child, "answered", "the child's late commit is an error to its parent");
+    assert.deepEqual((await r.inner.getObject("/a/b"))?.members, { n: 2 }, "bound landed first");
+    assert.deepEqual((await r.inner.getObject("/x/y"))?.members, { v: "old" });
   });
 });

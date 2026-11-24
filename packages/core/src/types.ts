@@ -32,11 +32,13 @@ export type VerbHeader = {
   policy?: ObjectPolicy;
   version: string;
 };
+// The hash one runner pin's compiler produced for a component (ADR 0015 section 6).
+export type ArtifactHash = { pin: string; sha256: string };
 export type VerbRecord = VerbHeader & {
   lang: string;
   code: Uint8Array;
-  artifactSha256?: string;
-  runnerPin?: string;
+  // application/wasm only, oldest first; at most one entry per pin.
+  artifactHashes?: readonly ArtifactHash[];
 };
 export interface VerbStore {
   readonly sync?: true;
@@ -54,6 +56,7 @@ export interface VerbStore {
 export interface ArtifactStore {
   readonly sync?: true;
   get(key: string): MaybePromise<Uint8Array | undefined>;
+  // Must not mutate or transfer `bytes`: the same buffer is returned to the caller that runs it.
   put(key: string, bytes: Uint8Array): MaybePromise<void>;
 }
 
@@ -105,6 +108,7 @@ export type WasmVerbDriver = {
       artifact: Uint8Array;
     }>
   >;
+  // Must not mutate or transfer `artifact`: it is shared with the artifact store and other callers.
   invoke(
     artifact: Uint8Array,
     input: Uint8Array,

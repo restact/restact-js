@@ -72,8 +72,9 @@ export type WasmVerbs = {
   readonly pin: string; // sha256 of the pair's SHA256SUMS
   readonly maxComponentBytes: number; // refused before VALIDATE
   readonly maxMemoryBytes: number; // the ceiling a verb's memory is clamped to
-  // `deadlineMs` bounds a composed child's recompile by the tree's time left. In process a compile cannot be preempted,
-  // so it only refuses a compile that has no time left; the pool ends one at the deadline.
+  // `deadlineMs` bounds one compile by the caller's time left. In process a compile cannot be preempted, so it only
+  // refuses a compile that has no time left; the pool ends one at the deadline. The core passes none: a shared build
+  // runs under the driver's own limit.
   compile(
     component: Uint8Array,
     opts: { recompile: boolean; deadlineMs?: number },

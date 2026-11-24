@@ -456,7 +456,7 @@ describe("a frame that may not write, and the order of steps 1 to 5 (section 6)"
     assert.deepEqual(await members(r, "/a/b"), { n: 1 });
   });
 
-  it("an HTTP verb's frame holds removals on its bound path and refuses another path (#130)", async () => {
+  it("an HTTP verb's frame holds removals on its bound path, and a removal on a free path is not-found (#225)", async () => {
     const r = objectRig({ http: true });
     await seed(r.inner, "/a/b", { members: { n: 1, k: 2 } });
     let saw: unknown[] = [];
@@ -475,7 +475,7 @@ describe("a frame that may not write, and the order of steps 1 to 5 (section 6)"
     await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
     assert.deepEqual(
       (saw as { code: string }[]).map((x) => x.code),
-      ["ok", "ok", "unsupported-feature"],
+      ["ok", "ok", "not-found"],
     );
     assert.equal(puts(r), 1);
     assert.deepEqual(await members(r, "/a/b"), {});

@@ -114,15 +114,27 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       assert.equal(await s.get("/animals/dogs", "noise"), undefined);
     });
 
-    t.it("keeps wasm bookkeeping fields on the record", async () => {
+    // One trusted hash per runner pin (ADR 0015); the order is part of the data, the oldest pin first.
+    t.it("round-trips artifactHashes in order, and keeps them off the list headers", async () => {
       const s = await make();
-      await s.put?.(
-        rec({ lang: "application/wasm", artifactSha256: "ab".repeat(32), runnerPin: "pin-1" }),
-        null,
-      );
+      const artifactHashes = [
+        { pin: "pin-2", sha256: "cd".repeat(32) },
+        { pin: "pin-1", sha256: "ab".repeat(32) },
+        { pin: "pin-3", sha256: "ef".repeat(32) },
+      ];
+      await s.put?.(rec({ lang: "application/wasm", artifactHashes }), null);
       const got = await s.get("/animals/dogs", "noise");
-      assert.equal(got?.artifactSha256, "ab".repeat(32));
-      assert.equal(got?.runnerPin, "pin-1");
+      assert.deepEqual(got?.artifactHashes, artifactHashes);
+      const replaced = [{ pin: "pin-9", sha256: "01".repeat(32) }];
+      await s.put?.(
+        rec({ lang: "application/wasm", artifactHashes: replaced }),
+        got?.version ?? null,
+      );
+      assert.deepEqual((await s.get("/animals/dogs", "noise"))?.artifactHashes, replaced);
+      const listed = await flat(s);
+      assert.equal(listed.length, 1, "the one verb comes back, so the loop checks something");
+      for (const h of listed)
+        assert.equal("artifactHashes" in h, false, "list must not carry the hashes");
     });
 
     // A component's imports ride in the declarations (ADR 0015 section 3); a store that flattens or drops

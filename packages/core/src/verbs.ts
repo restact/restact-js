@@ -3,7 +3,6 @@ import { composeWithheld, isHttpVerb, listedTo, objectWithheld } from "./frame.t
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
   MAX_SOURCE,
-  MAX_WALL_MS,
   outputHeaders,
   resolve,
   serveInvoke,
@@ -56,6 +55,7 @@ import {
   HEAP,
   MAX_FUEL,
   MAX_MEMORY,
+  MAX_WALL_MS,
   type Rec,
   replaced,
   WASM,
@@ -489,6 +489,8 @@ async function validated(
       );
   }
   const { artifactSha256, artifact } = out.value;
+  // Fail closed on a driver answer of the wrong shape: nothing is read from the store or written.
+  if (typeof artifactSha256 !== "string") return problem(500, "internal");
   const pin = wasm.driver.pin;
   const key = `${await sha256Hex(code)}-${pin}`;
   return {

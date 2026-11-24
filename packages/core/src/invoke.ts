@@ -1,4 +1,4 @@
-import { artifactOf, trustedHash, type WasmCtx } from "./artifact.ts";
+import { artifactOf, type WasmCtx } from "./artifact.ts";
 import {
   answered,
   composeWithheld,
@@ -37,7 +37,7 @@ import type {
   VerbRecord,
 } from "./types.ts";
 import { allHeaders } from "./verbList.ts";
-import { MAX_FUEL, MAX_MEMORY, MIN_MEMORY, WASM } from "./verbRecord.ts";
+import { MAX_FUEL, MAX_MEMORY, MAX_WALL_MS, MIN_MEMORY, WASM } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
@@ -56,7 +56,6 @@ export const MAX_INPUT = 12 * 1024 * 1024;
 export const MAX_SOURCE = 256 * 1024;
 
 export const DEFAULT_WALL_MS = 2000;
-export const MAX_WALL_MS = 30000;
 // ADR 0015 section 5: the default memory; in process one second of wall time buys at most 1e8 fuel, since the
 // driver cannot end a run at the deadline and the fuel must.
 const WASM_MEMORY = 32 * 1024 * 1024;
@@ -305,8 +304,7 @@ async function runVerb(
   const input = await o.input();
   if (input === null) return problem(413, "payload-too-large");
   const source = wasm ? "" : utf8(rec.code);
-  if (source === undefined || (wasm && trustedHash(rec, wasm.driver.pin) === null))
-    return problem(500, "internal");
+  if (source === undefined) return problem(500, "internal");
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
   const deadlineMs = o.until === undefined ? own : Math.min(own, o.until - performance.now());
   if (deadlineMs <= 0) return problem(504, "timeout");

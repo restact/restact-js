@@ -56,6 +56,7 @@ export interface VerbStore {
 export interface ArtifactStore {
   readonly sync?: true;
   get(key: string): MaybePromise<Uint8Array | undefined>;
+  // Must not mutate or transfer `bytes`: the same buffer is returned to the caller that runs it.
   put(key: string, bytes: Uint8Array): MaybePromise<void>;
 }
 
@@ -107,6 +108,7 @@ export type WasmVerbDriver = {
       artifact: Uint8Array;
     }>
   >;
+  // Must not mutate or transfer `artifact`: it is shared with the artifact store and other callers.
   invoke(
     artifact: Uint8Array,
     input: Uint8Array,

@@ -2,23 +2,20 @@ import { sha256Hex } from "./json.ts";
 import { unavailable } from "./objects.ts";
 import { problem } from "./problem.ts";
 import type { ArtifactHash, VerbRecord } from "./types.ts";
-import { replaced } from "./verbRecord.ts";
+import { MAX_WALL_MS, replaced } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 export type WasmCtx = VerbsCtx & { wasm: NonNullable<VerbsCtx["wasm"]> };
 
 // ADR 0015 section 6: a record keeps the hashes of this many pins, the newest last.
 export const MAX_PINS = 4;
-// The longest a caller with no tree deadline waits on a build; the same number as invoke.ts's MAX_WALL_MS, kept here
-// because invoke.ts imports this file.
-const WAIT_MS = 30000;
 
 type Build =
   | { art: Uint8Array; sha: string }
   | "unavailable" // the driver timed out or could not answer
   | "internal"; // any other refusal, or a throw
-// A flight never rejects, so a caller that stopped waiting leaves nothing unhandled.
-export type Flight = Promise<Build>;
+// `out` never rejects, so a caller that stopped waiting leaves nothing unhandled; `at` is when it started.
+export type Flight = { out: Promise<Build>; at: number };
 
 // ADR 0015 section 4 step 1: the hash this pin's compiler produced for the record. `undefined` is unlisted. `null`
 // is a list that is not of the shape the core wrote, which no pin may trust.
@@ -31,7 +28,11 @@ export function trustedHash(rec: VerbRecord, pin: string): string | undefined | 
     if (typeof e !== "object" || e === null) return null;
     const { pin: p, sha256 } = e as Record<string, unknown>;
     if (typeof p !== "string" || typeof sha256 !== "string") return null;
-    if (p === pin) found = sha256;
+    // Two entries for one pin cannot come from the core, so neither is trusted.
+    if (p === pin) {
+      if (found !== undefined) return null;
+      found = sha256;
+    }
   }
   return found;
 }
@@ -57,8 +58,9 @@ export async function artifactOf(
       {},
       { detail: "the verb was compiled for another runner and the verb store is read-only" },
     );
-  const left = until === undefined ? WAIT_MS : until - performance.now();
-  if (left <= 0) return unavailable();
+  const left = () =>
+    until === undefined ? MAX_WALL_MS : Math.min(until - performance.now(), MAX_WALL_MS);
+  if (left() <= 0) return unavailable();
   const key = `${await sha256Hex(rec.code)}-${driver.pin}`;
   if (listed !== undefined) {
     try {
@@ -68,43 +70,66 @@ export async function artifactOf(
       return unavailable();
     }
   }
-  let shared = builds.get(key);
-  if (!shared) {
-    const own = build(ctx, rec, key, listed);
-    shared = own;
+  // Measured again, since the store read counts against the caller's time.
+  const wait = left();
+  if (wait <= 0) return unavailable();
+  let flight = builds.get(key);
+  let led: Promise<Build> | undefined;
+  // No caller joins a flight older than the bound, so one that never ends strands nobody.
+  if (!flight || performance.now() - flight.at >= MAX_WALL_MS) {
+    const own: Flight = { out: build(ctx, rec), at: performance.now() };
+    flight = own;
     builds.set(key, own);
-    const drop = () => forget(builds, key, own);
-    own.then(drop, drop);
+    // The leader's writes hold only the leader: a waiter needs the build alone, so a hung or cancelled put strands
+    // nobody. They run even if the leader stops waiting, so a build no caller outlasts still counts.
+    led = own.out.then((b) => store(ctx, rec, key, listed, b));
+    led.then(() => forget(builds, key, own));
   }
-  const flight = shared;
-  // Each caller stops at its own until. The bound is what removes a flight no one finishes; an until is one caller's
-  // budget, so it leaves a healthy build to the others.
-  const wait = Math.min(left, WAIT_MS);
+  const held = flight;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const out = await Promise.race([
-    flight,
+    led ?? held.out,
     new Promise<"expired">((resolve) => {
       timer = setTimeout(() => resolve("expired"), wait);
     }),
   ]).finally(() => clearTimeout(timer));
   if (out === "expired") {
-    if (wait >= WAIT_MS) forget(builds, key, flight);
+    if (wait >= MAX_WALL_MS) forget(builds, key, held);
     return unavailable();
   }
   if (out === "unavailable") return unavailable();
   if (out === "internal") return problem(500, "internal");
   // Every caller holds the build to its own record, whoever started it.
   if (listed !== undefined && out.sha !== listed) return problem(500, "internal");
-  if (listed === undefined) {
-    // Any failed write, a lost race included, is ignored and not retried: compiles are deterministic, so the run uses
-    // the build's hash and the record lists the pin on a later call.
-    const kept = (rec.artifactHashes ?? []).filter((h) => h.pin !== driver.pin);
-    const next: ArtifactHash[] = [...kept, { pin: driver.pin, sha256: out.sha }].slice(-MAX_PINS);
-    try {
-      await ctx.verbs.put?.(replaced(rec, { artifactHashes: next }), rec.version);
-    } catch {}
-  }
+  if (listed === undefined && !led) await enlist(ctx, rec, out.sha);
   return out;
+}
+
+// Any failed write, a lost race included, is ignored and not retried.
+async function enlist(ctx: WasmCtx, rec: VerbRecord, sha256: string): Promise<void> {
+  const next: ArtifactHash[] = [
+    ...(rec.artifactHashes ?? []),
+    { pin: ctx.wasm.driver.pin, sha256 },
+  ];
+  try {
+    await ctx.verbs.put?.(replaced(rec, { artifactHashes: next.slice(-MAX_PINS) }), rec.version);
+  } catch {}
+}
+
+// The artifact is a cache of the build, so a failed put still runs; one the leader's record refuses is not stored.
+async function store(
+  ctx: WasmCtx,
+  rec: VerbRecord,
+  key: string,
+  listed: string | undefined,
+  b: Build,
+): Promise<Build> {
+  if (typeof b === "string" || (listed !== undefined && b.sha !== listed)) return b;
+  try {
+    await ctx.wasm.artifacts.put(key, b.art);
+  } catch {}
+  if (listed === undefined) await enlist(ctx, rec, b.sha);
+  return b;
 }
 
 // The entry is the one this flight made: a newer flight under the same key stays.
@@ -113,26 +138,16 @@ function forget(builds: Map<string, Flight>, key: string, flight: Flight) {
 }
 
 // The compile gets no deadline: it runs under the driver's own limit, so a caller with little time left cannot fail a
-// build others wait on. The leader's put is part of the flight, after the leader's own hash check.
-async function build(
-  ctx: WasmCtx,
-  rec: VerbRecord,
-  key: string,
-  listed: string | undefined,
-): Promise<Build> {
-  const { driver, artifacts } = ctx.wasm;
+// build others wait on. The flight is the compile alone; the leader's writes follow it in store().
+async function build(ctx: WasmCtx, rec: VerbRecord): Promise<Build> {
   try {
-    const out = await driver.compile(rec.code, { recompile: true });
+    const out = await ctx.wasm.driver.compile(rec.code, { recompile: true });
     if (!out.ok) {
       const c = out.error.code;
       return c === "timeout" || c === "unavailable" ? "unavailable" : "internal";
     }
     const { artifact, artifactSha256 } = out.value;
-    if (listed !== undefined && artifactSha256 !== listed) return "internal";
-    // The artifact is a cache of the build, so a failed put still runs.
-    try {
-      await artifacts.put(key, artifact);
-    } catch {}
+    if (typeof artifactSha256 !== "string") return "internal";
     return { art: artifact, sha: artifactSha256 };
   } catch {
     return "internal";

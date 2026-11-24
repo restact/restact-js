@@ -208,12 +208,14 @@ is now: the binary comes from a public release, pinned by sha256 in the workflow
 Flip-day steps, in order:
 
 1. Make restactd's release assets public, and check the download with
-   `curl -fsSIL <asset url> | head -1`, which must answer 200 with no credential.
+   `curl -fsSL -o /dev/null -w '%{http_code}\n' <asset url>`, which must print 200 with no credential (the asset URL
+   redirects, so the first response is a 302).
 2. Merge this change. Merging before the assets are public turns `conformance` red on every pull request.
 3. Delete the `RESTACTD_READ_TOKEN` repository secret and the Dependabot secret.
 4. Revoke the fine-grained token itself; deleting the secrets leaves it alive.
 5. If the organization is renamed, sweep the hardcoded `stackumi/restactd` in the workflow's download URL. A wrong URL
    fails closed on the sha256 check.
+6. Replace each `2026-MM-DD` in this record with the flip date.
 
 ### The stopgap binary
 

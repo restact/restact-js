@@ -43,16 +43,24 @@ type Manifest = { name: string; exports?: Record<string, unknown> } & Record<str
 const children = new Set<Child>();
 const dirs = new Set<string>();
 let hooked = false;
+// Retries ride out a pnpm still writing into the tree. One failing dir must not skip the others or the kills,
+// and an exit handler must not throw.
+function remove(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  } catch {}
+}
 function cleanup(): void {
   for (const c of children) c.killGroup();
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs) remove(d);
 }
 // Registered on first use, so importing this module has no side effect. The exit handler alone does not run on
 // a signal, hence process.exit.
 function hook(): void {
   if (hooked) return;
   hooked = true;
-  process.on("exit", cleanup);
+  // First, so a handler that deletes the tree under a live pnpm cannot run before the kills.
+  process.prependListener("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     process.on(sig, () => process.exit(1));
 }
@@ -91,9 +99,14 @@ export function packAll(dest: string): Tarballs {
     const r = spawnSync("pnpm", ["pack", "--pack-destination", to], opts);
     if (r.error || r.status !== 0) {
       if (r.error) killTree(r.pid);
+      const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
       const why = r.error
-        ? `timed out after ${PNPM_MS} ms or failed to run: ${r.error.message}`
-        : "failed";
+        ? code === "ETIMEDOUT"
+          ? `timed out after ${PNPM_MS} ms`
+          : `could not start (${r.error.message})`
+        : r.signal
+          ? `was killed by ${r.signal}`
+          : `exited ${r.status}`;
       throw new SmokeError("pack", `${name}: pnpm pack ${why}\n${r.stdout ?? ""}${r.stderr ?? ""}`);
     }
     out.set(name, join(to, readdirSync(to)[0] ?? ""));
@@ -107,6 +120,7 @@ class Child {
   readonly exited: Promise<void>;
   private text = "";
   done = false;
+  failed = false;
   constructor(cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) {
     this.proc = spawn(cmd, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     children.add(this);
@@ -114,6 +128,7 @@ class Child {
     this.exited = new Promise((ok) => {
       this.proc.once("error", (e) => {
         this.text += String(e);
+        this.failed = true;
         this.done = true;
         ok();
       });
@@ -162,9 +177,11 @@ async function run(
   if (c.code !== 0) {
     const how = timedOut
       ? `timed out after ${ms} ms`
-      : c.code === null
-        ? "did not run"
-        : `exited ${c.code}`;
+      : c.failed
+        ? "could not start"
+        : c.proc.signalCode
+          ? `was killed by ${c.proc.signalCode}`
+          : `exited ${c.code}`;
     throw new SmokeError(stage, `${cmd} ${args.join(" ")} ${how}\n${c.output}`);
   }
 }
@@ -317,7 +334,7 @@ export async function smoke(app: App, tarballs: Tarballs): Promise<void> {
     throw err;
   } finally {
     await server?.kill();
-    rmSync(tmp, { recursive: true, force: true });
+    remove(tmp);
     dirs.delete(tmp);
   }
 }

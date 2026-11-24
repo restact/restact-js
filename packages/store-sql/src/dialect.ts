@@ -13,9 +13,9 @@ export type Dialect = {
   // CROSS JOIN for that, and Postgres a LATERAL subquery that OFFSET 0 keeps from being pulled up.
   // `on` refers to the stored row as x and to the kept prefix as u.p; HEADER_COLS (exported) names the columns to select.
   fetch(table: string, on: string): string;
-  // A test that a column equals a value, written so the planner prices the lookup by the index range and not by the
-  // column's equality selectivity, which can pick a sequential scan when statistics are stale or the table is small.
-  // Postgres gets the equality plus a degenerate range; SQLite keeps plain equality.
+  // A test that a column equals a value. On Postgres it is the equality plus a degenerate range, so that fresh
+  // statistics do not make the planner multiply the selectivities of ns, name and pattern and scan the table when
+  // namespaces share it. It does not prevent a Seq Scan on a table of a few pages. SQLite keeps plain equality.
   point(col: string, value: string): string;
 };
 

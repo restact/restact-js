@@ -103,21 +103,23 @@ Every dialect answers `candidates` with one statement.
   `(SELECT x.pattern ... WHERE x.ns = ? AND x.pattern >= np ORDER BY x.pattern LIMIT 1) = np`. At 1,000,000 rows the
   point form of this probe went to JIT (22.5 ms against 5.8 ms), so the unnamed walk probe keeps the successor form.
   The named walk probe and both fetches test equality through the dialect's `point`. An unnamed probe reads one index
-  row.
+  row when the index holds no dead rows; deleted rows that autovacuum has not yet removed are read too (see the limits).
 - `Dialect.point(col, value)` is the equality test. SQLite writes plain equality. Postgres writes
   `x = v AND x >= v AND x <= v`: the equality, then a degenerate range. Each half fixes a different fault.
   - Equality alone: Postgres multiplies the selectivities of `ns`, `name` and `pattern` as if they were independent,
     so on fresh statistics, with several namespaces in one table, it chose a Seq Scan per probe. The review measured 1.07
-    s through `createCore` against 1.3 ms on main. With the form above there is no scan, and the same call takes 1.5
+    s through `createCore` against 1.3 ms on main. With the form above, on fresh statistics and a table of ordinary size, there is no scan, and the same call takes 1.5
     to 3.5 ms.
   - The range alone: the planner priced the probes as a range, which made it JIT-compile large benign catalogs (16 ms
-    at 600,000 rows, 250 to 280 ms at 2.5 million rows). Equality plus the range does not at 600,000 rows (0.8 ms).
+    at 600,000 rows, 250 to 280 ms at 2.5 million rows). Equality plus the range does not at 600,000 rows (0.8 ms). JIT can still occur on large shared
+    tables: review measurements on this machine gave 21 to 26 ms against 0.4 to 0.5 ms for named lookups at 900,000 to
+    2 million rows. The benign single-namespace catalog at 2.5 million rows does not JIT.
     The named form may use either index (the primary key or `verbs_pattern`) for a point probe.
-    Three other forms were tried and rejected:
-  - `EXISTS`, which Postgres can turn into a hashed subplan that reads the whole namespace.
-  - A bounded range (`pattern >= lo AND pattern < hi`), where the planner chose `verbs_pattern` under stale statistics.
-  - A row comparison on `(name, pattern)`, which reads every row of the name on Postgres: 65, 293 and 2,633 buffers at
-    1,000, 10,000 and 100,000 unrelated rows of one name. The successor probe read 47, 47 and 65.
+  - Three other forms were tried and rejected:
+    - `EXISTS`, which Postgres can turn into a hashed subplan that reads the whole namespace.
+    - A bounded range (`pattern >= lo AND pattern < hi`), where the planner chose `verbs_pattern` under stale statistics.
+    - A row comparison on `(name, pattern)`, which reads every row of the name on Postgres: 65, 293 and 2,633 buffers at
+      1,000, 10,000 and 100,000 unrelated rows of one name. The successor probe read 47, 47 and 65.
 - Tests assert the plans: SQLite after `ANALYZE` and without it over about 2,000 unrelated rows, and Postgres with no
   sequential scan of the verbs table over 10,000 rows, with buffers that do not grow with unrelated rows of the same
   name or with other names under the walked prefix.
@@ -139,16 +141,23 @@ Consequences of the cap:
 - Cost still grows with the stored prefixes that match the path, not with the catalog. A catalog heavy in `{id}`
   segments keeps more prefixes alive at each level, so it costs more than one of literals.
 
-Limits, measured by the implementer on one machine and not part of the shipped suite:
+Limits. The figures below are review measurements on this machine and are not part of the shipped suite:
 
 - The probes are bounded: at most 511 walk nodes, two probes each, whatever is stored.
 - A lookup over a small catalog costs a bounded constant more than reading the name whole, and does not always cost
-  less. A catalog of 1 to 100 or so patterns took 1 to 6 ms against 0.2 to 1 ms for reading the name. A hostile
-  catalog of 1,000 patterns took 35 to 40 ms against 22 ms, and one at the 5,000 level 121 to 141 ms against 108 to
-  158 ms.
-- Under stale statistics a named probe can read other names' rows through `verbs_pattern`. With one row of the name
-  analyzed and then 100,000 rows of other names loaded, one named lookup took 16.7 ms against 5.1 ms for reading the
-  name. `ANALYZE` clears it.
+  less. A never-analyzed catalog of 1 to 100 or so patterns took 1 to 6 ms against 0.2 to 1 ms for reading the name. A
+  hostile catalog of 1,000 patterns took 35 to 40 ms against 22 ms, and one at the 5,000 level 121 to 141 ms against
+  108 to 158 ms.
+- Small analyzed tables: from about 80 to 200 hostile mixed patterns and a 9-segment path, Postgres may choose a Seq
+  Scan per probe on a table of a few pages, 12 to 20 ms against under 1 ms. It stops at about 220 rows and is bounded.
+- Stale statistics: up to nine probes can each read the crowd of other names' rows through `verbs_pattern`, 20 to 66
+  ms per 100,000 rows against about 4.5 ms for reading the name. `ANALYZE` usually clears it, not always. Two contrived
+  cases read the crowd on fresh statistics without scanning the table: a pooled driver with named prepared statements
+  whose generic plan sticks (320,000 one-row namespaces: 41 to 54 ms against 0.3 to 0.4), and `verbs_pattern` rebuilt
+  alone with one name on about 90% of 1.1M rows (57 to 60 ms against 4.2 to 4.7; `REINDEX TABLE` clears it,
+  `VACUUM ANALYZE` does not).
+- Dead rows: the one-index-row statement ignores them. 100,000 deletions without `VACUUM` gave 99 to 250 ms against 1
+  to 13 ms; ordinary autovacuum kept it to at most 6.7 ms.
 - SQLite databases must use the default UTF-8 encoding. The byte-range tests assume that byte order and code point
   order agree. On UTF-16le a row can be returned twice.
 

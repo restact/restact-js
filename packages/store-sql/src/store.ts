@@ -342,7 +342,7 @@ export function sqlStore(
           : `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND x.name = ? AND ${dialect.point("x.pattern", p)} LIMIT 1) IS NOT NULL`;
       // Whether a pattern lies below a prefix: the first pattern at or after `prefix/` is below `prefix0`. Unnamed,
       // it reads one index row. Named, the probe can still read other names' rows through verbs_pattern while
-      // statistics are stale, until ANALYZE. No successor (NULL) counts as absent.
+      // statistics are stale; ANALYZE usually clears it. No successor (NULL) counts as absent.
       const below = (p: string) =>
         `(SELECT x.pattern FROM ${verbs} x WHERE x.ns = ? AND ${nm}x.pattern >= ${p} || '/' ` +
         `ORDER BY ${order} LIMIT 1) < ${p} || '0'`;

@@ -310,6 +310,9 @@ describe("re-pin: a class-based VerbStore (methods keep their receiver)", () => 
     list(v?: string) {
       return this.inner.list(v);
     }
+    candidates(p: string, n?: string) {
+      return this.inner.candidates(p, n);
+    }
     get(p: string, n: string) {
       return this.inner.get(p, n);
     }

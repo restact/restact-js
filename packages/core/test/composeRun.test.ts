@@ -33,7 +33,7 @@ describe("a call is admitted only for a declared edge (section 1)", () => {
     r.stub.calls.length = 0;
     await verbProblem(await post(r, "q:v"), 403, "not-declared");
     // the root's own reads are the whole of it: resolving q:v
-    assert.deepEqual(r.verbs.calls, ["list", "get"]);
+    assert.deepEqual(r.verbs.calls, ["candidates", "get"]);
     assert.equal(r.spy.calls.length, 0, "no object read");
     assert.equal(r.stub.calls.length, 1, "no child ran");
   });
@@ -202,7 +202,7 @@ describe("the child runs as the tree's principal, under its own policy (section 
     assert.notEqual(b.restact_code, "verb-not-deployed");
   });
 
-  for (const which of ["list", "get", "policy"] as const) {
+  for (const which of ["candidates", "get", "policy"] as const) {
     it(`${which === "policy" ? "an unparseable child policy" : `a throwing ${which}`} is 503 unavailable`, async () => {
       const { f, wrap } = flakyVerbs();
       const r = composeRig({ verbs: wrap });
@@ -460,7 +460,7 @@ const scenarios: Scn[] = [
     setup: async (r, flaky) => {
       await child(r);
       await act(r, "p:v", [["call", "c:v"]], ["c:v"]);
-      flaky.list = 1;
+      flaky.candidates = 1;
     },
   },
   {

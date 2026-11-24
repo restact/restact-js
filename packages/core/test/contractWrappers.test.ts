@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { artifactStoreContract, verbStoreContract } from "../src/contract/index.ts";
-import { memoryStore } from "../src/index.ts";
+import { memoryStore, type VerbStore } from "../src/index.ts";
 
 // A Buffer copy, which Node pools for small sizes (its .buffer is larger than the bytes), as node-postgres returns:
 // a Buffer is a Uint8Array, so a store that returns one is correct.
@@ -52,5 +52,91 @@ describe("the artifact suite rejects a store that repeats a chunk", () => {
     const big = cases.get("round-trips 3 MiB byte for byte");
     assert.ok(big, "the suite still has the 3 MiB case");
     await assert.rejects(async () => big(), /bytes differ/);
+  });
+});
+
+// #241: the suite must fail a candidates that loses a match, repeats one, or leaks the record, and nothing else.
+describe("the verb suite rejects a store whose candidates is wrong", () => {
+  type Bad = (v: VerbStore) => VerbStore["candidates"];
+  const failures = async (bad: Bad) => {
+    const cases = new Map<string, () => unknown>();
+    verbStoreContract(
+      { describe: (_n, fn) => fn(), it: (n, fn) => cases.set(n, fn as () => unknown) },
+      "bad candidates",
+      () => {
+        const v = memoryStore().verbs;
+        return { ...v, candidates: bad(v) };
+      },
+    );
+    const failed: string[] = [];
+    for (const [name, run] of cases) {
+      try {
+        await run();
+      } catch {
+        failed.push(name);
+      }
+    }
+    return failed;
+  };
+  const segs = (p: string) => (p === "" ? [] : p.split("/"));
+  const ancestors = (pattern: string, path: string) => {
+    const ps = segs(pattern);
+    const xs = segs(path);
+    return ps.length <= xs.length && ps.every((s, i) => s === "{id}" || s === xs[i]);
+  };
+
+  const sabotage: [string, Bad][] = [
+    [
+      "drops every wildcard match",
+      (v) => (path) =>
+        v.list().items.filter((h) => ancestors(h.pattern, path) && !h.pattern.includes("{id}")),
+    ],
+    [
+      "answers only the pattern equal to the path",
+      (v) => (path) => v.list().items.filter((h) => h.pattern === path),
+    ],
+    ["answers nothing", () => () => []],
+    ["answers a page object", (v) => (() => ({ items: v.list().items })) as never],
+    [
+      "answers a header twice when the path has a {id} segment",
+      (v) => (path) => {
+        const all = v.list().items.filter((h) => ancestors(h.pattern, path));
+        return path.includes("{id}") ? [...all, ...all] : all;
+      },
+    ],
+    [
+      "carries the record's code",
+      (v) => (path) =>
+        v
+          .list()
+          .items.filter((h) => ancestors(h.pattern, path))
+          .map((h) => ({ ...h, code: new Uint8Array(1) })) as never,
+    ],
+  ];
+  for (const [what, bad] of sabotage) {
+    it(`a candidates that ${what} fails a candidates case, and no other case`, async () => {
+      const failed = await failures(bad);
+      assert.ok(failed.length > 0, "the suite caught it");
+      assert.ok(
+        failed.every((n) => n.startsWith("candidates:")),
+        `only candidates cases fail: ${failed.join("; ")}`,
+      );
+    });
+  }
+
+  it("a candidates that hands back the stored header objects fails the copy case", async () => {
+    const failed = await failures((v) => {
+      const kept = new Map<string, unknown>();
+      return (path) =>
+        v
+          .list()
+          .items.filter((h) => ancestors(h.pattern, path))
+          .map((h) => {
+            const k = `${h.pattern}:${h.name}:${h.version}`;
+            if (!kept.has(k)) kept.set(k, h);
+            return kept.get(k) as typeof h;
+          });
+    });
+    assert.deepEqual(failed, ["candidates: returned headers are copies, and so is the array"]);
   });
 });

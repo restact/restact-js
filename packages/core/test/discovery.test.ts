@@ -96,7 +96,12 @@ describe("discovery: the service object (draft Discovery)", () => {
       assert.ok(writable.includes(t), t);
     }
     const ro = rig({
-      verbs: (v) => ({ atomicConditional: true, list: v.list.bind(v), get: v.get.bind(v) }),
+      verbs: (v) => ({
+        atomicConditional: true,
+        list: v.list.bind(v),
+        candidates: (...a) => v.candidates(...a),
+        get: v.get.bind(v),
+      }),
     });
     const features = (await doc(ro)).service.features as string[];
     assert.ok(!features.includes("code-management"));

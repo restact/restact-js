@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, Stored, VerbStore } from "../src/index.ts";
+import { argsOf, logVerbs } from "./candidates.helpers.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery, entryFor, member } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
@@ -28,6 +29,7 @@ const readOnly = (i: ObjectStore): ObjectStore => {
 const asyncVerbs = (v: VerbStore): VerbStore => ({
   atomicConditional: v.atomicConditional,
   list: (n, c) => Promise.resolve(v.list(n, c)),
+  candidates: (p, n) => Promise.resolve(v.candidates(p, n)),
   get: (p, n) => Promise.resolve(v.get(p, n)),
   ...(v.put ? { put: (r, ver) => Promise.resolve(v.put?.(r, ver) ?? false) } : {}),
   ...(v.delete ? { delete: (p, n, ver) => Promise.resolve(v.delete?.(p, n, ver) ?? false) } : {}),
@@ -339,22 +341,74 @@ describe("verbs (section 1)", () => {
     assert.deepEqual((await shapeFor(r, "nowhere", "bob")).verbs, ["a", "u"]);
   });
 
-  it("runs one verbs.list() per call", async () => {
-    let lists = 0;
-    const r = objectRig({
-      verbs: (v) => ({
-        ...v,
-        list: (n, c) => {
-          if (n === undefined) lists++;
-          return v.list(n, c);
-        },
-      }),
-    });
+  it("runs one verbs.candidates(at) per call, with no name, and never list", async () => {
+    let lv: ReturnType<typeof logVerbs> | undefined;
+    const r = objectRig({ verbs: (v) => (lv = logVerbs(v)) });
     await put(r, "p:x");
-    lists = 0;
+    const log = lv?.log ?? [];
+    log.length = 0;
     r.use((o) => o.shapeAt?.("p"));
     await run(r, "p:x");
-    assert.equal(lists, 1);
+    // the invocation's own call names its verb; the shape's names none
+    const unnamed = argsOf(log, "candidates").filter((a) => a[1] === undefined);
+    assert.deepEqual(unnamed, [["p"]]);
+    assert.equal(argsOf(log, "candidates").length, 2, "the invocation's call and the shape's");
+    assert.deepEqual(argsOf(log, "list"), []);
+  });
+
+  it("shapeAt and shape each make one unnamed candidates call: for the argument and for the bound path", async () => {
+    let lv: ReturnType<typeof logVerbs> | undefined;
+    const r = objectRig({ verbs: (v) => (lv = logVerbs(v)) });
+    await put(r, "p/q:x");
+    const log = lv?.log ?? [];
+    log.length = 0;
+    r.use((o) => [o.shape?.(), o.shapeAt?.("other")]);
+    await run(r, "p/q:x");
+    const unnamed = argsOf(log, "candidates").filter((a) => a[1] === undefined);
+    assert.deepEqual(unnamed, [["p/q"], ["other"]]);
+    assert.deepEqual(argsOf(log, "list"), []);
+  });
+
+  it("in process on a sync store answers synchronously: no promise reaches the verb", async () => {
+    const r = objectRig({ flags: IN_PROCESS, verbs: (v) => logVerbs(v) });
+    await put(r, "p:x");
+    r.use((o) => {
+      const s = o.shapeAt?.("p") as unknown as { then?: unknown };
+      return { thenable: typeof s?.then === "function", shape: s };
+    });
+    const res = await run(r, "p:x");
+    const out = res.out as { thenable: boolean; shape: Shape };
+    assert.equal(out.thenable, false);
+    assert.deepEqual(out.shape.verbs, ["x"]);
+  });
+
+  // The lists a shape gave before candidates existed, on a catalog with every kind of neighbour.
+  it("lists the same names as before on a mixed catalog, for the owner and for another caller", async () => {
+    const r = objectRig();
+    const fn = { declarations: { kind: "function" } };
+    await putRaw(r, ":r", fn);
+    await putRaw(r, "p:x", fn);
+    // deeper than p/q: nothing for it to match
+    await putRaw(r, "p/q/z:deep", fn);
+    // the more specific x is owner-only, so a stranger is refused it and the shallower x does not stand in
+    await putRaw(r, "p/q:x", { ...fn, policy: { execute: "owner", read: "owner" } });
+    await putRaw(r, "{id}:w", fn);
+    await putRaw(r, "p/{id}:y", fn);
+    await putRaw(r, "other:o", fn);
+    await putRaw(r, "p/q-x:near", fn);
+    await putRaw(r, "p/{id}/z:long", fn);
+    assert.deepEqual((await shapeFor(r, "p/q", "alice")).verbs, ["r", "w", "x", "y"]);
+    assert.deepEqual((await shapeFor(r, "p/q", "bob")).verbs, ["r", "w", "y"]);
+    assert.deepEqual((await shapeFor(r, "p", "bob")).verbs, ["r", "w", "x"]);
+    assert.deepEqual((await shapeFor(r, "p/q/z", "alice")).verbs, [
+      "deep",
+      "long",
+      "r",
+      "w",
+      "x",
+      "y",
+    ]);
+    assert.deepEqual((await shapeFor(r, "nowhere/at/all", "bob")).verbs, ["r", "w"]);
   });
 
   it("lists an HTTP verb only where verb-http-handler is advertised", async () => {
@@ -510,12 +564,12 @@ describe("a failure ends the invocation 503 unavailable (section 3)", () => {
       }),
     ],
     [
-      "verbs.list",
-      // the invocation itself lists by name; only the shape's list() takes none, and only once armed
+      "verbs.candidates",
+      // the invocation itself names its verb; only the shape's call takes none, and only once armed
       (how, arm) => ({
         verbs: (v) => ({
           ...v,
-          list: (n, c) => (arm.on && n === undefined ? boom(how) : v.list(n, c)),
+          candidates: (p, n) => (arm.on && n === undefined ? boom(how) : v.candidates(p, n)),
         }),
       }),
     ],

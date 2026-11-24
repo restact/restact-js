@@ -83,3 +83,181 @@ describe("memoryStore()", () => {
     assert.equal(await b.objects.getObject("/a"), undefined);
   });
 });
+
+// #241: the in-memory answer is exactly the matching headers, so a core built on it reads nothing else.
+describe("memoryStore().verbs.candidates", () => {
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const put = (
+    v: ReturnType<typeof memoryStore>["verbs"],
+    pattern: string,
+    name: string,
+    owner = "alice",
+  ) => {
+    const r = v.put?.(
+      {
+        pattern,
+        name,
+        declarations: { kind: "function" },
+        owner,
+        lang: "javascript",
+        code: enc("x"),
+      },
+      null,
+    );
+    assert.equal(typeof r, "string", `put ${pattern}:${name}`);
+    return r as string;
+  };
+  const segs = (p: string) => (p === "" ? [] : p.split("/"));
+  const matches = (pattern: string, path: string) => {
+    const ps = segs(pattern);
+    const xs = segs(path);
+    return ps.length <= xs.length && ps.every((s, i) => s === "{id}" || s === xs[i]);
+  };
+  const route = (h: { pattern: string; name: string }) => `${h.pattern}:${h.name}`;
+  const grow = (alpha: string[], max: number) => {
+    let level: string[][] = [[]];
+    const all: string[][] = [[]];
+    for (let d = 0; d < max; d++) {
+      level = level.flatMap((p) => alpha.map((a) => [...p, a]));
+      all.push(...level);
+    }
+    return all.map((p) => p.join("/"));
+  };
+
+  it("is a function on the store", () => {
+    assert.equal(typeof memoryStore().verbs.candidates, "function");
+  });
+
+  it("answers exactly the matching headers for every path over a dense catalog: no extras, none missing", () => {
+    const { verbs } = memoryStore();
+    const patterns = grow(["a", "b", "{id}"], 3);
+    for (const p of patterns) for (const n of ["v", "w"]) put(verbs, p, n);
+    const all = verbs.list().items;
+    assert.equal(all.length, patterns.length * 2);
+    const checked: string[] = [];
+    for (const path of grow(["a", "b", "c", "{id}"], 4)) {
+      for (const name of [undefined, "v", "w"]) {
+        const want = all
+          .filter((h) => matches(h.pattern, path) && (name === undefined || h.name === name))
+          .map(route)
+          .sort();
+        const got = (
+          name === undefined ? verbs.candidates(path) : verbs.candidates(path, name)
+        ) as {
+          pattern: string;
+          name: string;
+        }[];
+        assert.deepEqual(got.map(route).sort(), want, `path ${JSON.stringify(path)} name ${name}`);
+      }
+      checked.push(path);
+    }
+    assert.ok(checked.length > 300, "the walk covered the paths");
+  });
+
+  it("does not answer a sibling that only shares a prefix, a deeper pattern, or another name", () => {
+    const { verbs } = memoryStore();
+    for (const [p, n] of [
+      ["a/b/c", "v"],
+      ["a/b-x", "v"],
+      ["a/bc", "v"],
+      ["a/b/c/d", "v"],
+      ["a/b", "w"],
+      ["a/b", "v"],
+    ] as const) {
+      put(verbs, p, n);
+    }
+    const got = verbs.candidates("a/b/c", "v") as { pattern: string; name: string }[];
+    assert.deepEqual(got.map(route).sort(), ["a/b/c:v", "a/b:v"]);
+  });
+
+  it("answers a path segment that is literally {id} once", () => {
+    const { verbs } = memoryStore();
+    put(verbs, "a/{id}", "v");
+    put(verbs, "{id}", "v");
+    const got = verbs.candidates("a/{id}", "v") as { pattern: string; name: string }[];
+    assert.deepEqual(got.map(route).sort(), ["a/{id}:v", "{id}:v"].sort());
+  });
+
+  it("is synchronous: an array comes back, not a promise, named or not", () => {
+    const { verbs } = memoryStore();
+    put(verbs, "a", "v");
+    for (const got of [verbs.candidates("a/b", "v"), verbs.candidates("a/b")]) {
+      assert.equal(got instanceof Promise, false);
+      assert.equal(Array.isArray(got), true);
+    }
+  });
+
+  it("carries no code, and each answer is a copy the caller may edit", () => {
+    const { verbs } = memoryStore();
+    put(verbs, "a", "v");
+    const first = verbs.candidates("a", "v") as Record<string, unknown>[];
+    assert.equal("code" in (first[0] ?? {}), false);
+    (first[0] as Record<string, unknown>).owner = "mallory";
+    first.length = 0;
+    const again = verbs.candidates("a", "v") as { owner: string }[];
+    assert.equal(again.length, 1);
+    assert.equal(again[0]?.owner, "alice");
+  });
+
+  it("a delete removes the header from every answer, and a deleted branch can be built again", () => {
+    const { verbs } = memoryStore();
+    const deep = "a/b/c/d/e";
+    const v1 = put(verbs, deep, "v");
+    put(verbs, "a", "v");
+    assert.equal(verbs.delete?.(deep, "v", v1), true);
+    assert.deepEqual(
+      (verbs.candidates(`${deep}/f`, "v") as { pattern: string }[]).map((h) => h.pattern),
+      ["a"],
+    );
+    assert.deepEqual(
+      verbs.candidates("a/b/c/d/e").map((h) => route(h)),
+      ["a:v"],
+    );
+    const v2 = put(verbs, deep, "v", "bob");
+    const got = verbs.candidates(deep, "v") as {
+      pattern: string;
+      owner: string;
+      version: string;
+    }[];
+    assert.deepEqual(
+      got.map((h) => [h.pattern, h.owner]).sort(),
+      [
+        [deep, "bob"],
+        ["a", "alice"],
+      ].sort(),
+    );
+    assert.equal(got.find((h) => h.pattern === deep)?.version, v2);
+  });
+
+  it("deleting every header leaves nothing to answer, and many delete-and-create rounds stay exact", () => {
+    const { verbs } = memoryStore();
+    for (let round = 0; round < 50; round++) {
+      const vs = ["x/y/z", "x/y", "x", ""].map((p) => [p, put(verbs, p, "v")] as const);
+      assert.equal(verbs.candidates("x/y/z/w", "v").length, 4);
+      for (const [p, ver] of vs) assert.equal(verbs.delete?.(p, "v", ver), true);
+      assert.deepEqual(verbs.candidates("x/y/z/w", "v"), []);
+      assert.deepEqual(verbs.candidates("x/y/z/w"), []);
+    }
+  });
+
+  it("a header at a replaced version answers once, with the new version", () => {
+    const { verbs } = memoryStore();
+    const v1 = put(verbs, "a/b", "v");
+    const v2 = verbs.put?.(
+      {
+        pattern: "a/b",
+        name: "v",
+        declarations: { kind: "function" },
+        owner: "bob",
+        lang: "javascript",
+        code: enc("y"),
+      },
+      v1,
+    ) as string;
+    const got = verbs.candidates("a/b/c", "v") as { version: string; owner: string }[];
+    assert.deepEqual(
+      got.map((h) => [h.version, h.owner]),
+      [[v2, "bob"]],
+    );
+  });
+});

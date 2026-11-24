@@ -52,7 +52,12 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
 
   it("a read-only VerbStore has neither source-languages nor acceptedSourceLanguages, and still query-input", async () => {
     const r = rig({
-      verbs: (v) => ({ atomicConditional: true, list: v.list.bind(v), get: v.get.bind(v) }),
+      verbs: (v) => ({
+        atomicConditional: true,
+        list: v.list.bind(v),
+        candidates: (...a) => v.candidates(...a),
+        get: v.get.bind(v),
+      }),
     });
     const s = await service(r);
     assert.ok(!s.features.includes("source-languages"));

@@ -378,7 +378,12 @@ describe("OPTIONS on verb-property paths (draft Discovery)", () => {
     const seed = rig();
     assert.equal((await deploy(seed, "animals/dogs/fido:noise", { as: "alice" })).status, 201);
     const ro = rig({
-      verbs: (v) => ({ atomicConditional: true, list: v.list.bind(v), get: v.get.bind(v) }),
+      verbs: (v) => ({
+        atomicConditional: true,
+        list: v.list.bind(v),
+        candidates: (...a) => v.candidates(...a),
+        get: v.get.bind(v),
+      }),
     });
     // The read-only core shares nothing with `seed`; out-of-band content is put in its own store.
     const [rec] = await stored(seed);
@@ -554,6 +559,7 @@ describe("verb routes fail closed on a failing store or an unparseable policy", 
     (v: VerbStore): VerbStore => ({
       atomicConditional: v.atomicConditional,
       list: v.list.bind(v),
+      candidates: (...a) => v.candidates(...a),
       get: v.get.bind(v),
       put: v.put?.bind(v) as VerbStore["put"],
       delete: v.delete?.bind(v) as VerbStore["delete"],

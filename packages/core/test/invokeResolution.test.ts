@@ -101,16 +101,17 @@ describe("resolution ignores policy (l.763-769)", () => {
 });
 
 describe("an unresolved route and a failing store", () => {
-  const flaky = { list: false, get: false, ghost: false };
+  const flaky = { candidates: false, get: false, ghost: false };
   const verbs = (v: VerbStore): VerbStore => ({
     atomicConditional: v.atomicConditional,
-    list: (...a) => {
-      if (flaky.list) throw new Error("store down");
-      return v.list(...a);
+    list: v.list.bind(v),
+    candidates: (...a) => {
+      if (flaky.candidates) throw new Error("store down");
+      return v.candidates(...a);
     },
     get: (...a) => {
       if (flaky.get) throw new Error("store down");
-      // a delete that raced the call: listed, then gone
+      // a delete that raced the call: named by candidates, then gone
       return flaky.ghost ? undefined : v.get(...a);
     },
     put: v.put?.bind(v) as VerbStore["put"],
@@ -129,9 +130,9 @@ describe("an unresolved route and a failing store", () => {
     assert.ok(!feats.includes("verb-not-deployed"));
   });
 
-  for (const k of ["list", "get"] as const) {
+  for (const k of ["candidates", "get"] as const) {
     it(`a throwing ${k} is 503 unavailable`, async () => {
-      flaky.list = flaky.get = flaky.ghost = false;
+      flaky.candidates = flaky.get = flaky.ghost = false;
       const r = rig({ verbs });
       await put(r, "a:v", { kind: "function" });
       flaky[k] = true;
@@ -140,8 +141,8 @@ describe("an unresolved route and a failing store", () => {
     });
   }
 
-  it("a get that misses after list listed the pattern is 404", async () => {
-    flaky.list = flaky.get = flaky.ghost = false;
+  it("a get that misses after candidates named the pattern is 404", async () => {
+    flaky.candidates = flaky.get = flaky.ghost = false;
     const r = rig({ verbs });
     await put(r, "a:v", { kind: "function" });
     flaky.ghost = true;

@@ -307,8 +307,11 @@ export function sqlStore(
       const segs = path === "" ? [] : path.split("/").map((s) => (UNSTORABLE.test(s) ? "{id}" : s));
       const nm = name === undefined ? "" : "x.name = ? AND ";
       const np = "CASE WHEN w.d = 0 THEN c.s ELSE w.p || '/' || c.s END";
+      // A correlated scalar probe with LIMIT 1 stays an index probe per prefix; an EXISTS can become a hashed
+      // subplan that reads the whole namespace.
       const seen = (cond: string) =>
-        `EXISTS (SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND ${nm}${cond})`;
+        `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND ${nm}${cond} ORDER BY x.pattern LIMIT 1) IS NOT NULL`;
+      const cols = "x.pattern, x.name, x.declarations, x.owner, x.policy, x.version";
       const each = [ns, ...(name === undefined ? [] : [name])];
       return ready(() =>
         then(
@@ -318,8 +321,8 @@ export function sqlStore(
               `JOIN (SELECT i, s FROM seg UNION SELECT i, '{id}' FROM seg) c ON c.i = w.d ` +
               `WHERE ${seen(`x.pattern = ${np}`)} OR ` +
               `${seen(`x.pattern >= ${np} || '/' AND x.pattern < ${np} || '0'`)}) ` +
-              "SELECT x.pattern, x.name, x.declarations, x.owner, x.policy, x.version " +
-              `FROM (SELECT DISTINCT p FROM w) u ${dialect.pin} ${verbs} x ON x.ns = ? AND ${nm}x.pattern = u.p`,
+              `SELECT ${cols} ` +
+              `FROM (SELECT DISTINCT p FROM w) u ${dialect.fetch(verbs, cols, `x.ns = ? AND ${nm}x.pattern = u.p`)}`,
             [JSON.stringify(segs), ...each, ...each, ...each],
           ),
           (rows) => rows.map(header),

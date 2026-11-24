@@ -661,9 +661,9 @@ describe("component deploy: the record", () => {
     assert.equal("runnerPin" in (rc ?? {}), false, "no single-pin field");
     assert.deepEqual(rc?.declarations.imports, STORED_IMPORTS);
     assert.deepEqual(
-      r.wasm.compiles.map((c) => c.recompile),
-      [false],
-      "a deploy compiles, never recompiles",
+      r.wasm.compiles,
+      [{ component: COMPONENT, recompile: false }],
+      "a deploy compiles, never recompiles, and passes no other option",
     );
   });
 

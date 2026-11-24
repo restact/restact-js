@@ -315,7 +315,9 @@ async function runVerb(
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
   const fr = httpFrame(ctx, rec, view, record);
-  const objects = objectImport(ctx, rec, record, route.pattern, p, performance.now() + deadlineMs);
+  // The frame's deadline starts at the runner call, so a component's build does not use it up.
+  let frameEnd = performance.now() + deadlineMs;
+  const objects = objectImport(ctx, rec, record, route.pattern, p, () => frameEnd);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   // A throwing log sink must not fail the verb.
   const onLog = sink
@@ -335,6 +337,7 @@ async function runVerb(
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
       const left = o.until === undefined ? own : Math.min(own, o.until - performance.now());
       if (left <= 0) return problem(504, "timeout");
+      frameEnd = performance.now() + left;
       // Only the interfaces the record imports; a withheld one answers its refusal inside the import.
       const listed = rec.declarations.imports;
       const has = (n: string) => Array.isArray(listed) && listed.includes(`rest-act:plugin/${n}`);

@@ -106,7 +106,8 @@ export function objectImport(
   record: Map<string, Settled>,
   bound: string,
   p: Principal,
-  until?: number,
+  // Read at each commit step: a component's build moves the frame's start.
+  until: () => number,
 ) {
   const refuse = (code: Code) => {
     const [status, message] = SAY[code];
@@ -491,7 +492,7 @@ export function objectImport(
       // refused leaves the earlier commits in the store: no write spans two objects.
       // Past the frame's deadline the rest is not attempted.
       for (const at of held.keys()) {
-        if (until !== undefined && performance.now() >= until) throw refuse("timeout");
+        if (performance.now() >= until()) throw refuse("timeout");
         await go(at, new Map(), {});
       }
     } catch (e) {

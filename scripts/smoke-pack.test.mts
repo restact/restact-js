@@ -109,9 +109,16 @@ test("a workspace: range fails", slow, async () => {
   await rejectsAt(smoke("hono", bad), "manifest");
 });
 
-// Cannot fail at "import" as briefed: the consumer project lists jose itself (the examples import it), so npm
-// hoists it to the top level and core resolves it from there whatever core's own manifest says.
-test.todo("an undeclared import fails");
+test("an undeclared import fails", slow, async () => {
+  const bad = rewrite("@restact/core", (p) =>
+    editManifest(p, (m) => {
+      assert.ok(m.dependencies?.jose, "fixture: core depends on jose");
+      delete m.dependencies.jose;
+    }),
+  );
+  // The app installs jose itself; only a non-hoisted consumer layout stops core borrowing it.
+  await rejectsAt(smoke("hono", bad), "import");
+});
 
 test("a taken port fails", slow, async () => {
   const squatter = createServer((_req, res) => res.writeHead(200).end("squatter"));

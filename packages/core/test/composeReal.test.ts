@@ -201,6 +201,8 @@ const src = {
   forge: (m: Mode, code: string) =>
     m === "stub" ? prog(["err", code, "x", false]) : verb(forge(code, "x")),
 };
+// Every frame takes the maximum wall: its own 2 s default spans the frames below it, and each deeper frame waits on a
+// cold pool worker start that a loaded machine stretches. The depth limit, not a deadline, must end the chain.
 const chainOf =
   (n: number): Scn["setup"] =>
   async (r, m) => {
@@ -208,7 +210,7 @@ const chainOf =
       const last = i === n - 1;
       await put(r, `k${i}:v`, {
         src: last ? src.out(m, "leaf") : src.call(m, `k${i + 1}:v`),
-        query: edges(...(last ? [] : [`k${i + 1}:v`])),
+        query: [edges(...(last ? [] : [`k${i + 1}:v`])), "wall_ms=30000"].filter(Boolean).join("&"),
       });
     }
   };

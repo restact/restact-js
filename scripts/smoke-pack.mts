@@ -69,6 +69,10 @@ function hook(): void {
   process.prependListener("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     process.on(sig, () => process.exit(1));
+  // A failed write to a closed stdout or stderr must run the exit handlers. Unhandled under node --test, an EPIPE
+  // from the reporter ends the process without them, and one from a test leaves the process running with its
+  // children.
+  for (const s of [process.stdout, process.stderr]) s.on("error", () => process.exit(1));
 }
 
 const killTree = (pid: number | undefined): void => {
@@ -88,7 +92,8 @@ function storeDir(): string {
   return store;
 }
 
-export function packAll(dest: string): Tarballs {
+export async function packAll(dest: string): Promise<Tarballs> {
+  hook();
   const out = new Map<string, string>();
   const packageDirs = readdirSync(join(root, "packages"), { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -98,26 +103,11 @@ export function packAll(dest: string): Tarballs {
     const cwd = join(root, "packages", dir);
     const name = (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as Manifest).name;
     const to = join(dest, dir);
-    // detached works in spawnSync but is missing from its types; it makes pnpm a group leader we can kill.
-    const opts = {
-      cwd,
-      encoding: "utf8",
-      detached: true,
-      timeout: PNPM_MS,
-      killSignal: "SIGKILL",
-    } as const;
-    const r = spawnSync("pnpm", ["pack", "--pack-destination", to], opts);
-    if (r.error || r.status !== 0) {
-      if (r.error) killTree(r.pid);
-      const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
-      const why = r.error
-        ? code === "ETIMEDOUT"
-          ? `timed out after ${PNPM_MS} ms`
-          : `could not start (${r.error.message})`
-        : r.signal
-          ? `was killed by ${r.signal}`
-          : `exited ${r.status}`;
-      throw new SmokeError("pack", `${name}: pnpm pack ${why}\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+    try {
+      await run("pack", "pnpm", ["pack", "--pack-destination", to], cwd, PNPM_MS);
+    } catch (e) {
+      if (e instanceof SmokeError) throw new SmokeError("pack", `${name}: ${e.message}`);
+      throw e;
     }
     out.set(name, join(to, readdirSync(to)[0] ?? ""));
   }
@@ -189,7 +179,8 @@ async function run(
   }, ms);
   await c.exited;
   clearTimeout(timer);
-  if (c.code !== 0) {
+  // A zero exit past the deadline still fails: a descendant held the pipes open until the kill.
+  if (timedOut || c.code !== 0) {
     const how = timedOut ? `timed out after ${ms} ms` : c.ended;
     throw new SmokeError(stage, `${cmd} ${args.join(" ")} ${how}\n${c.output}`);
   }
@@ -213,17 +204,19 @@ function manifest(tarballs: Tarballs): void {
 }
 
 // The root's minimumReleaseAge* settings, copied line by line (a key, its indented lines and "- " list items) so
-// the consumer follows the same cooldown and its exceptions without a YAML parser.
-function cooldown(): string {
+// the consumer follows the same cooldown and its exceptions without a YAML parser. Blank and comment lines
+// neither end a key nor are copied.
+export function cooldown(text: string): string {
   const out: string[] = [];
   let inKey = false;
-  for (const line of readFileSync(join(root, "pnpm-workspace.yaml"), "utf8").split("\n")) {
+  for (const line of text.split("\n")) {
+    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
     if (/^minimumReleaseAge\w*:/.test(line)) inKey = true;
     else if (!/^(\s+\S|- )/.test(line)) inKey = false;
     if (inKey) out.push(line);
   }
-  if (!out.some((l) => l.startsWith("minimumReleaseAge:")))
-    throw new SmokeError("install", "pnpm-workspace.yaml sets no minimumReleaseAge");
+  if (!out.some((l) => /^minimumReleaseAge: +\d+( +#.*)?\s*$/.test(l)))
+    throw new SmokeError("install", "pnpm-workspace.yaml sets no numeric minimumReleaseAge");
   return `${out.join("\n")}\n`;
 }
 
@@ -248,7 +241,7 @@ async function install(app: App, tarballs: Tarballs, dir: string): Promise<void>
   writeFileSync(join(dir, ".npmrc"), "@restact:registry=http://127.0.0.1:9/\n");
   writeFileSync(
     join(dir, "pnpm-workspace.yaml"),
-    `${cooldown()}hoist: false\nvirtualStoreDir: ../vstore\nfetchRetries: 2\nfetchRetryMintimeout: 100\nfetchRetryMaxtimeout: 1000\nstoreDir: ${storeDir()}\n`,
+    `${cooldown(readFileSync(join(root, "pnpm-workspace.yaml"), "utf8"))}hoist: false\nvirtualStoreDir: ../vstore\nfetchRetries: 2\nfetchRetryMintimeout: 100\nfetchRetryMaxtimeout: 1000\nstoreDir: ${storeDir()}\n`,
   );
   await run("install", "pnpm", ["install", "--ignore-scripts"], dir, PNPM_MS);
 }

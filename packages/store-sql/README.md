@@ -190,10 +190,14 @@ const { objects, verbs, artifacts } = sqlStore(driver, sqliteDialect);
 ```
 
 A `Dialect` supplies `param(i)` (the placeholder, `?` or `$1`), `blob` (the binary column type), `keyText` (the key text
-type) and three fragments the route lookup uses: `segments` (one `?` bound to a JSON array of strings, read as rows
-`(i, s)` in the key collation; on Postgres the parameter is cast through text), `empty` (the empty prefix, in the key
-collation) and `fetch(table, on)` (the join from the walked prefixes to the stored rows, written so the planner probes
-an index for each prefix). A custom dialect must supply all three.
+type) and four fragments the route lookup uses. `segments` is one `?` bound to a JSON array of strings, read as rows
+`(i, s)` in the key collation; on Postgres the parameter is cast through text. `empty` is the empty prefix, in the
+key collation. `fetch(table, on)` is the join from the walked prefixes, alias `u` with column `u.p`, to the stored
+rows, alias `x`; `on` refers to `x` and `u.p`, and the fragment yields the columns of the exported `HEADER_COLS`.
+It must make the planner probe an index for each prefix and never hash, merge or scan the table: SQLite needs
+`CROSS JOIN`, Postgres a `LATERAL` subquery with `OFFSET 0`. `point(col, value)` tests that a column equals a value
+without letting the planner choose a sequential scan from statistics that say the column has few distinct values:
+Postgres gives a degenerate range, SQLite plain equality. A custom dialect must supply all four.
 `sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count,
 or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
 
@@ -212,19 +216,26 @@ installed. Two errors tell an operator what to do:
 ## Route lookup and its index
 
 `verbs.candidates(path, name?)` answers in one statement on every backend: a recursive walk over the first 8 segments of
-the path keeps a prefix only while a stored pattern equals it or lies below it, then reads the rows whose pattern equals
-a kept prefix. For a path longer than 8 segments the statement also reads the rows below each prefix kept at depth 8,
-and the store keeps only exact matches before it parses any JSON. So definitions that share a path's first 8 matched
-segments are read even when they do not match, and an unnamed lookup (`shape`) reads every name there. The cap keeps a
-deployer from making a lookup cost more than the old read of one name. The named form uses the primary key `(ns, name, pattern)`. The unnamed form, which `shape` uses, reads the
-index `<prefix>verbs_pattern` on `(ns, pattern, name)`. An invocation costs 2 reads of the verbs table, and a composed
-call to one child costs 4. The cost grows with the stored patterns whose prefix matches the path, so a catalog with many
-`{id}` segments costs more than one of literals. Discovery and the deploy `calls` check still read every header.
+the path keeps a prefix only while a stored pattern equals it or lies below it, then reads the rows whose pattern
+equals a kept prefix. The walk probes at most 511 nodes whatever is stored. For a path longer than 8 segments the
+statement also reads the rows below each prefix kept at depth 8, and the store keeps only exact matches before it
+parses any JSON. So definitions that share a path's first 8 matched segments are read even when they do not match, and
+an unnamed lookup (`shape`) reads every name there. The named form uses the primary key `(ns, name, pattern)`. The
+unnamed form, which `shape` uses, reads the index `<prefix>verbs_pattern` on `(ns, pattern, name)`. An invocation
+costs 2 reads of the verbs table, and a composed call to one child costs 4. The cost grows with the stored patterns
+whose prefix matches the path, so a catalog with many `{id}` segments costs more than one of literals. Discovery and
+the deploy `calls` check still read every header.
+
+The unnamed equality check uses a successor probe, and the Postgres fetch a degenerate range, because plain equality
+lets the planner choose a Seq Scan per probe when the table has few distinct patterns. Limits: until `ANALYZE` after a
+bulk load, a named probe and the read below depth 8 can read other names' rows through `verbs_pattern` (about 14 ms
+per 100,000 rows, measured in review). A small hostile catalog costs a bounded constant more than reading the name
+whole: at 100 to 500 hostile patterns Postgres took 5 to 33 ms against 1.5 to 13 ms for a full read of the name.
 
 The index is part of `schema()`. A host that ran the schema before it existed, on Postgres or D1, runs the exported
-schema again (the statements are safe to repeat) to create it. Without the index the results stay right and the
-unnamed form is slower. The schema number stays 1. The index adds one entry to every verb write. See
-[ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
+schema again (the statements are safe to repeat) to create it, and it must: without the index a host can see `shape`
+cost many times the full read of a hostile catalog (171 ms against 5 ms at 1,256 rows on SQLite). The schema number
+stays 1. The index adds one entry to every verb write. See [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
 
 ## What the store declares
 

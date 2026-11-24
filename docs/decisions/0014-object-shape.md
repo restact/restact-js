@@ -77,7 +77,7 @@ parent, and the child is one its `GET` would return.
   gives the empty shape with no store call. `shapeAt` of the bound path equals `shape()`.
 - Both are reads: a function's frame, an HTTP verb's frame and a composed child call them as any frame does, each for
   its own bound path.
-- A store failure, from `getObject`, `children`, a child's `readAccess` or `verbs.list`, and an unparseable stored
+- A store failure, from `getObject`, `children`, a child's `readAccess` or `verbs.candidates` (amended by ADR 0021, 2026-11-24: it was `verbs.list`), and an unparseable stored
   policy on the object or on any examined child, ends the invocation `503` `unavailable` through `refuse`, as `get`
   does. A failed read is never a short list. An unparseable verb policy omits that verb, as discovery does.
 
@@ -224,8 +224,8 @@ Lists:
 - stub: a child deleted between `children` and its access read is skipped.
 - stub: with `:u`, `p:x`, `p/{id}:y`, `p/q:y` (alice's, `read` and `execute` `owner`), `p/q/r:w` and `o:z` deployed,
   bob's `shapeAt("p/q")` verbs are `u` and `x`, alice's `u`, `x` and `y`; an HTTP verb is listed only where
-  `verb-http-handler` is advertised; a verb with an unparseable policy is omitted; one walk of `verbs.list()` runs per
-  call.
+  `verb-http-handler` is advertised; a verb with an unparseable policy is omitted; one call to `verbs.candidates(at)` runs per
+  call (amended by ADR 0021, 2026-11-24: it was one walk of `verbs.list()`).
 
 Paths, grants and kinds:
 
@@ -239,7 +239,7 @@ Paths, grants and kinds:
 Failures:
 
 - stub: a verb that wraps the call in `try` ends `503` `unavailable` when `getObject`, `children`, a child's
-  `getAccess` or `verbs.list` throws, and when the object's or an examined child's stored policy does not parse.
+  `getAccess` or `verbs.candidates` throws (amended by ADR 0021, 2026-11-24: it was `verbs.list`), and when the object's or an examined child's stored policy does not parse.
 
 Supply and discovery:
 

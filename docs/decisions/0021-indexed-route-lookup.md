@@ -43,14 +43,16 @@ candidates(path: string, name?: string): MaybePromise<VerbHeader[]>;
 `resolve` calls `candidates(pattern, name)` once and then `get`. A throw, a rejection or an answer that is not an array
 is `503` `unavailable` for an invocation, and the lost-store answer for `shape`. So is an entry that is not an object
 with a string `name` and a string `pattern`, whatever the entry's name; a class instance with getters is accepted, and
-the core reads each field once. Skipping it would be wrong: the entry that cannot be read may be the definition that wins, and
+the core reads each field once. Skipping it would be wrong: the entry that cannot be read may be the definition that
+wins, and
 the core would run a less specific one in its place. A `get` that misses after `candidates` named the pattern is a
 delete that raced the call, and stays `404`.
 
 `shape` and `shapeAt` call `candidates(at)` once, with no name, group the headers by name and keep the `bestHead` and
 `listedTo` rules unchanged. Any throw inside the `shape` callback ends in the lost-store answer. `bestHead` is one
 pass over the headers: it splits each same-name pattern once, skips one that is deeper than the path or does not match,
-and keeps the deepest, the more literal one on a tie. Discovery and the deploy `calls` check still read every header through `allHeaders`:
+and keeps the deepest, the more literal one on a tie. Discovery and the deploy `calls` check still read every header
+through `allHeaders`:
 discovery needs each header's policy for every caller, and the `calls` check resolves edge kinds across the catalog.
 Neither is a route lookup.
 
@@ -70,7 +72,8 @@ segment such as `__proto__` is data.
 
 Every dialect answers `candidates` with one statement.
 
-- A recursive walk over the first 8 segments of the path (`WALK = 8`) keeps a prefix only when a stored pattern equals it
+- A recursive walk over the first 8 segments of the path (`WALK = 8`) keeps a prefix only when a stored pattern equals
+  it
   or lies in `[prefix || '/', prefix || '0')`, which holds every pattern below the prefix (`'0'` is the byte after
   `'/'`). Sibling prefixes that sort between `p` and `p/`, such as `a/b-x` against `a/b/c`, are neither followed nor
   returned. The walk stops when the frontier is empty, so a path deeper than any stored pattern costs the stored depth.
@@ -94,10 +97,15 @@ Every dialect answers `candidates` with one statement.
   left alone, the planner scanned every row of the table (49 ms at 2,000 rows in the design spike). On Postgres the
   final read is a `LATERAL` subquery with `OFFSET 0`, which keeps the planner from pulling it up into a hash or merge
   join. `keyText` is `COLLATE "C"` on Postgres, so the byte ranges hold; the segments are cast to the same collation.
-- Each kept-prefix check is a scalar subquery with `LIMIT 1`. "A pattern equals the prefix" tests `IS NOT NULL`. "A
-  pattern lies below the prefix" is a successor probe: the first pattern at or after `prefix || '/'` (in the order of
-  the index, within the name when one is given) must be less than `prefix || '0'`. A probe reads one index row whatever
-  the planner estimates. Three other forms were tried and rejected:
+- Each kept-prefix check is a scalar subquery with `LIMIT 1`. "A pattern lies below the prefix" is a successor probe:
+  the first pattern at or after `prefix || '/'` (in the order of the index, within the name when one is given) must
+  be less than `prefix || '0'`. "A pattern equals the prefix" is, for a named lookup, `IS NOT NULL` on the primary
+  key. For an unnamed lookup it is the successor form too,
+  `(SELECT x.pattern ... WHERE x.ns = ? AND x.pattern >= np ORDER BY x.pattern LIMIT 1) = np`, and the Postgres
+  fetch uses a degenerate range, `x.pattern >= u.p AND x.pattern <= u.p`, through the dialect's `point`. Plain
+  equality lets Postgres choose a Seq Scan per probe when the table has few distinct patterns. The review measured
+  `shapeAt` with 5,000 names on one pattern and 16 mixed patterns: 100 ms analyzed against 16.5 ms on main, and
+  about 3 ms after the change. An unnamed probe reads one index row. Three other forms were tried and rejected:
   - `EXISTS`, which Postgres can turn into a hashed subplan that reads the whole namespace.
   - A bounded range (`pattern >= lo AND pattern < hi`), where the planner chose `verbs_pattern` under stale statistics.
   - A row comparison on `(name, pattern)`, which reads every row of the name on Postgres: 65, 293 and 2,633 buffers at
@@ -108,12 +116,12 @@ Every dialect answers `candidates` with one statement.
 
 #### Why the walk stops at 8 segments
 
-Whoever may deploy chooses the stored patterns, so a lookup must not cost more than the old read of every row of one
-name, whatever is deployed. Without a cap, a deployer could store patterns that keep many prefixes alive at each level
-of a long path. The review measured this on SQLite on this machine: 500 hostile deploys blocked SQLite for 3.9 s end to
-end, and 1,000 random patterns of 512 segments made one lookup take 13 s. With the cap the implementer measured about
-17 to 19 ms per lookup on SQLite and 30 ms on Postgres, on the same machine. These are review and implementer
-measurements, not figures from the shipped suite. The walk visits at most 2^9 - 1 nodes whatever is stored.
+Whoever may deploy chooses the stored patterns, so the cost of a lookup must be bounded whatever is deployed.
+Without a cap, a deployer could store patterns that keep many prefixes alive at each level of a long path. The review
+measured this on SQLite on this machine: 500 hostile deploys blocked SQLite for 3.9 s end to end, and 1,000 random
+patterns of 512 segments made one lookup take 13 s. With the cap the implementer measured about 17 to 19 ms per lookup
+on SQLite and 30 ms on Postgres, on the same machine. These are review and implementer measurements, not figures
+from the shipped suite. The walk probes at most 2^9 - 1 = 511 nodes whatever is stored.
 
 Consequences of the cap:
 
@@ -122,6 +130,14 @@ Consequences of the cap:
 - An unnamed lookup (`shape`) reads every name under those prefixes.
 - Cost still grows with the stored prefixes that match the path, not with the catalog. A catalog heavy in `{id}`
   segments keeps more prefixes alive at each level, so it costs more than one of literals.
+
+Limits, measured in review and not part of the shipped suite:
+
+- Until `ANALYZE` after a bulk load, a named probe and the read below depth 8 can read other names' rows through
+  `verbs_pattern`: about 14 ms per 100,000 rows.
+- The cost is not always below a full read of the name. Before the degenerate range, at 100 to 500 hostile patterns
+  Postgres took 5 to 33 ms against 1.5 to 13 ms for a full read of the name. A small hostile catalog costs a bounded
+  constant more than reading the name whole.
 
 Measured, for scale only:
 
@@ -136,7 +152,9 @@ Neither figure comes from the shipped test suite.
 The schema gains `CREATE INDEX IF NOT EXISTS <prefix>verbs_pattern ON <prefix>verbs (ns, pattern, name)`. The schema
 number stays 1 and `compat` stays 1, because nothing is deployed, so no host holds tables to migrate by the rules of
 ADR 0016 section 5. A host that already ran the schema runs it again to get the index. Without the index, results stay
-right and the unnamed form (`shape`) is slower. The index costs one more entry on every verb write.
+right. A host that has not run the schema again can see `shape` cost many times the full read on a hostile
+catalog (171 ms against 5 ms at 1,256 rows on SQLite), so it must run the schema. The index costs one more entry on
+every verb write.
 
 ## Alternatives considered
 
@@ -154,7 +172,8 @@ right and the unnamed form (`shape`) is slower. The index costs one more entry o
 
 ## Consequences
 
-- Breaking for custom `VerbStore` implementations: `candidates` is required. The core README documents the contract and a
+- Breaking for custom `VerbStore` implementations: `candidates` is required. The core README documents the contract and
+  a
   short example, and `verbStoreContract` checks it. A host that wires a read-only store from `list` and `get` adds
   `candidates`.
 - A store's `list(name)` is no longer on the invocation path. It still serves `list()` in discovery and the deploy

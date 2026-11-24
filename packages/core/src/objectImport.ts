@@ -106,7 +106,7 @@ export function objectImport(
   record: Map<string, Settled>,
   bound: string,
   p: Principal,
-  // Read at each commit step: a component's build moves the frame's start.
+  // The frame's end, read at each commit step: a component's is set once its build is done.
   until: () => number,
 ) {
   const refuse = (code: Code) => {

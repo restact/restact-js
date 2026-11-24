@@ -11,6 +11,7 @@ import { json, seed } from "./object.helpers.ts";
 import {
   artifactKey,
   COMPONENT,
+  COMPONENT2,
   envelope,
   fakeWasm,
   HTTP_FUNCTIONS,
@@ -396,7 +397,7 @@ describe("a component HTTP verb as a child: its 404 reaches the parent, and an H
   });
 });
 
-// ADR 0013 section 7: an HTTP frame's commit stops at the frame's deadline. A root's deadline is its wall limit
+// ADR 0013, amendment of 2026-11-23: an HTTP frame's commit stops at the frame's deadline. A root's deadline is its wall limit
 // counted from the start of the run, so the time a first call spends building or reading its artifact is not part of it.
 // The clock is a counter the test advances from inside the driver and the stores, so no case waits.
 describe("a component HTTP verb: the commit deadline and the build", () => {
@@ -525,7 +526,7 @@ describe("a composed HTTP child: the commit deadline stays inside the tree's", (
     let skew = 0;
     const fired = t.mock.method(performance, "now", () => real() + skew);
     const wasm = fakeWasm(() => {
-      skew += 100; // each build costs a tenth of a second, inside the child's 300 ms
+      skew += 1000; // each build costs a second, inside the child's 3 s
       return envelope({
         imports: [...HTTP_IMPORTS, "rest-act:plugin/compose@0.1.0", "rest-act:plugin/object@0.1.0"],
         functions: HTTP_FUNCTIONS,
@@ -538,7 +539,7 @@ describe("a composed HTTP child: the commit deadline stays inside the tree's", (
         ...i,
         putObject: async (p, next, v) => {
           const out = await i.putObject?.(p, next, v);
-          if (p === "/a/b") skew += 400;
+          if (p === "/a/b") skew += 2500; // past what the build left of the 3 s, not past 3 s from its end
           return out ?? false;
         },
       }),
@@ -548,11 +549,17 @@ describe("a composed HTTP child: the commit deadline stays inside the tree's", (
       callGraph: [{ verb: "a/b:child", kind: "action" }],
       capabilities: { maxDurationSeconds: 10 },
     });
-    await putWasmRaw(r, "a/b:child", {
-      imports: [...STORED_HTTP_IMPORTS, "rest-act:plugin/object"],
-      httpVerb: HTTPV,
-      capabilities: { maxDurationSeconds: 10 },
-    });
+    // Its own component, so the child's frame builds too.
+    await putWasmRaw(
+      r,
+      "a/b:child",
+      {
+        imports: [...STORED_HTTP_IMPORTS, "rest-act:plugin/object"],
+        httpVerb: HTTPV,
+        capabilities: { maxDurationSeconds: 10 },
+      },
+      { code: COMPONENT2 },
+    );
     await seed(r.inner, "/a/b", { members: { n: 1 } });
     await seed(r.inner, "/x/y", { members: { v: "old" } });
     let child: unknown = "never ran";
@@ -560,7 +567,7 @@ describe("a composed HTTP child: the commit deadline stays inside the tree's", (
       const imp = c.imports as Imports;
       if (imp.compose) {
         try {
-          await imp.compose.invoke?.("a/b:child", new Uint8Array(), { remainingMs: 300 });
+          await imp.compose.invoke?.("a/b:child", new Uint8Array(), { remainingMs: 3000 });
           child = "answered";
         } catch (e) {
           child = e;
@@ -575,6 +582,7 @@ describe("a composed HTTP child: the commit deadline stays inside the tree's", (
     await post(r, "a/b:parent");
     assert.ok(fired.mock.callCount() > 0, "the clock this test moves is the one the core reads");
     assert.notEqual(child, "never ran", "the parent ran");
+    assert.equal(wasm.compiles.length, 2, "the parent and the child each built");
     assert.notEqual(child, "answered", "the child's late commit is an error to its parent");
     assert.deepEqual((await r.inner.getObject("/a/b"))?.members, { n: 2 }, "bound landed first");
     assert.deepEqual((await r.inner.getObject("/x/y"))?.members, { v: "old" });

@@ -29,7 +29,6 @@ export class SmokeError extends Error {
 
 const root = join(import.meta.dirname, "..");
 const PORTS: Record<App, number> = { hono: 8787, express: 8788 };
-const PACKAGE_DIRS = ["core", "express", "hono", "runner", "store-sql"];
 const DEPENDENCY_FIELDS = ["dependencies", "peerDependencies", "optionalDependencies"];
 const PNPM_MS = 180_000;
 const IMPORT_MS = 30_000;
@@ -91,7 +90,11 @@ function storeDir(): string {
 
 export function packAll(dest: string): Tarballs {
   const out = new Map<string, string>();
-  for (const dir of PACKAGE_DIRS) {
+  const packageDirs = readdirSync(join(root, "packages"), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+  for (const dir of packageDirs) {
     const cwd = join(root, "packages", dir);
     const name = (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as Manifest).name;
     const to = join(dest, dir);
@@ -209,8 +212,24 @@ function manifest(tarballs: Tarballs): void {
   }
 }
 
+// The root's minimumReleaseAge* settings, copied line by line (a key, its indented lines and "- " list items) so
+// the consumer follows the same cooldown and its exceptions without a YAML parser.
+function cooldown(): string {
+  const out: string[] = [];
+  let inKey = false;
+  for (const line of readFileSync(join(root, "pnpm-workspace.yaml"), "utf8").split("\n")) {
+    if (/^minimumReleaseAge\w*:/.test(line)) inKey = true;
+    else if (!/^(\s+\S|- )/.test(line)) inKey = false;
+    if (inKey) out.push(line);
+  }
+  if (!out.some((l) => l.startsWith("minimumReleaseAge:")))
+    throw new SmokeError("install", "pnpm-workspace.yaml sets no minimumReleaseAge");
+  return `${out.join("\n")}\n`;
+}
+
 // hoist: false and a virtual store outside the project keep a package from importing what the app installed.
-// The @restact registry points at a closed port because the scope is unowned on npm and must never be fetched.
+// The @restact registry points at a closed port, so an unsatisfied @restact dependency fails instead of resolving
+// on npm, where the scope is unowned.
 async function install(app: App, tarballs: Tarballs, dir: string): Promise<void> {
   const example = join(root, "examples", `${app}-node`);
   const ex = JSON.parse(readFileSync(join(example, "package.json"), "utf8")) as {
@@ -229,7 +248,7 @@ async function install(app: App, tarballs: Tarballs, dir: string): Promise<void>
   writeFileSync(join(dir, ".npmrc"), "@restact:registry=http://127.0.0.1:9/\n");
   writeFileSync(
     join(dir, "pnpm-workspace.yaml"),
-    `minimumReleaseAge: 4320\nhoist: false\nvirtualStoreDir: ../vstore\nfetchRetries: 0\nstoreDir: ${storeDir()}\n`,
+    `${cooldown()}hoist: false\nvirtualStoreDir: ../vstore\nfetchRetries: 2\nfetchRetryMintimeout: 100\nfetchRetryMaxtimeout: 1000\nstoreDir: ${storeDir()}\n`,
   );
   await run("install", "pnpm", ["install", "--ignore-scripts"], dir, PNPM_MS);
 }
@@ -239,8 +258,23 @@ const bareEnv = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH ?? "" });
 
 // Imports every exports key of every package by name, from the project, in one child.
 async function importAll(tarballs: Tarballs, dir: string): Promise<void> {
+  // gen/integrity.js is not an exports entry, so it is read by path. The wasm pairs load lazily, so only their
+  // hashes show a file missing from the tarball.
   const script = `
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const gen = "node_modules/@restact/runner/gen/";
+const integrity = await import(pathToFileURL(gen + "integrity.js").href);
+for (const label of ["default", "wasmCompiler", "wasmRunner"]) {
+  const files = Object.entries(integrity[label] ?? {});
+  if (files.length === 0) throw new Error("gen/integrity.js: the " + label + " map is missing or empty");
+  for (const [file, sha] of files) {
+    let bytes;
+    try { bytes = readFileSync(gen + file); } catch { throw new Error("gen/" + file + " is missing"); }
+    if (createHash("sha256").update(bytes).digest("hex") !== sha) throw new Error("gen/" + file + " does not match its hash");
+  }
+}
 for (const name of ${JSON.stringify([...tarballs.keys()])}) {
   const m = JSON.parse(readFileSync("node_modules/" + name + "/package.json", "utf8"));
   for (const key of Object.keys(m.exports)) await import(key === "." ? name : name + key.slice(1));

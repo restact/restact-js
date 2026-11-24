@@ -18,9 +18,12 @@ let scratch = "";
 let tarballs: Tarballs;
 let tmpBefore: string[] = [];
 const squatters: ReturnType<typeof createServer>[] = [];
-// pnpm helpers may still be writing under scratch when a signal arrives, hence the retries.
-const clean = () =>
-  rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+// Runs in an exit handler, where a throw would hide the module's own cleanup.
+const clean = () => {
+  try {
+    rmSync(scratch, { recursive: true, force: true });
+  } catch {}
+};
 
 // Resolves true when nothing holds the port.
 const portFree = (port: number) =>
@@ -223,11 +226,11 @@ await smoke("hono", new Map(JSON.parse(readFileSync(${JSON.stringify(pairs)}, "u
     const exited = await Promise.race([
       gone,
       new Promise<boolean>((ok) => {
-        late = setTimeout(() => ok(false), 10_000);
+        late = setTimeout(() => ok(false), 5_000);
       }),
     ]);
     clearTimeout(late);
-    assert.ok(exited, "the smoke process outlived SIGINT by 10 s");
+    assert.ok(exited, "the smoke process outlived SIGINT by 5 s");
     assert.equal(child.exitCode, 1, `exit code after SIGINT\n${out}`);
     // The server group is killed synchronously in the exit handler; allow the OS a moment to free the port.
     for (let i = 0; i < 20 && !(await portFree(8787)); i++) await sleep(100);

@@ -12,10 +12,6 @@ export type Dialect = {
   // HEADER_COLS. The planner must look each prefix up by index and never hash, merge or scan the table: SQLite needs
   // CROSS JOIN for that, and Postgres a LATERAL subquery that OFFSET 0 keeps from being pulled up.
   fetch(table: string, on: string): string;
-  // Whether a named range reads as a row comparison on (name, pattern). Postgres then picks the primary key, which
-  // the name bounds; with a plain range it picks the pattern index and visits the rows of other names. SQLite
-  // searches the pattern range by index only when the range is written plain.
-  rowRange: boolean;
 };
 
 // The columns of a verb header, which a lookup reads and a definition's code and extra are not part of.
@@ -29,7 +25,6 @@ export const sqliteDialect: Dialect = {
   keyText: "TEXT",
   segments: "SELECT key AS i, value AS s FROM json_each(?)",
   empty: "''",
-  rowRange: false,
   fetch: (table, on) => `CROSS JOIN ${table} x ON ${on}`,
 };
 export const postgresDialect: Dialect = {
@@ -39,7 +34,6 @@ export const postgresDialect: Dialect = {
   segments:
     'SELECT (t.o - 1)::int AS i, t.s COLLATE "C" AS s FROM json_array_elements_text((?::text)::json) WITH ORDINALITY AS t(s, o)',
   empty: "'' COLLATE \"C\"",
-  rowRange: true,
   fetch: (table, on) =>
     `CROSS JOIN LATERAL (SELECT ${HEADER_COLS} FROM ${table} x WHERE ${on} OFFSET 0) x`,
 };

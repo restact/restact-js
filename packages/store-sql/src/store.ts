@@ -329,19 +329,17 @@ export function sqlStore(
       const segs = path === "" ? [] : path.split("/").map((s) => (UNSTORABLE.test(s) ? "{id}" : s));
       const nm = name === undefined ? "" : "x.name = ? AND ";
       const np = "CASE WHEN w.d = 0 THEN c.s ELSE w.p || '/' || c.s END";
-      const named = name !== undefined;
-      const rows = named && dialect.rowRange;
-      const range = (p: string, probe: boolean) =>
-        rows && probe
-          ? `(x.name, x.pattern) >= (?, ${p} || '/') AND (x.name, x.pattern) < (?, ${p} || '0')`
-          : `${nm}x.pattern >= ${p} || '/' AND x.pattern < ${p} || '0'`;
-      const order = named ? "x.name, x.pattern" : "x.pattern";
+      const order = name === undefined ? "x.pattern" : "x.name, x.pattern";
       // A correlated scalar probe with LIMIT 1 stays an index probe per prefix; an EXISTS can become a hashed
       // subplan that reads the whole namespace.
       const seen = (cond: string) =>
-        `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND ${cond} ORDER BY ${order} LIMIT 1) IS NOT NULL`;
-      const one = named ? [name] : [];
-      const two = rows ? [name, name] : one;
+        `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND ${nm}${cond} ORDER BY ${order} LIMIT 1) IS NOT NULL`;
+      // Whether a pattern lies below a prefix: the first pattern at or after `prefix/` is below `prefix0`. It reads
+      // one index row whatever the planner's estimates, and no successor (NULL) counts as absent.
+      const below = (p: string) =>
+        `(SELECT x.pattern FROM ${verbs} x WHERE x.ns = ? AND ${nm}x.pattern >= ${p} || '/' ` +
+        `ORDER BY ${order} LIMIT 1) < ${p} || '0'`;
+      const one = name === undefined ? [] : [name];
       const deep = segs.length > WALK;
       return ready(() =>
         then(
@@ -349,19 +347,22 @@ export function sqlStore(
             `WITH RECURSIVE seg(i, s) AS (${dialect.segments}), ` +
               `w(d, p) AS (SELECT 0, ${dialect.empty} UNION SELECT w.d + 1, ${np} FROM w ` +
               `JOIN (SELECT i, s FROM seg UNION SELECT i, '{id}' FROM seg) c ON c.i = w.d ` +
-              `WHERE ${seen(`${nm}x.pattern = ${np}`)} OR ${seen(range(np, true))}) ` +
+              `WHERE ${seen(`x.pattern = ${np}`)} OR ${below(np)}) ` +
               `SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w) u ` +
               dialect.fetch(verbs, `x.ns = ? AND ${nm}x.pattern = u.p`) +
               (deep
                 ? ` UNION ALL SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w WHERE d = ${WALK}) u ` +
-                  dialect.fetch(verbs, `x.ns = ? AND ${range("u.p", false)}`)
+                  dialect.fetch(
+                    verbs,
+                    `x.ns = ? AND ${nm}x.pattern >= u.p || '/' AND x.pattern < u.p || '0'`,
+                  )
                 : ""),
             [
               JSON.stringify(segs.slice(0, WALK)),
               ns,
               ...one,
               ns,
-              ...two,
+              ...one,
               ns,
               ...one,
               ...(deep ? [ns, ...one] : []),

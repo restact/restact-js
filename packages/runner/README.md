@@ -77,7 +77,8 @@ Both calls, as a sketch (`component` and `input` are `Uint8Array`s you supply):
 const runner = createRunner();
 const out = await runner.wasmVerbs.compile(component, { recompile: false });
 // `deadlineMs` on compile bounds it by the time a caller has left: the pool ends it there (at most the validate
-// limit), the in-process driver only refuses a compile with none left, since it cannot interrupt one.
+// limit), the in-process driver only refuses a compile with none left, since it cannot interrupt one. The core's own
+// builds pass none.
 if (out.ok) {
   const { artifactSha256, imports, functions, artifact } = out.value;
   const run = await runner.wasmVerbs.invoke(artifact, input, {
@@ -97,7 +98,7 @@ restactd commit `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`, the
 `restactd-runners-v0.0.0-nightly.20261120.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
 evidence. The pin is the sha256 of `SHA256SUMS`, `410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870`,
 which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
-verb record's `runnerPin` holds it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
+verb record's `artifactHashes` entry for this runner names it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
 
 A composed wasm verb runs on the fuel its own record sets (restactd's per-frame mode); the tree's deadline bounds the
 whole tree's compute, and fuel only ends a frame sooner.

@@ -344,12 +344,13 @@ object `a\b`, and a `+` in `verb=` is a space: a route holding `+` is written `%
 
 ### WebAssembly components
 
-A component runs through the driver's `invoke` under the same checks as a script. The core reads its artifact from the
-`artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss it recompiles, and the build
-must hash to the record's `artifactSha256` or the call is `500` and nothing is stored or run. The run frame always
-expects the record's hash, so a planted artifact is refused (`500`). The verb is given only the `compose` and `object`
-interfaces its record imports, and `request` and `response` only in an HTTP verb's frame whose record imports them. `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record stores
-another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
+A component runs through the driver's `invoke` under the same checks as a script. For a pin the record lists, the core
+reads the artifact from the `artifacts` store under `<sha256(component)>-<pin>` (`503` if the store throws); on a miss
+it recompiles, and the build must hash to the hash the record lists for this runner's pin or the call is `500` and
+nothing is stored or run. The run frame always expects that hash, so a planted artifact is refused (`500`). The verb is
+given only the `compose` and `object` interfaces its record imports, and `request` and `response` only in an HTTP
+verb's frame whose record imports them. `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record
+stores another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
 that replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
 preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
 `maxComputeUnits` only on a core that does not compose: a composing core (the Node pool) omits it, since each frame gets
@@ -379,37 +380,83 @@ and H19 are rules of restactd's
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
 `500`, so a core never reads a missing list as no methods.
 
-The runner's pin is part of the record. When a new `@restact/runner` changes it, the next invocation of a verb with the
-old `runnerPin` recompiles the stored component, writes the new `artifactSha256` and `runnerPin` back through the
-`VerbStore` (owner, policy and code unchanged) and runs. On a read-only `VerbStore` nothing can be written, so the verb
-is `500` until it is redeployed. The `ArtifactStore` has no delete, so entries for an old pin stay until the host
-expires them.
+The record's `artifactHashes` lists one trusted hash per runner pin, each from that pin's own compiler. A call on a pin
+the record does not list never reads the `artifacts` store: it builds the component, puts the artifact, adds its entry
+with one conditional write through the `VerbStore` (owner, policy and code unchanged) and runs with the build's hash. A
+call on a listed pin does not write the record. See
+[ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 6, and [Upgrading the runner](#upgrading-the-runner) below.
 
 On Cloudflare Workers a wasm deploy needs the paid plan: compiling a 64 KiB component took 167 ms in the calibration's
 workerd column, against the free plan's 10 ms of CPU. A KV namespace works as the `ArtifactStore`. See ADR 0015,
 section 8.
 
+#### Upgrading the runner
+
+A `@restact/runner` that vendors a new compiler and runner pair has a new pin (`runner.wasmVerbs.pin`). Replicas on up
+to four pins can share one `VerbStore` and one `ArtifactStore`. Every replica sharing a store must run a
+`@restact/core` that reads and writes `artifactHashes`; a record without it lists no pin. To roll out a new pin:
+
+1. Upgrade one replica whose `VerbStore` is writable, and keep a writable replica on the old pin.
+2. Call each component verb on the upgraded replica, over HTTP or with `core.invoke`. A call that passes the authority,
+   `requires` and input checks builds the component, stores the artifact and lists the pin before the verb runs, so it
+   does not matter what the verb answers. The call runs the verb, side effects included.
+3. Upgrade the read-only replicas. There, a verb whose record does not list the replica's pin answers `500`, with
+   nothing compiled.
+4. Upgrade the other writable replicas, the one kept on the old pin last.
+
+A deploy replaces the list with the deploying core's pin alone. After a deploy during the rollout, a read-only replica
+on another pin answers `500` for that verb until a writable replica on that pin runs it. For the same reason, do not
+list a pin by redeploying while read-only replicas run on another one.
+
+- The first call on a pin builds the component. Later calls on that pin, in any process, run the stored artifact and do
+  not write the record. First calls that overlap in different processes each build. A call whose record write fails or
+  loses a race leaves the pin unlisted, and the next call on that pin builds and writes again.
+- A listed pin whose artifact is missing builds again and stores the artifact, with no record write. Share the
+  `ArtifactStore` across replicas, or each store needs its own build.
+- Concurrent calls in one core share one build per component and pin; a deploy's compile is separate. Create the core
+  once per process or isolate: cores created per request share no build.
+- A root call waits up to 30 s for a build, whatever its wall limit, and then runs under its full wall limit. A
+  composed child waits until its tree's deadline. The caller's own artifact put and record write count against the
+  wait. A caller that stops waiting answers `503`, and so does one whose build times out. A composed child whose
+  tree deadline has passed before the artifact step, or after the build, answers `504`. The pool ends a build at 10 s;
+  in process nothing does.
+- A record lists at most four pins, in the order they were added. A fifth drops the first, however often it is used.
+  Five live pins keep rebuilding, and a read-only replica on a dropped pin answers `500` until a writable replica on
+  that pin runs the verb.
+- A custom `VerbStore` must keep `artifactHashes` through `put` and `get` and leave it off the headers `list` returns;
+  `@restact/core/contract`'s verb store suite checks both. A store that drops it makes every call compile and write.
+- The `ArtifactStore` has no delete, so entries for an old pin stay until the host expires them
+  ([#182](https://github.com/stackumi/restact-js/issues/182),
+  [#173](https://github.com/stackumi/restact-js/issues/173)).
+
 ### The object import
 
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
 `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
-the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
-that `get` reads back and that commits as one conditional write, decided again, when the verb returns successfully; a
-`setAt` of another path commits at the call, and `setAtIf`, a compare-and-set of one property that reads committed state
-and never the buffer, always commits at the call. A caller who may write but not read never has `expected` compared: its
-`setAtIf` is `precondition-failed` whatever `expected` is. A write refused returns a catchable `forbidden`,
-`unauthorized`, `not-found`, `invalid-input`, `precondition-failed`, `object-too-large`, `conflict` (the third lost
-race) or `unavailable`; a function's write is `forbidden-side-effect`, a write under `object=deny` is `forbidden`, a read-only
-store's is `unsupported-feature`, and an HTTP verb's `setAtIf` is `unsupported-consistency`. `remove` and `removeAt` delete one property: removing an
-unset property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's
-own object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
-supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A caller
-who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals nothing
-stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and a
-removal is never refused for size. An HTTP verb writes its bound object: the writes are held and commit only when the
-status is below `400`. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a write to any other path is
-`unsupported-feature`, both with no store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied
-(`501`); a component that declares them is refused at deploy (H15).
+the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame
+buffer that `get` reads back and that commits as one conditional write, decided again, when the verb returns
+successfully; a `setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a
+compare-and-set of one property that reads committed state and never the buffer, always commits at the call. A caller
+who may write but not read never has `expected` compared: its `setAtIf` is `precondition-failed` whatever `expected`
+is. A write refused returns a catchable `forbidden`, `unauthorized`, `not-found`, `invalid-input`,
+`precondition-failed`, `object-too-large`, `conflict` (the third lost race) or `unavailable`; a function's write is
+`forbidden-side-effect`, a write under `object=deny` is `forbidden`, a read-only store's is `unsupported-feature`, and
+an HTTP verb's `setAtIf` is `unsupported-consistency`. `remove` and `removeAt` delete one property: removing an unset
+property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's own
+object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
+supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A
+caller who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals
+nothing stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and
+a removal is never refused for size. An HTTP verb's writes, to its bound object and to other paths, are held per path
+and commit only when the status is below `400`, the bound path first and then the others in the order written; `get`
+and `getAt` of a path read its held writes. Two objects do not commit as one: if a later commit is refused, the
+earlier ones stay and the caller gets the refusal's status, not the verb's. A frame holds a bounded amount: held
+writes to other paths share a budget of `maxObjectBytes` (names and values, a removal counting by its name, and every
+entry a fixed 32 bytes more) over at most 64 paths, and the bound path's held removals have a budget of their own; a
+call past a limit is a catchable `object-too-large`. The commit stops at the frame's deadline with `504`. In an HTTP
+verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no
+store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied (`501`); a component that declares
+them is refused at deploy (H15).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,
@@ -433,6 +480,39 @@ ObjectStore is writable and has `children`, and the runner has `asyncImports` or
 are `sync`; `shape` and `shapeAt` are supplied exactly then. Where they are, each verb's `capabilities.interfaces` lists
 `rest-act:plugin/object` unless it was deployed with `object=deny`. See [ADR
 0013](../../docs/decisions/0013-object-imports.md) and [ADR 0014](../../docs/decisions/0014-object-shape.md).
+
+### Partial commits and retries
+
+A verb's writes do not commit as one unit, and a retry runs the verb again against whatever the first attempt left.
+What is written, and when, is in [The object import](#the-object-import). In short:
+
+- Outside an HTTP verb, a `setAt` or `removeAt` of another path and every `setAtIf` commit at the call. A later trap or
+  refusal does not undo them.
+- The rest wait in buffers and commit only when the verb returns successfully (below `400`, for an HTTP verb); a trap
+  discards them. The [`shared`](#declared-data-properties) records come first, one record per declaring pattern in the
+  order the verb first wrote them, each at the version the frame first saw. Then comes the bound object, and in an HTTP
+  verb the other held paths after it. A lost race on the bound object is decided again and is `409` only on the third
+  loss.
+- The commit stops at the first refusal: a record another request moved (`409` `conflict`), a policy that changed
+  against the caller, a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
+  later ones are not attempted, and the caller gets the refusal's status with the verb's own body dropped.
+
+That makes a read-modify-write unsafe to replay. Say a verb adds one to an `adoptions` counter declared `shared` on the
+root pattern and then sets a `shared` name declared on `shelters/{id}`. The two live in different records. If the
+second record loses a race, the counter record is already written, the caller sees `409`, and a retry that succeeds
+counts the adoption twice. A
+verb that appends to a list or keeps a running total has the same problem, and so does one that reads `n` and calls
+`setAtIf` with `n + 1` and an `expected` of `n`: the replay reads the new `n` and increments again.
+
+The core has no transactional write set and no idempotency key today, and how it will support safe retries is open
+([#243](https://github.com/stackumi/restact-js/issues/243)). A `shared` counter has no replay-safe form, since
+`setAtIf` is refused for a `shared` name. What a verb can do now:
+
+- Write an absolute value that the request determines, not one computed from the stored value. Setting `status` to
+  `"adopted"`, or `adopted-by` to the caller's subject, gives the same record on every replay.
+- Pass a `setAtIf` an `expected` that the request supplies. It compares committed state and, on a mismatch, is
+  `precondition-failed` and writes nothing, so a replay of the same request is refused once the first attempt's write
+  landed. It is `unsupported-consistency` in an HTTP verb.
 
 ### Composition
 

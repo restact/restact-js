@@ -58,8 +58,7 @@ export function memoryStore(): {
   const headerOf = ({
     lang: _l,
     code: _c,
-    artifactSha256: _a,
-    runnerPin: _p,
+    artifactHashes: _a,
     ...header
   }: VerbRecord): VerbHeader => structuredClone(header);
 

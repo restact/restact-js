@@ -1,5 +1,5 @@
-// A record compiled for another runner pin moves to the current pin on its next invocation (#27, ADR 0015 section 6).
-// The fake driver's pin is the one a test moves; the record keeps the pin it was deployed under.
+// A record that does not list the driver's pin gains an entry for it on the first call, and keeps the other pins' entries
+// (#27, #242, ADR 0015). The fake driver's pin is the one a test moves; the record lists the pin it was deployed under.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createCore, memoryStore, type VerbStore } from "../src/index.ts";
@@ -9,12 +9,15 @@ import { assertProblem, BASE, fakeProvider, stubRunner } from "./helpers.ts";
 import {
   artifactKey,
   COMPONENT,
+  ENV_SHA,
   ENV_SHA2,
   envelope,
   fakeWasm,
+  PIN,
   putWasmRaw,
   refuse,
   runErr,
+  spyPuts,
   steerStore,
   wasmRig,
 } from "./wasm.helpers.ts";
@@ -24,31 +27,6 @@ const bytes = (...n: number[]) => new Uint8Array(n);
 const send = (r: Rig, route = ROUTE, as = "alice") =>
   r.call("POST", `/${route}`, { as, body: "hi" });
 
-// Records every put the core makes to the verb store; `lose` makes each answer false (a lost race). A read-only store
-// has no put at all, decided when the rig wraps it.
-function spyPuts(readOnly = false) {
-  const s = {
-    puts: [] as { ifVersion: string | null }[],
-    results: [] as (string | false)[],
-    lose: false,
-    throws: false,
-    wrap: (inner: VerbStore): VerbStore => {
-      const { put: real, ...rest } = inner;
-      if (readOnly) return rest;
-      return {
-        ...rest,
-        put: async (rec, ifVersion) => {
-          s.puts.push({ ifVersion });
-          if (s.throws) throw new Error("store down");
-          const r = s.lose ? false : await (real as NonNullable<VerbStore["put"]>)(rec, ifVersion);
-          s.results.push(r);
-          return r;
-        },
-      };
-    },
-  };
-  return s;
-}
 const deployOne = async (r: Rig, route: string, query = "") => {
   const res = await deploy(r, route, {
     as: "alice",
@@ -58,7 +36,7 @@ const deployOne = async (r: Rig, route: string, query = "") => {
   });
   assert.equal(res.status, 201, await res.clone().text());
 };
-// A deployed component, then the driver moves to NEW: the record is stale and every key misses.
+// A deployed component, then the driver moves to NEW: the record does not list NEW and its key is empty.
 async function stale(lose = false) {
   const sp = spyPuts();
   const store = steerStore();
@@ -74,8 +52,8 @@ async function stale(lose = false) {
   return r;
 }
 
-describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", () => {
-  it("recompiles, writes hash and pin through put at the resolved version, keeps the rest, then settles", async () => {
+describe("an unlisted pin (ADR 0015, #242)", () => {
+  it("builds without reading the store, adds its entry through put at the resolved version, keeps the rest, then settles", async () => {
     const r = await stale();
     r.store.mode = "plant"; // a stale record must not read the store: a planted artifact would show
     const [before] = await stored(r);
@@ -88,18 +66,29 @@ describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", ()
       bytes(8, 8, 8),
       "the envelope's artifact, not a planted one",
     );
-    assert.deepEqual(r.wasm.compiles, [{ component: COMPONENT, recompile: true }]);
+    assert.deepEqual(
+      r.wasm.compiles,
+      [{ component: COMPONENT, recompile: true }],
+      "no deadlineMs: the shared build runs under the driver's own limit",
+    );
     assert.equal(r.sp.puts.length, 1, "one record write");
+    assert.equal(r.store.gets.length, 0, "the unlisted pin never read the store");
     assert.equal(
       r.sp.puts[0]?.ifVersion,
       before?.version,
       "conditional on the version it resolved",
     );
     const [after] = await stored(r);
-    assert.equal(after?.artifactSha256, ENV_SHA2);
-    assert.equal(after?.runnerPin, NEW);
-    const { artifactSha256: _a, runnerPin: _p, version: _v, ...rest } = after ?? {};
-    const { artifactSha256: _a0, runnerPin: _p0, version: _v0, ...rest0 } = before ?? {};
+    assert.deepEqual(
+      after?.artifactHashes,
+      [
+        { pin: PIN, sha256: ENV_SHA },
+        { pin: NEW, sha256: ENV_SHA2 },
+      ],
+      "the old entry stays, the new one is last",
+    );
+    const { artifactHashes: _a, version: _v, ...rest } = after ?? {};
+    const { artifactHashes: _a0, version: _v0, ...rest0 } = before ?? {};
     assert.deepEqual(rest, rest0, "owner, policy, code and declarations stay");
     assert.deepEqual(r.store.puts, [{ key: artifactKey(COMPONENT, NEW), bytes: bytes(8, 8, 8) }]);
     assert.equal(
@@ -114,17 +103,20 @@ describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", ()
     assert.equal(r.store.puts.length, 1);
   });
 
-  it("two concurrent first calls both answer 200 and exactly one record write lands, with no retry", async () => {
+  it("two concurrent first calls share one build, both answer 200, and the pin is listed once", async () => {
     const r = await stale();
     r.wasm.next = async () => {
-      await new Promise((f) => setTimeout(f, 30)); // both are past their read before either writes
+      await new Promise((f) => setTimeout(f, 30)); // both are past their read before the build ends
       return envelope({ artifactSha256: ENV_SHA2 });
     };
     const [a, b] = await Promise.all([send(r), send(r)]);
     assert.equal(a.status, 200, await a.clone().text());
     assert.equal(b.status, 200, await b.clone().text());
-    assert.equal(r.sp.puts.length, 2, "each tried once, the loser is not retried");
-    assert.equal(r.sp.results.filter((x) => x !== false).length, 1);
+    assert.equal(r.wasm.compiles.length, 1, "one compile for both");
+    assert.ok(r.sp.puts.length <= 2, "a loser of the write is not retried");
+    assert.equal(r.sp.results.filter((x) => x !== false).length, 1, "exactly one write lands");
+    const hashes = (await stored(r))[0]?.artifactHashes;
+    assert.deepEqual(hashes?.filter((h) => h.pin === NEW).length, 1);
   });
 
   it("a lost write still runs, with the envelope's hash in the frame", async () => {
@@ -138,7 +130,7 @@ describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", ()
 
   it("a read-only VerbStore is 500 internal naming the other runner, and nothing runs", async () => {
     const r = wasmRig({ verbs: spyPuts(true).wrap });
-    await putWasmRaw(r, ROUTE, {}, { runnerPin: "pin-old" });
+    await putWasmRaw(r, ROUTE, {}, { artifactHashes: [{ pin: "pin-old", sha256: ENV_SHA }] });
     const body = await assertProblem(await send(r), 500, "internal");
     assert.match(String(body.detail), /compiled for another runner/);
     assert.equal(r.wasm.invokes.length, 0);
@@ -148,7 +140,7 @@ describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", ()
   it("a store with put but no atomic conditional writes is read-only: 500, no compile, no put", async () => {
     const sp = spyPuts();
     const r = wasmRig({ verbs: (i) => ({ ...sp.wrap(i), atomicConditional: false }) });
-    await putWasmRaw(r, ROUTE, {}, { runnerPin: "pin-old" });
+    await putWasmRaw(r, ROUTE, {}, { artifactHashes: [{ pin: "pin-old", sha256: ENV_SHA }] });
     const body = await assertProblem(await send(r), 500, "internal");
     assert.match(String(body.detail), /compiled for another runner/);
     assert.equal(r.wasm.compiles.length, 0);
@@ -168,7 +160,7 @@ describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", ()
     assert.deepEqual((await stored(r))[0], before);
   });
 
-  it("re-pins as another caller: the owner stays, and a caller refused by policy compiles and writes nothing", async () => {
+  it("lists the pin on a call by another caller: the owner stays, and a caller refused by policy compiles and writes nothing", async () => {
     const r = await stale();
     assert.equal((await putPolicy(r, VERB, { execute: ["sub:bob"] })).status, 200);
     r.sp.puts.length = 0;
@@ -176,7 +168,7 @@ describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", ()
     assert.equal((await send(r, ROUTE, "bob")).status, 200);
     const [after] = await stored(r);
     assert.equal(after?.owner, "alice");
-    assert.equal(after?.runnerPin, NEW);
+    assert.ok(after?.artifactHashes?.some((h) => h.pin === NEW));
     const r2 = await stale();
     await putPolicy(r2, VERB, { execute: ["owner"] });
     r2.sp.puts.length = 0;
@@ -187,30 +179,16 @@ describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", ()
   });
 
   for (const code of ["disallowed-import", "trap"]) {
-    it(`a ${code} from the recompile is 500 internal and the record is not written`, async () => {
+    it(`a ${code} from the build is 500 internal and the record is not written`, async () => {
       const r = await stale();
       r.wasm.next = () => refuse(code);
       await assertProblem(await send(r), 500, "internal");
       assert.equal(r.wasm.compiles.length, 1, "the recompile was tried");
       assert.equal(r.sp.puts.length, 0);
+      assert.equal(r.store.puts.length, 0, "no artifact is stored");
       assert.equal(r.wasm.invokes.length, 0);
     });
   }
-
-  it("a record at another pin with no artifactSha256 re-pins the same way", async () => {
-    const r = await stale();
-    const [rec] = await stored(r);
-    if (!rec) throw new Error("no record");
-    const { version, artifactSha256: _a, ...bare } = rec;
-    assert.equal(typeof (await r.innerVerbs.put?.(bare, version)), "string");
-    r.wasm.next = () => envelope({ artifactSha256: ENV_SHA2 });
-    const res = await send(r);
-    assert.equal(res.status, 200, await res.clone().text());
-    assert.equal(r.sp.puts.length, 1);
-    const [after] = await stored(r);
-    assert.equal(after?.artifactSha256, ENV_SHA2);
-    assert.equal(after?.runnerPin, NEW);
-  });
 
   it("the artifact is read under the new key after the rewrite, and hits", async () => {
     const r = await stale();
@@ -224,8 +202,8 @@ describe("re-pin: a record compiled for another runner (ADR 0015 section 6)", ()
   });
 });
 
-describe("re-pin: a composed child (ADR 0015 section 6)", () => {
-  it("a child's re-pin recompile counts against the tree: its run gets what is left", async () => {
+describe("an unlisted pin: a composed child (ADR 0015)", () => {
+  it("a child's build time counts against the tree: its run gets what is left", async () => {
     const sp = spyPuts();
     const w = fakeWasm();
     const imps = ["rest-act:plugin/compose@0.1.0", "rest-act:plugin/types@0.1.0"];
@@ -233,12 +211,15 @@ describe("re-pin: a composed child (ADR 0015 section 6)", () => {
     const r = Object.assign(wasmRig({ wasm: w, composes: true, verbs: sp.wrap }), { sp });
     await deployOne(r, "c:v");
     await deployOne(r, "p:v", "calls=c%3Av");
-    // Only the child goes stale; the parent keeps the driver's pin and hits.
+    // Only the child lacks the driver's pin; the parent lists it and hits.
     const child = (await stored(r)).find((x) => x?.pattern === "c");
     if (!child) throw new Error("no child");
     const { version, ...bare } = child;
     assert.equal(
-      typeof (await r.innerVerbs.put?.({ ...bare, runnerPin: "pin-old" }, version)),
+      typeof (await r.innerVerbs.put?.(
+        { ...bare, artifactHashes: [{ pin: "pin-old", sha256: ENV_SHA }] },
+        version,
+      )),
       "string",
     );
     sp.puts.length = 0;
@@ -262,18 +243,19 @@ describe("re-pin: a composed child (ADR 0015 section 6)", () => {
       return { ok: true, value: new Uint8Array() };
     };
     await send(r, "p:v");
-    assert.equal(w.compiles.length, 1, "the stale child recompiled, the parent did not");
+    assert.equal(w.compiles.length, 1, "the child built, the parent did not");
+    assert.equal(w.compiles[0]?.deadlineMs, undefined, "the shared build is not given a deadline");
     assert.equal(sp.puts.length, 1, "and was rewritten");
     assert.equal(seen.length, 2, "the parent and the child both ran");
     assert.ok(
       (seen[1] ?? 0) <= 450,
-      `child deadline ${seen[1]} ms: 1000 left minus a 600 ms recompile`,
+      `child deadline ${seen[1]} ms: 1000 left minus a 600 ms build`,
     );
   });
 });
 
-describe("re-pin: the recompile's deadline (ADR 0015 section 6)", () => {
-  it("a stale composed child's recompile is given the tree's time left, a root's none", async () => {
+describe("the build's deadline (ADR 0015, #242)", () => {
+  it("a composed child's build is given no deadline, as a root's is", async () => {
     const sp = spyPuts();
     const w = fakeWasm();
     const imps = ["rest-act:plugin/compose@0.1.0", "rest-act:plugin/types@0.1.0"];
@@ -284,7 +266,10 @@ describe("re-pin: the recompile's deadline (ADR 0015 section 6)", () => {
     const child = (await stored(r)).find((x) => x?.pattern === "c");
     if (!child) throw new Error("no child");
     const { version, ...bare } = child;
-    await r.innerVerbs.put?.({ ...bare, runnerPin: "pin-old" }, version);
+    await r.innerVerbs.put?.(
+      { ...bare, artifactHashes: [{ pin: "pin-old", sha256: ENV_SHA }] },
+      version,
+    );
     w.compiles.length = 0;
     let n = 0;
     w.run = async (_i, o) => {
@@ -293,13 +278,16 @@ describe("re-pin: the recompile's deadline (ADR 0015 section 6)", () => {
       return { ok: true, value: new Uint8Array() };
     };
     await send(r, "p:v");
-    const given = w.compiles[0]?.deadlineMs;
     assert.equal(w.compiles.length, 1);
-    assert.ok(typeof given === "number" && given > 0 && given <= 300, `deadlineMs ${given}`);
+    assert.equal(
+      w.compiles[0]?.deadlineMs,
+      undefined,
+      "a child with 300 ms left starts an unbounded build",
+    );
   });
 });
 
-describe("re-pin: a class-based VerbStore (methods keep their receiver)", () => {
+describe("a class-based VerbStore (methods keep their receiver)", () => {
   class ClassStore {
     atomicConditional = true;
     puts = 0;
@@ -349,8 +337,7 @@ describe("re-pin: a class-based VerbStore (methods keep their receiver)", () => 
         owner: "alice",
         lang: "application/wasm",
         code: COMPONENT,
-        artifactSha256: "ab".repeat(32),
-        runnerPin: "pin-old",
+        artifactHashes: [{ pin: "pin-old", sha256: "ab".repeat(32) }],
       },
       null,
     );
@@ -365,6 +352,9 @@ describe("re-pin: a class-based VerbStore (methods keep their receiver)", () => 
     }
     assert.equal(store.puts, 1);
     assert.equal(w.compiles.length, 1);
-    assert.equal((await m.verbs.get("a", "v"))?.runnerPin, w.pin);
+    assert.deepEqual((await m.verbs.get("a", "v"))?.artifactHashes, [
+      { pin: "pin-old", sha256: "ab".repeat(32) },
+      { pin: w.pin, sha256: ENV_SHA2 },
+    ]);
   });
 });

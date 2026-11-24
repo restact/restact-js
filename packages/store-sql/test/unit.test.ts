@@ -473,8 +473,10 @@ describe("values", () => {
       verbs.put?.(
         verb({
           componentSha256: "abc",
-          artifactSha256: "d",
-          runnerPin: "p",
+          artifactHashes: [
+            { pin: "p2", sha256: "d" },
+            { pin: "p1", sha256: "e" },
+          ],
           policy: { read: ["public"] },
         }),
         null,
@@ -482,8 +484,10 @@ describe("values", () => {
     );
     const got = verbs.get("/animals/dogs", "noise") as Record<string, unknown>;
     assert.equal(got.componentSha256, "abc");
-    assert.equal(got.artifactSha256, "d");
-    assert.equal(got.runnerPin, "p");
+    assert.deepEqual(got.artifactHashes, [
+      { pin: "p2", sha256: "d" },
+      { pin: "p1", sha256: "e" },
+    ]);
     assert.equal(got.owner, "alice");
     assert.deepEqual(got.policy, { read: ["public"] });
   });

@@ -10,6 +10,9 @@ export const HEAP = 24 * 1024 * 1024;
 export const MAX_FUEL = 1e11;
 export const MIN_MEMORY = 64 * 1024;
 export const MAX_MEMORY = 512 * 1024 * 1024;
+// restactd's wall-limit ceiling (ADR 0009 section 4). It also bounds how long a caller waits on a build and how old a
+// build flight may be and still be joined.
+export const MAX_WALL_MS = 30000;
 
 export const withoutImports = (d: Rec["declarations"]) =>
   Object.fromEntries(Object.entries(d).filter(([k]) => k !== "imports"));
@@ -37,9 +40,8 @@ export const replaced = (cur: VerbRecord, over: Partial<Rec>): Rec => ({
   lang: cur.lang,
   code: cur.code,
   // The artifact belongs to the code it was built from, so it survives only when the code does.
-  ...(over.code === undefined && cur.artifactSha256 !== undefined
-    ? { artifactSha256: cur.artifactSha256 }
+  ...(over.code === undefined && cur.artifactHashes !== undefined
+    ? { artifactHashes: cur.artifactHashes }
     : {}),
-  ...(over.code === undefined && cur.runnerPin !== undefined ? { runnerPin: cur.runnerPin } : {}),
   ...over,
 });

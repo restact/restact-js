@@ -46,6 +46,8 @@ const here = new URL(".", import.meta.url).pathname;
 const pinned = readFileSync(`${here}conformance/pinned-run.txt`, "utf8");
 const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
+// The exit of a run with no FAIL line, which is the second pass's pinned run.
+const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
   "atomic-conditional",
@@ -343,10 +345,10 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
 
   test("the second list is exactly the pinned second run's FAIL lines, with its own counts", () => {
     assert.deepEqual(
-      judge(parseOutput(pinnedHttp), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
+      judge(parseOutput(pinnedHttp), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
       [],
     );
-    assert.equal(HTTPV_PASSES, 20);
+    assert.equal(HTTPV_PASSES, 21);
     assert.equal(HTTPV_SKIPS, 1);
   });
 
@@ -356,8 +358,11 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
   });
 
   test("an unexpected pass of a listed check is a problem, and the counts move with it", () => {
-    const passed = pinnedHttp.replace(/FAIL (OPT\/HTTPV-COMMIT) /, "PASS $1 ");
-    const out = judge(parseOutput(passed), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).join(
+    // The second list is empty, so a synthetic entry stands in for a listed check that starts to pass.
+    const listed: Expected[] = [
+      { id: "OPT/HTTPV-COMMIT", outcome: "FAIL", issue: "stackumi/restact-js#1" },
+    ];
+    const out = judge(parseOutput(pinnedHttp), pass, listed, HTTPV_PASSES - 1, HTTPV_SKIPS).join(
       "\n",
     );
     assert.match(out, /OPT\/HTTPV-COMMIT is expected FAIL but came out PASS/);
@@ -365,17 +370,13 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
   });
 
   test("every entry names the check's prefix and an issue, once", () => {
-    assert.equal(HTTPV_EXPECTED.length, 1);
-    assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, 1);
+    assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, HTTPV_EXPECTED.length);
     for (const e of HTTPV_EXPECTED) {
       assert.ok(e.id.startsWith("OPT/HTTPV-"), e.id);
       assert.match(e.issue, /^[\w.-]+\/[\w.-]+#\d+$/, e.id);
     }
-    // The one expected red cites this repository's issue.
-    assert.deepEqual(
-      HTTPV_EXPECTED.map((e) => [e.id, e.issue]),
-      [["OPT/HTTPV-COMMIT", "stackumi/restact-js#225"]],
-    );
+    // Every check of the pass passes today.
+    assert.deepEqual(HTTPV_EXPECTED, []);
     assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-"]);
   });
 
@@ -758,7 +759,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   const pinnedHttpFile = `${here}conformance/pinned-run-http-verbs.txt`;
   // The stand-in answers each pass with its own pinned table; the second pass is the one run without `--profile`.
   const bothPasses = (core = pinnedFile, http = pinnedHttpFile) =>
-    `if [ "$1" = "--profile" ]; then cat '${core}'; else cat '${http}'; fi; exit 1`;
+    `if [ "$1" = "--profile" ]; then cat '${core}'; exit 1; else cat '${http}'; grep -q '^  FAIL ' '${http}' && exit 1; exit 0; fi`;
 
   test("13: main.ts exits 0 when both passes' runs are exactly the expected ones", () => {
     const r = runMain(bothPasses());
@@ -768,14 +769,14 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   test("13b: main.ts exits non-zero when only the second pass is off, and still runs both", () => {
-    const off = pinnedHttp.replace(/FAIL (OPT\/HTTPV-COMMIT) /, "PASS $1 ");
+    const off = pinnedHttp.replace(/PASS (OPT\/HTTPV-HEADERS) /, "FAIL $1 ");
     const file = join(fakeCheckout(false), "off.txt");
     writeFileSync(file, off);
     const r = runMain(bothPasses(pinnedFile, file));
     assert.notEqual(r.status, 0);
     assert.match(r.stdout, /conformance: core: as expected/);
     assert.match(r.stdout, /conformance: http-verbs: \d+ problem/);
-    assert.match(r.stderr, /OPT\/HTTPV-COMMIT/);
+    assert.match(r.stderr, /OPT\/HTTPV-HEADERS/);
   });
 
   test("13c: main.ts exits non-zero when only the first pass is off", () => {

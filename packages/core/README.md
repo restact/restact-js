@@ -483,28 +483,35 @@ are `sync`; `shape` and `shapeAt` are supplied exactly then. Where they are, eac
 
 ### Partial commits and retries
 
-A verb's writes do not commit as one unit. When the verb returns, the core writes each `shared` record on the bound
-pattern one at a time, each at the version the frame first saw, and then the bound object. It stops at the first
-refusal: a record that another request moved first (`409` `conflict`), a policy that changed against the caller, or a
-store failure (`503`). Everything written before that point stays written, the paths after it are not written, and the
-caller gets the refusal's status with the verb's own body dropped. A client that retries the request runs the verb
-again against the records the first attempt already changed.
+A verb's writes do not commit as one unit, and a retry runs the verb again against whatever the first attempt left.
+What is written, and when, is in [The object import](#the-object-import). In short:
 
-That makes a read-modify-write unsafe to replay. Say a verb adds one to the shared `adoptions` counter and also sets a
-shared `last-pet` name on the same pattern, and the `last-pet` record loses a race. The counter record is already
-written, the caller sees `409`, and a retry that succeeds counts the adoption twice. A verb that appends to a list or
-keeps a running total has the same problem.
+- Outside an HTTP verb, a `setAt` or `removeAt` of another path and every `setAtIf` commit at the call. A later trap or
+  refusal does not undo them.
+- The rest wait in buffers and commit only when the verb returns successfully (below `400`, for an HTTP verb); a trap
+  discards them. The [`shared`](#declared-data-properties) records come first, one record per declaring pattern in the
+  order the verb first touched them, each at the version the frame first saw. Then comes the bound object, and in an HTTP
+  verb the other held paths after it. A lost race on the bound object is decided again and is `409` only on the third
+  loss.
+- The commit stops at the first refusal: a record another request moved (`409` `conflict`), a policy that changed
+  against the caller, a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
+  later ones are not attempted, and the caller gets the refusal's status with the verb's own body dropped.
 
-The core offers no transactional write set and no idempotency key. An author who needs a retry to be safe has two
-tools:
+That makes a read-modify-write unsafe to replay. Say a verb adds one to a `shared` counter declared on `""` and then
+sets a `shared` name declared on `shelters/{id}`. The two live in different records. If the second record loses a race,
+the counter record is already written, the caller sees `409`, and a retry that succeeds counts the adoption twice. A
+verb that appends to a list or keeps a running total has the same problem, and so does one that reads `n` and calls
+`setAtIf` with `n + 1` and an `expected` of `n`: the replay reads the new `n` and increments again.
+
+The core has no transactional write set and no idempotency key today, and which of the two is the supported path for
+retries is still open in the issue tracker. A `shared` counter has no replay-safe form, since `setAtIf` is refused for
+a `shared` name. What a verb can do now:
 
 - Write an absolute value that the request determines, not one computed from the stored value. Setting `status` to
   `"adopted"`, or `adopted-by` to the caller's subject, gives the same record on every replay.
-- Guard a single property with `setAtIf`, the compare-and-set of one property. It reads committed state, never the
-  frame's buffer, and writes at the call only when the stored value equals `expected`. A stale `expected` is
-  `precondition-failed` and writes nothing, so a replay that finds the value already moved is refused, not applied
-  twice. It decides one property only and does not make the verb's other writes atomic. It is `unsupported-consistency`
-  in an HTTP verb and is refused for a `shared` name.
+- Pass a `setAtIf` an `expected` that the request supplies. It compares committed state and, on a mismatch, is
+  `precondition-failed` and writes nothing, so a replay of the same request is refused once the first attempt's write
+  landed. It is `unsupported-consistency` in an HTTP verb.
 
 ### Composition
 

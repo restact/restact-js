@@ -1073,17 +1073,29 @@ describe("a retry re-applies the records an earlier commit wrote (section 8)", (
       ],
     });
 
-  it("a counter on the first record is incremented again when the same request is replayed after a refusal", async () => {
-    const r = rigWithCounter();
-    await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
+  // The verb writes the raw store between its read and the commit, standing in for a concurrent writer; it does
+  // so on the first run only, so the replay is the retry that succeeds.
+  const racing = (r: ReturnType<typeof rigWithCounter>, extra?: (o: Obj) => unknown) => {
+    let runs = 0;
     r.use(async (o) => {
+      runs++;
+      const stale = await extra?.(o);
+      if (stale) return stale;
       const seen = (await o.get?.("g")) as { val?: string } | undefined;
       await o.set?.("g", num(Number(seen?.val ?? 0) + 1)); // record /@shared, committed first
       await o.set?.("count", num(1)); // record KEY, pinned at the version the frame saw
-      const now = await r.inner.getObject(KEY); // another frame commits KEY before this one does
-      await r.inner.putObject?.(KEY, { owner: null, members: { count: 9 } }, now?.version ?? null);
+      await o.set?.("n", num(2)); // the bound object, committed last
+      if (runs === 1) {
+        await r.inner.putObject?.(KEY, { owner: null, members: { count: 9 } }, null);
+      }
       return "done";
     });
+  };
+
+  it("a counter on the first record is applied again by the retry that succeeds", async () => {
+    const r = rigWithCounter();
+    await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
+    racing(r);
     await put(r, "a/1:v");
 
     const first = await run(r, "a/1:v", "alice");
@@ -1091,26 +1103,46 @@ describe("a retry re-applies the records an earlier commit wrote (section 8)", (
     assert.deepEqual(
       await members(r, "/@shared"),
       { g: 1 },
-      "the refused request left its first write",
+      "the refused request kept its first write",
+    );
+    assert.deepEqual(
+      await members(r, "/a/1"),
+      { n: 1 },
+      "the bound object is written last, so not at all",
     );
 
     const replay = await run(r, "a/1:v", "alice");
-    await assertProblem(replay.res as Response, 409, "conflict");
-    assert.deepEqual(await members(r, "/@shared"), { g: 2 }, "the replay counted it a second time");
-    assert.deepEqual(await members(r, "/a/1"), { n: 1 }, "the bound object was never written");
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await members(r, "/@shared"), { g: 2 }, "the retry counted it a second time");
+    assert.deepEqual(await members(r, "/a/1"), { n: 2 });
     assert.equal(r.imports().length, 2, "the verb ran twice (the intercept fired)");
   });
 
-  it("a setAtIf with a stale expected value is refused and writes nothing, so a replay is refused the same way", async () => {
-    const r = objectRig();
-    await seed(r.inner, "/x/y", { owner: "alice", policy: PUB, members: { n: "new" } });
-    r.use((o) => o.setAtIf?.("x/y", "n", text("mine"), text("old")));
-    await put(r, "z:v");
-    for (const attempt of [1, 2]) {
-      const res = await run(r, "z:v", "alice");
-      await assertProblem(res.res as Response, 412, "precondition-failed");
-      assert.deepEqual(await members(r, "/x/y"), { n: "new" }, `attempt ${attempt} wrote nothing`);
-    }
-    assert.equal(r.imports().length, 2, "the verb ran twice (the intercept fired)");
+  it("a setAtIf that matched and committed at the call is refused on the retry, whatever the later refusal", async () => {
+    const r = rigWithCounter();
+    await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
+    await seed(r.inner, "/x/y", { owner: "alice", policy: PUB, members: { m: "old" } });
+    // `expected` stands for a value the request supplies, the same on every attempt.
+    racing(r, async (o) => {
+      const done = await refusal(() => o.setAtIf?.("x/y", "m", text("new"), text("old")));
+      return done.code === "precondition-failed" ? done.code : undefined;
+    });
+    await put(r, "a/1:v");
+
+    await assertProblem((await run(r, "a/1:v", "alice")).res as Response, 409, "conflict");
+    assert.deepEqual(
+      await members(r, "/x/y"),
+      { m: "new" },
+      "the compare-and-set committed at the call",
+    );
+
+    const replay = await run(r, "a/1:v", "alice");
+    assert.equal(replay.status, 200);
+    assert.equal(
+      replay.out,
+      "precondition-failed",
+      "the second attempt's compare-and-set is refused",
+    );
+    assert.deepEqual(await members(r, "/x/y"), { m: "new" }, "and writes nothing");
   });
 });

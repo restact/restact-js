@@ -54,7 +54,12 @@ async function ask(s: VerbStore, path: string, name?: string): Promise<VerbHeade
   assert.equal(typeof s.candidates, "function", "VerbStore.candidates is required");
   const got = await (name === undefined ? s.candidates(path) : s.candidates(path, name));
   assert.ok(Array.isArray(got), "candidates answers one array");
-  for (const h of got) assert.equal("code" in h, false, "candidates must not carry code");
+  // A header is the index entry: the record's bytes and the fields that only a get serves stay out of it.
+  for (const h of got) {
+    for (const k of ["code", "lang", "artifactHashes"]) {
+      assert.equal(k in h, false, `candidates must not carry ${k}`);
+    }
+  }
   return got;
 }
 
@@ -246,6 +251,11 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       assert.equal(listed.length, 1, "the one verb comes back, so the loop checks something");
       for (const h of listed)
         assert.equal("artifactHashes" in h, false, "list must not carry the hashes");
+      // The hashes stay off the candidates headers too, named and unnamed.
+      for (const named of [["noise"], []] as const) {
+        const heads = await ask(s, "/animals/dogs", ...named);
+        assert.ok(heads.length > 0, "candidates answers the verb, so the loop checks something");
+      }
     });
 
     // A component's imports ride in the declarations (ADR 0015 section 3); a store that flattens or drops

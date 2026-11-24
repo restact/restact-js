@@ -607,12 +607,44 @@ describe("a failure ends the invocation 503 unavailable (section 3)", () => {
     ["a null entry", null],
     ["a non-string pattern", { name: "v", pattern: 5, owner: "alice" }],
     ["a non-string name", { name: 5, pattern: "p", owner: "alice" }],
+    ["missing declarations", { name: "z", pattern: "p", owner: "alice", version: "1" }],
+    ["null declarations", { name: "z", pattern: "p", owner: "alice", declarations: null }],
+    [
+      "a name getter that throws",
+      {
+        get name(): string {
+          throw new Error("HOST-SECRET");
+        },
+        pattern: "p",
+      },
+    ],
+    [
+      "a pattern getter that throws",
+      {
+        name: "z",
+        get pattern(): string {
+          throw new Error("HOST-SECRET");
+        },
+      },
+    ],
+    [
+      "a declarations getter that throws",
+      {
+        name: "z",
+        pattern: "p",
+        owner: "alice",
+        get declarations(): unknown {
+          throw new Error("HOST-SECRET");
+        },
+      },
+    ],
   ];
   for (const [what, entry] of malformed) {
     for (const call of ["shape", "shapeAt"] as const) {
       it(`${call} over candidates with ${what} is the lost-store 503, even where the verb catches it`, async () => {
         const arm = { on: false };
         let hits = 0;
+        const seen: string[] = [];
         const r = objectRig({
           verbs: (v) => ({
             ...v,
@@ -629,6 +661,7 @@ describe("a failure ends the invocation 503 unavailable (section 3)", () => {
           try {
             return call === "shape" ? await o.shape?.() : await o.shapeAt?.("p");
           } catch (e) {
+            seen.push(String((e as { message?: unknown }).message));
             if (typeof (e as { code?: unknown }).code !== "string") throw e;
             return "caught";
           }
@@ -642,6 +675,11 @@ describe("a failure ends the invocation 503 unavailable (section 3)", () => {
         );
         assert.equal(r.imports().length, 1, "the verb ran");
         assert.ok(hits >= 1, "the intercept fired");
+        // The verb sees the lost-store refusal, never the host's own error text.
+        assert.ok(
+          seen.length > 0 && seen.every((m) => !m.includes("HOST-SECRET")),
+          seen.join("; "),
+        );
       });
     }
   }

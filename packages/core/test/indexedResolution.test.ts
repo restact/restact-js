@@ -131,7 +131,8 @@ describe("precedence over a large same-name catalog equals bestHead over the ful
     const alpha = ["a", "b", "c", "d", "{id}"];
     const patterns = new Set<string>();
     while (patterns.size < 10_000) {
-      const depth = Math.floor(next() * 7);
+      // No root definition, so the path of no segments is the one that finds nothing.
+      const depth = 1 + Math.floor(next() * 6);
       patterns.add(Array.from({ length: depth }, () => pick(alpha)).join("/"));
     }
     const { r, log } = logged();
@@ -176,8 +177,8 @@ describe("precedence over a large same-name catalog equals bestHead over the ful
       }
     }
     assert.ok(
-      hits > 20 && misses >= 0,
-      "the sample reaches both outcomes or at least many winners",
+      hits > 0 && misses > 0,
+      `the sample reaches both outcomes (hits ${hits}, misses ${misses})`,
     );
     assert.equal(argsOf(log, "candidates").length, 120, "one candidates call per invocation");
     assert.deepEqual(argsOf(log, "list"), [], "list never");
@@ -225,6 +226,41 @@ describe("a malformed header in the candidates answer fails closed", () => {
     ["a null entry", null],
     ["a matching name with a non-string pattern", { name: "v", pattern: 5, owner: "alice" }],
     ["a matching name with no pattern", { name: "v", owner: "alice" }],
+    ["the number 5", 5],
+    ["a string", "a/b:v"],
+    ["true", true],
+    ["an empty object", {}],
+    ["an empty array", []],
+    ["another name with a non-string pattern", { name: "w", pattern: 5, owner: "alice" }],
+    ["an entry with no name", { pattern: "a/b", owner: "alice" }],
+    ["a null name", { name: null, pattern: "a/b", owner: "alice" }],
+    ["a numeric name", { name: 5, pattern: "a/b", owner: "alice" }],
+    ["an array name", { name: ["v"], pattern: "a/b", owner: "alice" }],
+    ["a String-object name", { name: new String("v"), pattern: "a/b", owner: "alice" }],
+    ["upper-case PATTERN and NAME keys", { PATTERN: "a/b", NAME: "v", owner: "alice" }],
+    [
+      "a pattern that is an object with a split method",
+      { name: "v", pattern: { split: () => ["a"] }, owner: "alice" },
+    ],
+    ["a String-object pattern", { name: "v", pattern: new String("a/b"), owner: "alice" }],
+    [
+      "a name getter that throws",
+      {
+        get name(): string {
+          throw new Error("HOST-SECRET");
+        },
+        pattern: "a/b",
+      },
+    ],
+    [
+      "a pattern getter that throws",
+      {
+        name: "v",
+        get pattern(): string {
+          throw new Error("HOST-SECRET");
+        },
+      },
+    ],
   ];
   for (const [what, entry] of bad) {
     it(`${what} is 503 unavailable over HTTP and core.invoke, with a valid shallower header present, and nothing runs`, async () => {
@@ -240,12 +276,16 @@ describe("a malformed header in the candidates answer fails closed", () => {
       });
       await putFn(r, "a:v", { src: "SHALLOW" });
       arm.on = true;
-      await assertProblem(await r.call("GET", "/a/b:v", { as: "alice" }), 503, "unavailable");
+      const res = await r.call("GET", "/a/b:v", { as: "alice" });
+      const text = await res.clone().text();
+      await assertProblem(res, 503, "unavailable");
       const out = await r.core.invoke("a/b:v", enc("x"), { principal: who("alice") });
       assert.deepEqual(
         [out.ok, !out.ok && out.status, !out.ok && out.code],
         [false, 503, "unavailable"],
       );
+      // A host error's text is never the answer's.
+      assert.ok(!text.includes("HOST-SECRET") && !JSON.stringify(out).includes("HOST-SECRET"));
       assert.deepEqual(ran(r), []);
       assert.equal(asked, 2, "the intercept fired once per call");
     });

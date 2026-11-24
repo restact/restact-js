@@ -262,3 +262,195 @@ describe("memoryStore().verbs.candidates", () => {
     );
   });
 });
+
+// #241 review: patterns deeper than the trie keeps are still matched exactly, and a deployer's deep patterns cost
+// a lookup nothing like their depth.
+describe("memoryStore().verbs.candidates with deep patterns", () => {
+  type Verbs = ReturnType<typeof syncVerbs>;
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const put = (
+    v: Verbs,
+    pattern: string,
+    name: string,
+    owner = "alice",
+    ifVersion: string | null = null,
+  ) => {
+    const r = v.put?.(
+      {
+        pattern,
+        name,
+        declarations: { kind: "function" },
+        owner,
+        lang: "javascript",
+        code: enc("x"),
+      },
+      ifVersion,
+    );
+    assert.equal(typeof r, "string", `put ${pattern.slice(0, 20)}:${name}`);
+    return r as string;
+  };
+  const segs = (p: string) => (p === "" ? [] : p.split("/"));
+  const matches = (pattern: string, path: string) => {
+    const ps = segs(pattern);
+    const xs = segs(path);
+    return ps.length <= xs.length && ps.every((s, i) => s === "{id}" || s === xs[i]);
+  };
+  const lit = (d: number) => Array.from({ length: d }, (_, i) => `s${i}`).join("/");
+  // The literal pattern of depth d with {id} at the given indexes.
+  const wild = (d: number, at: number[]) =>
+    lit(d)
+      .split("/")
+      .map((s, i) => (at.includes(i) ? "{id}" : s))
+      .join("/");
+  const swap = (p: string, i: number, to: string) =>
+    segs(p)
+      .map((s, j) => (j === i ? to : s))
+      .join("/");
+
+  const DEPTHS = [7, 8, 9, 12, 300, 512];
+  const catalog = (): [string, string][] => {
+    const out: [string, string][] = [];
+    for (const d of DEPTHS) {
+      out.push([lit(d), "v"], [lit(d), "w"]);
+      // Wildcards on both sides of the eighth segment, and mixed with literals.
+      for (const at of [[0], [d - 1], [6, 8], [7], [8], [3, 9], [7, 8, 9]]) {
+        if (at.every((i) => i < d)) out.push([wild(d, at), "v"]);
+      }
+    }
+    // Siblings that share their first eight segments and differ after, or at the eighth.
+    out.push([swap(lit(12), 11, "other"), "v"], [swap(lit(12), 8, "other"), "v"]);
+    out.push([swap(lit(9), 8, "other"), "v"], [swap(lit(9), 7, "other"), "v"]);
+    out.push(["", "v"], ["s0", "v"], [lit(8).replace(/s7$/, "{id}"), "w"]);
+    // Some index sets coincide at small depths.
+    return [...new Map(out.map((e) => [e.join(":"), e])).values()];
+  };
+  // Instantiations, near misses and prefixes of every stored pattern.
+  const pathsFor = (entries: readonly [string, string][]) => {
+    const paths = new Set<string>(["", "s0", "q", lit(8), lit(9), lit(12), lit(300), lit(512)]);
+    for (const [p] of entries) {
+      const n = segs(p).length;
+      paths.add(p.replaceAll("{id}", "x"));
+      paths.add(`${p.replaceAll("{id}", "x")}/more/tail`);
+      paths.add(
+        segs(p)
+          .slice(0, n - 1)
+          .join("/"),
+      );
+      for (const i of [0, 6, 7, 8, 9, n - 1])
+        if (i >= 0 && i < n) paths.add(swap(p.replaceAll("{id}", "x"), i, "miss"));
+    }
+    return [...paths];
+  };
+  const route = (h: { pattern: string; name: string }) => `${h.pattern}:${h.name}`;
+  const assertExact = (v: Verbs, entries: readonly [string, string][], label: string) => {
+    for (const path of pathsFor(entries)) {
+      for (const name of [undefined, "v", "w"]) {
+        const want = entries
+          .filter(([p, n]) => matches(p, path) && (name === undefined || n === name))
+          .map(([p, n]) => `${p}:${n}`)
+          .sort();
+        const got = (name === undefined ? v.candidates(path) : v.candidates(path, name))
+          .map(route)
+          .sort();
+        assert.deepEqual(
+          got,
+          want,
+          `${label}: path of ${segs(path).length} segments, name ${name}`,
+        );
+      }
+    }
+  };
+
+  it("answers exactly the matching headers for patterns at depths 7, 8, 9, 12, 300 and 512", () => {
+    const v = syncVerbs(memoryStore().verbs);
+    const entries = catalog();
+    for (const [p, n] of entries) put(v, p, n);
+    assert.ok(entries.length > 40, `${entries.length} entries`);
+    assertExact(v, entries, "catalog");
+  });
+
+  it("a delete and a replace below the eighth segment take effect, and siblings are untouched", () => {
+    const v = syncVerbs(memoryStore().verbs);
+    const entries = catalog();
+    const versions = new Map(entries.map(([p, n]) => [`${p}:${n}`, put(v, p, n)] as const));
+    let live = entries;
+    for (const [p, n] of [
+      [lit(12), "v"],
+      [lit(300), "w"],
+      [swap(lit(9), 8, "other"), "v"],
+      [lit(512), "v"],
+    ] as const) {
+      assert.equal(v.delete?.(p, n, versions.get(`${p}:${n}`) as string), true);
+      live = live.filter(([lp, ln]) => lp !== p || ln !== n);
+      assertExact(v, live, `after deleting ${p.slice(-12)}:${n}`);
+    }
+    // A replace answers once, with the new owner and version.
+    const at = wild(12, [8]);
+    const old = versions.get(`${at}:v`) as string;
+    const fresh = put(v, at, "v", "bob", old);
+    const got = v.candidates(lit(12), "v").filter((h) => h.pattern === at);
+    assert.deepEqual(
+      got.map((h) => [h.owner, h.version]),
+      [["bob", fresh]],
+    );
+    assertExact(v, live, "after the replace");
+    // A stale version changes nothing.
+    assert.equal(v.delete?.(at, "v", old), false);
+    assert.equal(
+      v.candidates(lit(12), "v").some((h) => h.pattern === at),
+      true,
+    );
+  });
+
+  it("deleting every pattern leaves nothing behind, and a later put answers alone", () => {
+    const v = syncVerbs(memoryStore().verbs);
+    const entries = catalog();
+    for (const [p, n] of entries) put(v, p, n);
+    for (const h of v.list().items) assert.equal(v.delete?.(h.pattern, h.name, h.version), true);
+    for (const path of pathsFor(entries)) {
+      assert.deepEqual(v.candidates(path), [], path.slice(0, 20));
+      assert.deepEqual(v.candidates(path, "v"), []);
+    }
+    put(v, lit(512), "v");
+    assert.deepEqual(v.candidates(lit(512)).map(route), [`${lit(512)}:v`]);
+    assert.deepEqual(v.candidates(lit(300)), []);
+  });
+
+  // Counted on Map.prototype, which the store builds its index from: a put and a lookup cost a constant number of
+  // map operations, whatever depth a deployer's pattern has.
+  it("1,000 patterns of 512 segments cost a bounded number of map operations to store and to look up", () => {
+    const v = syncVerbs(memoryStore().verbs);
+    const realSet = Map.prototype.set;
+    const realGet = Map.prototype.get;
+    let sets = 0;
+    let gets = 0;
+    const patterns = Array.from({ length: 1000 }, (_, i) => `u${i}/${lit(511)}`);
+    Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, val: unknown) {
+      sets++;
+      return realSet.call(this, k, val);
+    } as typeof realSet;
+    try {
+      for (const p of patterns) put(v, p, "v");
+    } finally {
+      Map.prototype.set = realSet;
+    }
+    assert.ok(sets > 0, "the spy saw the writes");
+    assert.ok(sets <= 1000 * 40, `${sets} map writes for 1,000 puts`);
+    Map.prototype.get = function (this: Map<unknown, unknown>, k: unknown) {
+      gets++;
+      return realGet.call(this, k);
+    } as typeof realGet;
+    let got: { pattern: string }[];
+    try {
+      got = v.candidates(`u7/${lit(511)}/tail`, "v");
+    } finally {
+      Map.prototype.get = realGet;
+    }
+    assert.deepEqual(
+      got.map((h) => h.pattern),
+      [patterns[7]],
+    );
+    assert.ok(gets > 0, "the spy saw the reads");
+    assert.ok(gets <= 64, `${gets} map reads for one lookup`);
+  });
+});

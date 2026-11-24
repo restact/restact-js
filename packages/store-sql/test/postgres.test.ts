@@ -1176,9 +1176,16 @@ if (!URL) {
             String(n["Index Name"] ?? "").startsWith(`${prefix}verbs`),
         );
         assert.ok(mine.length >= 1, "the plan reads the verbs table");
-        // The equality probe may use either index; the range probe is the one that crosses the crowd. A condition with
-        // only a lower bound is a range probe too.
-        const ranges = mine.filter((n) => /[<>]/.test(n["Index Cond"] ?? ""));
+        // A point probe holds an equality on ns, name and pattern together, reads one index row and may use either
+        // index. Any other condition with a bound is a range probe, the one that crosses the crowd, and must use the
+        // primary key. A >= and <= pair on pattern alone has no equality on pattern, so it is a range probe. A lower-only
+        // condition is a range probe too.
+        const isPoint = (c: string) =>
+          /\bns = /.test(c) && /\bname = /.test(c) && /\bpattern = /.test(c);
+        const ranges = mine.filter((n) => {
+          const c = n["Index Cond"] ?? "";
+          return /[<>]/.test(c) && !isPoint(c);
+        });
         assert.deepEqual(
           lowerOnlyOutsideLimit(prefix, top),
           [],

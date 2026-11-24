@@ -56,6 +56,8 @@ jobs:
             const order = ["core", "runner", "hono", "express", "store-sql"];
             const want = process.env.GITHUB_REF_NAME.replace(/^v/, "");
             const bad = [];
+            // npm refuses a prerelease version without --tag, and the publish below sets none.
+            if (want.includes("-")) bad.push(`the tag ${process.env.GITHUB_REF_NAME} is a prerelease; only X.Y.Z tags publish`);
             const dirs = readdirSync("packages").sort();
             if (dirs.join() !== [...order].sort().join())
               bad.push(`packages/ holds ${dirs.join(", ")}, the publish order is ${order.join(", ")}`);
@@ -87,7 +89,8 @@ jobs:
         with:
           name: tarballs
           path: tarballs
-          retention-days: 1
+          # Long enough for the environment's reviewer to approve the publish job.
+          retention-days: 7
           if-no-files-found: error
 
   # Runs no repository code and installs only npm, so the id-token reaches nothing but `npm publish`.
@@ -115,7 +118,8 @@ jobs:
           name: tarballs
           path: tarballs
       # Dependency order: core first, so a failure partway leaves no published package whose dependency is missing.
-      # A rerun skips what is already on the registry, which would otherwise fail with E403.
+      # A rerun skips a version only when the registry holds these exact bytes (our own earlier upload); a version
+      # published any other way fails loudly instead of passing without provenance.
       - name: Publish
         run: |
           set -euo pipefail
@@ -124,9 +128,13 @@ jobs:
           [ "$(find tarballs -type f -printf '%f\n' | sort | tr '\n' ' ')" = "$(for p in $order; do echo "restact-$p-$v.tgz"; done | sort | tr '\n' ' ')" ] \
             || { echo "tarballs do not match the publish order" >&2; find tarballs >&2; exit 1; }
           for p in $order; do
-            if npm view "@restact/$p@$v" version >/dev/null 2>&1; then
-              echo "@restact/$p@$v is already published, skipping"
-              continue
+            f="tarballs/restact-$p-$v.tgz"
+            have=$(npm view "@restact/$p@$v" dist.integrity 2>/dev/null) || have=
+            want="sha512-$(openssl dgst -sha512 -binary "$f" | base64 -w0)"
+            if [ -n "$have" ]; then
+              [ "$have" = "$want" ] && { echo "@restact/$p@$v is already published with these bytes, skipping"; continue; }
+              echo "@restact/$p@$v is on the registry with different bytes" >&2
+              exit 1
             fi
-            npm publish "tarballs/restact-$p-$v.tgz" --provenance --access public
+            npm publish "$f" --provenance --access public
           done

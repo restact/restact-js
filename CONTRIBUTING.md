@@ -14,7 +14,7 @@ pnpm build
 pnpm test
 ```
 
-Run all five before you ask for review. `pnpm check:pack` (after `pnpm build`) checks what each package's tarball holds; the runner's `prepack` rebuilds its own `dist`, so a runner pass does not prove the build was complete. `pnpm test` runs the suite; `pnpm test:coverage` runs it again with a coverage table per package (no threshold), which CI does on its Node 22 test step. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
+Run all five before you ask for review. `pnpm check:pack` (after `pnpm build`) checks what each package's tarball holds; the runner's `prepack` rebuilds its own `dist`, so a runner pass does not prove the build was complete. `pnpm smoke:pack` (after `pnpm build`) packs the five packages, installs the tarballs in a fresh Hono and a fresh Express project outside the workspace, imports every `exports` entry, starts each example server, and deploys and calls a verb. It fails on a `workspace:` range, an undeclared dependency, or a missing JavaScript or wasm file that the packages load. It does not check type declarations, LICENSE or README; `check:pack` checks LICENSE, README and the files that `main`, `types` and `exports` name. It needs the npm registry and ports 8787 and 8788 free; [ADR 0020](docs/decisions/0020-tarball-smoke.md) gives the stages. `pnpm test` runs the suite; `pnpm test:coverage` runs it again with a coverage table per package (no threshold), which CI does on its Node 22 test step. `pnpm conformance` needs a restactd checkout; see [packages/hono/README.md](packages/hono/README.md).
 
 ## Pull requests
 
@@ -45,7 +45,7 @@ A release will:
 1. Set the new version in the `package.json` of each package being released.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
 3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the core's version. A core test fails when the two differ.
-4. Run `pnpm build` and `pnpm check:pack`, which packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name.
+4. Run `pnpm build`, `pnpm check:pack` and `pnpm smoke:pack`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them.
 
 The first release also removes `"private": true` from each published package and the "Private and pre-release" and "not on npm" notes from the READMEs.
 

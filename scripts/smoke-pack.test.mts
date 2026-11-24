@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { type App, packAll, SmokeError, type Stage, smoke, type Tarballs } from "./smoke-pack.mts";
 
 // Fresh-project smoke: the packed tarballs, installed outside the workspace, must serve a verb over HTTP.
@@ -15,24 +17,50 @@ const smokeDirs = () => readdirSync(tmpdir()).filter((d) => d.startsWith("restac
 let scratch = "";
 let tarballs: Tarballs;
 let tmpBefore: string[] = [];
+const squatters: ReturnType<typeof createServer>[] = [];
+const clean = () => rmSync(scratch, { recursive: true, force: true });
+
+// Resolves true when nothing holds the port.
+const portFree = (port: number) =>
+  new Promise<boolean>((ok) => {
+    const s = createServer();
+    s.once("error", () => ok(false));
+    s.listen(port, "127.0.0.1", () => s.close(() => ok(true)));
+  });
+const portOpen = (port: number) =>
+  new Promise<boolean>((ok) => {
+    const s = connect(port, "127.0.0.1");
+    s.once("connect", () => {
+      s.destroy();
+      ok(true);
+    });
+    s.once("error", () => ok(false));
+  });
 
 before(() => {
   // Not restact-smoke-*: that prefix is the smoke's own, and the leak check below watches it.
   scratch = mkdtempSync(join(tmpdir(), "restact-smoketest-"));
+  // A signal to this process must not leave the scratch tarballs behind.
+  process.on("exit", clean);
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    process.on(sig, () => process.exit(1));
   tarballs = packAll(join(scratch, "packed"));
 }, slow);
 
-after(() => rmSync(scratch, { recursive: true, force: true }));
+after(clean);
 beforeEach(() => {
   tmpBefore = smokeDirs();
 });
-afterEach(() => {
-  // A failed smoke must still remove its temp project, or CI hosts fill up.
+afterEach(async () => {
+  // Close what a test opened first, so a leak is blamed on the smoke and not on the test.
+  await Promise.all(squatters.splice(0).map((s) => new Promise((ok) => s.close(ok))));
+  // A failed smoke must still remove its temp project and stop its server, or CI hosts fill up.
   assert.deepEqual(
     smokeDirs().filter((d) => !tmpBefore.includes(d)),
     [],
     "smoke left a restact-smoke-* directory behind",
   );
+  for (const port of [8787, 8788]) assert.ok(await portFree(port), `port ${port} still held`);
 });
 
 let n = 0;
@@ -58,13 +86,15 @@ function editManifest(pkgDir: string, change: (m: Record<string, Record<string, 
 }
 
 // The stage is the point: a bare rejection could be any incidental failure.
-async function rejectsAt(p: Promise<void>, ...stages: Stage[]) {
+async function rejectsAt(p: Promise<void>, stage: Stage | Stage[], message?: RegExp) {
+  const stages = [stage].flat();
   await assert.rejects(p, (e) => {
     assert.ok(e instanceof SmokeError, `expected SmokeError, got ${String(e)}`);
     assert.ok(
       stages.includes(e.stage),
       `stage ${e.stage}, wanted ${stages.join(" or ")}: ${e.message}`,
     );
+    if (message) assert.match(e.message, message);
     return true;
   });
 }
@@ -82,7 +112,7 @@ test("a missing runner wasm fails", slow, async () => {
     assert.ok(gone.length > 0, "fixture: the runner tarball has gen/js_runner*.wasm");
     for (const f of gone) rmSync(join(gen, f));
   });
-  await rejectsAt(smoke("hono", bad), "start", "deploy");
+  await rejectsAt(smoke("hono", bad), "deploy");
 });
 
 test("a missing dist file fails", slow, async () => {
@@ -96,7 +126,8 @@ test("an unresolvable workspace dependency fails", slow, async () => {
       m.dependencies = { ...m.dependencies, "@restact/missing": "0.0.0" };
     }),
   );
-  await rejectsAt(smoke("hono", bad), "install");
+  await // The dead registry is what keeps the unowned @restact scope off the real npm.
+  await rejectsAt(smoke("hono", bad), "install", /127\.0\.0\.1:9\/@restact/);
 });
 
 test("a workspace: range fails", slow, async () => {
@@ -122,13 +153,70 @@ test("an undeclared import fails", slow, async () => {
 
 test("a taken port fails", slow, async () => {
   const squatter = createServer((_req, res) => res.writeHead(200).end("squatter"));
+  squatters.push(squatter);
   await new Promise<void>((ok, fail) => {
     squatter.once("error", fail);
     squatter.listen(8787, "127.0.0.1", ok);
   });
+  await rejectsAt(smoke("hono", tarballs), "start", /port 8787 is not free/);
+});
+
+test("a crashing verb handler keeps its stage and output", slow, async () => {
+  const marker = "SMOKE-CRASH-MARKER";
+  const bad = rewrite("@restact/hono", (p) => {
+    const file = join(p, "dist/index.js");
+    const src = readFileSync(file, "utf8");
+    const call = "return core.fetch(c.req.raw, c, target);";
+    assert.ok(src.includes(call), "fixture: hono's handler still ends in core.fetch");
+    writeFileSync(file, src.replace(call, `console.error("${marker}"); process.exit(1);`));
+  });
+  await rejectsAt(smoke("hono", bad), "deploy", new RegExp(marker));
+});
+
+// Ctrl-C or a CI cancel must stop the server and remove the project, not leave 8787 held.
+test("a signal to the smoke process stops its server and removes its files", slow, async () => {
+  const pairs = join(scratch, "tarballs.json");
+  writeFileSync(pairs, JSON.stringify([...tarballs]));
+  const script = join(scratch, "sig-child.mts");
+  const mod = pathToFileURL(join(import.meta.dirname, "smoke-pack.mts")).href;
+  writeFileSync(
+    script,
+    `import { readFileSync } from "node:fs";
+import { smoke } from ${JSON.stringify(mod)};
+await smoke("hono", new Map(JSON.parse(readFileSync(${JSON.stringify(pairs)}, "utf8"))));
+`,
+  );
+  const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  for (const s of [child.stdout, child.stderr]) s.on("data", (d) => (out += d));
+  const gone = new Promise<boolean>((ok) => child.once("exit", () => ok(true)));
+  const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
   try {
-    await rejectsAt(smoke("hono", tarballs), "start");
+    const until = Date.now() + 60_000;
+    while (!(await portOpen(8787))) {
+      assert.ok(Date.now() < until, `8787 never listened in 60 s\n${out}`);
+      assert.ok(child.exitCode === null, `smoke exited before serving\n${out}`);
+      await sleep(200);
+    }
+    child.kill("SIGINT");
+    const exited = await Promise.race([gone, sleep(10_000).then(() => false)]);
+    assert.ok(exited, "the smoke process outlived SIGINT by 10 s");
+    // The server group is killed synchronously in the exit handler; allow the OS a moment to free the port.
+    for (let i = 0; i < 20 && !(await portFree(8787)); i++) await sleep(100);
+    assert.ok(await portFree(8787), "the server still holds 8787 after SIGINT");
+    assert.deepEqual(
+      smokeDirs().filter((d) => !tmpBefore.includes(d)),
+      [],
+      "SIGINT left a restact-smoke-* directory behind",
+    );
   } finally {
-    await new Promise((ok) => squatter.close(ok));
+    child.kill("SIGKILL");
+    // A red run leaves the orphaned server and project behind; remove them so later tests are not blamed.
+    try {
+      execFileSync("fuser", ["-k", "8787/tcp"], { stdio: "ignore" });
+    } catch {}
+    for (const d of smokeDirs().filter((d) => !tmpBefore.includes(d)))
+      rmSync(join(tmpdir(), d), { recursive: true, force: true });
+    await sleep(500);
   }
 });

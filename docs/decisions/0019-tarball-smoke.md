@@ -4,7 +4,7 @@ Status: Accepted, 2026-11-23, for #238. Approved by Nathan, 2026-11-23.
 
 ## Context
 
-`pnpm check:pack` (ADR 0001) lists what each tarball holds. It does not install a tarball, so it cannot show that
+`pnpm check:pack` lists what each tarball holds. It does not install a tarball, so it cannot show that
 a consumer outside the workspace gets a working package. A file missing from the tarball that the workspace still
 has, a dependency a package imports but does not declare, and a `workspace:` range in a packed manifest all pass
 inside the workspace and fail for a user. Nothing is on npm yet, so the first publish would be the first test.
@@ -40,7 +40,7 @@ The smoke needs `pnpm build` first, the npm registry for the examples' third-par
   app installed. That was checked: `@restact/core` with `jose` removed from its `dependencies` still imported,
   because the app installs `jose` itself. With the two settings the same tarball fails at `import`. npm's flat layout
   hides an undeclared import the same way.
-- **`@restact:registry` pointed at `http://127.0.0.1:9/`.** Nobody owns the `@restact` scope on npm. A dependency
+- **`@restact:registry` pointed at `http://127.0.0.1:9/`.** As of 2026-11-23 nobody owns the `@restact` scope on npm: the registry answers "Scope not found". A dependency
   the tarballs do not satisfy would otherwise resolve against the public registry and could install a stranger's
   package. With the dead registry it fails at `install`. `fetchRetries: 0` makes that failure immediate; with the
   default retries it took 70 s.

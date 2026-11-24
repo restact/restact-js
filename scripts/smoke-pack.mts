@@ -1,0 +1,262 @@
+// Packs the workspace packages and serves a verb from them in a fresh project outside the workspace, so a
+// missing file, an undeclared dependency or a workspace: range shows up as it would for a consumer.
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { connect, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+export type App = "hono" | "express";
+export type Stage = "pack" | "manifest" | "install" | "import" | "start" | "deploy" | "invoke";
+export type Tarballs = ReadonlyMap<string, string>;
+
+export class SmokeError extends Error {
+  readonly stage: Stage;
+  constructor(stage: Stage, message: string) {
+    super(message);
+    this.name = "SmokeError";
+    this.stage = stage;
+  }
+}
+
+const root = join(import.meta.dirname, "..");
+const PORTS: Record<App, number> = { hono: 8787, express: 8788 };
+const DEPS = ["core", "express", "hono", "runner", "store-sql"];
+const DEPENDENCY_FIELDS = ["dependencies", "peerDependencies", "optionalDependencies"];
+const PNPM_MS = 180_000;
+const IMPORT_MS = 30_000;
+const START_MS = 30_000;
+const HTTP_MS = 10_000;
+
+type Manifest = { name: string; exports?: Record<string, unknown> } & Record<string, unknown>;
+
+export function packAll(dest: string): Tarballs {
+  const out = new Map<string, string>();
+  for (const dir of DEPS) {
+    const cwd = join(root, "packages", dir);
+    const name = (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as Manifest).name;
+    const to = join(dest, dir);
+    const r = spawnSync("pnpm", ["pack", "--pack-destination", to], { cwd, encoding: "utf8" });
+    if (r.error || r.status !== 0)
+      throw new SmokeError(
+        "pack",
+        `${name}: pnpm pack failed: ${r.error?.message ?? ""}${r.stdout}${r.stderr}`,
+      );
+    out.set(name, join(to, readdirSync(to)[0] ?? ""));
+  }
+  return out;
+}
+
+// A child in its own process group, so a kill takes pnpm's helpers with it.
+class Child {
+  readonly proc: ChildProcess;
+  readonly exited: Promise<void>;
+  private text = "";
+  done = false;
+  constructor(cmd: string, args: string[], cwd: string) {
+    this.proc = spawn(cmd, args, { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    for (const s of [this.proc.stdout, this.proc.stderr]) s?.on("data", (d) => (this.text += d));
+    this.exited = new Promise((ok) => {
+      this.proc.once("error", (e) => {
+        this.text += String(e);
+        this.done = true;
+        ok();
+      });
+      this.proc.once("close", () => {
+        this.done = true;
+        ok();
+      });
+    });
+  }
+  get output(): string {
+    return this.text;
+  }
+  get code(): number | null {
+    return this.proc.exitCode;
+  }
+  async kill(): Promise<void> {
+    if (!this.done && this.proc.pid) {
+      try {
+        process.kill(-this.proc.pid, "SIGKILL");
+      } catch {
+        this.proc.kill("SIGKILL");
+      }
+    }
+    await this.exited;
+  }
+}
+
+// Runs a child to completion under a deadline; a non-zero exit or a timeout is the stage's failure.
+async function run(
+  stage: Stage,
+  cmd: string,
+  args: string[],
+  cwd: string,
+  ms: number,
+): Promise<void> {
+  const c = new Child(cmd, args, cwd);
+  const timer = setTimeout(() => void c.kill(), ms);
+  await c.exited;
+  clearTimeout(timer);
+  if (c.code !== 0)
+    throw new SmokeError(
+      stage,
+      `${cmd} ${args.join(" ")} exited ${c.code} (deadline ${ms} ms)\n${c.output}`,
+    );
+}
+
+const tarFile = (tgz: string, file: string) =>
+  spawnSync("tar", ["-xzOf", tgz, file], { encoding: "utf8" }).stdout;
+
+// A workspace: range in a packed manifest is unresolvable outside the workspace.
+function manifest(tarballs: Tarballs): void {
+  for (const [name, tgz] of tarballs) {
+    const m = JSON.parse(tarFile(tgz, "package/package.json")) as Record<
+      string,
+      Record<string, string> | undefined
+    >;
+    for (const f of DEPENDENCY_FIELDS)
+      for (const [dep, range] of Object.entries(m[f] ?? {}))
+        if (range.startsWith("workspace:"))
+          throw new SmokeError("manifest", `${name}: ${f}.${dep} is ${range}`);
+  }
+}
+
+// hoist: false and a virtual store outside the project keep a package from importing what the app installed.
+// The @restact registry points at a closed port because the scope is unowned on npm and must never be fetched.
+async function install(app: App, tarballs: Tarballs, dir: string): Promise<void> {
+  const example = join(root, "examples", `${app}-node`);
+  const ex = JSON.parse(readFileSync(join(example, "package.json"), "utf8")) as {
+    dependencies: Record<string, string>;
+  };
+  const dependencies: Record<string, string> = {};
+  for (const [dep, v] of Object.entries(ex.dependencies))
+    if (!dep.startsWith("@restact/")) dependencies[dep] = v;
+  for (const [name, tgz] of tarballs) dependencies[name] = `file:${tgz}`;
+  mkdirSync(join(dir, "src"), { recursive: true });
+  copyFileSync(join(example, "src/server.ts"), join(dir, "src/server.ts"));
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name: "smoke", private: true, type: "module", dependencies }),
+  );
+  writeFileSync(join(dir, ".npmrc"), "@restact:registry=http://127.0.0.1:9/\n");
+  writeFileSync(
+    join(dir, "pnpm-workspace.yaml"),
+    "minimumReleaseAge: 4320\nhoist: false\nvirtualStoreDir: ../vstore\nfetchRetries: 0\n",
+  );
+  await run(
+    "install",
+    "pnpm",
+    ["install", "--ignore-scripts", "--no-frozen-lockfile"],
+    dir,
+    PNPM_MS,
+  );
+}
+
+// Imports every exports key of every package by name, from the project, in one child.
+async function importAll(tarballs: Tarballs, dir: string): Promise<void> {
+  const script = `
+import { readFileSync } from "node:fs";
+for (const name of ${JSON.stringify([...tarballs.keys()])}) {
+  const m = JSON.parse(readFileSync("node_modules/" + name + "/package.json", "utf8"));
+  for (const key of Object.keys(m.exports)) await import(key === "." ? name : name + key.slice(1));
+}`;
+  writeFileSync(join(dir, "import-all.mjs"), script);
+  await run("import", process.execPath, ["import-all.mjs"], dir, IMPORT_MS);
+}
+
+const free = (port: number) =>
+  new Promise<void>((ok, fail) => {
+    const s = createServer();
+    s.once("error", (e) => fail(new SmokeError("start", `port ${port} is not free: ${e.message}`)));
+    s.listen(port, "127.0.0.1", () => s.close(() => ok()));
+  });
+
+const listening = (port: number) =>
+  new Promise<boolean>((ok) => {
+    const s = connect(port, "127.0.0.1");
+    s.once("connect", () => {
+      s.destroy();
+      ok(true);
+    });
+    s.once("error", () => ok(false));
+  });
+
+// Resolves the bearer token once the server prints it and the port accepts; fails if the child dies first.
+async function start(server: Child, port: number): Promise<string> {
+  const deadline = Date.now() + START_MS;
+  while (Date.now() < deadline) {
+    if (server.done)
+      throw new SmokeError("start", `server exited ${server.code}\n${server.output}`);
+    const token = /TOKEN=(\S+)/.exec(server.output)?.[1];
+    if (token && (await listening(port))) return token;
+    await new Promise((ok) => setTimeout(ok, 100));
+  }
+  throw new SmokeError("start", `no TOKEN and open port within ${START_MS} ms\n${server.output}`);
+}
+
+const call = (url: string, init: RequestInit & { token?: string } = {}) =>
+  fetch(url, {
+    ...init,
+    headers: { ...(init.token ? { authorization: `Bearer ${init.token}` } : {}), ...init.headers },
+    signal: AbortSignal.timeout(HTTP_MS),
+  });
+
+async function deploy(base: string, token: string): Promise<void> {
+  const url = `${base}/modules?verb=demo:greet&kind=function`;
+  const init = {
+    method: "POST",
+    body: 'function invoke(input) { return "hello, " + input; }',
+    headers: { "content-type": "text/javascript" },
+  };
+  const anon = await call(url, init);
+  if (anon.status !== 401)
+    throw new SmokeError("deploy", `unauthenticated deploy answered ${anon.status}, wanted 401`);
+  const res = await call(url, { ...init, token });
+  if (!res.ok) throw new SmokeError("deploy", `deploy answered ${res.status}: ${await res.text()}`);
+}
+
+async function invoke(base: string, token: string): Promise<void> {
+  const res = await call(`${base}/demo:greet?input=smoke`, { token });
+  const body = await res.text();
+  if (res.status !== 200 || body !== "hello, smoke")
+    throw new SmokeError(
+      "invoke",
+      `answered ${res.status} ${JSON.stringify(body)}, wanted 200 "hello, smoke"`,
+    );
+}
+
+export async function smoke(app: App, tarballs: Tarballs): Promise<void> {
+  const tmp = mkdtempSync(join(tmpdir(), "restact-smoke-"));
+  const dir = join(tmp, "app");
+  const port = PORTS[app];
+  const base = `http://127.0.0.1:${port}/restact/v1`;
+  let server: Child | undefined;
+  try {
+    manifest(tarballs);
+    await install(app, tarballs, dir);
+    await importAll(tarballs, dir);
+    await free(port);
+    server = new Child(process.execPath, ["src/server.ts"], dir);
+    const token = await start(server, port);
+    try {
+      await deploy(base, token);
+      await invoke(base, token);
+    } catch (e) {
+      // The server's own output usually says why a verb failed.
+      if (e instanceof SmokeError) e.message += `\n${server.output}`;
+      throw e;
+    }
+  } finally {
+    await server?.kill();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}

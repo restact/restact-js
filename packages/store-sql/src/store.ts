@@ -47,6 +47,8 @@ const bytes = (v: unknown): Uint8Array => {
   }
   throw new TypeError("@restact/store-sql: a stored value is not bytes");
 };
+// What `key` refuses, as a test for one segment.
+const UNSTORABLE = /[\0\p{Surrogate}]/u;
 const json = (v: unknown): unknown => JSON.parse(v as string);
 const optJson = (v: unknown): string | null => (v === undefined ? null : JSON.stringify(v));
 const owner = (v: unknown): string | null => (v == null ? null : (v as string));
@@ -292,6 +294,35 @@ export function sqlStore(
             [ns, ...(verb === undefined ? [] : [verb]), ...pos, pageSize + 1],
           ),
           (rows) => page(rows, header, (r) => JSON.stringify([r.name, r.pattern])),
+        ),
+      );
+    },
+    // One statement: walk the path's segments, keeping a prefix only while a stored pattern equals it or lies in
+    // [prefix/, prefix0) (every pattern below it), then read the patterns that equal a kept prefix.
+    candidates: (path, name) => {
+      if (typeof path !== "string")
+        throw new TypeError("@restact/store-sql: path must be a string");
+      if (name !== undefined) key(name, "name");
+      // A segment a key cannot hold matches only a {id} pattern, so it is replaced and never bound.
+      const segs = path === "" ? [] : path.split("/").map((s) => (UNSTORABLE.test(s) ? "{id}" : s));
+      const nm = name === undefined ? "" : "x.name = ? AND ";
+      const np = "CASE WHEN w.d = 0 THEN c.s ELSE w.p || '/' || c.s END";
+      const seen = (cond: string) =>
+        `EXISTS (SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND ${nm}${cond})`;
+      const each = [ns, ...(name === undefined ? [] : [name])];
+      return ready(() =>
+        then(
+          all(
+            `WITH RECURSIVE seg(i, s) AS (${dialect.segments}), ` +
+              `w(d, p) AS (SELECT 0, ${dialect.empty} UNION SELECT w.d + 1, ${np} FROM w ` +
+              `JOIN (SELECT i, s FROM seg UNION SELECT i, '{id}' FROM seg) c ON c.i = w.d ` +
+              `WHERE ${seen(`x.pattern = ${np}`)} OR ` +
+              `${seen(`x.pattern >= ${np} || '/' AND x.pattern < ${np} || '0'`)}) ` +
+              "SELECT x.pattern, x.name, x.declarations, x.owner, x.policy, x.version " +
+              `FROM (SELECT DISTINCT p FROM w) u ${dialect.pin} ${verbs} x ON x.ns = ? AND ${nm}x.pattern = u.p`,
+            [JSON.stringify(segs), ...each, ...each, ...each],
+          ),
+          (rows) => rows.map(header),
         ),
       );
     },

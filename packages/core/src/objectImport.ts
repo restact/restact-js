@@ -528,8 +528,8 @@ export function objectImport(
           // Grouped once: bestHead over every header per name would cost names times headers.
           const byName = new Map<string, VerbHeader[]>();
           for (const h of all) {
-            // A malformed entry from a store is not a definition.
-            if (typeof h?.name !== "string" || typeof h.pattern !== "string") continue;
+            // A malformed entry may hide the definition that wins, so the shape is the lost-store answer.
+            if (typeof h?.name !== "string" || typeof h.pattern !== "string") throw lost();
             const g = byName.get(h.name);
             if (g) g.push(h);
             else byName.set(h.name, [h]);

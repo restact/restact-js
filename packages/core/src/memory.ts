@@ -2,24 +2,17 @@ import type {
   Access,
   ArtifactStore,
   ObjectStore,
-  Page,
   Stored,
   VerbHeader,
   VerbRecord,
   VerbStore,
 } from "./types.ts";
 
-// The in-memory verb store answers every read with a value.
-type MemoryVerbs = Omit<VerbStore, "list" | "candidates"> & {
-  list(verb?: string): Page<VerbHeader>;
-  candidates(path: string, name?: string): VerbHeader[];
-};
-
 // Every call checks and writes in one synchronous step on one thread, so the conditional write is
 // atomic without a lock. Values are cloned on the way in and out so a caller cannot edit a stored one.
 export function memoryStore(): {
   objects: ObjectStore;
-  verbs: MemoryVerbs;
+  verbs: VerbStore;
   artifacts: ArtifactStore;
 } {
   let counter = 0;
@@ -105,7 +98,7 @@ export function memoryStore(): {
       parent.kids.delete(s);
     }
   };
-  const verbs: MemoryVerbs = {
+  const verbs: VerbStore = {
     sync: true,
     atomicConditional: true,
     list: (verb) => ({

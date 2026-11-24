@@ -177,12 +177,9 @@ export async function resolve(
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
     const heads = await ctx.verbs.candidates(pattern, name);
     if (!Array.isArray(heads)) return unavailable();
-    // bestHead takes only what matches this name and path, so a wrong, repeated or malformed entry cannot win.
-    best = bestHead(
-      heads.filter((h) => typeof h?.pattern === "string" && h.name === name),
-      pattern,
-      name,
-    );
+    // bestHead ignores other names and repeats. A malformed entry throws here and ends as 503: dropping it could let
+    // a less specific definition run in place of the one the store lost.
+    best = bestHead(heads, pattern, name);
   } catch {
     return unavailable();
   }

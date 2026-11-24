@@ -551,7 +551,6 @@ export async function serveInvoke(
   if ((req.method !== "GET" && req.method !== "HEAD") || res.headers.has("cache-control"))
     return res;
   const out = new Response(res.body, res);
-  if (verbOwn.has(res)) verbOwn.add(out);
   out.headers.set("cache-control", "private");
   out.headers.set("vary", ctx.vary);
   return out;

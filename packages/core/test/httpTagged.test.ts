@@ -56,7 +56,45 @@ describe("an HTTP verb's own problem+json answer passes through untouched (ADR 0
   });
 });
 
+// A stored function verb whose stub answers `status` typed problem+json with `body`, and writes nothing.
+async function fnRig(status: number, body: string) {
+  const runner = Object.assign(
+    stubRunner(async (c) => {
+      const i = c.opts.imports as Imp;
+      i.response.setContentType(PROBLEM);
+      i.response.setStatus(status);
+      return outOk(body);
+    }),
+    { asyncImports: true, preempts: true, httpFrames: true },
+  );
+  const r = rig({ runner, httpVerbs: {} });
+  await putRaw(r, "a/b:h", { declarations: { kind: "function", httpVerb: HTTP } });
+  return r;
+}
+
+describe("an HTTP function verb's own problem+json answer passes through untouched", () => {
+  it("GET: a 404 with a non-JSON body reaches the caller byte for byte", async () => {
+    const r = await fnRig(404, "not json");
+    const { res } = await run(r, "a/b:h", "alice", "GET");
+    assert.equal(res.status, 404);
+    assert.equal(await res.text(), "not json");
+  });
+
+  it("HEAD: a 404 keeps its status and content type", async () => {
+    const r = await fnRig(404, "not json");
+    const res = await r.call("HEAD", "/a/b:h", { as: "alice" });
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get("content-type"), PROBLEM);
+  });
+});
+
 describe("a problem the core builds still names the verb", () => {
+  it("a 412 the core builds for an HTTP function verb carries restact_verb", async () => {
+    const r = await fnRig(200, "{}");
+    const res = await r.call("GET", "/a/b:h", { as: "alice", headers: { "if-match": '"x"' } });
+    await verbProblem(res, 412, "precondition-failed", ":h");
+  });
+
   it("an HTTP verb refused to a caller without execute is 403 forbidden with restact_verb", async () => {
     const r = objectRig({ http: true });
     r.use(() => "never");
@@ -72,8 +110,7 @@ describe("a problem the core builds still names the verb", () => {
     r.use(() => fail("timeout", "t", true));
     await putRaw(r, "a/b:h", { declarations: { kind: "action", httpVerb: HTTP } });
     const { res: out } = await run(r, "a/b:h");
-    assert.ok(out.status >= 400);
-    assert.equal(((await out.json()) as { restact_verb?: string }).restact_verb, ":h");
+    await verbProblem(out, 504, "timeout", ":h");
   });
 
   it("a function verb refused to a caller without execute carries restact_verb", async () => {

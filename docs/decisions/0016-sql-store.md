@@ -1,7 +1,7 @@
 # 0016. SQL store
 
-Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17). Amended
-2026-11-21, for #196: section 6's artifact size reason.
+Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17). Amended 2026-11-21,
+for #196: section 6's artifact size reason. Amended 2026-11-24, for #242: section 3's `extra` fields.
 
 ## Context
 
@@ -129,7 +129,7 @@ d1Store(db, opts?); d1Schema(opts?);
   escapes U+0000 and lone surrogates, so the text holds any value the core accepts and reads back unchanged.
 - Not `JSONB`: Postgres refuses `\u0000` inside a `JSONB` string and does not keep the order of object keys, so values
   would round-trip differently on one backend.
-- `extra` holds every `VerbRecord` field that no column holds: `artifactSha256` and `runnerPin` today, and any field
+- `extra` holds every `VerbRecord` field that no column holds: `artifactHashes` today, and any field
   #27 adds (`componentSha256` in draft ADR 0015) with no schema change. It never holds a column's field, so nothing
   read from it replaces a record's owner, policy or version. It holds JSON values only.
 - `code` is `BLOB` on SQLite and D1 and `BYTEA` on Postgres.
@@ -421,7 +421,7 @@ Revisit when:
 
 - #27's record fixes the artifact key format: the prune helper, and a cache in front of the `ArtifactStore`, since a
   SQL store moves the whole artifact over the connection on every read.
-- The core reads `query` (#111), or the store interface changes for #41 or #134.
+- The core gains a store `query` method, or the store interface changes for #41 or #134.
 - A backend or capability planned below lands.
 
 ## Extension path
@@ -472,7 +472,7 @@ Each has an issue, and each fits the seam without changing it. The package READM
 
 ### Waiting on other work
 
-- `query` on the SQL store: added when the core reads it (#111).
+- `query` on the SQL store: added with the store interface method, when the core serves the Objects query.
 - An R2 or KV `ArtifactStore`, a cache in front of the `ArtifactStore`, and the artifact prune helper: #27 decides.
 - Storing the ETag (#41) and fewer reads per write (#134): each changes the store interface.
 - Publishing to npm: blocked on stackumi/restactd#476.

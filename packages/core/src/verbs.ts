@@ -1,8 +1,8 @@
+import type { Flight } from "./artifact.ts";
 import { composeWithheld, isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
   MAX_SOURCE,
-  MAX_WALL_MS,
   outputHeaders,
   resolve,
   serveInvoke,
@@ -38,22 +38,24 @@ import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { TOKEN } from "./settle.ts";
 import type {
+  ArtifactHash,
   ArtifactStore,
   Json,
   ObjectPolicy,
   Principal,
-  Runner,
   VerbHeader,
   VerbLog,
   VerbRecord,
+  VerbRunner,
   VerbStore,
-  WasmVerbs,
+  WasmVerbDriver,
 } from "./types.ts";
 import { allHeaders } from "./verbList.ts";
 import {
   HEAP,
   MAX_FUEL,
   MAX_MEMORY,
+  MAX_WALL_MS,
   type Rec,
   replaced,
   WASM,
@@ -66,9 +68,10 @@ export type VerbsCtx = ObjectsCtx & {
   // The feature tokens the core advertises; a deployed verb may require only these.
   features: readonly string[];
   base: string;
-  runner: Runner;
+  runner: VerbRunner;
   // Present when components can be deployed: a driver and an artifact store.
-  wasm?: { driver: WasmVerbs; artifacts: ArtifactStore };
+  // `builds` holds the compiles in flight, one per component and pin (ADR 0015 section 6).
+  wasm?: { driver: WasmVerbDriver; artifacts: ArtifactStore; builds: Map<string, Flight> };
   // Present when `verb-http-handler` is advertised: the request-header ceiling (ADR 0011 section 2).
   http?: HttpConfig;
   log?: VerbLog;
@@ -382,8 +385,7 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
 type Component = {
   http?: string; // the first request/response import, as declared; set only when the declaration is unknown
   imports: string[];
-  artifactSha256: string;
-  runnerPin: string;
+  artifactHash: ArtifactHash;
   put: () => Promise<void>;
 };
 const PLUGIN = "rest-act:plugin/";
@@ -430,7 +432,7 @@ async function validated(
   declared: boolean | undefined,
 ): Promise<Response | Component> {
   const wasm = ctx.wasm as NonNullable<VerbsCtx["wasm"]>;
-  let out: Awaited<ReturnType<WasmVerbs["compile"]>>;
+  let out: Awaited<ReturnType<WasmVerbDriver["compile"]>>;
   try {
     out = await wasm.driver.compile(code, { recompile: false });
   } catch {
@@ -487,13 +489,14 @@ async function validated(
       );
   }
   const { artifactSha256, artifact } = out.value;
+  // Fail closed on a driver answer of the wrong shape: nothing is read from the store or written.
+  if (typeof artifactSha256 !== "string") return problem(500, "internal");
   const pin = wasm.driver.pin;
   const key = `${await sha256Hex(code)}-${pin}`;
   return {
     ...(declared === undefined && http !== undefined ? { http } : {}),
     imports: [...imports].sort(),
-    artifactSha256,
-    runnerPin: pin,
+    artifactHash: { pin, sha256: artifactSha256 },
     put: async () => void (await wasm.artifacts.put(key, artifact)),
   };
 }
@@ -708,7 +711,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       ...(policy ? { policy } : {}),
       lang,
       code,
-      ...(built ? { artifactSha256: built.artifactSha256, runnerPin: built.runnerPin } : {}),
+      ...(built ? { artifactHashes: [built.artifactHash] } : {}),
     };
     return {
       write: rec,
@@ -808,9 +811,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
             "unsupported-feature",
           );
       }
-      const wasmOver: Partial<Rec> = built
-        ? { artifactSha256: built.artifactSha256, runnerPin: built.runnerPin }
-        : {};
+      const wasmOver: Partial<Rec> = built ? { artifactHashes: [built.artifactHash] } : {};
       const rec: Rec = cur
         ? replaced(cur, {
             lang,

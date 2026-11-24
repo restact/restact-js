@@ -106,7 +106,10 @@ function validPrincipal(p: unknown): Principal | undefined {
   if (!(claims instanceof Map)) return undefined;
   const copy = new Map<string, string>();
   for (const [k, v] of claims) {
-    if (typeof k !== "string" || typeof v !== "string") return undefined;
+    if (typeof k !== "string") return undefined;
+    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy.
+    if (k === "act") continue;
+    if (typeof v !== "string") return undefined;
     copy.set(k, v);
   }
   return Object.freeze({
@@ -281,7 +284,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.
     ...(opts.runner.wasmVerbs && opts.artifacts
-      ? { wasm: { driver: opts.runner.wasmVerbs, artifacts: opts.artifacts } }
+      ? {
+          wasm: {
+            driver: opts.runner.wasmVerbs,
+            artifacts: opts.artifacts,
+            builds: new Map(),
+          },
+        }
       : {}),
     ...(http ? { http } : {}),
     ...(opts.log ? { log: opts.log } : {}),

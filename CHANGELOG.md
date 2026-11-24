@@ -12,3 +12,16 @@ The five packages share one version. The rule for what a bump means while the ve
 - `@restact/core` is the core profile as a function from a Fetch `Request` to a `Response`, with the MCP facet.
 - `@restact/hono` and `@restact/express` mount a core in a Hono or Express app.
 - `@restact/store-sql` keeps objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1.
+
+### Changed
+
+- `@restact/core` names its structural driver types `VerbRunner` and `WasmVerbDriver`, so they no longer share names with the `Runner` and `WasmVerbs` of `@restact/runner` ([#51](https://github.com/stackumi/restact-js/issues/51)).
+- `VerbRecord.artifactHashes` in `@restact/core` replaces `artifactSha256` and `runnerPin`. It lists one trusted hash per runner pin, four at most, so replicas on different pins share one store and an invocation no longer rewrites the record to move it between pins. Concurrent builds of one component for one pin in a core run once. The verb store contract checks that `artifactHashes` round-trips in order and that `list` headers omit it. A record without the field lists no pin: its verb builds on the first call, and answers 500 on a read-only VerbStore until a writable core on that pin runs or deploys it. See [ADR 0015](docs/decisions/0015-wasm-verbs.md) ([#242](https://github.com/stackumi/restact-js/issues/242)).
+
+### Removed
+
+- `ObjectStore.query` and the `Query` and `QueryPage` types are removed from `@restact/core`; nothing called them ([#111](https://github.com/stackumi/restact-js/issues/111)).
+
+### Fixed
+
+- `@restact/core` no longer exposes the `act` claim on a principal: a token with `act` authenticates as its subject, a `claims` mapping that reads `act` throws at construction, and `claim:act=<v>` in a policy is accepted and matches nobody ([#246](https://github.com/stackumi/restact-js/issues/246)).

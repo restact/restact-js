@@ -700,7 +700,7 @@ describe("verb-path refusal order and record keeping", () => {
     assert.equal(await r.inner.getObject("/modules"), undefined);
   });
 
-  it("a policy write keeps the artifact; a code write drops it", async () => {
+  it("a policy write keeps the artifact hashes; a code write drops them", async () => {
     const r = await deployed();
     const put = async (over: Record<string, unknown>) => {
       const rec = (await stored(r))[0];
@@ -708,12 +708,14 @@ describe("verb-path refusal order and record keeping", () => {
       const { version, ...rest } = rec;
       assert.ok(await r.innerVerbs.put?.({ ...rest, ...over }, version));
     };
-    await put({ artifactSha256: "ab".repeat(32), runnerPin: "pin" });
+    const hashes = [
+      { pin: "pin", sha256: "ab".repeat(32) },
+      { pin: "pin-2", sha256: "cd".repeat(32) },
+    ];
+    await put({ artifactHashes: hashes });
     assert.ok(ok(await putPolicy(r, VERB, { execute: "owner" })));
-    assert.equal((await stored(r))[0]?.artifactSha256, "ab".repeat(32));
-    assert.equal((await stored(r))[0]?.runnerPin, "pin");
+    assert.deepEqual((await stored(r))[0]?.artifactHashes, hashes);
     assert.ok(ok(await putCode(r, VERB, { as: "alice", src: SRC2 })));
-    assert.equal((await stored(r))[0]?.artifactSha256, undefined);
-    assert.equal((await stored(r))[0]?.runnerPin, undefined);
+    assert.equal((await stored(r))[0]?.artifactHashes, undefined);
   });
 });

@@ -4,13 +4,16 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
-import type { Runner } from "../src/index.ts";
+import type { VerbRunner } from "../src/index.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
 import { put, verbProblem } from "./invoke.helpers.ts";
 
 type Sink = (e: { line: string }) => void;
-type Driver = { name: string; make: (onLog: Sink) => Promise<Runner & { close(): Promise<void> }> };
+type Driver = {
+  name: string;
+  make: (onLog: Sink) => Promise<VerbRunner & { close(): Promise<void> }>;
+};
 const drivers: Driver[] = [
   { name: "in process", make: (onLog) => makeRunner({ onLog }) as never },
   { name: "pool", make: (onLog) => makePool({ onLog }) as never },

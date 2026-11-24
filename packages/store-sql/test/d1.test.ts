@@ -12,7 +12,19 @@ import {
 import { Miniflare } from "miniflare";
 import type { D1Like } from "../src/d1.ts";
 import { schema, sqliteDialect } from "../src/index.ts";
-import { enc, MSG, obj, same, verb } from "./helpers.ts";
+import {
+  CATALOG,
+  candidatesOf,
+  enc,
+  expectedFor,
+  idsOf,
+  MSG,
+  obj,
+  PATHS,
+  same,
+  seed,
+  verb,
+} from "./helpers.ts";
 
 const mf = new Miniflare({
   modules: true,
@@ -215,9 +227,12 @@ describe("refusals throw at the call and send nothing", () => {
       spy(await dbP, () => sent++),
       prefix,
     );
+    // Taken before the ops, so a store without candidates fails here and not as a refusal.
+    const cand = candidatesOf(verbs);
     const refused: [string, () => unknown][] = [];
     for (const b of BAD) {
       refused.push(
+        [`verbs.candidates name`, () => cand("a/b", b)],
         [`getObject`, () => objects.getObject(`/${b}`)],
         [`getAccess`, () => objects.getAccess(`/${b}`)],
         [`putObject path`, () => objects.putObject(`/${b}`, obj(), null)],
@@ -254,6 +269,88 @@ describe("refusals throw at the call and send nothing", () => {
     }
     for (const [what, f] of refused) assert.throws(f, TypeError, what);
     assert.equal(sent, 0, "no statement reaches D1");
+  });
+});
+
+describe("verbs.candidates over D1", () => {
+  it("returns exactly the matching headers, named and unnamed, for every path", async () => {
+    const { verbs } = await make();
+    await seed(verbs, CATALOG);
+    const cand = candidatesOf(verbs);
+    for (const path of PATHS) {
+      for (const name of [undefined, "get", "put", "none"]) {
+        assert.deepEqual(
+          idsOf(await cand(path, name)),
+          expectedFor(CATALOG, path, name),
+          `${JSON.stringify(path)} ${String(name)}`,
+        );
+      }
+    }
+  });
+
+  it("sends one query per call, including for a 512-segment path (the binding allows 100 parameters)", async () => {
+    const seen: string[] = [];
+    const { verbs, prefix } = await make({}, (db) =>
+      spy(db, (sql, rows) => {
+        if (rows !== undefined) seen.push(sql);
+      }),
+    );
+    await seed(verbs, CATALOG);
+    const cand = candidatesOf(verbs);
+    const long = ["a", ...Array.from({ length: 511 }, (_, i) => `s${i}`)].join("/");
+    for (const [path, name] of [
+      ["a/b/c", "get"],
+      ["a/b/c", undefined],
+      [long, "get"],
+      [long, undefined],
+    ] as const) {
+      seen.length = 0;
+      const got = await cand(path, name);
+      assert.equal(seen.length, 1, `one query: ${seen.join(" | ")}`);
+      assert.ok(seen[0]?.includes(`${prefix}verbs`), "it reads the verbs table");
+      assert.deepEqual(idsOf(got), expectedFor(CATALOG, path, name));
+    }
+  });
+
+  for (const bad of ["b\u0000c", "b\ud800c", "\udc00"]) {
+    it(`a path segment ${JSON.stringify(bad)} matches {id} and a literal never`, async () => {
+      const { verbs } = await make();
+      await seed(verbs, [
+        ["a/{id}", "n"],
+        ["a/b", "n"],
+      ]);
+      assert.deepEqual(idsOf(await candidatesOf(verbs)(`a/${bad}`, "n")), ["n@a/{id}"]);
+    });
+  }
+
+  it("keeps two namespaces on one prefix apart", async () => {
+    const prefix = freshPrefix();
+    await install(prefix);
+    const db = await dbP;
+    const one = await storeOn(db, prefix, { namespace: "one" });
+    const two = await storeOn(db, prefix, { namespace: "two" });
+    await seed(one.verbs, [["a/b", "n"]]);
+    await seed(two.verbs, [
+      ["a/{id}", "n"],
+      ["a", "m"],
+    ]);
+    assert.deepEqual(idsOf(await candidatesOf(one.verbs)("a/b")), ["n@a/b"]);
+    assert.deepEqual(idsOf(await candidatesOf(two.verbs)("a/b")), ["m@a", "n@a/{id}"]);
+  });
+
+  it("the schema creates the index on ns, pattern, name, and running it twice keeps one", async () => {
+    const prefix = freshPrefix();
+    await install(prefix);
+    await install(prefix);
+    const db = await dbP;
+    const { results } = await db
+      .prepare(`SELECT name FROM pragma_index_info('${prefix}verbs_pattern') ORDER BY seqno`)
+      .bind()
+      .all();
+    assert.deepEqual(
+      results.map((r: Record<string, unknown>) => r.name),
+      ["ns", "pattern", "name"],
+    );
   });
 });
 

@@ -1,4 +1,6 @@
+import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import type { VerbHeader, VerbStore } from "@restact/core";
 import { type Driver, schema, sqliteDialect } from "../src/index.ts";
 
 export type Call = { sql: string; params: readonly unknown[] };
@@ -123,3 +125,96 @@ export function faulty(
 // Byte equality that prints nothing large on failure.
 export const same = (a: Uint8Array | undefined, b: Uint8Array) =>
   a !== undefined && Buffer.from(a).equals(Buffer.from(b));
+
+// The route lookup (ADR 0019, #241). A store without it fails with this message, not a TypeError from a call site.
+export type Candidates = (path: string, name?: string) => VerbHeader[] | Promise<VerbHeader[]>;
+export function candidatesOf(verbs: VerbStore): Candidates {
+  const c = (verbs as unknown as { candidates?: unknown }).candidates;
+  if (typeof c !== "function")
+    assert.fail("verbs.candidates is not a function: the route lookup is missing");
+  return (path, name) => (c as Candidates).call(verbs, path, name);
+}
+
+// The text a key cannot hold. A path segment made of it can equal no stored literal, so only {id} matches it.
+const UNKEYABLE = /[\0\p{Surrogate}]/u;
+
+// The oracle: pattern depth <= path depth, each segment equal byte for byte or exactly {id}; the root pattern
+// matches every path.
+export function matches(pattern: string, path: string): boolean {
+  if (pattern === "") return true;
+  const ps = pattern.split("/");
+  const xs = path === "" ? [] : path.split("/");
+  return (
+    ps.length <= xs.length &&
+    ps.every((p, i) => p === "{id}" || (!UNKEYABLE.test(xs[i] as string) && p === xs[i]))
+  );
+}
+
+export type Catalog = [pattern: string, name: string][];
+const id = (pattern: string, name: string) => `${name}@${pattern}`;
+export const idsOf = (hs: VerbHeader[]) => hs.map((x) => id(x.pattern, x.name)).sort();
+export const expectedFor = (cat: Catalog, path: string, name?: string) =>
+  cat
+    .filter(([p, n]) => (name === undefined || n === name) && matches(p, path))
+    .map(([p, n]) => id(p, n))
+    .sort();
+
+export async function seed(verbs: VerbStore, cat: Catalog) {
+  for (const [pattern, name] of cat) {
+    const v = await verbs.put?.(verb({ pattern, name }), null);
+    assert.equal(typeof v, "string", `seeded ${name}@${pattern}`);
+  }
+}
+
+// Rows written straight to the table, for the sizes a put per row would make slow. Not through the store, so the
+// store's own code is not what builds the catalog under test.
+export function bulk(db: DatabaseSync, rows: Catalog, o: { prefix?: string; ns?: string } = {}) {
+  const ins = db.prepare(
+    `INSERT INTO ${o.prefix ?? "restact_"}verbs (ns, name, pattern, owner, policy, declarations, lang, code, ` +
+      "extra, version, created_at, updated_at) VALUES (?, ?, ?, 'alice', NULL, '{\"kind\":\"action\"}', " +
+      "'javascript', ?, '{}', 'v', 0, 0)",
+  );
+  db.exec("BEGIN");
+  for (const [pattern, name] of rows) ins.run(o.ns ?? "", name, pattern, new Uint8Array(1));
+  db.exec("COMMIT");
+}
+
+// Definitions that match no path the tests ask about.
+export const filler = (n: number, name: string, tag = "z"): Catalog =>
+  Array.from({ length: n }, (_, i) => [`${tag}/${i}/${i % 7}`, name]);
+
+// One catalog every backend answers the same way. a/b-x and a/b0 sort on either side of "a/b/" in byte order.
+export const CATALOG: Catalog = [
+  ["", "get"],
+  ["a", "get"],
+  ["a/b", "get"],
+  ["a/b/c", "get"],
+  ["a/{id}", "get"],
+  ["a/{id}/c", "get"],
+  ["a/b/{id}", "get"],
+  ["a/b-x", "get"],
+  ["a/b0", "get"],
+  ["x/y", "get"],
+  ["{id}", "get"],
+  ["{id}/b", "get"],
+  ["a/b", "put"],
+  ["a/{id}", "put"],
+  ["q", "put"],
+  ["", "root"],
+];
+export const PATHS = [
+  "",
+  "a",
+  "a/b",
+  "a/b/c",
+  "a/b/c/d/e",
+  "a/{id}",
+  "a/q/c",
+  "x/y",
+  "x",
+  "{id}",
+  "z/z/z",
+  "a/b0",
+  "a/b-x",
+  "q",
+];

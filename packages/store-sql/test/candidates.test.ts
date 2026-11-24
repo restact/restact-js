@@ -1,4 +1,4 @@
-// verbs.candidates over SQLite (ADR 0019, #241): the headers that can match a path, in one statement, whatever
+// verbs.candidates over SQLite (ADR 0021, #241): the headers that can match a path, in one statement, whatever
 // else the table holds. The oracle is `matches` in helpers.ts, written from the contract and not from the store.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -210,7 +210,7 @@ for (const kind of ["sync", "async"] as const) {
       assert.deepEqual(idsOf(await cand("a/100%", "n")), ["n@a/100%"]);
     });
 
-    it("a 512-segment path against a shallow catalog is answered correctly and quickly", async () => {
+    it("a 512-segment path against a shallow catalog is answered correctly", async () => {
       const verbs = make();
       const cat: Catalog = [
         ["", "n"],
@@ -227,6 +227,7 @@ for (const kind of ["sync", "async"] as const) {
       const got = await candidatesOf(verbs)(path, "n");
       const ms = performance.now() - t;
       assert.deepEqual(idsOf(got), expectedFor(cat, path, "n"));
+      // A coarse guard; the bound that matters is the scaling test in candidatesBound.test.ts.
       assert.ok(ms < 2000, `took ${ms.toFixed(0)} ms`);
     });
 

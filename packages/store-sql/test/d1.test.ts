@@ -15,6 +15,7 @@ import { schema, sqliteDialect } from "../src/index.ts";
 import {
   CATALOG,
   candidatesOf,
+  depthCase,
   enc,
   expectedFor,
   idsOf,
@@ -351,6 +352,51 @@ describe("verbs.candidates over D1", () => {
       results.map((r: Record<string, unknown>) => r.name),
       ["ns", "pattern", "name"],
     );
+  });
+});
+
+describe("verbs.candidates over D1 past the eight-segment walk", () => {
+  it("every path and name is exact for patterns at depths 7, 8, 9, 12 and 300", async () => {
+    const { cat, paths } = depthCase();
+    const { verbs } = await make();
+    await seed(verbs, cat);
+    const cand = candidatesOf(verbs);
+    for (const path of paths) {
+      for (const name of ["n", "m", undefined]) {
+        assert.deepEqual(
+          idsOf(await cand(path, name)),
+          expectedFor(cat, path, name),
+          `${path.split("/").length} segments, ${String(name)}`,
+        );
+      }
+    }
+  });
+
+  it("a nine-segment path answers in one statement, with the schema run twice in a row", async () => {
+    const prefix = freshPrefix();
+    // A migration rerun must succeed, index included.
+    await install(prefix);
+    await install(prefix);
+    const seen: string[] = [];
+    const { verbs } = await storeOn(
+      spy(await dbP, (sql, rows) => {
+        if (rows !== undefined) seen.push(sql);
+      }),
+      prefix,
+    );
+    const cat = [
+      ["s0/s1/s2/s3/s4/s5/s6/s7/s8", "n"],
+      ["s0/s1/s2/s3/s4/s5/s6/s7/{id}", "n"],
+      ["s0/s1/s2/s3/s4/s5/s6/s7/zz", "n"],
+      ["s0/s1/s2/s3/s4/s5/s6/s7", "n"],
+    ] as [string, string][];
+    await seed(verbs, cat);
+    const cand = candidatesOf(verbs);
+    const path = "s0/s1/s2/s3/s4/s5/s6/s7/s8/s9";
+    await cand(path, "n");
+    seen.length = 0;
+    assert.deepEqual(idsOf(await cand(path, "n")), expectedFor(cat, path, "n"));
+    assert.equal(seen.length, 1, `one query: ${seen.join(" | ")}`);
   });
 });
 

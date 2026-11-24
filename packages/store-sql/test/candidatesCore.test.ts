@@ -1,4 +1,4 @@
-// A real core over sqlStore with a counting driver (ADR 0019, #241): what an invocation reads from the verbs table
+// A real core over sqlStore with a counting driver (ADR 0021, #241): what an invocation reads from the verbs table
 // depends on the definitions that can match its path, not on how many share the verb name. The runner is a stub, so
 // the output shows which definition ran; it advertises composition, so a verb can call another.
 import assert from "node:assert/strict";
@@ -179,7 +179,7 @@ describe("authority is checked on the winner only", () => {
         ["sec"],
       );
       const r = await t.post("a/b/c:sec");
-      assert.ok(r.status === 403 || r.status === 404, `refused, got ${r.status} ${r.text}`);
+      assert.equal(r.status, 403, `refused, got ${r.status} ${r.text}`);
       assert.doesNotMatch(r.text, /SHALLOW|WILD|SECRET/);
     }
   });

@@ -126,7 +126,7 @@ export function faulty(
 export const same = (a: Uint8Array | undefined, b: Uint8Array) =>
   a !== undefined && Buffer.from(a).equals(Buffer.from(b));
 
-// The route lookup (ADR 0019, #241). A store without it fails with this message, not a TypeError from a call site.
+// The route lookup (ADR 0021, #241). A store without it fails with this message, not a TypeError from a call site.
 export type Candidates = (path: string, name?: string) => VerbHeader[] | Promise<VerbHeader[]>;
 export function candidatesOf(verbs: VerbStore): Candidates {
   const c = (verbs as unknown as { candidates?: unknown }).candidates;
@@ -218,3 +218,86 @@ export const PATHS = [
   "a/b-x",
   "q",
 ];
+
+// ---- Lookup cost bound (#241, review round) ----
+
+// A deterministic generator, so a failing catalog can be rebuilt.
+export function prng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export const MAX_PATTERN_BYTES = 1024;
+
+// n distinct patterns of nearly 1,024 bytes that mix a and {id}. About one in twenty holds a b past the eighth
+// segment, so it matches no path of a's and the answer is not simply every row.
+export function mixedCatalog(n: number, name = "n", seed = 7): Catalog {
+  const rnd = prng(seed);
+  const seen = new Set<string>();
+  while (seen.size < n) {
+    const stray = rnd() < 0.05 ? 9 + Math.floor(rnd() * 200) : -1;
+    const segs: string[] = [];
+    let bytes = 0;
+    for (;;) {
+      const s = segs.length === stray ? "b" : rnd() < 0.1 ? "{id}" : "a";
+      const next = bytes + Buffer.byteLength(s) + (segs.length === 0 ? 0 : 1);
+      if (next > MAX_PATTERN_BYTES) break;
+      segs.push(s);
+      bytes = next;
+    }
+    seen.add(segs.join("/"));
+  }
+  return [...seen].map((p) => [p, name]);
+}
+
+// n patterns of 511 segments (1,024 bytes), each with one {id} at a different position and a everywhere else.
+export function singleIdCatalog(n: number, name = "n"): Catalog {
+  return Array.from({ length: n }, (_, i) => {
+    const segs = Array.from({ length: 511 }, () => "a");
+    segs[i] = "{id}";
+    return [segs.join("/"), name];
+  });
+}
+
+export const aPath = (n: number) => Array.from({ length: n }, () => "a").join("/");
+
+// Patterns at depths either side of the eight-segment walk, and paths of every length around each. Each depth has a
+// literal, one ending in {id}, one with {id} in the middle, one that shares all but its last segment with the
+// literal, one that is one deeper, and one that shares the first eight segments and then leaves the path.
+export function depthCase(): { cat: Catalog; paths: string[] } {
+  const seg = (i: number) => `s${i}`;
+  const lit = (d: number) => Array.from({ length: d }, (_, i) => seg(i));
+  const cat: Catalog = [];
+  for (const d of [7, 8, 9, 12, 300]) {
+    const base = lit(d);
+    cat.push([base.join("/"), "n"]);
+    cat.push([[...base.slice(0, d - 1), "{id}"].join("/"), "n"]);
+    cat.push([[...base.slice(0, 3), "{id}", ...base.slice(4)].join("/"), "n"]);
+    cat.push([[...base.slice(0, d - 1), "zz"].join("/"), "n"]);
+    cat.push([[...base, "tail"].join("/"), "n"]);
+    if (d > 8) cat.push([[...base.slice(0, 8), "other", ...base.slice(9)].join("/"), "n"]);
+    cat.push([base.join("/"), "m"]);
+  }
+  const paths = [6, 7, 8, 9, 10, 12, 13, 299, 300, 301, 302].map((n) => lit(n).join("/"));
+  return { cat, paths };
+}
+
+// One row written with a chosen declarations column, for the rows the lookup must not parse.
+export function rawRow(
+  db: DatabaseSync,
+  pattern: string,
+  name: string,
+  declarations: string,
+  o: { prefix?: string } = {},
+) {
+  db.prepare(
+    `INSERT INTO ${o.prefix ?? "restact_"}verbs (ns, name, pattern, owner, policy, declarations, lang, code, ` +
+      "extra, version, created_at, updated_at) VALUES ('', ?, ?, 'alice', NULL, ?, 'javascript', ?, '{}', 'v', 0, 0)",
+  ).run(name, pattern, declarations, new Uint8Array(1));
+}

@@ -54,6 +54,10 @@ async function pair() {
   const version = async () => (await x.record(PATTERN, NAME))?.version;
   return { ...x, a, b, hashes, version };
 }
+// Lets work queued by callers already awaiting run, without a timer (a test may have mocked them).
+async function flush(n = 20) {
+  for (let i = 0; i < n; i++) await new Promise((f) => setImmediate(f));
+}
 const listing = [
   { pin: A, sha256: hashOf(1) },
   { pin: B, sha256: hashOf(2) },
@@ -232,8 +236,9 @@ describe("builds coalesce per core (single flight)", () => {
       await g.p;
       return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
     };
+    const g0 = x.store.gets.length;
     const calls = eight(x.b);
-    await settle();
+    await until(() => x.store.gets.length === g0 + 8, "every caller's store read");
     g.open();
     for (const res of await Promise.all(calls)) await ok(res);
     assert.equal(x.b.wasm.compiles.length, 1);
@@ -252,6 +257,7 @@ describe("builds coalesce per core (single flight)", () => {
       return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
     };
     const calls = eight(x.b);
+    await until(() => x.b.wasm.compiles.length === 1, "the first build"); // unlisted callers read no store
     await settle();
     g.open();
     for (const res of await Promise.all(calls)) await ok(res);
@@ -274,8 +280,9 @@ describe("builds coalesce per core (single flight)", () => {
       await g.p;
       return envelope({ artifactSha256: hashOf(99), artifact: art(99) });
     };
+    const g0 = x.store.gets.length;
     const calls = eight(x.b);
-    await settle();
+    await until(() => x.store.gets.length === g0 + 8, "every caller's store read");
     g.open();
     for (const res of await Promise.all(calls)) await assertProblem(res, 500, "internal");
     assert.equal(x.b.wasm.compiles.length, 1);
@@ -284,7 +291,7 @@ describe("builds coalesce per core (single flight)", () => {
     assert.equal(x.b.wasm.invokes.length, 0);
   });
 
-  it("each waiter checks the build against its own record: two routes, one component, each record gets its own entry", async () => {
+  it("two routes holding one component compile once, and each record lists the pin with the build's hash", async () => {
     const x = mixedRig();
     const a = x.core(A, 1);
     const b = x.core(B, 2);
@@ -298,6 +305,7 @@ describe("builds coalesce per core (single flight)", () => {
       return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
     };
     const calls = [send(b, "animals/dogs/fido:noise"), send(b, "animals/cats/tom:noise")];
+    await until(() => b.wasm.compiles.length === 1, "the first build"); // unlisted callers read no store
     await settle();
     g.open();
     for (const res of await Promise.all(calls)) await ok(res);
@@ -333,8 +341,9 @@ describe("builds coalesce per core (single flight)", () => {
         await g.p;
         return outcome();
       };
+      const g0 = x.store.gets.length;
       const calls = eight(x.b);
-      await settle();
+      await until(() => x.store.gets.length === g0 + 8, "every caller's store read");
       g.open();
       for (const res of await Promise.all(calls)) await assertProblem(res, status, code);
       assert.equal(x.b.wasm.compiles.length, 1, "one failing build served all eight");
@@ -408,12 +417,14 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
     const out = parentRuns(w, 100);
     const parent = rootCall(r, "p:v");
     await until(() => w.compiles.length === 1, "the child's build to start");
+    const gets = () => (r.artifacts?.calls ?? []).filter((c) => c === "get").length;
+    const g0 = gets();
     const early = rootCall(r, "c:v");
     await ok(await parent);
     assert.equal(out.caught?.code, "unavailable", "the child gave up at its own until");
     // The child's timeout did not drop the flight, so a later call joins it too.
     const late = rootCall(r, "c:v");
-    await settle();
+    await until(() => gets() >= g0 + 2, "both roots' artifact reads");
     g.open();
     await ok(await early);
     await ok(await late);
@@ -433,8 +444,16 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
         await new Promise((f) => setImmediate(f));
       assert.equal(w.compiles.length, 1, "the build started");
       for (let i = 0; i < 20; i++) await new Promise((f) => setImmediate(f)); // the wait timer is set
-      t.mock.timers.tick(30_000);
-      await assertProblem(await first, 503, "unavailable");
+      let done = false;
+      const result = first.then((res) => {
+        done = true;
+        return res;
+      });
+      t.mock.timers.tick(29_999);
+      await flush();
+      assert.equal(done, false, "still waiting one millisecond short of the bound");
+      t.mock.timers.tick(1);
+      await assertProblem(await result, 503, "unavailable");
     } finally {
       t.mock.timers.reset();
     }
@@ -486,5 +505,321 @@ describe("artifactOf", () => {
     assert.equal(compiled, 0);
     assert.equal(fetched, 0);
     assert.equal(ctx.wasm.builds.size, 0);
+  });
+});
+
+const CAT = "animals/cats/tom:noise";
+const COW = "animals/cows/bess:noise";
+// Rewrites a record's list as a store shared with another host could hold it, a wrong hash included.
+async function relist(x: ReturnType<typeof mixedRig>, route: string, artifactHashes: unknown) {
+  const i = route.lastIndexOf(":");
+  const rec = await x.record(route.slice(0, i), route.slice(i + 1));
+  if (!rec) throw new Error("no record");
+  const { version, ...rest } = rec;
+  assert.ok(await x.m.verbs.put?.({ ...rest, artifactHashes } as VerbRecord, version));
+}
+
+describe("one flight, many records: each is held to its own list", () => {
+  for (const leader of ["wrong", "right", "unlisted"] as const)
+    it(`a record listing another hash for the pin fails alone, with the ${leader} record leading`, async () => {
+      const x = mixedRig();
+      const a = x.core(A, 1);
+      const b = x.core(B, 2);
+      for (const route of [ROUTE, CAT, COW]) await deployed(a, route);
+      await relist(x, ROUTE, [{ pin: B, sha256: hashOf(99) }]);
+      await relist(x, CAT, [{ pin: B, sha256: hashOf(2) }]);
+      x.store.puts.length = 0;
+      x.sp.puts.length = 0;
+      const g = gate();
+      b.wasm.next = async () => {
+        await g.p;
+        return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
+      };
+      const lead = { wrong: ROUTE, right: CAT, unlisted: COW }[leader];
+      const calls = new Map<string, Promise<Response>>();
+      const answer = (route: string) =>
+        calls.get(route) ?? Promise.reject(new Error(`no call for ${route}`));
+      calls.set(lead, send(b, lead));
+      await until(() => b.wasm.compiles.length === 1, "the leader's build");
+      for (const route of [ROUTE, CAT, COW]) if (route !== lead) calls.set(route, send(b, route));
+      // Both listed records read the store; the unlisted one reads nothing, so it gets a short settle.
+      await until(() => x.store.gets.length === 2, "the listed callers' store reads");
+      await settle();
+      g.open();
+      await assertProblem(await answer(ROUTE), 500, "internal");
+      await ok(await answer(CAT));
+      await ok(await answer(COW));
+      assert.equal(b.wasm.compiles.length, 1);
+      assert.deepEqual(
+        b.wasm.invokes.map((i) => i.opts.expectedSha256),
+        [hashOf(2), hashOf(2)],
+      );
+      assert.equal(
+        x.store.puts.length,
+        leader === "wrong" ? 0 : 1,
+        "the artifact is put only when a record that agrees with the build leads",
+      );
+      assert.deepEqual((await x.record(PATTERN, NAME))?.artifactHashes, [
+        { pin: B, sha256: hashOf(99) },
+      ]);
+      assert.deepEqual((await x.record("animals/cats/tom", NAME))?.artifactHashes, [
+        { pin: B, sha256: hashOf(2) },
+      ]);
+      assert.deepEqual((await x.record("animals/cows/bess", NAME))?.artifactHashes, listing);
+      assert.equal(x.sp.puts.length, 1, "only the unlisted record is written");
+    });
+});
+
+// A ctx with only the members artifactOf reads, the cast standing in for a whole core. The hooks can be reassigned
+// mid-test; the artifact store is a map by default.
+function fake(pin = B) {
+  const s = { compiles: 0, artifactPuts: 0, written: [] as VerbRecord[] };
+  const held = new Map<string, Uint8Array>();
+  const h = {
+    compile: (): unknown => envelope({ artifactSha256: hashOf(2), artifact: art(2) }),
+    get: (key: string): unknown => held.get(key),
+    put: (key: string, bytes: Uint8Array): unknown => void held.set(key, bytes),
+  };
+  const ctx = {
+    verbsWritable: true,
+    verbs: {
+      put: async (rec: VerbRecord) => {
+        s.written.push(rec);
+        return "v2";
+      },
+    },
+    wasm: {
+      driver: {
+        pin,
+        compile: async () => {
+          s.compiles++;
+          return h.compile();
+        },
+      },
+      artifacts: {
+        get: async (k: string) => h.get(k),
+        put: async (k: string, b: Uint8Array) => {
+          s.artifactPuts++;
+          return h.put(k, b);
+        },
+      },
+      builds: new Map(),
+    },
+  } as unknown as WasmCtx;
+  return { s, h, ctx };
+}
+const recordOf = (artifactHashes?: unknown) =>
+  ({
+    pattern: PATTERN,
+    name: NAME,
+    declarations: {},
+    owner: null,
+    lang: WASM,
+    code: COMPONENT,
+    version: "1",
+    ...(artifactHashes === undefined ? {} : { artifactHashes }),
+  }) as VerbRecord;
+const listedB = () => recordOf([{ pin: B, sha256: hashOf(2) }]);
+const never = () => new Promise<never>(() => {});
+
+describe("artifactOf: the deadline covers the artifact read", () => {
+  it("an artifact read that outlasts until starts no build and answers 503", async () => {
+    const f = fake();
+    f.h.get = () => settle(150);
+    const out = await artifactOf(f.ctx, listedB(), performance.now() + 50);
+    assert.ok(out instanceof Response);
+    await assertProblem(out, 503, "unavailable");
+    assert.equal(f.s.compiles, 0);
+  });
+
+  it("a read counts against the wait: the caller stops at its own until, not read time plus until", {
+    timeout: 5000,
+  }, async () => {
+    const f = fake();
+    f.h.get = () => settle(200);
+    f.h.compile = never;
+    const t = performance.now();
+    const out = await artifactOf(f.ctx, listedB(), t + 300);
+    assert.ok(out instanceof Response);
+    assert.equal(out.status, 503);
+    assert.ok(
+      performance.now() - t < 420,
+      `waited ${performance.now() - t} ms for a 300 ms budget`,
+    );
+  });
+});
+
+describe("artifactOf: the flight's lifecycle", () => {
+  it("a build no caller outlasts still puts the artifact and lists the pin, so the next call compiles nothing", async () => {
+    const f = fake();
+    f.h.compile = async () => {
+      await settle(80);
+      return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
+    };
+    const out = await artifactOf(
+      f.ctx,
+      recordOf([{ pin: A, sha256: hashOf(1) }]),
+      performance.now() + 20,
+    );
+    assert.ok(out instanceof Response);
+    await assertProblem(out, 503, "unavailable");
+    await until(() => f.s.written.length === 1, "the abandoned build's record write");
+    assert.equal(f.s.artifactPuts, 1);
+    assert.deepEqual(f.s.written[0]?.artifactHashes, [
+      { pin: A, sha256: hashOf(1) },
+      { pin: B, sha256: hashOf(2) },
+    ]);
+    const again = await artifactOf(f.ctx, f.s.written[0] as VerbRecord, performance.now() + 1000);
+    assert.ok(!(again instanceof Response));
+    assert.equal(f.s.compiles, 1, "the second call read the artifact");
+  });
+
+  it("a flight 30 s old is not joined by a composed caller", async (t) => {
+    const f = fake();
+    f.h.put = never; // the first flight never ends
+    let skew = 0;
+    const real = performance.now.bind(performance);
+    const fired = t.mock.method(performance, "now", () => real() + skew);
+    t.mock.timers.enable({ apis: ["Date"] });
+    const first = await artifactOf(f.ctx, listedB(), performance.now() + 20);
+    assert.ok(first instanceof Response);
+    assert.ok(fired.mock.callCount() > 0, "the clock this test moves is the one artifactOf reads");
+    skew = 30_000;
+    t.mock.timers.tick(30_000);
+    f.h.put = () => undefined;
+    const second = await artifactOf(f.ctx, listedB(), performance.now() + 200);
+    assert.ok(!(second instanceof Response), "a new build served it");
+    assert.equal(f.s.compiles, 2);
+  });
+
+  it("the end of a replaced flight leaves the newer entry in the map", async () => {
+    const g1 = gate();
+    const g2 = gate();
+    const f = fake();
+    let n = 0;
+    f.h.get = () => undefined; // the first flight's artifact must not answer the third call
+    f.h.compile = async () => {
+      await (n++ === 0 ? g1.p : g2.p);
+      return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
+    };
+    const c1 = artifactOf(f.ctx, listedB());
+    await until(() => f.s.compiles === 1, "the first build");
+    f.ctx.wasm.builds.clear(); // what a waiter that hit the 30 s bound does
+    const c2 = artifactOf(f.ctx, listedB());
+    await until(() => f.s.compiles === 2, "the second build");
+    g1.open();
+    await c1;
+    const c3 = artifactOf(f.ctx, listedB());
+    await flush();
+    assert.equal(f.s.compiles, 2, "the third call joined the second flight");
+    g2.open();
+    await c2;
+    await c3;
+  });
+
+  it("the leader's answer waits for the artifact put", async () => {
+    const g = gate();
+    const f = fake();
+    f.h.put = () => g.p;
+    let done = false;
+    const call = artifactOf(f.ctx, recordOf()).then((r) => {
+      done = true;
+      return r;
+    });
+    await until(() => f.s.artifactPuts === 1, "the put to start");
+    await flush();
+    assert.equal(done, false);
+    g.open();
+    assert.ok(!((await call) instanceof Response));
+  });
+
+  it("a put that never settles holds its leader alone: a composed follower runs the built artifact", {
+    timeout: 5000,
+  }, async () => {
+    const f = fake();
+    f.h.put = never;
+    const lead = artifactOf(f.ctx, listedB(), performance.now() + 150);
+    await until(() => f.s.compiles === 1, "the build");
+    const out = await artifactOf(f.ctx, listedB(), performance.now() + 100);
+    assert.ok(!(out instanceof Response));
+    assert.equal(out.sha, hashOf(2));
+    assert.equal(f.s.compiles, 1);
+    const led = await lead;
+    assert.ok(led instanceof Response, "the leader is still held by its put");
+    assert.equal(led.status, 503);
+  });
+
+  it("the wait's timer is cleared once the build answers", async () => {
+    const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+    const before = timers();
+    const out = await artifactOf(fake().ctx, recordOf());
+    assert.ok(!(out instanceof Response));
+    assert.equal(timers(), before);
+  });
+
+  it("a synchronous throw from compile is 500 internal and leaves nothing in the map", async () => {
+    const f = fake();
+    (f.ctx.wasm.driver as { compile: unknown }).compile = () => {
+      throw new Error("sync");
+    };
+    const out = await artifactOf(f.ctx, recordOf());
+    assert.ok(out instanceof Response);
+    await assertProblem(out, 500, "internal");
+    assert.equal(f.ctx.wasm.builds.size, 0);
+  });
+});
+
+describe("builds on one pin stay apart per component", () => {
+  it("two components built at once keep their own artifact and hash", async () => {
+    const x = mixedRig();
+    const a = x.core(A, 1);
+    const b = x.core(B, 2);
+    await deployed(a, ROUTE, COMPONENT);
+    await deployed(a, CAT, COMPONENT2);
+    const g = gate();
+    b.wasm.next = async (c) => {
+      await g.p;
+      const n = c[8] === 9 ? 5 : 4;
+      return envelope({ artifactSha256: hashOf(n), artifact: art(n) });
+    };
+    const calls = [send(b, ROUTE), send(b, CAT)];
+    await until(() => b.wasm.compiles.length === 2, "both builds");
+    g.open();
+    for (const res of await Promise.all(calls)) await ok(res);
+    assert.deepEqual((await x.record(PATTERN, NAME))?.artifactHashes?.at(-1), {
+      pin: B,
+      sha256: hashOf(4),
+    });
+    assert.deepEqual((await x.record("animals/cats/tom", NAME))?.artifactHashes?.at(-1), {
+      pin: B,
+      sha256: hashOf(5),
+    });
+    const stored = new Map(x.store.puts.map((p) => [p.key, [...p.bytes]]));
+    assert.deepEqual(stored.get(artifactKey(COMPONENT, B)), [4, 4, 4]);
+    assert.deepEqual(stored.get(artifactKey(COMPONENT2, B)), [5, 5, 5]);
+  });
+});
+
+describe("code deployed while a build runs", () => {
+  it("is not overwritten by the build's record entry: the new code and only the deploy's hash remain", async () => {
+    const x = mixedRig();
+    const a = x.core(A, 1);
+    const b = x.core(B, 2);
+    await deployed(a);
+    const g = gate();
+    b.wasm.next = async () => {
+      await g.p;
+      return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
+    };
+    const call = send(b);
+    await until(() => b.wasm.compiles.length === 1, "the build");
+    a.wasm.next = () => envelope({ artifactSha256: hashOf(7), artifact: art(7) });
+    const put = await putWasm(a, VERB, { src: COMPONENT2 });
+    assert.equal(put.status, 200, await put.clone().text());
+    g.open();
+    await ok(await call);
+    const rec = await x.record(PATTERN, NAME);
+    assert.deepEqual(rec?.code, COMPONENT2);
+    assert.deepEqual(rec?.artifactHashes, [{ pin: A, sha256: hashOf(7) }]);
   });
 });

@@ -154,6 +154,7 @@ describe("invoking a component: the artifact (ADR 0015 section 4 steps 3 and 4)"
     ["an entry whose sha256 is not a string", [{ pin: PIN, sha256: 7 }]],
     ["an entry whose pin is not a string", [{ pin: 7, sha256: ENV_SHA }]],
     ["a null entry", [null]],
+    ["two entries for this pin", [good, { pin: PIN, sha256: ENV_SHA2 }]],
     // The check covers the whole list, not only the entry for this pin.
     ["a malformed entry for another pin beside a good one", [good, { pin: "pin-x", sha256: null }]],
   ] as const) {
@@ -172,6 +173,25 @@ describe("invoking a component: the artifact (ADR 0015 section 4 steps 3 and 4)"
       assert.equal(writes(), writesBefore, "no verb-store write");
     });
   }
+
+  // H2: only a string hash from the compiler is a hash to record or run against.
+  for (const [what, value] of [
+    ["absent", undefined],
+    ["null", null],
+    ["a number", 7],
+    ["an object", {}],
+  ] as const)
+    it(`an unlisted build whose envelope hash is ${what} is 500 internal: nothing is stored, listed or run`, async () => {
+      const r = rigWith();
+      await putWasmRaw(r, ROUTE, {}, { artifactHashes: null });
+      const before = await stored(r);
+      r.wasm.next = () => envelope({ artifactSha256: value as never });
+      await assertProblem(await send(r), 500, "internal");
+      assert.equal(r.wasm.compiles.length, 1);
+      assert.equal(r.wasm.invokes.length, 0);
+      assert.deepEqual(r.store.puts, []);
+      assert.deepEqual(await stored(r), before, "the record is not rewritten");
+    });
 
   it("a record with no artifactHashes is unlisted: it builds, stores the artifact and lists the pin", async () => {
     const r = rigWith();

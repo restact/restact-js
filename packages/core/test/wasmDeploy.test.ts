@@ -743,6 +743,33 @@ describe("component deploy: fuel and mem_mb (ADR 0015 section 5)", () => {
   }
 });
 
+describe("component deploy: an envelope whose hash is not a string", () => {
+  for (const [what, value] of [
+    ["absent", undefined],
+    ["null", null],
+    ["a number", 7],
+    ["an object", {}],
+  ] as const) {
+    const bad = () => envelope({ artifactSha256: value as never });
+    it(`a new verb is 500 internal and nothing is written when the hash is ${what}`, async () => {
+      const r = wasmRig({ wasm: fakeWasm(bad) });
+      await assertProblem(await deployWasm(r, ROUTE), 500, "internal");
+      assert.deepEqual(await stored(r), []);
+      assert.equal(calls(r.artifacts, "put"), 0);
+    });
+
+    it(`a code replacement is 500 internal and leaves the record and artifacts alone when the hash is ${what}`, async () => {
+      const r = wasmRig();
+      assert.equal((await deployWasm(r, ROUTE)).status, 201);
+      const before = await rec(r);
+      r.wasm.next = bad;
+      await assertProblem(await putWasm(r, VERB, { src: COMPONENT2 }), 500, "internal");
+      assert.deepEqual(await rec(r), before);
+      assert.equal(calls(r.artifacts, "put"), 1, "only the first deploy put an artifact");
+    });
+  }
+});
+
 describe("replacing a component", () => {
   it("compiles a non-writer's replacement, then answers 403 and leaves the record and artifact alone", async () => {
     const r = wasmRig();

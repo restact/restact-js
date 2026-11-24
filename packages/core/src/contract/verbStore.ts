@@ -131,7 +131,9 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
         got?.version ?? null,
       );
       assert.deepEqual((await s.get("/animals/dogs", "noise"))?.artifactHashes, replaced);
-      for (const h of (await s.list()).items)
+      const listed = await flat(s);
+      assert.equal(listed.length, 1, "the one verb comes back, so the loop checks something");
+      for (const h of listed)
         assert.equal("artifactHashes" in h, false, "list must not carry the hashes");
     });
 

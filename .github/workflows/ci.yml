@@ -99,9 +99,8 @@ jobs:
           package-manager-cache: false
       - run: pnpm test
 
-  # Its own job so the downloaded asset is checked by sha256 before anything runs it: the job fetches, verifies and
-  # unpacks, then uploads, and runs no npm, cargo or repository code. The release is public, so the download sends no
-  # credential and a fork pull request runs it too.
+  # Downloads the pinned restactd release asset, checks its sha256 and uploads it for `conformance`. It runs no npm,
+  # cargo or repository code. The release is public, so the download sends no credential.
   restactd-asset:
     runs-on: ubuntu-latest
     timeout-minutes: 5

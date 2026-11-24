@@ -102,8 +102,7 @@ asset is public and the only guard is the sha256 check.
 
 ## Consequences
 
-- The job cannot run until restactd#485 ships and the read token exists (the token is gone from 2026-MM-DD (flip day,
-  #114)). Until then the core's own black-box
+- The job cannot run until restactd#485 ships and the read token exists. Until then the core's own black-box
   tests are the gate.
 - The ports can drift from the fixtures they copy, so a check can pass on a port that would fail on the
   fixture.
@@ -199,12 +198,22 @@ Amendment line, 2026-11-23 (#225): an HTTP verb's `set-at` and `remove-at` to an
 Amendment line, 2026-MM-DD (flip day, #114): restactd and its release assets are public, so `restactd-asset` downloads
 the pinned asset with `curl -fsSL` from its `releases/download` URL and sends no credential. The step has no `env`
 secret, the job keeps `permissions: {}`, and `conformance` runs on fork pull requests, since nothing it needs is a
-secret. The sha256 check still runs before `tar` and before anything executes the binary. The job stays separate from
-`conformance` because it is the one place the downloaded bytes are verified before the job that runs them starts; it
-runs no npm, cargo or repository code. The `RESTACTD_READ_TOKEN` repository secret and Dependabot secret are deleted
-(an admin step done on flip day). The retired-job notes below, which describe `restactd-source` and its token, record
-that job as it was. The threat model is now: the binary comes from a public release, pinned by sha256 in the workflow,
-and no job holds a secret.
+secret. The sha256 check still runs before `tar` and before anything executes the binary. The job keeps its shape: it
+fetches, verifies and unpacks the asset, uploads it, and runs no npm, cargo or repository code. Whether to fold it into
+`conformance` is Nathan's call. This supersedes the Decision's token bullet, the token isolation ruling and the asset
+job's threat model in the 2026-11-12 amendment (the job holds no token), and the secret, fork PR and Dependabot notes
+under "The CI job" and "Threat model" below, which record the retired `restactd-source` job as it was. The threat model
+is now: the binary comes from a public release, pinned by sha256 in the workflow, and no job holds a secret.
+
+Flip-day steps, in order:
+
+1. Make restactd's release assets public, and check the download with
+   `curl -fsSIL <asset url> | head -1`, which must answer 200 with no credential.
+2. Merge this change. Merging before the assets are public turns `conformance` red on every pull request.
+3. Delete the `RESTACTD_READ_TOKEN` repository secret and the Dependabot secret.
+4. Revoke the fine-grained token itself; deleting the secrets leaves it alive.
+5. If the organization is renamed, sweep the hardcoded `stackumi/restactd` in the workflow's download URL. A wrong URL
+   fails closed on the sha256 check.
 
 ### The stopgap binary
 
@@ -222,7 +231,7 @@ and no job holds a secret.
   nothing here repeats it. The job runs `rustup toolchain install --profile minimal --no-self-update` in the
   checkout, which with no toolchain named installs the one that file names, with the components and target it
   lists, and leaves the image's rustup as it is.
-- (Retired 2026-MM-DD, #114: the secret is deleted.) The token is the read-only token the Decision above describes, in the secret `RESTACTD_READ_TOKEN`. Any code that
+- The token is the read-only token the Decision above describes, in the secret `RESTACTD_READ_TOKEN`. Any code that
   runs later in a job that referenced a secret can recover it from the runner's memory with sudo (GitHub,
   "compromised runners"), so the job that holds it runs nothing else (Nathan, 2026-11-12). `restactd-source` is
   `actions/checkout` of restactd at `RESTACTD_REF` with the token and `persist-credentials: false`, then
@@ -374,9 +383,9 @@ Where the draft is silent and restactd's check is stricter (`OPT/HOOKNAME-01`, `
   harness's 5-minute limit on the binary ends a hung check first.
 - Node from `mise.toml` only (22.23.4). The run checks protocol behaviour; the Node 22 and 24 split stays with
   the unit tests (ADR 0001).
-- (Retired 2026-MM-DD, #114: `conformance` runs on fork PRs now, with no secret.) A fork PR has no secret, so `restactd-source` fails at its checkout and `conformance` is skipped. GitHub counts a
+- A fork PR has no secret, so `restactd-source` fails at its checkout and `conformance` is skipped. GitHub counts a
   skipped job as passing a required check, so a branch rule must require both jobs, never `conformance` alone.
-- (Retired 2026-MM-DD, #114: the Dependabot secret is deleted.) GitHub passes no Actions secret to a run Dependabot triggers, so the restactd checkout fails on Dependabot PRs
+- GitHub passes no Actions secret to a run Dependabot triggers, so the restactd checkout fails on Dependabot PRs
   unless the token is also stored as a Dependabot secret. It is stored as both (Nathan, 2026-11-12); it reaches
   only the `restactd-source` job.
 - Locally, a developer builds the binary in a restactd checkout at `RESTACTD_REF` and runs

@@ -209,7 +209,8 @@ the error of the first step that fails.
 
 1. The `object` grant: `forbidden`.
 2. A function's frame: `forbidden-side-effect`.
-3. An HTTP verb's frame, or a store that is not writable: `unsupported-feature`.
+3. A store that is not writable: `unsupported-feature`. Then, in an HTTP verb's frame, `setAtIf`:
+   `unsupported-consistency`; then a path that does not parse: `unsupported-feature`.
 4. The anonymous principal on a server with authentication configured: `unauthorized`.
 5. The path and the name (ADR 0013 section 4): `forbidden`. Also `forbidden`: a `shared` name in `setAtIf`, and in
    `setAt` or `removeAt` naming a path other than the bound one (O l.534, O l.607-608). This reads configuration only.
@@ -282,8 +283,8 @@ buffers are discarded, and the frame answers the refusal's status and code whate
 read and before every other outcome. A data-plane `PUT` is one request and is refused whole already.
 
 A refusal by the object's own policy is not an `acl` refusal and stays catchable, as ADR 0013 decides. A write the verb
-made at the call before the refusal (`setAt`, `setAtIf` or `removeAt` of another path) is already committed and stays,
-as at the `conditional` level any write at the call does (O l.753-757). A composed child's abort reaches its parent as
+made at the call before the refusal (`setAt`, `setAtIf` or `removeAt` of another path; in an HTTP verb's frame `setAt` and
+`removeAt` are held and `setAtIf` is refused) is already committed and stays, as at the `conditional` level any write at the call does (O l.753-757). A composed child's abort reaches its parent as
 the child's failure through `compose`, which the parent may catch: the "invocation" of O l.1047 is the frame, as
 `atomic-invocation` is a single verb invocation (l.1773-1777).
 

@@ -342,7 +342,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   `getAccess` agreeing with `getObject`, paging order, exact keys, and the byte round trip of an artifact. The
   object and verb suites expect a writable store with atomic conditional writes. The core's refusals of a
   read-only store, including the `405`, are tested in `packages/core/test`, not in the suites. The subpath imports
-  `node:assert/strict`; the main entry imports no `node:` module. The composite store (#266) runs them too.
+  `node:assert/strict`; the main entry imports no `node:` module. #6's store runs the same suites.
 - Every store keeps keys that differ only in case, a trailing space, `%`, `_` or `'` as distinct keys (Nathan,
   2026-11-17). Keys or owners holding U+0000 or an ill-formed code unit may be refused by throwing, and otherwise
   stay distinct too. The suites assert this.

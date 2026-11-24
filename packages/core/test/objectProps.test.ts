@@ -1063,3 +1063,54 @@ describe("a shared write after the frame ended is refused (section 9; code revie
     assert.equal(await members(r, KEY), undefined);
   });
 });
+
+describe("a retry re-applies the records an earlier commit wrote (section 8)", () => {
+  const rigWithCounter = () =>
+    objectRig({
+      dataProperties: [
+        { pattern: "", name: "g", scope: "shared", acl: ADMIT },
+        { pattern: "a/{id}", name: "count", scope: "shared", acl: ADMIT },
+      ],
+    });
+
+  it("a counter on the first record is incremented again when the same request is replayed after a refusal", async () => {
+    const r = rigWithCounter();
+    await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
+    r.use(async (o) => {
+      const seen = (await o.get?.("g")) as { val?: string } | undefined;
+      await o.set?.("g", num(Number(seen?.val ?? 0) + 1)); // record /@shared, committed first
+      await o.set?.("count", num(1)); // record KEY, pinned at the version the frame saw
+      const now = await r.inner.getObject(KEY); // another frame commits KEY before this one does
+      await r.inner.putObject?.(KEY, { owner: null, members: { count: 9 } }, now?.version ?? null);
+      return "done";
+    });
+    await put(r, "a/1:v");
+
+    const first = await run(r, "a/1:v", "alice");
+    await assertProblem(first.res as Response, 409, "conflict");
+    assert.deepEqual(
+      await members(r, "/@shared"),
+      { g: 1 },
+      "the refused request left its first write",
+    );
+
+    const replay = await run(r, "a/1:v", "alice");
+    await assertProblem(replay.res as Response, 409, "conflict");
+    assert.deepEqual(await members(r, "/@shared"), { g: 2 }, "the replay counted it a second time");
+    assert.deepEqual(await members(r, "/a/1"), { n: 1 }, "the bound object was never written");
+    assert.equal(r.imports().length, 2, "the verb ran twice (the intercept fired)");
+  });
+
+  it("a setAtIf with a stale expected value is refused and writes nothing, so a replay is refused the same way", async () => {
+    const r = objectRig();
+    await seed(r.inner, "/x/y", { owner: "alice", policy: PUB, members: { n: "new" } });
+    r.use((o) => o.setAtIf?.("x/y", "n", text("mine"), text("old")));
+    await put(r, "z:v");
+    for (const attempt of [1, 2]) {
+      const res = await run(r, "z:v", "alice");
+      await assertProblem(res.res as Response, 412, "precondition-failed");
+      assert.deepEqual(await members(r, "/x/y"), { n: "new" }, `attempt ${attempt} wrote nothing`);
+    }
+    assert.equal(r.imports().length, 2, "the verb ran twice (the intercept fired)");
+  });
+});

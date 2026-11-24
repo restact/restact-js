@@ -602,6 +602,50 @@ describe("a failure ends the invocation 503 unavailable (section 3)", () => {
     }
   }
 
+  // A skipped malformed header could hide the entry that names a verb, so shape fails closed.
+  const malformed: [string, unknown][] = [
+    ["a null entry", null],
+    ["a non-string pattern", { name: "v", pattern: 5, owner: "alice" }],
+    ["a non-string name", { name: 5, pattern: "p", owner: "alice" }],
+  ];
+  for (const [what, entry] of malformed) {
+    for (const call of ["shape", "shapeAt"] as const) {
+      it(`${call} over candidates with ${what} is the lost-store 503, even where the verb catches it`, async () => {
+        const arm = { on: false };
+        let hits = 0;
+        const r = objectRig({
+          verbs: (v) => ({
+            ...v,
+            candidates: (p, n) => {
+              const real = v.candidates(p, n);
+              if (!arm.on || n !== undefined) return real;
+              hits++;
+              return [...(real as unknown[]), entry] as never;
+            },
+          }),
+        });
+        await seed(r.inner, "/p", { policy: PUB });
+        r.use(async (o) => {
+          try {
+            return call === "shape" ? await o.shape?.() : await o.shapeAt?.("p");
+          } catch (e) {
+            if (typeof (e as { code?: unknown }).code !== "string") throw e;
+            return "caught";
+          }
+        });
+        await put(r, "p:v");
+        arm.on = true;
+        await verbProblem(
+          await r.call("POST", "/p:v", { as: "alice", body: "x" }),
+          503,
+          "unavailable",
+        );
+        assert.equal(r.imports().length, 1, "the verb ran");
+        assert.ok(hits >= 1, "the intercept fired");
+      });
+    }
+  }
+
   for (const [what, path] of [
     ["the object's", "/p"],
     ["an examined child's", "/p/a"],

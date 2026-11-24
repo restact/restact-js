@@ -6,6 +6,7 @@ import {
   verbStoreContract,
 } from "../src/contract/index.ts";
 import { memoryStore, type ObjectStore } from "../src/index.ts";
+import { syncVerbs } from "./candidates.helpers.ts";
 
 objectStoreContract({ describe, it }, "memoryStore().objects", () => memoryStore().objects);
 // memoryStore answers one page; this re-pages children one key at a time, as a database store does, so the paging
@@ -129,7 +130,7 @@ describe("memoryStore().verbs.candidates", () => {
   });
 
   it("answers exactly the matching headers for every path over a dense catalog: no extras, none missing", () => {
-    const { verbs } = memoryStore();
+    const verbs = syncVerbs(memoryStore().verbs);
     const patterns = grow(["a", "b", "{id}"], 3);
     for (const p of patterns) for (const n of ["v", "w"]) put(verbs, p, n);
     const all = verbs.list().items;
@@ -155,7 +156,7 @@ describe("memoryStore().verbs.candidates", () => {
   });
 
   it("does not answer a sibling that only shares a prefix, a deeper pattern, or another name", () => {
-    const { verbs } = memoryStore();
+    const verbs = syncVerbs(memoryStore().verbs);
     for (const [p, n] of [
       ["a/b/c", "v"],
       ["a/b-x", "v"],
@@ -171,7 +172,7 @@ describe("memoryStore().verbs.candidates", () => {
   });
 
   it("answers a path segment that is literally {id} once", () => {
-    const { verbs } = memoryStore();
+    const verbs = syncVerbs(memoryStore().verbs);
     put(verbs, "a/{id}", "v");
     put(verbs, "{id}", "v");
     const got = verbs.candidates("a/{id}", "v") as { pattern: string; name: string }[];
@@ -179,7 +180,7 @@ describe("memoryStore().verbs.candidates", () => {
   });
 
   it("is synchronous: an array comes back, not a promise, named or not", () => {
-    const { verbs } = memoryStore();
+    const verbs = syncVerbs(memoryStore().verbs);
     put(verbs, "a", "v");
     for (const got of [verbs.candidates("a/b", "v"), verbs.candidates("a/b")]) {
       assert.equal(got instanceof Promise, false);
@@ -188,7 +189,7 @@ describe("memoryStore().verbs.candidates", () => {
   });
 
   it("carries no code, and each answer is a copy the caller may edit", () => {
-    const { verbs } = memoryStore();
+    const verbs = syncVerbs(memoryStore().verbs);
     put(verbs, "a", "v");
     const first = verbs.candidates("a", "v") as Record<string, unknown>[];
     assert.equal("code" in (first[0] ?? {}), false);
@@ -200,7 +201,7 @@ describe("memoryStore().verbs.candidates", () => {
   });
 
   it("a delete removes the header from every answer, and a deleted branch can be built again", () => {
-    const { verbs } = memoryStore();
+    const verbs = syncVerbs(memoryStore().verbs);
     const deep = "a/b/c/d/e";
     const v1 = put(verbs, deep, "v");
     put(verbs, "a", "v");
@@ -230,7 +231,7 @@ describe("memoryStore().verbs.candidates", () => {
   });
 
   it("deleting every header leaves nothing to answer, and many delete-and-create rounds stay exact", () => {
-    const { verbs } = memoryStore();
+    const verbs = syncVerbs(memoryStore().verbs);
     for (let round = 0; round < 50; round++) {
       const vs = ["x/y/z", "x/y", "x", ""].map((p) => [p, put(verbs, p, "v")] as const);
       assert.equal(verbs.candidates("x/y/z/w", "v").length, 4);
@@ -241,7 +242,7 @@ describe("memoryStore().verbs.candidates", () => {
   });
 
   it("a header at a replaced version answers once, with the new version", () => {
-    const { verbs } = memoryStore();
+    const verbs = syncVerbs(memoryStore().verbs);
     const v1 = put(verbs, "a/b", "v");
     const v2 = verbs.put?.(
       {

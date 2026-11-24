@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { VerbHeader, VerbStore } from "../src/index.ts";
 import { bestHead } from "../src/path.ts";
-import { argsOf, logVerbs } from "./candidates.helpers.ts";
+import { argsOf, logVerbs, syncVerbs } from "./candidates.helpers.ts";
 import { act, composeRig, post } from "./compose.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
@@ -212,6 +212,61 @@ describe("authority is judged on the winner alone", () => {
   });
 });
 
+// Skipping a malformed header could let a less specific definition win, so the call fails closed.
+describe("a malformed header in the candidates answer fails closed", () => {
+  const valid = {
+    pattern: "a/b",
+    name: "w",
+    declarations: { kind: "function" },
+    owner: "alice",
+    version: "1",
+  };
+  const bad: [string, unknown][] = [
+    ["a null entry", null],
+    ["a matching name with a non-string pattern", { name: "v", pattern: 5, owner: "alice" }],
+    ["a matching name with no pattern", { name: "v", owner: "alice" }],
+  ];
+  for (const [what, entry] of bad) {
+    it(`${what} is 503 unavailable over HTTP and core.invoke, with a valid shallower header present, and nothing runs`, async () => {
+      const arm = { on: false };
+      let asked = 0;
+      const { r } = logged({
+        candidates: ((p: string, n?: string) => {
+          const real = syncVerbs(r.innerVerbs).candidates(p, n);
+          if (!arm.on) return real;
+          asked++;
+          return [...real, entry];
+        }) as VerbStore["candidates"],
+      });
+      await putFn(r, "a:v", { src: "SHALLOW" });
+      arm.on = true;
+      await assertProblem(await r.call("GET", "/a/b:v", { as: "alice" }), 503, "unavailable");
+      const out = await r.core.invoke("a/b:v", enc("x"), { principal: who("alice") });
+      assert.deepEqual(
+        [out.ok, !out.ok && out.status, !out.ok && out.code],
+        [false, 503, "unavailable"],
+      );
+      assert.deepEqual(ran(r), []);
+      assert.equal(asked, 2, "the intercept fired once per call");
+    });
+  }
+
+  it("a valid header with a different name is ignored and the call runs", async () => {
+    let asked = 0;
+    const { r } = logged({
+      candidates: ((p: string, n?: string) => {
+        asked++;
+        return [...syncVerbs(r.innerVerbs).candidates(p, n), valid];
+      }) as VerbStore["candidates"],
+    });
+    await putFn(r, "a:v", { src: "S" });
+    asked = 0;
+    assert.equal((await r.call("GET", "/a/b:v", { as: "alice" })).status, 200);
+    assert.deepEqual(ran(r), ["S"]);
+    assert.equal(asked, 1, "the intercept fired");
+  });
+});
+
 describe("a registry that fails or lies about candidates", () => {
   const fail = (how: string): never => {
     if (how === "throw") throw new Error("store down");
@@ -259,7 +314,7 @@ describe("a registry that fails or lies about candidates", () => {
           ...v,
           candidates: () => {
             asked++;
-            return structuredClone(v.list().items);
+            return structuredClone(syncVerbs(v).list().items);
           },
         }) as VerbStore,
     });
@@ -284,7 +339,7 @@ describe("a registry that fails or lies about candidates", () => {
           ...v,
           candidates: () => {
             asked++;
-            const all = structuredClone(v.list().items);
+            const all = structuredClone(syncVerbs(v).list().items);
             return [...all, ...structuredClone(all)];
           },
         }) as VerbStore,

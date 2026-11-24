@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { verbStoreContract } from "../src/contract/index.ts";
 import { memoryStore, type VerbHeader, type VerbStore } from "../src/index.ts";
 import { allHeaders } from "../src/verbList.ts";
-import { argsOf, logVerbs } from "./candidates.helpers.ts";
+import { argsOf, logVerbs, syncVerbs } from "./candidates.helpers.ts";
 import { calls, composeRig, prog, put } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { deploy, discovery, listing, routeOf } from "./deploy.helpers.ts";
@@ -54,7 +54,7 @@ verbStoreContract(
   "memoryStore().verbs with candidates answered from list",
   () => {
     const v = memoryStore().verbs;
-    return { ...v, candidates: () => v.list().items as VerbHeader[] };
+    return { ...v, candidates: () => syncVerbs(v).list().items as VerbHeader[] };
   },
 );
 
@@ -122,6 +122,7 @@ describe("allHeaders", () => {
     const store = {
       atomicConditional: false,
       ...(asyncAnswers ? {} : { sync: true }),
+      candidates: () => [],
       list: (_verb?: string, cursor?: string) => {
         if (++st.n > 10000) throw new Error("runaway");
         const page = answer(cursor);
@@ -175,6 +176,7 @@ describe("allHeaders at scale", () => {
     atomicConditional: false,
     sync: true,
     list,
+    candidates: () => [],
     get: () => undefined,
   });
 

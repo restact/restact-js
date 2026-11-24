@@ -1,5 +1,6 @@
 // A VerbStore wrapper that logs every read with its arguments, so a test can assert which reads a call made and which
 // it never made. `over` replaces a method but the call is still logged first.
+import assert from "node:assert/strict";
 import type { VerbStore } from "../src/index.ts";
 
 export type StoreCall = [method: "list" | "get" | "candidates", ...args: unknown[]];
@@ -32,3 +33,21 @@ export function logVerbs(
 // The arguments of every call to one method.
 export const argsOf = (log: readonly StoreCall[], method: StoreCall[0]) =>
   log.filter((c) => c[0] === method).map((c) => c.slice(1));
+
+type Sync<T> = Exclude<T, Promise<unknown>>;
+export type SyncVerbs = Omit<VerbStore, "list" | "candidates"> & {
+  list(...a: Parameters<VerbStore["list"]>): Sync<ReturnType<VerbStore["list"]>>;
+  candidates(...a: Parameters<VerbStore["candidates"]>): Sync<ReturnType<VerbStore["candidates"]>>;
+};
+
+// A sync store answers with values. This view types them that way and fails at runtime if one is a promise.
+export function syncVerbs(v: VerbStore): SyncVerbs {
+  const val = (x: unknown) => {
+    assert.ok(!(x instanceof Promise), "a sync store answers with a value, not a promise");
+    return x;
+  };
+  return Object.assign(Object.create(v) as VerbStore, {
+    list: (...a: Parameters<VerbStore["list"]>) => val(v.list(...a)),
+    candidates: (...a: Parameters<VerbStore["candidates"]>) => val(v.candidates(...a)),
+  }) as SyncVerbs;
+}

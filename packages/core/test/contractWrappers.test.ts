@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { artifactStoreContract, verbStoreContract } from "../src/contract/index.ts";
 import { memoryStore, type VerbStore } from "../src/index.ts";
+import { syncVerbs } from "./candidates.helpers.ts";
 
 // A Buffer copy, which Node pools for small sizes (its .buffer is larger than the bytes), as node-postgres returns:
 // a Buffer is a Uint8Array, so a store that returns one is correct.
@@ -89,25 +90,32 @@ describe("the verb suite rejects a store whose candidates is wrong", () => {
     [
       "drops every wildcard match",
       (v) => (path) =>
-        v.list().items.filter((h) => ancestors(h.pattern, path) && !h.pattern.includes("{id}")),
+        syncVerbs(v)
+          .list()
+          .items.filter((h) => ancestors(h.pattern, path) && !h.pattern.includes("{id}")),
     ],
     [
       "answers only the pattern equal to the path",
-      (v) => (path) => v.list().items.filter((h) => h.pattern === path),
+      (v) => (path) =>
+        syncVerbs(v)
+          .list()
+          .items.filter((h) => h.pattern === path),
     ],
     ["answers nothing", () => () => []],
-    ["answers a page object", (v) => (() => ({ items: v.list().items })) as never],
+    ["answers a page object", (v) => (() => ({ items: syncVerbs(v).list().items })) as never],
     [
       "answers a header twice when the path has a {id} segment",
       (v) => (path) => {
-        const all = v.list().items.filter((h) => ancestors(h.pattern, path));
+        const all = syncVerbs(v)
+          .list()
+          .items.filter((h) => ancestors(h.pattern, path));
         return path.includes("{id}") ? [...all, ...all] : all;
       },
     ],
     [
       "carries the record's code",
       (v) => (path) =>
-        v
+        syncVerbs(v)
           .list()
           .items.filter((h) => ancestors(h.pattern, path))
           .map((h) => ({ ...h, code: new Uint8Array(1) })) as never,
@@ -128,7 +136,7 @@ describe("the verb suite rejects a store whose candidates is wrong", () => {
     const failed = await failures((v) => {
       const kept = new Map<string, unknown>();
       return (path) =>
-        v
+        syncVerbs(v)
           .list()
           .items.filter((h) => ancestors(h.pattern, path))
           .map((h) => {

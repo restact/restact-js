@@ -13,8 +13,9 @@ export type Dialect = {
   // CROSS JOIN for that, and Postgres a LATERAL subquery that OFFSET 0 keeps from being pulled up.
   // `on` refers to the stored row as x and to the kept prefix as u.p; HEADER_COLS (exported) names the columns to select.
   fetch(table: string, on: string): string;
-  // A test that a column equals a value, written so the planner cannot choose a sequential scan from statistics that
-  // say the column has few distinct values. Postgres gets a degenerate range; SQLite keeps plain equality.
+  // A test that a column equals a value, written so the planner prices the lookup by the index range and not by the
+  // column's equality selectivity, which can pick a sequential scan when statistics are stale or the table is small.
+  // Postgres gets the equality plus a degenerate range; SQLite keeps plain equality.
   point(col: string, value: string): string;
 };
 
@@ -41,5 +42,5 @@ export const postgresDialect: Dialect = {
   empty: "'' COLLATE \"C\"",
   fetch: (table, on) =>
     `CROSS JOIN LATERAL (SELECT ${HEADER_COLS} FROM ${table} x WHERE ${on} OFFSET 0) x`,
-  point: (col, value) => `${col} >= ${value} AND ${col} <= ${value}`,
+  point: (col, value) => `${col} = ${value} AND ${col} >= ${value} AND ${col} <= ${value}`,
 };

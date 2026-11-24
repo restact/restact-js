@@ -47,8 +47,8 @@ const bytes = (v: unknown): Uint8Array => {
   }
   throw new TypeError("@restact/store-sql: a stored value is not bytes");
 };
-// The walk reads at most the first WALK segments of a path (at most 2^(WALK+1) - 1 nodes, two index probes each).
-// Whoever may deploy cannot make a lookup cost more than a read of every row of one name.
+// The walk reads at most the first WALK segments of a path: at most 2^(WALK+1) - 1 nodes, two index probes each,
+// whatever is stored. A small catalog can cost a bounded constant more than reading the name.
 const WALK = 8;
 // Whether a pattern matches the segments of a path: no more segments than the path, each equal or {id}. It reads
 // the pattern once and stops at the first mismatch. The root pattern "" matches every path.
@@ -320,7 +320,8 @@ export function sqlStore(
     // than WALK also reads the patterns below each prefix kept at depth WALK. Rows are matched against the whole
     // path here, before any JSON is parsed. The two row sources never overlap: a pattern read by equality has at most
     // WALK segments and a pattern read below a depth-WALK prefix has more, and prefixes of one depth are never below
-    // each other, so UNION ALL returns each row once.
+    // each other, so UNION ALL returns each row once. That holds on a UTF-8 database, where byte order and code
+    // point order agree.
     candidates: (path, name) => {
       if (typeof path !== "string")
         throw new TypeError("@restact/store-sql: path must be a string");
@@ -333,11 +334,12 @@ export function sqlStore(
       // A correlated scalar probe with LIMIT 1 stays an index probe per prefix; an EXISTS can become a hashed
       // subplan that reads the whole namespace. Unnamed, the probe is the successor of the prefix compared for
       // equality: an equality filter lets Postgres choose a sequential scan per probe when statistics say the table
-      // holds few distinct patterns. Named, equality on the whole primary key is a point lookup.
+      // holds few distinct patterns. Named, the probe covers the whole primary key; Dialect.point writes it so Postgres
+      // prices it by the index range, not by equality selectivity.
       const seen = (p: string) =>
         name === undefined
           ? `(SELECT x.pattern FROM ${verbs} x WHERE x.ns = ? AND x.pattern >= ${p} ORDER BY x.pattern LIMIT 1) = ${p}`
-          : `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND x.name = ? AND x.pattern = ${p} LIMIT 1) IS NOT NULL`;
+          : `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND x.name = ? AND ${dialect.point("x.pattern", p)} LIMIT 1) IS NOT NULL`;
       // Whether a pattern lies below a prefix: the first pattern at or after `prefix/` is below `prefix0`. Unnamed,
       // it reads one index row. Named, the probe can still read other names' rows through verbs_pattern while
       // statistics are stale, until ANALYZE. No successor (NULL) counts as absent.
@@ -354,10 +356,7 @@ export function sqlStore(
               `JOIN (SELECT i, s FROM seg UNION SELECT i, '{id}' FROM seg) c ON c.i = w.d ` +
               `WHERE ${seen(np)} OR ${below(np)}) ` +
               `SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w) u ` +
-              dialect.fetch(
-                verbs,
-                `x.ns = ? AND ${name === undefined ? dialect.point("x.pattern", "u.p") : "x.name = ? AND x.pattern = u.p"}`,
-              ) +
+              dialect.fetch(verbs, `x.ns = ? AND ${nm}${dialect.point("x.pattern", "u.p")}`) +
               (deep
                 ? ` UNION ALL SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w WHERE d = ${WALK}) u ` +
                   dialect.fetch(

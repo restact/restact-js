@@ -101,6 +101,10 @@ function checkClaims(claims: BearerOptions["claims"]): Mapping {
     if (!(Array.isArray(p) ? p.length > 0 && p.every(ok) : ok(p))) {
       throw new Error(`bearerProvider: claims.${k} must be a non-empty string or array of strings`);
     }
+    // §authentication: a mapping that reads act would turn the actor into roles, groups or scopes.
+    if ((Array.isArray(p) ? p[0] : p) === "act") {
+      throw new Error(`bearerProvider: claims.${k} cannot read the act claim`);
+    }
     m[k] = p;
   }
   return m;
@@ -248,6 +252,8 @@ function toPrincipal(c: Record<string, unknown>, m: Mapping): Principal | undefi
   }
   const claims = new Map<string, string>();
   for (const [k, v] of Object.entries(c)) {
+    // §authentication: the actor claim confers no identity here and is never exposed.
+    if (k === "act") continue;
     // JSON.stringify of a number is its RFC 8785 text.
     if (typeof v === "string") claims.set(k, v);
     else if (typeof v === "number" || typeof v === "boolean") claims.set(k, JSON.stringify(v));

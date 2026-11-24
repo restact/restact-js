@@ -1,7 +1,7 @@
 # 0016. SQL store
 
-Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17). Amended
-2026-11-21, for #196: section 6's artifact size reason.
+Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17). Amended 2026-11-21,
+for #196: section 6's artifact size reason. Amended 2026-11-24, for #242: section 3's `extra` fields.
 
 ## Context
 
@@ -129,7 +129,7 @@ d1Store(db, opts?); d1Schema(opts?);
   escapes U+0000 and lone surrogates, so the text holds any value the core accepts and reads back unchanged.
 - Not `JSONB`: Postgres refuses `\u0000` inside a `JSONB` string and does not keep the order of object keys, so values
   would round-trip differently on one backend.
-- `extra` holds every `VerbRecord` field that no column holds: `artifactSha256` and `runnerPin` today, and any field
+- `extra` holds every `VerbRecord` field that no column holds: `artifactHashes` today, and any field
   #27 adds (`componentSha256` in draft ADR 0015) with no schema change. It never holds a column's field, so nothing
   read from it replaces a record's owner, policy or version. It holds JSON values only.
 - `code` is `BLOB` on SQLite and D1 and `BYTEA` on Postgres.

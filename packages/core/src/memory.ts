@@ -62,7 +62,7 @@ export function memoryStore(): {
       items: [...recs.values()]
         .filter((r) => verb === undefined || r.name === verb)
         .map(
-          ({ lang: _l, code: _c, artifactSha256: _a, runnerPin: _p, ...header }): VerbHeader =>
+          ({ lang: _l, code: _c, artifactHashes: _a, ...header }): VerbHeader =>
             structuredClone(header),
         ),
     }),

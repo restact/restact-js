@@ -284,7 +284,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.
     ...(opts.runner.wasmVerbs && opts.artifacts
-      ? { wasm: { driver: opts.runner.wasmVerbs, artifacts: opts.artifacts } }
+      ? {
+          wasm: {
+            driver: opts.runner.wasmVerbs,
+            artifacts: opts.artifacts,
+            builds: new Map(),
+          },
+        }
       : {}),
     ...(http ? { http } : {}),
     ...(opts.log ? { log: opts.log } : {}),

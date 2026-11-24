@@ -99,7 +99,7 @@ export type WasmVerbDriver = {
   readonly maxMemoryBytes: number;
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean; deadlineMs?: number },
+    opts: { recompile: boolean },
   ): Promise<
     WasmOutcome<{
       artifactSha256: string;

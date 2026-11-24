@@ -76,9 +76,9 @@ Both calls, as a sketch (`component` and `input` are `Uint8Array`s you supply):
 ```ts
 const runner = createRunner();
 const out = await runner.wasmVerbs.compile(component, { recompile: false });
-// `deadlineMs` on compile bounds it by the time a caller has left: the pool ends it there (at most the validate
-// limit), the in-process driver only refuses a compile with none left, since it cannot interrupt one. The core's own
-// builds pass none.
+// The pool ends a compile at its 10 s validate limit; the in-process driver cannot interrupt one, and the compile
+// holds the thread until it ends. On the pool a caller may stop waiting on its own timer, and the abandoned compile
+// holds its worker until it finishes or reaches the limit.
 if (out.ok) {
   const { artifactSha256, imports, functions, artifact } = out.value;
   const run = await runner.wasmVerbs.invoke(artifact, input, {

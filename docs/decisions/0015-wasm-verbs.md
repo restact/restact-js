@@ -5,7 +5,8 @@ Status: Accepted, 2026-11-19, for #27. Amended 2026-11-20 (Nathan), for #190: th
 component can be an HTTP verb and runs in mode `0x03`. Amended 2026-11-23 (Nathan), for #239: untrusted wasm verbs
 belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
 2026-11-19 and 2026-11-20) are under "Rulings"; the 2026-11-16 ruling on `maxComputeUnits` is in section 5.
-Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin.
+Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin. Amended
+2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only.
 
 ## Context
 
@@ -90,10 +91,7 @@ type WasmVerbs = {
   readonly pin: string; // sha256 of the pair's SHA256SUMS
   readonly maxComponentBytes: number; // refused before VALIDATE
   readonly maxMemoryBytes: number; // the ceiling a verb's memory is clamped to
-  compile(
-    component: Uint8Array,
-    opts: { recompile: boolean; deadlineMs?: number },
-  ): Promise<Outcome<Envelope>>;
+  compile(component: Uint8Array, opts: { recompile: boolean }): Promise<Outcome<Envelope>>;
   invoke(
     artifact: Uint8Array,
     input: Uint8Array,
@@ -120,9 +118,9 @@ type Envelope = {
 - The WASI stubs add `wasi:random/random` and `wasi:random/insecure`, which only the runner build imports. Each call
   over 64 KiB traps: the runner caps the verb's own calls there, so a larger call comes from an escaped verb.
 - `compile` captures the compiler instance's `wasi:cli/stderr`, the first 4 KiB, and never fails a write (H14).
-- `deadlineMs` is an option of `compile` that the core's own builds do not pass (section 6). The pool ends a compile
-  at the smaller of it and the validate limit; in process a compile cannot be preempted, so it only refuses one with no
-  time left.
+- `compile` takes no deadline (section 6). The pool ends a compile at its validate limit; the in-process driver cannot
+  interrupt one, and the compile holds the thread until it ends. On the pool a caller may stop waiting on its own
+  timer, and the abandoned compile holds its worker until it finishes or reaches the limit.
 - Every RUN binds all of the runtime build's imports, whatever the verb imports (H5). `host.log` is the stubs' own.
   `object`, `event`, `llm`, `identity`, `request` and `response` go through the per-call import wiring scripts use,
   so a function the core does not supply is refused `unsupported-feature`. The wiring covers every function the
@@ -319,7 +317,7 @@ component (H10).
   hash it does not match is `500`) and, if its record does not list the pin, writes its own entry. These writes
   continue after their caller stops waiting. The flight leaves the map when the first caller's writes end, whatever
   the outcome, so a failed build is never cached. A deploy's own compile is not part of a flight.
-- The compile gets no `deadlineMs`; it runs under the driver's validate limit (10 s on the pool, none in process). A
+- The compile takes no deadline; it runs under the driver's validate limit (10 s on the pool, none in process). A
   root has no `until` and waits up to 30 s (`MAX_WALL_MS`) whatever its wall limit, then runs under its full wall
   limit. A composed child waits until its tree's deadline. A caller's own artifact put and record write count against
   its wait, and the time left is measured again after the artifact read. A caller that stops waiting answers `503`

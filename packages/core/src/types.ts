@@ -47,6 +47,13 @@ export interface VerbStore {
   // names a position by key, never an offset, so a header deleted or created between page reads cannot make the walk
   // skip or repeat another.
   list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>;
+  // The headers an invocation at `path` can match: `path` is concrete, in pattern form (no leading slash, "" is the root).
+  // Every stored header whose pattern matches (no deeper than `path`, each segment equal or exactly `{id}`, the root
+  // pattern matching every path) and has `name` when one is given must be present. Extra headers are allowed, so a
+  // small store may answer with everything from `list`; the core filters and picks. Any order, no paging, one array
+  // of copies without code. A path segment that is the text `{id}` matches a `{id}` pattern segment once. A sync store
+  // answers with a value. It takes no principal: choosing a definition is not an authority decision.
+  candidates(path: string, name?: string): MaybePromise<VerbHeader[]>;
   get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
   put?(rec: Omit<VerbRecord, "version">, ifVersion: string | null): MaybePromise<string | false>;
   delete?(pattern: string, verb: string, ifVersion: string): MaybePromise<boolean>;

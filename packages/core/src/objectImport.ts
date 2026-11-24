@@ -18,7 +18,6 @@ import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
 import type { Settled } from "./settle.ts";
 import type { Json, MaybePromise, Principal, Stored, VerbHeader, VerbRecord } from "./types.ts";
-import { allHeaders } from "./verbList.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
@@ -523,12 +522,14 @@ export function objectImport(
     // A name is listed when the definition an invocation here would run is listed to the caller.
     const verbs = (): MaybePromise<string[]> =>
       after(
-        guard(() => allHeaders(ctx.verbs)),
+        guard(() => ctx.verbs.candidates(at)),
         (all: VerbHeader[] | typeof FAIL) => {
-          if (all === FAIL) throw lost();
-          // Grouped once: bestHead over every header per name would cost names times headers on a long path.
+          if (all === FAIL || !Array.isArray(all)) throw lost();
+          // Grouped once: bestHead over every header per name would cost names times headers.
           const byName = new Map<string, VerbHeader[]>();
           for (const h of all) {
+            // A malformed entry from a store is not a definition.
+            if (typeof h?.name !== "string" || typeof h.pattern !== "string") continue;
             const g = byName.get(h.name);
             if (g) g.push(h);
             else byName.set(h.name, [h]);

@@ -35,7 +35,6 @@ import type {
   VerbLogEntry,
   VerbRecord,
 } from "./types.ts";
-import { allHeaders } from "./verbList.ts";
 import { MAX_FUEL, MAX_MEMORY, MIN_MEMORY, replaced, WASM } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
@@ -173,13 +172,20 @@ export async function resolve(
   pattern: string,
   name: string,
 ): Promise<VerbRecord | undefined | Response> {
-  let heads: VerbHeader[];
+  let best: VerbHeader | undefined;
   try {
-    heads = await allHeaders(ctx.verbs, name);
+    // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
+    const heads = await ctx.verbs.candidates(pattern, name);
+    if (!Array.isArray(heads)) return unavailable();
+    // bestHead takes only what matches this name and path, so a wrong, repeated or malformed entry cannot win.
+    best = bestHead(
+      heads.filter((h) => typeof h?.pattern === "string" && h.name === name),
+      pattern,
+      name,
+    );
   } catch {
     return unavailable();
   }
-  const best = bestHead(heads, pattern, name);
   if (!best) return undefined;
   try {
     // A miss here is a delete that raced the call.

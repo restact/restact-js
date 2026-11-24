@@ -886,8 +886,36 @@ reported as passed.
 everything in one page, as `memoryStore` does. `next` is set while more remain, and a page is never empty while it is.
 Every header present for the whole walk appears exactly once across the pages, in an order stable across pages. A
 cursor is opaque: it is passed back unchanged and only with the `verb` it came from. It names a position by key, never
-an offset, so a header deleted or created between page reads cannot make the walk skip or repeat another. A database
-store should serve `list(name)` from an index on the verb name.
+an offset, so a header deleted or created between page reads cannot make the walk skip or repeat another. The core
+reads `list` in full for discovery and for the deploy `calls` check, so a database store pages it by key.
+
+`VerbStore.candidates(path, name?)` is required. It is the route lookup: an invocation calls it once and then `get`, and
+`shape` and `shapeAt` call it once with no name. `path` is a concrete path with no leading slash (`""` is the root).
+The store returns every header whose pattern matches `path`, with `name` when one is given. A pattern matches when it is
+no deeper than `path` and each of its segments equals the path's segment byte for byte or is exactly `{id}`; the root
+pattern `""` matches every path. The answer is one array in any order, with no paging. Headers are copies without
+code. Extra headers are allowed, so a small store may filter its own `list`; a missing match is a contract violation,
+because the core would run a less specific definition in its place. A `sync` store answers with a value, not a promise.
+The method takes no principal: the core chooses the winner (the deepest pattern, then the more literal one) before it
+evaluates authority. A throw, a rejection or an answer that is not an array is `503` for an invocation. A path segment
+that is the text `{id}` matches a `{id}` pattern segment once, so return that header once.
+
+```ts
+import type { VerbHeader, VerbStore } from "@restact/core";
+
+// A small catalog kept in memory: `candidates` filters it with the contract's match rule.
+const headers: VerbHeader[] = [];
+const matches = (pattern: string, path: string) => {
+  const p = pattern === "" ? [] : pattern.split("/");
+  const s = path === "" ? [] : path.split("/");
+  return p.length <= s.length && p.every((seg, i) => seg === "{id}" || seg === s[i]);
+};
+const candidates: VerbStore["candidates"] = (path, name) =>
+  structuredClone(headers.filter((h) => matches(h.pattern, path) && (name === undefined || h.name === name)));
+```
+
+A database store should answer from an index on the pattern, so the reads depend on the definitions that can match the
+path and not on how many share a name. See [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
 
 `getAccess` is optional. A store without it makes a non-reader's refusal read the whole object, so the refusal takes
 longer the larger the stored object. That timing signal is a known limit; a store that can read owner and policy

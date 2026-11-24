@@ -21,3 +21,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0017](0017-mcp-facet.md) MCP facet (accepted)
 - [0018](0018-data-properties.md) Declared data properties (accepted)
 - [0020](0020-tarball-smoke.md) Tarball smoke (accepted)
+- [0021](0021-indexed-route-lookup.md) Indexed route lookup (accepted)

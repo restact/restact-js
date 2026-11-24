@@ -49,7 +49,7 @@ app.all("/restact/*", (c) => {
         runner,
         objects,
         // Read-only by intent: no write methods, so this Worker cannot deploy verbs and logs no warning.
-        verbs: { atomicConditional: false, list: verbs.list, get: verbs.get },
+        verbs: { atomicConditional: false, list: verbs.list, candidates: verbs.candidates, get: verbs.get },
         artifacts,
         principal,
         etagKey: c.env.ETAG_KEY,

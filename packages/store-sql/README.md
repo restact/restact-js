@@ -108,7 +108,7 @@ export function buildCore(env: Env) {
     runner,
     objects,
     // Read-only by intent: this Worker cannot deploy verbs, and `createCore` logs no warning.
-    verbs: { atomicConditional: false, list: verbs.list, get: verbs.get },
+    verbs: { atomicConditional: false, list: verbs.list, candidates: verbs.candidates, get: verbs.get },
     artifacts,
     principal,
     etagKey: env.ETAG_KEY, // a secret binding, set with `wrangler secret put ETAG_KEY`
@@ -179,7 +179,10 @@ const driver: Driver = {
 const { objects, verbs, artifacts } = sqlStore(driver, sqliteDialect);
 ```
 
-A `Dialect` supplies the parameter placeholder (`?` or `$1`), the binary column type and the key text type.
+A `Dialect` supplies the parameter placeholder (`?` or `$1`), the binary column type, the key text type and three
+fragments the route lookup uses: `segments` (a JSON array bound as one parameter, read as rows), `empty` (the empty
+prefix, in the key collation) and `fetch` (the join from the walked prefixes to the stored rows, written so the planner
+probes an index for each prefix).
 `sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count,
 or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
 
@@ -194,6 +197,20 @@ installed. Two errors tell an operator what to do:
   missing, `meta` cannot be read, or one of its two rows is missing or not a whole number. Run the exported schema.
 - `@restact/store-sql: the tables under prefix <prefix> need schema <n> or newer and this build is schema 1; upgrade
   @restact/store-sql`: a newer build installed the tables. Upgrade the package.
+
+## Route lookup and its index
+
+`verbs.candidates(path, name?)` answers in one statement on every backend: a recursive walk over the path's segments
+keeps a prefix only while a stored pattern equals it or lies below it, then reads the rows whose pattern equals a kept
+prefix. The named form uses the primary key `(ns, name, pattern)`. The unnamed form, which `shape` uses, reads the
+index `<prefix>verbs_pattern` on `(ns, pattern, name)`. An invocation costs 2 reads of the verbs table, and a composed
+call to one child costs 4. The cost grows with the stored patterns whose prefix matches the path, so a catalog with many
+`{id}` segments costs more than one of literals. Discovery and the deploy `calls` check still read every header.
+
+The index is part of `schema()`. A host that ran the schema before it existed, on Postgres or D1, runs the exported
+schema again (the statements are safe to repeat) to create it. Without the index the results stay right and the
+unnamed form is slower. The schema number stays 1. The index adds one entry to every verb write. See
+[ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
 
 ## What the store declares
 

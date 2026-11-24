@@ -12,13 +12,12 @@ import {
   refuseAnon,
   represent,
 } from "./objects.ts";
-import { bestHead, overBytes } from "./path.ts";
+import { bestHead, checkedHeaders, overBytes } from "./path.ts";
 import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
 import type { Settled } from "./settle.ts";
 import type { Json, MaybePromise, Principal, Stored, VerbHeader, VerbRecord } from "./types.ts";
-import { allHeaders } from "./verbList.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
@@ -584,22 +583,29 @@ export function objectImport(
     // A name is listed when the definition an invocation here would run is listed to the caller.
     const verbs = (): MaybePromise<string[]> =>
       after(
-        guard(() => allHeaders(ctx.verbs)),
-        (all: VerbHeader[] | typeof FAIL) => {
-          if (all === FAIL) throw lost();
-          // Grouped once: bestHead over every header per name would cost names times headers on a long path.
-          const byName = new Map<string, VerbHeader[]>();
-          for (const h of all) {
-            const g = byName.get(h.name);
-            if (g) g.push(h);
-            else byName.set(h.name, [h]);
+        guard(() => ctx.verbs.candidates(at)),
+        (answer: unknown) => {
+          if (answer === FAIL) throw lost();
+          // Any throw below is the lost-store answer, so no host error text reaches the verb. A malformed entry may
+          // hide the definition that wins, which is why it is not skipped.
+          try {
+            const all = checkedHeaders(answer);
+            // Grouped once: bestHead over every header per name would cost names times headers.
+            const byName = new Map<string, VerbHeader[]>();
+            for (const h of all) {
+              const g = byName.get(h.name);
+              if (g) g.push(h);
+              else byName.set(h.name, [h]);
+            }
+            const out: string[] = [];
+            for (const [n, g] of byName) {
+              const h = bestHead(g, at, n);
+              if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
+            }
+            return out.sort();
+          } catch {
+            throw lost();
           }
-          const out: string[] = [];
-          for (const [n, g] of byName) {
-            const h = bestHead(g, at, n);
-            if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
-          }
-          return out.sort();
         },
       );
     return after(properties(), (pr) =>

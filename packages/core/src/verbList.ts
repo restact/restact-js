@@ -1,8 +1,8 @@
 import { isThenable } from "./objects.ts";
 import type { MaybePromise, Page, VerbHeader, VerbStore } from "./types.ts";
 
-// Every header (or every one named `verb`), page by page. Sync pages are walked in a loop, so a sync store gives an
-// array, not a promise (`shape` reads it inside a synchronous import in process) and a long walk adds no stack.
+// Every header (or every one named `verb`), page by page, for discovery and the deploy `calls` check. Sync pages are
+// walked in a loop, so a sync store gives an array, not a promise, and a long walk adds no stack.
 export function allHeaders(verbs: VerbStore, verb?: string): MaybePromise<VerbHeader[]> {
   const out: VerbHeader[] = [];
   const sent = new Set<string>();

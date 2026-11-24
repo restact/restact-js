@@ -2,6 +2,8 @@
 
 Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17). Amended 2026-11-21,
 for #196: section 6's artifact size reason. Amended 2026-11-24, for #242: section 3's `extra` fields.
+Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
+`<prefix>verbs_pattern`.
 
 ## Context
 
@@ -156,7 +158,10 @@ d1Store(db, opts?); d1Schema(opts?);
   could match another's stored owner. #162 is to refuse such paths and `sub` values in the core with `400`; the
   store keeps its own refusal.
 - Paging is by keyset. `list()` pages over the primary key `(ns, name, pattern)` and `list(name)` over the patterns
-  of one name on the same key, so resolution reads one name's headers from the index (ADR 0005). `children(path)`
+  of one name on the same key, so resolution reads one name's headers from the index (ADR 0005).
+  Amended by ADR 0021 (2026-11-24): resolution and `shape` read `candidates(path, name?)`, one statement that walks the
+  path's segments and reads only the rows whose pattern can match. `list` pages stay for discovery and the deploy
+  `calls` check. `children(path)`
   pages over the index `(ns, parent, leaf)`, ordered by `leaf`, which within one parent is the order of `path`
   (Nathan, 2026-11-17). A cursor names the last key a page returned, never an offset, and is bound as a parameter
   like any key.
@@ -171,6 +176,7 @@ d1Store(db, opts?); d1Schema(opts?);
                          PK (ns, path))                       index (ns, parent, leaf)
 <prefix>verbs           (ns, name, pattern, owner, policy, declarations, lang, code, extra, version,
                          created_at, updated_at, PK (ns, name, pattern))
+                                                              index (ns, pattern, name), added by ADR 0021
 <prefix>artifacts       (ns, key, gen, chunks, bytes_len, put_at, PK (ns, key))
 <prefix>artifact_chunks (ns, key, gen, i, bytes, put_at, PK (ns, key, gen, i))
 ```

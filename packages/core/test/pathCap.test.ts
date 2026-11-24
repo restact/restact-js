@@ -130,7 +130,7 @@ describe("POST /v1/modules, calls edges and compose", () => {
     r.verbs.calls.length = 0;
     r.spy.calls.length = 0;
     await verbProblem(await post(r, "q:v"), 403, "not-declared");
-    assert.deepEqual(r.verbs.calls, ["list", "get"], "only the root's own resolution");
+    assert.deepEqual(r.verbs.calls, ["candidates", "get"], "only the root's own resolution");
     assert.equal(r.spy.calls.length, 0);
     assert.equal(r.stub.calls.length, 1, "no child ran");
   });

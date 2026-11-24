@@ -8,6 +8,9 @@ import type {
   VerbStore,
 } from "./types.ts";
 
+// How many segments of a pattern the trie indexes; see the trie below.
+const TRIE_DEPTH = 8;
+
 // Every call checks and writes in one synchronous step on one thread, so the conditional write is
 // atomic without a lock. Values are cloned on the way in and out so a caller cannot edit a stored one.
 export function memoryStore(): {
@@ -55,17 +58,126 @@ export function memoryStore(): {
 
   const recs = new Map<string, VerbRecord>();
   const key = (pattern: string, name: string) => `${pattern}\0${name}`;
+  const headerOf = ({
+    lang: _l,
+    code: _c,
+    artifactHashes: _a,
+    ...header
+  }: VerbRecord): VerbHeader => structuredClone(header);
+
+  // A segment trie of the patterns beside the record map, so a lookup costs the nodes along the path and not the
+  // catalog. Maps, not objects, because a segment such as "__proto__" is data. Empty nodes are pruned on delete.
+  // The trie is at most TRIE_DEPTH deep: whoever may deploy must not be able to make a lookup cost more than its
+  // share. A deeper pattern sits at its depth-TRIE_DEPTH node, in `deep`, and is matched segment by segment.
+  type Node = {
+    kids: Map<string, Node>;
+    recs: Map<string, VerbRecord>;
+    deep?: Map<string, Map<string, VerbRecord>>;
+  };
+  const node = (): Node => ({ kids: new Map(), recs: new Map() });
+  const root = node();
+  const segsOf = (p: string) => (p === "" ? [] : p.split("/"));
+  const insert = (rec: VerbRecord) => {
+    const segs = segsOf(rec.pattern);
+    let n = root;
+    for (const s of segs.slice(0, TRIE_DEPTH)) {
+      let k = n.kids.get(s);
+      if (!k) {
+        k = node();
+        n.kids.set(s, k);
+      }
+      n = k;
+    }
+    if (segs.length <= TRIE_DEPTH) n.recs.set(rec.name, rec);
+    else {
+      n.deep ??= new Map();
+      let byPattern = n.deep.get(rec.name);
+      if (!byPattern) {
+        byPattern = new Map();
+        n.deep.set(rec.name, byPattern);
+      }
+      byPattern.set(rec.pattern, rec);
+    }
+  };
+  const remove = (pattern: string, name: string) => {
+    const segs = segsOf(pattern);
+    const chain: [Node, string][] = [];
+    let n = root;
+    for (const s of segs.slice(0, TRIE_DEPTH)) {
+      const k = n.kids.get(s);
+      if (!k) return;
+      chain.push([n, s]);
+      n = k;
+    }
+    if (segs.length <= TRIE_DEPTH) n.recs.delete(name);
+    else {
+      const byPattern = n.deep?.get(name);
+      byPattern?.delete(pattern);
+      if (byPattern?.size === 0) n.deep?.delete(name);
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const [parent, s] = chain[i] as [Node, string];
+      const child = parent.kids.get(s) as Node;
+      if (child.recs.size > 0 || child.kids.size > 0 || (child.deep?.size ?? 0) > 0) break;
+      parent.kids.delete(s);
+    }
+  };
+  // Whether a pattern deeper than TRIE_DEPTH matches the path: the first TRIE_DEPTH segments were matched by the walk,
+  // the rest are compared here and the first mismatch ends it.
+  const deepMatches = (pattern: string, path: readonly string[]) => {
+    let at = 0;
+    for (let i = 0; i < TRIE_DEPTH; i++) at = pattern.indexOf("/", at) + 1;
+    for (let i = TRIE_DEPTH; at <= pattern.length; i++) {
+      if (i >= path.length) return false;
+      const end = pattern.indexOf("/", at);
+      const stop = end < 0 ? pattern.length : end;
+      if (stop - at !== 4 || !pattern.startsWith("{id}", at)) {
+        if (path[i] !== pattern.slice(at, stop)) return false;
+      }
+      at = stop + 1;
+    }
+    return true;
+  };
   const verbs: VerbStore = {
     sync: true,
     atomicConditional: true,
     list: (verb) => ({
-      items: [...recs.values()]
-        .filter((r) => verb === undefined || r.name === verb)
-        .map(
-          ({ lang: _l, code: _c, artifactHashes: _a, ...header }): VerbHeader =>
-            structuredClone(header),
-        ),
+      items: [...recs.values()].filter((r) => verb === undefined || r.name === verb).map(headerOf),
     }),
+    candidates: (path, name) => {
+      const out: VerbHeader[] = [];
+      const segs = segsOf(path);
+      const take = (n: Node) => {
+        if (name === undefined) for (const r of n.recs.values()) out.push(headerOf(r));
+        else {
+          const r = n.recs.get(name);
+          if (r) out.push(headerOf(r));
+        }
+        if (!n.deep) return;
+        for (const byPattern of name === undefined ? n.deep.values() : [n.deep.get(name)]) {
+          for (const r of byPattern?.values() ?? [])
+            if (deepMatches(r.pattern, segs)) out.push(headerOf(r));
+        }
+      };
+      let frontier: Node[] = [root];
+      take(root);
+      for (const s of segs.slice(0, TRIE_DEPTH)) {
+        const next: Node[] = [];
+        for (const n of frontier) {
+          const lit = n.kids.get(s);
+          if (lit) next.push(lit);
+          // A path segment that is itself "{id}" reaches the same child once.
+          if (s !== "{id}") {
+            const wild = n.kids.get("{id}");
+            if (wild) next.push(wild);
+          }
+        }
+        if (next.length === 0) break;
+        for (const n of next) take(n);
+        frontier = next;
+      }
+      return out;
+    },
     get: (pattern, name) => {
       const r = recs.get(key(pattern, name));
       // A fresh array: structuredClone would carry a pooled Buffer's whole backing store.
@@ -75,16 +187,19 @@ export function memoryStore(): {
       const k = key(rec.pattern, rec.name);
       if ((recs.get(k)?.version ?? null) !== ifVersion) return false;
       const version = nextVersion();
-      recs.set(k, {
+      const stored: VerbRecord = {
         ...structuredClone({ ...rec, code: undefined }),
         code: new Uint8Array(rec.code),
         version,
-      });
+      };
+      recs.set(k, stored);
+      insert(stored);
       return version;
     },
     delete: (pattern, name, ifVersion) => {
       const k = key(pattern, name);
       if (recs.get(k)?.version !== ifVersion) return false;
+      remove(pattern, name);
       return recs.delete(k);
     },
   };

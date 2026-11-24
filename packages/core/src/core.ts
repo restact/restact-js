@@ -268,7 +268,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           "property-inheritance",
         ]
       : []),
-    // shape calls `verbs.list()` inside a synchronous import in process, so both stores must answer synchronously there.
+    // shape calls `verbs.candidates()` inside a synchronous import in process, so both stores must answer synchronously there.
     ...(objectsCtx.writable &&
     hasWrites(opts.objects, "children") &&
     (opts.runner.asyncImports === true || (opts.objects.sync === true && opts.verbs.sync === true))

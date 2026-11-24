@@ -110,7 +110,12 @@ export function buildCore(env: Env) {
     trustedVerbs: true,
     objects,
     // Read-only by intent: this Worker cannot deploy verbs.
-    verbs: { atomicConditional: false, list: verbs.list, get: verbs.get },
+    verbs: {
+      atomicConditional: false,
+      list: verbs.list,
+      candidates: verbs.candidates,
+      get: verbs.get,
+    },
     artifacts,
     principal,
     etagKey: env.ETAG_KEY, // a secret binding, set with `wrangler secret put ETAG_KEY`
@@ -184,7 +189,15 @@ const driver: Driver = {
 const { objects, verbs, artifacts } = sqlStore(driver, sqliteDialect);
 ```
 
-A `Dialect` supplies the parameter placeholder (`?` or `$1`), the binary column type and the key text type.
+A `Dialect` supplies `param(i)` (the placeholder, `?` or `$1`), `blob` (the binary column type), `keyText` (the key text
+type) and four fragments the route lookup uses. `segments` is one `?` bound to a JSON array of strings, read as rows
+`(i, s)` in the key collation; on Postgres the parameter is cast through text. `empty` is the empty prefix, in the
+key collation. `fetch(table, on)` is the join from the walked prefixes, alias `u` with column `u.p`, to the stored
+rows, alias `x`; `on` refers to `x` and `u.p`, and the fragment yields the columns of the exported `HEADER_COLS`.
+It must make the planner probe an index for each prefix and never hash, merge or scan the table: SQLite needs
+`CROSS JOIN`, Postgres a `LATERAL` subquery with `OFFSET 0`. `point(col, value)` tests that a column equals a value
+without letting the planner choose a sequential scan from the statistics: SQLite writes plain equality, Postgres
+writes `col = v AND col >= v AND col <= v`. A custom dialect must supply all four.
 `sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count,
 or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
 
@@ -199,6 +212,49 @@ installed. Two errors tell an operator what to do:
   missing, `meta` cannot be read, or one of its two rows is missing or not a whole number. Run the exported schema.
 - `@restact/store-sql: the tables under prefix <prefix> need schema <n> or newer and this build is schema 1; upgrade
   @restact/store-sql`: a newer build installed the tables. Upgrade the package.
+
+## Route lookup and its index
+
+`verbs.candidates(path, name?)` answers in one statement on every backend: a recursive walk over the first 8 segments of
+the path keeps a prefix only while a stored pattern equals it or lies below it, then reads the rows whose pattern
+equals a kept prefix. The walk probes at most 511 nodes whatever is stored. For a path longer than 8 segments the
+statement also reads the rows below each prefix kept at depth 8, and the store keeps only exact matches before it
+parses any JSON. So definitions that share a path's first 8 matched segments are read even when they do not match, and
+an unnamed lookup (`shape`) reads every name there. The named form uses the primary key `(ns, name, pattern)`. The
+unnamed form, which `shape` uses, reads the index `<prefix>verbs_pattern` on `(ns, pattern, name)`. An invocation
+costs 2 reads of the verbs table, and a composed call to one child costs 4. The cost grows with the stored patterns
+whose prefix matches the path, so a catalog with many `{id}` segments costs more than one of literals. Discovery and
+the deploy `calls` check still read every header.
+
+The unnamed walk probe is a successor probe. Every other point test is written by `Dialect.point`, which on Postgres is
+the equality plus a degenerate range. Postgres multiplies the selectivities of `ns`, `name` and `pattern` as if they
+were independent and chose a Seq Scan per probe when namespaces shared a table on fresh statistics, and the range alone made it
+JIT-compile large catalogs; the two together avoid both at ordinary scale. JIT can still occur on large shared tables
+(21 to 26 ms against 0.4 to 0.5 ms for named lookups at 900,000 to 2 million rows); the benign single-namespace catalog
+at 2.5 million rows does not JIT. The named form may use either index for a point probe.
+
+Limits. The figures are review measurements on this machine; see [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md):
+
+- The probes are bounded: at most 511 walk nodes, two probes each.
+- A lookup over a small catalog costs a bounded constant more than reading the name whole, and does not always cost
+  less. A never-analyzed catalog of 1 to 100 patterns took 1 to 6 ms against 0.2 to 1 ms; 1,000 hostile patterns 35 to
+  40 ms against 22 ms; the 5,000 level 121 to 141 ms against 108 to 158 ms.
+- On a small analyzed table, from about 80 to 200 hostile mixed patterns and a 9-segment path, Postgres may choose a Seq
+  Scan per probe: 12 to 20 ms against under 1 ms. It stops at about 220 rows and is bounded.
+- Under stale statistics up to nine probes can each read the crowd of other names' rows: 20 to 66 ms per 100,000 rows
+  against about 4.5 ms for reading the name. Run `ANALYZE` after a bulk load; it usually clears this, not always. Two
+  contrived cases read the crowd on fresh statistics without scanning the table: a pooled driver with named prepared
+  statements whose generic plan sticks (320,000 one-row namespaces: 41 to 54 ms against 0.3 to 0.4), and
+  `verbs_pattern` rebuilt alone with one name on about 90% of 1.1M rows (57 to 60 ms against 4.2 to 4.7; `REINDEX
+  TABLE` clears it, `VACUUM ANALYZE` does not).
+- Dead rows: the one-index-row statement ignores them. 100,000 deletions without `VACUUM` gave 99 to 250 ms against 1
+  to 13 ms; ordinary autovacuum kept it to at most 6.7 ms.
+- SQLite databases must use the default UTF-8 encoding. On UTF-16le a row can be returned twice.
+
+The index is part of `schema()`. A host that ran the schema before it existed, on Postgres or D1, runs the exported
+schema again (the statements are safe to repeat) to create it, and it must: without the index a host can see `shape`
+cost many times the full read of a hostile catalog (171 ms against 5 ms at 1,256 rows on SQLite). The schema number
+stays 1. The index adds one entry to every verb write. See [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
 
 ## What the store declares
 

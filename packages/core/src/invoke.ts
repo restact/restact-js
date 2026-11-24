@@ -484,8 +484,12 @@ export async function facetInvoke(
 export const verbTag = (r: { name: string; prop?: string }) =>
   r.prop === undefined ? `:${r.name}` : `:${r.name}/${r.prop}`;
 
+// The Responses that are an HTTP verb's own answer. ADR 0011 section 7: it is never Problem Details, so `tagged`
+// leaves it alone, whatever its status and body.
+const verbOwn = new WeakSet<Response>();
+
 export async function tagged(res: Response, tag: string): Promise<Response> {
-  if (res.ok || !res.headers.get("content-type")?.startsWith("application/problem+json"))
+  if (verbOwn.has(res) || res.ok || !res.headers.get("content-type")?.startsWith("application/problem+json"))
     return res;
   const body = (await res.json()) as object;
   return new Response(JSON.stringify({ ...body, restact_verb: tag }), res);
@@ -543,6 +547,7 @@ export async function serveInvoke(
   if ((req.method !== "GET" && req.method !== "HEAD") || res.headers.has("cache-control"))
     return res;
   const out = new Response(res.body, res);
+  if (verbOwn.has(res)) verbOwn.add(out);
   out.headers.set("cache-control", "private");
   out.headers.set("vary", ctx.vary);
   return out;
@@ -626,8 +631,11 @@ async function httpAnswer(
       h.has("content-disposition") ? `attachment${disp.slice(disp.search(/;|$/))}` : disp,
     );
   }
-  const send = (status: number, headers: Headers) =>
-    new Response(status === 204 ? null : new Uint8Array(body), { status, headers });
+  const send = (status: number, headers: Headers) => {
+    const res = new Response(status === 204 ? null : new Uint8Array(body), { status, headers });
+    verbOwn.add(res);
+    return res;
+  };
   if (!fn) {
     h.set("cache-control", "no-store");
     return send(o.status, h);

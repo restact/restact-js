@@ -27,3 +27,4 @@ Two things are not decided yet: what a version bump means while the API is `0.x`
 ### Fixed
 
 - `@restact/core` no longer exposes the `act` claim on a principal: a token with `act` authenticates as its subject, a `claims` mapping that reads `act` throws at construction, and `claim:act=<v>` in a policy is accepted and matches nobody ([#246](https://github.com/stackumi/restact-js/issues/246)).
+- `@restact/core` leaves an HTTP verb's own answer untouched: a stored `application/problem+json` body at an error status is no longer parsed and given `restact_verb`, so a non-JSON body no longer throws after the commit and a JSON body keeps its bytes. The core's own problems still name the verb. See [ADR 0011](docs/decisions/0011-http-verbs.md) ([#189](https://github.com/stackumi/restact-js/issues/189)).

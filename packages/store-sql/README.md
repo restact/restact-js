@@ -106,8 +106,10 @@ export function buildCore(env: Env) {
   return createCore({
     basePath: "/restact",
     runner,
+    // The in-process runner cannot preempt; the verbs in this table are the operator's own.
+    trustedVerbs: true,
     objects,
-    // Read-only by intent: this Worker cannot deploy verbs, and `createCore` logs no warning.
+    // Read-only by intent: this Worker cannot deploy verbs.
     verbs: { atomicConditional: false, list: verbs.list, get: verbs.get },
     artifacts,
     principal,
@@ -120,10 +122,15 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
 [Hono README](../hono/README.md) shows the secret binding and building the core once per isolate.
 
 - Verbs reach the table through a writable `d1Store` over the same database, held by a deployment that only trusted
-  deployers can reach. A Worker that accepts verb uploads itself runs them in process without preemption, which is
-  what the `createCore` warning is about.
+  deployers can reach. `trustedVerbs: true` asserts that, and the operator must control who writes the table, from
+  another host too. A Worker never preempts: its clock does not advance during a run, so `wall_ms` does not end a script
+  there, and the platform's CPU limit ends a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel,
+  which bounds a run; only the platform's CPU limit ends a compile or an escaped verb. See
+  [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 - Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
   `consistency: "conditional"`.
+- Before this Worker moves to a `@restact/runner` with a new pin, list the pin from the writable deployment; see the
+  core README's [Upgrading the runner](../core/README.md#upgrading-the-runner).
 - D1 documents a 2,000,000-byte limit on a value or row. A record's fields share one row (an object's data and its
   policy; a verb's code, policy and declarations), so the limit bounds their sum, not each field alone. Artifacts are
   stored in 1 MiB chunks, which fit.

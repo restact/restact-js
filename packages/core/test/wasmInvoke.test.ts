@@ -110,7 +110,11 @@ describe("invoking a component: the artifact (ADR 0015 section 4 steps 3 and 4)"
     await assertProblem(await send(r), 500, "internal");
     assert.equal(r.wasm.invokes.length, 0);
     assert.equal(r.store.puts.length, puts, "an artifact of the wrong build is not stored");
-    assert.equal((await stored(r))[0]?.artifactSha256, ENV_SHA, "the record is untouched");
+    assert.deepEqual(
+      (await stored(r))[0]?.artifactHashes,
+      [{ pin: PIN, sha256: ENV_SHA }],
+      "the record is untouched",
+    );
   });
 
   it("a recompile the compiler refuses is 500 (H14), never the deploy's 403, and runs nothing", async () => {
@@ -141,13 +145,65 @@ describe("invoking a component: the artifact (ADR 0015 section 4 steps 3 and 4)"
     assert.equal(r.store.puts.length, puts, "the planted bytes are never stored back");
   });
 
-  it("a record with no artifact hash is 500 internal: nothing is compiled, fetched or run", async () => {
+  // Behaviour 2: a list that cannot be trusted is never partly used. An unlisted pin is not malformed (next case).
+  const good = { pin: PIN, sha256: ENV_SHA };
+  for (const [what, value] of [
+    ["not an array", "ab".repeat(32)],
+    ["an object", good],
+    ["an entry with no sha256", [{ pin: PIN }]],
+    ["an entry whose sha256 is not a string", [{ pin: PIN, sha256: 7 }]],
+    ["an entry whose pin is not a string", [{ pin: 7, sha256: ENV_SHA }]],
+    ["a null entry", [null]],
+    ["two entries for this pin", [good, { pin: PIN, sha256: ENV_SHA2 }]],
+    // The check covers the whole list, not only the entry for this pin.
+    ["a malformed entry for another pin beside a good one", [good, { pin: "pin-x", sha256: null }]],
+  ] as const) {
+    it(`artifactHashes that is ${what} is 500 internal: nothing is compiled, fetched, put or run`, async () => {
+      const r = rigWith();
+      await putWasmRaw(r, ROUTE, {}, { artifactHashes: value });
+      const before = await stored(r);
+      const writes = () => r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
+      const writesBefore = writes();
+      await assertProblem(await send(r), 500, "internal");
+      assert.equal(r.wasm.compiles.length, 0);
+      assert.equal(r.wasm.invokes.length, 0);
+      assert.deepEqual(r.store.gets, []);
+      assert.deepEqual(r.store.puts, []);
+      assert.deepEqual(await stored(r), before, "the record is not rewritten");
+      assert.equal(writes(), writesBefore, "no verb-store write");
+    });
+  }
+
+  // H2: only a string hash from the compiler is a hash to record or run against.
+  for (const [what, value] of [
+    ["absent", undefined],
+    ["null", null],
+    ["a number", 7],
+    ["an object", {}],
+  ] as const)
+    it(`an unlisted build whose envelope hash is ${what} is 500 internal: nothing is stored, listed or run`, async () => {
+      const r = rigWith();
+      await putWasmRaw(r, ROUTE, {}, { artifactHashes: null });
+      const before = await stored(r);
+      r.wasm.next = () => envelope({ artifactSha256: value as never });
+      await assertProblem(await send(r), 500, "internal");
+      assert.equal(r.wasm.compiles.length, 1);
+      assert.equal(r.wasm.invokes.length, 0);
+      assert.deepEqual(r.store.puts, []);
+      assert.deepEqual(await stored(r), before, "the record is not rewritten");
+    });
+
+  it("a record with no artifactHashes is unlisted: it builds, stores the artifact and lists the pin", async () => {
     const r = rigWith();
-    await putWasmRaw(r, ROUTE, {}, { artifactSha256: null });
-    await assertProblem(await send(r), 500, "internal");
-    assert.equal(r.wasm.compiles.length, 0);
-    assert.equal(r.wasm.invokes.length, 0);
-    assert.equal(r.store.gets.length, 0);
+    await putWasmRaw(r, ROUTE, {}, { artifactHashes: null });
+    r.store.mode = "plant"; // an unlisted pin never reads the store, so a planted artifact cannot run
+    const res = await send(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(r.store.gets, []);
+    assert.deepEqual(r.wasm.compiles, [{ component: COMPONENT, recompile: true }]);
+    assert.deepEqual(r.wasm.invokes[0]?.artifact, bytes(7, 7, 7));
+    assert.equal(r.wasm.invokes[0]?.opts.expectedSha256, ENV_SHA);
+    assert.deepEqual((await stored(r))[0]?.artifactHashes, [{ pin: PIN, sha256: ENV_SHA }]);
   });
 
   for (const code of ["timeout", "unavailable"]) {

@@ -77,7 +77,8 @@ Both calls, as a sketch (`component` and `input` are `Uint8Array`s you supply):
 const runner = createRunner();
 const out = await runner.wasmVerbs.compile(component, { recompile: false });
 // `deadlineMs` on compile bounds it by the time a caller has left: the pool ends it there (at most the validate
-// limit), the in-process driver only refuses a compile with none left, since it cannot interrupt one.
+// limit), the in-process driver only refuses a compile with none left, since it cannot interrupt one. The core's own
+// builds pass none.
 if (out.ok) {
   const { artifactSha256, imports, functions, artifact } = out.value;
   const run = await runner.wasmVerbs.invoke(artifact, input, {
@@ -97,14 +98,16 @@ restactd commit `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`, the
 `restactd-runners-v0.0.0-nightly.20261120.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
 evidence. The pin is the sha256 of `SHA256SUMS`, `410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870`,
 which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
-verb record's `runnerPin` holds it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
+verb record's `artifactHashes` entry for this runner names it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
 
 A composed wasm verb runs on the fuel its own record sets (restactd's per-frame mode); the tree's deadline bounds the
 whole tree's compute, and fuel only ends a frame sooner.
 
 Pulley is a Wasmtime Tier 2 feature and gets no security advisories. The security boundary is the outer component, the
 runner instance, which the host bounds by size, fuel, memory and the deadline. Run untrusted wasm verbs on the Node pool
-or on workerd; in process on Node, Deno or Bun nothing ends an escaped verb's loop.
+only: in process, on Node, Deno, Bun or workerd, nothing the core controls ends an escaped verb's loop. `createCore`
+refuses an in-process runner unless the host sets `trustedVerbs: true`
+([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)).
 
 | Driver     | Component cap | Memory ceiling | CPU bound                                             |
 | ---------- | ------------- | -------------- | ----------------------------------------------------- |
@@ -153,9 +156,10 @@ pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runn
 - `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.
-- `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a running
-  invocation is not ended at the deadline. `@restact/core` advertises composition only for a runner with both
-  `asyncImports` and `preempts` true.
+- `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a pure-JS
+  loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run) but
+  a native builtin call is not. `@restact/core` throws for a runner that does not report `true` unless its host sets
+  `trustedVerbs: true`, and advertises composition only for a runner with both `asyncImports` and `preempts` true.
 - `close()`: refuses later calls with `unavailable`. On the pool it also resolves queued calls and composed
   children with `unavailable`, lets in-flight calls finish or reach their own deadlines (so a long deadline delays
   shutdown), then terminates the workers.
@@ -244,9 +248,9 @@ pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured.
 interrupt (restactd#906), so one long builtin call runs past the deadline. On workerd `performance.now()` and
 `Date.now()` are frozen during synchronous code, so the in-process deadline does not fire at all, and the platform's
 CPU limit ends the request with no `504`. `RESTACT_JS_MAX_TICKS` (restactd#899) has no effect, because the guest's
-WASI environment is empty. Untrusted verbs belong on the pool, whose wall-clock deadline preempts a native builtin
-call, a loop and a hung import alike. Across a composition tree in process the overrun is a native builtin call
-per frame (ADR 0003).
+WASI environment is empty. Untrusted verbs, wasm included, belong on the pool only, whose wall-clock deadline preempts a
+native builtin call, a loop and a hung import alike; `createCore` requires `trustedVerbs: true` for an in-process
+runner. Across a composition tree in process the overrun is a native builtin call per frame (ADR 0003).
 
 Deno needs two permissions:
 

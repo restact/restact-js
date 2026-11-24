@@ -1,6 +1,6 @@
 # 0006. Principal provider and fail-closed policy
 
-Status: Accepted, 2026-11-10.
+Status: Accepted, 2026-11-10. Amended 2026-11-23, for #246 (the `act` claim).
 
 ## Context
 
@@ -137,8 +137,9 @@ The bearer provider:
   `500` is kept for a provider that breaks its own contract.
 - `sub`, `roles` and `groups` map onto the principal under those names, and `scope` splits on spaces into
   `scopes`. Every claim whose value is a string, a number or a boolean, `sub` and `scope` included, also goes
-  into `claims` as a string, so `claim:sub=<v>` and `identity.claim("sub")` see it (§authz, §caller-identity):
-  a string as it is, a number or a boolean as its RFC 8785 JSON text (`42`, `true`). So
+  into `claims` as a string, except `act` (Amendment, 2026-11-23), so `claim:sub=<v>` and
+  `identity.claim("sub")` see it (§authz, §caller-identity): a string as it is, a number or a boolean as its
+  RFC 8785 JSON text (`42`, `true`). So
   `claim:email_verified=true` matches the boolean an OpenID provider sends, and the string `"true"` as well.
   A `null`, an array or an object is not a scalar claim: it gets no entry, and no `claim:` matcher matches it.
 - `claims` renames the claims the provider reads, for an identity provider that does not use `roles`, `groups`
@@ -153,8 +154,9 @@ The bearer provider:
   claim is a string (Nathan, 2026-11-15). Each array element is one RFC 6749 §3.3 scope-token, so an element
   containing whitespace is `refuse`, `401` (Nathan, 2026-11-15).
   Construction throws on a `claims` that is not a plain object, an unknown key, an empty string, an empty array,
-  or a segment that is not a non-empty string; an `undefined` value is absent. The `claims` map used by `claim:`
-  holds top-level scalars only.
+  or a segment that is not a non-empty string; an `undefined` value is absent. It also
+  throws on a mapping that reads `act` (Amendment, 2026-11-23). The `claims` map used by `claim:` holds top-level
+  scalars only.
 - Its `challenge` is `Bearer`. A refused credential of the `Bearer` scheme carries
   `Bearer error="invalid_token"` (RFC 6750 §3.1), and a credential of another scheme the bare `Bearer`, since
   RFC 6750 §3.1 sends no error code to a request that used another method.
@@ -251,3 +253,32 @@ Revisit when:
 
 - The core advertises `delegated-tokens`, path-scoped sub-tokens or client actors.
 - `jose` has a major release, or a runtime the core supports drops a WebCrypto algorithm the provider needs.
+
+## Amendment, 2026-11-23
+
+Decided for #246. §authentication says an `act` claim on a credential the server did not issue under an extension that
+gives it a meaning confers no identity and no authority, and that the server MUST NOT expose it to a verb or match a
+policy on it. This core advertises no extension that gives `act` a meaning (the draft names `delegated-tokens`), so
+the rule applies to every `act`.
+
+- The principal's `claims` never holds the exact key `act`, whatever the type of its value. Only that name is
+  reserved.
+- One point enforces it: `validPrincipal` in `core.ts`, which the HTTP `authenticate()` and `invoke` both pass
+  through. It drops `act` from its copy of `claims` before it checks that a claim is a string, so a structured `act`
+  from a custom provider is not a `500`. Any other non-string claim value is still `500` over HTTP and
+  `{ ok: false, status: 500, code: "internal" }` from `invoke`.
+- `toPrincipal` in `bearer.ts` never writes `act`. A token with `act` authenticates as its `sub` with the same
+  roles, groups, scopes and claims as without it, and none is refused for carrying it: the spec says to authenticate
+  as the subject, not to reject.
+- `bearerProvider` throws at construction when a `claims` mapping is `"act"` or an array whose first segment is
+  `"act"`. Such a mapping could only make roles, groups or scopes come from the actor, which the rule forbids, and a
+  mapping is host configuration, so the host learns at start rather than per request. A nested `act` under another
+  claim is a different claim and stays allowed.
+- A policy with `claim:act=<v>` stays valid. The draft's matcher vocabulary, `claim:<k>=<v>` included, is normative,
+  so refusing one key with `400` is not licensed, and a stored policy that holds it must not turn into `503`.
+  The matcher never admits anyone, and the other matchers in its list are unaffected. This profile has no deny rules,
+  so a non-match fails closed. It applies to object `$policy`, verb policy and data-property access lists alike.
+- An extension that gives `act` a meaning (the draft names `delegated-tokens`) would change this. The core
+  advertises none, and this amendment does not cover a core that does.
+- A custom provider must not derive `sub`, `roles`, `groups` or `scopes` from `act`. The core cannot see that, so
+  it is the host's responsibility.

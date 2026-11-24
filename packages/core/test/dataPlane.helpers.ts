@@ -90,46 +90,29 @@ export function rig(
     ...(over.configured === undefined ? {} : { configured: over.configured }),
     ...(over.identityFields ? { identityFields: over.identityFields } : {}),
   });
-  // Tests that need a runner that cannot preempt (a flag set without it, the real in-process runner) get the #94
-  // warning at construction. It is swallowed here and asserted to fire, so a reworded warning breaks this loudly;
-  // any other warning still reaches the output.
-  const realWarn = console.warn;
-  const preemptWarnings: unknown[] = [];
-  console.warn = (...a: unknown[]) =>
-    /cannot preempt/.test(String(a[0])) ? preemptWarnings.push(a) : realWarn(...a);
-  let core: Core;
-  try {
-    core = createCore({
-      basePath: BASE,
-      runner: over.runner ?? stub,
-      ...(over.log ? { log: over.log } : {}),
-      ...(over.httpVerbs ? { httpVerbs: over.httpVerbs } : {}),
-      ...(over.mcp === undefined ? {} : { mcp: over.mcp }),
-      ...(over.noEtagKey ? {} : { etagKey: over.etagKey === undefined ? RIG_KEY : over.etagKey }),
-      objects: spy,
-      verbs,
-      ...(artifacts ? { artifacts } : {}),
-      principal: provider,
-      // spread: leave the option out entirely, not undefined, when the test sets no cap
-      ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
-      ...(over.maxShapeChildren === undefined ? {} : { maxShapeChildren: over.maxShapeChildren }),
-      ...(over.maxPathBytes === undefined ? {} : { maxPathBytes: over.maxPathBytes }),
-      ...((over.dataProperties === undefined
-        ? {}
-        : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
-    });
-  } finally {
-    console.warn = realWarn;
-  }
-  const runnerPreempts = ((over.runner ?? stub) as { preempts?: boolean }).preempts === true;
-  // The condition core.ts warns on: a verb store it serves writable and a runner that cannot preempt.
-  const fn = (k: string) => typeof (verbs as unknown as Record<string, unknown>)[k] === "function";
-  const writable = verbs.atomicConditional === true && fn("put") && fn("delete");
-  assert.equal(
-    preemptWarnings.length,
-    writable && !runnerPreempts ? 1 : 0,
-    "rig: the #94 warning fires once exactly when the verb store is writable and the runner cannot preempt",
-  );
+  // A runner that cannot preempt needs the host's opt-in to construct (ADR 0019); the rig is the operator here.
+  const runner = over.runner ?? stub;
+  const preempts = (runner as { preempts?: unknown }).preempts === true;
+  const core: Core = createCore({
+    basePath: BASE,
+    runner,
+    ...(preempts ? {} : { trustedVerbs: true }),
+    ...(over.log ? { log: over.log } : {}),
+    ...(over.httpVerbs ? { httpVerbs: over.httpVerbs } : {}),
+    ...(over.mcp === undefined ? {} : { mcp: over.mcp }),
+    ...(over.noEtagKey ? {} : { etagKey: over.etagKey === undefined ? RIG_KEY : over.etagKey }),
+    objects: spy,
+    verbs,
+    ...(artifacts ? { artifacts } : {}),
+    principal: provider,
+    // spread: leave the option out entirely, not undefined, when the test sets no cap
+    ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
+    ...(over.maxShapeChildren === undefined ? {} : { maxShapeChildren: over.maxShapeChildren }),
+    ...(over.maxPathBytes === undefined ? {} : { maxPathBytes: over.maxPathBytes }),
+    ...((over.dataProperties === undefined
+      ? {}
+      : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
+  });
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
     const target = `${BASE}/v1${path}`;
     const headers: Record<string, string> = { ...init.headers };

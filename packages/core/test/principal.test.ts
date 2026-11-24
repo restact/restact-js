@@ -235,3 +235,38 @@ describe("principal provider", () => {
     });
   }
 });
+
+// #246 (draft l.1501): the core reserves act, so a custom provider's structured act is dropped, not a 500.
+describe("principal provider actor claim", () => {
+  for (const act of ["x", 7, true, { sub: "admin" }, ["admin"], null]) {
+    it(`a principal whose act claim is ${JSON.stringify(act)} is served`, async () => {
+      const { res } = await status(() => ({
+        principal: { ...valid.principal, claims: new Map<string, unknown>([["act", act]]) },
+      }));
+      assert.equal(res.status, 200);
+    });
+  }
+
+  // Only the exact name is reserved; every other non-string value is still a malformed principal.
+  for (const key of ["actor", "Act", "act2", "may_act", "tier"]) {
+    it(`a structured value under ${key} is still 500 internal`, async () => {
+      const { res } = await status(() => ({
+        principal: { ...valid.principal, claims: new Map<string, unknown>([[key, { a: 1 }]]) },
+      }));
+      await assertProblem(res, 500, "internal");
+    });
+  }
+
+  it("a structured act beside another non-string claim is still 500", async () => {
+    const { res } = await status(() => ({
+      principal: {
+        ...valid.principal,
+        claims: new Map<string, unknown>([
+          ["act", { sub: "x" }],
+          ["n", 1],
+        ]),
+      },
+    }));
+    await assertProblem(res, 500, "internal");
+  });
+});

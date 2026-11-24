@@ -106,7 +106,10 @@ function validPrincipal(p: unknown): Principal | undefined {
   if (!(claims instanceof Map)) return undefined;
   const copy = new Map<string, string>();
   for (const [k, v] of claims) {
-    if (typeof k !== "string" || typeof v !== "string") return undefined;
+    if (typeof k !== "string") return undefined;
+    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy.
+    if (k === "act") continue;
+    if (typeof v !== "string") return undefined;
     copy.set(k, v);
   }
   return Object.freeze({
@@ -159,6 +162,18 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const validate = (opts.runner as { validate?: unknown }).validate;
   if (validate !== undefined && typeof validate !== "function") {
     throw new TypeError("createCore: runner validate must be a function when present");
+  }
+  if (opts.trustedVerbs !== undefined && typeof opts.trustedVerbs !== "boolean") {
+    throw new TypeError("createCore: trustedVerbs must be a boolean when present");
+  }
+  // A verb can run past the deadline inside a native builtin; only a preempting runner bounds it,
+  // so a runner that cannot preempt needs the host to vouch for every verb.
+  if (opts.runner.preempts !== true && opts.trustedVerbs !== true) {
+    throw new TypeError(
+      "createCore: the runner cannot preempt a running verb. Use the Node pool (createPool from " +
+        "@restact/runner/node) for verbs you do not control, or set trustedVerbs: true only when every verb the " +
+        "store can return is your own.",
+    );
   }
   const discovery = `${base}/.well-known/restact`;
   const maxBytes = opts.maxObjectBytes ?? 1024 * 1024;
@@ -225,13 +240,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   const verbsWritable =
     opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
-  // An uploaded verb can run past the deadline inside a native builtin; only a preempting runner bounds it.
-  if (verbsWritable && opts.runner.preempts !== true) {
-    console.warn(
-      "restact: the verb store is writable and the runner cannot preempt a running verb; " +
-        "run untrusted verbs on the Node pool (createPool), or make the verb store read-only",
-    );
-  }
   const m: unknown = opts.mcp;
   if (
     m !== undefined &&
@@ -281,7 +289,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.
     ...(opts.runner.wasmVerbs && opts.artifacts
-      ? { wasm: { driver: opts.runner.wasmVerbs, artifacts: opts.artifacts } }
+      ? {
+          wasm: {
+            driver: opts.runner.wasmVerbs,
+            artifacts: opts.artifacts,
+            builds: new Map(),
+          },
+        }
       : {}),
     ...(http ? { http } : {}),
     ...(opts.log ? { log: opts.log } : {}),

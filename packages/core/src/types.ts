@@ -32,11 +32,13 @@ export type VerbHeader = {
   policy?: ObjectPolicy;
   version: string;
 };
+// The hash one runner pin's compiler produced for a component (ADR 0015 section 6).
+export type ArtifactHash = { pin: string; sha256: string };
 export type VerbRecord = VerbHeader & {
   lang: string;
   code: Uint8Array;
-  artifactSha256?: string;
-  runnerPin?: string;
+  // application/wasm only, oldest first; at most one entry per pin.
+  artifactHashes?: readonly ArtifactHash[];
 };
 export interface VerbStore {
   readonly sync?: true;
@@ -54,6 +56,7 @@ export interface VerbStore {
 export interface ArtifactStore {
   readonly sync?: true;
   get(key: string): MaybePromise<Uint8Array | undefined>;
+  // Must not mutate or transfer `bytes`: the same buffer is returned to the caller that runs it.
   put(key: string, bytes: Uint8Array): MaybePromise<void>;
 }
 
@@ -105,6 +108,7 @@ export type WasmVerbDriver = {
       artifact: Uint8Array;
     }>
   >;
+  // Must not mutate or transfer `artifact`: it is shared with the artifact store and other callers.
   invoke(
     artifact: Uint8Array,
     input: Uint8Array,
@@ -123,6 +127,7 @@ export type WasmVerbDriver = {
 // The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
 export type VerbRunner = {
   // Composition is advertised only when both are true (ADR 0010 section 7); a runner without them gets none.
+  // `createCore` refuses a runner whose `preempts` is not true unless the host sets `trustedVerbs` (ADR 0019).
   readonly asyncImports?: boolean;
   readonly preempts?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
@@ -168,6 +173,9 @@ export type CoreOptions<H = unknown> = {
   runner: VerbRunner;
   objects: ObjectStore;
   verbs: VerbStore;
+  // The host asserts that every verb the VerbStore can return, and everyone policy lets deploy, is trusted, so a
+  // runner that cannot preempt is accepted (ADR 0019). Default false.
+  trustedVerbs?: boolean;
   artifacts?: ArtifactStore;
   principal: PrincipalProvider<H>;
   hosts?: readonly string[];

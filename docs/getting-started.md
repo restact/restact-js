@@ -183,8 +183,8 @@ that do the same thing. The three arguments:
   target, so Node passes it. [Dot segments](../packages/core/README.md#dot-segments) has the detail.
 
 The snippets share one module. Put these files in a new directory, `examples/hono-node/mount`, which already has
-the packages they import. The first file builds the core, the same one as in the example, and the runner is a
-parameter because each host takes a different one:
+the packages they import. The first file builds the core, the same one as in the example, and the runner and
+`trustedVerbs` are parameters because each host takes a different pair:
 
 ```ts
 // core.ts
@@ -195,10 +195,16 @@ import { SignJWT } from "jose";
 // For local development only: a fresh key on every start, so a printed token dies with the process.
 const key = crypto.getRandomValues(new Uint8Array(32));
 
-export function makeCore(runner: Parameters<typeof createCore>[0]["runner"]) {
+export function makeCore(
+  runner: Parameters<typeof createCore>[0]["runner"],
+  options: { trustedVerbs?: boolean } = {},
+) {
   return createCore({
     basePath: "/restact",
     runner,
+    // The host's assertion that every verb this store can return is its own code. createCore requires it for a
+    // runner that cannot preempt.
+    trustedVerbs: options.trustedVerbs ?? false,
     ...memoryStore(),
     etagKey: crypto.getRandomValues(new Uint8Array(32)),
     principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
@@ -214,8 +220,10 @@ export const token = await new SignJWT()
   .sign(key);
 ```
 
-Deno and Bun run the in-process runner from `@restact/runner`, which has no `node:` imports. Both servers bind
-loopback. Start each in its own terminal from `examples/hono-node/mount`, after `pnpm build` at the root.
+Deno and Bun run the in-process runner from `@restact/runner`, which has no `node:` imports and cannot preempt a
+verb, so they pass `trustedVerbs: true`: the option asserts that every verb the store can return is the operator's own.
+These servers bind loopback, and only the holder of the printed token can deploy, so that is true of them. Start each
+in its own terminal from `examples/hono-node/mount`, after `pnpm build` at the root.
 
 ### Deno
 
@@ -224,7 +232,7 @@ loopback. Start each in its own terminal from `examples/hono-node/mount`, after 
 import { createRunner } from "@restact/runner";
 import { makeCore, token } from "./core.ts";
 
-const core = makeCore(createRunner());
+const core = makeCore(createRunner(), { trustedVerbs: true });
 // Deno hands over the URL as received, so there is no separate target.
 Deno.serve({ hostname: "127.0.0.1", port: 8789 }, (req) => core.fetch(req, {}, null));
 console.log(`TOKEN=${token}`);
@@ -241,7 +249,7 @@ deno run --allow-net=127.0.0.1 --allow-read=../../../packages/runner/gen --allow
 import { createRunner } from "@restact/runner";
 import { makeCore, token } from "./core.ts";
 
-const core = makeCore(createRunner());
+const core = makeCore(createRunner(), { trustedVerbs: true });
 Bun.serve({ hostname: "127.0.0.1", port: 8790, fetch: (req) => core.fetch(req, {}, null) });
 console.log(`TOKEN=${token}`);
 ```
@@ -316,8 +324,9 @@ The Node server uses the worker pool, as the example does. On Node 22 `node node
 
 ### Calling each one
 
-Each prints `TOKEN=...` when it is ready. Deno and Bun also log a warning that the in-process runner cannot preempt a
-running verb (a long call into a native builtin runs past the deadline); run untrusted verbs on the Node pool. Set
+Each prints `TOKEN=...` when it is ready. In process, a long call into a native builtin runs past the deadline,
+so Deno and Bun serve only code you trust; the Node server's pool ends such a call at the deadline. Trust in the code
+does not bound a caller's input: a call sized by the input still blocks every other request in process. Set
 `BASE` to the server's port (8789 for Deno, 8790 for Bun, 8791 for Node) and `TOKEN` to its token, then deploy and
 call the same function as above:
 

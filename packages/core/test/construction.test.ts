@@ -3,7 +3,7 @@ import { describe, it, mock } from "node:test";
 import { createCore, memoryStore } from "../src/index.ts";
 import { BASE, fakeProvider, makeCore, stubRunner } from "./helpers.ts";
 
-// Keeps the #94 warning out of the etagKey/atomic-store warning counts below.
+// A preempting runner needs no trustedVerbs opt-in (ADR 0019), so the warning counts below see only their own subject.
 const preemptingRunner = () => ({ ...stubRunner(), preempts: true });
 
 describe("createCore construction", () => {
@@ -139,56 +139,177 @@ describe("createCore construction", () => {
     });
   });
 
-  // #94: an in-process runner cannot preempt a loop, so a writable verb store (deploy) is the risk.
-  describe("a writable verb store with a runner that cannot preempt", () => {
-    function warnings(runner: object, verbsOver: object = {}) {
-      const warn = mock.method(console, "warn", () => {});
+  // ADR 0019: a runner that cannot preempt serves only verbs the operator trusts, whatever the VerbStore holds.
+  describe("a runner that cannot preempt (ADR 0019)", () => {
+    const ABSENT = Symbol("absent");
+    type Trusted = boolean | undefined | typeof ABSENT;
+    const stores: Record<string, object> = {
+      "a writable store": {},
+      "a store without put and delete": { put: undefined, delete: undefined },
+      "a store whose atomicConditional is false": { atomicConditional: false },
+    };
+    // preempts values that are not the boolean true: absent, false, and truthy look-alikes.
+    const nonPreempting: [string, object][] = [
+      ["preempts absent", stubRunner()],
+      ["preempts false", { ...stubRunner(), preempts: false }],
+      ["preempts 1", { ...stubRunner(), preempts: 1 }],
+      ['preempts "true"', { ...stubRunner(), preempts: "true" }],
+    ];
+
+    function build(runner: object, verbsOver: object, trusted: Trusted, etag = true) {
+      const m = memoryStore();
+      return createCore({
+        basePath: BASE,
+        runner: runner as never,
+        ...(trusted === ABSENT ? {} : { trustedVerbs: trusted as never }),
+        objects: m.objects,
+        verbs: { ...m.verbs, ...verbsOver } as never,
+        artifacts: m.artifacts,
+        principal: fakeProvider(),
+        ...(etag ? { etagKey: "k".repeat(32) } : {}),
+      });
+    }
+    // Runs the build with the console's log, info, warn, error and debug captured; returns what it logged and what it threw.
+    function attempt(fn: () => unknown) {
+      const methods = ["log", "info", "warn", "error", "debug"] as const;
+      const spies = methods.map((name) => mock.method(console, name, () => {}));
       try {
-        const m = memoryStore();
-        createCore({
-          basePath: BASE,
-          runner: runner as never,
-          objects: m.objects,
-          verbs: { ...m.verbs, ...verbsOver } as never,
-          artifacts: m.artifacts,
-          principal: fakeProvider(),
-          etagKey: "k".repeat(32),
-        });
-        return warn.mock.calls.map((c) => c.arguments.join(" "));
+        let error: unknown;
+        try {
+          fn();
+        } catch (e) {
+          error = e;
+        }
+        return {
+          error,
+          logs: spies.flatMap((spy, i) =>
+            spy.mock.calls.map((c) => `console.${methods[i]}: ${c.arguments.join(" ")}`),
+          ),
+        };
       } finally {
-        warn.mock.restore();
+        for (const spy of spies) spy.mock.restore();
+      }
+    }
+    const isRefusal = (e: unknown) =>
+      e instanceof TypeError &&
+      e.message.startsWith("createCore: ") &&
+      /cannot preempt/.test(e.message) &&
+      /createPool/.test(e.message) &&
+      /@restact\/runner\/node/.test(e.message) &&
+      /trustedVerbs: true/.test(e.message);
+
+    for (const [storeName, over] of Object.entries(stores)) {
+      for (const [runnerName, runner] of nonPreempting) {
+        for (const [trustedName, trusted] of [
+          ["trustedVerbs absent", ABSENT],
+          ["trustedVerbs undefined", undefined],
+          ["trustedVerbs false", false],
+        ] as [string, Trusted][]) {
+          it(`${storeName}, ${runnerName}, ${trustedName}: throws a TypeError naming createPool and trustedVerbs, and logs nothing about preemption`, () => {
+            const { error, logs } = attempt(() => build(runner, over, trusted));
+            assert.ok(isRefusal(error), `got: ${String(error)}`);
+            // The atomic-store warning is that store's own and may precede the refusal; nothing else logs.
+            assert.deepEqual(
+              logs.filter((l) => !/atomic/i.test(l)),
+              [],
+            );
+          });
+        }
+
+        it(`${storeName}, ${runnerName}, trustedVerbs true: constructs and never mentions preemption`, () => {
+          const { error, logs } = attempt(() => build(runner, over, true));
+          assert.equal(error, undefined);
+          // A store that cannot commit atomically still gets its own warning; every other store logs nothing.
+          const atomic = storeName.includes("atomicConditional");
+          assert.equal(logs.length, atomic ? 1 : 0, logs.join(" | "));
+          if (atomic) assert.match(logs[0] ?? "", /atomic/i);
+        });
+      }
+
+      const preempting = { ...stubRunner(), preempts: true };
+      for (const [trustedName, trusted] of [
+        ["absent", ABSENT],
+        ["undefined", undefined],
+        ["false", false],
+        ["true", true],
+      ] as [string, Trusted][]) {
+        it(`${storeName}, preempts true, trustedVerbs ${trustedName}: constructs (true has no effect) and logs nothing extra`, () => {
+          const { error, logs } = attempt(() => build(preempting, over, trusted));
+          assert.equal(error, undefined);
+          // Only a store that cannot commit atomically has a warning of its own.
+          const atomic = storeName.includes("atomicConditional");
+          assert.equal(logs.length, atomic ? 1 : 0, logs.join(" | "));
+          if (atomic) assert.match(logs[0] ?? "", /atomic/i);
+        });
       }
     }
 
-    it("a store served read-only gets no preempt warning", () => {
-      for (const over of [
-        { atomicConditional: false },
-        { put: undefined },
-        { delete: undefined },
-      ]) {
-        const w = warnings(stubRunner(), over);
-        assert.ok(!w.some((l) => /preempt/.test(l)), `preempt warning for ${Object.keys(over)[0]}`);
+    it("a writable store with no etagKey, opted in, logs exactly one warning and it is about etagKey", () => {
+      const { error, logs } = attempt(() => build(stubRunner(), {}, true, false));
+      assert.equal(error, undefined);
+      assert.equal(logs.length, 1, logs.join(" | "));
+      assert.match(logs[0] ?? "", /etagKey/);
+    });
+
+    it("a refused build on a writable store with an etagKey logs nothing", () => {
+      const { error, logs } = attempt(() => build(stubRunner(), {}, ABSENT, true));
+      assert.ok(isRefusal(error));
+      assert.deepEqual(logs, []);
+    });
+
+    // The shape errors keep their own message, so a runner that is broken in two ways is told about the first.
+    it("a runner with no invoke function gets the invoke error, not the preemption one", () => {
+      for (const runner of [{}, { preempts: false }, { preempts: 1 }]) {
+        const { error } = attempt(() => build(runner, {}, ABSENT));
+        assert.ok(error instanceof TypeError);
+        assert.match(error.message, /invoke/);
+        assert.doesNotMatch(error.message, /cannot preempt/);
       }
     });
 
-    it("warns once when preempts is absent", () => {
-      const w = warnings(stubRunner());
-      assert.equal(w.length, 1, "console.warn must fire once");
-      assert.match(w[0] ?? "", /preempt/);
+    it("a runner whose validate is not a function gets the validate error, not the preemption one", () => {
+      const { error } = attempt(() => build({ ...stubRunner(), validate: true }, {}, ABSENT));
+      assert.ok(error instanceof TypeError);
+      assert.match(error.message, /validate/);
+      assert.doesNotMatch(error.message, /cannot preempt/);
     });
+  });
 
-    it("warns once when preempts is false, and the text names preemption", () => {
-      const w = warnings({ ...stubRunner(), preempts: false });
-      assert.equal(w.length, 1);
-      assert.match(w[0] ?? "", /preempt/i);
-    });
-
-    it("does not warn for a runner that preempts", () => {
-      assert.deepEqual(warnings({ ...stubRunner(), preempts: true }), []);
-    });
-
-    it("does not warn for a read-only verb store", () => {
-      assert.deepEqual(warnings(stubRunner(), { put: undefined, delete: undefined }), []);
-    });
+  describe("trustedVerbs must be a boolean when present (ADR 0019)", () => {
+    const BAD: [string, unknown][] = [
+      ["null", null],
+      ['"true"', "true"],
+      ["1", 1],
+      ["0", 0],
+      ['""', ""],
+      ["{}", {}],
+    ];
+    const runners: [string, object][] = [
+      ["a preempting runner", { ...stubRunner(), preempts: true }],
+      ["a runner that cannot preempt", stubRunner()],
+    ];
+    for (const [runnerName, runner] of runners) {
+      for (const [valueName, value] of BAD) {
+        it(`${valueName} with ${runnerName} throws a TypeError saying trustedVerbs must be a boolean`, () => {
+          const m = memoryStore();
+          assert.throws(
+            () =>
+              createCore({
+                basePath: BASE,
+                runner: runner as never,
+                trustedVerbs: value as never,
+                ...m,
+                principal: fakeProvider(),
+                etagKey: "k".repeat(32),
+              }),
+            (e: unknown) =>
+              e instanceof TypeError &&
+              e.message.startsWith("createCore: ") &&
+              /trustedVerbs/.test(e.message) &&
+              /must be a boolean/.test(e.message),
+          );
+        });
+      }
+    }
   });
 });

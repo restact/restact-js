@@ -454,3 +454,78 @@ describe("memoryStore().verbs.candidates with deep patterns", () => {
     assert.ok(gets <= 64, `${gets} map reads for one lookup`);
   });
 });
+
+// #241 review: a named lookup of a deep pattern reads the one name it was asked for, not every name kept beside it.
+describe("memoryStore().verbs.candidates named lookup of deep patterns", () => {
+  it("does not iterate 2,000 other names that share the eighth segment", () => {
+    const v = syncVerbs(memoryStore().verbs);
+    const shared = Array.from({ length: 8 }, (_, i) => `s${i}`).join("/");
+    const deep = (n: string) => `${shared}/${n}/tail`;
+    for (let i = 0; i < 2000; i++) {
+      const name = `n${i}`;
+      const r = v.put?.(
+        {
+          pattern: deep("x"),
+          name,
+          declarations: { kind: "function" },
+          owner: "alice",
+          lang: "javascript",
+          code: new Uint8Array(1),
+        },
+        null,
+      );
+      assert.equal(typeof r, "string");
+    }
+    const want = v.put?.(
+      {
+        pattern: deep("x"),
+        name: "want",
+        declarations: { kind: "function" },
+        owner: "alice",
+        lang: "javascript",
+        code: new Uint8Array(1),
+      },
+      null,
+    );
+    assert.equal(typeof want, "string");
+    // Every way to walk a Map counts the entries it hands out.
+    const proto = Map.prototype as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>;
+    const keys: PropertyKey[] = ["entries", "values", "keys", Symbol.iterator, "forEach"];
+    const saved = keys.map((k) => [k, proto[k]] as const);
+    let steps = 0;
+    const counted = (it: Iterator<unknown>) => ({
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        const x = it.next();
+        if (!x.done) steps++;
+        return x;
+      },
+    });
+    for (const [k, f] of saved) {
+      proto[k] =
+        k === "forEach"
+          ? (function (this: Map<unknown, unknown>, cb: (...a: unknown[]) => void, t?: unknown) {
+              (f as typeof Map.prototype.forEach).call(this, (...a: unknown[]) => {
+                steps++;
+                cb.apply(t, a);
+              });
+            } as never)
+          : function (this: Map<unknown, unknown>) {
+              return counted((f as () => Iterator<unknown>).call(this));
+            };
+    }
+    let got: { name: string }[];
+    try {
+      got = v.candidates(`${deep("x")}/more`, "want");
+    } finally {
+      for (const [k, f] of saved) proto[k] = f as never;
+    }
+    assert.deepEqual(
+      got.map((h) => h.name),
+      ["want"],
+    );
+    assert.ok(steps <= 64, `${steps} map entries visited for one named lookup`);
+  });
+});

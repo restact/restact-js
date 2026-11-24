@@ -40,6 +40,10 @@ const portOpen = (port: number) =>
 before(() => {
   // Not restact-smoke-*: that prefix is the smoke's own, and the leak check below watches it.
   scratch = mkdtempSync(join(tmpdir(), "restact-smoketest-"));
+  // The smoke's temp projects (here and in the signal test's child) land under scratch, so the leak checks
+  // see only this run and nothing outside scratch is ever deleted.
+  mkdirSync(join(scratch, "tmp"));
+  process.env.TMPDIR = join(scratch, "tmp");
   // A signal to this process must not leave the scratch tarballs behind.
   process.on("exit", clean);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
@@ -181,11 +185,23 @@ test("a signal to the smoke process stops its server and removes its files", slo
   const mod = pathToFileURL(join(import.meta.dirname, "smoke-pack.mts")).href;
   writeFileSync(
     script,
-    `import { readFileSync } from "node:fs";
-import { smoke } from ${JSON.stringify(mod)};
+    `import cp from "node:child_process";
+import { readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+// Report every pid the smoke spawns, so the parent can kill exactly those groups.
+const spawn = cp.spawn;
+cp.spawn = (...a) => {
+  const c = spawn(...a);
+  console.log("SPAWNED=" + c.pid);
+  return c;
+};
+syncBuiltinESMExports();
+const { smoke } = await import(${JSON.stringify(mod)});
 await smoke("hono", new Map(JSON.parse(readFileSync(${JSON.stringify(pairs)}, "utf8"))));
 `,
   );
+  // Never kill or clean up a server this test did not start.
+  assert.ok(await portFree(8787), "8787 is already in use; stop that server and rerun");
   const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   for (const s of [child.stdout, child.stderr]) s.on("data", (d) => (out += d));
@@ -211,12 +227,12 @@ await smoke("hono", new Map(JSON.parse(readFileSync(${JSON.stringify(pairs)}, "u
     );
   } finally {
     child.kill("SIGKILL");
-    // A red run leaves the orphaned server and project behind; remove them so later tests are not blamed.
-    try {
-      execFileSync("fuser", ["-k", "8787/tcp"], { stdio: "ignore" });
-    } catch {}
-    for (const d of smokeDirs().filter((d) => !tmpBefore.includes(d)))
-      rmSync(join(tmpdir(), d), { recursive: true, force: true });
+    // A red run orphans the server; kill only the process groups the child reported.
+    for (const m of out.matchAll(/SPAWNED=(\d+)/g)) {
+      try {
+        process.kill(-Number(m[1]), "SIGKILL");
+      } catch {} // ESRCH: already gone
+    }
     await sleep(500);
   }
 });

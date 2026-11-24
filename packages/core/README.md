@@ -138,7 +138,10 @@ The provider is asked once per request and its answer never falls back to the an
   not a legal header value, is `500` (`internal`).
 
 `createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
-Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation.
+Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation. The core drops the
+`act` claim from `claims`, whatever its value, for a custom provider and for a principal passed to `invoke`, before it
+uses the principal; a structured `act` is not a `500`. A provider must not derive `sub`, `roles`, `groups` or `scopes`
+from `act`.
 
 ### The bearer provider
 
@@ -191,6 +194,14 @@ is `401`. A mapping replaces the default name, so the top-level `roles` claim is
 ignored once `roles` is mapped. A missing claim is an empty list; a claim of the wrong form, or a path through a value
 that is not an object, is `401`. Construction throws on a `claims` that is not a plain object, an unknown key, an empty
 string, an empty array, or a segment that is not a non-empty string; a value of `undefined` is absent.
+
+The `act` claim (RFC 8693 actor) never reaches the principal. A token with an `act` of any type authenticates as its
+`sub`, with the roles, groups, scopes and other claims it has without `act`, and no token is refused because of it. This
+core advertises no extension that gives `act` a meaning (the draft names `delegated-tokens`), so `act` confers no
+identity and no authority. A token that names an actor carries its subject's full authority here, so accept such tokens
+only when that is intended (§authentication, security considerations). Construction throws on a `claims` mapping that
+reads it: the string `"act"`, or an array whose first segment is `"act"`. A nested `act` under another claim
+(`["realm", "act"]`) and names such as `actor`, `act2` and `may_act` are ordinary claims.
 
 ## Object data and policy
 
@@ -253,6 +264,9 @@ takes its default. Matchers are `public`, `owner`, `sub:<id>`, `role:<r>`, `grou
 `claim:<k>=<v>` (the claim's RFC 8785 text for a number or boolean). `inherit` is stored as written and ignored when
 deciding. There are no deny rules and the core does not advertise `policy-deny-rules`: a `$policy` with a
 `deny` member, an unknown matcher (`prop:` and `readers:` included) or any other member is `400` and nothing is stored.
+The matcher `claim:act=<v>` is accepted in a written policy and in a stored one, and it matches no caller, because the
+`act` claim is never on a principal. The other matchers in the same list keep working. The same holds for a verb
+policy and for data-property access lists.
 A stored policy the core cannot parse, with a member outside the profile, a stored `deny`, or a present `null`
 or non-profile value, is `503`.
 

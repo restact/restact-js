@@ -48,7 +48,7 @@ const bytes = (v: unknown): Uint8Array => {
   throw new TypeError("@restact/store-sql: a stored value is not bytes");
 };
 // The walk reads at most the first WALK segments of a path (at most 2^(WALK+1) - 1 nodes, two index probes each).
-// Whoever may deploy must not be able to make a lookup cost more than the old read of every row of one name.
+// Whoever may deploy cannot make a lookup cost more than a read of every row of one name.
 const WALK = 8;
 // Whether a pattern matches the segments of a path: no more segments than the path, each equal or {id}. It reads
 // the pattern once and stops at the first mismatch. The root pattern "" matches every path.
@@ -331,11 +331,16 @@ export function sqlStore(
       const np = "CASE WHEN w.d = 0 THEN c.s ELSE w.p || '/' || c.s END";
       const order = name === undefined ? "x.pattern" : "x.name, x.pattern";
       // A correlated scalar probe with LIMIT 1 stays an index probe per prefix; an EXISTS can become a hashed
-      // subplan that reads the whole namespace.
-      const seen = (cond: string) =>
-        `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND ${nm}${cond} ORDER BY ${order} LIMIT 1) IS NOT NULL`;
-      // Whether a pattern lies below a prefix: the first pattern at or after `prefix/` is below `prefix0`. It reads
-      // one index row whatever the planner's estimates, and no successor (NULL) counts as absent.
+      // subplan that reads the whole namespace. Unnamed, the probe is the successor of the prefix compared for
+      // equality: an equality filter lets Postgres choose a sequential scan per probe when statistics say the table
+      // holds few distinct patterns. Named, equality on the whole primary key is a point lookup.
+      const seen = (p: string) =>
+        name === undefined
+          ? `(SELECT x.pattern FROM ${verbs} x WHERE x.ns = ? AND x.pattern >= ${p} ORDER BY x.pattern LIMIT 1) = ${p}`
+          : `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND x.name = ? AND x.pattern = ${p} LIMIT 1) IS NOT NULL`;
+      // Whether a pattern lies below a prefix: the first pattern at or after `prefix/` is below `prefix0`. Unnamed,
+      // it reads one index row. Named, the probe can still read other names' rows through verbs_pattern while
+      // statistics are stale, until ANALYZE. No successor (NULL) counts as absent.
       const below = (p: string) =>
         `(SELECT x.pattern FROM ${verbs} x WHERE x.ns = ? AND ${nm}x.pattern >= ${p} || '/' ` +
         `ORDER BY ${order} LIMIT 1) < ${p} || '0'`;
@@ -347,9 +352,12 @@ export function sqlStore(
             `WITH RECURSIVE seg(i, s) AS (${dialect.segments}), ` +
               `w(d, p) AS (SELECT 0, ${dialect.empty} UNION SELECT w.d + 1, ${np} FROM w ` +
               `JOIN (SELECT i, s FROM seg UNION SELECT i, '{id}' FROM seg) c ON c.i = w.d ` +
-              `WHERE ${seen(`x.pattern = ${np}`)} OR ${below(np)}) ` +
+              `WHERE ${seen(np)} OR ${below(np)}) ` +
               `SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w) u ` +
-              dialect.fetch(verbs, `x.ns = ? AND ${nm}x.pattern = u.p`) +
+              dialect.fetch(
+                verbs,
+                `x.ns = ? AND ${name === undefined ? dialect.point("x.pattern", "u.p") : "x.name = ? AND x.pattern = u.p"}`,
+              ) +
               (deep
                 ? ` UNION ALL SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w WHERE d = ${WALK}) u ` +
                   dialect.fetch(

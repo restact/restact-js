@@ -11,7 +11,11 @@ export type Dialect = {
   // The join from the walk's kept prefixes (alias u, column p) to the stored rows, as one fragment that yields
   // HEADER_COLS. The planner must look each prefix up by index and never hash, merge or scan the table: SQLite needs
   // CROSS JOIN for that, and Postgres a LATERAL subquery that OFFSET 0 keeps from being pulled up.
+  // `on` refers to the stored row as x and to the kept prefix as u.p; HEADER_COLS (exported) names the columns to select.
   fetch(table: string, on: string): string;
+  // A test that a column equals a value, written so the planner cannot choose a sequential scan from statistics that
+  // say the column has few distinct values. Postgres gets a degenerate range; SQLite keeps plain equality.
+  point(col: string, value: string): string;
 };
 
 // The columns of a verb header, which a lookup reads and a definition's code and extra are not part of.
@@ -26,6 +30,7 @@ export const sqliteDialect: Dialect = {
   segments: "SELECT key AS i, value AS s FROM json_each(?)",
   empty: "''",
   fetch: (table, on) => `CROSS JOIN ${table} x ON ${on}`,
+  point: (col, value) => `${col} = ${value}`,
 };
 export const postgresDialect: Dialect = {
   param: (i) => `$${i}`,
@@ -36,4 +41,5 @@ export const postgresDialect: Dialect = {
   empty: "'' COLLATE \"C\"",
   fetch: (table, on) =>
     `CROSS JOIN LATERAL (SELECT ${HEADER_COLS} FROM ${table} x WHERE ${on} OFFSET 0) x`,
+  point: (col, value) => `${col} >= ${value} AND ${col} <= ${value}`,
 };

@@ -127,10 +127,7 @@ describe("the lookup's time does not grow with unrelated rows", () => {
     ["a/{id}", "pick"],
     ["a/b/{id}", "pick"],
   ];
-  const CROWDS: Record<string, string> = {
-    "same-name rows elsewhere": "'other/x' || n || '/leaf', 'pick'",
-    "other-name rows under the walked prefix": "'a/b/x' || n || '', 'other' || (n % 9)",
-  };
+  const CROWDS = ["same-name rows elsewhere", "other-name rows under the walked prefix"];
 
   // The crowd is inserted with its pattern and name expressions side by side.
   function fill(db: ReturnType<typeof freshDb>, crowd: string, rows: number) {
@@ -176,7 +173,7 @@ describe("the lookup's time does not grow with unrelated rows", () => {
     return median(samples);
   }
 
-  for (const crowd of Object.keys(CROWDS)) {
+  for (const crowd of CROWDS) {
     for (const analyze of [false, true]) {
       for (const name of ["pick", undefined]) {
         for (const path of ["a/b/c", "other/x5/leaf", "zzz/b/c"]) {

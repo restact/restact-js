@@ -382,8 +382,8 @@ describe("verbs (section 1)", () => {
     assert.deepEqual(out.shape.verbs, ["x"]);
   });
 
-  // The lists a shape gave before candidates existed, on a catalog with every kind of neighbour.
-  it("lists the same names as before on a mixed catalog, for the owner and for another caller", async () => {
+  // A shape lists the names whose best matching definition the caller may use, on a catalog with every kind of neighbour.
+  it("lists exactly the matching names on a mixed catalog, for the owner and for another caller", async () => {
     const r = objectRig();
     const fn = { declarations: { kind: "function" } };
     await putRaw(r, ":r", fn);

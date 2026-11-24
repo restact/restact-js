@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { after, describe, it } from "node:test";
-import type { ArtifactStore, ObjectStore, VerbStore } from "@restact/core";
+import { type ArtifactStore, createCore, type ObjectStore, type VerbStore } from "@restact/core";
 import {
   artifactStoreContract,
   objectStoreContract,
@@ -24,6 +24,7 @@ import {
   NEWER,
   obj,
   PATHS,
+  prng,
   same,
   seed,
   singleIdCatalog,
@@ -790,16 +791,32 @@ if (!URL) {
     });
 
     for (const bad of ["b\u0000c", "b\ud800c", "\udc00"]) {
-      it(`a path segment ${JSON.stringify(bad)} matches {id} and a literal never, and the server is not asked to store it`, async () => {
+      it(`a path segment ${JSON.stringify(bad)} matches {id} and a literal never, and no statement carries it`, async () => {
         const { prefix } = await make();
-        const { q, calls } = spy();
-        const { verbs } = await storeOn(prefix, q);
+        const sent: { sql: string; params: unknown[] }[] = [];
+        const { verbs } = await storeOn(prefix, (sql, params) => {
+          sent.push({ sql, params });
+          return query(sql, params);
+        });
         await seed(verbs, [
           ["a/{id}", "n"],
           ["a/b", "n"],
         ]);
-        assert.deepEqual(idsOf(await candidatesOf(verbs)(`a/${bad}`, "n")), ["n@a/{id}"]);
-        assert.ok(calls.length > 0);
+        const cand = candidatesOf(verbs);
+        await cand("a/b", "n"); // the first call also runs the memoised schema check
+        sent.length = 0;
+        assert.deepEqual(idsOf(await cand(`a/${bad}`, "n")), ["n@a/{id}"]);
+        assert.equal(sent.length, 1, "the lookup sent one statement");
+        // The server cannot store U+0000 and a driver rewrites a lone surrogate, so the text must not travel at all,
+        // raw or as a JSON escape.
+        const escaped = JSON.stringify(bad).slice(1, -1);
+        for (const p of sent.flatMap((c) => c.params)) {
+          const text = typeof p === "string" ? p : JSON.stringify(p);
+          assert.ok(
+            !text.includes(bad) && !text.includes(escaped),
+            `a parameter carries the segment: ${text}`,
+          );
+        }
       });
     }
 
@@ -1304,6 +1321,199 @@ if (!URL) {
           }
         }
       }
+    }
+  });
+  // An analyzed table with few distinct patterns lets the planner pick a sequential scan for a probe whose
+  // condition is an equality on the pattern, because the statistics say most rows share the value. The lookup must
+  // read the index however the statistics look. N names on one pattern sit beside a few mixed patterns of up to
+  // eight segments, and the pages read at 20,000 rows must stay near those at 1,000.
+  describe("the lookup stays on the index when the table has few distinct patterns", () => {
+    const SMALL = 1_000;
+    const LARGE = 20_000;
+    const BUFFER_SLACK = 100; // an index grows a page per probe between the sizes
+    const mixedShort = (k: number): Catalog => {
+      const rnd = prng(11);
+      const seen = new Set<string>();
+      while (seen.size < k) {
+        const len = 1 + Math.floor(rnd() * 8);
+        seen.add(Array.from({ length: len }, () => (rnd() < 0.5 ? "a" : "{id}")).join("/"));
+      }
+      return [...seen].map((p) => [p, "v"]);
+    };
+    const crowd = (n: number): Catalog => Array.from({ length: n }, (_, i) => ["zz", `n${i}`]);
+    const blocksOf = (n: Plan) => (n["Shared Hit Blocks"] ?? 0) + (n["Shared Read Blocks"] ?? 0);
+
+    // Each case is a path and the name asked for; the unnamed form never asks for zz, whose answer is every name.
+    const CASES: [path: string, name: string | undefined][] = [
+      [aPath(8), undefined],
+      ["q/q/q", undefined],
+      [aPath(10), undefined],
+      [aPath(8), "v"],
+      ["q/q/q", "v"],
+      ["zz/q", "n5"],
+      [aPath(8), "n5"],
+    ];
+
+    async function table(cat: Catalog, analyze: boolean) {
+      const prefix = freshPrefix();
+      await install(prefix);
+      // Without ANALYZE the planner works from its defaults, so autovacuum must not analyze behind the test.
+      await pool.query(`ALTER TABLE ${prefix}verbs SET (autovacuum_enabled = false)`);
+      for (let i = 0; i < cat.length; i += 5_000) await bulkPg(prefix, cat.slice(i, i + 5_000));
+      if (analyze) await pool.query(`ANALYZE ${prefix}verbs`);
+      const seen: { sql: string; params: unknown[] }[] = [];
+      const { verbs } = await storeOn(prefix, (sql, params) => {
+        seen.push({ sql, params });
+        return query(sql, params);
+      });
+      const cand = candidatesOf(verbs);
+      await cand("a", "v"); // the first call also runs the memoised schema check
+      return async (path: string, name: string | undefined) => {
+        seen.length = 0;
+        const got = await cand(path, name);
+        assert.deepEqual(idsOf(got), expectedFor(cat, path, name), "the answer is exact");
+        assert.equal(seen.length, 1, "one statement, so the plan is the one sent");
+        const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
+        const { rows } = await pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, params);
+        const top = (rows[0]?.["QUERY PLAN"] as { Plan: Plan }[] | undefined)?.[0]?.Plan;
+        assert.ok(top, "the server returned a plan");
+        const mine = walk(top).filter((n) => n["Relation Name"] === `${prefix}verbs`);
+        assert.ok(mine.length >= 1, "the plan reads the verbs table");
+        const scans = mine.filter((n) => n["Node Type"] === "Seq Scan");
+        assert.equal(scans.length, 0, "no sequential scan of the verbs table");
+        return blocksOf(top);
+      };
+    }
+
+    for (const k of [16, 64]) {
+      for (const analyze of [false, true]) {
+        let ready:
+          | Promise<[Awaited<ReturnType<typeof table>>, Awaited<ReturnType<typeof table>>]>
+          | undefined;
+        const both = () => {
+          ready ??= Promise.all([
+            table([...crowd(SMALL), ...mixedShort(k)], analyze),
+            table([...crowd(LARGE), ...mixedShort(k)], analyze),
+          ]);
+          return ready;
+        };
+        for (const [path, name] of CASES) {
+          it(`${k} mixed patterns, ${analyze ? "after" : "without"} ANALYZE, ${name === undefined ? "unnamed" : `named ${name}`}, path ${JSON.stringify(path)}`, {
+            timeout: 120_000,
+          }, async () => {
+            const [small, large] = await both();
+            const s = await small(path, name);
+            const l = await large(path, name);
+            assert.ok(
+              l <= 2 * s + BUFFER_SLACK,
+              `${l} buffers at ${LARGE} names against ${s} at ${SMALL}`,
+            );
+          });
+        }
+      }
+    }
+
+    // The same catalog through a real core: a verb that calls shapeAt makes one verbs statement for it, and the plan
+    // of that statement reads the index only, at 5,000 names after ANALYZE.
+    it("shapeAt through createCore sends one verbs statement, and its plan has no sequential scan", {
+      timeout: 120_000,
+    }, async () => {
+      const prefix = freshPrefix();
+      await install(prefix);
+      await pool.query(`ALTER TABLE ${prefix}verbs SET (autovacuum_enabled = false)`);
+      const cat: Catalog = [...crowd(5_000), ...mixedShort(16)];
+      for (let i = 0; i < cat.length; i += 5_000) await bulkPg(prefix, cat.slice(i, i + 5_000));
+      const verbSql: { sql: string; params: unknown[] }[] = [];
+      const { verbs, objects } = await storeOn(prefix, (sql, params) => {
+        if (sql.includes(`${prefix}verbs`)) verbSql.push({ sql, params });
+        return query(sql, params);
+      });
+      const path = aPath(8);
+      const put = await verbs.put?.(
+        verb({
+          pattern: "k",
+          name: "go",
+          owner: "alice",
+          lang: "text/javascript",
+          code: enc(`shape:${path}`),
+          declarations: { kind: "action" },
+        }),
+        null,
+      );
+      assert.equal(typeof put, "string", "the entry verb is stored");
+      await pool.query(`ANALYZE ${prefix}verbs`);
+      const inShape: { sql: string; params: unknown[] }[] = [];
+      let shapeCalls = 0;
+      const runner = {
+        asyncImports: true,
+        preempts: true,
+        async invoke(_src: string, _input: Uint8Array, opts: { imports?: unknown }) {
+          const o = opts.imports as { object: { shapeAt(p: string): Promise<unknown> } };
+          const before = verbSql.length;
+          const shape = await o.object.shapeAt(path);
+          shapeCalls++;
+          inShape.push(...verbSql.slice(before));
+          return { ok: true as const, value: enc(JSON.stringify(shape)) };
+        },
+      };
+      const core = createCore({
+        basePath: "/restact",
+        etagKey: "k".repeat(32),
+        objects,
+        verbs,
+        runner,
+        principal: {
+          configured: true,
+          identityFields: ["authorization"],
+          challenge: 'Bearer realm="restact"',
+          authenticate: () =>
+            Promise.resolve({
+              principal: { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map() },
+            }),
+        },
+      });
+      const url = "/restact/v1/k:go";
+      const res = await core.fetch(
+        new Request(`http://localhost${url}`, { method: "POST", body: "x" }),
+        {},
+        url,
+      );
+      const text = await res.text();
+      assert.equal(res.status, 200, text);
+      assert.equal(shapeCalls, 1, "the runner stub ran shapeAt, so a rename breaks this test");
+      assert.equal(
+        inShape.length,
+        1,
+        `one verbs statement for shapeAt: ${inShape.map((s) => s.sql).join(" | ")}`,
+      );
+      const names = (JSON.parse(text) as { verbs: string[] }).verbs;
+      assert.ok(
+        names.includes("v"),
+        `the mixed patterns' verb is in the shape: ${text.slice(0, 200)}`,
+      );
+      const [{ sql, params }] = inShape as [{ sql: string; params: unknown[] }];
+      const { rows } = await pool.query(`EXPLAIN (FORMAT JSON) ${sql}`, params);
+      const top = (rows[0]?.["QUERY PLAN"] as { Plan: Plan }[] | undefined)?.[0]?.Plan;
+      assert.ok(top, "the server returned a plan");
+      const mine = walk(top).filter((n) => n["Relation Name"] === `${prefix}verbs`);
+      assert.ok(mine.length >= 1, "the plan reads the verbs table");
+      assert.equal(
+        mine.filter((n) => n["Node Type"] === "Seq Scan").length,
+        0,
+        "no sequential scan of the verbs table",
+      );
+    });
+
+    // 256 rows is a table the planner may scan cheaply; the lookup still sends the index-only shape.
+    for (const name of [undefined, "v"]) {
+      it(`a 256-row analyzed table, ${name === undefined ? "unnamed" : "named"}`, async () => {
+        const cat: Catalog = Array.from({ length: 256 }, (_, m) => [
+          Array.from({ length: 8 }, (_, b) => ((m >> b) & 1 ? "a" : "{id}")).join("/"),
+          "v",
+        ]);
+        const run = await table(cat, true);
+        for (const path of [aPath(8), "q/q/q", aPath(10), `${aPath(3)}/x`]) await run(path, name);
+      });
     }
   });
 }

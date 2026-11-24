@@ -26,7 +26,7 @@ import {
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] as number;
 const bad = "not json{";
 
-// Reading every row of the name (or of the namespace) the way the old lookup did, in this process.
+// The cost of reading every row of the name (or of the namespace) in this process, which the lookup must stay far under.
 function plainRead(db: DatabaseSync, name?: string): number {
   const sql =
     "SELECT pattern, name, declarations, owner, policy, version FROM restact_verbs WHERE ns = ?" +
@@ -71,7 +71,7 @@ for (const kind of ["sync", "async"] as const) {
           assert.equal(rec.reads.length, 5, "one statement per call");
           const plain = median(Array.from({ length: 5 }, () => plainRead(db, name)));
           const lookup = median(runs);
-          // A generous factor and a floor, so a loaded machine does not flake; the old walk is orders above both.
+          // A generous factor and a floor, so a loaded machine does not flake; reading every row of a large catalog is orders above both.
           assert.ok(
             lookup <= 10 * plain + 100,
             `lookup ${lookup.toFixed(1)} ms against ${plain.toFixed(1)} ms to read every row of the name`,

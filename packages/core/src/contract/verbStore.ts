@@ -63,6 +63,15 @@ async function ask(s: VerbStore, path: string, name?: string): Promise<VerbHeade
   return got;
 }
 
+// Rethrows a failure with the context in front, so a loop over paths and forms names the one that failed.
+async function within(context: string, f: () => Promise<void>): Promise<void> {
+  try {
+    await f();
+  } catch (e) {
+    throw new Error(`${context}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+  }
+}
+
 // Extra headers are allowed; every match must be there, once. A literal `{id}` path segment matches a `{id}`
 // pattern segment one way only, so it must not come back twice.
 function assertCovers(
@@ -565,18 +574,24 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       );
     }
 
-    for (const path of PATHS) {
-      t.it(
-        `candidates: every matching header is present for ${JSON.stringify(path)}, named and unnamed`,
-        async () => {
-          const s = await make();
-          await seedAll(s, CATALOG);
-          assertCovers(await ask(s, path, "v"), CATALOG, path, "v", "named v");
-          assertCovers(await ask(s, path, "w"), CATALOG, path, "w", "named w");
-          assertCovers(await ask(s, path), CATALOG, path, undefined, "unnamed");
-        },
-      );
-    }
+    // One seeded store serves every path: each seed is a round trip on a networked store. A failure names the path and
+    // the form that failed.
+    t.it(
+      "candidates: every matching header is present for every path, named and unnamed",
+      async () => {
+        const s = await make();
+        await seedAll(s, CATALOG);
+        for (const path of PATHS) {
+          const at = (form: string, name: string | undefined) =>
+            within(`path ${JSON.stringify(path)}, ${form}`, async () =>
+              assertCovers(await ask(s, path, name), CATALOG, path, name, form),
+            );
+          await at("named v", "v");
+          await at("named w", "w");
+          await at("unnamed", undefined);
+        }
+      },
+    );
 
     t.it("candidates: a deleted header is gone and the rest still answer", async () => {
       const s = await make();

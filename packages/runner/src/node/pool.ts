@@ -453,10 +453,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       }
       if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
       // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
-      const left = typeof o.deadlineMs === "number" ? o.deadlineMs : Infinity;
-      if (!(left > 0)) return failed("timeout", "deadline exceeded");
-      const limit = Math.min(compileMs, left);
-      return submit<Envelope>("validate", "", undefined, undefined, limit, undefined, false, {
+      return submit<Envelope>("validate", "", undefined, undefined, compileMs, undefined, false, {
         build: compiler,
         job: {
           op: "compile",

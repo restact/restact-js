@@ -392,7 +392,7 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
   const rootCall = (r: ReturnType<typeof wasmRig>, route: string) =>
     r.call("POST", `/${route}`, { as: "alice", body: "hi" });
 
-  it("a never-settling build gives a composed child 503 at its own until, with no deadline on the compile", {
+  it("a never-settling build gives a composed child 503 at its own until, with the compile given only recompile", {
     timeout: 5000,
   }, async () => {
     const { r, w } = await tree();
@@ -400,7 +400,11 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
     const out = parentRuns(w, 300);
     await ok(await rootCall(r, "p:v"));
     assert.equal(w.compiles.length, 1);
-    assert.equal(w.compiles[0]?.deadlineMs, undefined);
+    assert.deepEqual(
+      Object.keys(w.compiles[0] ?? {}).sort(),
+      ["component", "recompile"],
+      "the build is given only recompile",
+    );
     assert.equal(out.caught?.code, "unavailable");
     assert.ok(out.ms >= 200 && out.ms < 1500, `the child waited ${out.ms} ms for a 300 ms budget`);
   });

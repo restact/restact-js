@@ -20,10 +20,7 @@ export type WasmVerbs = {
   readonly pin: string;
   readonly maxComponentBytes: number;
   readonly maxMemoryBytes: number;
-  compile(
-    component: Uint8Array,
-    opts: { recompile: boolean; deadlineMs?: number },
-  ): Promise<Outcome<Envelope>>;
+  compile(component: Uint8Array, opts: { recompile: boolean }): Promise<Outcome<Envelope>>;
   // RUN (ADR 0015 section 2): the js invoke's CallOptions plus what a header carries and nothing else (H11).
   invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
 };

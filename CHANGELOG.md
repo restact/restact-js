@@ -25,6 +25,7 @@ Two things are not decided yet: what a version bump means while the API is `0.x`
 ### Removed
 
 - `ObjectStore.query` and the `Query` and `QueryPage` types are removed from `@restact/core`; nothing called them ([#111](https://github.com/stackumi/restact-js/issues/111)).
+- `deadlineMs` is removed from the options of `compile` on the wasm verb driver; nothing passed it, and `compile` takes `{ recompile }` only ([#255](https://github.com/stackumi/restact-js/issues/255)).
 
 ### Fixed
 

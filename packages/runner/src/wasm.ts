@@ -72,13 +72,9 @@ export type WasmVerbs = {
   readonly pin: string; // sha256 of the pair's SHA256SUMS
   readonly maxComponentBytes: number; // refused before VALIDATE
   readonly maxMemoryBytes: number; // the ceiling a verb's memory is clamped to
-  // `deadlineMs` bounds one compile by the caller's time left. In process a compile cannot be preempted, so it only
-  // refuses a compile that has no time left; the pool ends one at the deadline. The core passes none: a shared build
-  // runs under the driver's own limit.
-  compile(
-    component: Uint8Array,
-    opts: { recompile: boolean; deadlineMs?: number },
-  ): Promise<Outcome<Envelope>>;
+  // A compile runs under the driver's own limit: the pool ends one at its validate limit, and the in-process driver
+  // cannot interrupt one.
+  compile(component: Uint8Array, opts: { recompile: boolean }): Promise<Outcome<Envelope>>;
   invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
 };
 
@@ -253,8 +249,6 @@ export function createWasmVerbs(
       // A Worker that bundles only the js runner's modules has no compiler: scripts keep working and a
       // deploy is refused as unavailable (ADR 0015 section 8).
       if (!compiler.present()) return fail("unavailable", "this host has no wasm compiler");
-      if (typeof o.deadlineMs === "number" && !(o.deadlineMs > 0))
-        return fail("timeout", "deadline exceeded");
       let mods: Mods;
       try {
         mods = await compiler.get();

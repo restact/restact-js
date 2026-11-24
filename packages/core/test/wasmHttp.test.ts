@@ -461,7 +461,7 @@ describe("a component HTTP verb: the commit deadline and the build", () => {
   const built = (c: ReturnType<typeof nowOf>) =>
     assert.ok(c.fired.mock.callCount() > 0, "the clock this test moves is the one the core reads");
 
-  it("a first call whose build outlasts the wall limit still commits every path and answers 200", async (t) => {
+  it("a first call whose build outlasts the wall limit still commits every path and answers 201", async (t) => {
     const { r, clock, wasm } = await rigged(t, {
       build: SLOW,
       hashes: [{ pin: "pin-other", sha256: "cd".repeat(32) }],
@@ -470,12 +470,12 @@ describe("a component HTTP verb: the commit deadline and the build", () => {
     assert.equal(wasm.compiles.length, 1, "the pin was not listed, so the call built");
     assert.ok(clock.skew >= SLOW, "the build used up more than the 1 s wall limit");
     built(clock);
-    assert.equal(a.status, 200, await a.clone().text());
+    assert.equal(a.status, 201, await a.clone().text());
     assert.deepEqual(await members(r, "/a/b"), { n: 2 });
     assert.deepEqual(await members(r, "/x/y"), { v: "new" });
   });
 
-  it("a listed pin whose artifact read outlasts the wall limit still commits every path and answers 200", async (t) => {
+  it("a listed pin whose artifact read outlasts the wall limit still commits every path and answers 201", async (t) => {
     let reads = 0;
     const { r, clock, wasm } = await rigged(t, {
       artifacts: (c) => (inner) => ({
@@ -492,7 +492,7 @@ describe("a component HTTP verb: the commit deadline and the build", () => {
     assert.equal(reads, 1, "the artifact was read from the store");
     assert.equal(wasm.compiles.length, 0, "a hit builds nothing");
     built(clock);
-    assert.equal(a.status, 200, await a.clone().text());
+    assert.equal(a.status, 201, await a.clone().text());
     assert.deepEqual(await members(r, "/a/b"), { n: 2 });
     assert.deepEqual(await members(r, "/x/y"), { v: "new" });
   });

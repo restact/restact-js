@@ -2,7 +2,8 @@
 
 Status: Accepted, 2026-11-19, for #27. Amended 2026-11-20 (Nathan), for #190: the pair from restactd
 `nightly-20261120` and its host contract at `3d3c8bea5`. Amended 2026-11-20 (Nathan), for #174 (ruling M): a
-component can be an HTTP verb and runs in mode `0x03`. Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
+component can be an HTTP verb and runs in mode `0x03`. Amended 2026-11-23 (Nathan), for #239: untrusted wasm verbs
+belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
 2026-11-19 and 2026-11-20) are under "Rulings"; the 2026-11-16 ruling on `maxComputeUnits` is in section 5.
 
 ## Context
@@ -550,6 +551,18 @@ For #174 (Nathan, 2026-11-20):
   HTTP component go. A `PUT …:verb/code` decides H16's `400` against the record it would replace, after the
   authority decision, so on that write H15 can refuse first (section 3 step 4.2). This replaces ruling J's stand-ins
   for an HTTP verb's RUN and its exclusion of mode `0x03`; J's deploy refusals stand.
+
+## Amendment, 2026-11-23
+
+For #239 (approved by Nathan, 2026-11-23; see [ADR 0019](0019-trusted-verbs.md)):
+
+- Untrusted wasm verbs belong on the pool only. The threat model's "on the pool or on workerd" (the escaped-verb
+  bullet) and the Consequences line that says the same narrow to the pool. Fuel bounds a wasm RUN, but the core's
+  deadline ends neither an in-process compile nor an escaped verb, and on workerd only the platform's CPU limit does,
+  with no `504`.
+- In the Runtimes table the workerd row serves trusted verbs only, as the Node, Deno and Bun in-process row does.
+- `createCore` enforces this for any runner that does not preempt: it throws unless the host sets
+  `trustedVerbs: true`.
 
 ## Revisit when
 

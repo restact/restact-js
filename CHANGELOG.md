@@ -18,6 +18,7 @@ Two things are not decided yet: what a version bump means while the API is `0.x`
 ### Changed
 
 - `@restact/core` names its structural driver types `VerbRunner` and `WasmVerbDriver`, so they no longer share names with the `Runner` and `WasmVerbs` of `@restact/runner` ([#51](https://github.com/stackumi/restact-js/issues/51)).
+- `createCore` throws a `TypeError` for a runner that does not preempt (the in-process runner) unless the host sets `trustedVerbs: true`, for a writable and a read-only verb store alike. A host on the in-process runner must set the option, and the Node pool needs none ([#239](https://github.com/stackumi/restact-js/issues/239), [ADR 0019](docs/decisions/0019-trusted-verbs.md)).
 
 ### Removed
 

@@ -20,3 +20,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0016](0016-sql-store.md) SQL store (accepted)
 - [0017](0017-mcp-facet.md) MCP facet (accepted)
 - [0018](0018-data-properties.md) Declared data properties (accepted)
+- [0019](0019-trusted-verbs.md) Trusted verbs and runners that cannot preempt (accepted)

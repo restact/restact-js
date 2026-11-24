@@ -32,6 +32,8 @@ for (const d of drivers) {
       const core = createCore({
         basePath: BASE,
         runner: runner as never,
+        // The in-process runner cannot preempt (ADR 0019); the pool can and needs no opt-in.
+        ...(d.name === "createRunner" ? { trustedVerbs: true } : {}),
         etagKey: "k".repeat(32),
         objects: m.objects,
         verbs: m.verbs,

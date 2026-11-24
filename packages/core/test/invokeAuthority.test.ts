@@ -277,27 +277,31 @@ describe("what the runner is handed", () => {
 
 describe("createCore refuses a runner without an invoke function", () => {
   const invoke = () => Promise.resolve(outOk(""));
-  for (const runner of [
-    {},
-    undefined,
-    null,
-    { invoke: 5 },
-    "runner",
-    { invoke, validate: true },
-    { invoke, validate: {} },
-  ]) {
-    it(`runner: ${JSON.stringify(runner) ?? "undefined"} throws`, () => {
-      assert.throws(() => makeCore({ runner: runner as never }), TypeError);
+  // None of these preempts and none sets trustedVerbs, so the message proves the shape error is reported first.
+  for (const [runner, message] of [
+    [{}, /invoke/],
+    [undefined, /invoke/],
+    [null, /invoke/],
+    [{ invoke: 5 }, /invoke/],
+    ["runner", /invoke/],
+    [{ invoke, validate: true }, /validate/],
+    [{ invoke, validate: {} }, /validate/],
+  ] as const) {
+    it(`runner: ${JSON.stringify(runner) ?? "undefined"} throws the shape error, not the preemption one`, () => {
+      assert.throws(
+        () => makeCore({ runner: runner as never }),
+        (e: unknown) =>
+          e instanceof TypeError && message.test(e.message) && !/cannot preempt/.test(e.message),
+      );
     });
   }
-  it("a runner with invoke is accepted", () => {
-    const warn = mock.method(console, "warn", () => {}); // a writable store and no preempts warn (#94)
+  it("a runner with invoke is accepted once the host trusts its verbs, and nothing is warned", () => {
+    const warn = mock.method(console, "warn", () => {});
     try {
-      assert.doesNotThrow(() => makeCore({ runner: { invoke: () => Promise.resolve(outOk("")) } }));
-      assert.deepEqual(
-        warn.mock.calls.map((c) => /cannot preempt/.test(String(c.arguments[0]))),
-        [true],
+      assert.doesNotThrow(() =>
+        makeCore({ runner: { invoke: () => Promise.resolve(outOk("")) }, trustedVerbs: true }),
       );
+      assert.deepEqual(warn.mock.calls, []);
     } finally {
       warn.mock.restore();
     }

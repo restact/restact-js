@@ -9,7 +9,7 @@ import type {
   VerbRecord,
   VerbStore,
 } from "@restact/core";
-import type { Dialect } from "./dialect.ts";
+import { type Dialect, HEADER_COLS } from "./dialect.ts";
 import { key, namespaceOf, pageSizeOf, prefixOf } from "./text.ts";
 
 export type Driver = {
@@ -47,6 +47,24 @@ const bytes = (v: unknown): Uint8Array => {
   }
   throw new TypeError("@restact/store-sql: a stored value is not bytes");
 };
+// The walk reads at most the first WALK segments of a path (at most 2^(WALK+1) - 1 nodes, two index probes each).
+// Whoever may deploy must not be able to make a lookup cost more than the old read of every row of one name.
+const WALK = 8;
+// Whether a pattern matches the segments of a path: no more segments than the path, each equal or {id}. It reads
+// the pattern once and stops at the first mismatch. The root pattern "" matches every path.
+function matches(pattern: string, segs: readonly string[]): boolean {
+  if (pattern === "") return true;
+  let start = 0;
+  for (let k = 0; ; k++) {
+    if (k >= segs.length) return false;
+    let end = pattern.indexOf("/", start);
+    if (end < 0) end = pattern.length;
+    const s = pattern.slice(start, end);
+    if (s !== "{id}" && s !== segs[k]) return false;
+    if (end === pattern.length) return true;
+    start = end + 1;
+  }
+}
 // What `key` refuses, as a test for one segment.
 const UNSTORABLE = /[\0\p{Surrogate}]/u;
 const json = (v: unknown): unknown => JSON.parse(v as string);
@@ -297,8 +315,12 @@ export function sqlStore(
         ),
       );
     },
-    // One statement: walk the path's segments, keeping a prefix only while a stored pattern equals it or lies in
-    // [prefix/, prefix0) (every pattern below it), then read the patterns that equal a kept prefix.
+    // One statement: walk the first WALK segments, keeping a prefix only while a stored pattern equals it or lies in
+    // [prefix/, prefix0) (every pattern below it), then read the patterns that equal a kept prefix. A path longer
+    // than WALK also reads the patterns below each prefix kept at depth WALK. Rows are matched against the whole
+    // path here, before any JSON is parsed. The two row sources never overlap: a pattern read by equality has at most
+    // WALK segments and a pattern read below a depth-WALK prefix has more, and prefixes of one depth are never below
+    // each other, so UNION ALL returns each row once.
     candidates: (path, name) => {
       if (typeof path !== "string")
         throw new TypeError("@restact/store-sql: path must be a string");
@@ -307,25 +329,45 @@ export function sqlStore(
       const segs = path === "" ? [] : path.split("/").map((s) => (UNSTORABLE.test(s) ? "{id}" : s));
       const nm = name === undefined ? "" : "x.name = ? AND ";
       const np = "CASE WHEN w.d = 0 THEN c.s ELSE w.p || '/' || c.s END";
+      const named = name !== undefined;
+      const rows = named && dialect.rowRange;
+      const range = (p: string, probe: boolean) =>
+        rows && probe
+          ? `(x.name, x.pattern) >= (?, ${p} || '/') AND (x.name, x.pattern) < (?, ${p} || '0')`
+          : `${nm}x.pattern >= ${p} || '/' AND x.pattern < ${p} || '0'`;
+      const order = named ? "x.name, x.pattern" : "x.pattern";
       // A correlated scalar probe with LIMIT 1 stays an index probe per prefix; an EXISTS can become a hashed
       // subplan that reads the whole namespace.
       const seen = (cond: string) =>
-        `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND ${nm}${cond} ORDER BY x.pattern LIMIT 1) IS NOT NULL`;
-      const cols = "x.pattern, x.name, x.declarations, x.owner, x.policy, x.version";
-      const each = [ns, ...(name === undefined ? [] : [name])];
+        `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND ${cond} ORDER BY ${order} LIMIT 1) IS NOT NULL`;
+      const one = named ? [name] : [];
+      const two = rows ? [name, name] : one;
+      const deep = segs.length > WALK;
       return ready(() =>
         then(
           all(
             `WITH RECURSIVE seg(i, s) AS (${dialect.segments}), ` +
               `w(d, p) AS (SELECT 0, ${dialect.empty} UNION SELECT w.d + 1, ${np} FROM w ` +
               `JOIN (SELECT i, s FROM seg UNION SELECT i, '{id}' FROM seg) c ON c.i = w.d ` +
-              `WHERE ${seen(`x.pattern = ${np}`)} OR ` +
-              `${seen(`x.pattern >= ${np} || '/' AND x.pattern < ${np} || '0'`)}) ` +
-              `SELECT ${cols} ` +
-              `FROM (SELECT DISTINCT p FROM w) u ${dialect.fetch(verbs, cols, `x.ns = ? AND ${nm}x.pattern = u.p`)}`,
-            [JSON.stringify(segs), ...each, ...each, ...each],
+              `WHERE ${seen(`${nm}x.pattern = ${np}`)} OR ${seen(range(np, true))}) ` +
+              `SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w) u ` +
+              dialect.fetch(verbs, `x.ns = ? AND ${nm}x.pattern = u.p`) +
+              (deep
+                ? ` UNION ALL SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w WHERE d = ${WALK}) u ` +
+                  dialect.fetch(verbs, `x.ns = ? AND ${range("u.p", false)}`)
+                : ""),
+            [
+              JSON.stringify(segs.slice(0, WALK)),
+              ns,
+              ...one,
+              ns,
+              ...two,
+              ns,
+              ...one,
+              ...(deep ? [ns, ...one] : []),
+            ],
           ),
-          (rows) => rows.map(header),
+          (rows) => rows.filter((r) => matches(r.pattern as string, segs)).map(header),
         ),
       );
     },

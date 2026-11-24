@@ -81,6 +81,8 @@ describe("component deploy: the order of refusals (ADR 0015 section 3)", () => {
     ["lang=application/javascript", "lang=application/javascript"],
     // A client names neither the hash nor the pin; the record's come from the envelope and the driver alone.
     ["a client-supplied artifactSha256", `artifactSha256=${"0".repeat(64)}`],
+    ["a client-supplied artifactHashes", `artifactHashes=${"0".repeat(64)}`],
+    ["a client-supplied runnerPin", "runnerPin=pin-x"],
   ] as const) {
     it(`refuses ${what} 400 before reading the body or compiling`, async () => {
       const r = wasmRig();
@@ -339,7 +341,7 @@ describe("component deploy: H16, request and response imports", () => {
       "no VerbStore write",
     );
     const after = await rec(r);
-    for (const k of ["code", "artifactSha256", "runnerPin", "lang"] as const)
+    for (const k of ["code", "artifactHashes", "lang"] as const)
       assert.deepEqual(after?.[k], before?.[k], `${k} kept`);
     assert.deepEqual(after?.declarations.imports, before?.declarations.imports);
   });
@@ -436,8 +438,7 @@ describe("PUT .../code of a component over an HTTP verb (#174, H§http-deploy)",
       );
       assert.deepEqual(after?.declarations.imports, STORED_HTTP_IMPORTS);
       assert.equal(after?.lang, "application/wasm");
-      assert.equal(after?.artifactSha256, ENV_SHA2);
-      assert.equal(after?.runnerPin, "pin-2");
+      assert.deepEqual(after?.artifactHashes, [{ pin: "pin-2", sha256: ENV_SHA2 }]);
       assert.deepEqual(after?.code, COMPONENT2);
     });
   }
@@ -650,9 +651,14 @@ describe("component deploy: the record", () => {
     assert.equal(rc?.lang, "application/wasm");
     assert.deepEqual(rc?.code, COMPONENT);
     assert.equal(rc?.owner, "alice");
-    assert.equal(rc?.artifactSha256, ENV_SHA, "from the envelope, not computed from the component");
-    assert.notEqual(rc?.artifactSha256, sha256(COMPONENT));
-    assert.equal(rc?.runnerPin, PIN, "from the driver");
+    assert.deepEqual(
+      rc?.artifactHashes,
+      [{ pin: PIN, sha256: ENV_SHA }],
+      "the driver's pin and the envelope's hash, not one computed from the component",
+    );
+    assert.notEqual(rc?.artifactHashes?.[0]?.sha256, sha256(COMPONENT));
+    assert.equal("artifactSha256" in (rc ?? {}), false, "no single-hash field");
+    assert.equal("runnerPin" in (rc ?? {}), false, "no single-pin field");
     assert.deepEqual(rc?.declarations.imports, STORED_IMPORTS);
     assert.deepEqual(
       r.wasm.compiles.map((c) => c.recompile),
@@ -676,7 +682,7 @@ describe("component deploy: the record", () => {
       artifacts: (inner) => ({ ...inner, put: () => Promise.reject(new Error("kv down")) }),
     });
     assert.equal((await deployWasm(r, ROUTE)).status, 201);
-    assert.equal((await rec(r))?.artifactSha256, ENV_SHA);
+    assert.deepEqual((await rec(r))?.artifactHashes, [{ pin: PIN, sha256: ENV_SHA }]);
   });
 
   it("does not put an artifact when the write itself fails", async () => {
@@ -746,7 +752,7 @@ describe("replacing a component", () => {
     await assertProblem(res, 403, "forbidden");
     assert.equal(r.wasm.compiles.length, 2, "VALIDATE ran before the authority decision");
     assert.deepEqual((await rec(r))?.code, COMPONENT);
-    assert.equal((await rec(r))?.artifactSha256, ENV_SHA);
+    assert.deepEqual((await rec(r))?.artifactHashes, [{ pin: PIN, sha256: ENV_SHA }]);
     assert.equal(calls(r.artifacts, "put"), 1, "the refused replacement put nothing");
     assert.equal(await r.innerArtifacts.get(artifactKey(COMPONENT2, PIN)), undefined);
   });
@@ -769,7 +775,6 @@ describe("replacing a component", () => {
     const r = wasmRig();
     assert.equal((await putWasm(r, VERB)).status, 201);
     assert.deepEqual((await rec(r))?.declarations.imports, STORED_IMPORTS);
-    assert.equal((await rec(r))?.runnerPin, PIN);
   });
 
   it("PUT .../code replaces imports, hash and pin together with the code", async () => {
@@ -781,8 +786,11 @@ describe("replacing a component", () => {
     assert.equal((await putWasm(r, VERB, { src: COMPONENT2 })).status, 200);
     const rc = await rec(r);
     assert.deepEqual(rc?.code, COMPONENT2);
-    assert.equal(rc?.artifactSha256, ENV_SHA2);
-    assert.equal(rc?.runnerPin, "pin-2");
+    assert.deepEqual(
+      rc?.artifactHashes,
+      [{ pin: "pin-2", sha256: ENV_SHA2 }],
+      "the list is replaced",
+    );
     assert.deepEqual(rc?.declarations.imports, ["rest-act:plugin/host"]);
     assert.ok(
       await r.innerArtifacts.get(artifactKey(COMPONENT2, "pin-2")),
@@ -797,7 +805,7 @@ describe("replacing a component", () => {
     await assertProblem(await putWasm(r, VERB, { src: COMPONENT2 }), 403, "disallowed-import");
     const rc = await rec(r);
     assert.deepEqual(rc?.code, COMPONENT);
-    assert.equal(rc?.artifactSha256, ENV_SHA);
+    assert.deepEqual(rc?.artifactHashes, [{ pin: PIN, sha256: ENV_SHA }]);
     assert.deepEqual(rc?.declarations.imports, STORED_IMPORTS);
   });
 
@@ -807,8 +815,7 @@ describe("replacing a component", () => {
     assert.equal((await putCode(r, VERB, { as: "alice", src: SRC })).status, 200);
     const rc = await rec(r);
     assert.equal(rc?.lang, "text/javascript");
-    assert.equal(rc?.artifactSha256, undefined);
-    assert.equal(rc?.runnerPin, undefined);
+    assert.equal(rc?.artifactHashes, undefined);
     assert.equal(rc?.declarations.imports, undefined);
   });
 
@@ -836,7 +843,7 @@ describe("replacing a component", () => {
     await deployWasm(r, ROUTE);
     assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 200);
     const rc = await rec(r);
-    assert.equal(rc?.artifactSha256, undefined);
+    assert.equal(rc?.artifactHashes, undefined);
     assert.equal(rc?.declarations.imports, undefined);
   });
 
@@ -863,7 +870,7 @@ describe("replacing a component", () => {
     await deployWasm(r, ROUTE, { query: "mem_mb=48" });
     assert.equal((await putCode(r, VERB, { as: "alice", src: SRC })).status, 200);
     assert.equal((await caps(r)).maxMemoryBytes, 24 * MiB);
-    assert.equal((await rec(r))?.artifactSha256, undefined);
+    assert.equal((await rec(r))?.artifactHashes, undefined);
   });
 
   it("a non-writer's component over another owner's HTTP verb compiles once, then is 403", async () => {
@@ -878,8 +885,7 @@ describe("replacing a component", () => {
     await deployWasm(r, ROUTE);
     assert.equal((await putPolicy(r, VERB, { read: "owner" })).status, 200);
     const rc = await rec(r);
-    assert.equal(rc?.artifactSha256, ENV_SHA);
-    assert.equal(rc?.runnerPin, PIN);
+    assert.deepEqual(rc?.artifactHashes, [{ pin: PIN, sha256: ENV_SHA }]);
     assert.deepEqual(rc?.declarations.imports, STORED_IMPORTS);
   });
 });
@@ -963,14 +969,13 @@ describe("component deploy on the real Node pool", () => {
         "utf8",
       ),
     );
-    assert.equal(rc?.artifactSha256, expected.probe);
-    assert.equal(rc?.runnerPin, wasmOf().pin);
+    assert.deepEqual(rc?.artifactHashes, [{ pin: wasmOf().pin, sha256: expected.probe }]);
     assert.deepEqual(rc?.declarations.imports, ["rest-act:plugin/compose", "rest-act:plugin/host"]);
     const artifact = await r.innerArtifacts.get(artifactKey(fixture("probe"), wasmOf().pin));
     assert.ok(artifact, "the artifact is under <component sha256>-<pin>");
     assert.equal(
       sha256(artifact as Uint8Array),
-      rc?.artifactSha256,
+      rc?.artifactHashes?.[0]?.sha256,
       "the recorded hash is the artifact's",
     );
   });

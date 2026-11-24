@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { ArtifactStore } from "../src/index.ts";
+import { type ArtifactStore, memoryStore, type VerbStore } from "../src/index.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy, putCode } from "./deploy.helpers.ts";
 import { stubRunner } from "./helpers.ts";
@@ -186,11 +186,12 @@ export function steerStore() {
 }
 
 // A component record written around the deploy, as a store shared with another host could hold it.
+// `artifactHashes` is stored as given (a malformed value included); null leaves the field out.
 export async function putWasmRaw(
   r: Rig,
   route: string,
   declarations: Record<string, unknown> = {},
-  over: { artifactSha256?: string | null; runnerPin?: string } = {},
+  over: { artifactHashes?: unknown; code?: Uint8Array } = {},
 ) {
   const i = route.lastIndexOf(":");
   const v = await r.innerVerbs.put?.(
@@ -200,11 +201,85 @@ export async function putWasmRaw(
       declarations: { kind: "action", imports: STORED_IMPORTS, ...declarations },
       owner: "alice",
       lang: WASM,
-      code: COMPONENT,
-      ...(over.artifactSha256 === null ? {} : { artifactSha256: over.artifactSha256 ?? ENV_SHA }),
-      runnerPin: over.runnerPin ?? PIN,
+      code: over.code ?? COMPONENT,
+      ...(over.artifactHashes === null
+        ? {}
+        : { artifactHashes: over.artifactHashes ?? [{ pin: PIN, sha256: ENV_SHA }] }),
     },
     null,
   );
   assert.equal(typeof v, "string", "putWasmRaw must create the record");
+}
+
+// Records every put the core makes to the verb store; `lose` makes each answer false (a lost race). A read-only store
+// has no put at all, decided when the rig wraps it.
+export function spyPuts(readOnly = false) {
+  const s = {
+    puts: [] as { ifVersion: string | null }[],
+    results: [] as (string | false)[],
+    lose: false,
+    throws: false,
+    wrap: (inner: VerbStore): VerbStore => {
+      const { put: real, ...rest } = inner;
+      if (readOnly) return rest;
+      return {
+        ...rest,
+        put: async (rec, ifVersion) => {
+          s.puts.push({ ifVersion });
+          if (s.throws) throw new Error("store down");
+          const r = s.lose ? false : await (real as NonNullable<VerbStore["put"]>)(rec, ifVersion);
+          s.results.push(r);
+          return r;
+        },
+      };
+    },
+  };
+  return s;
+}
+
+// A distinct 64-hex hash per number, for rigs that move through many pins.
+export const hashOf = (n: number) => n.toString(16).padStart(2, "0").repeat(32);
+
+// Lets every call already in flight reach its wait; a call that did not coalesce has compiled by then.
+export const settle = (ms = 30) => new Promise<void>((f) => setTimeout(f, ms));
+
+// Resolves once `cond` holds, so a test waits on an observable state instead of a fixed delay.
+export async function until(cond: () => boolean, what: string, ms = 2000) {
+  const t = performance.now();
+  while (!cond()) {
+    if (performance.now() - t > ms) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((f) => setTimeout(f, 2));
+  }
+}
+
+// A promise a test resolves by hand, to hold a compile open.
+export function gate() {
+  let open!: () => void;
+  const p = new Promise<void>((f) => {
+    open = f;
+  });
+  return { p, open };
+}
+
+// Cores for different runner pins over one set of stores, as replicas in a rolling upgrade share them. Each core has its
+// own fake driver (own pin, envelope hash and artifact bytes); `sp` sees every verb-store write of the writable cores
+// and `store` every artifact get and put of all of them.
+export type MixedCore = ReturnType<typeof wasmRig>;
+export function mixedRig() {
+  const m = memoryStore();
+  const sp = spyPuts();
+  const store = steerStore();
+  const core = (pin: string, n: number, o: { readOnly?: boolean } = {}): MixedCore => {
+    const w = fakeWasm();
+    w.pin = pin;
+    w.next = () => envelope({ artifactSha256: hashOf(n), artifact: new Uint8Array([n, n, n]) });
+    return wasmRig({
+      wasm: w,
+      objects: () => m.objects,
+      verbs: () => (o.readOnly ? spyPuts(true).wrap(m.verbs) : sp.wrap(m.verbs)),
+      artifacts: () => store.wrap(m.artifacts),
+    });
+  };
+  const record = (pattern: string, name: string) => m.verbs.get(pattern, name);
+  return { m, sp, store, core, record };
 }

@@ -232,3 +232,68 @@ describe("policy errors fail closed with 503", () => {
     );
   });
 });
+
+// #246 (draft l.1501): claim:act=<v> is a valid matcher, but the act claim is never exposed, so it admits nobody.
+describe("claim:act matches no principal", () => {
+  const act = (v: unknown, extra: Spec = {}) =>
+    ({ sub: "d", ...extra, claims: { ...extra.claims, act: v } }) as never;
+  const holders: [string, unknown][] = [
+    ["a scalar act", "x"],
+    ["a structured act", { sub: "x" }],
+  ];
+
+  for (const [what, v] of holders) {
+    it(`a stored claim:act=x policy refuses a principal with ${what}, 404 not 500 or 503`, async () => {
+      const res = await readAs({ read: ["claim:act=x"] }, act(v));
+      await assertProblem(res, 404, "not-found");
+    });
+
+    it(`other matchers in the same list still admit a principal with ${what}`, async () => {
+      assert.equal(
+        (await readAs({ read: ["claim:act=x", "role:admin"] }, act(v, { roles: ["admin"] })))
+          .status,
+        200,
+      );
+      assert.equal(
+        (
+          await readAs(
+            { read: ["claim:act=x", "claim:tier=gold"] },
+            act(v, { claims: { tier: "gold" } }),
+          )
+        ).status,
+        200,
+      );
+      assert.equal((await readAs({ read: ["claim:act=x", "sub:d"] }, act(v))).status, 200);
+    });
+
+    it(`a write policy of claim:act=x refuses a principal with ${what} and changes nothing`, async () => {
+      const r = rig();
+      await seed(r.inner, PATH, { policy: { read: ["public"], write: ["claim:act=x"] } });
+      const res = await r.call("PUT", PATH, { as: act(v), body: { n: 2 } });
+      await assertProblem(res, 403, "forbidden");
+      assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 });
+    });
+  }
+
+  it("a stored claim:act=x policy still parses for a principal without act: 404, not 503", async () => {
+    const res = await readAs({ read: ["claim:act=x"] }, "bob");
+    await assertProblem(res, 404, "not-found");
+  });
+
+  it("claim:actor is an ordinary claim, unaffected by the act reservation", async () => {
+    const res = await readAs({ read: ["claim:actor=x"] }, { sub: "d", claims: { actor: "x" } });
+    assert.equal(res.status, 200);
+  });
+
+  it("a newly written claim:act=x policy is accepted, and then admits no act holder", async () => {
+    const r = rig();
+    const put = await r.call("PUT", PATH, {
+      as: "alice",
+      body: { n: 1, $policy: { read: ["owner", "claim:act=x"] } },
+    });
+    assert.equal(put.status, 201);
+    assert.equal((await r.call("GET", PATH, { as: "alice" })).status, 200, "the owner still reads");
+    await assertProblem(await r.call("GET", PATH, { as: act("x") }), 404, "not-found");
+    await assertProblem(await r.call("GET", PATH, { as: act({ sub: "x" }) }), 404, "not-found");
+  });
+});

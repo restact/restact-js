@@ -38,7 +38,7 @@ Say why, in a line or two, where the code can't show it. Leave out history ("pre
 
 ## Releasing
 
-Nothing is published until the package-name ruling (stackumi/restactd#476) is approved, and every package stays `"private": true` at version `0.0.0` until then. Publishing from CI with trusted publishing is #3.
+Nothing is published yet: every package stays `"private": true` at version `0.0.0` until the first release. Publishing from CI with trusted publishing is #3.
 
 A release will:
 

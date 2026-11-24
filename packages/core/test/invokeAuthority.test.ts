@@ -194,6 +194,17 @@ describe("core.invoke (ADR 0009 section 3)", () => {
       { sub: 5 },
       null,
       { sub: "alice", roles: "x", groups: [], scopes: [], claims: new Map() },
+      // act is dropped, but the other non-string claim value still makes it malformed.
+      {
+        sub: "alice",
+        roles: [],
+        groups: [],
+        scopes: [],
+        claims: new Map<string, unknown>([
+          ["act", { sub: "x" }],
+          ["n", 1],
+        ]),
+      },
     ]) {
       const out = await r.core.invoke("a:v", new Uint8Array(), {
         principal: principal as never,
@@ -301,5 +312,66 @@ describe("createCore refuses a runner without an invoke function", () => {
     } finally {
       warn.mock.restore();
     }
+  });
+});
+
+// #246 (draft l.1501): act is never exposed to policy, over HTTP or core.invoke, scalar or structured.
+describe("an act claim confers nothing, through HTTP and core.invoke alike", () => {
+  const ACTS: unknown[] = ["x", { sub: "x" }];
+  const holder = (act: unknown, claims: Record<string, string> = {}) => ({
+    sub: "d",
+    roles: [],
+    groups: [],
+    scopes: [],
+    claims: new Map<string, unknown>([...Object.entries(claims), ["act", act]]),
+  });
+  const http = (r: Rig, p: ReturnType<typeof holder>) =>
+    r.call("POST", "/a:v", {
+      as: JSON.stringify({ sub: p.sub, claims: Object.fromEntries(p.claims) }) as never,
+      body: "x",
+    });
+
+  for (const act of ACTS) {
+    const tag = JSON.stringify(act);
+    it(`execute: claim:act=x refuses an act holder 403 both ways (act=${tag})`, async () => {
+      const r = rig();
+      await put(r, "a:v");
+      assert.equal((await putPolicy(r, "/a:v", { execute: ["claim:act=x"] })).status, 200);
+      await verbProblem(await http(r, holder(act)), 403, "forbidden");
+      const out = await r.core.invoke("a:v", enc.encode("x"), { principal: holder(act) as never });
+      assert.deepEqual(
+        [out.ok, !out.ok && out.status, !out.ok && out.code],
+        [false, 403, "forbidden"],
+      );
+      none(r);
+    });
+
+    it(`a stored execute: claim:act=x is no 503 and still refuses (act=${tag})`, async () => {
+      const r = rig();
+      await putRaw(r, "a:v", { policy: { execute: ["claim:act=x"] } });
+      await verbProblem(await http(r, holder(act)), 403, "forbidden");
+      const out = await r.core.invoke("a:v", enc.encode("x"), { principal: holder(act) as never });
+      assert.deepEqual([out.ok, !out.ok && out.status], [false, 403]);
+      none(r);
+    });
+
+    it(`execute on another claim admits the same principal both ways, act is no 500 (act=${tag})`, async () => {
+      const r = rig();
+      await put(r, "a:v");
+      assert.equal((await putPolicy(r, "/a:v", { execute: ["claim:tier=gold"] })).status, 200);
+      const p = holder(act, { tier: "gold" });
+      assert.equal((await http(r, p)).status, 200);
+      const out = await r.core.invoke("a:v", enc.encode("x"), { principal: p as never });
+      assert.equal(out.ok, true);
+    });
+  }
+
+  it("a verb's read policy of claim:act=x refuses an act holder its code and keeps the owner's access", async () => {
+    const r = rig();
+    await put(r, "a:v");
+    assert.equal((await putPolicy(r, "/a:v", { read: ["owner", "claim:act=x"] })).status, 200);
+    const as = JSON.stringify({ sub: "d", claims: { act: "x" } }) as never;
+    assert.equal((await r.call("GET", "/a:v/code", { as: "alice" })).status, 200);
+    await verbProblem(await r.call("GET", "/a:v/code", { as }), 403, "forbidden", ":v/code");
   });
 });

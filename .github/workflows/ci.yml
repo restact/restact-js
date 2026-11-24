@@ -69,6 +69,9 @@ jobs:
       - run: pnpm build
       # The tarball of each package holds its licence, README and built entry points.
       - run: pnpm check:pack
+      # The packed packages, installed in fresh Hono and Express projects, must serve a verb over HTTP.
+      - run: pnpm smoke:pack
+        timeout-minutes: 5
       # Coverage on this one run only; it is a script because NODE_OPTIONS cannot carry the flag.
       - run: pnpm test:coverage
       # The runtimes the tests above do not cover: the in-process runner (#11: one validate, one invoke and a

@@ -29,7 +29,7 @@ await a promise.
 
 ## Decision
 
-Three interfaces. `ObjectStore` holds object data and can be mounted: the composite store of #6 is another
+Three interfaces. `ObjectStore` holds object data and can be mounted: the composite store of #266 is another
 `ObjectStore` that routes paths to the stores mounted in it. `VerbStore` is REST:ACT's own registry and is
 never mounted. `ArtifactStore` caches precompiled wasm artifacts. A sketch, illustrative and not the
 implementation:
@@ -342,7 +342,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   `getAccess` agreeing with `getObject`, paging order, exact keys, and the byte round trip of an artifact. The
   object and verb suites expect a writable store with atomic conditional writes. The core's refusals of a
   read-only store, including the `405`, are tested in `packages/core/test`, not in the suites. The subpath imports
-  `node:assert/strict`; the main entry imports no `node:` module. #6's store runs the same suites.
+  `node:assert/strict`; the main entry imports no `node:` module. The composite store (#266) runs them too.
 - Every store keeps keys that differ only in case, a trailing space, `%`, `_` or `'` as distinct keys (Nathan,
   2026-11-17). Keys or owners holding U+0000 or an ill-formed code unit may be refused by throwing, and otherwise
   stay distinct too. The suites assert this.
@@ -352,7 +352,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - A store without compare-and-swap, such as Workers KV, is read-only to the core. D1, Durable Object storage
   and SQL databases have one (a conditional `UPDATE` on the version). The README states both.
 - A Workers deployment on KV or D1 gets no composition until JSPI (#15). The README states the cost.
-- A composite store (#6) can declare no more consistency than its weakest mount provides, and atomic
+- A composite store (#266) can declare no more consistency than its weakest mount provides, and atomic
   conditional writes only when every mount it writes through has them.
 - A wasm verb costs its component in the VerbStore and its artifact in the ArtifactStore. The runner hashes the
   artifact on every run frame, outside the verb's fuel (ADR 0015).
@@ -368,4 +368,4 @@ Revisit when:
   store (ADR 0010).
 - The core serves the Objects draft's listing or query: the store interface gains a `query` method with a caller,
   and the listing reads `children` as `shape` does.
-- #6 builds the composite store.
+- #266 builds the composite store.

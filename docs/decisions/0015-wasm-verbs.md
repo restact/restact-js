@@ -119,8 +119,9 @@ type Envelope = {
 - The WASI stubs add `wasi:random/random` and `wasi:random/insecure`, which only the runner build imports. Each call
   over 64 KiB traps: the runner caps the verb's own calls there, so a larger call comes from an escaped verb.
 - `compile` captures the compiler instance's `wasi:cli/stderr`, the first 4 KiB, and never fails a write (H14).
-- `deadlineMs` is an option of `compile` that the core's own builds do not pass (section 6). The pool ends a compile at the
-  smaller of it and the validate limit; in process a compile cannot be preempted, so it only refuses one with no time left.
+- `deadlineMs` is an option of `compile` that the core's own builds do not pass (section 6). The pool ends a compile
+  at the smaller of it and the validate limit; in process a compile cannot be preempted, so it only refuses one with no
+  time left.
 - Every RUN binds all of the runtime build's imports, whatever the verb imports (H5). `host.log` is the stubs' own.
   `object`, `event`, `llm`, `identity`, `request` and `response` go through the per-call import wiring scripts use,
   so a function the core does not supply is refused `unsupported-feature`. The wiring covers every function the
@@ -196,7 +197,7 @@ type Envelope = {
       advertises their tokens, as `compose` and `object` are, which §capabilities lets a server do.
    4. The grants: the record's `declarations.imports`, as step 5 says.
 
-   A driver answer with no function list is `500` (`internal`), so H15 fails closed.
+   A driver answer with no function list, or no artifact hash, is `500` (`internal`), so H15 fails closed.
 5. The registration, as ADR 0005 orders it: one read, the authority decision, the write tied to its version. The
    record holds the component as `code`, `lang: "application/wasm"`, `artifactHashes` with one entry (the driver's
    `pin` and the envelope's hash), and `declarations.imports`: the component's `rest-act:plugin/` interfaces without
@@ -229,13 +230,14 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
    WebCrypto on each invocation (H2). A store failure is `503` (`unavailable`). A hit runs with the listed hash. An
    unlisted pin never reads the ArtifactStore, and on a read-only VerbStore it is `500` (`internal`), with nothing
    compiled.
-4. On a miss, or for an unlisted pin, builds the artifact in the core's flight for the key with `recompile: true`
-   (H14: every refusal and every trap is `500`; section 6). For a listed pin, a build whose hash differs from the
-   listed one is `500` (`internal`) and runs nothing: determinism is broken (ADR 0005), and the artifact is not put.
-   Otherwise the artifact is put back, a failed put ignored, and for an unlisted pin the record gains its entry. The
-   run uses the artifact; an unlisted pin runs with the envelope's hash.
-5. Builds the header from the record and the driver alone (H11): the trusted hash of step 2 or 4 as the expected hash (H3), the
-   fuel and the memory of section 5. Nothing from the request or the artifact reaches the header. The mode comes from
+4. On a miss, or for an unlisted pin, builds the artifact in the core's flight for the key with `recompile: true` (H14:
+   every refusal and every trap is `500`; a timeout or an unavailable driver is `503`; section 6). For a listed pin, a
+   build whose hash differs from the listed one is `500` (`internal`) and runs nothing: determinism is broken (ADR
+   0005), and the artifact is not put. Otherwise the artifact is put back, a failed put ignored, and for an unlisted pin
+   the record gains its entry. The run uses the artifact; an unlisted pin runs with the envelope's hash.
+5. Builds the header from the record and the driver alone (H11): the trusted hash of step 2 or 4 as the expected hash
+   (H3), the fuel and the memory of section 5.
+   Nothing from the request or the artifact reaches the header. The mode comes from
    the record alone (H17): `0x03` for an HTTP verb (a record with `httpVerb`, ADR 0011 section 3) and `0x01` for
    any other, on every entry that runs it: a route, a composed call, `core.invoke` and the MCP facet's
    `invoke_verb`, which all run through one invoke path. Lifecycle hooks, subscriptions, schedules and accessor
@@ -297,28 +299,32 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
 ### 6. Runner pins
 
 The pin changes with every new `@restact/runner` that carries a new pair. A record holds the trusted hash of each pin
-that has built it, so replicas on different pins can share the stores (H10; ruling N).
+that has built it, so replicas on different pins can share the stores (ruling N). An unlisted pin recompiles from the
+component (H10).
 
-- `VerbRecord.artifactHashes` is a list of `{ pin, sha256 }`, oldest first, for `application/wasm` only. It has at
-  most one entry per pin and at most four entries. Each hash came from that pin's own compiler (H2, H3). A list with
-  two entries for one pin, or an entry that is not a pair of strings, is `500` (`internal`) for every pin.
+- `VerbRecord.artifactHashes` is a list of `{ pin, sha256 }`, oldest first, for `application/wasm` only. The core writes
+  at most one entry per pin and at most four entries. Each hash came from that pin's own compiler (H2, H3). A value
+  that is not a list, or a list with an entry whose `pin` or `sha256` is not a string, is `500` (`internal`) for every
+  pin. Two entries for one pin are `500` for that pin. A record without the list lists no pin.
 - A listed pin runs from the artifact under its key, or from a build that must reproduce the listed hash (section 4).
-  Nothing is written.
-- An unlisted pin builds, puts the artifact, and writes one entry through `put`, conditional on the version the
-  call resolved, with `replaced`, so owner, policy, code and declarations stay as they were. The list is the old
-  list without this pin plus this pin, the last four kept. A lost race or any other failed write is ignored and not
-  retried: the run uses the envelope's hash and the next call from this pin writes again.
-- A build runs as one flight per `<component sha256>-<pin>` in a core, held in a map created with the core.
-  The first caller starts the compile and, after its own hash check, puts the artifact and writes its own entry;
-  those writes finish even if that caller stops waiting. Every other caller waits for the compile alone, checks its
-  outcome against its own record (a listed hash it does not match is `500`) and writes its own entry. The flight
-  leaves the map when the leader's writes end, whatever the outcome, so a failed build is never cached. A deploy's
-  own compile is not part of a flight.
-- The compile gets no `deadlineMs`; it runs under the driver's validate limit (10 s on the pool). Each caller stops
-  waiting at its own `until`, or after 30 s (`MAX_WALL_MS`) when it has none, and answers `503` (`unavailable`).
-  The time left is measured again after the artifact read. A caller that waited 30 s also removes the flight from the
-  map if it is still the one it waited on, and no caller joins a flight 30 s old or older. A composed child whose
-  tree deadline has gone answers `504` (`timeout`) after the build.
+  The record is not written.
+- An unlisted pin builds, puts the artifact, and writes one entry through `put`, conditional on the version the call
+  resolved, with `replaced`, so owner, policy, code and declarations stay as they were. The list is the old list with
+  this pin appended, the last four kept. A lost race or any other failed write is ignored and not retried: the run
+  uses the envelope's hash, the pin stays unlisted, and its next call builds and writes again.
+- A build runs as one flight per `<component sha256>-<pin>` in a core, held in a map created with the core. The first
+  caller starts the compile. After its own hash check it puts the artifact and, if its record does not list the pin,
+  writes its entry. Every other caller waits for the compile alone, checks the outcome against its own record (a listed
+  hash it does not match is `500`) and, if its record does not list the pin, writes its own entry. These writes
+  continue after their caller stops waiting. The flight leaves the map when the first caller's writes end, whatever
+  the outcome, so a failed build is never cached. A deploy's own compile is not part of a flight.
+- The compile gets no `deadlineMs`; it runs under the driver's validate limit (10 s on the pool, none in process). A
+  root has no `until` and waits up to 30 s (`MAX_WALL_MS`) whatever its wall limit, then runs under its full wall
+  limit. A composed child waits until its tree's deadline. A caller's own artifact put and record write count against
+  its wait, and the time left is measured again after the artifact read. A caller that stops waiting answers `503`
+  (`unavailable`). One that waited 30 s also removes the flight from the map if it is still the one it waited on, and
+  no caller joins a flight 30 s old or older. A composed child whose tree deadline has passed before the artifact
+  step, or after the build, answers `504` (`timeout`).
 - On a read-only VerbStore an unlisted pin answers `500` (`internal`), with a detail that the verb was compiled for
   another runner, and nothing is compiled. A listed pin runs and, on a miss, builds with no record write.
 - A recompile that the pin's compiler refuses is `500` (`internal`) on every call from that pin until the verb is
@@ -363,8 +369,8 @@ workerd column; nothing here was measured on Cloudflare's platform:
   `0x02` and `0x03`) and envelope decoder, `wasmVerbs` on both drivers with the `http` call option, the runtime
   build's import bindings (`fuel` among them), the random stubs and the stderr capture.
 - `@restact/core`: the structural `wasmVerbs`, deploy and `PUT …:verb/code` for components with the import, H16 and
-  H15 checks, the run path with the HTTP frame's imports and mode, the cache, the re-pin rewrite, the limits,
-  discovery.
+  H15 checks, the run path with the HTTP frame's imports and mode, the cache, the per-pin hashes and the build flight,
+  the limits, discovery.
 - `@restact/hono`: the conformance harness's fixtures (ruling C) and the expected-red list.
 - `@restact/express`: nothing; the adapters stay thin.
 
@@ -403,15 +409,18 @@ workerd column; nothing here was measured on Cloudflare's platform:
   may not write the verb gets `403` and learns nothing of whether it is an HTTP verb.
 - A caller. The input reaches the verb unchanged. The header comes from the record and the driver only, so a request
   cannot choose the fuel, the memory or the expected hash (H11). A caller cannot choose the pin, which is the driver's,
-  and cannot grow a record's list past four or evict a pin beyond what a rollout does. A caller who may execute a
-  verb can start one build per verb per pin per core at a time, and at most one record write per new pin. The compile
-  has no tree deadline, so a component that never compiles can hold one pool worker per core for up to the 10 s
-  validate limit on each attempt. The write adds the pin's hash and keeps every other field.
+  or grow a record's list past four, and it drops an entry only by calling on a fifth pin the operator runs. A caller
+  who may execute a verb can hold one build at a time per component and pin in each core. The compile has no tree
+  deadline, so each component that does not compile under a new pin can hold one pool worker per core for the 10 s
+  validate limit, again on each later call. Each call that finds the pin unlisted tries one conditional write of the
+  whole record, component included; one lands per version and the others fail their version check. The write adds the
+  pin's hash and keeps every other field.
 - An object value reaches a wasm verb only through the object imports of ADR 0013, unchanged, and never reaches the
   compiler or the header.
 - Whoever writes the ArtifactStore. The runner hashes its own copy of the bytes against the hash the VerbStore holds,
-  so a planted artifact never deserializes. A pin the record does not list never reads the ArtifactStore. A planted entry costs `500`s on that verb and a large one costs a frame's
-  memory and the runner's hash time. The trust sits in the VerbStore, which holds every verb's code and policy.
+  so a planted artifact never deserializes. A pin the record does not list never reads the ArtifactStore. A planted
+  entry costs `500`s on that verb and a large one costs a frame's memory and the runner's hash time. The trust sits in
+  the VerbStore, which holds every verb's code and policy.
 
 None of these gives a verb, a value, a deployer or a caller authority beyond the caller's.
 
@@ -443,13 +452,10 @@ does. It is not part of this record.
   VALIDATE, and a host hash adds nothing the envelope does not give.
 - Key the cache on `artifactSha256` alone: it saves hashing the component on each invocation, but H2 requires the
   component's hash and the pin in the key, and the 2026-11-11 commitments keep the key's shape.
-- A migration at re-pin instead of a rewrite on invoke. See ruling B.
+- A migration at re-pin instead of a build on each pin's first call. See rulings B and N.
 - A keyed HMAC of the artifact beside it in the ArtifactStore, so that no record write is needed: the trust would move
   to a key every replica shares, and H2 has the host record the artifact's hash with the verb.
-- Same-pin deployments only, with a re-pin as a stop-and-restart: a rolling upgrade would rewrite the record on every
-  alternate call between the two pins.
-- A hash memory in each process: every process would rebuild each verb after a restart and trust the build with no
-  record to hold it to. A hash per pin in the record was picked.
+- Same-pin deployments only, stated as a constraint: a rolling upgrade would need every replica stopped at once.
 - Treat an ArtifactStore entry that fails the runner's check as a miss and recompile: a planted entry would put the
   compiler on the invocation path at the planter's choosing. The call fails closed instead.
 - Grant from discovery's `interfaces` rule for scripts: a component's imports are its manifest (§capabilities), and
@@ -525,15 +531,15 @@ does. It is not part of this record.
 - In a composed tree each wasm frame runs on its own record's fuel, so a tree can spend more than its root's fuel;
   the tree's deadline is the bound.
 - ArtifactStore entries for an old pin stay until the host expires them; the interface has no delete (#182, #173).
-- A verb builds once per pin and per component, in the first call to reach each process, and writes one record
-  entry per pin. After that the pin's calls compile and write nothing. Replicas on up to four pins share a store; five
-  live pins keep rebuilding, since the cap drops the oldest entry by its place in the list, not by use.
-- A read-only VerbStore cannot list a pin. A replica on an unlisted pin answers `500` until a writable core of its
-  pin calls the verb or the verb is deployed from one.
-- Every replica sharing a store must run the same core record format. A VerbStore that drops `artifactHashes` makes
-  every call compile and write.
-- A build runs once per key at a time in one core. A core created per request shares nothing, so it builds on every
-  call that misses.
+- A verb builds on the first call of each pin and writes one record entry for it. Later calls on that pin, in any
+  process, run the stored artifact and do not write the record; a lost artifact costs a rebuild and no record write.
+  First calls that overlap in different processes each build. Replicas on up to four pins share a store; five live
+  pins keep rebuilding, since the cap drops the oldest entry by its place in the list, not by use.
+- A read-only VerbStore cannot list a pin. A read-only core on an unlisted pin answers `500` until a writable core of
+  its pin runs the verb, or the verb is deployed from one, which drops every other pin from the list.
+- Every replica sharing a store must run a core that reads and writes `artifactHashes`. A VerbStore that drops the
+  field makes every call compile and write.
+- A build runs once per key at a time in one core. Cores created per request share no build.
 - The runner README and SECURITY.md state that the inner engine is Pulley, a Wasmtime Tier 2 feature, that the
   boundary is the outer component, and that untrusted wasm verbs belong on the pool or on workerd.
 
@@ -593,11 +599,11 @@ For #174 (Nathan, 2026-11-20):
 For #242 (Nathan, 2026-11-24):
 
 - **N. Mixed runner pins.** Replicas on different runner pins can share one VerbStore and one ArtifactStore. A record
-  keeps one trusted hash per pin in `artifactHashes`, at most four, the oldest dropped first (section 6). An invocation
-  on a pin the record does not list builds from the component, checks nothing against another pin's hash, and adds
-  its own entry with one conditional write; an invocation on a listed pin writes nothing. A build that several callers
-  of one core need runs once. This supersedes ruling B and its cap of 4 on the rewrite: no invocation moves a record
-  from one pin to another, and the record holds up to four pins at once.
+  keeps one trusted hash per pin in `artifactHashes`, at most four, the oldest dropped first (section 6). An
+  invocation on a pin the record does not list builds from the component, checks nothing against another pin's hash,
+  and adds its own entry with one conditional write. An invocation on a listed pin does not write the record. A build
+  that several callers of one core need runs once. This supersedes ruling B: no invocation moves a record from one pin
+  to another.
 
 ## Revisit when
 

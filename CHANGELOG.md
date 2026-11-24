@@ -18,7 +18,7 @@ Two things are not decided yet: what a version bump means while the API is `0.x`
 ### Changed
 
 - `@restact/core` names its structural driver types `VerbRunner` and `WasmVerbDriver`, so they no longer share names with the `Runner` and `WasmVerbs` of `@restact/runner` ([#51](https://github.com/stackumi/restact-js/issues/51)).
-- `VerbRecord.artifactHashes` in `@restact/core` replaces `artifactSha256` and `runnerPin`. It lists one trusted hash per runner pin, four at most, so replicas on different pins share one store and an invocation no longer rewrites the record to move it between pins. Concurrent builds of one component for one pin in a core run once. The verb store contract checks that `artifactHashes` round-trips in order and that `list` headers omit it. See [ADR 0015](docs/decisions/0015-wasm-verbs.md) ([#242](https://github.com/stackumi/restact-js/issues/242)).
+- `VerbRecord.artifactHashes` in `@restact/core` replaces `artifactSha256` and `runnerPin`. It lists one trusted hash per runner pin, four at most, so replicas on different pins share one store and an invocation no longer rewrites the record to move it between pins. Concurrent builds of one component for one pin in a core run once. The verb store contract checks that `artifactHashes` round-trips in order and that `list` headers omit it. A record without the field lists no pin: its verb builds on the first call, and answers 500 on a read-only VerbStore until a writable core on that pin runs or deploys it. See [ADR 0015](docs/decisions/0015-wasm-verbs.md) ([#242](https://github.com/stackumi/restact-js/issues/242)).
 
 ### Removed
 

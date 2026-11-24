@@ -263,11 +263,11 @@ Uploaded components:
   bytes whose hash the VerbRecord lists for this pin. restactd#1262 (item 5) requires byte-identical artifacts across
   hosts and keeps that as a test. A compiler build that breaks it fails closed here: every recompiled artifact
   mismatches, and its verb answers `500` until it is redeployed.
-- The core passes the hash recorded for its own pin as the run header's expected hash, never a hash computed from
-  the bytes it loaded. The runner hashes its own copy of the artifact, inside its instance, and deserializes it
-  only when the two agree, so nothing that holds the store's buffer can change the bytes between the check and
-  the deserialize. On a mismatch nothing runs, and the runner's `internal` makes the call fail closed with `500`
-  (`internal`).
+- The core passes the hash its own pin's compiler produced, from the record or from the build that adds the entry, as
+  the run header's expected hash, never a hash computed from the bytes it loaded. The runner hashes its own copy of the
+  artifact, inside its instance, and deserializes it only when the two agree, so nothing that holds the store's buffer
+  can change the bytes between the check and the deserialize. On a mismatch nothing runs, and the runner's `internal`
+  makes the call fail closed with `500` (`internal`).
 - The ArtifactStore is shared across isolates. A per-isolate map misses on every new workerd isolate, which
   would then load the compiler build (6.2 MiB) on the invocation path.
 - No artifact is ever accepted from a client: `PUT …:verb/code` and `POST /v1/modules` take a component.
@@ -358,9 +358,9 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   artifact on every run frame, outside the verb's fuel (ADR 0015).
 - The hash check needs nothing synchronous from the core, since the runner makes it. Composing into a wasm verb
   in process would still need a `sync` ArtifactStore, because the child runs inside a synchronous import call.
-- `artifactHashes` holds one hash per runner pin, four at most. After a re-pin of the wasm runner every key of the new
-  pin misses, and the record lists no hash for it. ADR 0015 section 6 says how the new pin adds its entry, and what a
-  read-only VerbStore does.
+- `artifactHashes` holds one hash per runner pin, four at most. After a re-pin the new pin has no artifact and the
+  record lists no hash for it. ADR 0015 section 6 says how the new pin adds its entry, and what a read-only VerbStore
+  does.
 
 Revisit when:
 

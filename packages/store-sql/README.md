@@ -124,6 +124,8 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   what the `createCore` warning is about.
 - Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
   `consistency: "conditional"`.
+- Before this Worker moves to a `@restact/runner` with a new pin, list the pin from the writable deployment; see the
+  core README's [Upgrading the runner](../core/README.md#upgrading-the-runner).
 - D1 documents a 2,000,000-byte limit on a value or row. A record's fields share one row (an object's data and its
   policy; a verb's code, policy and declarations), so the limit bounds their sum, not each field alone. Artifacts are
   stored in 1 MiB chunks, which fit.

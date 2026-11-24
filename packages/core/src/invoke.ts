@@ -315,7 +315,7 @@ async function runVerb(
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
   const fr = httpFrame(ctx, rec, view, record);
-  const objects = objectImport(ctx, rec, record, route.pattern, p);
+  const objects = objectImport(ctx, rec, record, route.pattern, p, performance.now() + deadlineMs);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   // A throwing log sink must not fail the verb.
   const onLog = sink

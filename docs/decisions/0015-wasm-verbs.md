@@ -525,7 +525,7 @@ does. It is not part of this record.
 - A mode `0x03` RUN costs a mode `0x01` RUN plus two linked interfaces and a host crossing per call of them
   (restactd "Calibration"). Nothing here was measured for it.
 - restactd's conformance fixture `http_probe.wasm` deploys on this core at `nightly-20261122` (stackumi/restactd#1759),
-  so the `OPT/HTTPV-*` checks run against it, and all of them pass except OPT/HTTPV-COMMIT (#225).
+  so the `OPT/HTTPV-*` checks run against it, and all of them pass except OPT/HTTPV-ABSENT, which skips.
 - A component that declares a method restact-js does not implement (an object byte method, `query`, `set-subject`)
   is refused `403` at deploy (H15), including one built by hand that declares a method it never calls.
 - In a composed tree each wasm frame runs on its own record's fuel, so a tree can spend more than its root's fuel;

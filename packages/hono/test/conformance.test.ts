@@ -117,17 +117,17 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
-    assert.equal(by.get("CORE/LIM-01")?.outcome, "FAIL");
+    assert.equal(by.get("CORE/LIM-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/LIM-05")?.outcome, "WARN");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 89, failed: 1, warned: 2, skipped: 68 });
+    assert.deepEqual(p.summary, { passed: 90, failed: 0, warned: 2, skipped: 68 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
-  test("1: the 3 listed reds are exactly the pinned run's FAIL and WARN lines", () => {
-    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
+  test("1: the 2 listed reds are exactly the pinned run's WARN lines", () => {
+    assert.deepEqual(judge(parseOutput(pinned), pass, EXPECTED), []);
   });
 
   test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
@@ -183,8 +183,8 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     // A pass that turned into a SKIP in the pinned run.
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
-      judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /88 checks passed, expected 89/,
+      judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
+      /89 checks passed, expected 90/,
     );
   });
 
@@ -203,7 +203,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     // A SKIP that turned into a PASS in the pinned run.
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
-      judge(parseOutput(passed), ok, EXPECTED).join("\n"),
+      judge(parseOutput(passed), pass, EXPECTED).join("\n"),
       /67 checks skipped, expected 68/,
     );
   });
@@ -309,11 +309,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: expected.ts holds the 3 entries, 1 FAIL and 2 WARN, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 3);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 1);
+  test("8: expected.ts holds the 2 entries, both WARN, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 2);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 3);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 2);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
     }
@@ -759,7 +759,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   const pinnedHttpFile = `${here}conformance/pinned-run-http-verbs.txt`;
   // The stand-in answers each pass with its own pinned table; the second pass is the one run without `--profile`.
   const bothPasses = (core = pinnedFile, http = pinnedHttpFile) =>
-    `if [ "$1" = "--profile" ]; then cat '${core}'; exit 1; else cat '${http}'; grep -q '^  FAIL ' '${http}' && exit 1; exit 0; fi`;
+    `if [ "$1" = "--profile" ]; then cat '${core}'; grep -q '^  FAIL ' '${core}' && exit 1; exit 0; else cat '${http}'; grep -q '^  FAIL ' '${http}' && exit 1; exit 0; fi`;
 
   test("13: main.ts exits 0 when both passes' runs are exactly the expected ones", () => {
     const r = runMain(bothPasses());
@@ -780,7 +780,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   test("13c: main.ts exits non-zero when only the first pass is off", () => {
-    const off = pinned.replace(/FAIL (CORE\/LIM-01) /, "PASS $1 ");
+    const off = pinned.replace(/PASS (CORE\/LIM-01) /, "FAIL $1 ");
     const file = join(fakeCheckout(false), "off.txt");
     writeFileSync(file, off);
     const r = runMain(bothPasses(file, pinnedHttpFile));
@@ -978,8 +978,8 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       assert.equal(problemCode(await slow.text()), "timeout");
 
       const grow = await post("conf:run", "grow 100");
-      assert.equal(grow.status, 422);
-      assert.equal(problemCode(await grow.text()), "script-error");
+      assert.equal(grow.status, 507);
+      assert.equal(problemCode(await grow.text()), "memory-limit");
 
       const fan = await post("conf:fan", "fanout conf:other 40");
       assert.equal(fan.status, 508);

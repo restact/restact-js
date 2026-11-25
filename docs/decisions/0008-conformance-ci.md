@@ -69,7 +69,7 @@ Expected reds:
 
 - The checks that upload a wasm fixture themselves, until #27.
 - `CORE/LIM-01`, which wants `507` while the JavaScript runner reports heap exhaustion as `script-error`
-  (restactd#1239, re-pinned under #17).
+  (restactd#1239). The runner pin of nightly-20261123 (#17) answers `memory-limit`, and it passes.
 - `CORE/LIM-04`, which wants `408` for a verb's timeout, and `OPT/COMP-04`, which wants `429` or `408`, while
   the draft (§limits) and restact-js answer `504`, until restactd#1149 is in the pinned release.
 
@@ -110,7 +110,7 @@ Revisit when:
 - restactd#485 ships: move the pin from the nightly to the release asset.
 - #27 lands: the run uses the runner's own setup and the wasm fixtures, and whether the ports stay as a second
   run over the JavaScript runner is decided then.
-- restactd#1239 is fixed and re-pinned (#17): `CORE/LIM-01` leaves the list.
+- restactd#1239 is fixed and re-pinned (#17, done 2026-11-25): `CORE/LIM-01` left the list.
 - The repositories become public: drop the token.
 
 ## Amendment, 2026-11-12: the stopgap build and the harness (#33)
@@ -283,7 +283,7 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (89 at the pin). Fewer means a passing
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (90 at the nightly-20261123 runner pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
    - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (68 at the pin). A check that starts or
@@ -296,17 +296,16 @@ WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting
 
 ### Expected reds as of 2026-11-23
 
-The first pass's list is the reds of the run against nightly-20261122 with the asset's fixtures: 3 entries, 1 FAIL and
-2 WARN. The second pass's list is empty. Each entry in `expected.ts` names the issue that clears it. Each
+The first pass's list is the reds of the run against nightly-20261122 with the asset's fixtures and the
+nightly-20261123 runner pin: 2 entries, both WARN. The second pass's list is empty. Each entry in `expected.ts` names the issue that clears it. Each
 entry below is FAIL unless it says WARN.
 
-- Until restactd#1239 is in the runner pin (#17): `CORE/LIM-01`.
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
-  (`504`) long before the runner's tick cap (`429`); #17 tracks the host-set interrupt cap that could let `429` fire
-  first.
+  (`504`) long before the runner's tick cap (`429`). The pool's `maxTicks` (#17) could let `429` fire first; the
+  conformance harness does not set it.
 - WARN, a `SHOULD`: `CORE/LIM-05`, since the probe deploys `mem_mb=16` and the core refuses `mem_mb` below 24 with
-  `501` (ADR 0009 N1). The core honours a lower `mem_mb` once restactd#1428 (the per-call heap cap) is in the runner pin (#17 tracks the
-  re-pin); restactd#1239 only turns the later heap exhaustion into a `507`.
+  `501` (ADR 0009 N1). restactd#1428 (the per-call heap cap) is in the runner pin and the runner package takes it as
+  `heapBytes`, so the core can honour a lower `mem_mb`; the core lowers its floor in #288.
 - Second pass: none.
 
 The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-01`, `OPT/VERB-DESCRIPTION`,
@@ -413,7 +412,8 @@ Revisit when, besides the list above:
 - stackumi/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
   job to the nightly asset on 2026-11-12.
 - The harness parses `--format json`, which the pinned binary prints, instead of the table.
-- `CORE/LIM-02` and `CORE/LIM-05` leave the WARN list when #17 closes.
+- #288 lowers the core's `mem_mb` floor: `CORE/LIM-05` then leaves the WARN list. The harness sets a `maxTicks` (#17):
+  `CORE/LIM-02` then leaves it.
 - The pinned nightly is deleted 90 days after its release: bump it before then.
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
@@ -461,7 +461,7 @@ Server and ports, on the real pool:
     `conf:slow` has `wall_ms=300` and `conf:run` `wall_ms=2000`.
 17. Through the core: `conf:run` with `echo hi` answers `hi`; `call conf:other echo z` answers `via conf:other: z`;
     `conf:wc?input=alpha%20beta%20gamma` answers `3`; `conf:slow` with `loop` is `504` `timeout`; `conf:run` with
-    `grow 100` is `422` `script-error`, the reason `CORE/LIM-01` is listed; `conf:fan` with
+    `grow 100` is `507` `memory-limit`; `conf:fan` with
     `fanout conf:other 40` is `508`. These are the inputs the checks send.
 
 Pass count and `main.ts`, run against a stand-in binary (a shell script at the path the harness expects):
@@ -505,3 +505,7 @@ The `conformance` job, `needs: restactd-source`, runs (the step layout is illust
    `package-manager-cache: false`, pinned as in `ci`.
 5. `pnpm install --frozen-lockfile`.
 6. `pnpm conformance` with `RESTACTD_DIR: ${{ github.workspace }}/restactd`.
+
+Amendment line, 2026-11-25 (#17): the js runner moved to nightly-20261123 (ADR 0002); the conformance binary stays at
+nightly-20261122. The first pass is 90 PASS, 0 FAIL, 2 WARN and 68 SKIP; `EXPECTED_PASSES` is 90 and `CORE/LIM-01`
+left the list.

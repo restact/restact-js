@@ -53,6 +53,8 @@ export type CallOptions = {
   imports?: Imports;
   onLog?: (e: LogEntry) => void;
   http?: boolean;
+  // #240: the request deadline's signal. An aborted call is `timeout`.
+  signal?: AbortSignal;
 };
 
 // Thrown by invokeSync until the modules have loaded: a synchronous caller cannot wait for them. The call
@@ -67,7 +69,7 @@ export class RunnerNotReadyError extends Error {
 }
 
 export type Runner = {
-  validate(source: string): Promise<Outcome<void>>;
+  validate(source: string, opts?: { signal?: AbortSignal }): Promise<Outcome<void>>;
   invoke(source: string, input: Uint8Array, opts: CallOptions): Promise<Outcome<Uint8Array>>;
   // In process only, for composition where the import must return bytes. Blocks the thread and cannot be
   // preempted; the deadline is checked at imports. Instantiates synchronously from the compiled modules.
@@ -139,17 +141,27 @@ const isOverflow = (e: unknown) =>
   e.message === overflow.message;
 
 // One argument check for invoke on the runner and the pool; null when the arguments are usable.
-export const checkCallOptions = (input: unknown, deadlineMs: unknown, sink: unknown) =>
+export const checkCallOptions = (
+  input: unknown,
+  deadlineMs: unknown,
+  sink: unknown,
+  signal?: unknown,
+) =>
   !isU8(input) ||
   typeof deadlineMs !== "number" ||
   !Number.isFinite(deadlineMs) ||
   deadlineMs < 0 ||
-  (sink !== undefined && typeof sink !== "function")
+  (sink !== undefined && typeof sink !== "function") ||
+  notSignal(signal)
     ? failed(
         "host-error",
-        "invoke needs a Uint8Array input, a finite deadlineMs >= 0 and a function onLog if any",
+        "invoke needs a Uint8Array input, a finite deadlineMs >= 0, a function onLog and an AbortSignal signal if any",
       )
     : null;
+
+// The tag check works across realms; an object that only looks like a signal is refused.
+export const notSignal = (s: unknown) =>
+  s !== undefined && Object.prototype.toString.call(s) !== "[object AbortSignal]";
 
 // A Uint8Array from another realm fails `instanceof`, so match the tag.
 export const isU8 = (x: unknown): x is Uint8Array =>
@@ -169,6 +181,7 @@ class Call {
   handed = new Set<string>(); // each (code, message) pair handed to the guest this call
   private imports: Record<string, Record<string, unknown> | undefined>;
   private deadlineAt: number;
+  signal?: AbortSignal; // #240: an abort ends the call where the deadline would
   private attested: ReadonlySet<string>; // codes the runner build mints itself; a verb's forgery of one is not
   constructor(
     imports: Record<string, Record<string, unknown> | undefined>,
@@ -181,7 +194,8 @@ class Call {
   }
 
   check() {
-    if (performance.now() > this.deadlineAt) this.fail("timeout", "deadline exceeded");
+    if (this.signal?.aborted || performance.now() > this.deadlineAt)
+      this.fail("timeout", "deadline exceeded");
   }
 
   fail(code: string, message: string): never {
@@ -375,9 +389,11 @@ export function createRunner(
     deadlineAt: number,
     sink: ((e: LogEntry) => void) | undefined,
     attested?: ReadonlySet<string>,
+    signal?: AbortSignal,
   ): Outcome<Uint8Array> => {
     const call = new Call(imports ?? {}, deadlineAt, attested);
     call.sink = sink;
+    call.signal = signal;
     slot.call = call;
     try {
       let result: Outcome<Uint8Array>;
@@ -411,8 +427,10 @@ export function createRunner(
     imports: Imports | undefined,
     deadlineAt: number,
     sink?: (e: LogEntry) => void,
+    signal?: AbortSignal,
   ): Promise<Outcome<Uint8Array>> => {
     if (closed) return failed("unavailable", "the runner is closed");
+    if (signal?.aborted) return failed("timeout", "deadline exceeded");
     const framed = tryFrame(frame);
     if (!("bytes" in framed)) return framed;
     let spareInst: Spare;
@@ -424,7 +442,7 @@ export function createRunner(
       return failed(f.code, f.message);
     }
     if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
-    return runOn(spareInst, framed.bytes, imports, deadlineAt, sink);
+    return runOn(spareInst, framed.bytes, imports, deadlineAt, sink, undefined, signal);
   };
 
   const utf8 = new TextEncoder();
@@ -435,12 +453,17 @@ export function createRunner(
     return utf8.encode(source);
   };
   const badSource = failed("host-error", "the script source must be a string");
-  const validate: Runner["validate"] = async (source) => {
+  const badSignal = failed("host-error", "signal must be an AbortSignal");
+  const validate: Runner["validate"] = async (source, o) => {
     if (typeof source !== "string") return badSource;
+    const signal = o?.signal;
+    if (notSignal(signal)) return badSignal;
     const r = await run(
       () => encodeFrame(FRAME_VALIDATE, encodeSource(source)),
       undefined,
       Number.POSITIVE_INFINITY,
+      undefined,
+      signal,
     );
     return r.ok ? { ok: true, value: undefined } : r;
   };
@@ -450,8 +473,9 @@ export function createRunner(
     const deadlineMs = o?.deadlineMs;
     const imports = o?.imports;
     const sink = o?.onLog;
+    const signal = o?.signal;
     const mode = o?.http === true ? FRAME_HTTP : FRAME_RUN;
-    const bad = checkCallOptions(input, deadlineMs, sink);
+    const bad = checkCallOptions(input, deadlineMs, sink, signal);
     if (bad) return bad;
     return {
       frame: () => {
@@ -462,6 +486,7 @@ export function createRunner(
       },
       imports,
       sink,
+      signal,
       deadlineAt: performance.now() + (deadlineMs as number),
     };
   };
@@ -471,7 +496,7 @@ export function createRunner(
       try {
         const p = prepare(source, input, o);
         if (!("frame" in p)) return p;
-        return await run(p.frame, p.imports, p.deadlineAt, p.sink);
+        return await run(p.frame, p.imports, p.deadlineAt, p.sink, p.signal);
       } catch {
         return failed("host-error", "the host failed during the call");
       }
@@ -501,7 +526,7 @@ export function createRunner(
           const f = loadFailure(e);
           return failed(f.code, f.message);
         }
-        return runOn(spareInst, framed.bytes, p.imports, p.deadlineAt, p.sink);
+        return runOn(spareInst, framed.bytes, p.imports, p.deadlineAt, p.sink, undefined, p.signal);
       } catch (e) {
         if (e instanceof RunnerNotReadyError) throw e;
         // The overflow can land again while mapping the first one to an outcome.

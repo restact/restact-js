@@ -18,6 +18,7 @@ import {
   checkCallOptions,
   frameFailure,
   isU8,
+  notSignal,
   type Outcome,
   type RunnerError,
   type Spare,
@@ -74,7 +75,10 @@ export type WasmVerbs = {
   readonly maxMemoryBytes: number; // the ceiling a verb's memory is clamped to
   // A compile runs under the driver's own limit: the pool ends one at its validate limit, and the in-process driver
   // cannot interrupt one.
-  compile(component: Uint8Array, opts: { recompile: boolean }): Promise<Outcome<Envelope>>;
+  compile(
+    component: Uint8Array,
+    opts: { recompile: boolean; signal?: AbortSignal },
+  ): Promise<Outcome<Envelope>>;
   invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
 };
 
@@ -93,6 +97,7 @@ export type WasmHost = {
     deadlineAt: number,
     sink: CallOptions["onLog"],
     attested: ReadonlySet<string>,
+    signal?: AbortSignal,
   ): Outcome<Uint8Array>;
 };
 
@@ -171,8 +176,9 @@ export function createWasmVerbs(
           fuel,
           memoryBytes,
           http,
+          signal,
         } = o ?? ({} as WasmCall);
-        const bad = checkCallOptions(input, deadlineMs, sink);
+        const bad = checkCallOptions(input, deadlineMs, sink, signal);
         if (bad) return bad;
         if (!isU8(artifact)) return fail("host-error", "the artifact must be a Uint8Array");
         const deadlineAt = performance.now() + deadlineMs;
@@ -205,7 +211,8 @@ export function createWasmVerbs(
         }
         if (isClosed()) return closed(); // a load finishing after close() is dropped
         // An already-spent deadline refuses before the verb's instance exists.
-        if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
+        if (signal?.aborted || performance.now() >= deadlineAt)
+          return fail("timeout", "deadline exceeded");
         // A fresh runner instance per RUN, never shared across callers (H4).
         const { slot, ...w } = host.wire();
         const stubs = createWasiStubs(w);
@@ -232,6 +239,7 @@ export function createWasmVerbs(
           deadlineAt,
           sink,
           WASM_CODES,
+          signal,
         );
       } catch {
         return fail("host-error", "the host failed during the call");
@@ -239,6 +247,7 @@ export function createWasmVerbs(
     },
     async compile(component, o) {
       if (isClosed()) return closed();
+      if (notSignal(o.signal)) return fail("host-error", "signal must be an AbortSignal");
       // The cap comes first: nothing over it is fetched or compiled (H12).
       let frame: Uint8Array;
       try {

@@ -11,6 +11,7 @@ import {
   type Imports,
   isRefusal,
   isU8,
+  notSignal,
   type Outcome,
   type Runner,
 } from "../runner.ts";
@@ -40,6 +41,7 @@ export type Pool = {
       imports?: PoolImports;
       onLog?: (e: LogEntry) => void;
       http?: boolean;
+      signal?: AbortSignal; // #240
     },
   ): Promise<Outcome<Uint8Array>>;
   readonly httpFrames: true; // the runner accepts frame mode 0x03
@@ -359,8 +361,11 @@ export function createPool(opts: PoolOptions = {}): Pool {
     onLog?: (e: LogEntry) => void,
     http?: boolean,
     wasm?: { job: Omit<WasmJob, "mods">; build: ReturnType<typeof lazyModules> },
+    signal?: AbortSignal,
   ): Promise<Outcome<T>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
+    // #240: an aborted request never takes a queue slot or a worker.
+    if (signal?.aborted) return Promise.resolve(failed("timeout", "deadline exceeded"));
     // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
     const n = input?.byteLength; // read once
     if (n !== undefined && n > MAX_INPUT_BYTES)
@@ -389,6 +394,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           if (job.done) return;
           job.done = true;
           clearTimeout(timer);
+          signal?.removeEventListener("abort", expire);
           // A result handled after the deadline is a timeout, not a late success.
           resolve(
             performance.now() > job.deadlineAt
@@ -398,19 +404,19 @@ export function createPool(opts: PoolOptions = {}): Pool {
         },
       };
       // Wall-clock, on the main thread: preempts a loop and a hung import alike.
-      const timer = setTimeout(
-        () => {
-          const i = queue.indexOf(job);
-          if (i >= 0) queue.splice(i, 1);
-          job.settle(failed("timeout", "deadline exceeded"));
-          if (job.rec && job.rec.job === job) {
-            void kill(job.rec);
-            warm();
-            pump();
-          }
-        },
-        Math.min(ms, MAX_TIMER_MS),
-      );
+      // The job's own timer and the request's abort end it the same way.
+      const expire = () => {
+        const i = queue.indexOf(job);
+        if (i >= 0) queue.splice(i, 1);
+        job.settle(failed("timeout", "deadline exceeded"));
+        if (job.rec && job.rec.job === job) {
+          void kill(job.rec);
+          warm();
+          pump();
+        }
+      };
+      const timer = setTimeout(expire, Math.min(ms, MAX_TIMER_MS));
+      signal?.addEventListener("abort", expire, { once: true });
       // The wasm build loads under the same timer, so a slow source cannot outlast the deadline.
       Promise.all([load(), wasm?.build.get()]).then(
         ([mods, wasmMods]) => {
@@ -445,6 +451,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     maxMemoryBytes: MAX_MEMORY,
     async compile(component, o) {
       if (closed) return gone();
+      if (notSignal(o.signal)) return failed("host-error", "signal must be an AbortSignal");
       // The cap comes first: nothing over it is fetched or compiled (H12).
       try {
         checkValidate(component, wasmVerbs.maxComponentBytes);
@@ -453,22 +460,41 @@ export function createPool(opts: PoolOptions = {}): Pool {
       }
       if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
       // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
-      return submit<Envelope>("validate", "", undefined, undefined, compileMs, undefined, false, {
-        build: compiler,
-        job: {
-          op: "compile",
-          cap: wasmVerbs.maxComponentBytes,
-          bytes: new Uint8Array(component),
-          recompile: o.recompile,
+      return submit<Envelope>(
+        "validate",
+        "",
+        undefined,
+        undefined,
+        compileMs,
+        undefined,
+        false,
+        {
+          build: compiler,
+          job: {
+            op: "compile",
+            cap: wasmVerbs.maxComponentBytes,
+            bytes: new Uint8Array(component),
+            recompile: o.recompile,
+          },
         },
-      });
+        o.signal,
+      );
     },
     async invoke(artifact, input, o) {
       try {
         if (closed) return gone();
         // Options are read once: a getter must not change between the check and the use.
-        const { deadlineMs: ms, onLog, imports, expectedSha256, fuel, memoryBytes, http } = o;
-        const bad = checkCallOptions(input, ms, onLog);
+        const {
+          deadlineMs: ms,
+          onLog,
+          imports,
+          expectedSha256,
+          fuel,
+          memoryBytes,
+          http,
+          signal,
+        } = o;
+        const bad = checkCallOptions(input, ms, onLog, signal);
         if (bad) return bad;
         if (!isU8(artifact)) return failed("host-error", "the artifact must be a Uint8Array");
         // The header is checked before anything loads: a refused one fetches no module (H11).
@@ -478,15 +504,25 @@ export function createPool(opts: PoolOptions = {}): Pool {
           return frameFailure(e);
         }
         if (!runtime.present()) return failed("unavailable", "this host has no wasm runner");
-        return await submit("run", "", input, imports, ms, onLog, http === true, {
-          build: runtime,
-          job: {
-            op: "run",
-            cap: wasmVerbs.maxComponentBytes,
-            bytes: new Uint8Array(artifact),
-            call: { expectedSha256, fuel, memoryBytes },
+        return await submit(
+          "run",
+          "",
+          input,
+          imports,
+          ms,
+          onLog,
+          http === true,
+          {
+            build: runtime,
+            job: {
+              op: "run",
+              cap: wasmVerbs.maxComponentBytes,
+              bytes: new Uint8Array(artifact),
+              call: { expectedSha256, fuel, memoryBytes },
+            },
           },
-        });
+          signal,
+        );
       } catch {
         return failed("host-error", "the host failed during the call");
       }
@@ -498,8 +534,20 @@ export function createPool(opts: PoolOptions = {}): Pool {
     httpFrames: true,
     asyncImports: true,
     preempts: true,
-    validate: async (source) => {
-      const r = await submit("validate", source, undefined, undefined, VALIDATE_MS);
+    validate: async (source, o) => {
+      const signal = o?.signal; // read once
+      if (notSignal(signal)) return failed("host-error", "signal must be an AbortSignal");
+      const r = await submit(
+        "validate",
+        source,
+        undefined,
+        undefined,
+        VALIDATE_MS,
+        undefined,
+        undefined,
+        undefined,
+        signal,
+      );
       return r.ok ? { ok: true, value: undefined } : r;
     },
     invoke: async (source, input, o) => {
@@ -508,9 +556,20 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const imports = o?.imports;
         const onLog = o?.onLog;
         const http = o?.http === true;
-        const bad = checkCallOptions(input, ms, onLog);
+        const signal = o?.signal;
+        const bad = checkCallOptions(input, ms, onLog, signal);
         if (bad) return bad;
-        return await submit("run", source, input as Uint8Array, imports, ms, onLog, http);
+        return await submit(
+          "run",
+          source,
+          input as Uint8Array,
+          imports,
+          ms,
+          onLog,
+          http,
+          undefined,
+          signal,
+        );
       } catch {
         return failed("host-error", "the host failed during the call");
       }

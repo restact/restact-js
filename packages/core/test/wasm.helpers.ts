@@ -143,13 +143,15 @@ type WasmRigOpts = Omit<NonNullable<Parameters<typeof rig>[0]>, "runner"> & {
   wasm?: FakeWasm | null; // null: a runner without wasmVerbs
   composes?: boolean; // a runner that advertises composition
   preempts?: boolean; // false: an in-process driver, whose deadline cannot end a run (default true)
+  heapCap?: boolean; // false: a runner that cannot lower the heap per call (default true)
 };
 export function wasmRig(o: WasmRigOpts = {}) {
-  const { wasm, composes, preempts, ...rest } = o;
+  const { wasm, composes, preempts, heapCap, ...rest } = o;
   const w = wasm === null ? undefined : (wasm ?? fakeWasm());
   const runner = Object.assign(stubRunner(), {
     preempts: preempts ?? true,
     httpFrames: true,
+    ...(heapCap === false ? {} : { heapCap: true }),
     ...(composes ? { asyncImports: true } : {}),
     ...(w ? { wasmVerbs: w } : {}),
   });

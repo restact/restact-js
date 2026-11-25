@@ -81,7 +81,7 @@ export function rig(
     noEtagKey?: boolean;
   } = {},
 ) {
-  const stub: Stub = Object.assign(stubRunner(), { preempts: true });
+  const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
   const m = memoryStore();
   const objects = over.objects ? over.objects(m.objects) : m.objects;
   const spy = spyStore(objects);

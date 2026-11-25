@@ -15,6 +15,7 @@ const UP = verb("return 'up'");
 
 type Driver = {
   invoke(s: string, i: Uint8Array, o: { deadlineMs: number; heapBytes?: number }): Promise<never>;
+  readonly heapCap?: boolean;
 };
 const drivers: [string, () => Promise<{ d: Driver; close(): Promise<void> }>][] = [
   [
@@ -31,6 +32,16 @@ const drivers: [string, () => Promise<{ d: Driver; close(): Promise<void> }>][] 
 ];
 
 for (const [name, make] of drivers) {
+  // The core accepts a script mem_mb below 24 only on a runner that reports this.
+  test(`${name}: the driver reports heapCap`, async () => {
+    const { d, close } = await make();
+    try {
+      assert.equal(d.heapCap, true);
+    } finally {
+      await close();
+    }
+  });
+
   test(`${name}: a 2 MiB heapBytes makes an 8 MiB allocation memory-limit, minted; none succeeds`, async () => {
     const { d, close } = await make();
     try {

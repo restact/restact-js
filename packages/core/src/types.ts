@@ -6,7 +6,7 @@ export type Page<T> = { items: T[]; next?: string };
 export type Access = { owner: string | null; policy?: ObjectPolicy; version: string };
 export type Stored = Access & { members: Record<string, Json> };
 // The request's cancellation (#240): a store may stop early when it aborts, and one that ignores it stays correct.
-export type CallOpts = { signal?: AbortSignal };
+type CallOpts = { signal?: AbortSignal };
 
 export interface ObjectStore {
   readonly sync?: true;

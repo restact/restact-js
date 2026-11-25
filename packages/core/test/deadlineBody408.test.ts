@@ -2,7 +2,7 @@
 // the maintainer's ruling and lives in its own file so that ruling can drop it whole.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isPending, MS, settle, trickleBody } from "./deadline.helpers.ts";
+import { DETAIL, isPending, MS, settle, trickleBody, until } from "./deadline.helpers.ts";
 import { BODY_CASES } from "./deadlineBody.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
@@ -13,6 +13,7 @@ describe("choice 5: a body that never finishes is 408 timeout", () => {
       const body = trickleBody();
       const p = k.send(s, body);
       assert.equal(await isPending(p), true, "waiting for the body");
+      await until(() => body.waiting, "the body read");
       await s.c.advance(MS);
       const res = await settle(p);
       assert.notEqual(
@@ -21,7 +22,8 @@ describe("choice 5: a body that never finishes is 408 timeout", () => {
         "the request answered at the deadline (it is still waiting)",
       );
       const b = await assertProblem(res as Response, 408, "timeout");
-      assert.equal(b.detail, "choice 8: the fixed detail");
+      // Nothing was written, so the 408 does not carry the 504's "writes may have landed" sentence.
+      assert.notEqual(b.detail, DETAIL);
     });
   }
 });

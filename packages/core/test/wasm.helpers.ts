@@ -115,10 +115,13 @@ export function fakeWasm(
     maxMemoryBytes: 32 * MiB, // below the 512 MiB header ceiling, so a clamp to the driver's would show
     next,
     compiles: [] as { component: Uint8Array; recompile: boolean }[],
+    // The request deadline's signal of each compile, apart from `compiles` so those keep their shape (#240).
+    compileSignals: [] as (AbortSignal | undefined)[],
     compile(component: Uint8Array, opts: { recompile: boolean }) {
       // Spreads the opts object it received, so a key the core adds at runtime shows in the record.
       // The request deadline's signal is not part of what a deploy's compile is asked (#240).
-      const { signal: _signal, ...own } = opts as typeof opts & { signal?: unknown };
+      const { signal, ...own } = opts as typeof opts & { signal?: AbortSignal };
+      w.compileSignals.push(signal);
       w.compiles.push({ component: new Uint8Array(component), ...own });
       return Promise.resolve(w.next(component));
     },

@@ -51,7 +51,7 @@ for (const [name, make] of drivers) {
   test(`${name}: heapBytes at or above 24 MiB is the built-in heap`, async () => {
     const { d, close } = await make();
     try {
-      for (const heapBytes of [24 * MiB, 512 * MiB])
+      for (const heapBytes of [24 * MiB, 512 * MiB, 2 ** 32])
         assert.equal(text(ok(await d.invoke(EIGHT, bytes(""), { deadlineMs: D, heapBytes }))), "8");
     } finally {
       await close();
@@ -61,7 +61,15 @@ for (const [name, make] of drivers) {
   test(`${name}: an invalid heapBytes is host-error before the call runs`, async () => {
     const { d, close } = await make();
     try {
-      for (const heapBytes of [0, MiB - 1, 1.5, Number.NaN, "2097152"]) {
+      for (const heapBytes of [
+        0,
+        -1,
+        MiB - 1,
+        1.5,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        "2097152",
+      ]) {
         const e = fail(
           await d.invoke(UP, bytes(""), { deadlineMs: D, heapBytes: heapBytes as never }),
         );

@@ -109,7 +109,9 @@ const utf8 = new TextEncoder();
 const workerUrl = new URL(`./worker${ext}`, import.meta.url);
 
 export function createPool(opts: PoolOptions = {}): Pool {
-  checkMaxTicks(opts.maxTicks);
+  // Read once: a getter must not change between the check and the use.
+  const maxTicks = opts.maxTicks;
+  checkMaxTicks(maxTicks);
   const size = Math.max(1, opts.size ?? 2);
   const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1); // depth 8 + 1: one deepest tree fits
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
@@ -160,7 +162,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         port: ch.port2,
         crash: crashNext,
         late: lateNext,
-        maxTicks: opts.maxTicks,
+        maxTicks,
       },
       transferList: [ch.port2],
     });
@@ -380,6 +382,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
         (source.length * 3 > MAX_SOURCE_BYTES && utf8.encode(source).length > MAX_SOURCE_BYTES))
     )
       return Promise.resolve(failed("payload-too-large", "script exceeds the source cap"));
+    // After the size caps, so the order matches the in-process runner; the worker re-frames the checked value.
+    try {
+      heapBytes = heapCapToSend(heapBytes);
+    } catch (e) {
+      return Promise.resolve(frameFailure(e));
+    }
     // A copy of the view's own bytes (Buffer.slice() would share the parent buffer). Taken before the promise,
     // so a detached input throws into the caller's try and resolves host-error.
     const copy = input === undefined ? undefined : new Uint8Array(input);
@@ -530,13 +538,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const http = o?.http === true;
         const bad = checkCallOptions(input, ms, onLog);
         if (bad) return bad;
-        // Checked here, before a worker is involved; the worker re-frames with the checked value.
-        let heapBytes: number | undefined;
-        try {
-          heapBytes = heapCapToSend(o?.heapBytes);
-        } catch (e) {
-          return frameFailure(e);
-        }
+        const heapBytes = o?.heapBytes; // read once; checked in submit, after the size caps, as in process
         return await submit(
           "run",
           source,

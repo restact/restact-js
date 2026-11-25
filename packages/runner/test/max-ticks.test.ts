@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { createRunner } from "../src/index.ts";
 import { createPool } from "../src/node/index.ts";
 import { createWasiStubs } from "../src/stubs.ts";
+import { withoutEnv } from "../src/wasm.ts";
 import { ensureGen, iface } from "./helpers.ts";
 import { bytes, fail, makeRunner, ok, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
@@ -78,13 +79,39 @@ test("pool: maxTicks reaches the workers", async () => {
 });
 
 test("a wasm verb's guest gets no environment even when maxTicks is set", () => {
-  // The js runner's variable is stripped before a wasm verb's stubs are built (src/wasm.ts); the stub
-  // set for a verb comes from createWasiStubs without `env`.
-  assert.deepEqual(
-    iface(createWasiStubs({ capture: true }), "wasi:cli/environment").getEnvironment(),
-    [],
-  );
+  // src/wasm.ts builds a verb's stubs from withoutEnv(wired): the js runner's variable never reaches them.
+  const wired = { env: [["RESTACT_JS_MAX_TICKS", "5"]] as const, deadline: () => {} };
+  const stripped = withoutEnv(wired);
+  assert.equal("env" in stripped, false);
+  assert.deepEqual(iface(createWasiStubs(stripped), "wasi:cli/environment").getEnvironment(), []);
 });
+
+for (const [name, make] of [
+  ["runner", (o: object) => createRunner(o as never)],
+  ["pool", (o: object) => createPool(o as never)],
+] as const) {
+  test(`${name}: maxTicks is read once, so a getter cannot pass the check and then change`, async () => {
+    let reads = 0;
+    const opts = {
+      wasm: source(),
+      get maxTicks() {
+        return reads++ === 0 ? LOW : 0;
+      },
+    };
+    const r = make(opts);
+    try {
+      const e = fail(
+        await (r as ReturnType<typeof createRunner>).invoke(verb("while (true) {}"), bytes(""), {
+          deadlineMs: D,
+        }),
+      );
+      assert.equal(e.code, "cpu-budget"); // the checked LOW, not the later 0 (which would be internal)
+      assert.equal(reads, 1);
+    } finally {
+      await r.close();
+    }
+  });
+}
 
 // An integer >= 1; above the runner's 4,000,000 is accepted because the runner clamps (lower-only).
 for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "10", null, 2 ** 53]) {

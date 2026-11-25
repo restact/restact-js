@@ -307,7 +307,9 @@ export function checkMaxTicks(v: unknown): void {
 }
 
 export function createRunner(opts: RunnerOptions = {}): Runner {
-  checkMaxTicks(opts.maxTicks);
+  // Read once: a getter must not change between the check and the use.
+  const maxTicks = opts.maxTicks;
+  checkMaxTicks(maxTicks);
   const seam = (opts as { [poolCap]?: { component?: unknown; memory?: unknown } })[poolCap];
   // The memory ceiling is its own field, never inferred from the component cap.
   const field = (v: unknown) =>
@@ -352,10 +354,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     return {
       slot,
       plugin,
-      env:
-        opts.maxTicks === undefined
-          ? undefined
-          : ([[TICK_CAP_ENV, String(opts.maxTicks)]] as const),
+      env: maxTicks === undefined ? undefined : ([[TICK_CAP_ENV, String(maxTicks)]] as const),
       onLog,
       wanted: () => !!(slot.call?.sink ?? opts.onLog),
       deadline: () => slot.call?.check(),

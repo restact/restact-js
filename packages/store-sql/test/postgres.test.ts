@@ -128,6 +128,29 @@ if (!URL) {
     );
   }
 
+  // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
+  describe("postgresStore usage", () => {
+    it("objects and verbs each have a usage method", async () => {
+      const { objects, verbs } = await make();
+      assert.equal(typeof (objects as { usage?: unknown }).usage, "function");
+      assert.equal(typeof (verbs as { usage?: unknown }).usage, "function");
+    });
+
+    it("two namespaces on one table set keep separate figures", async () => {
+      const prefix = freshPrefix();
+      await install(prefix);
+      const a = await storeOn(prefix, query, { namespace: "a" });
+      const b = await storeOn(prefix, query, { namespace: "b" });
+      await a.objects.putObject("/x", { owner: "alice", members: { n: 1 } }, null);
+      await a.objects.putObject("/y", { owner: "alice", members: { n: 1 } }, null);
+      await b.objects.putObject("/x", { owner: "alice", members: { n: 1 } }, null);
+      const count = async (s: object) =>
+        (await (s as { usage(o: string): Promise<{ objects: number }> }).usage("alice")).objects;
+      assert.equal(await count(a.objects), 2);
+      assert.equal(await count(b.objects), 1);
+    });
+  });
+
   describe("postgresStore declarations", () => {
     it("is async, conditional and atomic", async () => {
       const { objects, verbs, artifacts } = await make();

@@ -1,5 +1,6 @@
 // The store contracts over a real D1 binding served by miniflare (ADR 0016), the default page size. The pageSize 1 walk
 // is d1ContractPaged.test.ts: its own file so the two run in separate processes, as the slowest part of store-sql.
+import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   artifactStoreContract,
@@ -16,3 +17,12 @@ objectStoreContract(
   async () => (await make()).objects,
 );
 verbStoreContract({ describe, it }, "d1Store, default page size", async () => (await make()).verbs);
+
+// #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
+describe("d1Store usage", () => {
+  it("objects and verbs each have a usage method", async () => {
+    const { objects, verbs } = await make();
+    assert.equal(typeof (objects as { usage?: unknown }).usage, "function");
+    assert.equal(typeof (verbs as { usage?: unknown }).usage, "function");
+  });
+});

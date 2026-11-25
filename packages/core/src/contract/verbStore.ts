@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { VerbHeader, VerbRecord, VerbStore } from "../index.ts";
 import type { TestApi } from "./index.ts";
+import { verbUsage } from "./usage.ts";
 
 type Factory = () => VerbStore | Promise<VerbStore>;
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -727,6 +728,120 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
         assert.equal(await s.delete("/animals/dogs", "noise", "stale", o), false);
         assert.equal(await s.delete("/animals/dogs", "noise", v1 as string, o), true);
         assert.equal(await s.get("/animals/dogs", "noise", o), undefined);
+      },
+    );
+
+    // Per-owner usage (#166, ADR 0026 sections 5 and 10): a verb count and the byte length of the stored code. `usage`
+    // is optional, so these return early on a store without it; each shipped store has a cell asserting it exists.
+    t.it("usage: an owner with nothing, and null, hold zero", async () => {
+      const s = await make();
+      const usage = verbUsage(s);
+      if (!usage) return;
+      assert.deepEqual(await usage("alice"), { verbs: 0, bytes: 0 });
+      assert.deepEqual(await usage(null), { verbs: 0, bytes: 0 });
+    });
+
+    t.it("usage: a script and a byte array each add one verb and their code length", async () => {
+      const s = await make();
+      const usage = verbUsage(s);
+      if (!usage) return;
+      const script = enc("export default () => 'é😀'"); // multi-byte: bytes, not characters
+      const wasm = new Uint8Array(37).map((_, i) => i); // not text
+      await s.put?.(rec({ pattern: "/a", code: script }), null);
+      assert.deepEqual(await usage("alice"), { verbs: 1, bytes: script.length });
+      await s.put?.(rec({ pattern: "/b", lang: "application/wasm", code: wasm }), null);
+      assert.deepEqual(await usage("alice"), { verbs: 2, bytes: script.length + 37 });
+    });
+
+    t.it(
+      "usage: a redeploy that changes the code length moves the bytes by the difference",
+      async () => {
+        const s = await make();
+        const usage = verbUsage(s);
+        if (!usage) return;
+        const v1 = (await s.put?.(rec({ code: enc("x".repeat(10)) }), null)) as string;
+        const v2 = (await s.put?.(rec({ code: enc("x".repeat(300)) }), v1)) as string;
+        assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 300 });
+        await s.put?.(rec({ code: enc("x".repeat(4)) }), v2);
+        assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 4 });
+      },
+    );
+
+    t.it(
+      "usage: a delete takes away the verb and its code, and the last returns to zero",
+      async () => {
+        const s = await make();
+        const usage = verbUsage(s);
+        if (!usage) return;
+        const va = (await s.put?.(rec({ pattern: "/a", code: enc("aaa") }), null)) as string;
+        const vb = (await s.put?.(rec({ pattern: "/b", code: enc("bbbbb") }), null)) as string;
+        assert.equal(await s.delete?.("/a", "noise", va), true);
+        assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 5 });
+        assert.equal(await s.delete?.("/b", "noise", vb), true);
+        assert.deepEqual(await usage("alice"), { verbs: 0, bytes: 0 });
+      },
+    );
+
+    t.it("usage: a lost create, replace or delete changes nothing", async () => {
+      const s = await make();
+      const usage = verbUsage(s);
+      if (!usage) return;
+      const v1 = (await s.put?.(rec({ code: enc("one") }), null)) as string;
+      await s.put?.(rec({ code: enc("twotwo") }), v1);
+      const held = { verbs: 1, bytes: 6 };
+      assert.equal(await s.put?.(rec({ owner: "bob", code: enc("z".repeat(50)) }), null), false);
+      assert.equal(await s.put?.(rec({ code: enc("z".repeat(50)) }), v1), false, "stale replace");
+      assert.equal(await s.delete?.("/animals/dogs", "noise", v1), false, "stale delete");
+      assert.deepEqual(await usage("alice"), held);
+      assert.deepEqual(await usage("bob"), { verbs: 0, bytes: 0 });
+    });
+
+    t.it("usage: owners are separate, and null is an owner of its own", async () => {
+      const s = await make();
+      const usage = verbUsage(s);
+      if (!usage) return;
+      await s.put?.(rec({ pattern: "/a", owner: "alice", code: enc("a") }), null);
+      const vb = (await s.put?.(
+        rec({ pattern: "/b", owner: "bob", code: enc("bb") }),
+        null,
+      )) as string;
+      await s.put?.(rec({ pattern: "/c", owner: null, code: enc("ccc") }), null);
+      assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 1 });
+      assert.deepEqual(await usage("bob"), { verbs: 1, bytes: 2 });
+      assert.deepEqual(await usage(null), { verbs: 1, bytes: 3 });
+      await s.delete?.("/b", "noise", vb);
+      assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 1 }, "bob's delete leaves alice's");
+      assert.deepEqual(await usage(null), { verbs: 1, bytes: 3 }, "and the null owner's");
+    });
+
+    t.it("usage: the figures are of type number", async () => {
+      const s = await make();
+      const usage = verbUsage(s);
+      if (!usage) return;
+      await s.put?.(rec(), null);
+      for (const owner of ["alice", "nobody", null]) {
+        const u = await usage(owner);
+        assert.equal(typeof u.verbs, "number");
+        assert.equal(typeof u.bytes, "number");
+      }
+    });
+
+    t.it(
+      "usage: sixteen concurrent creates of distinct routes by one owner count exactly sixteen",
+      async () => {
+        const s = await make();
+        const usage = verbUsage(s);
+        if (!usage) return;
+        const results = await Promise.all(
+          Array.from({ length: 16 }, (_, i) =>
+            s.put?.(rec({ pattern: `/c/${i}`, code: enc("x".repeat(i + 1)) }), null),
+          ),
+        );
+        assert.ok(
+          results.every((r) => typeof r === "string"),
+          "every distinct create wins",
+        );
+        assert.deepEqual(await usage("alice"), { verbs: 16, bytes: (16 * 17) / 2 });
       },
     );
 

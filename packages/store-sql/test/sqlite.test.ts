@@ -1,5 +1,6 @@
 // The contract suites exactly as a host runs them (the core README's "Stores"), over node:sqlite.
 
+import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import {
@@ -26,3 +27,12 @@ for (const [label, opts] of [
     return sqliteStore(new DatabaseSync(":memory:"), opts).verbs;
   });
 }
+
+// #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
+describe("sqliteStore usage", () => {
+  it("objects and verbs each have a usage method", () => {
+    const { objects, verbs } = sqliteStore(new DatabaseSync(":memory:"));
+    assert.equal(typeof (objects as { usage?: unknown }).usage, "function");
+    assert.equal(typeof (verbs as { usage?: unknown }).usage, "function");
+  });
+});

@@ -103,6 +103,15 @@ if (!URL) {
     );
   }
 
+  // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
+  describe("postgres.js store usage", () => {
+    it("objects and verbs each have a usage method", async () => {
+      const { objects, verbs } = await make();
+      assert.equal(typeof (objects as { usage?: unknown }).usage, "function");
+      assert.equal(typeof (verbs as { usage?: unknown }).usage, "function");
+    });
+  });
+
   describe("verbs.candidates on postgres.js", () => {
     it("returns exactly the matching headers, named and unnamed, for every path", async () => {
       const { verbs } = await make();

@@ -190,12 +190,13 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   `unavailable`; run `invokeSync` there inside a Web Worker.
 - `signal`: an `AbortSignal` that ends a call the way its deadline does, with `timeout`. It is for a caller that holds
   a deadline of its own, such as the request deadline of `@restact/core`; the core passes it on `invoke`, `validate`, a
-  deploy's `wasmVerbs.compile` and `wasmVerbs.invoke` (a shared build's compile gets none). A call whose signal is already aborted resolves `timeout` before it does
-  any work. On the pool an abort acts as the pool's own timer does: a queued call leaves the queue, a running call's
-  worker is ended and replaced, and the call resolves `timeout`. In process the signal is checked where the deadline
-  is: at imports, at interrupt ticks, in the WASI clock stubs and after return, so an abort that arrives while the
-  verb runs turns an answer into `timeout`. A `signal` that is not an `AbortSignal` resolves `host-error` before
-  anything runs.
+  deploy's `wasmVerbs.compile` and `wasmVerbs.invoke` (a shared build's compile gets none). A call whose signal is
+  already aborted resolves `timeout` before it does any work. On the pool an abort acts as the pool's own timer does: a
+  queued call leaves the queue, a running call's worker is ended, and the call resolves `timeout`. In process a run is
+  synchronous and its imports return at once, so an abort from a timer cannot land while the verb runs. The signal is
+  checked at entry and after each await before the run (the cold load), and `deadlineMs` is what ends a running call.
+  The checks at imports, interrupt ticks and the WASI clock stubs catch only an abort raised during the run itself, by
+  an import that calls `abort()`. A `signal` that is not an `AbortSignal` resolves `host-error` before anything runs.
 - `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.

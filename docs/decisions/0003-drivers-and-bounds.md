@@ -115,7 +115,8 @@ in-process one especially.
 
 Amended by ADR 0022 (2026-11-25): a root's tree deadline is also never later than its request's deadline
 (`requestTimeoutMs`), so a root runs under the smaller of its wall limit and the time the request has left. The
-runner also takes the request's `AbortSignal` and ends a call at an abort as it does at its deadline.
+runner also takes the request's `AbortSignal`. The pool ends a call at an abort as it does at its deadline. In
+process the signal is checked at entry and after the cold load, and `deadlineMs` ends a running call.
 
 The tick cap is the runner's interrupt from restactd#818: 4 million ticks, each a poll of its interrupt handler, about
 1e12 fuel units in restactd. Because the interrupt reads the clock too (restactd#1308), the deadline ends a pure-JS

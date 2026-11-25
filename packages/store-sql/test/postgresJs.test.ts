@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { after, describe, it } from "node:test";
-import { type ArtifactStore, type ObjectStore, type VerbStore } from "@restact/core";
+import type { ArtifactStore, ObjectStore, VerbStore } from "@restact/core";
 import {
   artifactStoreContract,
   objectStoreContract,
@@ -36,7 +36,7 @@ if (!URL) {
   }
 } else {
   // The wrapper from the store-sql README, with its statement_timeout option.
-  const sql = postgres(URL, { max: 8, connection: { statement_timeout: 10_000 } });
+  const sql = postgres(URL, { connection: { statement_timeout: 10_000 } });
   const query = async (text: string, params: unknown[]) => {
     const rows = await sql.unsafe(text, params as never[]);
     return { rows: [...rows], rowCount: rows.count };
@@ -46,10 +46,14 @@ if (!URL) {
 
   let seq = 0;
   const prefixes: string[] = [];
+  // The client is closed even when a drop fails, so open sockets never keep the process alive.
   after(async () => {
-    for (const p of prefixes)
-      await sql.unsafe(`DROP TABLE IF EXISTS ${TABLES.map((t) => p + t).join(", ")}`);
-    await sql.end();
+    try {
+      for (const p of prefixes)
+        await sql.unsafe(`DROP TABLE IF EXISTS ${TABLES.map((t) => p + t).join(", ")}`);
+    } finally {
+      await sql.end();
+    }
   });
 
   type Opts = { pageSize?: number };
@@ -125,7 +129,7 @@ if (!URL) {
       assert.ok(same(got?.code, code), "the code written");
     });
 
-    // 1.5 MiB spans several chunks.
+    // 1.5 MiB spans two 1 MiB chunks.
     for (const size of [0, 100, 1_572_864]) {
       it(`an artifact of ${size} bytes round-trips`, async () => {
         const { artifacts } = await make();

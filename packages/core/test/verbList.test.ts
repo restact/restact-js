@@ -8,6 +8,7 @@ import { allHeaders } from "../src/verbList.ts";
 import { argsOf, logVerbs, syncVerbs } from "./candidates.helpers.ts";
 import { calls, composeRig, prog, put } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
+import { NO_DEADLINE } from "./deadline.helpers.ts";
 import { deploy, discovery, listing, routeOf } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
@@ -85,7 +86,7 @@ describe("allHeaders", () => {
       const r = rig();
       await seedFive(r);
       const paged = pagedVerbs(r.innerVerbs, 2, asyncAnswers);
-      const got = allHeaders(paged);
+      const got = allHeaders(paged, undefined, NO_DEADLINE);
       // shape calls this inside a synchronous import in process: a sync store must answer with a value
       assert.equal(got instanceof Promise, asyncAnswers);
       assert.deepEqual(
@@ -100,7 +101,7 @@ describe("allHeaders", () => {
     const r = rig();
     await seedFive(r);
     const paged = pagedVerbs(r.innerVerbs, 2);
-    const got = await allHeaders(paged, "v");
+    const got = await allHeaders(paged, "v", NO_DEADLINE);
     assert.deepEqual(
       got.map((h) => `${h.pattern}:${h.name}`),
       ["a:v", "c:v", "e:v"],
@@ -142,24 +143,24 @@ describe("allHeaders", () => {
   for (const [what, page] of stuckPages) {
     it(`allHeaders over a sync store that answers ${what} throws instead of looping`, () => {
       const { st, store } = stuckStore(() => page, false);
-      assert.throws(() => allHeaders(store), notRunaway);
+      assert.throws(() => allHeaders(store, undefined, NO_DEADLINE), notRunaway);
       assert.ok(st.n <= 3, `list was called ${st.n} times`);
     });
     it(`allHeaders over an async store that answers ${what} rejects instead of looping`, async () => {
       const { st, store } = stuckStore(() => page, true);
-      await assert.rejects(async () => allHeaders(store), notRunaway);
+      await assert.rejects(async () => allHeaders(store, undefined, NO_DEADLINE), notRunaway);
       assert.ok(st.n <= 3, `list was called ${st.n} times`);
     });
   }
 
   it("allHeaders over a sync store whose cursors alternate throws within a few calls", () => {
     const { st, store } = stuckStore(alternate, false);
-    assert.throws(() => allHeaders(store), notRunaway);
+    assert.throws(() => allHeaders(store, undefined, NO_DEADLINE), notRunaway);
     assert.ok(st.n <= 4, `list was called ${st.n} times`);
   });
   it("allHeaders over an async store whose cursors alternate rejects within a few calls", async () => {
     const { st, store } = stuckStore(alternate, true);
-    await assert.rejects(async () => allHeaders(store), notRunaway);
+    await assert.rejects(async () => allHeaders(store, undefined, NO_DEADLINE), notRunaway);
     assert.ok(st.n <= 4, `list was called ${st.n} times`);
   });
 });
@@ -182,7 +183,11 @@ describe("allHeaders at scale", () => {
 
   it("one page of 150000 headers comes back whole", async () => {
     const items = Array.from({ length: 150_000 }, (_, i) => header(i));
-    const got = await allHeaders(store(() => ({ items })));
+    const got = await allHeaders(
+      store(() => ({ items })),
+      undefined,
+      NO_DEADLINE,
+    );
     assert.equal(got.length, 150_000);
     assert.equal(got[0]?.pattern, "p000000");
     assert.equal(got[149_999]?.pattern, "p149999");
@@ -194,6 +199,8 @@ describe("allHeaders at scale", () => {
         const i = c === undefined ? 0 : Number(c);
         return { items: [header(i)], ...(i < 4999 ? { next: String(i + 1) } : {}) };
       }),
+      undefined,
+      NO_DEADLINE,
     );
     assert.equal(got instanceof Promise, false);
     const arr = got as VerbHeader[];

@@ -6,14 +6,14 @@ import type { MaybePromise, Page, VerbHeader, VerbStore } from "./types.ts";
 // walked in a loop, so a sync store gives an array, not a promise, and a long walk adds no stack.
 export function allHeaders(
   verbs: VerbStore,
-  verb?: string,
-  dl?: Deadline,
+  verb: string | undefined,
+  dl: Deadline,
 ): MaybePromise<VerbHeader[]> {
   const out: VerbHeader[] = [];
   const sent = new Set<string>();
   let cursor: string | undefined;
   for (;;) {
-    const got = dl ? dl.gate((o) => verbs.list(verb, cursor, o)) : verbs.list(verb, cursor);
+    const got = dl.gate((o) => verbs.list(verb, cursor, o));
     if (isThenable(got)) return finish(got as Promise<Page<VerbHeader>>);
     // A loop, not push(...items): a spread of a large page overflows the argument limit.
     for (const h of got.items) out.push(h);
@@ -37,7 +37,7 @@ export function allHeaders(
       if (pg.next === undefined) return out;
       advance(pg);
       cursor = pg.next;
-      pg = await (dl ? dl.gate((o) => verbs.list(verb, cursor, o)) : verbs.list(verb, cursor));
+      pg = await dl.gate((o) => verbs.list(verb, cursor, o));
     }
   }
 }

@@ -15,9 +15,13 @@ export const DETAIL = "the request ran out of time; writes it started may have l
 // A deadline every test but the default's own sets, so the figures do not move with choice 1.
 export const MS = 10_000;
 
-// requestTimeoutMs is not in CoreOptions yet; a narrow cast lets a test pass it before the core takes it.
-export const withDeadline = (ms: number, over: Partial<CoreOptions> = {}): Partial<CoreOptions> =>
-  ({ ...over, requestTimeoutMs: ms }) as Partial<CoreOptions>;
+export const withDeadline = (
+  ms: number,
+  over: Partial<CoreOptions> = {},
+): Partial<CoreOptions> => ({
+  ...over,
+  requestTimeoutMs: ms,
+});
 
 export const flush = async (rounds = 6) => {
   for (let i = 0; i < rounds; i++) await new Promise<void>((f) => setImmediate(f));
@@ -331,3 +335,13 @@ export async function answeredAfter<T>(p: Promise<T>): Promise<T> {
   await until(() => done, "the request answered");
   return p;
 }
+
+// No request deadline: a test that calls a core function directly supplies its own clocks.
+export const NO_DEADLINE = {
+  at: Number.POSITIVE_INFINITY,
+  signal: new AbortController().signal,
+  left: () => Number.POSITIVE_INFINITY,
+  expired: () => false,
+  gate: <T>(call: (o: { signal: AbortSignal }) => T) =>
+    call({ signal: new AbortController().signal }),
+};

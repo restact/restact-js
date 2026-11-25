@@ -1,10 +1,12 @@
 // Replicas on different runner pins sharing one verb store and one artifact store (#242, ADR 0015). Each core has its
 // own fake driver with its own pin, envelope hash and artifact bytes, so a run that used another pin's artifact or hash
 // shows in the recorded invoke.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { artifactOf, type WasmCtx } from "../src/artifact.ts";
 import type { VerbRecord } from "../src/index.ts";
+import { NO_DEADLINE } from "./deadline.helpers.ts";
 import { deploy, ROUTE, VERB } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import {
@@ -576,15 +578,6 @@ describe("one flight, many records: each is held to its own list", () => {
 
 // A ctx with only the members artifactOf reads, the cast standing in for a whole core. The hooks can be reassigned
 // mid-test; the artifact store is a map by default.
-// No request deadline: the tests here call artifactOf directly with their own clocks.
-const NO_DEADLINE = {
-  at: Number.POSITIVE_INFINITY,
-  signal: new AbortController().signal,
-  left: () => Number.POSITIVE_INFINITY,
-  expired: () => false,
-  gate: <T>(call: (o: { signal: AbortSignal }) => T) =>
-    call({ signal: new AbortController().signal }),
-};
 function fake(pin = B) {
   const s = { compiles: 0, artifactPuts: 0, written: [] as VerbRecord[] };
   const held = new Map<string, Uint8Array>();

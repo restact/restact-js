@@ -296,7 +296,7 @@ The package ships restactd's `js_runner.wasm` from restactd commit `c2bf9b504171
 `d7e4ac38341505eae13b697c98b04b850476dc6ec0f3b07a612a34d16461b991`. The bytes came from the
 [`nightly-20261123` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261123), asset
 `restactd-runners-v0.0.0-nightly.20261123.tar.gz`; the lasting record is the
-[provenance comment on #2](https://github.com/stackumi/restact-js/issues/2#issuecomment-PENDING).
+[provenance comment on #2](https://github.com/stackumi/restact-js/issues/2#issuecomment-7151309885).
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

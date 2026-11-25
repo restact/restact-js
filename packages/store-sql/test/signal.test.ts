@@ -173,6 +173,28 @@ describe("store-sql signal: an artifact put aborted part-way", () => {
   });
 });
 
+// The first put of a key has no generation to drop, so an abort that lands once the head swap is in does not leave
+// anything undone: the write is complete and the put resolves (#240). A replacing put, which still has the old
+// generation to drop, rejects (the cell above).
+describe("store-sql signal: the first put of a key aborted after its head swap", () => {
+  const isSwap = (s: string) => /^\s*(UPDATE|INSERT INTO) restact_artifacts\b/.test(s);
+  const isDrop = (s: string) => /^\s*DELETE FROM restact_artifact_chunks/.test(s);
+
+  it("resolves, and the value reads back", async () => {
+    const t = tapped("async", (s) => isSwap(s));
+    const a = t.store.artifacts;
+    const ctl = new AbortController();
+    const put = attempt(() => a.put("fresh", enc("first"), { signal: ctl.signal }));
+    for (let i = 0; i < 1000 && !t.held(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(t.held(), "the put reached its head swap");
+    ctl.abort(reason());
+    t.held()?.release();
+    assert.equal(await put, undefined, "the write landed, so the put resolves");
+    assert.equal(t.calls.filter(isDrop).length, 0, "there was nothing to drop");
+    assert.equal(new TextDecoder().decode((await a.get("fresh")) as Uint8Array), "first");
+  });
+});
+
 describe("store-sql signal: an abort while a read-side statement is held", () => {
   const dataStatements = (calls: string[]) => calls.filter((c) => !isMeta(c));
 

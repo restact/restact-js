@@ -324,7 +324,7 @@ export async function readBytes(
       pending.catch(() => {});
       const got = await Promise.race([pending, lost]);
       if (got === LOST || dl.expired()) {
-        // Not awaited: a stalled source may never answer a cancel.
+        // Never awaited, here or below: a stalled source may never answer a cancel.
         reader.cancel().catch(() => {});
         return bodyTimeout();
       }
@@ -332,13 +332,13 @@ export async function readBytes(
       if (done) break;
       const r = refuse?.(value);
       if (r) {
-        await reader.cancel();
+        reader.cancel().catch(() => {});
         return r;
       }
       size += value.byteLength;
       // Oversize is answered after authority and preconditions, so stop reading rather than hold it all.
       if (size > cap) {
-        await reader.cancel();
+        reader.cancel().catch(() => {});
         return null;
       }
       chunks.push(value);

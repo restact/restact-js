@@ -356,6 +356,24 @@ describe("verbs (section 1)", () => {
     assert.deepEqual(argsOf(log, "list"), []);
   });
 
+  it("the shape's candidates call carries the request deadline's signal like every other store read (#240)", async () => {
+    let lv: ReturnType<typeof logVerbs> | undefined;
+    const r = objectRig({ verbs: (v) => (lv = logVerbs(v)) });
+    await put(r, "p:x");
+    const log = lv?.log ?? [];
+    log.length = 0;
+    r.use((o) => o.shapeAt?.("p"));
+    await run(r, "p:x");
+    const calls = log.filter((c) => c[0] === "candidates");
+    assert.equal(calls.length, 2, "the invocation's call and the shape's");
+    for (const c of calls) {
+      assert.ok(
+        (c[c.length - 1] as { signal?: unknown } | undefined)?.signal instanceof AbortSignal,
+        "the last argument carries the signal",
+      );
+    }
+  });
+
   it("shapeAt and shape each make one unnamed candidates call: for the argument and for the bound path", async () => {
     let lv: ReturnType<typeof logVerbs> | undefined;
     const r = objectRig({ verbs: (v) => (lv = logVerbs(v)) });

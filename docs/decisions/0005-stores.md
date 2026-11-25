@@ -11,6 +11,9 @@ verb registry" and "Alternatives considered".
 Amended 2026-11-24 (Nathan), for #242: a record keeps one artifact hash per runner pin in `artifactHashes`, in place of
 `artifactSha256` and `runnerPin`.
 
+Amended by ADR 0022 (2026-11-25): every store method takes a trailing optional `opts?: { signal?: AbortSignal }`; see
+the note under the interfaces.
+
 ## Context
 
 The core keeps object data and a registry of deployed verbs, and each host brings its own storage: a
@@ -83,6 +86,11 @@ interface ArtifactStore {
   put(key: string, bytes: Uint8Array): MaybePromise<void>;
 }
 ```
+
+Amended by ADR 0022 (2026-11-25): each method above takes a trailing optional `opts?: { signal?: AbortSignal }` (for
+example `getObject(path, opts?)` and `candidates(path, name?, opts?)`). The core passes the request deadline's signal,
+and `undefined` for an optional parameter it skips. A store written with fewer parameters still conforms, and one that
+ignores the signal stays correct.
 
 Objects:
 

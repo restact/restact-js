@@ -14,6 +14,7 @@ import {
   type RunnerSource,
 } from "./load.ts";
 import {
+  aborted,
   type CallOptions,
   checkCallOptions,
   frameFailure,
@@ -22,6 +23,7 @@ import {
   type RunnerError,
   type Spare,
 } from "./runner.ts";
+import { isAborted, notSignal } from "./signal.ts";
 import { createWasiStubs } from "./stubs.ts";
 import {
   decodeEnvelope,
@@ -74,7 +76,10 @@ export type WasmVerbs = {
   readonly maxMemoryBytes: number; // the ceiling a verb's memory is clamped to
   // A compile runs under the driver's own limit: the pool ends one at its validate limit, and the in-process driver
   // cannot interrupt one.
-  compile(component: Uint8Array, opts: { recompile: boolean }): Promise<Outcome<Envelope>>;
+  compile(
+    component: Uint8Array,
+    opts: { recompile: boolean; signal?: AbortSignal },
+  ): Promise<Outcome<Envelope>>;
   invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
 };
 
@@ -93,6 +98,7 @@ export type WasmHost = {
     deadlineAt: number,
     sink: CallOptions["onLog"],
     attested: ReadonlySet<string>,
+    signal?: AbortSignal,
   ): Outcome<Uint8Array>;
 };
 
@@ -178,9 +184,12 @@ export function createWasmVerbs(
           fuel,
           memoryBytes,
           http,
+          signal,
         } = o ?? ({} as WasmCall);
-        const bad = checkCallOptions(input, deadlineMs, sink);
+        const bad = checkCallOptions(input, deadlineMs, sink, signal);
         if (bad) return bad;
+        // Before the frame is built and the runtime loaded: the caller's deadline is already spent.
+        if (isAborted(signal)) return aborted();
         if (!isU8(artifact)) return fail("host-error", "the artifact must be a Uint8Array");
         const deadlineAt = performance.now() + deadlineMs;
         // The header is checked before anything loads: a refused one fetches no module (H11).
@@ -214,7 +223,8 @@ export function createWasmVerbs(
           return fail(f.code, f.message);
         }
         if (isClosed()) return closed(); // a load finishing after close() is dropped
-        // An already-spent deadline refuses before the verb's instance exists.
+        // An abort during the load, or a spent deadline, refuses before the verb's instance exists.
+        if (isAborted(signal)) return aborted();
         if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
         // A fresh runner instance per RUN, never shared across callers (H4).
         const { slot, ...wired } = host.wire();
@@ -243,6 +253,7 @@ export function createWasmVerbs(
           deadlineAt,
           sink,
           WASM_CODES,
+          signal,
         );
       } catch {
         return fail("host-error", "the host failed during the call");
@@ -250,6 +261,9 @@ export function createWasmVerbs(
     },
     async compile(component, o) {
       if (isClosed()) return closed();
+      const signal = o.signal; // read once
+      if (notSignal(signal)) return fail("host-error", "signal must be an AbortSignal");
+      if (isAborted(signal)) return aborted();
       // The cap comes first: nothing over it is fetched or compiled (H12).
       let frame: Uint8Array;
       try {
@@ -268,6 +282,8 @@ export function createWasmVerbs(
         return fail(f.code, f.message);
       }
       if (isClosed()) return closed(); // a load finishing after close() is dropped
+      // A compile cannot be interrupted in process, so the signal is checked at each gap before it starts (#240).
+      if (isAborted(signal)) return aborted();
       // A fresh compiler instance per VALIDATE, never shared across callers (H4).
       const stubs = createWasiStubs({ capture: true });
       hook?.(stubs);
@@ -278,6 +294,7 @@ export function createWasmVerbs(
           return m;
         }, stubs as never); // jco's ImportObject keys carry @version suffixes it does not read
         if (isClosed()) return closed();
+        if (isAborted(signal)) return aborted();
         const env = decodeEnvelope(root.invoke(frame));
         return {
           ok: true,

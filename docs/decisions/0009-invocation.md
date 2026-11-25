@@ -4,6 +4,8 @@ Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026
 2026-11-14 for repeated `requires` tokens (#47, section 6), and 2026-11-15 for `{id}` in verb-property writes
 (#45, section 1). Amended by ADR 0021 (2026-11-24): section 1 reads `candidates`, not `list(v)`.
 
+Amended by ADR 0022 (2026-11-25): section 4's wall clock is capped by the request deadline.
+
 ## Context
 
 The core resolves, authorizes and runs verbs for HTTP callers and for host code through `core.invoke`. ADR 0007
@@ -124,6 +126,8 @@ trusted.
   not (ADR 0003). The pool preempts at the deadline. In process the deadline ends a pure loop at the next interrupt
   tick, and workerd's clock does not advance, so there the wall limit holds only at imports, clock reads and
   return (ADR 0003).
+  Amended by ADR 0022 (2026-11-25): the runner's `deadlineMs` is the smaller of the verb's wall limit and the time the
+  request has left. A wall that ends first is `504` `timeout`; the request deadline's own `504` carries a fixed detail.
 - Memory: the runner's 24 MiB QuickJS heap is the memory limit on every call (l.1158), and the core passes the runner no
   memory option (the runner package's `heapBytes`, #17, is not used by the core). A deploy with `mem_mb` of 24 or more stores `maxMemoryBytes: 25165824`, clamped as `wall_ms` is. A
   `mem_mb` below 24 asks for a limit the core cannot enforce and is refused `501` (`unsupported-feature`) naming the

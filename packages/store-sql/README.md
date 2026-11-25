@@ -36,6 +36,14 @@ Artifacts are stored in chunks of 1 MiB and are never evicted. A `put` that stop
 chunk rows, which stay until a sweep removes them. The sweep is planned
 ([#173](https://github.com/stackumi/restact-js/issues/173)).
 
+Every method of the three stores takes the trailing `{ signal }` that `@restact/core` passes for its request deadline.
+A call checks the signal before each statement it issues, so one that has not reached the database stops, and an
+artifact `put` stops between its chunk inserts, before the head swap and before the drop of the replaced generation.
+A statement already issued finishes and is not undone. A `put` that replaces a value and is aborted after its head swap
+rejects although the swap landed, and the replaced generation's chunks stay for the sweep above. The first `put` of a
+key has nothing to drop, so it resolves.
+The driver's own query gets no signal, so a statement already running at the database is not cancelled.
+
 ## Postgres
 
 `postgresStore(query, opts)` from `@restact/store-sql/postgres` takes a query function, so the package imports no

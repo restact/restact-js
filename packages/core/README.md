@@ -63,6 +63,32 @@ console.log(res.status); // 200, as the anonymous principal
 The second argument of `core.fetch` is the adapter's host value (Hono's context, Express's `req`). The core passes it
 to the principal provider and reads nothing from it.
 
+`requestTimeoutMs` bounds one request. It is an integer number of milliseconds from 1 to 2147483647, and the default is
+45000. Any other value throws a `TypeError` at construction. No value turns the deadline off: a host that wants no
+practical bound sets the maximum.
+
+The time counts from the call to `fetch`, before the Host check, and runs across the principal provider, the route
+lookup, the body read, the artifact build, the verb's run and the commit. A request that is not finished when the time
+is up answers `504` (`timeout`) with the detail "the request ran out of time; writes it started may have landed". If
+the time runs out while the request body is still being read, the answer is `408` (`timeout`) with no detail: every
+path reads its body before its first write, so a `408` tells the caller that the request wrote nothing and a retry is
+safe.
+The default is the 30 s `wall_ms` ceiling, the pool's 10 s build bound and 5 s for authentication, lookup, the body
+and the commit, so a verb at the ceiling keeps its whole wall after a cold build.
+[ADR 0022](../../docs/decisions/0022-request-deadline.md) gives the reasoning.
+
+The core makes one `AbortSignal` for the request and aborts it at the deadline with a `TimeoutError`. It hands the
+signal to every store method it calls, except a shared build's (it belongs to no request, #240), and to the runner's
+`invoke`, `validate` and `compile` of a deploy, so a store or driver can stop early. One that ignores the signal stays
+correct: its call finishes, the core has stopped waiting, and the result is dropped. The core decides by its own clock,
+never by the signal. The principal provider's `authenticate` gets no signal; the core stops waiting for it at the
+deadline, and the bundled bearer provider's key fetch has its own 5 s bound. A client that disconnects does not abort
+the signal.
+
+Once the deadline has passed the core makes no further store write for the request. A write already issued is not rolled
+back (see [Partial commits and retries](#partial-commits-and-retries)). A body that an adapter read before it called
+`core.fetch`, such as Express's `express.raw`, is read outside the deadline.
+
 ## Trusted verbs
 
 A runner that does not report `preempts: true` cannot end a verb that is inside a native builtin call when the deadline
@@ -444,11 +470,15 @@ list a pin by redeploying while read-only replicas run on another one.
   `ArtifactStore` across replicas, or each store needs its own build.
 - Concurrent calls in one core share one build per component and pin; a deploy's compile is separate. Create the core
   once per process or isolate: cores created per request share no build.
-- A root call waits up to 30 s for a build, whatever its wall limit, and then runs under its full wall limit. A
-  composed child waits until its tree's deadline. The caller's own artifact put and record write count against the
-  wait. A caller that stops waiting answers `503`, and so does one whose build times out. A composed child whose
-  tree deadline has passed before the artifact step, or after the build, answers `504`. The pool ends a build at 10 s;
-  in process nothing does.
+- A root call waits for a build until the smaller of 30 s and the request deadline, whatever its wall limit, and then
+  runs under the smaller of its wall limit and the time left. A composed child waits until its tree's deadline. The
+  caller's own artifact put and record write count against the wait. A caller that stops waiting answers `503`, and
+  so does one whose build times out. A wait that ends because the request deadline passed answers `504`, as does a
+  composed child whose tree deadline has passed before the artifact step, or after the build. The pool ends a build
+  at 10 s; in process nothing does.
+- A shared build belongs to no request. Its compile gets no signal, and its bookkeeping writes (the artifact put and
+  each waiting caller's record write) get none and are not stopped by the deadline of the request that started them,
+  so a build that every caller gave up on is still stored.
 - A record lists at most four pins, in the order they were added. A fifth drops the first, however often it is used.
   Five live pins keep rebuilding, and a read-only replica on a dropped pin answers `500` until a writable replica on
   that pin runs the verb.
@@ -482,8 +512,9 @@ and `getAt` of a path read its held writes. Two objects do not commit as one: if
 earlier ones stay and the caller gets the refusal's status, not the verb's. A frame holds a bounded amount: held
 writes to other paths share a budget of `maxObjectBytes` (names and values, a removal counting by its name, and every
 entry a fixed 32 bytes more) over at most 64 paths, and the bound path's held removals have a budget of their own; a
-call past a limit is a catchable `object-too-large`. The commit stops at the frame's deadline with `504`. In an HTTP
-verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no
+call past a limit is a catchable `object-too-large`. The commit stops at the frame's deadline with `504` and starts
+no further write once the request deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a
+path that does not parse is `unsupported-feature`, both with no
 store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied (`501`); a component that declares
 them is refused at deploy (H15).
 
@@ -561,6 +592,21 @@ own key. A retry counts again once later requests have pushed its key out. The l
 store the count without the key. The core does not check the key: two requests sent with one key, by one caller or
 two, count once, so use a key no other caller can guess. A retry gets a fresh response, not the first attempt's.
 
+#### When the request deadline passes
+
+A `504` (`timeout`) from the [request deadline](#creating-a-core) has the same contract as a refused commit. Writes
+the request started may have landed: for a verb, those the list above names up to the point the deadline stopped the
+commit; for the data plane and deploy, the record write. The core does not roll them back. The problem document says
+so in a fixed detail, "the request ran out of time; writes it started may have landed", and the same sentence goes
+with every `504` the deadline causes, whichever step it hit.
+
+A `408` from the same deadline, while the body was being read, says the opposite: nothing was written. A `504` tells
+the caller that the time ran out and nothing more. It does not say whether any write landed, how many, or
+which, and `detail` is for people, not for parsing. A caller that gets one re-reads before it repeats an action that
+is unsafe to replay, and retries with the explicit-idempotency forms above: an absolute value, an `expected` the
+request supplies, or a request key stored beside the update. A verb that returns after the deadline with nothing to
+commit answers as it finished, a true answer that wrote nothing.
+
 ### Composition
 
 `composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the Node pool of
@@ -598,6 +644,12 @@ unadvertised `requires` token `501`; the target already on the call chain, or a 
 `composition-cycle`; no time left `504` `timeout`. The limits are 8 frames (depths 0 to 7) and 16 admitted calls per
 frame, fixed in the core and not advertised. The tree shares the root's deadline (`wall_ms`, at most 30 s), and a child
 runs under the smaller of its own limit and the time left.
+
+The request deadline caps a frame's `wall_ms`: a frame runs under the smaller of its `wall_ms` and the time the request
+has left, so with `requestTimeoutMs` below 30000 a verb's effective wall is shorter than the `wall_ms` discovery
+shows. The tree's deadline is never later than the request's. A frame that ends at the request's deadline answers `504`
+`timeout` with the request's detail sentence. A frame whose own wall ends first, a child's included, answers `504`
+`timeout` without it.
 
 The parent receives the child's output, or a refusal `{ code, message }` settled at the child's boundary: a child's
 own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
@@ -820,6 +872,11 @@ the same path, so it refuses exactly as HTTP does for that principal. It returns
 `{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or `{ ok: false, status, code, detail? }`. The
 runner gets the `compose`, `object`, `request` and `response` imports and nothing else.
 
+`core.invoke` fixes its own request deadline at entry, from the same `requestTimeoutMs`, so host code that calls a
+verb gets the same bound and the same write rule as HTTP. A call that runs out of time returns
+`{ ok: false, status: 504, code: "timeout", detail }`, with the detail sentence of
+[Creating a core](#creating-a-core).
+
 ### Verb logs
 
 A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `core.invoke` call, as
@@ -894,6 +951,12 @@ write with atomic conditional checks. A store without atomic conditional writes 
 `VerbStore` declares `atomicConditional: false` and still has write methods, `createCore` logs one warning naming
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
 read-only by intent and gets no warning.
+
+Every method of `ObjectStore`, `VerbStore` and `ArtifactStore` takes a trailing optional `opts` of
+`{ signal?: AbortSignal }`. The core passes the request's signal, and `undefined` for an optional parameter it skips,
+such as a cursor. A store written with fewer parameters still type-checks, a store that ignores the signal stays
+correct, and one that honors it may reject once the signal aborts. `memoryStore()` ignores it. A shared build's
+bookkeeping writes get none ([Upgrading the runner](#upgrading-the-runner)).
 
 `memoryStore()` keeps nothing across restarts. [`@restact/store-sql`](../store-sql) is the persistent store, with
 objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1. Durable Object SQL

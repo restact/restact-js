@@ -165,8 +165,8 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   isolate. Browsers may refuse a synchronous `new WebAssembly.Instance` of a large module on the main thread, which ends
   `unavailable`; run `invokeSync` there inside a Web Worker.
 - `signal`: an `AbortSignal` that ends a call the way its deadline does, with `timeout`. It is for a caller that holds
-  a deadline of its own, such as the request deadline of `@restact/core`; the core passes it on `invoke`, `validate` and
-  `wasmVerbs.compile` and `wasmVerbs.invoke`. A call whose signal is already aborted resolves `timeout` before it does
+  a deadline of its own, such as the request deadline of `@restact/core`; the core passes it on `invoke`, `validate`, a
+  deploy's `wasmVerbs.compile` and `wasmVerbs.invoke` (a shared build's compile gets none). A call whose signal is already aborted resolves `timeout` before it does
   any work. On the pool an abort acts as the pool's own timer does: a queued call leaves the queue, a running call's
   worker is ended and replaced, and the call resolves `timeout`. In process the signal is checked where the deadline
   is: at imports, at interrupt ticks, in the WASI clock stubs and after return, so an abort that arrives while the

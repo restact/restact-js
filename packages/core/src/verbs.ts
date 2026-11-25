@@ -148,11 +148,12 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
   const eff = effectiveGrants(h, ctx.grants);
   // Copied key by key, so a throwing `httpVerb` getter is never read here (effectiveGrants holds it).
   const { imports: _imports, capabilities, requiresFeatures } = h.declarations;
-  const rest: Record<string, unknown> = {};
-  for (const k of Object.keys(h.declarations)) {
-    if (!["httpVerb", "grants", "world", "imports", "capabilities", "requiresFeatures"].includes(k))
-      rest[k] = (h.declarations as Record<string, unknown>)[k];
-  }
+  const taken = ["httpVerb", "grants", "world", "imports", "capabilities", "requiresFeatures"];
+  const rest = Object.fromEntries(
+    Object.keys(h.declarations)
+      .filter((k) => !taken.includes(k))
+      .map((k) => [k, (h.declarations as Record<string, unknown>)[k]]),
+  );
   const stored =
     capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)
       ? (capabilities as Record<string, unknown>)

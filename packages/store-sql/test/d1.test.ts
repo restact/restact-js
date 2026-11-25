@@ -1,6 +1,6 @@
-// d1Store against a real D1 binding served by miniflare (ADR 0016), apart from the store contracts (d1Contract*.test.ts).
-// One Miniflare instance serves the whole file; every store gets its own table prefix on its one database. There is no
-// environment gate: the file always runs.
+// d1Store against a real D1 binding served by miniflare (ADR 0016), apart from the store contracts
+// (d1Contract*.test.ts). One Miniflare instance serves the whole file; every store gets its own table prefix on its
+// one database. There is no environment gate: the file always runs.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { describe, it } from "node:test";

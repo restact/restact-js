@@ -7,7 +7,7 @@ import type { ArtifactStore, ObjectStore, VerbStore } from "@restact/core";
 import { Miniflare } from "miniflare";
 import type { D1Like } from "../src/d1.ts";
 
-export const mf = new Miniflare({
+const mf = new Miniflare({
   modules: true,
   script: "export default { fetch() { return new Response('ok'); } }",
   d1Databases: { DB: "store-sql-test" },
@@ -22,8 +22,8 @@ export const load = () => import("../src/d1.ts");
 let seq = 0;
 export const freshPrefix = () => `d1t_${(seq++).toString(36)}_${randomBytes(3).toString("hex")}_`;
 
-export type Opts = { namespace?: string; pageSize?: number };
-export type Stores = {
+type Opts = { namespace?: string; pageSize?: number };
+type Stores = {
   objects: Required<ObjectStore>;
   verbs: Required<VerbStore>;
   artifacts: ArtifactStore;

@@ -62,9 +62,9 @@ makes one `AbortController` for the request. A timer aborts it at `at` with a `T
 
 The clock decides: every check below asks whether `performance.now() >= at`. A timer can fire late under load, and
 Node's loop clock is whole milliseconds, so one can fire up to a millisecond before `performance.now()` reaches `at`; an
-abort therefore counts as past `at`, which is what `expired()` implements. The signal tells stores and drivers to stop and is never what admits or refuses a step. On workerd the
-clock does not move during synchronous code, so a check can pass late by the length of a synchronous step; the same
-holds for every deadline the core keeps.
+abort therefore counts as past `at`, which is what `expired()` implements. The signal tells stores and drivers to stop
+and is never what admits or refuses a step. On workerd the clock does not move during synchronous code, so a check can
+pass late by the length of a synchronous step; the same holds for every deadline the core keeps.
 
 **`core.invoke`: awaiting Nathan's ruling (choice 3).** Recommended: `core.invoke` fixes its own deadline at its entry
 from the same option, and one that passes returns `{ ok: false, status: 504, code: "timeout" }`. Host code that calls a
@@ -203,7 +203,8 @@ methods (choice 9) and the `signal` in the driver options (choice 10). Work buil
 
 - One deadline per request, fixed at `fetch` entry (and at `invoke` entry, choice 3): an instant `at` on the
   `performance.now()` clock that never moves, the time left, whether it has passed, and one `AbortSignal` that aborts
-  once, at `at` (a timer may run up to a millisecond early, so the abort counts as past `at`), with a `TimeoutError` reason.
+  once, at `at` (a timer may run up to a millisecond early, so the abort counts as past `at`), with a `TimeoutError`
+  reason.
 - The gate of section 4. A new wait, such as an admission queue, goes through it as it is: the deadline coming first
   answers `504`, and the wait's own limit answers `429` or `503`.
 - Every `deadlineMs` handed to a runner or driver is at most the time left, and the same signal goes with it.

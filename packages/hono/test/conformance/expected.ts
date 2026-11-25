@@ -27,6 +27,7 @@ export const REQUIRED_FEATURES: string[] = [
   "mcp-facet",
   "object-cas",
   "object-data-access",
+  "object-data-read",
   "object-policy",
   "object-remove",
   "object-self-path",

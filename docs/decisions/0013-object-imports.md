@@ -6,6 +6,8 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
 
+Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
+
 ## Context
 
 A verb reaches object data only through the `rest-act:plugin/object` interface (O l.471-601). The runner bridges every

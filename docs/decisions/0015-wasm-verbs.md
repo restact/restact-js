@@ -8,6 +8,8 @@ belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2
 Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin. Amended
 2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only.
 
+Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload an import the host does not grant, and a function outside the read tier; section 4 step 6 builds the bindings from `effectiveGrants`; section 7: a component's `interfaces` are its imports less the kinds not granted or withheld.
+
 Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).
 
 ## Context

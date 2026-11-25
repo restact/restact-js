@@ -21,8 +21,15 @@ const CALLS = [
 ] as const;
 const OTHERS = ["query", "getBytes", "getBytesAt"] as const;
 
-// The four tokens shape and shapeAt carry (ADR 0013 Q1, ADR 0014).
-const OBJECT_TOKENS = ["object-data-access", "object-self-path", "object-cas", "object-remove"];
+// The five object tokens a full host advertises (ADR 0013 Q1, ADR 0014, ADR 0025 section 2): `object-data-read` joins
+// the four that shape and shapeAt carried.
+const OBJECT_TOKENS = [
+  "object-data-read",
+  "object-data-access",
+  "object-self-path",
+  "object-cas",
+  "object-remove",
+];
 
 describe("path (O l.477-489)", () => {
   it("is the concrete object of the route: a POST, a GET on a function, core.invoke, and a pattern invoked on a/x", async () => {
@@ -71,12 +78,14 @@ describe("path (O l.477-489)", () => {
     assert.equal(r.imports().length, 2);
   });
 
-  it("is supplied on a store that is not sync, in process, where get and getAt are not", async () => {
+  // ADR 0025 row B11: where reads cannot bind, no object token is advertised, so `path` is not supplied either.
+  it("is none on a store that is not sync, in process, where get and getAt are not supplied either", async () => {
     const r = objectRig({ flags: IN_PROCESS, objects: asyncStore });
-    r.use((o) => o.path?.());
+    r.use(() => "ok");
     await put(r, "a/b:v");
-    assert.deepEqual((await run(r, "a/b:v")).out, "a/b");
-    assert.deepEqual(Object.keys(r.imports()[0] ?? {}), ["path"]);
+    assert.deepEqual((await run(r, "a/b:v")).out, "ok");
+    assert.deepEqual(Object.keys(r.imports()[0] ?? {}), []);
+    assert.equal(r.imports().length, 1, "the stub saw the call (the intercept fired)");
   });
 });
 
@@ -87,7 +96,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
     ["an async store in process", IN_PROCESS, asyncStore, false],
   ] as const;
   for (const [name, flags, objects, full] of cases) {
-    it(`${name}: ${full ? "path, get, getAt, set, setAt, setAtIf, remove, removeAt, shape and shapeAt, and none of the unsupplied" : "path alone"}`, async () => {
+    it(`${name}: ${full ? "path, get, getAt, set, setAt, setAtIf, remove, removeAt, shape and shapeAt, and none of the unsupplied" : "no function of the interface"}`, async () => {
       const r = objectRig({ ...(flags ? { flags } : {}), ...(objects ? { objects } : {}) });
       r.use(() => "ok");
       await put(r, "a/b:v");
@@ -96,7 +105,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
       if (full) {
         for (const f of CALLS) assert.equal(typeof o[f], "function", f);
       } else {
-        assert.deepEqual(Object.keys(o), ["path"]);
+        assert.deepEqual(Object.keys(o), []);
       }
       // query, getBytes and getBytesAt stay refused by the runner (no result type, 501)
       for (const f of OTHERS) assert.equal(o[f], undefined, f);
@@ -437,13 +446,13 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
   });
 });
 
-describe("discovery advertises the object tokens (ADR 0014)", () => {
+describe("discovery advertises the object tokens (ADR 0014, ADR 0025)", () => {
   // shape and shapeAt are supplied, so the four tokens are advertised together (ADR 0013 Q1).
   for (const [name, flags] of [
     ["the pool", undefined],
     ["in process", IN_PROCESS],
   ] as const) {
-    it(`${name}: the four object tokens, and requires=object-data-access deploys 201 and the verb runs`, async () => {
+    it(`${name}: the five object tokens, and requires=object-data-access deploys 201 and the verb runs`, async () => {
       const r = objectRig(flags ? { flags } : {});
       r.use(() => "ran");
       const doc = (await (await discovery(r, "alice")).json()) as {

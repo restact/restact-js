@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { createCore, memoryStore } from "../src/index.ts";
 import { answered, callVerb, deployed, isPending } from "./deadline.helpers.ts";
-import { assertProblem, BASE, fakeProvider, makeCore, stubRunner } from "./helpers.ts";
+import {
+  assertProblem,
+  BASE,
+  DISCOVERY,
+  fakeProvider,
+  get,
+  makeCore,
+  stubRunner,
+} from "./helpers.ts";
 
 // A preempting runner needs no trustedVerbs opt-in (ADR 0019), so the warning counts below see only their own subject.
 const preemptingRunner = () => ({ ...stubRunner(), preempts: true });
@@ -312,6 +320,250 @@ describe("createCore construction", () => {
         });
       }
     }
+  });
+});
+
+// ADR 0025 section 1: the host's ceiling. Tests hand it bad values on purpose, so they pass it through a cast; a bad
+// value must be refused at construction, never read later.
+describe("grants (ADR 0025)", () => {
+  type Kind = "pool" | "in process";
+  const KINDS: Kind[] = ["pool", "in process"];
+  const build = (kind: Kind, grants?: unknown, absent = false) => {
+    const m = memoryStore();
+    return createCore({
+      basePath: BASE,
+      // The pool's two flags (ADR 0010 section 7): composition is advertised only with both, and preemptingRunner has one.
+      runner: (kind === "pool"
+        ? { ...stubRunner(), asyncImports: true, preempts: true }
+        : stubRunner()) as never,
+      ...(kind === "pool" ? {} : { trustedVerbs: true }),
+      objects: m.objects,
+      verbs: m.verbs,
+      artifacts: m.artifacts,
+      principal: fakeProvider(),
+      etagKey: "k".repeat(32),
+      ...((absent ? {} : { grants }) as object),
+    });
+  };
+  const featuresOf = async (core: ReturnType<typeof build>) => {
+    const res = await core.fetch(get(DISCOVERY), {}, DISCOVERY);
+    assert.equal(res.status, 200);
+    return (await res.json()) as { service: { features: string[] } };
+  };
+  const body = async (core: ReturnType<typeof build>) => {
+    const res = await core.fetch(get(DISCOVERY), {}, DISCOVERY);
+    return res.text();
+  };
+
+  const plain = Object.assign(Object.create(null) as object, { compose: "allow" });
+  const OK: [string, unknown][] = [
+    ["absent", undefined],
+    ["{}", {}],
+    ['{ compose: "allow" }', { compose: "allow" }],
+    ['{ object: "allow" }', { object: "allow" }],
+    ['both "allow"', { compose: "allow", object: "allow" }],
+    ['both "deny"', { compose: "deny", object: "deny" }],
+    ["{ compose: undefined }", { compose: undefined }],
+    ["{ object: undefined, compose: undefined }", { object: undefined, compose: undefined }],
+    ["a null-prototype object", plain],
+  ];
+  for (const kind of KINDS) {
+    for (const [name, value] of OK) {
+      it(kind + ": constructs with grants " + name, () => {
+        assert.doesNotThrow(() => build(kind, value));
+      });
+    }
+
+    it(
+      kind + ": absent, {} and every member allow give one discovery document, byte for byte",
+      async () => {
+        const a = await body(build(kind, undefined, true));
+        assert.ok(a.length > 2, "a document was read");
+        for (const v of [
+          undefined,
+          {},
+          { compose: "allow" },
+          { object: "allow" },
+          { compose: "allow", object: "allow" },
+          { compose: undefined, object: undefined },
+        ]) {
+          assert.equal(await body(build(kind, v)), a, JSON.stringify(v));
+        }
+      },
+    );
+
+    // The negative control for the tests below: a ceiling that denies does change discovery, so a core that ignored
+    // the option would fail here and not pass the byte-for-byte check by accident.
+    it(kind + ": a denying ceiling changes the document (the option is read)", async () => {
+      const a = await body(build(kind, undefined, true));
+      assert.notEqual(await body(build(kind, { compose: "deny", object: "deny" })), a);
+    });
+
+    const NOT_PLAIN: [string, unknown][] = [
+      ["null", null],
+      ["[]", []],
+      ['"deny"', "deny"],
+      ["true", true],
+      ["false", false],
+      ["0", 0],
+      ["new Map()", new Map()],
+      [
+        "a class instance",
+        new (class Ceiling {
+          compose = "deny";
+        })(),
+      ],
+      ["a function", () => ({})],
+    ];
+    for (const [name, value] of NOT_PLAIN) {
+      it(kind + ": " + name + " is a TypeError saying grants must be a plain object", () => {
+        assert.throws(
+          () => build(kind, value),
+          (e: unknown) =>
+            e instanceof TypeError &&
+            e.message.startsWith("createCore: ") &&
+            /grants must be a plain object/.test(e.message),
+        );
+      });
+    }
+
+    for (const key of ["composer", "event", "redirects", "Compose", "llm"]) {
+      it(kind + ": the key " + key + " is a TypeError naming it and the two members", () => {
+        assert.throws(
+          () => build(kind, { [key]: "deny" }),
+          (e: unknown) =>
+            e instanceof TypeError &&
+            e.message.includes(key) &&
+            /\bcompose\b/.test(e.message.replace(key, "")) &&
+            /\bobject\b/.test(e.message.replace(key, "")),
+        );
+      });
+    }
+
+    it(kind + ": a bad key beside a good member is still refused", () => {
+      assert.throws(() => build(kind, { compose: "allow", redirects: "none" }), /redirects/);
+    });
+
+    // Every own key is judged, whatever its kind or enumerability, so a misspelling cannot hide from an Object.keys.
+    it(kind + ": a symbol key is a TypeError", () => {
+      assert.throws(
+        () => build(kind, { compose: "allow", [Symbol("object")]: "deny" }),
+        (e: unknown) => e instanceof TypeError && /\bcompose\b/.test(String(e.message)),
+      );
+    });
+
+    it(kind + ": a non-enumerable key is a TypeError naming it and the two members", () => {
+      const hidden = Object.defineProperty({ compose: "allow" }, "composer", {
+        value: "deny",
+        enumerable: false,
+      });
+      assert.deepEqual(
+        Object.keys(hidden),
+        ["compose"],
+        "the premise: Object.keys does not see it",
+      );
+      assert.throws(
+        () => build(kind, hidden),
+        (e: unknown) =>
+          e instanceof TypeError &&
+          e.message.includes("composer") &&
+          /\bobject\b/.test(e.message.replace("composer", "")),
+      );
+    });
+
+    const BAD_VALUES: [string, unknown][] = [
+      ['"Deny"', "Deny"],
+      ['""', ""],
+      ['"read"', "read"],
+      ["null", null],
+      ["false", false],
+      ["true", true],
+      ["1", 1],
+      ['["deny"]', ["deny"]],
+    ];
+    for (const member of ["compose", "object"]) {
+      for (const [name, value] of BAD_VALUES) {
+        it(
+          kind +
+            ": " +
+            member +
+            " " +
+            name +
+            " is a TypeError naming the member and the two values",
+          () => {
+            assert.throws(
+              () => build(kind, { [member]: value }),
+              (e: unknown) =>
+                e instanceof TypeError &&
+                e.message.includes(member) &&
+                /"allow"/.test(e.message) &&
+                /"deny"/.test(e.message),
+            );
+          },
+        );
+      }
+    }
+
+    // object is the member used here: in process compose is never advertised, so a compose ceiling shows nothing.
+    const advertised = async (core: ReturnType<typeof build>) =>
+      (await featuresOf(core)).service.features.includes("object-self-path");
+
+    it(
+      kind + ": a getter member is read once, and a later request sees the value it gave then",
+      async () => {
+        assert.ok(
+          await advertised(build(kind, undefined, true)),
+          "control: the host advertises object-self-path",
+        );
+        let reads = 0;
+        const grants = {
+          get object() {
+            reads++;
+            return reads === 1 ? "deny" : "allow";
+          },
+        };
+        const core = build(kind, grants);
+        assert.equal(reads, 1, "each member is read once, at construction");
+        for (let i = 0; i < 3; i++) assert.equal(await advertised(core), false);
+        assert.equal(reads, 1, "no request reads it again");
+      },
+    );
+
+    it(kind + ": a Proxy cannot answer differently after construction", async () => {
+      let flip = false;
+      const grants = new Proxy(
+        { object: "deny" },
+        {
+          get(t, k, r) {
+            const v = Reflect.get(t, k, r);
+            return flip && k === "object" ? "allow" : v;
+          },
+        },
+      );
+      const core = build(kind, grants);
+      flip = true;
+      assert.equal(await advertised(core), false);
+    });
+
+    it(kind + ": a later change to the object the host passed changes nothing", async () => {
+      const grants: { object: string } = { object: "deny" };
+      const core = build(kind, grants);
+      assert.equal(await advertised(core), false);
+      const before = await body(core);
+      grants.object = "allow";
+      assert.equal(await body(core), before);
+      assert.equal(await advertised(core), false);
+    });
+  }
+
+  it("on the pool, compose deny drops composition and leaves the rest of the features as they were", async () => {
+    const base = (await featuresOf(build("pool", undefined, true))).service.features;
+    assert.ok(base.includes("composition"), "control: the pool advertises composition");
+    const denied = (await featuresOf(build("pool", { compose: "deny" }))).service.features;
+    assert.deepEqual(
+      base.filter((t) => t !== "composition"),
+      denied,
+    );
   });
 });
 

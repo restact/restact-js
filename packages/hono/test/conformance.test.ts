@@ -59,6 +59,7 @@ const FEATURES = [
   "mcp-facet",
   "object-cas",
   "object-data-access",
+  "object-data-read",
   "object-policy",
   "object-remove",
   "object-self-path",
@@ -319,7 +320,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: the required features are the eighteen the core advertises", () => {
+  test("8: the required features are the nineteen the core advertises (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });

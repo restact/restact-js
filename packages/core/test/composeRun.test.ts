@@ -556,12 +556,27 @@ describe("each refusal of section 2, passed up unchanged, answers its own status
 });
 
 describe("what the runner is handed and the log of a tree (sections 4 and 5)", () => {
-  for (const [name, flags] of [
-    ["composition is advertised", undefined],
-    ["composition is not advertised", IN_PROCESS],
+  // ADR 0025 section 3: each interface is imported where the host grants it. Compose needs a full host, so in process
+  // none is given; request and response need `httpVerbs`. The list is exact in each of the four, so a new import or a
+  // grant given where it is not held both fail.
+  for (const [name, flags, http, want] of [
+    ["composition is advertised", undefined, false, ["compose", "object"]],
+    ["composition is not advertised", IN_PROCESS, false, ["object"]],
+    [
+      "composition is advertised and httpVerbs is set",
+      undefined,
+      true,
+      ["compose", "object", "request", "response"],
+    ],
+    [
+      "composition is not advertised and httpVerbs is set",
+      IN_PROCESS,
+      true,
+      ["object", "request", "response"],
+    ],
   ] as const) {
-    it(`the runner call carries the compose, request and response imports, and its result is a promise only when ${name} (ADR 0009, section 4)`, async () => {
-      const r = composeRig(flags ? { flags } : {});
+    it(`the runner call carries exactly ${want.join(", ")}, and its result is a promise only when ${name} (ADR 0009, section 4)`, async () => {
+      const r = composeRig({ ...(flags ? { flags } : {}), ...(http ? { httpVerbs: {} } : {}) });
       await put(r, "c:v", { src: prog(["out", "ok"]) });
       // In process `calls` is refused at deploy (section 6), so the edge is written straight to the store.
       await putRaw(r, "p:v", {
@@ -569,20 +584,24 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
         src: prog(["call", "zz:u", { mode: "catch" }], ["call", "c:v"]),
       });
       await post(r, "p:v");
+      assert.ok(
+        r.stub.calls.length >= 1,
+        "the runner was reached, so the loop below is not vacuous",
+      );
       for (const c of r.stub.calls) {
         // ADR 0013: every frame also carries the `object` import (a sync store, so in process too).
-        assert.deepEqual(Object.keys((c.opts.imports ?? {}) as object).sort(), [
-          "compose",
-          "object",
-          "request",
-          "response",
-        ]);
+        assert.deepEqual(Object.keys((c.opts.imports ?? {}) as object).sort(), [...want]);
       }
-      assert.ok(r.stub.promised.length >= 1);
-      assert.ok(
-        r.stub.promised.every((p) => p === (flags === undefined)),
-        JSON.stringify(r.stub.promised),
-      );
+      // In process there is no compose import, so no call is made and nothing is recorded.
+      if (flags === undefined) {
+        assert.ok(r.stub.promised.length >= 1);
+        assert.ok(
+          r.stub.promised.every((p) => p === true),
+          JSON.stringify(r.stub.promised),
+        );
+      } else {
+        assert.deepEqual(r.stub.promised, [], "no compose call reached the core");
+      }
     });
   }
 

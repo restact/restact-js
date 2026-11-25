@@ -1,6 +1,7 @@
-// The request deadline's signal reaches the pool (#240): an abort ends a job the way its
-// own timer does. The signal is driven by hand, so no test reads a clock; `within` is only a backstop that turns a
-// missing abort into a failure after 3 s, where a working one answers at once.
+// The request deadline's signal reaches the pool (#240): an abort ends a job the way its own timer does. The signal is
+// driven by hand, so no test reads a clock. `within` is only a backstop: `settled` turns a missing abort into a
+// failure after 3 s, where a working one answers at once, and `reach` and `answers` turn a job that never starts or
+// never answers into one after `D`, which leaves room for a replacement worker's boot under load.
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { test } from "node:test";
@@ -51,6 +52,12 @@ const settled = async <T>(p: Promise<T>): Promise<T> => {
 // warm worker keeps the process alive, so a missing start fails here instead of hanging the file.
 const reach = async (running: Promise<void>) => {
   assert.notEqual(await within(running, D), PENDING, "the job never reached its import");
+};
+// A call with no abort, often on the worker started after one: it may wait for that worker's boot.
+const answers = async <T>(p: Promise<T>): Promise<T> => {
+  const r = await within(p, D);
+  assert.notEqual(r, PENDING, "the call never answered");
+  return r as T;
 };
 
 // A verb that is running on its worker and stays there until `release`: it calls an async import that waits.
@@ -145,7 +152,7 @@ test("pool signal: aborting a running job ends its worker, and the next job runs
     ctl.abort(new DOMException("deadline", "TimeoutError"));
     assert.equal(fail(await settled(a)).code, "timeout");
     assert.equal(
-      text(ok(await settled(p.invoke(verb("return 'next'"), bytes(""), { deadlineMs: D })))),
+      text(ok(await answers(p.invoke(verb("return 'next'"), bytes(""), { deadlineMs: D })))),
       "next",
     );
   });
@@ -184,7 +191,7 @@ test("pool signal: a wasm run honours the signal: aborted already, and aborted w
     const o = await settled(loop);
     assert.ok(!o.ok);
     assert.equal(o.error.code, "timeout");
-    const again = await settled(p.wasmVerbs.invoke(env.artifact, new Uint8Array([0, 7]), call));
+    const again = await answers(p.wasmVerbs.invoke(env.artifact, new Uint8Array([0, 7]), call));
     assert.ok(again.ok, "the worker was replaced");
   });
 });
@@ -217,7 +224,7 @@ test("pool signal: a queued compile and a queued validate leave the queue on abo
     // The queue slots are free again and the running job is unaffected.
     hold.release();
     assert.equal(text(ok(await a)), "held");
-    assert.ok((await settled(p.wasmVerbs.compile(fixture("probe"), { recompile: false }))).ok);
+    assert.ok((await answers(p.wasmVerbs.compile(fixture("probe"), { recompile: false }))).ok);
   });
 });
 

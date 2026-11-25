@@ -182,6 +182,8 @@ export function createWasmVerbs(
         } = o ?? ({} as WasmCall);
         const bad = checkCallOptions(input, deadlineMs, sink, signal);
         if (bad) return bad;
+        // Before the frame is built and the runtime loaded: the caller's deadline is already spent.
+        if (signal?.aborted) return aborted();
         if (!isU8(artifact)) return fail("host-error", "the artifact must be a Uint8Array");
         const deadlineAt = performance.now() + deadlineMs;
         // The header is checked before anything loads: a refused one fetches no module (H11).
@@ -215,7 +217,7 @@ export function createWasmVerbs(
           return fail(f.code, f.message);
         }
         if (isClosed()) return closed(); // a load finishing after close() is dropped
-        // An already-spent deadline refuses before the verb's instance exists.
+        // An abort during the load, or a spent deadline, refuses before the verb's instance exists.
         if (signal?.aborted) return aborted();
         if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
         // A fresh runner instance per RUN, never shared across callers (H4).

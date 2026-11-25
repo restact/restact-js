@@ -70,7 +70,7 @@ describe("a frame that returns at the deadline commits nothing", () => {
 describe("a commit's writes: the first held across the deadline", () => {
   const shared = [{ pattern: "a/{id}", name: "count", scope: "shared", acl: ADMIT }];
 
-  it("504; the issued write lands after release, the ones behind it are never made (R3)", async (t) => {
+  it("504; the issued write lands after release, the ones behind it are never made (section 5)", async (t) => {
     const { c, slow, r } = await rigged(t, { http: true, dataProperties: shared });
     r.use(async (o) => {
       await o.set?.("count", json("5")); // the shared record: the commit's first write
@@ -92,7 +92,7 @@ describe("a commit's writes: the first held across the deadline", () => {
 });
 
 describe("the data plane and deploy: a write held across the deadline", () => {
-  it("a PUT is 504 and its value lands after release (R3)", async (t) => {
+  it("a PUT is 504 and its value lands after release (section 5)", async (t) => {
     const { c, slow, r } = await rigged(t);
     const h = slow.hold("objects.putObject");
     const p = r.call("PUT", PATH, { as: "alice", body: { n: 7 } });
@@ -105,7 +105,7 @@ describe("the data plane and deploy: a write held across the deadline", () => {
     assert.equal(puts(r), 1);
   });
 
-  it("a deploy is 504 and its record lands after release (R3)", async (t) => {
+  it("a deploy is 504 and its record lands after release (section 5)", async (t) => {
     const { c, slow, r } = await rigged(t);
     const h = slow.hold("verbs.put");
     const p = deploy(r, "n:w", { as: "alice" });

@@ -591,15 +591,22 @@ describe("bearerProvider JWKS", () => {
       let sent = false;
       const { core, token } = await setup((_q, res) => {
         res.writeHead(200, { "content-type": "application/json" });
-        res.write('{"keys":[');
-        sent = true;
+        res.write('{"keys":[', () => {
+          sent = true;
+        });
       });
+      const start = performance.now();
       await assertProblem(
         await core.fetch(withAuth(`Bearer ${token}`), {}, null),
         503,
         "unavailable",
       );
       assert.ok(sent, "the key server sent its headers and part of the body");
+      // A body cut short fails at once and is also 503; only the timeout takes this long.
+      assert.ok(
+        performance.now() - start >= 4_000,
+        "the answer came from the timeout, not a cut body",
+      );
     });
   });
 });

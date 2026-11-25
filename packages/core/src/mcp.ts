@@ -1,4 +1,4 @@
-import { contentTypeOf, facetInvoke, outputHeaders, tagged, verbTag } from "./invoke.ts";
+import { contentTypeOf, facetInvoke, handOver, outputHeaders, tagged, verbTag } from "./invoke.ts";
 import { parseJson } from "./json.ts";
 import { type CallToolResult, httpVerbResult, toToolResult } from "./mcpResult.ts";
 import { notFound, readBytes, serveObject } from "./objects.ts";
@@ -118,10 +118,12 @@ async function callTool(
   if (r.prop !== undefined || r.extra) {
     return refused(await tagged(notFound(v), verbTag(r)), version);
   }
-  const input = new TextEncoder().encode(
-    args.input === undefined ? "" : JSON.stringify(args.input),
+  const d = await facetInvoke(
+    v,
+    r,
+    handOver(new TextEncoder().encode(args.input === undefined ? "" : JSON.stringify(args.input))),
+    p,
   );
-  const d = await facetInvoke(v, r, input, p);
   if (d instanceof Response) return refused(d, version);
   // The type the HTTP answer carries: the verb's own, else its `produces` (H§http-content-type).
   if (d.http) {

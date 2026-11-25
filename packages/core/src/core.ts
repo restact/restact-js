@@ -7,7 +7,7 @@ import {
   TIMEOUT_DETAIL,
 } from "./deadline.ts";
 import { checkHttpVerbs } from "./http.ts";
-import { DEFAULT_WALL_MS, invokeRoute, MAX_INPUT } from "./invoke.ts";
+import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
@@ -355,9 +355,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // Never decoded: a path a verb names is not (draft l.539-540). Compose and `calls` use the same parse.
       const r = typeof route === "string" ? concreteRoute(route, maxPathBytes) : undefined;
       if (!r) return { ok: false, status: 400, code: "invalid-input" };
+      // The caller's own argument is the one reference left, so the call is the input's only owner (#195).
+      const give = handOver(input);
+      input = null as never;
       const { dl, done } = startDeadline(requestTimeoutMs);
       try {
-        return await invokeRoute({ ...verbsCtx, dl }, r, input, p, o.onLog);
+        return await invokeRoute({ ...verbsCtx, dl }, r, give, p, o.onLog);
       } catch (e) {
         if (e instanceof RequestTimeout)
           return { ok: false, status: 504, code: "timeout", detail: TIMEOUT_DETAIL };

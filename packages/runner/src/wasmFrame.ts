@@ -90,14 +90,19 @@ export function encodeRun(o: {
 }): Uint8Array<ArrayBuffer> {
   checkRun(o);
   const input = o.input ?? new Uint8Array();
-  const script = new Uint8Array(HEADER_LEN + o.artifact.length);
-  script[0] = HEADER_VERSION;
-  for (let i = 0; i < 32; i++) script[4 + i] = Number.parseInt(o.hash.slice(i * 2, i * 2 + 2), 16);
-  const dv = new DataView(script.buffer);
-  dv.setBigUint64(36, BigInt(o.fuel), true);
-  dv.setBigUint64(44, BigInt(o.memory), true);
-  script.set(o.artifact, HEADER_LEN);
-  return frame(o.http === true ? FRAME_HTTP : FRAME_RUN, script, input);
+  // One buffer: the 7-byte frame head, the 52-byte header, the artifact, then the input, so nothing is built twice.
+  const scriptLen = HEADER_LEN + o.artifact.length;
+  const f = new Uint8Array(7 + scriptLen + input.length);
+  f.set([0x52, 0x41, o.http === true ? FRAME_HTTP : FRAME_RUN]);
+  const dv = new DataView(f.buffer);
+  dv.setUint32(3, scriptLen, true);
+  f[7] = HEADER_VERSION;
+  for (let i = 0; i < 32; i++) f[11 + i] = Number.parseInt(o.hash.slice(i * 2, i * 2 + 2), 16);
+  dv.setBigUint64(43, BigInt(o.fuel), true);
+  dv.setBigUint64(51, BigInt(o.memory), true);
+  f.set(o.artifact, 7 + HEADER_LEN);
+  f.set(input, 7 + scriptLen);
+  return f;
 }
 
 export function decodeEnvelope(buf: Uint8Array): {

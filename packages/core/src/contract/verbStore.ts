@@ -703,8 +703,7 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       },
     );
 
-    // The request deadline (#240): see the object contract. A trailing unaborted `{ signal }` changes no answer. `candidates`
-    // is left out: contractWrappers.test.ts expects a broken `candidates` to fail only the cases that name it.
+    // The request deadline (#240): see the object contract. A trailing unaborted `{ signal }` changes no answer.
     t.it(
       "accepts a trailing unaborted { signal } on get, put, list and delete and answers as without one",
       async () => {
@@ -728,6 +727,28 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
         assert.equal(await s.delete("/animals/dogs", "noise", "stale", o), false);
         assert.equal(await s.delete("/animals/dogs", "noise", v1 as string, o), true);
         assert.equal(await s.get("/animals/dogs", "noise", o), undefined);
+      },
+    );
+
+    // The core asks `candidates(path, undefined, { signal })` on every request.
+    t.it(
+      "candidates: accepts a trailing unaborted { signal } and answers as without one",
+      async () => {
+        const s = await make();
+        assert.ok(s.put, "the contract needs a writable store");
+        assert.equal(typeof (await s.put(rec(), null)), "string");
+        const o = { signal: new AbortController().signal };
+        const routes = (hs: VerbHeader[]) => hs.map(route).sort();
+        const path = "/animals/dogs";
+        assert.deepEqual(
+          routes(await s.candidates(path, undefined, o)),
+          routes(await s.candidates(path)),
+        );
+        assert.deepEqual(
+          routes(await s.candidates(path, "noise", o)),
+          routes(await s.candidates(path, "noise")),
+        );
+        assert.ok((await s.candidates(path, undefined, o)).length > 0, "the seeded verb answers");
       },
     );
   });

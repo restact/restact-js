@@ -216,7 +216,7 @@ The last four rows look at nothing: no argument, no kind of verb or frame, no pr
 store. A write is refused before `forbidden-side-effect`, `unsupported-consistency`, `unauthorized` and every check of
 a name, a path or a value. A failed read in the same frame still makes the frame's answer `503` (ADR 0013 section 5).
 The runner needs no change: both drivers already bridge the seventeen names (`pluginFunctions` in `load.ts`). The
-pinned `js_runner.wasm` imports thirteen of them, all but `setSubject`, `setSubjectAt`, `setBytes` and `setBytesAt`.
+pinned `js_runner.wasm` imports fifteen of them, all but `setBytes` and `setBytesAt`.
 
 For a script:
 

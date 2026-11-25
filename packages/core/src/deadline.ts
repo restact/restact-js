@@ -31,7 +31,7 @@ export const requestTimeout = (headers: Record<string, string> = {}) =>
   problem(504, "timeout", headers, { detail: TIMEOUT_DETAIL });
 
 // The answer when the deadline passes while the request body is still being read.
-export const bodyTimeout = () => requestTimeout();
+export const bodyTimeout = () => problem(408, "timeout");
 
 export type GateOpts = { signal: AbortSignal };
 

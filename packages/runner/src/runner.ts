@@ -22,6 +22,7 @@ import {
 } from "./load.ts";
 import type { LogEntry } from "./stubs.ts";
 import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
+import { checkMemoryOption } from "./wasmFrame.ts";
 
 export type RunnerError = { code: string; message: string; minted: boolean };
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: RunnerError };
@@ -286,14 +287,21 @@ const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error
 export const poolCap = Symbol("poolCap");
 
 export function createRunner(
-  opts: { wasm?: RunnerSource; onLog?: (e: LogEntry) => void } = {},
+  opts: {
+    wasm?: RunnerSource;
+    onLog?: (e: LogEntry) => void;
+    // The ceiling a wasm verb's memory clamps to, 65,536 to 536,870,912; default 16 MiB.
+    wasmMaxMemoryBytes?: number;
+  } = {},
 ): Runner {
+  // Read once: a getter must not change between the check and the use.
+  const memoryOption = checkMemoryOption(opts.wasmMaxMemoryBytes);
   const seam = (opts as { [poolCap]?: { component?: unknown; memory?: unknown } })[poolCap];
   // The memory ceiling is its own field, never inferred from the component cap.
   const field = (v: unknown) =>
     typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
   const cap = field(seam?.component);
-  const ceiling = field(seam?.memory);
+  const ceiling = field(seam?.memory) ?? memoryOption;
   let component: Promise<RunnerComponent> | undefined;
   let closed = false;
   let permanent: unknown; // the cached integrity failure: invokeSync reports it instead of waiting

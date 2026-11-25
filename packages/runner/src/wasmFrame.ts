@@ -17,6 +17,16 @@ export const MIN_FUEL = 1;
 export const MAX_FUEL = 100_000_000_000;
 export const MIN_MEMORY = 65536;
 export const MAX_MEMORY = 536870912;
+
+// The `wasmMaxMemoryBytes` option: any integer a header can carry. Returns the value, or undefined when unset.
+export function checkMemoryOption(v: unknown): number | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < MIN_MEMORY || v > MAX_MEMORY)
+    throw new RangeError(
+      `wasmMaxMemoryBytes must be an integer from ${MIN_MEMORY} to ${MAX_MEMORY}`,
+    );
+  return v;
+}
 export const MAX_COMPONENT_BYTES = 10485760;
 
 export const VALIDATE_TRAP = {

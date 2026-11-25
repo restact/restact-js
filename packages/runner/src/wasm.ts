@@ -14,6 +14,7 @@ import {
   type RunnerSource,
 } from "./load.ts";
 import {
+  aborted,
   type CallOptions,
   checkCallOptions,
   frameFailure,
@@ -211,8 +212,8 @@ export function createWasmVerbs(
         }
         if (isClosed()) return closed(); // a load finishing after close() is dropped
         // An already-spent deadline refuses before the verb's instance exists.
-        if (signal?.aborted || performance.now() >= deadlineAt)
-          return fail("timeout", "deadline exceeded");
+        if (signal?.aborted) return aborted();
+        if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
         // A fresh runner instance per RUN, never shared across callers (H4).
         const { slot, ...w } = host.wire();
         const stubs = createWasiStubs(w);
@@ -247,7 +248,9 @@ export function createWasmVerbs(
     },
     async compile(component, o) {
       if (isClosed()) return closed();
-      if (notSignal(o.signal)) return fail("host-error", "signal must be an AbortSignal");
+      const signal = o.signal; // read once
+      if (notSignal(signal)) return fail("host-error", "signal must be an AbortSignal");
+      if (signal?.aborted) return aborted();
       // The cap comes first: nothing over it is fetched or compiled (H12).
       let frame: Uint8Array;
       try {
@@ -266,6 +269,8 @@ export function createWasmVerbs(
         return fail(f.code, f.message);
       }
       if (isClosed()) return closed(); // a load finishing after close() is dropped
+      // A compile cannot be interrupted in process, so the signal is checked at each gap before it starts (#240).
+      if (signal?.aborted) return aborted();
       // A fresh compiler instance per VALIDATE, never shared across callers (H4).
       const stubs = createWasiStubs({ capture: true });
       hook?.(stubs);
@@ -276,6 +281,7 @@ export function createWasmVerbs(
           return m;
         }, stubs as never); // jco's ImportObject keys carry @version suffixes it does not read
         if (isClosed()) return closed();
+        if (signal?.aborted) return aborted();
         const env = decodeEnvelope(root.invoke(frame));
         return {
           ok: true,

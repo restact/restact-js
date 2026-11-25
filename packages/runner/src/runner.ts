@@ -145,7 +145,7 @@ export const checkCallOptions = (
   input: unknown,
   deadlineMs: unknown,
   sink: unknown,
-  signal?: unknown,
+  signal: unknown,
 ) =>
   !isU8(input) ||
   typeof deadlineMs !== "number" ||
@@ -158,6 +158,11 @@ export const checkCallOptions = (
         "invoke needs a Uint8Array input, a finite deadlineMs >= 0, a function onLog and an AbortSignal signal if any",
       )
     : null;
+
+// #240: what an aborted call resolves to, in one place. The core's 504 mapping keys on `timeout` (core invoke.ts),
+// so a different code here changes it too.
+export const ABORTED = { code: "timeout", message: "deadline exceeded" } as const;
+export const aborted = () => failed(ABORTED.code, ABORTED.message);
 
 // The tag check works across realms; an object that only looks like a signal is refused.
 export const notSignal = (s: unknown) =>
@@ -194,8 +199,8 @@ class Call {
   }
 
   check() {
-    if (this.signal?.aborted || performance.now() > this.deadlineAt)
-      this.fail("timeout", "deadline exceeded");
+    if (this.signal?.aborted) this.fail(ABORTED.code, ABORTED.message);
+    if (performance.now() > this.deadlineAt) this.fail("timeout", "deadline exceeded");
   }
 
   fail(code: string, message: string): never {
@@ -430,7 +435,7 @@ export function createRunner(
     signal?: AbortSignal,
   ): Promise<Outcome<Uint8Array>> => {
     if (closed) return failed("unavailable", "the runner is closed");
-    if (signal?.aborted) return failed("timeout", "deadline exceeded");
+    if (signal?.aborted) return aborted();
     const framed = tryFrame(frame);
     if (!("bytes" in framed)) return framed;
     let spareInst: Spare;
@@ -506,6 +511,7 @@ export function createRunner(
         const p = prepare(source, input, o);
         if (!("frame" in p)) return p;
         if (closed) return failed("unavailable", "the runner is closed");
+        if (p.signal?.aborted) return aborted();
         if (!loaded) {
           if (permanent) {
             const f = loadFailure(permanent);

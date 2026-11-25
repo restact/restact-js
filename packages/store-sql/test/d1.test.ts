@@ -1,17 +1,12 @@
-// d1Store against a real D1 binding served by miniflare (ADR 0016). One Miniflare instance serves the whole file;
-// every store gets its own table prefix on its one database. There is no environment gate: the file always runs.
+// d1Store against a real D1 binding served by miniflare (ADR 0016), apart from the store contracts
+// (d1Contract*.test.ts). One Miniflare instance serves the whole file; every store gets its own table prefix on its
+// one database. There is no environment gate: the file always runs.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { after, describe, it } from "node:test";
-import type { ArtifactStore, ObjectStore, VerbStore } from "@restact/core";
-import {
-  artifactStoreContract,
-  objectStoreContract,
-  verbStoreContract,
-} from "@restact/core/contract";
-import { Miniflare } from "miniflare";
+import { describe, it } from "node:test";
 import type { D1Like } from "../src/d1.ts";
 import { schema, sqliteDialect } from "../src/index.ts";
+import { dbP, freshPrefix, install, load, make, spy, storeOn, won } from "./d1.helpers.ts";
 import {
   CATALOG,
   candidatesOf,
@@ -27,70 +22,6 @@ import {
   verb,
 } from "./helpers.ts";
 
-const mf = new Miniflare({
-  modules: true,
-  script: "export default { fetch() { return new Response('ok'); } }",
-  d1Databases: { DB: "store-sql-test" },
-});
-// Without this the test process does not exit.
-after(() => mf.dispose());
-const dbP = mf.getD1Database("DB");
-
-// Loaded lazily, so a missing module fails each test and not the whole file.
-const load = () => import("../src/d1.ts");
-
-let seq = 0;
-const freshPrefix = () => `d1t_${(seq++).toString(36)}_${randomBytes(3).toString("hex")}_`;
-
-type Opts = { namespace?: string; pageSize?: number };
-type Stores = {
-  objects: Required<ObjectStore>;
-  verbs: Required<VerbStore>;
-  artifacts: ArtifactStore;
-};
-const storeOn = async (db: D1Like, prefix: string, opts: Opts = {}) =>
-  (await load()).d1Store(db, { prefix, ...opts }) as Stores;
-const install = async (prefix: string, db?: D1Like) => {
-  const target = db ?? (await dbP);
-  for (const s of (await load()).d1Schema({ prefix })) await target.prepare(s).bind().run();
-};
-// A store on its own table set, with the schema run as a host's migration would.
-async function make(opts: Opts = {}, wrap: (db: D1Like) => D1Like = (d) => d) {
-  const prefix = freshPrefix();
-  await install(prefix);
-  return { prefix, ...(await storeOn(wrap(await dbP), prefix, opts)) };
-}
-
-// A D1Like that tells `hook` about every statement and the rows each SELECT returned.
-function spy(inner: D1Like, hook: (sql: string, rows?: number) => void): D1Like {
-  return {
-    prepare: (sql) => {
-      const st = inner.prepare(sql);
-      return {
-        bind: (...p) => {
-          const b = st.bind(...p);
-          return {
-            all: async () => {
-              const r = await b.all();
-              hook(sql, r.results.length);
-              return r;
-            },
-            run: () => {
-              hook(sql);
-              return b.run();
-            },
-          };
-        },
-      };
-    },
-  };
-}
-
-const won = (v: unknown): string => {
-  assert.equal(typeof v, "string", "the write wins");
-  return v as string;
-};
-
 describe("the D1 binding from miniflare is a D1Like", () => {
   it("is assignable with no cast", async () => {
     // Pinned by `pnpm typecheck`, which covers test/ (tsconfig include).
@@ -98,21 +29,6 @@ describe("the D1 binding from miniflare is a D1Like", () => {
     assert.equal(typeof db.prepare, "function");
   });
 });
-
-// Page size never reaches the artifact store, so that suite runs once. pageSize 1 sends a cursor on every page
-// of the object and verb suites' small walks.
-artifactStoreContract({ describe, it }, "d1Store", async () => (await make()).artifacts);
-for (const [label, opts] of [
-  ["default page size", {}],
-  ["pageSize 1", { pageSize: 1 }],
-] as const) {
-  objectStoreContract(
-    { describe, it },
-    `d1Store, ${label}`,
-    async () => (await make(opts)).objects,
-  );
-  verbStoreContract({ describe, it }, `d1Store, ${label}`, async () => (await make(opts)).verbs);
-}
 
 describe("d1Store shape", () => {
   it("has no sync property on any store", async () => {

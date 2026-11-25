@@ -629,8 +629,9 @@ export function sqlStore(
                       ),
                   // The winner removes the generation it replaced; a loser removes its own.
                   (won) => {
-                    // An abort here leaves the generation the drop would have removed for a sweep.
-                    stop(signal);
+                    // An abort here leaves the generation the drop would have removed for a sweep. A first put has
+                    // nothing to drop and its swap has landed, so it resolves (#240).
+                    if (!(won && g0 === undefined)) stop(signal);
                     return then(
                       won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true),
                       () => undefined,

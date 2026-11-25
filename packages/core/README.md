@@ -78,12 +78,12 @@ and the commit, so a verb at the ceiling keeps its whole wall after a cold build
 [ADR 0022](../../docs/decisions/0022-request-deadline.md) gives the reasoning.
 
 The core makes one `AbortSignal` for the request and aborts it at the deadline with a `TimeoutError`. It hands the
-signal to every store method it calls, except a shared build's (choice 7), and to the runner's `invoke`, `validate`
-and `compile` of a deploy, so a store or driver can
-stop early. One that ignores the signal stays correct: its call finishes, the core has stopped waiting, and the result
-is dropped. The core decides by its own clock, never by the signal. The principal provider's `authenticate` gets no
-signal; the core stops waiting for it at the deadline, and the bundled bearer provider's key fetch has its own 5 s
-bound. A client that disconnects does not abort the signal.
+signal to every store method it calls, except a shared build's (it belongs to no request, #240), and to the runner's
+`invoke`, `validate` and `compile` of a deploy, so a store or driver can stop early. One that ignores the signal stays
+correct: its call finishes, the core has stopped waiting, and the result is dropped. The core decides by its own clock,
+never by the signal. The principal provider's `authenticate` gets no signal; the core stops waiting for it at the
+deadline, and the bundled bearer provider's key fetch has its own 5 s bound. A client that disconnects does not abort
+the signal.
 
 Once the deadline has passed the core makes no further store write for the request. A write already issued is not rolled
 back (see [Partial commits and retries](#partial-commits-and-retries)). A body that an adapter read before it called

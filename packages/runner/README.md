@@ -196,7 +196,8 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   synchronous and its imports return at once, so an abort from a timer cannot land while the verb runs. The signal is
   checked at entry and after each await before the run (the cold load), and `deadlineMs` is what ends a running call.
   The checks at imports, interrupt ticks and the WASI clock stubs catch only an abort raised during the run itself, by
-  an import that calls `abort()`. A `signal` that is not an `AbortSignal` resolves `host-error` before anything runs.
+  an import that calls `abort()`. A `signal` that is not an `AbortSignal` of the runner's own realm resolves
+  `host-error` before anything runs, so a signal made in another realm (a `vm` context) is refused.
 - `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.

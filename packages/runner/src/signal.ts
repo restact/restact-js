@@ -5,7 +5,8 @@ const abortedGet = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "abort
 const addListener = EventTarget.prototype.addEventListener;
 const removeListener = EventTarget.prototype.removeEventListener;
 
-// A brand check: the prototype's getter throws a TypeError on anything that is not an AbortSignal.
+// A brand check: the prototype's getter throws a TypeError on anything that is not an AbortSignal of this realm, so
+// a signal made in another realm (a `vm` context) is refused, and a polyfill must be in place before this loads.
 export const notSignal = (s: unknown): boolean => {
   if (s === undefined) return false;
   try {

@@ -1,8 +1,10 @@
-// A request body that never finishes (#240, ADR 0022 section 4): the read ends at the deadline, the source is
+// A request body that never finishes (#240, the request deadline record, section 4): the read ends at the deadline, the source is
 // cancelled and nothing is written. The status is asserted in deadlineBody408.test.ts (choice 5), so these cells hold
 // under 408 and under 504.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { bodyTimeout } from "../src/deadline.ts";
 import {
   deployed,
   isPending,
@@ -32,7 +34,8 @@ describe("a body that never finishes ends the request at the deadline", () => {
         "the request answered at the deadline (it is still waiting)",
       );
       const r = res as Response;
-      assert.ok([408, 504].includes(r.status), `a timeout status, got ${r.status}`);
+      // Whichever status the ruling picks, every body path answers it through the one function (#240).
+      assert.equal(r.status, bodyTimeout().status, "the body timeout's status");
       await assertProblem(r, r.status, "timeout");
       assert.equal(body.cancelled, true, "the reader was cancelled");
       const writes = s.slow.calls

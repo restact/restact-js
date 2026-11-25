@@ -112,7 +112,7 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
   } catch {
     return { requestHeaders: [], produces: [], redirects: "none" };
   }
-  // Missing declarations are a lost store, not a malformed member: this read stays loud for the caller's 503.
+  // Missing declarations are a lost store, not a malformed member, so this read throws; `shape` answers it 503.
   if (decls === null || decls === undefined) return httpOf(decls);
   let h: unknown;
   try {
@@ -183,7 +183,8 @@ export function effectiveGrants(
   try {
     stored = rec.declarations.imports;
   } catch {
-    stored = undefined;
+    // Unreadable, so it is judged as a component that imports nothing, which is granted nothing.
+    stored = [];
   }
   let compose: EffectiveGrants["compose"];
   let object: EffectiveGrants["object"];

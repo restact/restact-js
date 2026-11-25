@@ -271,7 +271,7 @@ async function runVerb(
   if (!admits(rules.execute, p, rec.owner)) {
     return refuseAnon(ctx, p) ?? problem(403, "forbidden", PRIVATE(ctx));
   }
-  // A record with no declarations was not written by this core, so nothing of it runs (ADR 0025 section 7).
+  // A record whose declarations are not an object was not written by this core, so nothing of it runs (ADR 0025 section 7).
   if (
     typeof rec.declarations !== "object" ||
     rec.declarations === null ||
@@ -297,7 +297,7 @@ async function runVerb(
       { detail: "the verb needs webhook-verification, which this server does not run" },
     );
   }
-  // After authority, the null-declarations 500, the 405 and the 400, and after both holds (H l.231-237).
+  // After authority, the declarations 500, the 405 and the 400, and after both holds (H l.231-237).
   if ((rec.lang === WASM) !== Array.isArray(rec.declarations.imports))
     return problem(500, "internal");
   // After authority, so a caller who may not run the verb learns nothing of what it requires.

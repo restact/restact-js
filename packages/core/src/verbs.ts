@@ -146,7 +146,7 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
   // (ADR 0025). `grants` is the deploy's own record of a withheld grant; discovery shows it as `interfaces`.
   // A stored `world` is dropped (ADR 0010 section 7); other stored declaration members pass through as stored.
   const eff = effectiveGrants(h, ctx.grants);
-  // Copied key by key, so a throwing `httpVerb` getter is never read here (effectiveGrants holds it).
+  // Copied key by key, so a throwing `httpVerb` getter is never read here (listedTo and runVerb hold such a record).
   const { imports: _imports, capabilities, requiresFeatures } = h.declarations;
   const taken = ["httpVerb", "grants", "world", "imports", "capabilities", "requiresFeatures"];
   const rest = Object.fromEntries(

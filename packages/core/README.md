@@ -186,11 +186,12 @@ A component is judged by its record's `imports`:
   outside `path`, `get` and `get-at` is `403` `disallowed-import` naming each such function once, in the interface's
   order. Nothing is stored on a refusal.
 - At run, for `object` it gets what a script gets, so a stored component on a read-tier host has the read tier whatever
-  tier the host that wrote it had. For `compose`, in process, it gets the compose stub, which never runs a child (unless the ceiling denies compose, where its binding is `none` and the stand-in answers `501`): `403`
+  tier the host that wrote it had. For `compose`, in process, it gets the compose stub, which never runs a child (unless the ceiling
+  denies compose, where its binding is `none` and the stand-in answers `501`): `403`
   `forbidden` where compose is withheld, `403` `not-declared` for a target that is not a declared edge, and `501` for a
   declared one. A component is given `request` and `response` only in an HTTP verb's frame on a core with `httpVerbs`, each only if its
-  record imports it; any other call is the driver's `unsupported-feature`. A script that is not an HTTP verb traps there
-  instead.
+  record imports it; any other call is the driver's `unsupported-feature`. On a core with
+  `httpVerbs` a script that is not an HTTP verb traps there instead.
 - Its `interfaces` are its imports, less compose where it is not granted and less either kind that its record withholds
   or, for object, the host does not grant. A component that imports compose in process lists no compose.
 
@@ -198,8 +199,8 @@ A stored record can come from another host, so every rule fails closed. A `grant
 compose and object. An own `compose` member withholds compose and an own `object` member withholds object, whatever its
 value; the other kind is not affected. A stored `httpVerb` with a `verify` member is `501` naming
 `webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs` is `501` too.
-A record whose `declarations` is null is `500` `internal` for a caller with authority, before the two `501` holds; one
-whose `lang` and `imports` disagree is `500` after them. Discovery of a null-`declarations` record throws
+A record whose `declarations` is not an object is `500` `internal` for a caller with authority, before the two `501`
+holds; one whose `lang` and `imports` disagree is `500` after them. Discovery of a null-`declarations` record throws
 ([#293](https://github.com/stackumi/restact-js/issues/293)), so the `500` is an invocation's.
 
 The design and the rows of the parity table are in [ADR 0025](../../docs/decisions/0025-effective-grants.md).

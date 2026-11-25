@@ -35,18 +35,18 @@ The eleven choices that ruling left open were ruled on 2026-11-25, each as recom
 
 `createCore({ requestTimeoutMs })`, in milliseconds.
 
-**Default (ruling 1).** 45,000 ms. That is the 30 s wall ceiling, the pool's
-10 s build bound and 5 s for authentication, lookup, the body and the commit, so a verb at the ceiling keeps its whole
-wall after a cold build on the pool. Options considered:
+**Default (ruling 1).** 45,000 ms. That is the 30 s wall ceiling, the pool's 10 s build bound and 5 s for
+authentication, lookup, the body and the commit, so a verb at the ceiling keeps its whole wall after a cold build on the
+pool. Options considered:
 
 - 35,000 ms, the ruling's "30 s plus a margin" read narrowly. A cold build then takes its time from a 30 s verb's wall.
 - 45,000 ms (chosen).
 - 60,000 ms, restactd's default and a common proxy timeout. A stalled store holds a request 15 s longer than at 45 s.
 
-**Bounds (ruling 2).** An integer from 1 to 2,147,483,647, else `TypeError` at
-construction, like `maxObjectBytes`. The upper bound is the largest delay a timer takes; past it Node fires the timer at
-once. No value turns the deadline off, so the write rule and the `504` contract hold on every core and there is one
-path to test. A host that wants no practical bound sets the maximum. Options considered:
+**Bounds (ruling 2).** An integer from 1 to 2,147,483,647, else `TypeError` at construction, like `maxObjectBytes`. The
+upper bound is the largest delay a timer takes; past it Node fires the timer at once. No value turns the deadline off,
+so the write rule and the `504` contract hold on every core and there is one path to test. A host that wants no
+practical bound sets the maximum. Options considered:
 
 - the range above, with no off value (chosen);
 - `0` turns it off, as in restactd. A root then keeps no request deadline, and every rule in this record has a second
@@ -66,9 +66,9 @@ abort therefore counts as past `at`, which is what `expired()` implements. The s
 and is never what admits or refuses a step. On workerd the clock does not move during synchronous code, so a check can
 pass late by the length of a synchronous step; the same holds for every deadline the core keeps.
 
-**`core.invoke` (ruling 3).** `core.invoke` fixes its own deadline at its entry
-from the same option, and one that passes returns `{ ok: false, status: 504, code: "timeout" }`. Host code that calls a
-verb from its own handler then gets the same bound and the same write rule. Options considered:
+**`core.invoke` (ruling 3).** `core.invoke` fixes its own deadline at its entry from the same option, and one that
+passes returns `{ ok: false, status: 504, code: "timeout" }`. Host code that calls a verb from its own handler then gets
+the same bound and the same write rule. Options considered:
 
 - the same option from `invoke`'s entry (chosen);
 - no deadline on `invoke`, the ruling's letter, so a root called from host code keeps no request bound;
@@ -109,10 +109,10 @@ Each store call the core makes for a request, and the provider's `authenticate`,
 
 The body read races each `read()` against the deadline and cancels the reader when it passes.
 
-**Slow body (ruling 5).** `408` `timeout`, which departs from the letter of the earlier ruling (`504`). The draft asks
-for `408` when the server was still waiting for the content, and restactd answers the same. Every path reads its body
-before its first write, so a `408` tells the caller that the request wrote nothing and a retry is safe; some clients
-retry a `408` on their own, which is safe for the same reason. Options considered:
+**Slow body (ruling 5).** `408` `timeout`, which departs from the letter of Nathan's ruling of 2026-11-24 (`504`). The
+draft asks for `408` when the server was still waiting for the content, and restactd answers the same. Every path reads
+its body before its first write, so a `408` tells the caller that the request wrote nothing and a retry is safe; some
+clients retry a `408` on their own, which is safe for the same reason. Options considered:
 
 - `408` while the body is being read, `504` after (chosen);
 - `504` for every request deadline: one status and one rule, but against the draft's text, and a caller cannot tell a
@@ -149,8 +149,8 @@ contract as a refused commit (the core README, "Partial commits and retries"). F
 section lists, up to the point the deadline stopped the commit; for the data plane and deploy, the record write the
 request makes.
 
-**The problem document (ruling 8).** A `504` from the request deadline carries
-one fixed `detail`, "the request ran out of time; writes it started may have landed". Options considered:
+**The problem document (ruling 8).** A `504` from the request deadline carries one fixed `detail`, "the request ran out
+of time; writes it started may have landed". Options considered:
 
 - the fixed sentence (chosen);
 - no `detail`, with the contract stated in the README only;
@@ -163,13 +163,12 @@ The core passes the request's signal; nothing requires a store or driver to use 
 correct: its call finishes, and the core has already stopped waiting and drops the result. A store that honors it may
 reject once it aborts.
 
-**Stores (ruling 9).** Every method of `ObjectStore`, `VerbStore` and
-`ArtifactStore` takes a trailing optional `opts?: { signal?: AbortSignal }` in the public types. A store written with
-fewer parameters still type-checks, so no custom store breaks; the core passes `undefined` for an optional parameter it
-skips, such as a cursor. `memoryStore` ignores the signal. `@restact/store-sql` checks it before each statement, which
-stops a call that has not reached the database and an artifact put between its statements. The SQL `Driver` gets no
-signal in this change: pg's query function takes a callback where an options object would go, and D1 has no
-cancellation. Options considered:
+**Stores (ruling 9).** Every method of `ObjectStore`, `VerbStore` and `ArtifactStore` takes a trailing optional
+`opts?: { signal?: AbortSignal }` in the public types. A store written with fewer parameters still type-checks, so no
+custom store breaks; the core passes `undefined` for an optional parameter it skips, such as a cursor. `memoryStore`
+ignores the signal. `@restact/store-sql` checks it before each statement, which stops a call that has not reached the
+database and an artifact put between its statements. The SQL `Driver` gets no signal in this change: pg's query function
+takes a callback where an options object would go, and D1 has no cancellation. Options considered:
 
 - the trailing `opts` (chosen);
 - no signal for stores, the race alone: smaller, but it drops the ruling's "passes to stores";
@@ -177,12 +176,13 @@ cancellation. Options considered:
   factory.
 
 **Drivers (ruling 10).** `signal` joins the options that `VerbRunner.invoke` and `WasmVerbDriver.invoke` take. At
-deploy, `WasmVerbDriver.compile` takes it in its options and `VerbRunner.validate` takes an optional second argument, `{
-signal }`. The `deadlineMs` a driver receives never reaches past `at`, so a driver that ignores the signal still stops
-in time. The Node pool treats an abort as it treats its timer: a queued job leaves the queue, a running worker is ended,
-and the call resolves `timeout`, the code its timer gives, where `cancelled` would be the other server-only code to use.
-A shared build's `compile` gets no signal (ruling 7). Options considered: in the existing options (chosen); a separate
-parameter; none, relying on `deadlineMs`, which leaves a queued pool job in the queue after its caller has gone.
+deploy, `WasmVerbDriver.compile` takes it in its options and `VerbRunner.validate` takes an optional second argument,
+`{ signal }`. The `deadlineMs` a driver receives never reaches past `at`, so a driver that ignores the signal still
+stops in time. The Node pool treats an abort as it treats its timer: a queued job leaves the queue, a running worker is
+ended, and the call resolves `timeout`, the code its timer gives, where `cancelled` would be the other server-only code
+to use. A shared build's `compile` gets no signal (ruling 7). Options considered: in the existing options (chosen); a
+separate parameter; none, relying on `deadlineMs`, which leaves a queued pool job in the queue after its caller has
+gone.
 
 ### 7. `wall_ms` and discovery
 
@@ -245,8 +245,8 @@ this record. An admission limit (#248) waits on the signal and needs no clock of
   slow MCP request body gets the HTTP answer of ruling 5.
 - The real-pool depth tests (the chain of 8, and the parity table's chain of 9 that answers `508`) depend on timing.
   They set `requestTimeoutMs` explicitly and live apart from the stub-runner test that pins the depth limit.
-- Once accepted, this record amends ADR 0003 ("Composition and deadlines"), ADR 0005 (the store method signatures), ADR
-  0009 section 4, ADR 0010 section 3 (a root's tree deadline) and ADR 0015 section 6 (a root's build wait), and the
+- This record amends ADR 0003 ("Composition and deadlines"), ADR 0005 (the store method signatures), ADR 0009
+  section 4, ADR 0010 section 3 (a root's tree deadline) and ADR 0015 section 6 (a root's build wait), and the
   core README sections "Creating a core", "Partial commits and retries", "Composition" and "Verbs: resolution and
   invocation", and the build-wait list under "Upgrading the runner".
 
@@ -258,8 +258,9 @@ Chris, 2026-11-25, on #240, each as recommended:
 2. The option is a whole number from 1 to 2,147,483,647, else `TypeError`. It has no off value.
 3. `core.invoke` gets the same deadline from its own entry and returns `{ ok: false, status: 504, code: "timeout" }`.
 4. A client disconnect is not wired. The signal follows the deadline only.
-5. A body still being read at the deadline is `408 timeout`. This departs from the letter of the 2026-11-24 ruling
-   (`504`), on the grounds given in section 4: the draft asks for `408` there, and nothing has been written yet.
+5. A body still being read at the deadline is `408 timeout`. This departs from the letter of Nathan's ruling of
+   2026-11-24 (`504`), on the grounds given in section 4: the draft asks for `408` there, and nothing has been
+   written yet.
 6. The core races `authenticate` and passes it no signal. `PrincipalProvider` keeps its shape.
 7. The shared build's bookkeeping (the artifact put and each caller's `enlist`) is exempt from the write check and gets
    no signal.

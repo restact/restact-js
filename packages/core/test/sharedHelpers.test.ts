@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { listedTo, objectWithheld } from "../src/frame.ts";
+import { listedTo } from "../src/frame.ts";
+import { withheld } from "../src/grants.ts";
 import type { Principal, VerbHeader } from "../src/index.ts";
 import { bestHead } from "../src/path.ts";
 import { ANON } from "./helpers.ts";
@@ -101,6 +102,8 @@ describe("listedTo", () => {
   });
 });
 
+// The predicate lives in grants.ts (ADR 0025 section 3); frame.ts's objectWithheld was only a wrapper for it.
+const objectWithheld = (r: Parameters<typeof withheld>[0]) => withheld(r, "object");
 describe("objectWithheld", () => {
   const rec = (grants: unknown) => ({ declarations: grants === undefined ? {} : { grants } });
 

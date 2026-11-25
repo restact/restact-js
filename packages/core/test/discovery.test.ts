@@ -462,12 +462,9 @@ describe("discovery: the ceiling drops a kind's tokens (ADR 0025 section 5)", ()
           was.sort(),
           "the data plane keeps its tokens",
         );
-        assert.ok(
-          was.includes("data-plane") ||
-            was.includes("typed-values") ||
-            was.includes("object-policy"),
-          "control: it has some",
-        );
+        // Not a data-plane token: whether a read-only store advertises those is ADR 0025 open question 2, which this test
+        // must not decide. `query-input` is advertised whatever the stores are.
+        assert.ok(was.includes("query-input"), "control: tokens outside the object five remain");
         await refused(
           r,
           await dep(r, "r:v", "requires=object-data-read"),

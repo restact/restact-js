@@ -323,7 +323,10 @@ describe("grants (ADR 0025)", () => {
     const m = memoryStore();
     return createCore({
       basePath: BASE,
-      runner: (kind === "pool" ? preemptingRunner() : stubRunner()) as never,
+      // The pool's two flags (ADR 0010 section 7): composition is advertised only with both, and preemptingRunner has one.
+      runner: (kind === "pool"
+        ? { ...stubRunner(), asyncImports: true, preempts: true }
+        : stubRunner()) as never,
       ...(kind === "pool" ? {} : { trustedVerbs: true }),
       objects: m.objects,
       verbs: m.verbs,

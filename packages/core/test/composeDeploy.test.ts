@@ -412,16 +412,33 @@ describe("a record written where composition was advertised, read where it is no
     ["asyncImports true, preempts false", { asyncImports: true, preempts: false }],
     ["preempts true, asyncImports false", { asyncImports: false, preempts: true }],
   ] as const) {
-    it(`an edge in a record is 501 and no child runs with ${name}`, async () => {
+    // ADR 0025 section 3: a script gets a compose import only where the host's compose is full, so here none is
+    // given and the runner's stand-in answers 501 (composeReal.test.ts runs that on the shipped in-process runner). A
+    // stub runner has no stand-in, so what the core owns is asserted: no import, no child, no call into the core.
+    it(`an edge in a record is given no compose import and no child runs with ${name}`, async () => {
+      const control = composeRig();
+      await putRaw(control, "a:v", {
+        declarations: { kind: "action", callGraph: [{ verb: "b:v", kind: "action" }] },
+        src: prog(["call", "b:v"]),
+      });
+      await put(control, "b:v", { src: prog(["out", "child"]) });
+      assert.equal((await post(control, "a:v")).status, 200, "control: both flags compose");
+      assert.ok("compose" in ((control.stub.calls[0]?.opts.imports as object) ?? {}), "control");
+      assert.equal(control.stub.calls.length, 2, "control: the child ran");
+
       const r = composeRig({ flags });
       await putRaw(r, "a:v", {
         declarations: { kind: "action", callGraph: [{ verb: "b:v", kind: "action" }] },
         src: prog(["call", "b:v"]),
       });
       await put(r, "b:v", { src: prog(["out", "child"]) });
-      await verbProblem(await post(r, "a:v"), 501, "unsupported-feature");
-      assert.equal(r.stub.calls.length, 1, "the child did not run");
-      assert.deepEqual(r.stub.promised, [false], "the import is synchronous");
+      await post(r, "a:v");
+      assert.equal(r.stub.calls.length, 1, "the verb ran and the child did not");
+      assert.ok(
+        !("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})),
+        "no compose import",
+      );
+      assert.deepEqual(r.stub.promised, [], "no compose call reached the core");
     });
   }
 

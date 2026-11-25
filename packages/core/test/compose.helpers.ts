@@ -175,7 +175,8 @@ export function flakyVerbs() {
 type RigOpts = NonNullable<Parameters<typeof rig>[0]>;
 // The default is a runner that advertises composition (asyncImports and preempts, as the Node pool does).
 export function composeRig(o: Omit<RigOpts, "runner"> & { flags?: Flags } = {}) {
-  const stub = composeStub(o.flags);
+  // A runner that reports httpFrames, as the shipped ones do, so the core accepts `httpVerbs`.
+  const stub = Object.assign(composeStub(o.flags), o.httpVerbs ? { httpFrames: true } : {});
   const { flags: _, ...rest } = o;
   return { ...rig({ ...rest, runner: stub }), stub };
 }

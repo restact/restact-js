@@ -573,14 +573,34 @@ describe("bearerProvider JWKS", () => {
     );
   });
 
-  // SLOW: BearerOptions has no timeout option, so this waits out jose's default 5 s.
-  it("a hang past the timeout is 503 (slow, about 5 s)", { timeout: 15_000 }, async () => {
-    const { core, token } = await setup(() => {});
-    await assertProblem(
-      await core.fetch(withAuth(`Bearer ${token}`), {}, null),
-      503,
-      "unavailable",
-    );
+  // SLOW: BearerOptions has no timeout option, so each waits out jose's default 5 s; they run together so the
+  // suite pays it once.
+  describe("a key server that stops answering", { concurrency: true }, () => {
+    it("a hang past the timeout is 503 (slow, about 5 s)", { timeout: 15_000 }, async () => {
+      const { core, token } = await setup(() => {});
+      await assertProblem(
+        await core.fetch(withAuth(`Bearer ${token}`), {}, null),
+        503,
+        "unavailable",
+      );
+    });
+
+    // Headers and part of the body arrive, then nothing, so the timeout fires while the body is read, not before
+    // the headers. It must stay an outage, never a bad token, whatever code jose gives it.
+    it("a body that stalls after a 200 is 503 (slow, about 5 s)", { timeout: 15_000 }, async () => {
+      let sent = false;
+      const { core, token } = await setup((_q, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"keys":[');
+        sent = true;
+      });
+      await assertProblem(
+        await core.fetch(withAuth(`Bearer ${token}`), {}, null),
+        503,
+        "unavailable",
+      );
+      assert.ok(sent, "the key server sent its headers and part of the body");
+    });
   });
 });
 

@@ -4,8 +4,11 @@
 // never answers into one after `D`, which leaves room for a replacement worker's boot under load.
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { Outcome } from "./contract.ts";
+import { ensureGen } from "./helpers.ts";
 import { bytes, fail, ok, text, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 import { fixture, type WasmVerbs } from "./wasm-contract.ts";
@@ -197,7 +200,9 @@ test("pool signal: a wasm run honours the signal: aborted already, and aborted w
 });
 
 test("pool signal: a queued compile and a queued validate leave the queue on abort, and an aborted one never starts", async () => {
-  await withPool({ size: 1, maxWorkers: 1, maxQueue: 4 }, async (p) => {
+  // maxQueue 2: the two queued calls below fill the queue, so a slot that stayed taken by an aborted one would
+  // refuse the next call as `unavailable` (at capacity) instead of letting it queue.
+  await withPool({ size: 1, maxWorkers: 1, maxQueue: 2 }, async (p) => {
     // Load the compiler once, so the compile below reaches the queue and is not in a cold load.
     assert.ok((await p.wasmVerbs.compile(fixture("probe"), { recompile: false })).ok);
     const hold = parked();
@@ -207,7 +212,7 @@ test("pool signal: a queued compile and a queued validate leave the queue on abo
     const compile = p.wasmVerbs.compile(fixture("probe"), { recompile: false, signal: c1.signal });
     const c2 = new AbortController();
     const validate = p.validate("function invoke(i) { return i }", { signal: c2.signal });
-    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r)); // both have reached the queue, which is now full
     c1.abort(new DOMException("deadline", "TimeoutError"));
     c2.abort(new DOMException("deadline", "TimeoutError"));
     const co = await settled(compile);
@@ -221,11 +226,64 @@ test("pool signal: a queued compile and a queued validate leave the queue on abo
     });
     assert.ok(!pre.ok);
     assert.equal(pre.error.code, "timeout");
-    // The queue slots are free again and the running job is unaffected.
+    // Both slots are free again while the running job still holds the worker: two more calls queue, neither is
+    // refused for capacity, and both answer once the worker is released.
+    const q1 = p.invoke(verb("return 'q1'"), bytes(""), { deadlineMs: D });
+    const q2 = p.wasmVerbs.compile(fixture("probe"), { recompile: false });
+    const early = await within(Promise.race([q1, q2]), 200);
+    if (early !== PENDING) {
+      const o = early as Outcome<unknown>;
+      assert.ok(o.ok, `a freed queue slot was refused: ${JSON.stringify(!o.ok && o.error)}`);
+    }
     hold.release();
     assert.equal(text(ok(await a)), "held");
-    assert.ok((await answers(p.wasmVerbs.compile(fixture("probe"), { recompile: false }))).ok);
+    assert.equal(text(ok(await answers(q1))), "q1", "the first freed slot was usable");
+    assert.ok((await answers(q2)).ok, "the second freed slot was usable");
   });
+});
+
+test("pool signal: an abort during the pool's cold load is timeout, and the pool answers the next call", async () => {
+  // A source that holds the js runner's modules until released: the call is in the load, with no queue slot and
+  // no worker, when the abort lands.
+  const gen = ensureGen();
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  let loading = 0;
+  const p = (await makePool({
+    size: 1,
+    maxWorkers: 1,
+    maxQueue: 0,
+    wasm: {
+      bytes: async (n: string) => {
+        if (n.startsWith("js_runner")) {
+          loading++;
+          await gate;
+        }
+        return new Uint8Array(readFileSync(join(gen, n)));
+      },
+    },
+  })) as unknown as SigPool;
+  try {
+    const ctl = new AbortController();
+    const call = p.invoke(PARK, bytes(""), { deadlineMs: D, signal: ctl.signal });
+    for (let i = 0; i < 1000 && loading === 0; i++) await new Promise((r) => setImmediate(r));
+    assert.ok(loading > 0, "the call reached the cold load");
+    ctl.abort(new DOMException("deadline", "TimeoutError"));
+    assert.equal(
+      fail(await settled(call)).code,
+      "timeout",
+      "the abort ends the call during the load",
+    );
+    open();
+    // maxQueue 0: had the aborted job taken a queue slot or a worker, this call would be refused or wait.
+    assert.equal(
+      text(ok(await answers(p.invoke(verb("return 'next'"), bytes(""), { deadlineMs: D })))),
+      "next",
+    );
+  } finally {
+    open();
+    await p.close();
+  }
 });
 
 test("pool signal: the abort listener is on the signal while the job lives and gone after every way it ends", async () => {

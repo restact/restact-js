@@ -261,3 +261,64 @@ test("decodeEnvelope reads a zero-import envelope and a multibyte name", () => {
   const n = "wasi:é/x@1";
   assert.deepEqual(decodeEnvelope(v2([n], [`${n}#f`], [5])).imports, [n]);
 });
+
+// The encoder as it was before the frame was built in place: the header and the frame in two buffers.
+function referenceRun(o: {
+  hash: string;
+  fuel: number;
+  memory: number;
+  artifact: Uint8Array;
+  input: Uint8Array;
+  mode: number;
+}): Uint8Array {
+  const script = new Uint8Array(52 + o.artifact.length);
+  script[0] = 1;
+  for (let i = 0; i < 32; i++) script[4 + i] = Number.parseInt(o.hash.slice(i * 2, i * 2 + 2), 16);
+  const dv = new DataView(script.buffer);
+  dv.setBigUint64(36, BigInt(o.fuel), true);
+  dv.setBigUint64(44, BigInt(o.memory), true);
+  script.set(o.artifact, 52);
+  const f = new Uint8Array(7 + script.length + o.input.length);
+  f.set([0x52, 0x41, o.mode]);
+  new DataView(f.buffer).setUint32(3, script.length, true);
+  f.set(script, 7);
+  f.set(o.input, 7 + script.length);
+  return f;
+}
+
+test("encodeRun is byte-identical to the two-buffer encoding for an empty, a small and a 12 MiB input", () => {
+  for (const size of [0, 5, MAX_INPUT_BYTES]) {
+    const input = new Uint8Array(size).map((_, i) => (i * 31 + 7) & 0xff);
+    const artifact = Uint8Array.from({ length: 300 }, (_, i) => (i * 13) & 0xff);
+    for (const [http, mode] of [
+      [false, FRAME_RUN],
+      [true, FRAME_HTTP],
+    ] as const) {
+      const got = encodeRun({
+        hash: HASH,
+        fuel: 123456789,
+        memory: 1 << 24,
+        artifact,
+        input,
+        http,
+      });
+      const want = referenceRun({
+        hash: HASH,
+        fuel: 123456789,
+        memory: 1 << 24,
+        artifact,
+        input,
+        mode,
+      });
+      assert.ok(Buffer.from(got).equals(want), `size ${size} http ${http}`);
+    }
+  }
+});
+
+test("encodeValidate keeps its frame layout", () => {
+  const c = Uint8Array.of(1, 2, 3);
+  assert.equal(
+    hex(encodeValidate(c, 10)),
+    "52410" + FRAME_VALIDATE.toString(16) + "03000000010203",
+  );
+});

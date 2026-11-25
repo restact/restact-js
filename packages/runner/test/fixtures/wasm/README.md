@@ -28,6 +28,7 @@ input returns an empty payload.
 | 8    | Add one to a global counter and return it as four little-endian bytes. A fresh instance returns 1.               |
 | 9    | restactd's D12 growth: to 7 pages, `memory.size + 1` until refused, then +1. Returns `memory.size` (u32 LE).     |
 | 10   | #44's growth: to 127 pages, then a page at a time until refused. Return `memory.size` (u32 LE).                  |
+| 11   | The growth of 9, then return the rest of the input.                                                              |
 
 The probe's allocator traps with `unreachable` when a grow is refused, so a result larger than the memory cap allows is
 `memory-limit`.

@@ -330,9 +330,10 @@ A record may come from another host or from a write around the deploy. Every rul
   so `httpVerb: true` is one that declares no names, no media types and no redirects.
 - A record whose `lang` and `imports` disagree, an `application/wasm` record without an `imports` array or a script
   with one, is malformed, and so is a record whose `declarations` is null. `runVerb` answers `500` `internal` after
-  authority and after the two holds above, and runs nothing, as ADR 0015 treats a malformed `artifactHashes`. The holds
-  come first because H l.231-237 makes every invocation of a held verb `501`, whatever else the record is. This core
-  writes none of these.
+  authority and runs nothing, as ADR 0015 treats a malformed `artifactHashes`. Null `declarations` is checked first,
+  before the two holds, because the holds read the declarations; it is not observable, since a record with none has no
+  `httpVerb` to hold. The `lang` and `imports` check comes after the holds, because H l.231-237 makes every invocation
+  of a held verb `501`, whatever else the record is. This core writes none of these.
 - A stored top-level `world` member and a stored `capabilities.interfaces` are dropped, as on main: discovery and `meta`
   show the `interfaces` this host computes. A stored top-level `declarations.interfaces` is not handled on main and
   passes through like any other stored member; this record does not change that.

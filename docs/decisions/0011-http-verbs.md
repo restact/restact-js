@@ -338,7 +338,7 @@ H§http-entries, H§http-request, H§http-features.
   `{ ok: false, status, code, detail }` with the verb's status, the table's code and "the verb answered NNN".
 - A stored HTTP verb on a core that does not advertise the token, as in a store shared with another host, is `501`
   `unsupported-feature` naming `verb-http-handler` on every entry, at the `requires` step, and is left out of
-  discovery (H§http-features).
+  discovery (H§http-features). Amended by ADR 0025 (2026-11-25): the hold comes after authority and before the `requires` check, and a null-`declarations` `500` comes before it.
 - Lifecycle hooks, subscriptions, schedules and accessor dispatch are not served. Each gives an HTTP verb the
   synthetic view and the table's code for `400` or more when it arrives.
 - Amended 2026-11-19 for #107: the MCP facet now serves an HTTP verb through `invoke_verb`, with the result form of

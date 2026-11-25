@@ -87,8 +87,8 @@ What is not there yet:
 - Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
   is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
   see [ADR 0010](docs/decisions/0010-composition.md).
-- The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132). In process, a verb reads objects only
-  from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`),
+- The object imports `query`, `getBytes`, `getBytesAt`, `setSubject` and `setSubjectAt` are not supplied (#132). In process, a verb reads objects only
+  from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`, `remove`, `removeAt`),
   `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
   the full tier: a writable store with `children` and, in process, a `sync` VerbStore. Without it a verb has the read
   tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and

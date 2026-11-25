@@ -186,9 +186,11 @@ A component is judged by its record's `imports`:
   outside `path`, `get` and `get-at` is `403` `disallowed-import` naming each such function once, in the interface's
   order. Nothing is stored on a refusal.
 - At run, for `object` it gets what a script gets, so a stored component on a read-tier host has the read tier whatever
-  tier the host that wrote it had. For `compose`, in process, it gets the compose stub, which never runs a child: `403`
+  tier the host that wrote it had. For `compose`, in process, it gets the compose stub, which never runs a child (unless the ceiling denies compose, where its binding is `none` and the stand-in answers `501`): `403`
   `forbidden` where compose is withheld, `403` `not-declared` for a target that is not a declared edge, and `501` for a
-  declared one. A component whose record does not import `http` is given no `request`, where a script's `request` traps.
+  declared one. A component is given `request` and `response` only in an HTTP verb's frame on a core with `httpVerbs`, each only if its
+  record imports it; any other call is the driver's `unsupported-feature`. A script that is not an HTTP verb traps there
+  instead.
 - Its `interfaces` are its imports, less compose where it is not granted and less either kind that its record withholds
   or, for object, the host does not grant. A component that imports compose in process lists no compose.
 
@@ -196,8 +198,9 @@ A stored record can come from another host, so every rule fails closed. A `grant
 compose and object. An own `compose` member withholds compose and an own `object` member withholds object, whatever its
 value; the other kind is not affected. A stored `httpVerb` with a `verify` member is `501` naming
 `webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs` is `501` too.
-Both `501` holds come after the authority check and before the `500`. A record whose `lang` and `imports` disagree, or
-whose `declarations` is null, is `500` `internal` for a caller with authority.
+A record whose `declarations` is null is `500` `internal` for a caller with authority, before the two `501` holds; one
+whose `lang` and `imports` disagree is `500` after them. Discovery of a null-`declarations` record throws
+([#293](https://github.com/stackumi/restact-js/issues/293)), so the `500` is an invocation's.
 
 The design and the rows of the parity table are in [ADR 0025](../../docs/decisions/0025-effective-grants.md).
 
@@ -573,8 +576,8 @@ list a pin by redeploying while read-only replicas run on another one.
 
 ### The object import
 
-A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `setSubject`,
-`setSubjectAt`, `remove` and `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so
+A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
+`removeAt`. Every call is decided for the caller's principal by the data plane's policy, so
 a verb never exceeds what
 the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame
 buffer that `get` reads back and that commits as one conditional write, decided again, when the verb returns
@@ -600,9 +603,8 @@ writes to other paths share a budget of `maxObjectBytes` (names and values, a re
 entry a fixed 32 bytes more) over at most 64 paths, and the bound path's held removals have a budget of their own; a
 call past a limit is a catchable `object-too-large`. The commit stops at the frame's deadline with `504`. In an HTTP
 verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no
-store call. Under the full tier, `query`, `getBytes` and `getBytesAt` are not supplied (`501`); the read tier answers
-them
-as the ceiling section's table says. A component that imports them is refused at upload as `disallowed-import` (H15 on
+store call. Under the full tier, `query`, `getBytes`, `getBytesAt`, `setSubject` and `setSubjectAt` are not supplied (`501`, the
+runner's); the read tier forbids the two setters and answers the rest as the ceiling section's table says. A component that imports them is refused at upload as `disallowed-import` (H15 on
 the full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
@@ -686,8 +688,8 @@ two, count once, so use a key no other caller can guess. A retry gets a fresh re
 the core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming
 `calls`, `requires=composition` is `501` naming `requires`, and a compose call from a script is the runner's `501`
 `unsupported-feature`, for a declared edge too. A component's compose call in process is the compose stub's: `403`
-`forbidden` or `not-declared`, else `501` `unsupported-feature`. `grants: { compose: "deny" }` gives the pool the same
-answers. The store makes no difference either way: on the pool a verb composes over a synchronous or an async store, and
+`forbidden` or `not-declared`, else `501` `unsupported-feature`, unless the ceiling denies compose, where the binding is
+`none` and the stand-in answers `501`. For a script, `grants: { compose: "deny" }` gives the pool the same answers. The store makes no difference either way: on the pool a verb composes over a synchronous or an async store, and
 in process it composes over neither until
 JSPI (#15) and the preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold.
 

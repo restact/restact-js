@@ -83,7 +83,7 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
   propagates, and the core answers it `503`.
 - Back up with `pg_dump`. The tables are `<prefix>meta`, `<prefix>objects`, `<prefix>verbs`, `<prefix>artifacts` and
   `<prefix>artifact_chunks`.
-- Tested with `pg` on Postgres 17.
+- Tested with `pg` 8.23 and postgres.js 4.1 on Postgres 17.
 
 ## Cloudflare D1
 

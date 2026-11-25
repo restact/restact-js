@@ -1,5 +1,5 @@
-// Choice 5 of ADR 0022 (#240): a slow request body answers 408, not 504. Drop this file whole if Nathan rules
-// otherwise; nothing depends on it.
+// Choice 5 (#240, the request deadline record): a slow request body answers 408, not 504. It lives in its own file so
+// a different ruling can drop it whole; nothing depends on it.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BASE, listen, rig, stalled } from "./harness.ts";

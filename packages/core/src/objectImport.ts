@@ -599,8 +599,7 @@ export function objectImport(
     // A name is listed when the definition an invocation here would run is listed to the caller.
     const verbs = (): MaybePromise<string[]> =>
       after(
-        // No signal: the name is skipped, and a store that logs its arguments must see the one-argument call.
-        guard(() => ctx.dl.gate(() => ctx.verbs.candidates(at))),
+        guard(() => ctx.dl.gate((o) => ctx.verbs.candidates(at, undefined, o))),
         (answer: unknown) => {
           if (answer === FAIL) throw lost();
           // Any throw below is the lost-store answer, so no host error text reaches the verb. A malformed entry may

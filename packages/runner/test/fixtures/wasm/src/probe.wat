@@ -115,6 +115,17 @@
         (local.set $t (call $alloc (i32.const 4)))
         (i32.store (local.get $t) (memory.size))
         (return (call $ok (local.get $r) (local.get $t) (i32.const 4)))))
+    ;; 11 restactd's D12 growth as in 9, then echo the rest of the input, so one call holds both the growth and the output
+    (if (i32.eq (local.get $m) (i32.const 11))
+      (then
+        (drop (memory.grow (i32.sub (i32.const 7) (memory.size))))
+        (block $d (loop $ld
+          (br_if $d (i32.eq (memory.grow (i32.add (memory.size) (i32.const 1))) (i32.const -1)))
+          (br $ld)))
+        (block $e (loop $le
+          (br_if $e (i32.eq (memory.grow (i32.const 1)) (i32.const -1)))
+          (br $le)))
+        (return (call $ok (local.get $r) (i32.add (local.get $p) (i32.const 1)) (i32.sub (local.get $n) (i32.const 1))))))
     ;; any other byte echoes the rest
     (call $ok (local.get $r) (i32.add (local.get $p) (i32.const 1)) (i32.sub (local.get $n) (i32.const 1))))
 )

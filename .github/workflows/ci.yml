@@ -33,9 +33,10 @@ jobs:
     # Moving to arc-light: see docs/decisions/0001-toolchain.md (CI runners).
     runs-on: ubuntu-latest
     # Stops a hang once the job runs; a queued job is not covered. The job runs the suite twice (coverage on Node 22,
-    # plain on Node 24). The 25 successful runs on main from 2026-11-21 to 2026-11-25 took 10.2 to 16.6
-    # minutes, median 13.2; the coverage step took 4.7 to 8.3 and the plain step 4.2 to 6.9.
-    timeout-minutes: 20
+    # plain on Node 24). The 25 successful runs on main from 2026-11-21 to 2026-11-25 took 10.2 to 16.6 minutes,
+    # median 13.2 (coverage step 4.7 to 8.3, plain step 4.2 to 6.9), and a pull request run on a slow runner took
+    # 17.9. The limit leaves about 7 minutes above that slowest run, so a slow runner does not fail the job.
+    timeout-minutes: 25
     # The Postgres tests of @restact/store-sql run against this server (ADR 0016). The password is a throwaway for this
     # service, which only this job's steps can reach.
     services:

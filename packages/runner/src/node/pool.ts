@@ -13,10 +13,10 @@ import {
   type Imports,
   isRefusal,
   isU8,
-  notSignal,
   type Outcome,
   type Runner,
 } from "../runner.ts";
+import { isAborted, onAbort as listenAbort, notSignal } from "../signal.ts";
 import type { LogEntry } from "../stubs.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
 import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
@@ -390,7 +390,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   ): Promise<Outcome<T>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
     // #240: an aborted request never takes a queue slot or a worker.
-    if (signal?.aborted) return Promise.resolve(aborted());
+    if (isAborted(signal)) return Promise.resolve(aborted());
     // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
     const n = input?.byteLength; // read once
     if (n !== undefined && n > MAX_INPUT_BYTES)
@@ -426,7 +426,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           if (job.done) return;
           job.done = true;
           clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
+          unlisten();
           // A result handled after the deadline is a timeout, not a late success.
           resolve(
             performance.now() > job.deadlineAt
@@ -447,9 +447,9 @@ export function createPool(opts: PoolOptions = {}): Pool {
           pump();
         }
       };
+      // The listener goes first and cannot throw, so no timer is armed before a step that can still fail (#240).
+      const unlisten = listenAbort(signal, () => expire(aborted()));
       const timer = setTimeout(() => expire(), Math.min(ms, MAX_TIMER_MS));
-      const onAbort = () => expire(aborted());
-      signal?.addEventListener("abort", onAbort, { once: true });
       // The wasm build loads under the same timer, so a slow source cannot outlast the deadline.
       Promise.all([load(), wasm?.build.get()]).then(
         ([mods, wasmMods]) => {
@@ -486,6 +486,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       if (closed) return gone();
       const signal = o.signal; // read once
       if (notSignal(signal)) return failed("host-error", "signal must be an AbortSignal");
+      if (isAborted(signal)) return aborted(); // before any work, as in process (#240)
       // The cap comes first: nothing over it is fetched or compiled (H12).
       try {
         checkValidate(component, wasmVerbs.maxComponentBytes);
@@ -524,6 +525,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         } = o;
         const bad = checkCallOptions(input, ms, onLog, signal);
         if (bad) return bad;
+        if (isAborted(signal)) return aborted(); // before any work, as in process (#240)
         if (!isU8(artifact)) return failed("host-error", "the artifact must be a Uint8Array");
         // The header is checked before anything loads: a refused one fetches no module (H11).
         try {
@@ -560,8 +562,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
     validate: async (source, o) => {
       const signal = o?.signal; // read once
       if (notSignal(signal)) return failed("host-error", "signal must be an AbortSignal");
-      const r = await submit("validate", source, undefined, undefined, VALIDATE_MS, { signal });
-      return r.ok ? { ok: true, value: undefined } : r;
+      try {
+        const r = await submit("validate", source, undefined, undefined, VALIDATE_MS, { signal });
+        return r.ok ? { ok: true, value: undefined } : r;
+      } catch {
+        return failed("host-error", "the host failed during the call");
+      }
     },
     invoke: async (source, input, o) => {
       try {

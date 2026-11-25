@@ -20,6 +20,7 @@ import {
   RunnerIntegrityError,
   type RunnerSource,
 } from "./load.ts";
+import { isAborted, notSignal } from "./signal.ts";
 import type { LogEntry } from "./stubs.ts";
 import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
 import { checkMemoryOption } from "./wasmFrame.ts";
@@ -168,10 +169,6 @@ export const checkCallOptions = (
 export const ABORTED = { code: "timeout", message: "deadline exceeded" } as const;
 export const aborted = () => failed(ABORTED.code, ABORTED.message);
 
-// The tag check works across realms; an object that only looks like a signal is refused.
-export const notSignal = (s: unknown) =>
-  s !== undefined && Object.prototype.toString.call(s) !== "[object AbortSignal]";
-
 // A Uint8Array from another realm fails `instanceof`, so match the tag.
 export const isU8 = (x: unknown): x is Uint8Array =>
   ArrayBuffer.isView(x) && Object.prototype.toString.call(x) === "[object Uint8Array]";
@@ -190,7 +187,9 @@ class Call {
   handed = new Set<string>(); // each (code, message) pair handed to the guest this call
   private imports: Record<string, Record<string, unknown> | undefined>;
   private deadlineAt: number;
-  signal?: AbortSignal; // #240: an abort ends the call where the deadline would
+  // #240: in process the run is synchronous and its imports return at once, so a timer abort cannot land mid-run;
+  // `deadlineMs` ends a running call. This catches an abort raised during the run itself (an import that aborts).
+  signal?: AbortSignal;
   private attested: ReadonlySet<string>; // codes the runner build mints itself; a verb's forgery of one is not
   constructor(
     imports: Record<string, Record<string, unknown> | undefined>,
@@ -203,7 +202,7 @@ class Call {
   }
 
   check() {
-    if (this.signal?.aborted) this.fail(ABORTED.code, ABORTED.message);
+    if (isAborted(this.signal)) this.fail(ABORTED.code, ABORTED.message);
     if (performance.now() > this.deadlineAt) this.fail("timeout", "deadline exceeded");
   }
 
@@ -462,7 +461,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     signal?: AbortSignal,
   ): Promise<Outcome<Uint8Array>> => {
     if (closed) return failed("unavailable", "the runner is closed");
-    if (signal?.aborted) return aborted();
+    if (isAborted(signal)) return aborted();
     const framed = tryFrame(frame);
     if (!("bytes" in framed)) return framed;
     let spareInst: Spare;
@@ -474,6 +473,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       return failed(f.code, f.message);
     }
     if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
+    if (isAborted(signal)) return aborted(); // the cold load can outlast the deadline (#240)
     return runOn(spareInst, framed.bytes, imports, deadlineAt, sink, undefined, signal);
   };
 
@@ -544,7 +544,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
         const p = prepare(source, input, o);
         if (!("frame" in p)) return p;
         if (closed) return failed("unavailable", "the runner is closed");
-        if (p.signal?.aborted) return aborted();
+        if (isAborted(p.signal)) return aborted();
         if (!loaded) {
           if (permanent) {
             const f = loadFailure(permanent);

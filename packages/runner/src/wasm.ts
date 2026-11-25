@@ -19,11 +19,11 @@ import {
   checkCallOptions,
   frameFailure,
   isU8,
-  notSignal,
   type Outcome,
   type RunnerError,
   type Spare,
 } from "./runner.ts";
+import { isAborted, notSignal } from "./signal.ts";
 import { createWasiStubs } from "./stubs.ts";
 import {
   decodeEnvelope,
@@ -189,7 +189,7 @@ export function createWasmVerbs(
         const bad = checkCallOptions(input, deadlineMs, sink, signal);
         if (bad) return bad;
         // Before the frame is built and the runtime loaded: the caller's deadline is already spent.
-        if (signal?.aborted) return aborted();
+        if (isAborted(signal)) return aborted();
         if (!isU8(artifact)) return fail("host-error", "the artifact must be a Uint8Array");
         const deadlineAt = performance.now() + deadlineMs;
         // The header is checked before anything loads: a refused one fetches no module (H11).
@@ -224,7 +224,7 @@ export function createWasmVerbs(
         }
         if (isClosed()) return closed(); // a load finishing after close() is dropped
         // An abort during the load, or a spent deadline, refuses before the verb's instance exists.
-        if (signal?.aborted) return aborted();
+        if (isAborted(signal)) return aborted();
         if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
         // A fresh runner instance per RUN, never shared across callers (H4).
         const { slot, ...wired } = host.wire();
@@ -263,7 +263,7 @@ export function createWasmVerbs(
       if (isClosed()) return closed();
       const signal = o.signal; // read once
       if (notSignal(signal)) return fail("host-error", "signal must be an AbortSignal");
-      if (signal?.aborted) return aborted();
+      if (isAborted(signal)) return aborted();
       // The cap comes first: nothing over it is fetched or compiled (H12).
       let frame: Uint8Array;
       try {
@@ -283,7 +283,7 @@ export function createWasmVerbs(
       }
       if (isClosed()) return closed(); // a load finishing after close() is dropped
       // A compile cannot be interrupted in process, so the signal is checked at each gap before it starts (#240).
-      if (signal?.aborted) return aborted();
+      if (isAborted(signal)) return aborted();
       // A fresh compiler instance per VALIDATE, never shared across callers (H4).
       const stubs = createWasiStubs({ capture: true });
       hook?.(stubs);
@@ -294,7 +294,7 @@ export function createWasmVerbs(
           return m;
         }, stubs as never); // jco's ImportObject keys carry @version suffixes it does not read
         if (isClosed()) return closed();
-        if (signal?.aborted) return aborted();
+        if (isAborted(signal)) return aborted();
         const env = decodeEnvelope(root.invoke(frame));
         return {
           ok: true,

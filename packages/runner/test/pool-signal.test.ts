@@ -47,6 +47,11 @@ const settled = async <T>(p: Promise<T>): Promise<T> => {
   assert.notEqual(r, PENDING, "the call is still waiting after its signal aborted");
   return r as T;
 };
+// A parked job reaches its import within its own deadline. A job that ends first never resolves `running`, and a
+// warm worker keeps the process alive, so a missing start fails here instead of hanging the file.
+const reach = async (running: Promise<void>) => {
+  assert.notEqual(await within(running, D), PENDING, "the job never reached its import");
+};
 
 // A verb that is running on its worker and stays there until `release`: it calls an async import that waits.
 function parked() {
@@ -98,7 +103,7 @@ test("pool signal: an already-aborted signal is timeout, the verb never runs, ev
     // With the one worker busy and no queue, a refusal by capacity would be `unavailable`; the abort comes first.
     const hold = parked();
     const busy = p.invoke(PARK, bytes(""), { deadlineMs: D, imports: hold.imports });
-    await hold.running;
+    await reach(hold.running);
     const e2 = fail(
       await p.invoke(PARK, bytes(""), { deadlineMs: D, signal: aborted, imports: spy }),
     );
@@ -113,7 +118,7 @@ test("pool signal: aborting a queued job removes it from the queue at once and l
   await withPool({ size: 1, maxWorkers: 1, maxQueue: 1 }, async (p) => {
     const hold = parked();
     const a = p.invoke(PARK, bytes(""), { deadlineMs: D, imports: hold.imports });
-    await hold.running;
+    await reach(hold.running);
     const ctl = new AbortController();
     const b = p.invoke(verb("return 'b'"), bytes(""), { deadlineMs: D, signal: ctl.signal });
     await new Promise((r) => setImmediate(r)); // b has reached the queue
@@ -136,7 +141,7 @@ test("pool signal: aborting a running job ends its worker, and the next job runs
       signal: ctl.signal,
       imports: hold.imports,
     });
-    await hold.running;
+    await reach(hold.running);
     ctl.abort(new DOMException("deadline", "TimeoutError"));
     assert.equal(fail(await settled(a)).code, "timeout");
     assert.equal(
@@ -174,7 +179,7 @@ test("pool signal: a wasm run honours the signal: aborted already, and aborted w
       signal: ctl.signal,
       imports: hold.imports,
     });
-    await hold.running;
+    await reach(hold.running);
     ctl.abort(new DOMException("deadline", "TimeoutError"));
     const o = await settled(loop);
     assert.ok(!o.ok);
@@ -190,7 +195,7 @@ test("pool signal: a queued compile and a queued validate leave the queue on abo
     assert.ok((await p.wasmVerbs.compile(fixture("probe"), { recompile: false })).ok);
     const hold = parked();
     const a = p.invoke(PARK, bytes(""), { deadlineMs: D, imports: hold.imports });
-    await hold.running;
+    await reach(hold.running);
     const c1 = new AbortController();
     const compile = p.wasmVerbs.compile(fixture("probe"), { recompile: false, signal: c1.signal });
     const c2 = new AbortController();
@@ -227,7 +232,7 @@ test("pool signal: the abort listener is on the signal while the job lives and g
       signal: done.signal,
       imports: hold.imports,
     });
-    await hold.running;
+    await reach(hold.running);
     assert.equal(abortListeners(done.signal), 1, "listening while the job runs");
     hold.release();
     ok(await a);
@@ -236,12 +241,13 @@ test("pool signal: the abort listener is on the signal while the job lives and g
     const h2 = parked();
     const ab = new AbortController();
     const b = p.invoke(PARK, bytes(""), { deadlineMs: D, signal: ab.signal, imports: h2.imports });
-    await h2.running;
+    await reach(h2.running);
     assert.equal(abortListeners(ab.signal), 1);
     ab.abort(new DOMException("deadline", "TimeoutError"));
     await settled(b);
     assert.equal(abortListeners(ab.signal), 0);
-    // Ended by its own timer: the signal outlives the job.
+    // Ended by its own timer: the signal outlives the job. The listener is on before the call returns, and the
+    // 300 ms timer may fire before a fresh worker reaches the import, so the test does not wait for it to run.
     const h3 = parked();
     const late = new AbortController();
     const c = p.invoke(PARK, bytes(""), {
@@ -249,7 +255,6 @@ test("pool signal: the abort listener is on the signal while the job lives and g
       signal: late.signal,
       imports: h3.imports,
     });
-    await h3.running;
     assert.equal(abortListeners(late.signal), 1);
     assert.equal(fail(await c).code, "timeout");
     assert.equal(abortListeners(late.signal), 0);

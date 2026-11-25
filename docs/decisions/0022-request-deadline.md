@@ -60,8 +60,9 @@ At `fetch` entry, before the Host check, the core fixes the instant `at = perfor
 makes one `AbortController` for the request. A timer aborts it at `at` with a `TimeoutError`, and is cleared when
 `fetch` returns. The instant and the signal travel on the request's copy of the core's context.
 
-The clock decides: every check below asks whether `performance.now() >= at`. The timer can fire late under load but
-never early, so the signal tells stores and drivers to stop and is never what admits or refuses a step. On workerd the
+The clock decides: every check below asks whether `performance.now() >= at`. A timer can fire late under load, and
+Node's loop clock is whole milliseconds, so one can fire up to a millisecond before `performance.now()` reaches `at`; an
+abort therefore counts as past `at`, which is what `expired()` implements. The signal tells stores and drivers to stop and is never what admits or refuses a step. On workerd the
 clock does not move during synchronous code, so a check can pass late by the length of a synchronous step; the same
 holds for every deadline the core keeps.
 
@@ -202,13 +203,14 @@ methods (choice 9) and the `signal` in the driver options (choice 10). Work buil
 
 - One deadline per request, fixed at `fetch` entry (and at `invoke` entry, choice 3): an instant `at` on the
   `performance.now()` clock that never moves, the time left, whether it has passed, and one `AbortSignal` that aborts
-  once, at or after `at`, with a `TimeoutError` reason.
+  once, at `at` (a timer may run up to a millisecond early, so the abort counts as past `at`), with a `TimeoutError` reason.
 - The gate of section 4. A new wait, such as an admission queue, goes through it as it is: the deadline coming first
   answers `504`, and the wait's own limit answers `429` or `503`.
 - Every `deadlineMs` handed to a runner or driver is at most the time left, and the same signal goes with it.
 - No store write starts at or past `at`. A shared build's bookkeeping writes are the one exception (choice 7).
-- A request past `at` answers `504` `timeout` (`408` while reading the body, choice 5), and no later step changes that
-  answer.
+- A request that reaches a store call, a write or a commit at or past `at` answers `504` `timeout` (`408` while reading
+  the body, choice 5), and no later step changes that answer. A verb that completes after `at` with nothing to commit
+  answers as it finished: a true answer that wrote nothing.
 
 An executor (#262) receives the deadline as a runner does, as `deadlineMs` and `signal`, and needs nothing more from
 this record. An admission limit (#248) waits on the signal and needs no clock of its own.

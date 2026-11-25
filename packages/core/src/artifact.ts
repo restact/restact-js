@@ -1,3 +1,4 @@
+import { requestTimeout } from "./deadline.ts";
 import { sha256Hex } from "./json.ts";
 import { unavailable } from "./objects.ts";
 import { problem } from "./problem.ts";
@@ -6,6 +7,8 @@ import { MAX_WALL_MS, replaced } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 export type WasmCtx = VerbsCtx & { wasm: NonNullable<VerbsCtx["wasm"]> };
+// What a shared build keeps: no request's deadline, so its writes cannot be cut off by whoever led it (#240).
+type FlightCtx = Omit<WasmCtx, "dl">;
 
 // ADR 0015 section 6: a record keeps the hashes of this many pins, the newest last.
 export const MAX_PINS = 4;
@@ -73,23 +76,24 @@ export async function artifactOf(
   // Measured again, since the store read counts against the caller's time.
   const wait = left();
   if (wait <= 0) return unavailable(ctx.dl);
+  const { dl: _dl, ...held } = ctx;
   let flight = builds.get(key);
   let led: Promise<Build> | undefined;
   // No caller joins a flight older than the bound, so one that never ends strands nobody.
   if (!flight || performance.now() - flight.at >= MAX_WALL_MS) {
-    const own: Flight = { out: build(ctx, rec), at: performance.now() };
+    const own: Flight = { out: build(held, rec), at: performance.now() };
     flight = own;
     builds.set(key, own);
     // The leader's writes hold only the leader: a waiter needs the build alone, so a hung or cancelled put strands
     // nobody. They run even if the leader stops waiting, so a build no caller outlasts still counts.
-    led = own.out.then((b) => store(ctx, rec, key, listed, b));
+    led = own.out.then((b) => store(held, rec, key, listed, b));
     led.then(() => forget(builds, key, own));
   }
   // A caller's own record write counts against its wait, as the leader's does.
   const mine =
     led ??
     flight.out.then(async (b) => {
-      if (listed === undefined && typeof b !== "string") await enlist(ctx, rec, b.sha);
+      if (listed === undefined && typeof b !== "string") await enlist(held, rec, b.sha);
       return b;
     });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -101,7 +105,11 @@ export async function artifactOf(
   ]).finally(() => clearTimeout(timer));
   if (out === "expired") {
     if (wait >= MAX_WALL_MS) forget(builds, key, flight);
-    return unavailable(ctx.dl);
+    // A wait the request's own deadline bounded is the deadline's 504 even if its timer fired a millisecond before the
+    // clock reads `at`; one the 30 s bound ended with time left is a 503.
+    return wait < MAX_WALL_MS && until !== undefined && until >= ctx.dl.at
+      ? requestTimeout()
+      : unavailable(ctx.dl);
   }
   if (out === "unavailable") return unavailable(ctx.dl);
   if (out === "internal") return problem(500, "internal");
@@ -111,7 +119,7 @@ export async function artifactOf(
 }
 
 // Any failed write, a lost race included, is ignored and not retried.
-async function enlist(ctx: WasmCtx, rec: VerbRecord, sha256: string): Promise<void> {
+async function enlist(ctx: FlightCtx, rec: VerbRecord, sha256: string): Promise<void> {
   const next: ArtifactHash[] = [
     ...(rec.artifactHashes ?? []),
     { pin: ctx.wasm.driver.pin, sha256 },
@@ -123,7 +131,7 @@ async function enlist(ctx: WasmCtx, rec: VerbRecord, sha256: string): Promise<vo
 
 // The artifact is a cache of the build, so a failed put still runs; one the leader's record refuses is not stored.
 async function store(
-  ctx: WasmCtx,
+  ctx: FlightCtx,
   rec: VerbRecord,
   key: string,
   listed: string | undefined,
@@ -144,7 +152,7 @@ function forget(builds: Map<string, Flight>, key: string, flight: Flight) {
 
 // The compile gets no deadline: it runs under the driver's own limit, so a caller with little time left cannot fail a
 // build others wait on. The flight is the compile alone; the leader's writes follow it in store().
-async function build(ctx: WasmCtx, rec: VerbRecord): Promise<Build> {
+async function build(ctx: FlightCtx, rec: VerbRecord): Promise<Build> {
   try {
     const out = await ctx.wasm.driver.compile(rec.code, { recompile: true });
     if (!out.ok) {

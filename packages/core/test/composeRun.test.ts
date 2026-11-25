@@ -15,6 +15,7 @@ import {
   put,
   verbProblem,
 } from "./compose.helpers.ts";
+import { clock } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { MAX_INPUT, putRaw, text, who } from "./invoke.helpers.ts";
@@ -297,6 +298,14 @@ describe("a child's forged code reaches the parent settled, never as itself (#19
 
 describe("tree limits (section 3)", () => {
   it("a chain of 8 frames runs and a chain of 9 is 508 composition-cycle (l.1217-1218, OPT/COMP-05)", async () => {
+    const a = composeRig();
+    await ok200(await post(a, await chain(a, 8)), "leaf");
+    const b = composeRig();
+    await verbProblem(await post(b, await chain(b, 9)), 508, "composition-cycle");
+  });
+
+  it("the depth limit does not depend on time: with the clock frozen a chain of 8 runs and a chain of 9 is 508", async (t) => {
+    clock(t);
     const a = composeRig();
     await ok200(await post(a, await chain(a, 8)), "leaf");
     const b = composeRig();

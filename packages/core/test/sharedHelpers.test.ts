@@ -102,7 +102,7 @@ describe("listedTo", () => {
   });
 });
 
-// The predicate lives in grants.ts (ADR 0025 section 3); frame.ts's objectWithheld was only a wrapper for it.
+// The predicate lives in grants.ts (ADR 0025 section 3).
 const objectWithheld = (r: Parameters<typeof withheld>[0]) => withheld(r, "object");
 describe("objectWithheld", () => {
   const rec = (grants: unknown) => ({ declarations: grants === undefined ? {} : { grants } });

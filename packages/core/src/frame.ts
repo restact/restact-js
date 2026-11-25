@@ -2,7 +2,7 @@
 // entry, and the answer built from an HTTP verb's outcome. Every value here comes from a verb or a caller, so each
 // refusal names a rule or a field name and never repeats a value.
 
-import { type EffectiveGrants, isHttpVerb, verifyGated, withheld } from "./grants.ts";
+import { type EffectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
 import {
   type Checked,
   checkContentType,
@@ -29,8 +29,6 @@ export type HttpOutcome = {
   fields: [string, string][];
   contentType: string | undefined;
 };
-
-export const objectWithheld = (rec: Pick<VerbRecord, "declarations">) => withheld(rec, "object");
 
 // Discovery's predicate: a verb is listed to its owner and to whoever may read or execute it. Not listed: an HTTP verb
 // without verb-http-handler (H§http-features) and a verify-gated one, since webhook-verification is never advertised

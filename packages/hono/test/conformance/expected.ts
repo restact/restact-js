@@ -8,8 +8,8 @@ export const EXPECTED: Expected[] = [
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
   // The probe deploys mem_mb=16; the core refuses a limit below 24 with 501 (ADR 0009) although the pinned runner
-  // takes a per-call heap cap (heapBytes). Whether the core honours a lower mem_mb is an open question on #17.
-  { id: "CORE/LIM-05", outcome: "WARN", issue: "#17" },
+  // takes a per-call heap cap (heapBytes). #288 lowers the core's floor to use it.
+  { id: "CORE/LIM-05", outcome: "WARN", issue: "#288" },
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the

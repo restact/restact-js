@@ -305,7 +305,7 @@ entry below is FAIL unless it says WARN.
   conformance harness does not set it.
 - WARN, a `SHOULD`: `CORE/LIM-05`, since the probe deploys `mem_mb=16` and the core refuses `mem_mb` below 24 with
   `501` (ADR 0009 N1). restactd#1428 (the per-call heap cap) is in the runner pin and the runner package takes it as
-  `heapBytes`, so the core can honour a lower `mem_mb`; whether it lowers its floor is the open question on #17.
+  `heapBytes`, so the core can honour a lower `mem_mb`; the core lowers its floor in #288.
 - Second pass: none.
 
 The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-01`, `OPT/VERB-DESCRIPTION`,
@@ -412,7 +412,8 @@ Revisit when, besides the list above:
 - stackumi/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
   job to the nightly asset on 2026-11-12.
 - The harness parses `--format json`, which the pinned binary prints, instead of the table.
-- The core decides the `mem_mb` floor and the harness a `maxTicks` (#17): `CORE/LIM-05` and `CORE/LIM-02` then leave the WARN list.
+- #288 lowers the core's `mem_mb` floor: `CORE/LIM-05` then leaves the WARN list. The harness sets a `maxTicks` (#17):
+  `CORE/LIM-02` then leaves it.
 - The pinned nightly is deleted 90 days after its release: bump it before then.
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not

@@ -14,8 +14,8 @@ Two things are not decided yet: what a version bump means while the API is `0.x`
 - `@restact/core` is the core profile as a function from a Fetch `Request` to a `Response`, with the MCP facet.
 - `@restact/hono` and `@restact/express` mount a core in a Hono or Express app.
 - `@restact/store-sql` keeps objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1.
-- `@restact/runner` takes a `maxTicks` option on `createRunner` and `createPool` that lowers the runner's tick cap, so a runaway script ends `cpu-budget` sooner than the default 4,000,000 ticks (restactd#899). It is an integer of at least 1, else the constructor throws a `RangeError`; that rule is provisional ([#17](https://github.com/stackumi/restact-js/issues/17)).
-- `@restact/runner` takes a `heapBytes` call option that lowers one call's heap below 24 MiB through the frame's heap-cap flag (restactd ADR-0171); a script that outgrows it ends `memory-limit`. An integer of at least 1 MiB, else the call is `host-error`. The name is provisional ([#17](https://github.com/stackumi/restact-js/issues/17)).
+- `@restact/runner` takes a `maxTicks` option on `createRunner` and `createPool` that lowers the runner's tick cap, so a runaway script ends `cpu-budget` sooner than the default 4,000,000 ticks (restactd#899). It is an integer of at least 1, else the constructor throws a `RangeError` ([#17](https://github.com/stackumi/restact-js/issues/17)).
+- `@restact/runner` takes a `heapBytes` call option that lowers one call's heap below 24 MiB through the frame's heap-cap flag (restactd ADR-0171); a script that outgrows it ends `memory-limit`. An integer of at least 1 MiB, else the call is `host-error` ([#17](https://github.com/stackumi/restact-js/issues/17)).
 
 ### Changed
 

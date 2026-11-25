@@ -305,12 +305,12 @@ Node runs the full suite; Deno, Bun and workerd run a smoke.
 
 Rulings (Nathan, 2026-11-11):
 
-- N1: `mem_mb` below 24 is refused `501` naming the parameter, as above; restactd is asked for a per-call heap cap
-  in the run frame (stackumi/restactd#1428), after which the core honours lower values. In the conformance suite only
+- N1: `mem_mb` below 24 is refused `501` naming the parameter, as above; restactd is asked for a per-call heap cap in
+  the run frame (stackumi/restactd#1428), after which the core honours lower values. In the conformance suite only
   CORE/LIM-05, a SHOULD check from nightly-20261120 on, sets `mem_mb` (16); it is an expected WARN: the core refuses
-  `mem_mb` below 24 with `501`, and the deploy is refused until restactd#1428 (the per-call heap cap) is in the runner pin and
-  the core honours lower values (#17 tracks the re-pin; ADR 0008). restactd#1239 only turns the later heap exhaustion
-  into a `507`.
+  `mem_mb` below 24 with `501`, the runner pin carries restactd#1428's per-call heap cap (#17), and the deploy is
+  refused until the core honours lower values (#288; ADR 0008). restactd#1239 only turns the later heap exhaustion into
+  a `507`.
 - N2: a function's input sent as `GET` content is refused `400` naming `?input=`, the form l.689-691 requires
   (content is a MAY, l.691). restactd is asked to move `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and
   `CORE/RES-05` to `?input=` (stackumi/restactd#1429, closed 2026-11-12). All four pass at the pin

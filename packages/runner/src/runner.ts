@@ -54,7 +54,7 @@ export type CallOptions = {
   onLog?: (e: LogEntry) => void;
   http?: boolean;
   // Lowers this call's QuickJS heap below the runner's 24 MiB (restactd ADR-0171): an integer of at least 1 MiB, else
-  // the call is host-error. Omitted, or at or above 24 MiB, the call gets the 24 MiB heap. Provisional name.
+  // the call is host-error. Omitted, or at or above 24 MiB, the call gets the 24 MiB heap.
   heapBytes?: number;
 };
 

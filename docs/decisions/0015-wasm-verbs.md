@@ -8,6 +8,8 @@ belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2
 Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin. Amended
 2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only.
 
+Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).
+
 ## Context
 
 The draft requires a server to produce and execute the WebAssembly representation of a verb (§languages), and
@@ -324,6 +326,11 @@ component (H10).
   (`unavailable`). One that waited 30 s also removes the flight from the map if it is still the one it waited on, and
   no caller joins a flight 30 s old or older. A composed child whose tree deadline has passed before the artifact
   step, or after the build, answers `504` (`timeout`).
+  Amended by ADR 0022 (2026-11-25): a root's `until` is the request deadline, so its build wait is the smaller of 30 s
+  and the time the request has left, and it runs under the smaller of its wall limit and what is left after the
+  build. A wait the request deadline ended answers `504`; one the 30 s bound ended with time left stays `503`. A
+  flight belongs to no request: the compile and the flight's bookkeeping writes get no signal, so the request that
+  started a build cannot cut them off.
 - On a read-only VerbStore an unlisted pin answers `500` (`internal`), with a detail that the verb was compiled for
   another runner, and nothing is compiled. A listed pin runs and, on a miss, builds with no record write.
 - A recompile that the pin's compiler refuses is `500` (`internal`) on every call from that pin until the verb is

@@ -4,6 +4,8 @@ Status: Accepted, 2026-11-12, for #32 (task T5). Rulings N3 and N4: Nathan, 2026
 `capabilities.interfaces` in place of `grants` (#52, section 7), and 2026-11-15 for the order of splitting and
 decoding `calls` (#139, section 1).
 
+Amended by ADR 0022 (2026-11-25): section 3's tree deadline is never later than the request's.
+
 ## Context
 
 ADR 0003 gives the drivers, the tree deadline and the pool's worker bound. ADR 0005 gives the stores and their `sync`
@@ -87,6 +89,8 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
   which is never later than the tree's. The core takes `performance.now() + remainingMs` at entry, refuses at zero
   after its store reads (check 9), and measures what is left again just before the runner call, so the child runs
   under the smaller of its own wall limit and what is left at that moment (ADR 0003, l.1202-1207). No frame outlives the tree.
+  Amended by ADR 0022 (2026-11-25): a root's tree deadline is the earlier of its wall limit and the request deadline,
+  not the wall limit alone, and the core clamps a child's end to the request deadline.
 - Depth: 8 frames, at depths 0 to 7. A call that would run at depth 8 is refused (l.1217-1218, l.1668). restactd's
   `MAX_DEPTH` is 8, and `OPT/COMP-05` deploys a chain of nine.
 - Fan-out: 16 admitted calls per frame invocation, successes and refusals alike, counted after the declared check, as

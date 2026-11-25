@@ -75,7 +75,7 @@ Both calls, as a sketch (`component` and `input` are `Uint8Array`s you supply):
 
 ```ts
 const runner = createRunner();
-const out = await runner.wasmVerbs.compile(component, { recompile: false });
+const out = await runner.wasmVerbs.compile(component, { recompile: false }); // { recompile, signal? }
 // The pool ends a compile at its 10 s validate limit; the in-process driver cannot interrupt one, and the compile
 // holds the thread until it ends. On the pool a caller may stop waiting on its own timer, and the abandoned compile
 // holds its worker until it finishes or reaches the limit.
@@ -87,6 +87,7 @@ if (out.ok) {
     fuel: 200_000_000,
     memoryBytes: runner.wasmVerbs.maxMemoryBytes,
     // http: true runs an HTTP verb in mode 0x03; any other value runs mode 0x01.
+    // signal: an AbortSignal that ends the call with `timeout`, as on `invoke`.
   });
 }
 ```
@@ -132,19 +133,20 @@ pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runn
 
 ## API
 
-- `validate(source)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.
-- `invoke(source, input, { deadlineMs, imports?, onLog?, http? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
-  `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function. A missing or
-  malformed argument resolves `host-error` before the verb runs. `http: true` runs the verb in an HTTP frame (mode
-  `0x03`); the pool carries the flag to its worker. The `request` and `response` functions can be called in any
-  frame; what a frame's embedder does with them is its own. In mode `0x03` the runner calls the script's
-  `handle(input)` when it defines one and applies the `{status, headers, body}` it returns through `setStatus`,
-  `setHeader` and, for the content type, `setContentType`; with no `handle` it calls `invoke(input)`, as mode `0x01`
-  does. A verb that returns a forged `invalid-verb-response` is reported as `invalid-input`.
-- `invokeSync(source, input, { deadlineMs, imports?, onLog?, http? })`: `Outcome<Uint8Array>`, on the in-process runner
-  only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on the same thread.
-  Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from `@restact/runner`);
-  retry once the load lands, or await an `invoke` or `validate`. If the load has failed permanently (tampered bytes) it
+- `validate(source, { signal? }?)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.
+- `invoke(source, input, { deadlineMs, imports?, onLog?, http?, signal? })`: `Promise<Outcome<Uint8Array>>`. `input`
+  must be a `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function; `signal`,
+  if given, an `AbortSignal`. A missing or malformed argument resolves `host-error` before the verb runs. `http: true`
+  runs the verb in an HTTP frame (mode `0x03`); the pool carries the flag to its worker. The `request` and `response`
+  functions can be called in any frame; what a frame's embedder does with them is its own. In mode `0x03` the runner
+  calls the script's `handle(input)` when it defines one and applies the `{status, headers, body}` it returns through
+  `setStatus`, `setHeader` and, for the content type, `setContentType`; with no `handle` it calls `invoke(input)`, as
+  mode `0x01` does. A verb that returns a forged `invalid-verb-response` is reported as `invalid-input`.
+- `invokeSync(source, input, { deadlineMs, imports?, onLog?, http?, signal? })`: `Outcome<Uint8Array>`, on the
+  in-process runner only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on
+  the same thread. Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from
+  `@restact/runner`); retry once the load lands, or await an `invoke` or `validate`. If the load has failed
+  permanently (tampered bytes) it
   returns the same `host-error` Outcome as `invoke`. Otherwise it returns an `Outcome` as `invoke` does, bad arguments
   and a closed runner included. It blocks the thread, cannot be preempted, and builds its instance from the compiled
   modules on each call. The deadline is checked at imports, in the WASI clock stubs, at stderr writes and after return,
@@ -153,6 +155,14 @@ pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runn
   base RSS on Node 22). On workerd's 128 MB isolate a deep tree can exceed the limit and end every request on that
   isolate. Browsers may refuse a synchronous `new WebAssembly.Instance` of a large module on the main thread, which ends
   `unavailable`; run `invokeSync` there inside a Web Worker.
+- `signal`: an `AbortSignal` that ends a call the way its deadline does, with `timeout`. It is for a caller that holds
+  a deadline of its own, such as the request deadline of `@restact/core`; the core passes it on `invoke`, `validate` and
+  `wasmVerbs.compile` and `wasmVerbs.invoke`. A call whose signal is already aborted resolves `timeout` before it does
+  any work. On the pool an abort acts as the pool's own timer does: a queued call leaves the queue, a running call's
+  worker is ended and replaced, and the call resolves `timeout`. In process the signal is checked where the deadline
+  is: at imports, at interrupt ticks, in the WASI clock stubs and after return, so an abort that arrives while the
+  verb runs turns an answer into `timeout`. A `signal` that is not an `AbortSignal` resolves `host-error` before
+  anything runs.
 - `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.

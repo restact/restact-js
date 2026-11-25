@@ -2,6 +2,9 @@
 
 Status: Accepted, 2026-11-08, approved by Chris.
 
+Amended by ADR 0022 (2026-11-25): a request deadline caps a root's tree deadline; see the note under "Composition and
+deadlines".
+
 ## Context
 
 The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
@@ -98,6 +101,10 @@ runner's is the tree-depth one above.
 A tree has one deadline; a sub-invocation never gets a fresh budget (rule 3). A child gets the smaller of its own
 wall limit and the time left on the tree deadline, and after the tree deadline it is refused `timeout` unstarted,
 as restactd's `TreeDeadline` does (`host/src/wasm_exec.rs`). The core computes it; the runner never extends one.
+
+Amended by ADR 0022 (2026-11-25): a root's tree deadline is also never later than its request's deadline
+(`requestTimeoutMs`), so a root runs under the smaller of its wall limit and the time the request has left. The
+runner also takes the request's `AbortSignal` and ends a call at an abort as it does at its deadline.
 The deadline counts from the `invoke()` call, so instantiation, and on a runner's first call the fetch, hash and
 compile, count against it.
 restact-js has no compute meter to share across a tree, so rule 3 rests on an argument. On the pool a tree runs one

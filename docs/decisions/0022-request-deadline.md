@@ -239,7 +239,8 @@ this record. An admission limit (#248) waits on the signal and needs no clock of
 - A `504` from a verb's commit, the data plane or deploy may follow writes that landed. A caller re-reads before it
   repeats an action, as for a refused commit.
 - A store-sql artifact put stopped between its chunk inserts and its head swap leaves chunks no head names, the same as
-  a crash. #173 sweeps them.
+  a crash. One stopped after the swap rejects although the swap landed, and leaves the replaced generation's chunks.
+  #173 sweeps them.
 - With Express, a body parsed before the adapter (`express.raw`) is read outside the deadline, which starts when the
   adapter calls `core.fetch`.
 - The MCP facet answers a deadline inside a tool call as a tool error with `timeout`, as it answers other refusals. A

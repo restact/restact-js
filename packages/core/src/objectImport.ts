@@ -1,5 +1,5 @@
 import { listedTo } from "./frame.ts";
-import { type EffectiveGrants, isHttpVerb } from "./grants.ts";
+import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
   ATTEMPTS,
@@ -390,7 +390,7 @@ export function objectImport(
     if (denied) throw refuse("forbidden");
     if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
     // An HTTP verb's writes are held until its status is known (H§http-commit); no setAtIf there.
-    if (isHttpVerb(rec)) {
+    if (eff.httpVerb) {
       if (conditional) throw refuse("unsupported-consistency");
       // An invalid path, and any path of an unbound verb's own, is no object to write.
       if (at === undefined) throw refuse("unsupported-feature");
@@ -453,7 +453,7 @@ export function objectImport(
       cas = { name, expected: e ? (e.long ? NEVER : (e.parsed as Json)) : undefined };
     }
     return go(at, new Map([[name, parsed]]), {
-      hold: !cas && (at === bound || isHttpVerb(rec)),
+      hold: !cas && (at === bound || eff.httpVerb !== undefined),
       big,
       cas,
     });
@@ -465,7 +465,7 @@ export function objectImport(
     const g = sharedAt(at, name, false);
     if (g) return sharedWrite(g, name, REMOVED, false);
     return go(at, new Map([[name, REMOVED]]), {
-      hold: at === bound || isHttpVerb(rec),
+      hold: at === bound || eff.httpVerb !== undefined,
       remove: true,
     });
   };

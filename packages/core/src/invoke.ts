@@ -193,7 +193,7 @@ function composeImport(
   }
   let admitted = 0;
   // An HTTP verb composes functions only, whatever its own kind (ADR 0011 section 9).
-  const parentIsFn = rec.declarations.kind === "function" || isHttpVerb(rec);
+  const parentIsFn = rec.declarations.kind === "function" || eff.httpVerb !== undefined;
   return {
     async invoke(target: unknown, input: unknown, call: unknown): Promise<Uint8Array> {
       const { t, key, kind } = check(target);
@@ -271,8 +271,8 @@ async function runVerb(
   if (!admits(rules.execute, p, rec.owner)) {
     return refuseAnon(ctx, p) ?? problem(403, "forbidden", PRIVATE(ctx));
   }
-  // A record whose language and imports disagree was not written by this core, so nothing of it runs (ADR 0025 section 7).
-  if ((rec.lang === WASM) !== Array.isArray(rec.declarations.imports))
+  // A record with no declarations was not written by this core, so nothing of it runs (ADR 0025 section 7).
+  if (typeof rec.declarations !== "object" || rec.declarations === null)
     return problem(500, "internal");
   // Where the token is not advertised, as in a store shared with another host, the verb is held (H§http-features).
   if (isHttpVerb(rec) && !ctx.http) {
@@ -293,6 +293,9 @@ async function runVerb(
       { detail: "the verb needs webhook-verification, which this server does not run" },
     );
   }
+  // After both holds, which H l.231-237 puts ahead of any other refusal of a held verb.
+  if ((rec.lang === WASM) !== Array.isArray(rec.declarations.imports))
+    return problem(500, "internal");
   // After authority, so a caller who may not run the verb learns nothing of what it requires.
   const req = rec.declarations.requiresFeatures;
   if (Array.isArray(req) && req.some((t) => !ctx.features.includes(t as string))) {
@@ -307,7 +310,7 @@ async function runVerb(
   const wasm = rec.lang === WASM ? ctx.wasm : undefined;
   if (rec.lang === WASM && !wasm) return problem(501, "unsupported-feature");
   // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
-  if (o.request && isHttpVerb(rec)) {
+  if (o.request && eff.httpVerb) {
     const v = entryView(ctx, eff.httpVerb, o.request.method, o.request.headers);
     if (v instanceof Response) return v;
     view = v;

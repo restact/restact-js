@@ -107,17 +107,27 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
   if (h === undefined || h === null) return undefined;
   const strs = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  let o: { requestHeaders?: unknown; produces?: unknown; redirects?: unknown } = {};
+  // A member read or an array walk that throws declares nothing, so a trap cannot widen a grant.
+  let requestHeaders: string[] = [];
+  let produces: string[] = [];
+  let redirects: unknown;
   try {
     if (typeof h === "object" && !Array.isArray(h)) {
       const s = h as Record<string, unknown>;
-      o = { requestHeaders: s.requestHeaders, produces: s.produces, redirects: s.redirects };
+      const rh = strs(s.requestHeaders).map((n) => n.toLowerCase());
+      const pr = strs(s.produces);
+      redirects = s.redirects;
+      requestHeaders = rh;
+      produces = pr;
     }
-  } catch {}
-  const redirects = o.redirects;
+  } catch {
+    requestHeaders = [];
+    produces = [];
+    redirects = undefined;
+  }
   return {
-    requestHeaders: strs(o.requestHeaders).map((n) => n.toLowerCase()),
-    produces: strs(o.produces),
+    requestHeaders,
+    produces,
     // An unknown redirect grant is no grant.
     redirects: (GRANTS as readonly unknown[]).includes(redirects) ? (redirects as Grant) : "none",
   };

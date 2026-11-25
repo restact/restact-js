@@ -88,8 +88,8 @@ Every dialect answers `candidates` with one statement.
   segments, and a pattern read below a depth-8 prefix has more.
 - The segments travel as one bound JSON parameter, so the parameter count does not grow with path depth. D1 allows 100
   bound parameters. On Postgres the parameter is cast through text, `(?::text)::json`. postgres.js serialises a
-  parameter that the server describes as `json` a second time, so a plain `?::json` arrives as a JSON string. This was
-  found with an emulation of postgres.js; the real driver was not run.
+  parameter that the server describes as `json` a second time, so a plain `?::json` arrives as a JSON string. The
+  store's tests run against postgres.js 4.1 and also against an emulation of its typing.
 - A segment a key cannot hold (U+0000 or a lone surrogate, which `key()` refuses) is replaced by `{id}` before binding.
   It matches only a `{id}` pattern and never reaches the database, so `/a%00b:v` still resolves `{id}:v`.
 - The name is checked with `key()` as before.

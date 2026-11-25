@@ -1146,3 +1146,115 @@ describe("a retry re-applies the records an earlier commit wrote (section 8)", (
     assert.deepEqual(await members(r, "/x/y"), { m: "new" }, "and writes nothing");
   });
 });
+
+describe("a request key stored beside the update makes the retry safe (section 8)", () => {
+  // The README's replay-safe pattern: `keys` sits in the same shared record as the counter `g`, so the two commit
+  // together or not at all, and the verb increments only when the request's key is not already there.
+  const rig = () =>
+    objectRig({
+      dataProperties: [
+        { pattern: "", name: "g", scope: "shared", acl: ADMIT },
+        { pattern: "", name: "keys", scope: "shared", acl: ADMIT },
+        { pattern: "a/{id}", name: "count", scope: "shared", acl: ADMIT },
+      ],
+    });
+  const keyed = (
+    r: ReturnType<typeof rig>,
+    key: () => string,
+    meddle: (run: number) => Promise<void>,
+  ) => {
+    let runs = 0;
+    r.use(async (o) => {
+      runs++;
+      const k = key();
+      const seen = (await o.get?.("keys")) as { val?: string } | undefined;
+      const keys: string[] = seen?.val ? JSON.parse(seen.val) : [];
+      if (!keys.includes(k)) {
+        const g = (await o.get?.("g")) as { val?: string } | undefined;
+        await o.set?.("g", num(Number(g?.val ?? 0) + 1));
+        await o.set?.("keys", { tag: "json", val: JSON.stringify([...keys, k].slice(-16)) });
+      }
+      await o.set?.("count", num(1));
+      await o.set?.("n", num(2));
+      await meddle(runs);
+      return "done";
+    });
+  };
+
+  it("a refusal after the keyed record commits, then the retry: counted once", async () => {
+    const r = rig();
+    await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
+    // A concurrent writer moves the second record on the first run only, so the first attempt is refused after
+    // the keyed record has committed.
+    keyed(
+      r,
+      () => "req-1",
+      async (run) => {
+        if (run === 1) await r.inner.putObject?.(KEY, { owner: null, members: { count: 9 } }, null);
+      },
+    );
+    await put(r, "a/1:v");
+
+    await assertProblem((await run(r, "a/1:v", "alice")).res as Response, 409, "conflict");
+    assert.deepEqual(
+      await members(r, "/@shared"),
+      { g: 1, keys: ["req-1"] },
+      "the keyed record committed with the count",
+    );
+    assert.deepEqual(await members(r, "/a/1"), { n: 1 }, "the bound object did not");
+
+    const replay = await run(r, "a/1:v", "alice");
+    assert.equal(replay.status, 200);
+    assert.deepEqual(
+      await members(r, "/@shared"),
+      { g: 1, keys: ["req-1"] },
+      "the retry found its key and did not count again",
+    );
+    assert.deepEqual(await members(r, "/a/1"), { n: 2 }, "and wrote the rest");
+  });
+
+  it("another request's key counts", async () => {
+    const r = rig();
+    await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
+    let key = "req-1";
+    keyed(
+      r,
+      () => key,
+      async () => {},
+    );
+    await put(r, "a/1:v");
+
+    assert.equal((await run(r, "a/1:v", "alice")).status, 200);
+    key = "req-2";
+    assert.equal((await run(r, "a/1:v", "alice")).status, 200);
+    assert.deepEqual(await members(r, "/@shared"), { g: 2, keys: ["req-1", "req-2"] });
+  });
+
+  it("the keyed record commits only at the version the verb read, so a racing attempt cannot count twice", async () => {
+    const r = rig();
+    await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
+    // Another attempt of the same request commits the keyed record between this attempt's read and its commit.
+    keyed(
+      r,
+      () => "req-1",
+      async (run) => {
+        if (run === 1) {
+          await r.inner.putObject?.(
+            "/@shared",
+            { owner: null, members: { g: 1, keys: ["req-1"] } },
+            null,
+          );
+        }
+      },
+    );
+    await put(r, "a/1:v");
+
+    await assertProblem((await run(r, "a/1:v", "alice")).res as Response, 409, "conflict");
+    assert.deepEqual(
+      await members(r, "/@shared"),
+      { g: 1, keys: ["req-1"] },
+      "the stale attempt wrote nothing over the record",
+    );
+    assert.deepEqual(await members(r, "/a/1"), { n: 1 });
+  });
+});

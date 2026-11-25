@@ -525,15 +525,29 @@ counts the adoption twice. A
 verb that appends to a list or keeps a running total has the same problem, and so does one that reads `n` and calls
 `setAtIf` with `n + 1` and an `expected` of `n`: the replay reads the new `n` and increments again.
 
-The core has no transactional write set and no idempotency key today, and how it will support safe retries is open
-([#243](https://github.com/stackumi/restact-js/issues/243)). A `shared` counter has no replay-safe form, since
-`setAtIf` is refused for a `shared` name. What a verb can do now:
+A verb makes itself safe to retry: the core does not commit a verb's writes as one unit and does not recognise a
+repeated request. A store commit that spans objects
+([#264](https://github.com/stackumi/restact-js/issues/264)) and support for `Idempotency-Key`
+([#265](https://github.com/stackumi/restact-js/issues/265)) may come later. What a verb can do:
 
 - Write an absolute value that the request determines, not one computed from the stored value. Setting `status` to
   `"adopted"`, or `adopted-by` to the caller's subject, gives the same record on every replay.
 - Pass a `setAtIf` an `expected` that the request supplies. It compares committed state and, on a mismatch, is
   `precondition-failed` and writes nothing, so a replay of the same request is refused once the first attempt's write
   landed. It is `unsupported-consistency` in an HTTP verb.
+- Store a request key beside a computed update. For the counter above, declare a second `shared` name on the root
+  pattern, say `adoption-keys`, holding a list. The caller sends a key that names the request and is the same on every
+  attempt. The verb `get`s the list and, only when the key is not in it, `set`s `adoptions` one higher and `set`s the
+  list with the key added, dropping the oldest past a fixed length. Both names live in one record, which commits as
+  one write at the version the verb read, so the key is stored exactly when the count is. A retry after the `409` above
+  finds its key, leaves the counter alone and writes the `shelters/{id}` record. Two attempts that read the record at
+  once cannot both count: the second commit is `409`.
+
+The key guards only its own record. An update in another `shared` record needs a key list of its own, and the bound
+object, which is decided again against newer state when it loses a race, and a `setAt` that commits at the call need
+one of the first two forms. A retry that comes after the list has dropped its key counts again, and the list counts
+toward `maxObjectBytes`. The core does not check the key: two different requests sent with one key count once. A
+retry gets a fresh response, not the first attempt's.
 
 ### Composition
 

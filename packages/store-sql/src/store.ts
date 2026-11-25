@@ -165,13 +165,23 @@ export function sqlStore(
     ok = true;
   }
   // Only a pass is kept, so a host that fixes `meta` under a running store recovers.
-  const ready = <T>(f: () => MaybePromise<T>): MaybePromise<T> =>
-    ok
+  // #240: the request's signal is checked before each statement; the Driver itself gets none.
+  const stop = (signal: AbortSignal | undefined) => {
+    if (signal?.aborted) throw signal.reason;
+  };
+  const ready = <T>(f: () => MaybePromise<T>, signal?: AbortSignal): MaybePromise<T> => {
+    if (signal?.aborted) {
+      if (driver.sync) throw signal.reason;
+      return Promise.reject(signal.reason);
+    }
+    return ok
       ? f()
       : then(check(), () => {
           ok = true;
+          stop(signal);
           return f();
         });
+  };
 
   // An object path is checked like any key, and must also start with "/", which the core always sends.
   const objPath = (p: string) => {
@@ -199,80 +209,90 @@ export function sqlStore(
     ...syncFlag,
     consistency: "conditional",
     atomicConditional: true,
-    getObject: (path) => {
+    getObject: (path, o) => {
       objPath(path);
-      return ready(() =>
-        then(
-          all(`SELECT owner, policy, members, version FROM ${objs} WHERE ns = ? AND path = ?`, [
-            ns,
-            path,
-          ]),
-          ([r]): Stored | undefined =>
-            r && { ...access(r), members: json(r.members) as Stored["members"] },
-        ),
+      return ready(
+        () =>
+          then(
+            all(`SELECT owner, policy, members, version FROM ${objs} WHERE ns = ? AND path = ?`, [
+              ns,
+              path,
+            ]),
+            ([r]): Stored | undefined =>
+              r && { ...access(r), members: json(r.members) as Stored["members"] },
+          ),
+        o?.signal,
       );
     },
-    getAccess: (path) => {
+    getAccess: (path, o) => {
       objPath(path);
-      return ready(() =>
-        then(
-          all(`SELECT owner, policy, version FROM ${objs} WHERE ns = ? AND path = ?`, [ns, path]),
-          ([r]): Access | undefined => r && access(r),
-        ),
+      return ready(
+        () =>
+          then(
+            all(`SELECT owner, policy, version FROM ${objs} WHERE ns = ? AND path = ?`, [ns, path]),
+            ([r]): Access | undefined => r && access(r),
+          ),
+        o?.signal,
       );
     },
-    putObject: (path, next, ifVersion) => {
+    putObject: (path, next, ifVersion, o) => {
       objPath(path);
       if (next.owner !== null) key(next.owner, "owner");
       const version = crypto.randomUUID();
       const t = now();
       const slash = path.lastIndexOf("/");
       const body = [next.owner, optJson(next.policy), JSON.stringify(next.members), version];
-      return ready(() =>
-        then(
-          ifVersion === null
-            ? wrote(
-                `INSERT INTO ${objs} (ns, path, parent, leaf, owner, policy, members, version, created_at, ` +
-                  "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                [ns, path, path.slice(0, slash), path.slice(slash + 1), ...body, t, t],
-              )
-            : wrote(
-                `UPDATE ${objs} SET owner = ?, policy = ?, members = ?, version = ?, updated_at = ? ` +
-                  "WHERE ns = ? AND path = ? AND version = ?",
-                [...body, t, ns, path, ifVersion],
-              ),
-          (won) => (won ? version : false),
-        ),
+      return ready(
+        () =>
+          then(
+            ifVersion === null
+              ? wrote(
+                  `INSERT INTO ${objs} (ns, path, parent, leaf, owner, policy, members, version, created_at, ` +
+                    "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                  [ns, path, path.slice(0, slash), path.slice(slash + 1), ...body, t, t],
+                )
+              : wrote(
+                  `UPDATE ${objs} SET owner = ?, policy = ?, members = ?, version = ?, updated_at = ? ` +
+                    "WHERE ns = ? AND path = ? AND version = ?",
+                  [...body, t, ns, path, ifVersion],
+                ),
+            (won) => (won ? version : false),
+          ),
+        o?.signal,
       );
     },
-    deleteObject: (path, ifVersion) => {
+    deleteObject: (path, ifVersion, o) => {
       objPath(path);
-      return ready(() =>
-        wrote(`DELETE FROM ${objs} WHERE ns = ? AND path = ? AND version = ?`, [
-          ns,
-          path,
-          ifVersion,
-        ]),
+      return ready(
+        () =>
+          wrote(`DELETE FROM ${objs} WHERE ns = ? AND path = ? AND version = ?`, [
+            ns,
+            path,
+            ifVersion,
+          ]),
+        o?.signal,
       );
     },
     // The cursor is the last leaf returned: a keyset position, never an offset.
-    children: (path, cursor) => {
+    children: (path, cursor, o) => {
       objPath(path);
       if (cursor !== undefined) key(cursor, "cursor");
       const after = cursor === undefined ? "" : "AND leaf > ? ";
-      return ready(() =>
-        then(
-          all(
-            `SELECT path, leaf FROM ${objs} WHERE ns = ? AND parent = ? ${after}ORDER BY leaf LIMIT ?`,
-            [ns, path, ...(cursor === undefined ? [] : [cursor]), pageSize + 1],
-          ),
-          (rows) =>
-            page(
-              rows,
-              (r) => r.path as string,
-              (r) => r.leaf as string,
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT path, leaf FROM ${objs} WHERE ns = ? AND parent = ? ${after}ORDER BY leaf LIMIT ?`,
+              [ns, path, ...(cursor === undefined ? [] : [cursor]), pageSize + 1],
             ),
-        ),
+            (rows) =>
+              page(
+                rows,
+                (r) => r.path as string,
+                (r) => r.leaf as string,
+              ),
+          ),
+        o?.signal,
       );
     },
   };
@@ -288,7 +308,7 @@ export function sqlStore(
     ...syncFlag,
     atomicConditional: true,
     // The cursor is the last (name, pattern) returned, as JSON.
-    list: (verb, cursor) => {
+    list: (verb, cursor, o) => {
       if (verb !== undefined) key(verb, "name");
       let pos: unknown[] = [];
       if (cursor !== undefined) {
@@ -302,17 +322,19 @@ export function sqlStore(
         }
         for (const p of pos) key(p as string, "cursor");
       }
-      return ready(() =>
-        then(
-          all(
-            `SELECT pattern, name, declarations, owner, policy, version FROM ${verbs} WHERE ns = ? ` +
-              (verb === undefined ? "" : "AND name = ? ") +
-              (cursor === undefined ? "" : "AND (name, pattern) > (?, ?) ") +
-              "ORDER BY name, pattern LIMIT ?",
-            [ns, ...(verb === undefined ? [] : [verb]), ...pos, pageSize + 1],
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT pattern, name, declarations, owner, policy, version FROM ${verbs} WHERE ns = ? ` +
+                (verb === undefined ? "" : "AND name = ? ") +
+                (cursor === undefined ? "" : "AND (name, pattern) > (?, ?) ") +
+                "ORDER BY name, pattern LIMIT ?",
+              [ns, ...(verb === undefined ? [] : [verb]), ...pos, pageSize + 1],
+            ),
+            (rows) => page(rows, header, (r) => JSON.stringify([r.name, r.pattern])),
           ),
-          (rows) => page(rows, header, (r) => JSON.stringify([r.name, r.pattern])),
-        ),
+        o?.signal,
       );
     },
     // One statement: walk the first WALK segments, keeping a prefix only while a stored pattern equals it or lies in
@@ -322,7 +344,7 @@ export function sqlStore(
     // WALK segments and a pattern read below a depth-WALK prefix has more, and prefixes of one depth are never below
     // each other, so UNION ALL returns each row once. That holds on a UTF-8 database, where byte order and code
     // point order agree.
-    candidates: (path, name) => {
+    candidates: (path, name, o) => {
       if (typeof path !== "string")
         throw new TypeError("@restact/store-sql: path must be a string");
       if (name !== undefined) key(name, "name");
@@ -348,67 +370,71 @@ export function sqlStore(
         `ORDER BY ${order} LIMIT 1) < ${p} || '0'`;
       const one = name === undefined ? [] : [name];
       const deep = segs.length > WALK;
-      return ready(() =>
-        then(
-          all(
-            `WITH RECURSIVE seg(i, s) AS (${dialect.segments}), ` +
-              `w(d, p) AS (SELECT 0, ${dialect.empty} UNION SELECT w.d + 1, ${np} FROM w ` +
-              `JOIN (SELECT i, s FROM seg UNION SELECT i, '{id}' FROM seg) c ON c.i = w.d ` +
-              `WHERE ${seen(np)} OR ${below(np)}) ` +
-              `SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w) u ` +
-              dialect.fetch(verbs, `x.ns = ? AND ${nm}${dialect.point("x.pattern", "u.p")}`) +
-              (deep
-                ? ` UNION ALL SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w WHERE d = ${WALK}) u ` +
-                  dialect.fetch(
-                    verbs,
-                    `x.ns = ? AND ${nm}x.pattern >= u.p || '/' AND x.pattern < u.p || '0'`,
-                  )
-                : ""),
-            [
-              JSON.stringify(segs.slice(0, WALK)),
-              ns,
-              ...one,
-              ns,
-              ...one,
-              ns,
-              ...one,
-              ...(deep ? [ns, ...one] : []),
-            ],
+      return ready(
+        () =>
+          then(
+            all(
+              `WITH RECURSIVE seg(i, s) AS (${dialect.segments}), ` +
+                `w(d, p) AS (SELECT 0, ${dialect.empty} UNION SELECT w.d + 1, ${np} FROM w ` +
+                `JOIN (SELECT i, s FROM seg UNION SELECT i, '{id}' FROM seg) c ON c.i = w.d ` +
+                `WHERE ${seen(np)} OR ${below(np)}) ` +
+                `SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w) u ` +
+                dialect.fetch(verbs, `x.ns = ? AND ${nm}${dialect.point("x.pattern", "u.p")}`) +
+                (deep
+                  ? ` UNION ALL SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w WHERE d = ${WALK}) u ` +
+                    dialect.fetch(
+                      verbs,
+                      `x.ns = ? AND ${nm}x.pattern >= u.p || '/' AND x.pattern < u.p || '0'`,
+                    )
+                  : ""),
+              [
+                JSON.stringify(segs.slice(0, WALK)),
+                ns,
+                ...one,
+                ns,
+                ...one,
+                ns,
+                ...one,
+                ...(deep ? [ns, ...one] : []),
+              ],
+            ),
+            (rows) => rows.filter((r) => matches(r.pattern as string, segs)).map(header),
           ),
-          (rows) => rows.filter((r) => matches(r.pattern as string, segs)).map(header),
-        ),
+        o?.signal,
       );
     },
-    get: (pattern, name) => {
+    get: (pattern, name, o) => {
       key(pattern, "pattern");
       key(name, "name");
-      return ready(() =>
-        then(
-          all(
-            `SELECT pattern, name, declarations, owner, policy, version, lang, code, extra FROM ${verbs} ` +
-              "WHERE ns = ? AND name = ? AND pattern = ?",
-            [ns, name, pattern],
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT pattern, name, declarations, owner, policy, version, lang, code, extra FROM ${verbs} ` +
+                "WHERE ns = ? AND name = ? AND pattern = ?",
+              [ns, name, pattern],
+            ),
+            ([r]): VerbRecord | undefined =>
+              r && {
+                // `extra` first, so a stored field can never replace a column's.
+                ...(json(r.extra) as object),
+                ...header(r),
+                lang: r.lang as string,
+                code: bytes(r.code),
+              },
           ),
-          ([r]): VerbRecord | undefined =>
-            r && {
-              // `extra` first, so a stored field can never replace a column's.
-              ...(json(r.extra) as object),
-              ...header(r),
-              lang: r.lang as string,
-              code: bytes(r.code),
-            },
-        ),
+        o?.signal,
       );
     },
-    put: (rec, ifVersion) => {
+    put: (rec, ifVersion, o) => {
       key(rec.pattern, "pattern");
       key(rec.name, "name");
       if (rec.owner !== null) key(rec.owner, "owner");
-      const { pattern, name, declarations, owner: o, policy, lang, code, ...extra } = rec;
+      const { pattern, name, declarations, owner: who, policy, lang, code, ...extra } = rec;
       const version = crypto.randomUUID();
       const t = now();
       const body = [
-        o,
+        who,
         optJson(policy),
         JSON.stringify(declarations),
         lang,
@@ -416,34 +442,38 @@ export function sqlStore(
         JSON.stringify(extra),
         version,
       ];
-      return ready(() =>
-        then(
-          ifVersion === null
-            ? wrote(
-                `INSERT INTO ${verbs} (ns, name, pattern, owner, policy, declarations, lang, code, extra, ` +
-                  "version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-                  "ON CONFLICT DO NOTHING",
-                [ns, name, pattern, ...body, t, t],
-              )
-            : wrote(
-                `UPDATE ${verbs} SET owner = ?, policy = ?, declarations = ?, lang = ?, code = ?, extra = ?, ` +
-                  "version = ?, updated_at = ? WHERE ns = ? AND name = ? AND pattern = ? AND version = ?",
-                [...body, t, ns, name, pattern, ifVersion],
-              ),
-          (won) => (won ? version : false),
-        ),
+      return ready(
+        () =>
+          then(
+            ifVersion === null
+              ? wrote(
+                  `INSERT INTO ${verbs} (ns, name, pattern, owner, policy, declarations, lang, code, extra, ` +
+                    "version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+                    "ON CONFLICT DO NOTHING",
+                  [ns, name, pattern, ...body, t, t],
+                )
+              : wrote(
+                  `UPDATE ${verbs} SET owner = ?, policy = ?, declarations = ?, lang = ?, code = ?, extra = ?, ` +
+                    "version = ?, updated_at = ? WHERE ns = ? AND name = ? AND pattern = ? AND version = ?",
+                  [...body, t, ns, name, pattern, ifVersion],
+                ),
+            (won) => (won ? version : false),
+          ),
+        o?.signal,
       );
     },
-    delete: (pattern, name, ifVersion) => {
+    delete: (pattern, name, ifVersion, o) => {
       key(pattern, "pattern");
       key(name, "name");
-      return ready(() =>
-        wrote(`DELETE FROM ${verbs} WHERE ns = ? AND name = ? AND pattern = ? AND version = ?`, [
-          ns,
-          name,
-          pattern,
-          ifVersion,
-        ]),
+      return ready(
+        () =>
+          wrote(`DELETE FROM ${verbs} WHERE ns = ? AND name = ? AND pattern = ? AND version = ?`, [
+            ns,
+            name,
+            pattern,
+            ifVersion,
+          ]),
+        o?.signal,
       );
     },
   };
@@ -460,15 +490,22 @@ export function sqlStore(
   // across groups and an invalid value rejects before the next group is asked for. With `chunksPerRead` the groups
   // are ranges on `i`; a short group ends the loop and `read` reports it as torn. A count that is not a whole
   // number or is negative asks for nothing and reads as torn; a count of 0 with a length of 0 reads as empty bytes.
-  const chunkRows = (k: string, gen: unknown, n: number): MaybePromise<Uint8Array[]> => {
+  const chunkRows = (
+    k: string,
+    gen: unknown,
+    n: number,
+    signal?: AbortSignal,
+  ): MaybePromise<Uint8Array[]> => {
     if (!(n > 0)) return [];
     // A Uint8Array row is copied once, into `out`; other shapes go through `bytes`.
     const part = (r: Row) => (r.bytes instanceof Uint8Array ? r.bytes : bytes(r.bytes));
     const base = `SELECT bytes FROM ${chunks} WHERE ns = ? AND key = ? AND gen = ?`;
+    stop(signal);
     if (!per) return then(all(`${base} ORDER BY i`, [ns, k, gen]), (rows) => rows.map(part));
     const out: Uint8Array[] = [];
     const step = (from: number): MaybePromise<Uint8Array[]> => {
       const to = Math.min(from + per, n);
+      stop(signal);
       return then(
         all(`${base} AND i >= ? AND i < ? ORDER BY i`, [ns, k, gen, from, to]),
         (rows) => {
@@ -483,14 +520,14 @@ export function sqlStore(
   // One read of the head and its chunks: undefined when there is no head, `{ torn: gen }` when a concurrent put
   // replaced the generation under the read (gen is the head's generation at the start of this read).
   type Torn = { torn: unknown };
-  const read = (k: string): MaybePromise<Uint8Array | undefined | Torn> =>
+  const read = (k: string, signal?: AbortSignal): MaybePromise<Uint8Array | undefined | Torn> =>
     then(
       all(`SELECT gen, chunks, bytes_len FROM ${arts} WHERE ns = ? AND key = ?`, [ns, k]),
       ([head]) => {
         if (!head) return undefined;
         const n = whole(head.chunks);
         const len = whole(head.bytes_len);
-        return then(chunkRows(k, head.gen, n), (parts) => {
+        return then(chunkRows(k, head.gen, n, signal), (parts) => {
           if (parts.length !== n || parts.reduce((a, p) => a + p.length, 0) !== len)
             return { torn: head.gen };
           const out = new Uint8Array(len);
@@ -507,11 +544,16 @@ export function sqlStore(
   // After a torn read, `get` reads again once, and again only while the head's generation keeps changing (each
   // change is a put that completed), at most 4 reads in all so a run of puts cannot hold a reader. A head that
   // does not change but reads torn is damaged, and ends the read after two.
-  const attempt = (k: string, tries: number, last?: Torn): MaybePromise<Uint8Array | undefined> =>
-    then(read(k), (r) => {
+  const attempt = (
+    k: string,
+    tries: number,
+    last?: Torn,
+    signal?: AbortSignal,
+  ): MaybePromise<Uint8Array | undefined> =>
+    then(read(k, signal), (r) => {
       if (!r || r instanceof Uint8Array) return r;
       return tries < 4 && (last === undefined || last.torn !== r.torn)
-        ? attempt(k, tries + 1, r)
+        ? attempt(k, tries + 1, r, signal)
         : undefined;
     });
 
@@ -519,11 +561,12 @@ export function sqlStore(
   // (ADR 0016 extension path).
   const artifacts: ArtifactStore = {
     ...syncFlag,
-    get: (k) => {
+    get: (k, o) => {
       key(k, "artifact key");
-      return ready(() => attempt(k, 1));
+      return ready(() => attempt(k, 1, undefined, o?.signal), o?.signal);
     },
-    put: (k, data) => {
+    put: (k, data, o) => {
+      const signal = o?.signal;
       key(k, "artifact key");
       const g1 = crypto.randomUUID();
       // Copied before any await, so an async driver never sees the caller's memory change; length read once.
@@ -543,47 +586,59 @@ export function sqlStore(
           ),
           guard ? [ns, k, gen, ns, k, gen] : [ns, k, gen],
         );
-      return ready(() =>
-        then(all(`SELECT gen FROM ${arts} WHERE ns = ? AND key = ?`, [ns, k]), ([head]) => {
-          const g0 = head ? (head.gen as string) : undefined;
-          return then(
-            each(parts, (p, i) =>
-              // A chunk that did not land must not get a head: the swap would name missing rows.
-              then(
-                driver.run(
-                  fix(
-                    `INSERT INTO ${chunks} (ns, key, gen, i, bytes, put_at) VALUES (?, ?, ?, ?, ?, ?)`,
-                  ),
-                  [ns, k, g1, i, p, now()],
-                ),
-                (n) => {
-                  if (Number(n) !== 1) {
-                    throw new Error(`@restact/store-sql: a chunk insert changed ${n} rows, not 1`);
-                  }
-                },
-              ),
-            ),
-            () => {
-              const row = [g1, parts.length, len, now()];
-              return then(
-                g0 === undefined
-                  ? wrote(
-                      `INSERT INTO ${arts} (gen, chunks, bytes_len, put_at, ns, key) VALUES (?, ?, ?, ?, ?, ?) ` +
-                        "ON CONFLICT DO NOTHING",
-                      [...row, ns, k],
-                    )
-                  : wrote(
-                      `UPDATE ${arts} SET gen = ?, chunks = ?, bytes_len = ?, put_at = ? ` +
-                        "WHERE ns = ? AND key = ? AND gen = ?",
-                      [...row, ns, k, g0],
+      return ready(
+        () =>
+          then(all(`SELECT gen FROM ${arts} WHERE ns = ? AND key = ?`, [ns, k]), ([head]) => {
+            const g0 = head ? (head.gen as string) : undefined;
+            return then(
+              each(parts, (p, i) => {
+                stop(signal);
+                // A chunk that did not land must not get a head: the swap would name missing rows.
+                return then(
+                  driver.run(
+                    fix(
+                      `INSERT INTO ${chunks} (ns, key, gen, i, bytes, put_at) VALUES (?, ?, ?, ?, ?, ?)`,
                     ),
-                // The winner removes the generation it replaced; a loser removes its own.
-                (won) =>
-                  then(won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true), () => undefined),
-              );
-            },
-          );
-        }),
+                    [ns, k, g1, i, p, now()],
+                  ),
+                  (n) => {
+                    if (Number(n) !== 1) {
+                      throw new Error(
+                        `@restact/store-sql: a chunk insert changed ${n} rows, not 1`,
+                      );
+                    }
+                  },
+                );
+              }),
+              () => {
+                stop(signal);
+                const row = [g1, parts.length, len, now()];
+                return then(
+                  g0 === undefined
+                    ? wrote(
+                        `INSERT INTO ${arts} (gen, chunks, bytes_len, put_at, ns, key) VALUES (?, ?, ?, ?, ?, ?) ` +
+                          "ON CONFLICT DO NOTHING",
+                        [...row, ns, k],
+                      )
+                    : wrote(
+                        `UPDATE ${arts} SET gen = ?, chunks = ?, bytes_len = ?, put_at = ? ` +
+                          "WHERE ns = ? AND key = ? AND gen = ?",
+                        [...row, ns, k, g0],
+                      ),
+                  // The winner removes the generation it replaced; a loser removes its own.
+                  (won) => {
+                    // An abort after the swap leaves the old generation's chunks for a sweep.
+                    stop(signal);
+                    return then(
+                      won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true),
+                      () => undefined,
+                    );
+                  },
+                );
+              },
+            );
+          }),
+        o?.signal,
       );
     },
   };

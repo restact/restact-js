@@ -44,6 +44,13 @@ export function clock(t: TestContext) {
   };
 }
 
+// Waits, a bounded number of event-loop turns, until `cond` holds, so a test moves the clock only once the request has
+// reached the step it holds; a count of turns would change with every await the core adds on the way there.
+export async function until(cond: () => boolean, what: string, rounds = 500): Promise<void> {
+  for (let i = 0; i < rounds && !cond(); i++) await flush(1);
+  assert.ok(cond(), `never reached: ${what}`);
+}
+
 const PENDING: unique symbol = Symbol("pending");
 // What a promise gave after the queue drained, or "pending"; a request that never answers fails an assertion, not a hang.
 export async function settle<T>(p: Promise<T>): Promise<T | typeof PENDING> {
@@ -151,6 +158,12 @@ export function slowStore(t: TestContext, o: { keepSync?: boolean } = {}) {
       calls
         .filter((c) => store === undefined || c.store === store)
         .map((c) => `${c.store}.${c.method}`),
+    // Resolves once the `n`th call of `key` ("verbs.candidates") has been entered, held or not.
+    reached: (key: string, n = 1) =>
+      until(
+        () => calls.filter((c) => `${c.store}.${c.method}` === key).length >= n,
+        `the ${n}th call of ${key}`,
+      ),
     // Every later call of `key` waits until the returned hold is released.
     hold(key: string): Held {
       const { hold, held } = mk();
@@ -173,6 +186,7 @@ export function trickleBody(first = "x") {
   const g = gate();
   let cancelled = false;
   let sent = false;
+  let waiting = false;
   const body = new ReadableStream<Uint8Array>(
     {
       async pull(c) {
@@ -181,6 +195,7 @@ export function trickleBody(first = "x") {
           c.enqueue(enc.encode(first));
           return;
         }
+        waiting = true;
         await g.p;
         try {
           c.close();
@@ -197,6 +212,10 @@ export function trickleBody(first = "x") {
   );
   return {
     body,
+    // The reader asked for more after the first chunk, so the read is in progress.
+    get waiting() {
+      return waiting;
+    },
     get cancelled() {
       return cancelled;
     },

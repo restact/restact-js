@@ -13,6 +13,7 @@ import {
   isPending,
   MS,
   optsOf,
+  until,
 } from "./deadline.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
@@ -33,6 +34,7 @@ describe("the request deadline caps a frame's wall", () => {
     r.stub.calls.length = 0;
     const h = slow.hold("verbs.candidates");
     const p = r.call("POST", "/w:v", { as: "alice", body: "x" });
+    await slow.reached("verbs.candidates");
     await c.skew(4_000);
     await h.release();
     assert.equal((await answered(p)).status, 200);
@@ -74,7 +76,7 @@ describe("the signal the runner gets", () => {
       return { ok: true, value: new TextEncoder().encode("out") };
     };
     const p = callVerb(r);
-    await flush();
+    await until(() => r.stub.calls.length > 0, "the runner call");
     const sig = optsOf(r.stub).signal;
     assert.ok(sig instanceof AbortSignal, "choice 10: the runner call got a signal");
     await c.advance(MS - 1);
@@ -93,6 +95,7 @@ describe("core.invoke", () => {
     const { c, slow, r } = await deployed(t);
     slow.hold("verbs.candidates");
     const p = r.core.invoke("k:v", new Uint8Array(), { principal: who("alice") });
+    await slow.reached("verbs.candidates");
     await c.advance(MS);
     assert.equal(await isPending(p), false, "invoke returned at the deadline");
     const out = await p;
@@ -105,9 +108,11 @@ describe("one deadline per request", () => {
     const { c, slow, r } = await deployed(t);
     const a = slow.queue("verbs.candidates");
     const pa = callVerb(r);
+    await slow.reached("verbs.candidates");
     await c.advance(6_000);
     const b = slow.queue("verbs.candidates");
     const pb = callVerb(r);
+    await slow.reached("verbs.candidates", 2);
     await c.advance(4_000);
     const resA = await answered(pa);
     assert.equal((await assertProblem(resA, 504, "timeout")).detail, DETAIL);

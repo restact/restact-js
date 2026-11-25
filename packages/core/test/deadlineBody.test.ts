@@ -11,6 +11,7 @@ import {
   settle,
   streamRequest,
   trickleBody,
+  until,
 } from "./deadline.helpers.ts";
 import { BODY_CASES, WRITES } from "./deadlineBody.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
@@ -22,6 +23,7 @@ describe("a body that never finishes ends the request at the deadline", () => {
       const body = trickleBody();
       const p = k.send(s, body);
       assert.equal(await isPending(p), true, "waiting for the body");
+      await until(() => body.waiting, "the body read");
       await s.c.advance(MS);
       const res = await settle(p);
       assert.notEqual(
@@ -48,6 +50,7 @@ describe("a body that never finishes ends the request at the deadline", () => {
       {},
       `${BASE}/v1/k:v`,
     );
+    await until(() => body.waiting, "the body read");
     await s.c.advance(MS - 1);
     await body.finish();
     const res = (await settle(p)) as Response;

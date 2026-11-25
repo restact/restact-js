@@ -327,6 +327,7 @@ describe("the request deadline option (#240)", () => {
       const { c, slow, r } = await deployed(t, { ms });
       slow.hold("verbs.candidates");
       const p = callVerb(r);
+      await slow.reached("verbs.candidates");
       await c.advance(ms - 1);
       assert.equal(await isPending(p), true, `still waiting at ${ms - 1} ms`);
       await c.advance(1);
@@ -338,6 +339,7 @@ describe("the request deadline option (#240)", () => {
     const { c, slow, r } = await deployed(t, { ms: null });
     slow.hold("verbs.candidates");
     const p = callVerb(r);
+    await slow.reached("verbs.candidates");
     await c.advance(44_999);
     assert.equal(await isPending(p), true, "still waiting at 44,999 ms");
     await c.advance(1);

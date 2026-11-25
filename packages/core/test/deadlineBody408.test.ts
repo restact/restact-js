@@ -1,12 +1,12 @@
-// Choice 5 (#240, the request deadline record, section 4): a body still being read at the deadline is 408 timeout, not 504. It departs from
-// the maintainer's ruling and lives in its own file so that ruling can drop it whole.
+// The request deadline (#240, section 4 of its record): a body still being read at the deadline is 408 timeout, not
+// 504. That departs from the letter of the first ruling on #240, so it lives in its own file and can be dropped whole.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DETAIL, isPending, MS, settle, trickleBody, until } from "./deadline.helpers.ts";
 import { BODY_CASES } from "./deadlineBody.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
-describe("choice 5: a body that never finishes is 408 timeout", () => {
+describe("a body that never finishes is 408 timeout", () => {
   for (const k of BODY_CASES) {
     it(`${k.name}: 408 timeout`, async (t) => {
       const s = await k.setup(t);

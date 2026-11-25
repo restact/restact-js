@@ -268,8 +268,11 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
 - The in-process ceiling is 16 MiB on every runtime (#44), because the driver cannot tell workerd from Deno, Bun or
   Node, and a workerd isolate holds 128 MB. While a verb grows, the runner instance holds just under four times the
   inner cap, and growth by `memory.size + 1` is the worst case (restactd "Memory"). At 16 MiB that is about 64 MiB
-  of inner memory; with the runner's own use, three copies of the artifact and a 12 MiB input held twice it is about
-  132 MiB by estimate, over the isolate's 122.1 MiB (#195). At 32 MiB the inner memory alone passes 127 MiB. A verb that
+  of inner memory. At the worst corner the runner's linear memory is 77.5 MiB, and with the 13 MiB host baseline, the
+  artifact store's 1.3 MiB copy, one 13.3 MiB frame holding the artifact and a 12 MiB input, and a 12 MiB echo the
+  total is 118.4 MiB, under the isolate's 122.1 MiB. The frame is built in one buffer and neither the core nor the
+  driver holds another copy of the input while the run is on (#195; `packages/runner/test/wasm-peak.test.ts` counts
+  the live buffers and fails above 122.1 MiB). At 32 MiB the inner memory alone passes 127 MiB. A verb that
   asks for more, the 32 MiB default included, runs at 16 MiB in process.
 - Fuel (§limits, §deployment). `fuel` is accepted for a component as any positive integer, clamped to
   100,000,000,000 (restactd's `RESTACT_MAX_VERB_FUEL`, the header's maximum), and stored as
@@ -581,7 +584,8 @@ For #190 (Nathan, 2026-11-19 and 2026-11-20):
   (#174). Superseded in part by ruling M.
 - **K. Memory.** The in-process ceiling is 16 MiB, the pool's stays 512 MiB, and the 32 MiB default clamps to the
   ceiling (section 5). The ceiling is a constant; an option for it is #193. This closes #44: workerd, Deno and Bun
-  run #44's growth tests at 16 MiB, and on Node the runner's linear memory peaks at or under 84 MiB.
+  run #44's growth tests at 16 MiB, and on Node the runner's linear memory peaks at or under 84 MiB. With a 12 MiB input and a 12 MiB echo at that
+  growth the in-process total is 118.4 MiB (section 5).
 - **L. The fuel rate.** In process, 100,000,000 per second of the verb's wall limit, against the lowest rate at
   `3d3c8bea5`, 1.89e8 per second (section 5).
 

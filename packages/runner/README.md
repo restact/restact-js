@@ -130,6 +130,13 @@ ceiling is 16 MiB and the 32 MiB default clamps to it. The worst growth measured
 pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runner linear memory
 (`test/wasm-memory.test.ts`), inside the 84 MiB of a 128 MB isolate that ADR 0015 ruling K allows it.
 
+The worst in-process corner is a 12 MiB input, a 1 MiB component and a 12 MiB echo at that growth. It totals 118.4 MiB
+against the 122.1 MiB a 128 MB isolate leaves: 13 MiB host baseline, 1.3 MiB for the artifact store's copy, 14.6 MiB
+for the one frame a call holds (the artifact and the input in a single buffer), 77.5 MiB of runner linear memory and
+12 MiB of output. `test/wasm-peak.test.ts` counts the live buffers at the peak and fails above 122.1 MiB. A call keeps
+one copy of the input: the core hands it over and the driver drops it once the frame is built, so an embedder that
+calls `wasmVerbs.invoke` itself and keeps its own reference to a 12 MiB input adds that copy.
+
 ## API
 
 - `validate(source)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.

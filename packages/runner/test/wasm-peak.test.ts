@@ -38,6 +38,7 @@ const realInstantiate = WebAssembly.instantiate as unknown as Instantiate;
 };
 let armed = false;
 let live = 0;
+let samples = 0; // the first read is the runner's own initial memory being set up, before the frame is lowered
 const bufferGetter = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, "buffer");
 assert.ok(bufferGetter?.get);
 const realGet = bufferGetter.get;
@@ -46,7 +47,7 @@ Object.defineProperty(WebAssembly.Memory.prototype, "buffer", {
   get(this: WebAssembly.Memory) {
     if (armed) {
       gc();
-      live = Math.max(live, process.memoryUsage().arrayBuffers);
+      if (samples++ > 0) live = Math.max(live, process.memoryUsage().arrayBuffers);
     }
     return realGet.call(this);
   },
@@ -73,6 +74,7 @@ test("the worst corner, a 12 MiB echo beside D12 growth at the 16 MiB ceiling, f
     // The input exists only as this call's argument, as a request body does once the core has read it.
     const make = () => new Uint8Array(MAX_INPUT_BYTES).fill(1, 1).fill(mode, 0, 1);
     live = 0;
+    samples = 0;
     armed = true;
     // The arguments go through an array that is emptied at the call, so no register of this frame keeps the input.
     const args = [

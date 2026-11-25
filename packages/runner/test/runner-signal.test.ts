@@ -30,7 +30,9 @@ async function built<T>(f: () => T | Promise<T>): Promise<{ n: number; out: T }>
   };
   try {
     const out = await f();
-    await new Promise((r) => setTimeout(r, 200)); // a replacement spare builds in the background
+    // A replacement spare builds in the background; the component is warm, so it reaches `instantiate` within these
+    // turns (the positive control below shows the count sees it).
+    for (let i = 0; i < 500; i++) await new Promise<void>((f) => setImmediate(f));
     return { n, out };
   } finally {
     w.instantiate = instantiate;
@@ -71,6 +73,15 @@ test("runner signal: an aborted signal is timeout and the verb does not run", as
   assert.deepEqual(logs, []);
   // Refused before the verb's instance: the spare was not taken, so no replacement was built.
   assert.equal(n, 0, "the verb's instance was never used");
+  // Positive control: the same helper sees the instance an unaborted call takes, so the bound is long enough.
+  const live = await built(() =>
+    r.invoke(verb("return 'x'"), bytes(""), {
+      deadlineMs: 20_000,
+      signal: new AbortController().signal,
+    } as Sig),
+  );
+  assert.equal(text(ok(live.out as never)), "x");
+  assert.ok(live.n >= 1, "an unaborted call is counted");
 });
 
 test("runner signal: a signal aborted during an import ends the call timeout when the import returns", async () => {

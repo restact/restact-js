@@ -376,16 +376,17 @@ Any other parameter, `calls` elsewhere included, is `400`. The four HTTP paramet
 `object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
 reads return none and writes are `forbidden`; discovery and `meta` show no `grants`. `requires` is a comma-separated
 list of lower kebab-case feature tokens (an entry of any other form, an empty one included, is `400`); a repeated token
-is stored once and the list is stored sorted. For a script, `fuel`, the first `requires` token (in sorted order) the
-core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the memory limit on every call,
-so `mem_mb` of 24 or more is stored as 24 MiB. `wall_ms` is clamped to 30000. `produces` must be one media type that
-is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` deploys a component when the runner has
+is stored once and the list is stored sorted. For a script, `fuel` and the first `requires` token (in sorted order) the
+core does not advertise are `501`. A script's `mem_mb` is its heap. It is stored clamped to the runner's 24 MiB heap,
+and on a runner that reports `heapCap`, as `createRunner` and `createPool` do, it is passed to the runner as
+`heapBytes` on every call. On any other runner a `mem_mb` below 24 is `501`, and so is a call to a stored verb that
+holds one. `wall_ms` is clamped to 30000. `produces` must be one media type that is a legal header value (ASCII 0x20-0x7E and tab). `application/wasm` deploys a component when the runner has
 `wasmVerbs` and the core has an `artifacts` store, and it is then listed first in `acceptedSourceLanguages`. The
 component is validated and its imports are checked before anything is stored. `fuel` and `mem_mb` are stored clamped
 to 1e11 and 512 MiB. A component deployed with `http=true` is an HTTP verb and runs in mode `0x03` with its frame's `request` and `response`. A `PUT …:verb/code` of a component importing either is `400` naming `http` over a verb without the declaration or at a route with no verb, and the authority check comes first. The body is capped
 at the smaller of `maxObjectBytes` and the driver's `maxComponentBytes`. Without both, `application/wasm` is `501`.
 Other languages, and JavaScript in a charset other than UTF-8, are `415`. A script cannot replace a component that
-carries fuel or a memory limit below 24 MiB (`501`). A name that is an accessor or a lifecycle hook (`get`, `list`,
+carries fuel, or a memory limit below 1 MiB, or below 24 MiB on a runner without `heapCap`: that is `501`. A name that is an accessor or a lifecycle hook (`get`, `list`,
 `set`, `create`, `update`, `delete`, `on...`) is refused for every kind, naming `verb`, or `redirects` when the deploy
 carries a redirect grant other than `none`. Source that is not valid UTF-8 is `400`; source
 over 256 KiB is `413`. When the runner has an optional `validate(source)`, a deploy parses the source after the checks

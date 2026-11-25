@@ -118,10 +118,10 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
     assert.equal(by.get("CORE/LIM-01")?.outcome, "PASS");
-    assert.equal(by.get("CORE/LIM-05")?.outcome, "WARN");
+    assert.equal(by.get("CORE/LIM-05")?.outcome, "PASS");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 90, failed: 0, warned: 2, skipped: 68 });
+    assert.deepEqual(p.summary, { passed: 91, failed: 0, warned: 1, skipped: 68 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
@@ -184,7 +184,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
-      /89 checks passed, expected 90/,
+      /90 checks passed, expected 91/,
     );
   });
 
@@ -309,11 +309,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: expected.ts holds the 2 entries, both WARN, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 2);
+  test("8: expected.ts holds the 1 entry, a WARN naming an issue", () => {
+    assert.equal(EXPECTED.length, 1);
     assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 2);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 1);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
     }

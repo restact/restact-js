@@ -37,7 +37,15 @@ import type {
   VerbLogEntry,
   VerbRecord,
 } from "./types.ts";
-import { MAX_FUEL, MAX_MEMORY, MAX_WALL_MS, MIN_MEMORY, WASM } from "./verbRecord.ts";
+import {
+  HEAP,
+  MAX_FUEL,
+  MAX_MEMORY,
+  MAX_WALL_MS,
+  MIN_HEAP,
+  MIN_MEMORY,
+  WASM,
+} from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
@@ -305,13 +313,30 @@ async function runVerb(
   // A component needs the driver and the store.
   const wasm = rec.lang === WASM ? ctx.wasm : undefined;
   if (rec.lang === WASM && !wasm) return problem(501, "unsupported-feature");
+  const caps = rec.declarations.capabilities as Parameters<typeof wasmLimits>[1] | undefined;
+  // A script's memory limit is the runner's heap cap. Below the heap it holds only on a runner with heapCap, and only
+  // as a whole number of bytes from 1 MiB, so any other record is refused rather than run on the full heap.
+  const mem = wasm ? undefined : caps?.maxMemoryBytes;
+  const capped = ctx.runner.heapCap === true;
+  if (
+    typeof mem === "number" &&
+    !(mem >= HEAP) &&
+    !(capped && Number.isInteger(mem) && mem >= MIN_HEAP)
+  ) {
+    return problem(
+      501,
+      "unsupported-feature",
+      {},
+      { detail: "the verb's memory limit is below what this server's runner can hold" },
+    );
+  }
+  const heapBytes = capped && typeof mem === "number" ? Math.min(mem, HEAP) : undefined;
   // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
   if (o.request && isHttpVerb(rec)) {
     const v = entryView(ctx, rec, o.request.method, o.request.headers);
     if (v instanceof Response) return v;
     view = v;
   }
-  const caps = rec.declarations.capabilities as Parameters<typeof wasmLimits>[1] | undefined;
   const wall = caps?.maxDurationSeconds;
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const refused = o.admit?.();
@@ -400,6 +425,7 @@ async function runVerb(
         deadlineMs,
         signal: ctx.dl.signal,
         ...(fr.isHttp ? { http: true } : {}),
+        ...(heapBytes === undefined ? {} : { heapBytes }),
         imports: { compose, object: objects.imports, ...fr.imports },
         ...onLog,
       });

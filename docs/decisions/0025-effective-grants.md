@@ -1,51 +1,47 @@
 # 0025. Effective grants
 
-Status: Proposed, 2026-11-24, for #245. Rulings 1 to 6: Nathan, 2026-11-24 (#245). Open question 1 holds the
-redirect part of ruling 2.
+Status: Proposed, 2026-11-24, for #245. Rulings 1 to 7: Nathan, 2026-11-24 (#245).
 
 ## Context
 
 A verb in a source-only language runs in the server's shared runtime, whose imports do not describe it, so the
 server's record of the verb is its capability manifest. The server MUST enforce that grant at the host boundary
-(l.1045-1051) and MUST reflect it faithfully in discovery (l.1059-1062). A script's `interfaces` are "the interfaces
+(l.1047-1053) and MUST reflect it faithfully in discovery (l.1061-1064). A script's `interfaces` are "the interfaces
 the server implements that the verb's record does not withhold, less any whose feature token the server does not
-advertise" (l.2068-2071).
+advertise", and `object` is listed under either `object-data-read` or `object-data-access` (l.2140-2145).
 
-On main at 67d074b the core decides what discovery lists and what a run is given in different places:
+On main at d1e82e1 the core decides what discovery lists and what a run is given in different places:
 
 - `interfacesOf` (`verbs.ts`) lists `compose` while `composition` is advertised and the record does not withhold it,
   `object` likewise with `object-data-access`, and `request` and `response` for an HTTP verb while
-  `verb-http-handler` is advertised. It treats a record with an `imports` array as a component.
+  `verb-http-handler` is advertised. It treats a record with an `imports` array as a component and lists its imports.
 - `createCore` (`core.ts`) advertises `object-data-access`, `object-self-path`, `object-cas` and `object-remove` for
   a writable ObjectStore with `children` when the runner has `asyncImports` or both stores are `sync`, and
   `composition` when the runner has `asyncImports` and `preempts`.
-- `objectImport` (`objectImport.ts`) gives every frame `path`, gives it the seven store-reaching functions whenever
+- `objectImport` (`objectImport.ts`) gives every frame `path`, gives it the seven functions that reach a store (`get`,
+  `getAt`, `set`, `setAt`, `setAtIf`, `remove`, `removeAt`) whenever
   `runner.asyncImports === true || objects.sync === true`, and gives `shape` and `shapeAt` only where
-  `object-data-access` is advertised.
+  `object-data-access` is advertised. On a store that is not writable every write is `unsupported-feature`.
 - `composeImport` (`invoke.ts`) gives a frame a synchronous compose import where `composition` is not advertised. It
   answers `403` for a withheld grant or an undeclared target and `501` for a declared edge (ADR 0010 section 6).
 - `runVerb` (`invoke.ts`) gives a script `request` and `response` from `httpFrame` (`frame.ts`) whatever its record
   says, and judges a component by `lang`, where discovery judges it by `imports`.
 - `entryOf` (`verbs.ts`) shows a stored `httpVerb` member as stored. The frame reads it through `httpDecl`, which
   turns an unknown redirect grant into `none`.
+- `validated` (`verbs.ts`) sees a component's imports by function at upload: the driver's `compile` returns
+  `functions`, one `<import>#<function>` entry each. It accepts the ten object functions restact-js implements whatever
+  is advertised, and the record keeps the interface ids alone.
 
-The two answers differ in these configurations. Ruling 3 holds the first.
+The two answers differ on a read-only ObjectStore, a writable one without `children`, a writable `sync` one beside an
+async VerbStore in process, and any async one in process (object reachable and unlisted); for a script's compose in
+process; for a component whose record withholds a kind (listed, and every call refused); and for a malformed,
+verify-gated or mismatched stored record. The last column of section 8's tables gives each answer.
 
-| Configuration | Discovery | The run |
-| --- | --- | --- |
-| A read-only ObjectStore | no `object` | `path`; the seven on the pool or a `sync` store, each write answering `unsupported-feature` |
-| A writable ObjectStore without `children` | no `object` | `path`, and the seven where the runner or store allows, all working |
-| In process: a writable `sync` ObjectStore beside an async VerbStore | no `object` | `path` and the seven, all working |
-| In process: a writable async ObjectStore | no `object` | `path` |
-| In process, any store | no `compose` | a compose import that answers `403` or `501` |
-| A stored `httpVerb` that is malformed or holds an unknown `redirects` | the stored value | the parse: no names, no types, grant `none` |
-| A stored `httpVerb` with a `verify` member | the verb, `verify` included | the verb runs unverified, though restact-js does not advertise `webhook-verification` (H l.231-237) |
-| A record whose `lang` and `imports` disagree | judged by `imports` | judged by `lang` |
+The Objects draft now has a read tier (O l.818-875, stackumi/restact#202): `object-data-read` covers `get` and `get-at`
+and can be advertised without `object-data-access`. #245 also asks for an operator ceiling. A host that wants no verb
+to compose, or none to reach objects, has no option for it.
 
-#245 also asks for an operator ceiling. A host that wants no verb to compose, or none to reach objects, has no option
-for it.
-
-Line numbers are to the drafts at stackumi/restact 7dc219b: `l.` for the core draft, `O l.` for the Objects draft and
+Line numbers are to the drafts at stackumi/restact 395c171: `l.` for the core draft, `O l.` for the Objects draft and
 `H l.` for the HTTP Verbs draft. A verb's source, a request and a stored value are untrusted, a record in a shared
 store included. Host code and its options are trusted.
 
@@ -53,14 +49,16 @@ Rulings (Nathan, 2026-11-24, #245):
 
 1. One `effectiveGrants()` computes a verb's effective grants from the host's ceiling, the verb's record and what the
    runner and stores can do. Discovery, verb metadata and import binding all read its one result.
-2. The ceiling is a static option, `createCore({ grants })`, built now. It covers every grant kind the core records:
-   `compose`, `object` and the HTTP redirect grant at least. A per-principal callback is out of scope.
-3. Held exception: on a read-only ObjectStore the object reads stay bound and discovery does not list the interface,
-   until stackumi/restact#198 decides whether the draft gains a read-only tier.
+2. The ceiling is a static option, `createCore({ grants })`, built now, over `compose` and `object`. Redirects are left
+   out of it. A per-principal callback is out of scope.
+3. The read tier is in the standard, so a read-only store has no exception: `object-data-read` is advertised exactly
+   when reads bind, and `object-data-access` only when the writes and the shape do.
 4. Every other disagreement goes the draft's way: an interface whose feature token is not advertised is not granted,
    and its imports are not supplied.
 5. Refusals, and the caller and property authorization of every granted call, stay as they are.
 6. Nothing is published, so the rule applies with no compatibility gate and no migration shim.
+7. A component's `interfaces` are its imports less the kinds its record withholds or the ceiling denies
+   (stackumi/restact#203 asks the draft to say so).
 
 ## Decision
 
@@ -76,7 +74,7 @@ createCore({
 });
 ```
 
-Discovery lists no `composition` token, and no script's `interfaces` holds `rest-act:plugin/compose`. `calls` is `400`
+Discovery lists no `composition` token, and no verb's `interfaces` holds `rest-act:plugin/compose`. `calls` is `400`
 naming `calls`, `requires=composition` is `501`, a script's compose call is `501` `unsupported-feature`, and a
 component that imports `compose` is `403` `disallowed-import` at upload.
 
@@ -86,17 +84,21 @@ component that imports `compose` is `403` `disallowed-import` at upload.
    Any other value is a `TypeError`, "createCore: grants must be a plain object": `null`, an array, a string, a
    boolean, a `Map` and a class instance among them.
 2. Its members are `compose` and `object`. Any other own key is a `TypeError` that names the key and the two members,
-   so a misspelled kind never leaves a grant open. `redirects` is such a key until open question 1 is answered.
-3. Each member is `"allow"` or `"deny"`, the values of the deploy flags (l.1066-1067). `undefined` is absent and means
-   `"allow"`. Any other value, `null`, `false`, `"Deny"` and `""` among them, is a `TypeError` naming the member and
-   the two values.
+   so a misspelled kind never leaves a grant open. `redirects` is such a key (ruling 2). H§http-location says
+   "There is no server-wide switch for redirects; the operator's control is the list of origins" (H l.560-563,
+   H l.752). A server MUST accept the three `redirects` values (H l.333-349) and the descriptor MUST show the grant
+   (H l.771-776), so a ceiling that refuses a deploy breaks the first rule and one that clamps it breaks the second.
+   `httpVerbs.redirectOrigins` stays the operator's control, empty by default.
+3. Each member is `"allow"` or `"deny"`, the values of the deploy flags (l.1068-1070). `undefined` is absent and means
+   `"allow"`. Any other value, `null`, `false`, `"Deny"`, `""` and `"read"` among them, is a `TypeError` naming the
+   member and the two values. A ceiling that holds a full host to the read tier is out of scope.
 4. `createCore` reads each member once and keeps a frozen copy, so a getter or a Proxy cannot answer differently later.
 5. Absent, `{}` and every member `"allow"` build the same core, and discovery is byte for byte the same.
 6. The ceiling only withholds. `"allow"` leaves the kind to the runner and the stores.
 
 These rules follow ADR 0019's for `trustedVerbs`: one spelling, `undefined` as absent, and a `TypeError` at
 construction for anything else. The draft leaves the set of permitted interfaces and the policy for granting them to
-the implementation (l.1229-1232). `httpVerbs` stays the ceiling for `request`, `response` and the request-header
+the implementation (l.1230-1234). `httpVerbs` stays the ceiling for `request`, `response` and the request-header
 names (ADR 0011 section 2), and `grants` does not repeat it.
 
 ### 2. What the host can grant
@@ -105,17 +107,46 @@ names (ADR 0011 section 2), and `grants` does not repeat it.
 
 - compose is `denied` when the ceiling says `deny`, else `full` when `runner.asyncImports === true` and
   `runner.preempts === true` (ADR 0010 section 7), else `unadvertised`.
-- object is `denied` when the ceiling says `deny`, else `read-only` when the ObjectStore is not writable, else `full`
-  when the store has `children` and either the runner has `asyncImports` or both stores are `sync` (ADR 0014), else
-  `unadvertised`.
-- `objectStoreCalls` is `runner.asyncImports === true || objects.sync === true`: whether the seven store-reaching
-  object functions can be given at all (ADR 0013 section 2).
+- object is `none` when the ceiling says `deny`. Otherwise reads bind when `runner.asyncImports === true` or
+  `objects.sync === true`: `get` and `getAt` read the ObjectStore alone, and in process they must answer synchronously
+  (ADR 0013 section 2). Object is `none` where reads do not bind. Where they do, it is `full` when the store is
+  writable and has `children` and either `runner.asyncImports === true` or `verbs.sync === true` (`shape` asks the
+  VerbStore, ADR 0014), else `read`.
 - `http` is whether `httpVerbs` is set.
 
-The features list reads this answer. `composition` is advertised exactly when compose is `full`, and the four object
-tokens exactly when object is `full`. A denied kind drops its tokens, so `requires` refuses a verb that needs one
-(l.338-341), `calls` is unrecognized where `composition` is not advertised (ADR 0010 section 7), and a token never
-says more than a binding gives.
+| Runner | ObjectStore | VerbStore | Object |
+| --- | --- | --- | --- |
+| `asyncImports` (the Node pool) | writable, with `children` | any | `full` |
+| `asyncImports` | writable, without `children` | any | `read` |
+| `asyncImports` | read-only | any | `read` |
+| in process | writable, `sync`, with `children` | `sync` | `full` |
+| in process | writable, `sync`, with `children` | async | `read` |
+| in process | writable, `sync`, without `children` | any | `read` |
+| in process | read-only, `sync` | any | `read` |
+| in process | async, writable or read-only | any | `none` |
+| any, with `grants.object: "deny"` | any | any | `none` |
+
+A writable store whose shape cannot be served gets the read tier. `shape` and `shape-at` are bound to
+`object-data-access` (O l.686-689), so the full tier cannot be advertised there. O l.820-822 lets a server advertise
+the read tier alone and gives a store it cannot write as one example of why, and ruling 3 advertises it wherever reads
+bind. The writes that worked there on main without a token are refused (O l.838-839).
+
+The features list reads this answer:
+
+| Token | Advertised when |
+| --- | --- |
+| `composition` | compose is `full` |
+| `object-data-read`, `object-self-path` | object is `full` or `read` |
+| `object-data-access`, `object-cas`, `object-remove` | object is `full` |
+
+`path` is therefore offered exactly where `object-self-path` is advertised (O l.830-831), and every implication of
+O l.822-834 holds in every configuration: access implies read, self-path implies read, and cas and remove imply access.
+restact-js advertises none of `object-binary`, `object-binary-write`, `object-set-subject` and `verb-object-query`.
+
+A kind that is not granted drops its tokens, so `requires` refuses a verb that needs one (l.340-343), `calls` is
+unrecognized where `composition` is not advertised (ADR 0010 section 7), and a token never says more than a binding
+gives. A script that writes can declare `requires=object-data-access`, which a read-tier host refuses `501`
+(O l.859-864).
 
 ### 3. `effectiveGrants`
 
@@ -126,16 +157,14 @@ moves there from `frame.ts`. The signatures, illustrative:
 type Ceiling = Readonly<{ compose: "allow" | "deny"; object: "allow" | "deny" }>;
 
 type HostGrants = Readonly<{
-  ceiling: Ceiling;
   compose: "full" | "unadvertised" | "denied";
-  object: "full" | "read-only" | "unadvertised" | "denied";
-  objectStoreCalls: boolean;
+  object: "full" | "read" | "none";
   http: boolean;
 }>;
 
 type EffectiveGrants = Readonly<{
   compose: "full" | "stub" | "none";
-  object: "full" | "partial" | "none";
+  object: "full" | "read" | "none";
   request: "full" | "trap" | "none";
   response: "full" | "trap" | "none";
   withheld: Readonly<{ compose: boolean; object: boolean }>; // the record's own `grants`
@@ -161,8 +190,7 @@ discovery uses on main.
 A binding says what a frame is given for one interface:
 
 - `full`: the core's functions; for object, all ten of ADR 0013 and ADR 0014.
-- `partial`: object only. `path`, the seven when `objectStoreCalls`, never `shape` or `shapeAt`: ADR 0013 section
-  2's set.
+- `read`: object only, the read tier below.
 - `stub`: compose only. ADR 0010 section 6's synchronous import, which runs no child.
 - `trap`: `request` and `response` of a script that is not an HTTP verb. Any call ends the frame `trap`
   (H l.303-314).
@@ -170,30 +198,49 @@ A binding says what a frame is given for one interface:
   it to the verb, and any other ends the invocation `501`.
 
 Where `withheld` names a kind whose binding is not `none`, the builder refuses as it does on main: every compose call
-is `403` `forbidden` before the edge check (ADR 0010 section 7); `path`, `get` and `getAt` return none, `shapeAt` the
-empty shape, and every write is `forbidden` (ADR 0013 section 1, O l.502-506, O l.775).
+is `403` `forbidden` before the edge check (ADR 0010 section 7); `path`, `get` and `getAt` return none, `shape` and
+`shapeAt` the empty shape, and every write is `forbidden` (ADR 0013 section 1, O l.513-517, O l.787).
+
+Under `read` the builder supplies all seventeen functions of the interface (O l.693-754), so no call reaches the
+runner's stand-in, for a script and for a component alike (O l.845-858):
+
+| Functions | Answer |
+| --- | --- |
+| `path`, `get`, `getAt` | as under `full` (O l.835-836), none when withheld |
+| `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt` | `forbidden`, recorded as every refusal is, so the frame answers `403` when the verb lets it out |
+| `shape`, `shapeAt` | an `object-shape` with three empty lists |
+| `getBytes`, `getBytesAt` | none |
+| `query` | a page with no rows and no cursor |
+
+The last four rows look at nothing: no argument, no kind of verb or frame, no principal, no earlier failed read, no
+store. A write is refused before `forbidden-side-effect`, `unsupported-consistency`, `unauthorized` and every check of
+a name, a path or a value. A failed read in the same frame still makes the frame's answer `503` (ADR 0013 section 5).
+The runner needs no change: both drivers already bridge the seventeen names (`pluginFunctions` in `load.ts`). The
+pinned `js_runner.wasm` imports thirteen of them, all but `setSubject`, `setSubjectAt`, `setBytes` and `setBytesAt`.
 
 For a script:
 
 | Interface | Binding |
 | --- | --- |
 | compose | `full` when the host's compose is `full`; else `none` |
-| object | `full` when the host's object is `full`; `partial` when it is `read-only` (held exception); else `none` |
+| object | the host's: `full`, `read` or `none` |
 | request, response | `none` without `http`; `full` for an HTTP verb; `trap` for any other verb |
 
-Its `interfaces` are `rest-act:plugin/host`; compose and object where the binding is `full` and the record does not
-withhold them; and `request` and `response` where they are `full`; sorted. A `partial` object is never listed
-(ruling 3).
+Its `interfaces` are `rest-act:plugin/host`; compose where the binding is `full` and the record does not withhold it;
+object where the binding is `full` or `read` and the record does not withhold it (O l.866-868, l.2143-2145); and
+`request` and `response` where they are `full`; sorted.
 
 For a component, the record's `imports` decide which interfaces are supplied at all (ADR 0015 section 4 step 6):
 
 | Interface | Binding |
 | --- | --- |
 | compose | `none` when not imported or the host's compose is `denied`; `full` when it is `full`; else `stub` |
-| object | `none` when not imported or the host's object is `denied`; `full` when it is `full`; else `partial` |
+| object | `none` when not imported; else the host's |
 | request, response | `full` for an HTTP verb on a host with `http` whose record imports it; else `none` |
 
-A component's `interfaces` stay its record's `imports` (ADR 0015 section 7), pending open question 2.
+Its `interfaces` are the strings of its `imports`, each once and sorted, without `compose` where its binding is `none`
+or the record withholds it, and without `object` on the same test (ruling 7; for object on a host with no object
+token, O l.866-868). Compose bound as `stub` stays listed (open question 1).
 
 `httpVerb` is present for an HTTP verb and is `httpDecl`'s parse: the declared names lowercased and the media types,
 strings only, in stored order, and a redirect grant that is `none` unless the stored value is one of the three. For a
@@ -206,14 +253,15 @@ record this core wrote, it equals the stored member byte for byte.
 - `entryOf` (`verbs.ts`) takes `interfaces` and `httpVerb` from `effectiveGrants(h, ctx.grants)`. Every descriptor
   goes through it: `verbEntries` (discovery, and the MCP facet's listing) and `metaOf` (`GET …:verb/meta`, the deploy
   answer and the code `PUT` answer). `interfacesOf` is removed.
-- `validated` (`verbs.ts`) refuses a component import that the ceiling denies (section 6).
+- `validated` (`verbs.ts`) refuses a component import the host does not grant (section 6).
 - `runVerb` (`invoke.ts`) calls `effectiveGrants(rec, ctx.grants)` once per frame and builds the runner's `imports`
   from it, leaving out each `none`, for a script and a component alike. Its `has(...)` test is removed.
 - `composeImport` (`invoke.ts`) takes its binding and `withheld.compose` in place of reading
   `ctx.features.includes("composition")` and `composeWithheld(rec)`.
 - `objectImport` (`objectImport.ts`) takes its binding and `withheld.object` in place of `objectWithheld(rec)`, the
-  `asyncImports || sync` test and `ctx.features.includes("object-data-access")`. Under `none` it supplies no
-  function, and its `commit`, `stop` and `lostAnswer` have nothing to do.
+  `asyncImports || sync` test and `ctx.features.includes("object-data-access")`. `gate` drops its `!ctx.writable` step:
+  its writes are reached only under `full`, where the store is writable. Under `none` it supplies no function, and its
+  `commit`, `stop` and `lostAnswer` have nothing to do.
 - `httpFrame` (`frame.ts`) takes the `request` and `response` bindings and the grant from `httpVerb` in place of
   reading `ctx.http` and `httpDecl(rec).grant` itself.
 - `listedTo` (`frame.ts`) and `runVerb` apply the stored-record rules of section 7.
@@ -222,27 +270,39 @@ record this core wrote, it equals the stored member byte for byte.
 
 A deploy cannot ask for more than the ceiling allows, so the core neither refuses nor clamps. The `compose` and
 `object` flags only withhold: `allow`, the default, stores nothing, and `deny` withholds an otherwise granted import
-(l.1059-1060, l.1066-1067). On a host whose ceiling denies compose, `compose=allow` deploys, and the verb gets no
+(l.1061-1062, l.1068-1070). On a host whose ceiling denies compose, `compose=allow` deploys, and the verb gets no
 compose because the host grants none, which discovery shows by the missing token and the missing interface
-(l.2068-2071). `compose=deny` is stored there as anywhere, so a host over the same store without the ceiling still
-withholds what the deployer withheld. The `object` flag works the same way.
+(l.2140-2143). `compose=deny` is stored there as anywhere, so a host over the same store without the ceiling still
+withholds what the deployer withheld. The `object` flag works the same way, and on a read-tier host `allow` leaves the
+verb the read tier.
 
-The ceiling is read from the host for every decision and is never written into a record.
+The ceiling and the tier are read from the host for every decision and are never written into a record.
 
 ### 6. Components
 
-At upload, a component that imports `rest-act:plugin/compose` or `rest-act:plugin/object` on a host whose ceiling
-denies that kind is `403` `disallowed-import`, "import <name> is not allowed", naming the import as declared: the
-server does not permit it (l.1224-1226, O l.666-671). The check is part of ADR 0015 section 3 step 4.1, before the
-store read, on `POST /v1/modules` and `PUT …:verb/code` alike, and nothing is stored.
+At upload, on `POST /v1/modules` and `PUT …:verb/code` alike, before any store call:
 
-At run, a component record that imports a denied kind, which only another host or a write around the deploy can hold,
-gets `none` for it: the driver's stand-in refuses every call (ADR 0015 section 4 step 6), as if the component did not
-import it.
+- In ADR 0015 section 3 step 4.1, an import of `rest-act:plugin/compose` on a host whose ceiling denies compose, and an
+  import of `rest-act:plugin/object` on a host whose object is `none`, is `403` `disallowed-import`, "import <name> is
+  not allowed", naming the import as declared (l.1226-1228). For object, O l.679-682 requires it of a server that
+  implements neither token. l.1228-1230 would let a server that implements the interface without advertising it accept
+  the component, and a refusal satisfies both sentences. Compose that is only unadvertised keeps that acceptance (ADR
+  0015).
+- At the start of step 4.3, once the list and every entry pass their shape checks, on a host whose object is `read`:
+  when any entry names a function of `object` outside `path`, `get` and `get-at`, `403` `disallowed-import` naming each
+  (O l.841-844). The detail is "the server offers only the read tier of rest-act:plugin/object; the component also
+  imports 'set', 'shape-at'", with each of the fourteen WIT names outside the tier at most once and in WIT order, so
+  the uploader does not choose its length. A function name the WIT does not define falls to H15's own refusal, as on
+  main. H15's loop runs next. A component whose object functions are all in the tier is not refused for them.
 
-Where the kind is not denied, a component keeps ADR 0015's behaviour, `stub` and `partial` included where a token is
-not advertised. The draft lets a server accept such a component, and a call through the import then behaves as the
-feature's own section says (l.1226-1228).
+`object=deny` on the deploy changes neither check, which are about the component's imports.
+
+At run the host's binding decides and the record's function imports are not needed: the frame's `object` is the same
+for a component and a script. So a stored component that imports a function outside the read tier gets what a script
+gets (O l.855-857). The runtime build imports the whole interface and the driver binds every function of it, so such a
+component always links and `verb-unlinkable` does not arise. A stored component that imports a kind whose binding is
+`none`, which only another host or a write around the deploy can hold, reaches the driver's stand-in, which refuses
+every call (ADR 0015 section 4 step 6).
 
 ### 7. Stored records
 
@@ -251,9 +311,10 @@ A record may come from another host or from a write around the deploy. Every rul
 - `grants` absent withholds nothing. A value that is not a plain object withholds compose and object. An own
   `compose` or `object` member with any value, `"allow"` included, withholds that kind (ADR 0010 section 7, ADR 0013
   section 1). A member naming a kind the core does not implement, such as `event`, changes nothing, since no such
-  interface is supplied.
+  interface is supplied. On a read-tier host a verb whose object is withheld does not list it and its reads are none;
+  its writes are `forbidden` there either way.
 - The ceiling and what the runner and stores can do come from this host, never from the record. A record written
-  under a wider ceiling gains nothing here.
+  under a wider ceiling, or on a full host, gains nothing here.
 - `httpVerb`: discovery and `meta` show the parse of section 3, so a descriptor says what the frame enforces.
 - A stored `httpVerb` object with a `verify` member marks a verify-gated verb. restact-js does not advertise
   `webhook-verification`, so `listedTo` leaves the verb out of discovery and out of `shape`'s `verbs`, and `runVerb`
@@ -269,11 +330,11 @@ A record may come from another host or from a write around the deploy. Every rul
 `P` is the Node pool (`createPool`: `asyncImports`, `preempts`, `httpFrames`). `I` is in process (`createRunner`:
 `httpFrames` only, built with `trustedVerbs: true`). An ObjectStore is writable (`W`) or read-only (`R`), `sync`
 (`s`) or async (`a`), and has `children` (`c`) or not. "Unsupported" is the runner's stand-in, `501`
-`unsupported-feature`. The last column gives the answer on main at 67d074b where it differs.
+`unsupported-feature`. The last column gives the answer on main at d1e82e1 where it differs.
 
 Compose, for a script:
 
-| Row | Runner | Ceiling | Record | Listed | A compose call | On main at 67d074b |
+| Row | Runner | Ceiling | Record | Listed | A compose call | On main at d1e82e1 |
 | --- | --- | --- | --- | --- | --- | --- |
 | A1 | P | allow | allow | yes | runs the child | same |
 | A2 | P | allow | deny | no | `403` `forbidden` | same |
@@ -282,27 +343,27 @@ Compose, for a script:
 | A5 | I | allow | deny | no | unsupported | `403` `forbidden` |
 | A6 | I | deny | either | no | unsupported | no ceiling |
 
-Object, for a script. "The seven" are `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
+Object, for a script. "The seven" are the functions named in the Context. On main every function past the ten is
+unsupported, so the read tier's answers for them are new in each row that gets it.
 
-| Row | Runner | ObjectStore | VerbStore | Ceiling | Record | Listed | Functions given | On main at 67d074b |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| B1 | P | W, c, s or a | any | allow | allow | yes | all ten | same |
-| B2 | P | W, c | any | allow | deny | no | all ten, withheld | same |
-| B3 | I | W, c, s | s | allow | allow | yes | all ten | same |
-| B4 | I | W, c, s | s | allow | deny | no | all ten, withheld | same |
-| B5 | I | W, s | a | allow | either | no | none | `path` and the seven, working |
-| B6 | I | W, a | any | allow | either | no | none | `path` |
-| B7 | P | W, no `children` | any | allow | either | no | none | `path` and the seven, working |
-| B8 | I | W, s, no `children` | s | allow | either | no | none | `path` and the seven, working |
-| B9 | P | R | any | allow | allow | no | HELD: `path`, `get`, `getAt`; writes `unsupported-feature` | same (held, restact#198) |
-| B10 | I | R, s | any | allow | allow | no | HELD: as B9 | same (held) |
-| B11 | I | R, a | any | allow | allow | no | HELD: `path` | same (held) |
-| B12 | P or I | R | any | allow | deny | no | HELD, withheld: `path` and reads none, writes `forbidden` | same (held) |
-| B13 | P or I | any | any | deny | either | no | none | no ceiling |
+| Row | Runner | ObjectStore | VerbStore | Ceiling | Record | Tier | Listed | Functions given | On main at d1e82e1 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| B1 | P | W, c, s or a | any | allow | allow | full | yes | all ten | same, without `object-data-read` |
+| B2 | P | W, c, s or a | any | allow | deny | full | no | all ten, withheld | same, without the token |
+| B3 | I | W, c, s | s | allow | allow | full | yes | all ten | same, without the token |
+| B4 | I | W, c, s | s | allow | deny | full | no | all ten, withheld | same, without the token |
+| B5 | P | W, no `children` | any | allow | allow | read | yes | the read tier | no tokens, unlisted; `path` and the seven, writes working |
+| B6 | P | R | any | allow | allow | read | yes | the read tier | no tokens, unlisted; `path` and the seven, writes `unsupported-feature` |
+| B7 | I | W, c, s | a | allow | allow | read | yes | the read tier | as B5 |
+| B8 | I | W, s, no `children` | any | allow | allow | read | yes | the read tier | as B5 |
+| B9 | I | R, s | any | allow | allow | read | yes | the read tier | as B6 |
+| B10 | as B5 to B9 | as B5 to B9 | as B5 to B9 | allow | deny | read | no | the read tier, withheld | no tokens; `shape` and `shapeAt` unsupported, the rest the same |
+| B11 | I | W or R, a | any | allow | either | none | no | none | `path` |
+| B12 | P or I | any | any | deny | either | none | no | none | no ceiling |
 
 Request and response, for a script:
 
-| Row | `httpVerbs` | Verb | Listed | A call | On main at 67d074b |
+| Row | `httpVerbs` | Verb | Listed | A call | On main at d1e82e1 |
 | --- | --- | --- | --- | --- | --- |
 | C1 | set | HTTP verb | both | the frame's | same |
 | C2 | set | not an HTTP verb | neither | ends the frame `500` `trap` | same |
@@ -313,42 +374,48 @@ Request and response, for a script:
 
 Components:
 
-| Row | Case | Listed | Given | On main at 67d074b |
+| Row | Case | Listed | Given | On main at d1e82e1 |
 | --- | --- | --- | --- | --- |
-| D1 | upload importing compose or object under a ceiling that denies it | refused `403` `disallowed-import` | nothing stored | no ceiling |
-| D2 | a stored record importing a denied kind | its imports (open question 2) | `none` for that kind | no ceiling |
-| D3 | importing compose, `I`, ceiling allows | its imports | `stub` | same |
-| D4 | importing compose, deployed with `compose=deny` | its imports (open question 2) | `403` `forbidden` | same |
-| D5 | `application/wasm` without `imports`, or a script with them | judged by `imports` | never runs: `500` `internal` | runs, judged by `lang` |
+| D1 | upload importing compose under a denying ceiling, or object where the host's object is `none` | refused `403` naming the import | nothing stored | no ceiling; object in process over an async store accepted |
+| D2 | upload on a read-tier host importing a function outside the tier | refused `403` naming each function | nothing stored | accepted |
+| D3 | upload on a read-tier host importing only `path`, `get` and `get-at` | `object` | the read tier | accepted and listed; `path` and the seven |
+| D4 | a stored record importing object, on a read-tier host | `object` | the read tier, as a script | listed; `path` and the seven |
+| D5 | a stored record importing a kind bound `none` | not that kind | `none` | listed; object in process over an async store got `path` |
+| D6 | importing compose, `I`, ceiling allows | its imports (open question 1) | `stub` | same |
+| D7 | deployed with `compose=deny` or `object=deny` | not that kind | refused as for a script | listed |
+| D8 | `application/wasm` without `imports`, or a script with them | judged by `imports` | never runs: `500` `internal` | runs, judged by `lang` |
 
-Rows A4, A5, B5 to B8, C5, C6 and D5 change what a run is given or what discovery shows; C3 changes only a detail.
-The held rows B9 to B12 keep their behaviour and depart from the draft until stackumi/restact#198 is answered: the
-frame is given `get` and `getAt`, functions of the Objects extension, while the core does not advertise
-`object-data-access`, which l.388-390 and l.2068-2071 do not allow.
+Rows A4, A5, B5 to B11, C5, C6, D1 to D5, D7 and D8 change what a run is given or what discovery or an upload answers.
+B1 to B4 gain a token, C3 changes only a detail, and A3, A6, B12 and the ceiling half of D1 need the new option.
 
 ## Approaches
 
-- The ceiling as part of what the host can grant (chosen). A denied kind drops its tokens, so l.2068-2071 applies as
+- The ceiling as part of what the host can grant (chosen). A denied kind drops its tokens, so l.2140-2143 applies as
   written, `requires` refuses a verb that needs the kind, and a component that imports it is refused at upload.
 - The ceiling as a withholding added to every record, with the tokens kept. Every verb would list no compose while the
   server advertises `composition`, and `requires=composition` would deploy and run on a server where no verb may
-  compose, which l.338-341 forbids.
+  compose, which l.340-343 forbids.
 - A refusal of a deploy above the ceiling. A `compose` or `object` flag cannot ask above it, since it only withholds
-  (l.1059-1060), and refusing `allow` would refuse the default.
-- A silent clamp. There is nothing to clamp for `compose` and `object`. For `redirects` it would hide the declared
-  grant (l.1061-1062, H l.758-763); see open question 1.
+  (l.1061-1062), and refusing `allow` would refuse the default.
+- A redirect ceiling. It needs H§http-location to change first, letting a server bound the grant a deployment may
+  declare and show the bound. An operator who must forbid same-origin redirects would raise it at stackumi/restact.
 - A ceiling that defaults to `deny`. Every host, example and the conformance harness would need the option, and the
-  draft grants a script what the server implements unless its record withholds it (l.2068-2071).
-- Unknown keys ignored. A misspelled kind would leave the grant open without a word.
-- The withheld refusals (none, `forbidden`) for an interface whose token is not advertised, in place of `none`. They are
-  the Objects draft's answers for a server that implements the capability and withholds it from one verb (O l.506,
-  O l.775), and they would give the frame functions of the extension without its token (l.388-390).
-- The in-process compose import kept as ADR 0010 section 6 has it, for `OPT/JS-COMPOSE-DENY`. Ruling 4 removes it, and
-  §Composition binds a server that permits composition (l.1401-1406); see Consequences.
-- `path` kept on every frame. Ruling 4 removes it where object is not granted. The Objects draft's `path` rule binds a
-  server that advertises its token (O l.127-134), and l.388-390 asks for the token wherever the function is offered.
-- `object` listed on a read-only store, the first direction on #245. l.2068-2071 leaves out an interface whose token is
-  not advertised, and stackumi/restact#198 asks whether a read-only tier should exist.
+  draft grants a script what the server implements unless its record withholds it (l.2140-2143).
+- No object capability on a writable store whose shape cannot be served. The draft allows it, and a verb would lose
+  reads that the store answers.
+- The full tier there, with `shape` listing no children. The token would claim a listing the server does not make
+  (O l.621-625).
+- Only the ten implemented functions under `read`, with the stand-in for the rest. O l.848-853 sets an answer for every
+  function outside the tier, and the stand-in gives `501`.
+- The function names kept in a component's record, so the tier could be enforced per record. The host's binding gives
+  the same answer without a record change, and a stored record is not trusted to list them.
+- A component's object import accepted on a host whose object is `none`, as main does. The component could call none of
+  it, and the deployer would learn so at the first call.
+- Withheld refusals (none, `forbidden`) for a kind the host does not grant, in place of `none`. They are the Objects
+  draft's answers for a server that implements the capability and withholds it from one verb (O l.517, O l.787), and
+  they would give the frame functions of the extension without its token (l.390-392).
+- The in-process compose import kept as ADR 0010 section 6 has it, for `OPT/JS-COMPOSE-DENY`. Ruling 4 removes it for a
+  script, and the draft's Composition section binds a server that permits composition (l.1404-1409).
 - `effectiveGrants` reading the options on every call. `hostGrants` at construction makes the tokens and the bindings
   one value, and a verb's grant cannot change while a request is served.
 - `lang` as an input of `effectiveGrants`. Discovery reads headers, which carry no `lang`. Adding it would change the
@@ -358,22 +425,27 @@ frame is given `get` and `getAt`, functions of the Objects extension, while the 
 
 | Attacker controls | Gains | Why it stays within the caller's authority |
 | --- | --- | --- |
-| a verb's code | the functions its bindings give | each given function decides for the frame's principal as on main (ruling 5); a `none` one is the runner's refusal and reaches no store; a withheld one refuses before any store read; the held reads use the caller's read authority, and the held writes refuse |
-| a verb, as deployer | `compose=deny`, `object=deny`, `http`, `redirects`, `calls` | the flags only withhold; the ceiling and the tokens are the operator's and are never read from a deploy; a component import the ceiling denies is refused before any store call |
-| a stored record | any `grants`, `httpVerb`, `imports` or `lang` | the ceiling and the runner's and stores' abilities come from the host; a malformed `grants`, or any stored value for a known kind, withholds; a descriptor shows what the frame enforces; a verify-gated or mismatched record never runs |
+| a verb's code | the functions its bindings give | each given function decides for the frame's principal as on main (ruling 5); a `none` one is the runner's refusal and reaches no store; a withheld one refuses before any store read; on the read tier a read is decided as under the full one, and every other function answers the same for every argument and reaches no store, so it tells the verb nothing of an object or its policy (O l.1256-1258) |
+| a verb, as deployer | `compose=deny`, `object=deny`, `http`, `redirects`, `calls`, a component's imports | the flags only withhold; the ceiling, the tier and the tokens are the operator's and are never read from a deploy; a component import the host does not grant is refused before any store call, with a detail of bounded length |
+| a stored record | any `grants`, `httpVerb`, `imports` or `lang` | the ceiling and the runner's and stores' abilities come from the host; a malformed `grants`, or any stored value for a known kind, withholds; a component stored by a full host gets this host's tier; a descriptor shows what the frame enforces; a verify-gated or mismatched record never runs |
 | a request | nothing new | `effectiveGrants` reads no request |
 | an object value | nothing new | `effectiveGrants` reads no object |
+
+The read tier limits what a verb writes, not what it reads (O l.1250-1258). On a read-tier host whose store is writable
+a caller can still write an object with `PUT` where the policy allows it, and a verb cannot.
 
 ## Runtimes
 
 The option is data, and `hostGrants` reads only the runner's and the stores' flags, so the rule is the same on every
 runtime.
 
-- Node pool: compose and object are `full` on every shipped writable store with `children`: `memoryStore`, and the SQL
-  store over SQLite, Postgres or D1.
-- In process on Node, Deno, Bun and workerd (`createRunner`): compose is `none`. Object is `full` on `memoryStore` and
-  on the SQL store over SQLite, whose stores are both `sync`, and `none` over Postgres or D1, where a frame is given
-  no `path` (row B6).
+- Node pool: compose is `full`. Object is `full` on every shipped writable store: `memoryStore`, and the SQL store over
+  SQLite, Postgres or D1. It is `read` on a read-only store and on a writable one without `children`.
+- In process on Node, Deno, Bun and workerd (`createRunner`): compose is `none` for a script. Object is `full` on
+  `memoryStore` and on the SQL store over SQLite, whose stores are both `sync`, `read` on a `sync` store that cannot
+  serve the full tier, and `none` over any async store: Postgres, D1 or Workers KV (row B11). A read-only KV store on
+  workerd, the case that raised stackumi/restact#198, gets the read tier only from a runner with `asyncImports`: the
+  Dynamic Workers driver (#16) or JSPI (#15).
 - A Dynamic Workers driver (#16) or a preempting Deno or Bun driver (#263): `hostGrants` reads its `asyncImports` and
   `preempts` as for any runner.
 
@@ -383,52 +455,61 @@ No dependency is added.
 
 - The rows named in section 8 change; every other row answers as on main.
 - A host that denies a kind loses its tokens, and a verb that `requires` one is `501` at deploy and at invoke.
+- A script or a stored component on a writable store without `children`, or in process beside an async VerbStore, loses
+  writes that worked on main. Adding `children`, or a `sync` VerbStore in process, gives the full tier. On a read-only
+  store a write's answer moves from `501` `unsupported-feature` to `403` `forbidden`.
+- In process over an async store a script loses `path`, and a component that imports object is refused at upload.
+- A component's `interfaces` now depends on the host that answers, as a script's does.
 - `effectiveGrants` costs one pure call per discovery entry and per frame.
-- Tests that pin the answers of main change: `composeDeploy.test.ts` ("403 not-declared in process"),
-  `objectRead.test.ts` ("an async store in process", `path` alone), and any test of a writable store without
-  `children` that expects the seven.
+- Tests that pin main's answers change: `objectRead.test.ts` (`path` alone on an async store in process),
+  `objectShape.test.ts` (the stores with no token), `objectWrite.test.ts` and `objectHttp.test.ts` (a read-only store's
+  `unsupported-feature`), `composeDeploy.test.ts` (in process), `wasmDeploy.test.ts` (a component accepted on a core
+  that advertises no object token), and `conformance.test.ts` in `packages/hono` (the eighteen features).
+- `expected.ts` gains `object-data-read` in `REQUIRED_FEATURES` with this change, since a test holds that list equal to
+  discovery. The pinned binary has no check of that token, so its run does not change.
 - `OPT/JS-COMPOSE-DENY` in restactd's suite is gated on `source-languages` alone. CI runs the suite on the pool, where
-  compose is `full` and the check passes as before. A host that runs the suite in process gets `501` there. A
-  stackumi/restactd issue should ask to gate the check on `composition` as well, since §Composition binds a server
-  that permits composition (l.1401-1406).
-- The held exception stays a known departure from l.388-390 and l.2068-2071, pinned by one marked test.
-- Records amended by this one, each with an "Amended by ADR 0025" line: ADR 0010 sections 6 and 7 (the in-process
-  compose import; the `interfaces` rule and the ceiling); ADR 0011 sections 3 and 10 (the descriptor is the parse;
-  verify-gated records); ADR 0013 sections 1 and 2 (`path` and the seven only under `full` or `partial`); ADR 0014's
-  Consequences (a store without `children`); ADR 0015 section 3 step 4.1 and section 4 step 6 (the ceiling at upload;
-  bindings from `effectiveGrants`).
+  compose is `full` and the check passes as before. A host that runs the suite in process gets `501` there;
+  stackumi/restactd#1833 asks for the check to be gated on `composition` as well.
+- Records amended by this one, each with an "Amended by ADR 0025" line: ADR 0008 (the required features); ADR 0010
+  sections 6 and 7 (the in-process compose import; the `interfaces` rule and the ceiling); ADR 0011 sections 3 and 10
+  (the descriptor is the parse; verify-gated records); ADR 0013 sections 1, 2 and 6 and its code table (the functions
+  each binding gives; step 3's store check is gone, and step 1 covers the read tier); ADR 0014 section 4 (the tokens; a
+  store without `children`); ADR 0015 section 3 steps 4.1 and 4.3 (the host's grants at upload, which O l.841-844 sets
+  over its alternative that H15 reads no token), section 4 step 6 (bindings from `effectiveGrants`) and section 7 (a
+  component's `interfaces`); ADR 0018 section 7 step 3 (as ADR 0013 section 6).
 - Docs that change with the code:
   - `packages/core/README.md`: a "Grant ceiling" section after "Trusted verbs"; "Deploy parameters" (the flags only
-    withhold); "WebAssembly components" (the upload refusal and `none` at run); "The object import" (given only where
-    the tokens are advertised, with the read-only store held, in place of "elsewhere only `path` is") and its tokens
-    paragraph; "Composition" (in process a compose call is the runner's `501`; the `interfaces` rule); "HTTP verbs"
-    (the descriptor, and verify-gated records).
-  - `README.md`, "What is not there yet": the in-process object line.
+    withhold); "WebAssembly components" (the two upload refusals, the tier at run, the `interfaces` rule); "The object
+    import" (the tier table, the read tier's answers in place of "a read-only store's is `unsupported-feature`" and of
+    "elsewhere only `path` is", and the five tokens in its tokens paragraph); "Composition" (in process a compose call
+    is the runner's `501`; the `interfaces` rule); "HTTP verbs" (the descriptor, and verify-gated records).
+  - `README.md`, "What is not there yet": the object line (in process a `sync` ObjectStore for reads, and `children` and
+    a `sync` VerbStore for the full tier).
+  - `CHANGELOG.md`, Unreleased: the `grants` option; the read tier and the changed answers.
   - `docs/decisions/README.md`: this record's row.
-  - `docs/getting-started.md` needs no change: its outputs come from `memoryStore`, whose stores are both `sync`.
+  - The comment on `ObjectStore.children` in `types.ts`: without it a writable store gets the read tier.
+  - `docs/getting-started.md` and `packages/store-sql/README.md` need no change.
 
 ## Open questions
 
-1. The redirect ceiling (ruling 2). H§http-location says "There is no server-wide switch for redirects; the operator's
-   control is the list of origins" (H l.560-563, and the rule table at H l.739), and ADR 0011 section 2 records the
-   same. A server that serves the reference profile MUST accept `redirects` as `none`, `same-origin` or
-   `listed-origins` (H l.333-349), and the descriptor MUST show the grant (H l.758-763, l.1061-1062). A ceiling that
-   refuses such a deploy breaks the first, and one that clamps it breaks the second. This record builds no
-   `redirects` member.
-   - (a) Leave `redirects` out of the ceiling. `httpVerbs.redirectOrigins` stays the operator's control: with the
-     default empty list, `listed-origins` admits what `same-origin` admits, and no verb can send a browser off the
-     server's origin.
-   - (b) Change H§http-location first, letting a server bound the redirect grant a deployment may declare, refuse a
-     deployment above the bound with `400` `invalid-input` naming `redirects`, and show the bound in
-     `service.httpVerbs`. Then add `grants.redirects`.
-   - Recommendation: (a). Take (b) only if an operator must forbid same-origin redirects, the case a shared origin
-     raises (ADR 0011's threat model), and as a stackumi/restact issue before any code.
-2. A component's `interfaces` when its record or the ceiling withholds an import. They stay its `imports` (ADR 0015
-   section 7; rows D2 and D4), so a withheld `compose` is listed while every call is refused. l.2060 calls
-   `interfaces` "the imported capability interface ids", and l.1061-1062 asks for the grant to be reflected faithfully.
-   - (a) Keep the imports.
-   - (b) List the imports less the withheld and denied kinds, from `effectiveGrants`, amending ADR 0015 section 7.
-   - Recommendation: (b), with a stackumi/restact issue asking l.2060 to say so for a component.
+1. A component that imports compose on a host that does not advertise `composition` (row D6). Ruling 7 takes out the
+   kinds the record withholds or the ceiling denies, and here neither does, so compose stays listed (l.2132: "the
+   imported capability interface ids") while every call is refused.
+   - (a) Keep it listed. This record does.
+   - (b) Leave it out where the binding is not `full`. One condition in `effectiveGrants`; upload and run do not change.
+   - Recommendation: (b). The wording stackumi/restact#203 proposes, "less any the verb's record or the server
+     withholds", covers it, and O l.866-868 already settles object that way. It is the one row left where a listed
+     interface cannot be called.
+2. What a read-only data plane advertises. On a read-only store `GET` and the read tier's `get` return typed values and
+   apply declared properties, while `core.ts` advertises `typed-values`, `data-properties` and `property-inheritance`
+   for a writable store alone (ADR 0018 section 10). That is main's behaviour and this record does not change it, but
+   `object-data-read` now advertises those reads: O l.835-836 has them answer as on a full server, l.899-901 says a
+   server without `typed-values` "returns only strings", and l.390-392 asks for the token of every extension behaviour
+   offered.
+   - (a) Leave it, and ask stackumi/restact which tokens a server that cannot write its data plane advertises.
+   - (b) Advertise the three wherever object is not `none`.
+   - Recommendation: (a), as its own issue. `OPT/TYPED-01` in restactd's suite is gated on `typed-values` alone and
+     needs a `PUT` accepted, so a read-only host that advertises the token fails it.
 
 ## Tests
 
@@ -444,40 +525,78 @@ Construction, in `construction.test.ts` under "grants (ADR 0025)", on the pool a
   a class instance.
 - Throws a `TypeError` naming the key and the two members for `{ composer: "deny" }`, `{ event: "deny" }` and
   `{ redirects: "none" }`.
-- Throws a `TypeError` naming the member and the two values for `"Deny"`, `""`, `null`, `false`, `true`, `1` and
-  `["deny"]`, under `compose` and under `object`.
+- Throws a `TypeError` naming the member and the two values for `"Deny"`, `""`, `"read"`, `null`, `false`, `true`, `1`
+  and `["deny"]`, under `compose` and under `object`.
 - A getter member is read once, and later requests see the value it gave then.
 
-Tokens, in `discovery.test.ts`: with `{ compose: "deny" }` on the pool, `composition` is absent, `calls` is `400`
-naming `calls` and `requires=composition` is `501`. With `{ object: "deny" }` on `memoryStore`, the four object
-tokens are absent, the data-plane tokens stay, and `requires=object-data-access` is `501`.
+Tokens, in `discovery.test.ts`:
+
+- Each row of section 2's host table advertises exactly its tokens. For every combination of the parity test below,
+  each implication of O l.822-834 holds over the features list: `object-data-access`, `object-self-path`,
+  `object-binary` and `verb-object-query` imply `object-data-read`, and `object-cas`, `object-remove`,
+  `object-set-subject` and `object-binary-write` imply `object-data-access`. `path` is given exactly where
+  `object-self-path` is advertised.
+- `requires=object-data-read` deploys and runs on a full and on a read-tier host and is `501` elsewhere.
+  `requires=object-data-access`, `object-cas` and `object-remove` are `501` on a read-tier host, at deploy and, for a
+  stored record, at invoke.
+- With `{ compose: "deny" }` on the pool, `composition` is absent, `calls` is `400` naming `calls` and
+  `requires=composition` is `501`. With `{ object: "deny" }` on `memoryStore`, and on a read-tier host, the five object
+  tokens are absent, the data-plane tokens stay as they were, and `requires=object-data-read` is `501`.
 
 Parity, in a new `grantsParity.test.ts`, table-driven from section 8, comparing the discovery answer with what a run
 is given:
 
 1. Every combination, with a capturing runner. A stub runner flagged as `P` or `I` records, for each call, the function
    names under each interface of `imports`. The combinations are the runner; the ObjectStore (`W, c, s`; `W, c, a`;
-   `W, s` without `children`; `R, s`; `R, a`); the VerbStore (`s`, `a`); the ceiling for compose and for object; the
-   record's two flags; and `httpVerbs` absent, or set with an HTTP verb or another verb. For each, the discovery
-   entry, the `meta` body and the deploy answer carry the same `interfaces` and `httpVerb`; the recorded functions
-   equal the row's; and every listed interface is given all its functions and is not withheld.
-2. The shipped runners, `createPool()` and `createRunner()`, for rows A1 to A6, B1 to B13 and C1 to C6. Each function
-   of the row's interface is probed by a verb that calls it alone, over a seeded object `/p` holding
-   `{ "k": "v" }` that the caller may read. The outcome is classed as working (the function's own answer), withheld
-   (none, the empty shape, `403` `forbidden`), unsupported (`501` `unsupported-feature`, caught by the verb for a
-   function with a result type) or trap (`500` `trap`). Listed holds exactly when every function of the interface
-   works, except in the held rows.
-3. The held rows B9 to B12 are one entry, `HELD_READ_ONLY`, citing stackumi/restact#198. Its expectation (not listed,
-   reads working) is written once, so the spec's answer flips it in one place.
+   `W, s` without `children`; `W, a` without `children`; `R, s`; `R, a`); the VerbStore (`s`, `a`); the ceiling for
+   compose and for object; the record's two flags; and `httpVerbs` absent, or set with an HTTP verb or another verb. For
+   each, the discovery entry, the `meta` body and the deploy answer carry the same `interfaces` and `httpVerb`, and the
+   recorded functions equal the row's: ten under `full`, seventeen under `read`, none under `none`. A listed object is
+   never withheld.
+2. The shipped runners, `createPool()` and `createRunner()`, for rows A1 to A6, B1 to B12 and C1 to C6. Each function
+   of the row's interface that the runner's guest has is probed by a verb that calls it alone, over a seeded object `/p`
+   holding `{ "k": "v" }` that the caller may read. The outcome is classed as working (the function's own answer),
+   denied (none, the empty shape, an empty page, `403` `forbidden`), unsupported (`501` `unsupported-feature`, caught by
+   the verb for a function with a result type) or trap (`500` `trap`). Compose, `request` and `response` are listed
+   exactly when each of their functions works. Object is listed exactly when `get` and `getAt` work; under `full` every
+   one of the ten works, and under `read` exactly `path`, `get` and `getAt` do.
+
+The read tier, in a new `objectReadTier.test.ts`, over a read-only store on the pool and in process, a writable store
+without `children`, and a `sync` writable store beside an async VerbStore in process:
+
+- `path`, `get` and `getAt` answer as on a full host over the same data: text and json values, a caller the object's
+  policy or the property's acl refuses (none), a shared and an inherited declaration, a store failure (`503`).
+- Each of the nine functions with a result answers `forbidden`, and the frame is `403` `forbidden` when the verb lets it
+  out and `200` when it catches it, with the stored value unchanged. The order: `forbidden` in a function verb (not
+  `forbidden-side-effect`), for `setAtIf` in an HTTP verb (not `unsupported-consistency`), for an anonymous caller where
+  authentication is configured (not `401`), for a reserved name, an invalid path and a malformed value, and under
+  `object=deny`. The store spy sees no call from any of them.
+- `shape` and `shapeAt` give three empty lists, `getBytes` and `getBytesAt` none and `query` an empty page, for the
+  bound object, another readable one, a missing one, one the caller may not read and an invalid path, with no store
+  call.
+- A caught failed `get` followed by a refused write is still `503`, and no composed call runs.
+- Under `object=deny` the reads are none with no store call and the verb does not list `object`.
 
 Deploy and the ceiling: on a compose-denied pool, `compose=allow` is `201`, stores no `grants` and lists no compose,
 and `compose=deny` stores its `grants`. A core over the same store without the ceiling then lists compose for the first
 verb only. The same holds for `object`.
 
-Components, in `wasmDeploy.test.ts` and `wasmInvoke.test.ts`: under a denying ceiling, a component importing compose,
-and one importing object, is `403` `disallowed-import` naming the import on `POST /v1/modules` and on
-`PUT …:verb/code`, and nothing is stored. A record written to the store importing a denied kind runs, and a call
-through that import gets the driver's `unsupported-feature`. Rows D3 and D4 keep their answers.
+Components, in `wasmDeploy.test.ts` and `wasmInvoke.test.ts`, on `POST /v1/modules` and on `PUT …:verb/code`, with
+nothing stored and no store call on a refusal:
+
+- Under a denying ceiling, a component importing compose, and one importing object, is `403` `disallowed-import` naming
+  the import. Importing object in process over an async store is `403` too, in place of main's accepting test.
+- On a read-tier host, an envelope naming `path`, `get`, `get-at`, `set`, `set-at-if`, `shape` and `query` is `403`
+  `disallowed-import` whose detail names `set`, `set-at-if`, `shape` and `query` once each, in WIT order, also when the
+  component imports the interface under two versions, and with `object=deny`. An envelope naming only `path`, `get` and
+  `get-at`, and one that imports the interface with no function, is `201` and lists `object`. H16 still comes first, and
+  a missing or malformed function list is `500`.
+- On a full host the ten stay accepted and the H15 cases keep their answers.
+- A record written to the store that imports object, on a read-tier host, is handed the seventeen functions a script
+  gets. One that imports a kind bound `none` runs, does not list it, and a call through that import gets the driver's
+  `unsupported-feature`.
+- A component deployed with `compose=deny` lists no compose, and one with `object=deny` no object, in the entry, `meta`
+  and the deploy answer. Row D6 keeps its answer.
 
 Stored records, written straight to the store:
 
@@ -490,3 +609,19 @@ Stored records, written straight to the store:
 - An `application/wasm` record without `imports`, and a script with them, is `500` `internal`, with the runner never
   called.
 - A record with edges written on a pool host and served in process gets unsupported for its compose call.
+
+Conformance. No released binary includes stackumi/restactd#1825: the latest is `nightly-20261123` and the pin is
+`nightly-20261122`, so the tests above cover `OBJ/READ-TIER-IMPLIED`, `OBJ/READ-TIER-GET` and
+`OBJ/READ-TIER-WRITE-REFUSED` until the pin moves. A bump alone does not run them. They belong to the Objects document,
+which `--profile core` leaves out (`checkdocs.rs` at restactd eef73b1), and the second pass is narrowed to `OPT/HTTPV-`.
+The bump that brings in restactd#1825 therefore adds two passes to `main.ts`, each the full profile with
+`RESTACT_CONFORMANCE_ONLY=OBJ/READ-TIER-` and its own data in `expected.ts`, and takes the first two passes' counts
+again from the new run:
+
+- Over `memoryStore()`, a full host: `OBJ/READ-TIER-IMPLIED` passes and `OBJ/READ-TIER-WRITE-REFUSED` skips.
+- Over `memoryStore()` without `children`, a read-tier host that accepts the checks' seeds: `OBJ/READ-TIER-IMPLIED` and
+  `OBJ/READ-TIER-WRITE-REFUSED` pass. This pass requires the first pass's features less `object-data-access`,
+  `object-cas` and `object-remove`.
+
+`OBJ/READ-TIER-GET` is expected to skip on both, since it declares its property through `…:verb/props`, which the core
+does not serve. None of the three may join an expected-red list.

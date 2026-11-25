@@ -14,6 +14,7 @@ The five packages share one version. The rule for what a bump means while the ve
 - `@restact/store-sql` keeps objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1.
 - `@restact/runner` takes a `maxTicks` option on `createRunner` and `createPool` that lowers the runner's tick cap, so a runaway script ends `cpu-budget` sooner than the default 4,000,000 ticks (restactd#899). It is an integer of at least 1, else the constructor throws a `RangeError` ([#17](https://github.com/stackumi/restact-js/issues/17)).
 - `@restact/runner` takes a `heapBytes` call option that lowers one call's heap below 24 MiB through the frame's heap-cap flag (restactd ADR-0171); a script that outgrows it ends `memory-limit`. An integer of at least 1 MiB, else the call is `host-error` ([#17](https://github.com/stackumi/restact-js/issues/17)).
+- `createRunner` and `createPool` in `@restact/runner` take `wasmMaxMemoryBytes`, the ceiling a wasm verb's memory clamps to: an integer from 65,536 to 536,870,912 bytes, defaulting to 16 MiB in process and 512 MiB on the pool, with a `RangeError` at construction for any other value. A deploy's `mem_mb` clamps to it ([#193](https://github.com/stackumi/restact-js/issues/193), [ADR 0015](docs/decisions/0015-wasm-verbs.md)).
 
 ### Changed
 

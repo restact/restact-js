@@ -22,6 +22,7 @@ import {
 } from "./load.ts";
 import type { LogEntry } from "./stubs.ts";
 import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
+import { checkMemoryOption } from "./wasmFrame.ts";
 
 export type RunnerError = { code: string; message: string; minted: boolean };
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: RunnerError };
@@ -298,6 +299,8 @@ export type RunnerOptions = {
   onLog?: (e: LogEntry) => void;
   // Lowers the runner's per-call tick cap (default and ceiling 4,000,000); a call that spends it ends in cpu-budget.
   maxTicks?: number;
+  // The ceiling a wasm verb's memory clamps to, 65,536 to 536,870,912; default 16 MiB.
+  wasmMaxMemoryBytes?: number;
 };
 
 // A safe integer >= 1, so its decimal text is plain digits for the runner. Above the runner's own 4,000,000 is
@@ -311,12 +314,13 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   // Read once: a getter must not change between the check and the use.
   const maxTicks = opts.maxTicks;
   checkMaxTicks(maxTicks);
+  const memoryOption = checkMemoryOption(opts.wasmMaxMemoryBytes);
   const seam = (opts as { [poolCap]?: { component?: unknown; memory?: unknown } })[poolCap];
   // The memory ceiling is its own field, never inferred from the component cap.
   const field = (v: unknown) =>
     typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
   const cap = field(seam?.component);
-  const ceiling = field(seam?.memory);
+  const ceiling = field(seam?.memory) ?? memoryOption;
   let component: Promise<RunnerComponent> | undefined;
   let closed = false;
   let permanent: unknown; // the cached integrity failure: invokeSync reports it instead of waiting

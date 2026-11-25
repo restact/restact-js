@@ -88,7 +88,8 @@ What is not there yet:
   is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
   see [ADR 0010](docs/decisions/0010-composition.md).
 - The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132). In process, a verb reads objects only
-  from a `sync` ObjectStore. Writes, `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
+  from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`),
+  `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
   the full tier: a writable store with `children` and, in process, a `sync` VerbStore. Without it a verb has the read
   tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and
   [ADR 0025](docs/decisions/0025-effective-grants.md).

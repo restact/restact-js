@@ -1,6 +1,7 @@
 # 0025. Effective grants
 
-Status: Accepted, 2026-11-25, for #245. Rulings 1 to 7 and the two on the open questions: Nathan, 2026-11-24 (#245).
+Status: Proposed, 2026-11-25, for #245. Rulings 1 to 7 and the two on the open questions: Nathan, 2026-11-24 (#245). The
+maintainer has not yet said the record is accepted.
 
 ## Context
 
@@ -328,8 +329,10 @@ A record may come from another host or from a write around the deploy. Every rul
   who may not run the verb learns nothing of them, and the verb never runs. Any non-null `httpVerb` marks an HTTP verb,
   so `httpVerb: true` is one that declares no names, no media types and no redirects.
 - A record whose `lang` and `imports` disagree, an `application/wasm` record without an `imports` array or a script
-  with one, is malformed. `runVerb` answers `500` `internal` after authority, before the two holds above, and runs nothing, as ADR 0015 treats a
-  malformed `artifactHashes`. This core writes neither.
+  with one, is malformed, and so is a record whose `declarations` is null. `runVerb` answers `500` `internal` after
+  authority and after the two holds above, and runs nothing, as ADR 0015 treats a malformed `artifactHashes`. The holds
+  come first because H l.231-237 makes every invocation of a held verb `501`, whatever else the record is. This core
+  writes none of these.
 - A stored top-level `world` member and a stored `capabilities.interfaces` are dropped, as on main: discovery and `meta`
   show the `interfaces` this host computes. A stored top-level `declarations.interfaces` is not handled on main and
   passes through like any other stored member; this record does not change that.
@@ -487,8 +490,10 @@ No dependency is added.
   compose is `full` and the check passes as before. A host that runs the suite in process gets `501` there;
   stackumi/restactd#1833 asks for the check to be gated on `composition` as well.
 - Records amended by this one, each with an "Amended by ADR 0025" line: ADR 0008 (the required features); ADR 0010
-  sections 6 and 7 (the in-process compose import; the `interfaces` rule and the ceiling); ADR 0011 sections 3 and 10
-  (the descriptor is the parse; verify-gated records); ADR 0013 sections 1, 2 and 6 and its code table (the functions
+  sections 6 and 7 (the in-process compose import; the `interfaces` rule and the ceiling); ADR 0011 sections 3, 9 and 10
+  (the descriptor is the parse; the hold at the `requires` step now comes before it; verify-gated records); ADR 0009
+  section 2 (the two `501` holds and the `500` for a malformed record, between steps 5 and 6); ADR 0013 sections 1, 2
+  and 6 and its code table (the functions
   each binding gives; step 3's store check is gone, and step 1 covers the read tier); ADR 0014 section 4 (the tokens; a
   store without `children`); ADR 0015 section 3 steps 4.1 and 4.3 (the host's grants at upload, which O l.841-844 sets
   over its alternative that H15 reads no token), section 4 step 6 (bindings from `effectiveGrants`) and section 7 (a

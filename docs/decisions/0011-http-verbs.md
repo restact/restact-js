@@ -10,7 +10,7 @@ Amended 2026-11-15: stackumi/restact#131, #134 and #142 were answered (restact#1
 the non-HTTP part of N11 and N12. Sections 4, 5 and 11, the rulings and the tests below describe the answered state; the
 rulings keep their words and are marked. See "Amendment, 2026-11-15" before the tests.
 
-Amended by ADR 0025 (2026-11-25): sections 3 and 10: the `httpVerb` in discovery and `meta` is the parse the frame enforces, and a stored record with a `verify` member is held `501` and left out of discovery.
+Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discovery and `meta` is the parse the frame enforces; a stored record whose `httpVerb` has a `verify` member is held `501` and left out of discovery; and the hold of section 9, "at the `requires` step", comes after authority and before the `requires` check.
 
 ## Context
 

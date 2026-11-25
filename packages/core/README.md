@@ -134,7 +134,7 @@ The option rules:
 - `grants` is absent or a plain object, one whose prototype is `Object.prototype` or `null`. `undefined` is absent. Any
   other value is a `TypeError` ("createCore: grants must be a plain object"), `null`, an array and a `Map` included.
 - The members are `compose` and `object`. Any other own key is a `TypeError` naming the key and the two members, so a
-  misspelled kind never leaves a grant open. `redirects` is one of them: the operator's control over redirects is
+  misspelled kind never leaves a grant open. `redirects` is such a key: the operator's control over redirects is
   `httpVerbs.redirectOrigins`, and `httpVerbs` stays the ceiling for `request`, `response` and the request header names.
 - Each member is `"allow"` or `"deny"`. `undefined` is absent and means `"allow"`. Anything else is a `TypeError` naming the
   member and the two values.
@@ -185,15 +185,19 @@ A component is judged by its record's `imports`:
   where the tier is `none`, is `403` `disallowed-import` naming the import. On a read-tier host, a function of `object`
   outside `path`, `get` and `get-at` is `403` `disallowed-import` naming each such function once, in the interface's
   order. Nothing is stored on a refusal.
-- At run it gets what a script gets for each interface it imports, so a stored component on a read-tier host has the
-  read tier whatever tier the host that wrote it had.
+- At run, for `object` it gets what a script gets, so a stored component on a read-tier host has the read tier whatever
+  tier the host that wrote it had. For `compose`, in process, it gets the compose stub, which never runs a child: `403`
+  `forbidden` where compose is withheld, `403` `not-declared` for a target that is not a declared edge, and `501` for a
+  declared one. A component whose record does not import `http` is given no `request`, where a script's `request` traps.
 - Its `interfaces` are its imports, less compose where it is not granted and less either kind that its record withholds
   or, for object, the host does not grant. A component that imports compose in process lists no compose.
 
 A stored record can come from another host, so every rule fails closed. A `grants` that is not a plain object withholds
-compose and object, and so does any own `compose` or `object` member, whatever its value. A stored `httpVerb` with a
-`verify` member is `501` naming `webhook-verification` and is left out of discovery. A record whose `lang` and
-`imports` disagree is `500`. Both `501` holds and the `500` come after the authority check.
+compose and object. An own `compose` member withholds compose and an own `object` member withholds object, whatever its
+value; the other kind is not affected. A stored `httpVerb` with a `verify` member is `501` naming
+`webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs` is `501` too.
+Both `501` holds come after the authority check and before the `500`. A record whose `lang` and `imports` disagree, or
+whose `declarations` is null, is `500` `internal` for a caller with authority.
 
 The design and the rows of the parity table are in [ADR 0025](../../docs/decisions/0025-effective-grants.md).
 
@@ -449,8 +453,9 @@ Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or 
 Any other parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`,
 `http_produces`, `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` and
 `object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
-reads return none and writes are `forbidden`; discovery and `meta` show no `grants`. Both flags only withhold: `allow` stores nothing and never asks for more than the host
-grants (see [Grant ceiling](#grant-ceiling)). `requires` is a comma-separated
+reads return none and writes are `forbidden`; discovery and `meta` show no `grants`. Both flags only withhold:
+`allow` stores nothing and never asks for more than the host grants (see [Grant ceiling](#grant-ceiling)). `requires`
+is a comma-separated
 list of lower kebab-case feature tokens (an entry of any other form, an empty one included, is `400`); a repeated token
 is stored once and the list is stored sorted. For a script, `fuel`, the first `requires` token (in sorted order) the
 core does not advertise, and a `mem_mb` below 24 are `501`: the runner's 24 MiB heap is the memory limit on every call,
@@ -481,7 +486,8 @@ it recompiles, and the build must hash to the hash the record lists for this run
 nothing is stored or run. The run frame always expects that hash, so a planted artifact is refused (`500`). The verb is
 given only the `compose` and `object` interfaces its record imports, and `request` and `response` only in an HTTP
 verb's frame whose record imports them, each as the host grants it (see [Grant ceiling](#grant-ceiling)). `compose=deny`
-is `403` as for a script. Memory is 32 MiB unless the record
+is `403` `forbidden` on the pool. In process a compose call from a component is the compose stub's answer (see the
+[grant ceiling](#grant-ceiling)). Memory is 32 MiB unless the record
 stores another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
 that replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
 preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
@@ -567,8 +573,9 @@ list a pin by redeploying while read-only replicas run on another one.
 
 ### The object import
 
-A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
-`removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
+A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `setSubject`,
+`setSubjectAt`, `remove` and `removeAt`. Every call is decided for the caller's principal by the data plane's policy, so
+a verb never exceeds what
 the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame
 buffer that `get` reads back and that commits as one conditional write, decided again, when the verb returns
 successfully; a `setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a
@@ -593,8 +600,10 @@ writes to other paths share a budget of `maxObjectBytes` (names and values, a re
 entry a fixed 32 bytes more) over at most 64 paths, and the bound path's held removals have a budget of their own; a
 call past a limit is a catchable `object-too-large`. The commit stops at the frame's deadline with `504`. In an HTTP
 verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no
-store call. Under the full tier, `query`, `getBytes` and `getBytesAt` are not supplied (`501`); the read tier answers them as the
-ceiling section's table says. A component that declares them is refused at deploy (H15).
+store call. Under the full tier, `query`, `getBytes` and `getBytesAt` are not supplied (`501`); the read tier answers
+them
+as the ceiling section's table says. A component that imports them is refused at upload as `disallowed-import` (H15 on
+the full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,
@@ -675,9 +684,11 @@ two, count once, so use a key no other caller can guess. A retry gets a fresh re
 `composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the Node pool of
 `@restact/runner`. A runner without either field gets none. In process (`createRunner`, and so Deno, Bun and workerd)
 the core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming
-`calls`, `requires=composition` is `501` naming `requires`, and a compose call is the runner's `501`
-`unsupported-feature`, for a declared edge too. `grants: { compose: "deny" }` gives the pool the same answers. The store makes no difference either
-way: on the pool a verb composes over a synchronous or an async store, and in process it composes over neither until
+`calls`, `requires=composition` is `501` naming `requires`, and a compose call from a script is the runner's `501`
+`unsupported-feature`, for a declared edge too. A component's compose call in process is the compose stub's: `403`
+`forbidden` or `not-declared`, else `501` `unsupported-feature`. `grants: { compose: "deny" }` gives the pool the same
+answers. The store makes no difference either way: on the pool a verb composes over a synchronous or an async store, and
+in process it composes over neither until
 JSPI (#15) and the preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold.
 
 Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose. The raw value is split on `,`
@@ -766,8 +777,10 @@ curl -H 'X-GitHub-Event: push' "$BASE/v1/a:event"   # 200, body "push"
 `{ status: 201, headers: { Location: "/pets/1" }, body: "made" }` answers `201` with that `Location`.
 
 Without the option the core advertises neither `verb-http-handler` nor `service.httpVerbs`, the four deploy parameters
-below are `400` unrecognized parameters, and a stored HTTP verb is `501` on invocation and left out of discovery. So is a stored one with a `verify` member, which
-needs `webhook-verification`; the core never advertises it. `httpVerb` in discovery and `meta` is what the frame enforces: a
+below are `400` unrecognized parameters, and a stored HTTP verb is `501` on invocation and left out of discovery. So is
+a stored one whose `httpVerb` has a
+`verify` member, which needs `webhook-verification`; the core never advertises it. `httpVerb` in discovery and `meta` is
+what the frame enforces: a
 stored redirect grant that is not one of the three shows `none`.
 `createCore` throws a `TypeError` when the option is set and `runner.httpFrames` is not `true`; both drivers of
 [`@restact/runner`](../runner) at the current pin set it.

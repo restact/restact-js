@@ -1,4 +1,4 @@
-// The request deadline's signal reaches the pool (ADR 0022 section 6, choice 10): an abort ends a job the way its
+// The request deadline's signal reaches the pool (#240, choice 10): an abort ends a job the way its
 // own timer does. The signal is driven by hand, so no test reads a clock; `within` is only a backstop that turns a
 // missing abort into a failure after 3 s, where a working one answers at once.
 import assert from "node:assert/strict";
@@ -9,7 +9,7 @@ import { bytes, fail, ok, text, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 import { fixture, type WasmVerbs } from "./wasm-contract.ts";
 
-// The options a call takes once the signal exists; the typed `Pool` does not have them yet.
+// The pool's typed options with the signal: the shared test `Pool` type predates it.
 type Sig = {
   deadlineMs: number;
   signal?: AbortSignal;
@@ -146,7 +146,7 @@ test("pool signal: aborting a running job ends its worker, and the next job runs
   });
 });
 
-test("pool signal: a wasm run honours the signal: aborted already, and aborted while a loop runs", async () => {
+test("pool signal: a wasm run honours the signal: aborted already, and aborted while it holds a worker", async () => {
   await withPool({ size: 1, maxWorkers: 1 }, async (p) => {
     const compiled = await p.wasmVerbs.compile(fixture("probe"), { recompile: false });
     assert.ok(compiled.ok);
@@ -157,18 +157,24 @@ test("pool signal: a wasm run honours the signal: aborted already, and aborted w
       memoryBytes: 32 * 1024 * 1024,
       deadlineMs: D,
     };
+    // Warm the runtime build, so the run below is on its worker and not in a cold load.
+    const warm = await p.wasmVerbs.invoke(env.artifact, new Uint8Array([0, 1]), call);
+    assert.ok(warm.ok);
     const pre = await p.wasmVerbs.invoke(env.artifact, new Uint8Array([0, 1]), {
       ...call,
       signal: AbortSignal.abort(),
     });
     assert.ok(!pre.ok);
     assert.equal(pre.error.code, "timeout", "an aborted signal is refused before the run");
+    // Byte 5 calls compose.invoke, which waits: the run is in its worker when the abort lands.
+    const hold = parked();
     const ctl = new AbortController();
-    const loop = p.wasmVerbs.invoke(env.artifact, new Uint8Array([1]), {
+    const loop = p.wasmVerbs.invoke(env.artifact, new Uint8Array([5, 1, 118]), {
       ...call,
       signal: ctl.signal,
+      imports: hold.imports,
     });
-    await new Promise((r) => setImmediate(r));
+    await hold.running;
     ctl.abort(new DOMException("deadline", "TimeoutError"));
     const o = await settled(loop);
     assert.ok(!o.ok);
@@ -180,6 +186,8 @@ test("pool signal: a wasm run honours the signal: aborted already, and aborted w
 
 test("pool signal: a queued compile and a queued validate leave the queue on abort, and an aborted one never starts", async () => {
   await withPool({ size: 1, maxWorkers: 1, maxQueue: 4 }, async (p) => {
+    // Load the compiler once, so the compile below reaches the queue and is not in a cold load.
+    assert.ok((await p.wasmVerbs.compile(fixture("probe"), { recompile: false })).ok);
     const hold = parked();
     const a = p.invoke(PARK, bytes(""), { deadlineMs: D, imports: hold.imports });
     await hold.running;
@@ -201,8 +209,10 @@ test("pool signal: a queued compile and a queued validate leave the queue on abo
     });
     assert.ok(!pre.ok);
     assert.equal(pre.error.code, "timeout");
+    // The queue slots are free again and the running job is unaffected.
     hold.release();
     assert.equal(text(ok(await a)), "held");
+    assert.ok((await settled(p.wasmVerbs.compile(fixture("probe"), { recompile: false }))).ok);
   });
 });
 

@@ -316,3 +316,18 @@ export async function deployed(
 }
 export const callVerb = (r: Awaited<ReturnType<typeof deployed>>["r"]) =>
   r.call("POST", "/k:v", { as: "alice", body: "x" });
+
+// The answer of a request that must answer once the clock has moved: waits for it to settle instead of counting turns.
+export async function answeredAfter<T>(p: Promise<T>): Promise<T> {
+  let done = false;
+  p.then(
+    () => {
+      done = true;
+    },
+    () => {
+      done = true;
+    },
+  );
+  await until(() => done, "the request answered");
+  return p;
+}

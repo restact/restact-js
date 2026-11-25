@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
-import { clock, DETAIL, flush, MS, settle, slowStore } from "./deadline.helpers.ts";
+import { answeredAfter, clock, DETAIL, MS, slowStore } from "./deadline.helpers.ts";
 import { putPolicy } from "./deploy.helpers.ts";
 import { BASE, DISCOVERY, outOk } from "./helpers.ts";
 import { put, putFn, putRaw } from "./invoke.helpers.ts";
@@ -587,12 +587,15 @@ describe("mcp tools: the request deadline (#240)", () => {
     slow.calls.length = 0;
     return { c, slow, r };
   }
-  async function timedOut(c: Awaited<ReturnType<typeof held>>["c"], p: Promise<Rpc>) {
-    await flush();
+  async function timedOut(
+    c: Awaited<ReturnType<typeof held>>["c"],
+    slow: Awaited<ReturnType<typeof held>>["slow"],
+    key: string,
+    p: Promise<Rpc>,
+  ) {
+    await slow.reached(key);
     await c.advance(MS);
-    const out = await settle(p);
-    assert.equal(typeof out, "object", "the call answered at the deadline");
-    const rpcOut = out as Rpc;
+    const rpcOut = await answeredAfter(p);
     assert.equal(rpcOut.error, undefined);
     const body = problemOf(rpcOut.result as ToolResult);
     assert.equal(body.status, 504);
@@ -603,7 +606,12 @@ describe("mcp tools: the request deadline (#240)", () => {
   it("invoke_verb with the route lookup held is a tool error with the 504 problem", async (t) => {
     const { c, slow, r } = await held(t);
     slow.hold("verbs.candidates");
-    await timedOut(c, rpc(r, "tools/call", { name: "invoke_verb", arguments: { route: "a:v" } }));
+    await timedOut(
+      c,
+      slow,
+      "verbs.candidates",
+      rpc(r, "tools/call", { name: "invoke_verb", arguments: { route: "a:v" } }),
+    );
     assert.equal(r.stub.calls.length, 0, "the verb never ran");
   });
 
@@ -613,6 +621,8 @@ describe("mcp tools: the request deadline (#240)", () => {
     slow.hold("objects.getObject");
     await timedOut(
       c,
+      slow,
+      "objects.getObject",
       rpc(r, "tools/call", { name: "get_object", arguments: { path: "/pets/fido" } }),
     );
   });
@@ -620,6 +630,11 @@ describe("mcp tools: the request deadline (#240)", () => {
   it("list_verbs with the verb listing held is a tool error with the 504 problem", async (t) => {
     const { c, slow, r } = await held(t);
     slow.hold("verbs.list");
-    await timedOut(c, rpc(r, "tools/call", { name: "list_verbs", arguments: {} }));
+    await timedOut(
+      c,
+      slow,
+      "verbs.list",
+      rpc(r, "tools/call", { name: "list_verbs", arguments: {} }),
+    );
   });
 });

@@ -3,7 +3,16 @@
 // held promise the test opens.
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import { answered, clock, DETAIL, flush, gate, MS, slowStore } from "./deadline.helpers.ts";
+import {
+  answeredAfter,
+  clock,
+  DETAIL,
+  flush,
+  gate,
+  MS,
+  slowStore,
+  until,
+} from "./deadline.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import {
   deployWasm,
@@ -17,7 +26,7 @@ import {
 } from "./wasm.helpers.ts";
 
 const timeout = async (p: Promise<Response>) => {
-  const body = await assertProblem(await answered(p), 504, "timeout");
+  const body = await assertProblem(await answeredAfter(p), 504, "timeout");
   assert.equal(body.detail, DETAIL, "choice 8: the fixed detail");
 };
 
@@ -56,6 +65,8 @@ function wasmCore(t: TestContext, ms = MS) {
   return { c, slow, steer, build, w, r, goCold, reset };
 }
 type Core = ReturnType<typeof wasmCore>;
+// The cold build has been started, so the build's wait timer exists.
+const built = (k: Core) => until(() => k.w.compiles.length >= 1, "the build started");
 
 async function deployed(t: TestContext, o: { ms?: number; query?: string } = {}) {
   const k = wasmCore(t, o.ms);
@@ -71,6 +82,7 @@ describe("a component verb's artifact steps end at the request deadline", () => 
     const k = await deployed(t);
     k.slow.hold("artifacts.get");
     const p = call(k);
+    await k.slow.reached("artifacts.get");
     await k.c.advance(MS);
     await timeout(p);
     assert.equal(k.w.invokes.length, 0, "the driver never ran");
@@ -80,7 +92,7 @@ describe("a component verb's artifact steps end at the request deadline", () => 
     const k = await deployed(t);
     k.goCold();
     const p = call(k);
-    await flush();
+    await built(k);
     await k.c.advance(MS - 1);
     await k.c.advance(1);
     await timeout(p);
@@ -93,9 +105,9 @@ describe("a component verb's artifact steps end at the request deadline", () => 
     const k = await deployed(t, { ms: 60_000 });
     k.goCold();
     const p = call(k);
-    await flush(); // the build's wait timer exists before time passes
+    await built(k); // the build's wait timer exists before time passes
     await k.c.advance(30_000);
-    await assertProblem(await answered(p), 503, "unavailable");
+    await assertProblem(await answeredAfter(p), 503, "unavailable");
     const sig = k.slow.calls.find((x) => x.method === "get" && x.store === "artifacts")?.signal;
     assert.ok(sig instanceof AbortSignal, "choice 9: the artifact read got opts.signal");
     assert.equal(sig.aborted, false, "the request deadline is 30 s away");
@@ -107,10 +119,10 @@ describe("a component verb's artifact steps end at the request deadline", () => 
     const k = await deployed(t, { query: "wall_ms=30000" });
     k.goCold();
     const p = call(k);
+    await built(k);
     await k.c.skew(4_000);
     k.build.open();
-    await flush();
-    assert.equal((await answered(p)).status, 200);
+    assert.equal((await answeredAfter(p)).status, 200);
     const ms = k.w.invokes[0]?.opts.deadlineMs ?? Number.POSITIVE_INFINITY;
     assert.ok(ms > 0 && ms <= MS - 4_000, `deadlineMs ${ms}`);
   });
@@ -124,12 +136,15 @@ describe("the writes around a shared build (choice 7)", () => {
     k.reset();
     k.goCold();
     const p = call(k);
+    await built(k);
     await k.c.advance(MS);
     await timeout(p);
     assert.deepEqual(k.steer.puts, [], "nothing stored while the build is held");
     k.build.open();
-    await flush();
+    await until(() => k.steer.puts.length >= 1, "the artifact put");
     assert.equal(k.steer.puts.length, 1, "the artifact is stored although its caller is gone");
+    await until(() => k.slow.methods("verbs").includes("verbs.put"), "the enlist");
+    await flush();
     const rec = await k.r.innerVerbs.get("k", "v");
     assert.deepEqual(
       (rec?.artifactHashes ?? []).map((h) => [h.pin, h.sha256]),
@@ -142,6 +157,7 @@ describe("the writes around a shared build (choice 7)", () => {
     const k = wasmCore(t);
     const h = k.slow.hold("verbs.put");
     const p = deployWasm(k.r, "k:v", { as: "alice" });
+    await k.slow.reached("verbs.put");
     await k.c.skew(MS);
     await h.release();
     await timeout(p);

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { PATH } from "./dataPlane.helpers.ts";
-import { answered, clock, DETAIL, flush, MS, slowStore } from "./deadline.helpers.ts";
+import { answeredAfter, clock, DETAIL, MS, slowStore } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { json, losing, type ORig, objectRig, refusal, seed, text } from "./object.helpers.ts";
@@ -14,7 +14,7 @@ const ADMIT = { read: ["public"], write: ["public"] };
 const SHARED = "/@shared/a/{id}";
 
 const timeout = async (p: Promise<Response>) => {
-  const body = await assertProblem(await answered(p), 504, "timeout");
+  const body = await assertProblem(await answeredAfter(p), 504, "timeout");
   assert.equal(body.detail, DETAIL, "choice 8: the fixed detail");
 };
 const puts = (r: ORig) => r.spy.calls.filter((c) => c === "putObject").length;
@@ -81,6 +81,7 @@ describe("a commit's writes: the first held across the deadline", () => {
     });
     const h = slow.queue("objects.putObject");
     const p = POST(r, "a/b:h");
+    await slow.reached("objects.putObject");
     await c.advance(MS);
     await timeout(p);
     await h.release();
@@ -96,6 +97,7 @@ describe("the data plane and deploy: a write held across the deadline", () => {
     const { c, slow, r } = await rigged(t);
     const h = slow.hold("objects.putObject");
     const p = r.call("PUT", PATH, { as: "alice", body: { n: 7 } });
+    await slow.reached("objects.putObject");
     await c.advance(MS);
     await timeout(p);
     assert.equal(await r.inner.getObject(PATH), undefined, "not yet");
@@ -108,6 +110,7 @@ describe("the data plane and deploy: a write held across the deadline", () => {
     const { c, slow, r } = await rigged(t);
     const h = slow.hold("verbs.put");
     const p = deploy(r, "n:w", { as: "alice" });
+    await slow.reached("verbs.put");
     await c.advance(MS);
     await timeout(p);
     assert.equal(await r.innerVerbs.get("n", "w"), undefined, "not yet");
@@ -126,7 +129,7 @@ describe("a write that lost its race is not tried again past the deadline", () =
     });
     const h = slow.queue("objects.putObject");
     const p = POST(r);
-    await flush();
+    await slow.reached("objects.putObject");
     await c.skew(MS);
     await h.release();
     await timeout(p);
@@ -138,7 +141,7 @@ describe("a write that lost its race is not tried again past the deadline", () =
     const { c, slow, r } = await rigged(t, { lose: 1 });
     const h = slow.queue("objects.putObject");
     const p = r.call("PUT", "/a/b", { as: "alice", body: { n: 9 } });
-    await flush();
+    await slow.reached("objects.putObject");
     await c.skew(MS);
     await h.release();
     await timeout(p);

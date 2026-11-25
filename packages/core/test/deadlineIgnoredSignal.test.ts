@@ -4,13 +4,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { PATH, rig, seed } from "./dataPlane.helpers.ts";
-import { answered, clock, DETAIL, MS, slowStore } from "./deadline.helpers.ts";
+import { answeredAfter, clock, DETAIL, MS, slowStore } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { json, objectRig, seed as seedObject } from "./object.helpers.ts";
 
 const timeout = async (p: Promise<Response>) => {
-  const body = await assertProblem(await answered(p), 504, "timeout");
+  const body = await assertProblem(await answeredAfter(p), 504, "timeout");
   assert.equal(body.detail, DETAIL, "choice 8: the fixed detail");
 };
 type Opts = NonNullable<Parameters<typeof objectRig>[0]>;
@@ -24,6 +24,7 @@ describe("a store that ignores the signal", () => {
     slow.calls.length = 0;
     const h = slow.hold("objects.putObject");
     const p = r.call("PUT", PATH, { as: "alice", body: { n: 2 } });
+    await slow.reached("objects.putObject");
     await c.advance(MS);
     await timeout(p);
     const sig = slow.calls.find((x) => x.method === "putObject")?.signal;
@@ -63,6 +64,7 @@ describe("a store that ignores the signal", () => {
     slow.calls.length = 0;
     const h = slow.queue("objects.putObject");
     const p = r.call("POST", "/a/b:v", { as: "alice", body: "x" });
+    await slow.reached("objects.putObject");
     await c.advance(MS);
     await timeout(p);
     await h.release();
@@ -87,6 +89,7 @@ describe("a store that ignores the signal", () => {
     const r = rig({ verbs: slow.verbs, requestTimeoutMs: MS });
     const h = slow.hold("verbs.put");
     const p = deploy(r, "n:w", { as: "alice" });
+    await slow.reached("verbs.put");
     await c.advance(MS);
     await timeout(p);
     const sig = slow.calls.find((x) => x.method === "put")?.signal;

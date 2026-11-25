@@ -4,7 +4,17 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { calls } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
-import { answered, clock, DETAIL, flush, isPending, MS, slowStore } from "./deadline.helpers.ts";
+import {
+  answered,
+  answeredAfter,
+  clock,
+  DETAIL,
+  flush,
+  isPending,
+  MS,
+  slowStore,
+  until,
+} from "./deadline.helpers.ts";
 import { fifoRunner } from "./deadlineQueue.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
@@ -34,11 +44,14 @@ async function contended(t: TestContext) {
   async function bQueuedBehindA(route: string) {
     const lookup = slow.queue("verbs.candidates");
     const b = post(route);
+    await slow.reached("verbs.candidates");
     await c.advance(1_000);
     const a = post("a:v");
+    await until(() => runner.started.length >= 1, "A took the slot");
     await c.advance(4_000);
     assert.deepEqual(runner.started, ["hold:a"], "A holds the slot");
     await lookup.release();
+    await until(() => runner.queued().length >= 1, "B reached the queue");
     return { a, b };
   }
   return { c, slow, runner, r, bQueuedBehindA };
@@ -50,7 +63,7 @@ describe("a tree queued behind a busy slot ends at its own deadline", () => {
     const { a, b } = await bQueuedBehindA("b:v");
     assert.deepEqual(runner.queued(), ["quick"], "B's root waits behind A");
     await c.advance(5_000); // 10 s after B began: its deadline, 1 s before A's
-    const res = await answered(b);
+    const res = await answeredAfter(b);
     assert.equal((await assertProblem(res, 504, "timeout")).detail, DETAIL);
     assert.deepEqual(runner.queued(), [], "B's job left the queue");
     assert.deepEqual(runner.started, ["hold:a"], "B's job never ran");
@@ -70,7 +83,7 @@ describe("a tree queued behind a busy slot ends at its own deadline", () => {
       "the child waits behind A, the parent holds no slot",
     );
     await c.advance(5_000);
-    const res = await answered(b);
+    const res = await answeredAfter(b);
     assert.equal((await assertProblem(res, 504, "timeout")).restact_code, "timeout");
     assert.deepEqual(runner.childCodes, ["timeout"], "the child's 504 settled to the parent");
     assert.deepEqual(runner.queued(), [], "the child left the queue");

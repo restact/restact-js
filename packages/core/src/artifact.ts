@@ -60,19 +60,19 @@ export async function artifactOf(
     );
   const left = () =>
     until === undefined ? MAX_WALL_MS : Math.min(until - performance.now(), MAX_WALL_MS);
-  if (left() <= 0) return unavailable();
+  if (left() <= 0) return unavailable(ctx.dl);
   const key = `${await sha256Hex(rec.code)}-${driver.pin}`;
   if (listed !== undefined) {
     try {
-      const hit = await artifacts.get(key);
+      const hit = await ctx.dl.gate((o) => artifacts.get(key, o));
       if (hit) return { art: hit, sha: listed };
     } catch {
-      return unavailable();
+      return unavailable(ctx.dl);
     }
   }
   // Measured again, since the store read counts against the caller's time.
   const wait = left();
-  if (wait <= 0) return unavailable();
+  if (wait <= 0) return unavailable(ctx.dl);
   let flight = builds.get(key);
   let led: Promise<Build> | undefined;
   // No caller joins a flight older than the bound, so one that never ends strands nobody.
@@ -101,9 +101,9 @@ export async function artifactOf(
   ]).finally(() => clearTimeout(timer));
   if (out === "expired") {
     if (wait >= MAX_WALL_MS) forget(builds, key, flight);
-    return unavailable();
+    return unavailable(ctx.dl);
   }
-  if (out === "unavailable") return unavailable();
+  if (out === "unavailable") return unavailable(ctx.dl);
   if (out === "internal") return problem(500, "internal");
   // Every caller holds the build to its own record, whoever started it.
   if (listed !== undefined && out.sha !== listed) return problem(500, "internal");

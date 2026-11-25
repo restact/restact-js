@@ -1,3 +1,4 @@
+import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
 import { type etagMaker, parseObject } from "./json.ts";
 import { admits, parseStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
@@ -23,13 +24,20 @@ export type ObjectsCtx = {
   writable: boolean;
   vary: string;
   etag: ReturnType<typeof etagMaker>;
+  // The request's deadline (#240); every store call goes through its gate.
+  dl: Deadline;
 };
 
 export const FAIL = Symbol("store failure");
 export const ATTEMPTS = 3;
 export const DEFAULT_RULES = parseStored(undefined) as Rules;
-export const PRIVATE = (ctx: ObjectsCtx) => ({ "cache-control": "private", vary: ctx.vary });
-export const unavailable = () => problem(503, "unavailable");
+export const PRIVATE = (ctx: Pick<ObjectsCtx, "vary">) => ({
+  "cache-control": "private",
+  vary: ctx.vary,
+});
+// A failure seen once the deadline has passed is the deadline's (504), not the store's (503).
+export const unavailable = (dl?: Deadline) =>
+  dl?.expired() ? requestTimeout() : problem(503, "unavailable");
 
 // The one read/write authority decision, shared by the data plane and the object imports. No access read is a
 // free path: the caller would own it, so both are admitted. undefined is an unparseable stored policy: fail closed.
@@ -70,7 +78,7 @@ export async function serveObject(
     const anon = refuseAnon(ctx, principal);
     if (anon) return anon;
     if (m === "DELETE") return retrying(() => del(ctx, request, principal, path));
-    const body = await readPut(request, ctx.maxBytes);
+    const body = await readPut(ctx, request, ctx.maxBytes);
     if (body instanceof Response) return body;
     // A shared name depends on configuration alone, so it is refused before any store call, readable or not.
     const gov = ctx.props.at(path);
@@ -126,7 +134,9 @@ export function guard<T>(call: () => MaybePromise<T>): MaybePromise<T | typeof F
 }
 
 export const readAccess = (ctx: ObjectsCtx, path: string) =>
-  guard(() => (ctx.store.getAccess ?? ctx.store.getObject).call(ctx.store, path));
+  guard(() =>
+    ctx.dl.gate((o) => (ctx.store.getAccess ?? ctx.store.getObject).call(ctx.store, path, o)),
+  );
 
 export const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
 
@@ -207,7 +217,7 @@ export function represent(
   const walk = (from: string): MaybePromise<ReturnType<typeof finish> | typeof FAIL> => {
     for (let at = from; at !== "/" && !want.every((g) => found.has(g.name)); ) {
       at = at.slice(0, at.lastIndexOf("/")) || "/";
-      const h = guard(() => ctx.store.getObject(at));
+      const h = guard(() => ctx.dl.gate((o) => ctx.store.getObject(at, o)));
       if (isThenable(h)) {
         const here = at;
         return Promise.resolve(h as Promise<Stored | undefined | typeof FAIL>).then((v) =>
@@ -224,20 +234,20 @@ export function represent(
 async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): Promise<Response> {
   let o: Stored | undefined;
   try {
-    o = await ctx.store.getObject(path);
+    o = await ctx.dl.gate((s) => ctx.store.getObject(path, s));
   } catch {
-    return unavailable();
+    return unavailable(ctx.dl);
   }
   if (!o) return notFound(ctx);
   const d = decide(o, p);
-  if (!d) return unavailable();
+  if (!d) return unavailable(ctx.dl);
   const { rules } = d;
   if (!d.canRead) return notFound(ctx);
   const rep = await represent(ctx, path, o, p, d.owner);
-  if (rep === FAIL) return unavailable();
+  if (rep === FAIL) return unavailable(ctx.dl);
   // The tag covers what this caller receives, so a member it cannot read never moves its tag.
   const etag = await tagOf(ctx, path, rep.members, o.owner, o.policy);
-  if (etag === FAIL) return unavailable();
+  if (etag === FAIL) return unavailable(ctx.dl);
   // An answer only some principals get must not be replayed to another from a shared cache.
   const extra = rules.publicRead && !rep.declared ? {} : PRIVATE(ctx);
   if (ifMatchFails(req, etag, false)) return problem(412, "precondition-failed", extra);
@@ -289,36 +299,52 @@ export function utf8Only(header: string | null): boolean {
   return cs === undefined || cs === "utf-8";
 }
 
-// null: over `cap`, stopped reading. `refuse` may end the read early with a response.
-export function readBytes(req: Request, cap: number): Promise<Uint8Array | null>;
-export function readBytes(
-  req: Request,
-  cap: number,
-  refuse: (chunk: Uint8Array) => Response | undefined,
-): Promise<Uint8Array | Response | null>;
+// null: over `cap`, stopped reading. `refuse` may end the read early with a response. A body still arriving when
+// the request deadline passes is cancelled and answers `bodyTimeout()` (#240).
 export async function readBytes(
   req: Request,
   cap: number,
+  dl: Deadline,
   refuse?: (chunk: Uint8Array) => Response | undefined,
 ): Promise<Uint8Array | Response | null> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = req.body?.getReader();
-  while (reader) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const r = refuse?.(value);
-    if (r) {
-      await reader.cancel();
-      return r;
+  const LOST = Symbol("deadline");
+  let onAbort: (() => void) | undefined;
+  const lost = new Promise<typeof LOST>((resolve) => {
+    onAbort = () => resolve(LOST);
+    if (dl.expired()) resolve(LOST);
+    else dl.signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    while (reader) {
+      const pending = reader.read();
+      // The losing read settles on its own; its outcome is dropped.
+      pending.catch(() => {});
+      const got = await Promise.race([pending, lost]);
+      if (got === LOST || dl.expired()) {
+        // Not awaited: a stalled source may never answer a cancel.
+        reader.cancel().catch(() => {});
+        return bodyTimeout();
+      }
+      const { done, value } = got;
+      if (done) break;
+      const r = refuse?.(value);
+      if (r) {
+        await reader.cancel();
+        return r;
+      }
+      size += value.byteLength;
+      // Oversize is answered after authority and preconditions, so stop reading rather than hold it all.
+      if (size > cap) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
     }
-    size += value.byteLength;
-    // Oversize is answered after authority and preconditions, so stop reading rather than hold it all.
-    if (size > cap) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
+  } finally {
+    if (onAbort) dl.signal.removeEventListener("abort", onAbort);
   }
   const out = new Uint8Array(size);
   let at = 0;
@@ -329,10 +355,10 @@ export async function readBytes(
   return out;
 }
 
-async function readPut(req: Request, cap: number): Promise<Response | PutBody> {
+async function readPut(ctx: ObjectsCtx, req: Request, cap: number): Promise<Response | PutBody> {
   const json = isJsonType(req.headers.get("content-type"));
   // An unlabeled or non-JSON body is refused as soon as it is known to be non-empty (415 depends on nothing stored).
-  const bytes = await readBytes(req, cap, (c) =>
+  const bytes = await readBytes(req, cap, ctx.dl, (c) =>
     !json && c.byteLength > 0 ? problem(415, "invalid-input") : undefined,
   );
   if (bytes === null) return { tooLarge: true };
@@ -383,7 +409,7 @@ export function membersAt(
   const held = (acc as Partial<Stored>).members;
   if (held) return held;
   return after(
-    guard(() => ctx.store.getObject(path)),
+    guard(() => ctx.dl.gate((o) => ctx.store.getObject(path, o))),
     (o) => (o === FAIL ? FAIL : o?.version === acc.version ? o.members : null),
   );
 }
@@ -419,9 +445,9 @@ async function put(
   body: PutBody,
 ): Promise<Response | null> {
   const acc = await readAccess(ctx, path);
-  if (acc === FAIL) return unavailable();
+  if (acc === FAIL) return unavailable(ctx.dl);
   const d = decide(acc, p);
-  if (!d) return unavailable();
+  if (!d) return unavailable(ctx.dl);
   const { owner, canRead, canWrite } = d;
   // An object with no recorded owner is owned by the anonymous identity, as for the `owner` matcher (§ownership).
   const isOwner = p.sub === owner;
@@ -475,10 +501,10 @@ async function put(
   let tag: string | null = null;
   if (needTag) {
     const m = await load();
-    if (m === FAIL) return unavailable();
+    if (m === FAIL) return unavailable(ctx.dl);
     if (m === null) return null;
     const t = await tagFrom(ctx, path, acc as Access, kept, p);
-    if (t === FAIL) return unavailable();
+    if (t === FAIL) return unavailable(ctx.dl);
     tag = t;
   } else if (live) tag = ""; // a non-reader has no tag to match
   if (preconditionFails(req, asFree ? null : tag, !asFree && !canRead)) {
@@ -488,7 +514,7 @@ async function put(
   if (asFree && acc) return notFound(ctx);
   if (live && !needTag) {
     const m = await load();
-    if (m === FAIL) return unavailable();
+    if (m === FAIL) return unavailable(ctx.dl);
     if (m === null) return null;
   }
   if (names.some((n) => gov.get(n)?.final && Object.hasOwn(kept, n))) {
@@ -514,17 +540,19 @@ async function put(
   const written = parseStored(next.policy);
   if (!policyOnly && written && admits(written.read, p, next.owner)) {
     const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
-    if (rep === FAIL) return unavailable();
+    if (rep === FAIL) return unavailable(ctx.dl);
     const t = await tagOf(ctx, path, rep.members, next.owner, next.policy);
-    if (t === FAIL) return unavailable();
+    if (t === FAIL) return unavailable(ctx.dl);
     headers.etag = t;
     shown = rep.members;
   }
   let v: string | false;
   try {
-    v = (await ctx.store.putObject?.(path, next, acc ? acc.version : null)) ?? false;
+    v =
+      (await ctx.dl.gate((o) => ctx.store.putObject?.(path, next, acc ? acc.version : null, o))) ??
+      false;
   } catch {
-    return unavailable();
+    return unavailable(ctx.dl);
   }
   if (v === false) return null;
   if (policyOnly) return new Response(null, { status: 204 });
@@ -538,9 +566,9 @@ async function del(
   path: string,
 ): Promise<Response | null> {
   const acc = await readAccess(ctx, path);
-  if (acc === FAIL) return unavailable();
+  if (acc === FAIL) return unavailable(ctx.dl);
   const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
-  if (!rules) return unavailable();
+  if (!rules) return unavailable(ctx.dl);
   // An absent path, or one the caller may neither read nor delete, is 404 whatever preconditions it carries.
   const canRead = !!acc && admits(rules.read, p, acc.owner);
   if (!acc) return notFound(ctx);
@@ -549,16 +577,16 @@ async function del(
   let tag: string | null = null;
   if (hasPrecondition(req)) {
     const t = canRead ? await currentTag(ctx, path, acc, p) : "";
-    if (t === FAIL) return unavailable();
+    if (t === FAIL) return unavailable(ctx.dl);
     if (t === null) return null;
     tag = t;
   }
   if (preconditionFails(req, tag, !canRead)) return problem(412, "precondition-failed");
   let done: boolean;
   try {
-    done = (await ctx.store.deleteObject?.(path, acc.version)) ?? false;
+    done = (await ctx.dl.gate((o) => ctx.store.deleteObject?.(path, acc.version, o))) ?? false;
   } catch {
-    return unavailable();
+    return unavailable(ctx.dl);
   }
   return done ? new Response(null, { status: 204 }) : null;
 }

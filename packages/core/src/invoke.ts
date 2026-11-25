@@ -1,4 +1,5 @@
 import { artifactOf, type WasmCtx } from "./artifact.ts";
+import { requestTimeout } from "./deadline.ts";
 import {
   answered,
   composeWithheld,
@@ -119,16 +120,21 @@ export async function resolve(
   try {
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
     // A malformed entry of any name throws in checkedHeaders and ends as 503.
-    best = bestHead(checkedHeaders(await ctx.verbs.candidates(pattern, name)), pattern, name);
+    best = bestHead(
+      checkedHeaders(await ctx.dl.gate((o) => ctx.verbs.candidates(pattern, name, o))),
+      pattern,
+      name,
+    );
   } catch {
-    return unavailable();
+    return unavailable(ctx.dl);
   }
   if (!best) return undefined;
   try {
     // A miss here is a delete that raced the call.
-    return await ctx.verbs.get(best.pattern, name);
+    const found = best;
+    return await ctx.dl.gate((o) => ctx.verbs.get(found.pattern, name, o));
   } catch {
-    return unavailable();
+    return unavailable(ctx.dl);
   }
 }
 
@@ -209,7 +215,11 @@ function composeImport(
       }
       // The import carries the time left on the parent's own deadline; anything else is no time at all.
       const left = (call as { remainingMs?: unknown } | null)?.remainingMs;
-      const end = entry + (typeof left === "number" && Number.isFinite(left) ? left : 0);
+      // Never past the request deadline, whatever time the runner says the parent has left.
+      const end = Math.min(
+        entry + (typeof left === "number" && Number.isFinite(left) ? left : 0),
+        ctx.dl.at,
+      );
       const d = await runVerb(ctx, t, p, {
         check: (c) =>
           c.declarations.kind !== "function" && (parentIsFn || kind !== "action")
@@ -222,7 +232,7 @@ function composeImport(
           at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
             ? problem(508, "composition-cycle")
             : end <= performance.now()
-              ? problem(504, "timeout")
+              ? requestTimeout()
               : undefined,
         until: end,
       });
@@ -248,7 +258,7 @@ async function runVerb(
   o: {
     // HTTP only: the method and request checks that sit between resolution and authority.
     check?: (rec: VerbRecord) => Response | undefined;
-    input: () => Promise<Uint8Array | null>;
+    input: () => Promise<Uint8Array | Response | null>;
     onLog?: VerbLog;
     // A composed call: its place in the tree, and the step after `requires` that refuses a cycle, depth or an
     // exhausted tree and otherwise gives the wall limit to run under.
@@ -266,7 +276,7 @@ async function runVerb(
   const early = o.check?.(rec);
   if (early) return early;
   const rules = parseVerbStored(rec.policy);
-  if (!rules) return unavailable();
+  if (!rules) return unavailable(ctx.dl);
   // A more specific definition the caller may not run is refused, never passed over for another (l.767-769).
   if (!admits(rules.execute, p, rec.owner)) {
     return refuseAnon(ctx, p) ?? problem(403, "forbidden", PRIVATE(ctx));
@@ -301,13 +311,16 @@ async function runVerb(
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
+  // A root takes the request's deadline as its tree deadline (#240); a child's is set by its parent.
+  const until = o.until ?? ctx.dl.at;
   const input = await o.input();
+  if (input instanceof Response) return input;
   if (input === null) return problem(413, "payload-too-large");
   const source = wasm ? "" : utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
-  const deadlineMs = o.until === undefined ? own : Math.min(own, o.until - performance.now());
-  if (deadlineMs <= 0) return problem(504, "timeout");
+  const deadlineMs = Math.min(own, until - performance.now());
+  if (deadlineMs <= 0) return requestTimeout();
 
   const sink = o.onLog ?? ctx.log;
   const key = routeKey(route);
@@ -332,11 +345,11 @@ async function runVerb(
   const compose = composeImport(ctx, rec, record, at, p, sink, objects.stop);
   try {
     if (wasm) {
-      const built = await artifactOf({ ...ctx, wasm }, rec, o.until);
+      const built = await artifactOf({ ...ctx, wasm }, rec, until);
       if (built instanceof Response) return built;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
-      const left = o.until === undefined ? own : Math.min(own, o.until - performance.now());
-      if (left <= 0) return problem(504, "timeout");
+      const left = Math.min(own, until - performance.now());
+      if (left <= 0) return requestTimeout();
       frameEnd = performance.now() + left;
       // Only the interfaces the record imports; a withheld one answers its refusal inside the import.
       const listed = rec.declarations.imports;
@@ -347,6 +360,7 @@ async function runVerb(
         fuel: lim.maxComputeUnits,
         memoryBytes: lim.maxMemoryBytes,
         deadlineMs: left,
+        signal: ctx.dl.signal,
         imports: {
           ...(has("compose") ? { compose } : {}),
           ...(has("object") ? { object: objects.imports } : {}),
@@ -359,6 +373,7 @@ async function runVerb(
     } else {
       out = await ctx.runner.invoke(source, input, {
         deadlineMs,
+        signal: ctx.dl.signal,
         ...(fr.isHttp ? { http: true } : {}),
         imports: { compose, object: objects.imports, ...fr.imports },
         ...onLog,
@@ -397,9 +412,8 @@ async function runVerb(
     if (h instanceof Response) return h;
     if (h !== undefined && h.status >= 400) return { rec, output: out.value, http: h };
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
-    // A child past the tree's deadline commits nothing: its parent is already ended.
-    if (objects.pending() && o.until !== undefined && performance.now() >= o.until)
-      return problem(504, "timeout");
+    // A frame past the tree's deadline, a root included, commits nothing (#240).
+    if (objects.pending() && performance.now() >= until) return requestTimeout();
     const refusedCommit = await objects.commit();
     if (refusedCommit) return refusedCommit;
     return h === undefined ? { rec, output: out.value } : { rec, output: out.value, http: h };
@@ -409,6 +423,8 @@ async function runVerb(
       ? (e.minted === true && record.get(JSON.stringify([e.code, e.message]))) ||
         settle({ code: e.code, message: e.message, minted: e.minted === true })
       : settle({ code: "host-error", message: "", minted: true });
+  // A runner that stopped at the request deadline (a queued or running call its signal ended) is the deadline's 504.
+  if (s.code === "timeout" && ctx.dl.expired()) return requestTimeout();
   // Only a child refusing the anonymous principal reaches a root as 401, and it carries the challenge.
   if (s.status === 401) return refuseAnon(ctx, p) ?? problem(401, s.code, {}, { detail: s.detail });
   return problem(s.status, s.code, {}, { detail: s.detail });
@@ -589,7 +605,9 @@ async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): 
       }
     },
     input: () =>
-      get ? Promise.resolve(query.length > MAX_INPUT ? null : query) : readBytes(req, MAX_INPUT),
+      get
+        ? Promise.resolve(query.length > MAX_INPUT ? null : query)
+        : readBytes(req, MAX_INPUT, ctx.dl),
   });
   if (d instanceof Response) return d;
   if (d.http) return httpAnswer(ctx, req, d.rec, d.http, d.output);

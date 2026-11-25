@@ -158,7 +158,8 @@ export async function serveMcp(
   // Bounded before the caller is known, and refused before reading when the length is declared.
   const len = request.headers.get("content-length");
   if (len !== null && Number(len) > ctx.maxRequestBytes) return problem(413, "payload-too-large");
-  const bytes = await readBytes(request, ctx.maxRequestBytes);
+  const bytes = await readBytes(request, ctx.maxRequestBytes, ctx.verbs.dl);
+  if (bytes instanceof Response) return bytes;
   if (!bytes) return problem(413, "payload-too-large");
 
   let text: string;

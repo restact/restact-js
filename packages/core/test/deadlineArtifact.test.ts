@@ -101,6 +101,25 @@ describe("a component verb's artifact steps end at the request deadline", () => 
     await flush();
   });
 
+  it("a build wait that the request deadline bounded is 504 even when its timer fires before the abort", async (t) => {
+    const k = await deployed(t);
+    k.goCold();
+    const held = k.slow.hold("artifacts.get");
+    const p = call(k);
+    await k.slow.reached("artifacts.get");
+    // The read ends 5 ms into the request: the build's wait is then due 5 ms before the deadline.
+    await k.c.skew(5);
+    await held.release();
+    await built(k);
+    // The wait timer fires first, while the clock still reads before the deadline and the abort has not run.
+    t.mock.timers.tick(MS - 5);
+    await flush();
+    await timeout(p);
+    assert.equal(k.w.invokes.length, 0, "the driver never ran");
+    k.build.open();
+    await flush();
+  });
+
   it("a build held past 30 s with time left is still 503 unavailable, and the read was given the live signal", async (t) => {
     const k = await deployed(t, { ms: 60_000 });
     k.goCold();

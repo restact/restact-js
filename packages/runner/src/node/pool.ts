@@ -16,7 +16,7 @@ import {
 } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
-import { checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
+import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
 import { nodeSource } from "./source.ts";
 
 export type PoolOptions = {
@@ -25,6 +25,8 @@ export type PoolOptions = {
   maxQueue?: number;
   onLog?: (e: LogEntry) => void;
   wasm?: RunnerSource;
+  // The ceiling a wasm verb's memory clamps to, 65,536 to 536,870,912; default 512 MiB.
+  wasmMaxMemoryBytes?: number;
 };
 // Imports may be async here: they run on the main thread.
 export type PoolImports = {
@@ -104,6 +106,8 @@ const utf8 = new TextEncoder();
 const workerUrl = new URL(`./worker${ext}`, import.meta.url);
 
 export function createPool(opts: PoolOptions = {}): Pool {
+  // Read once: a getter must not change between the check and the use.
+  const memoryCeiling = checkMemoryOption(opts.wasmMaxMemoryBytes) ?? MAX_MEMORY;
   const size = Math.max(1, opts.size ?? 2);
   const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1); // depth 8 + 1: one deepest tree fits
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
@@ -150,6 +154,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     const w = new Worker(workerUrl, {
       workerData: {
         modules: mods,
+        memoryCeiling,
         sab,
         port: ch.port2,
         crash: crashNext,
@@ -442,7 +447,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const wasmVerbs: PoolWasmVerbs = {
     pin,
     maxComponentBytes: 2 * MiB, // ruling D: a verb's ceiling; the pinned compiler's own is MAX_COMPONENT_BYTES
-    maxMemoryBytes: MAX_MEMORY,
+    maxMemoryBytes: memoryCeiling,
     async compile(component, o) {
       if (closed) return gone();
       // The cap comes first: nothing over it is fetched or compiled (H12).

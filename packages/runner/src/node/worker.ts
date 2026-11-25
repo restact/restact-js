@@ -10,11 +10,11 @@ import { pluginFunctions } from "../load.ts";
 import type { Imports } from "../runner.ts";
 import { createRunner, failed, poolCap } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
-import { MAX_MEMORY } from "../wasmFrame.ts";
 import type { WasmJob } from "./pool.ts";
 
-const { modules, sab, port, crash, late } = workerData as {
+const { modules, memoryCeiling, sab, port, crash, late } = workerData as {
   modules: Record<string, WebAssembly.Module>;
+  memoryCeiling: number; // the pool's wasmMaxMemoryBytes, already checked
   sab: SharedArrayBuffer;
   port: MessagePort;
   crash: boolean;
@@ -90,7 +90,7 @@ port0.on(
         // poolCap is a symbol key, so it is outside createRunner's public option type.
         const v = createRunner({
           wasm: { modules: w.mods },
-          [poolCap]: { component: w.cap, memory: MAX_MEMORY },
+          [poolCap]: { component: w.cap, memory: memoryCeiling },
         } as never).wasmVerbs;
         outcome =
           w.op === "compile"

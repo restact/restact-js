@@ -8,10 +8,11 @@ import type { VerbHeader, VerbRecord, VerbStore } from "../src/index.ts";
 import { act, type CRig, composeRig, prog } from "./compose.helpers.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { entryFor, listing, member, routeOf } from "./deploy.helpers.ts";
-import { grantRig, outOk } from "./grants.helpers.ts";
-import { BASE } from "./helpers.ts";
+import { grantRig, grantWasmRig, handedOf, outOk } from "./grants.helpers.ts";
+import { assertProblem, BASE } from "./helpers.ts";
 import { put, putRaw, who } from "./invoke.helpers.ts";
 import { run } from "./object.helpers.ts";
+import { envelope, fakeWasm, putWasmRaw } from "./wasm.helpers.ts";
 
 const HOST = "rest-act:plugin/host";
 const COMPOSE = "rest-act:plugin/compose";
@@ -274,6 +275,21 @@ describe("an httpVerb whose members throw on read declares nothing (ADR 0025 sec
             enumerable: true,
             get: () => {
               throw new Error("trap produces");
+            },
+          },
+        ),
+    ],
+    [
+      // The members read before it must not survive the throw either.
+      "a throwing redirects getter beside good produces and requestHeaders",
+      () =>
+        Object.defineProperty(
+          { requestHeaders: ["Accept"], produces: ["text/plain"] },
+          "redirects",
+          {
+            enumerable: true,
+            get: () => {
+              throw new Error("trap redirects");
             },
           },
         ),
@@ -712,6 +728,256 @@ describe("a stored record whose httpVerb getter throws is held, never a crash (A
       e.route.replace(/^\//, ""),
     );
     assert.ok(listed.includes("a/b:t"), "MCP lists the other verb: " + listed);
+    assert.equal(ranCount(r), 0);
+  });
+});
+
+// A component whose `imports` read succeeds where runVerb checks it and throws where the grants are computed has
+// unreadable imports there: it must be given nothing, never the grants of a script (ADR 0025 section 7).
+describe("a stored component whose imports read throws part-way is given and lists no import (ADR 0025 section 7)", () => {
+  const REQUEST = "rest-act:plugin/request";
+  const RESPONSE = "rest-act:plugin/response";
+  const ALL = [COMPOSE, OBJECT, HOST, REQUEST, RESPONSE];
+  const FOUR = ["compose", "object", "request", "response"];
+  const ROUTE = "a/b:g";
+  // "arm": imports reads fine until requiresFeatures is read (runVerb reads it right after the lang check and before
+  // the grants). "first": the first imports read throws and later ones answer (the listing reads the grants first).
+  const flaky = (mode: "arm" | "first") => (d: Decl) => {
+    let armed = false;
+    let reads = 0;
+    return Object.defineProperties(
+      { ...d },
+      {
+        imports: {
+          enumerable: true,
+          get() {
+            if (mode === "arm" ? armed : reads++ === 0) throw new Error("trap imports");
+            return d.imports;
+          },
+        },
+        requiresFeatures: {
+          enumerable: true,
+          get() {
+            armed = true;
+            return d.requiresFeatures;
+          },
+        },
+      },
+    );
+  };
+  const mkRig = (edit?: (d: Decl) => unknown, hits = { n: 0 }) =>
+    grantWasmRig({
+      composes: true,
+      wasm: fakeWasm(() => envelope()),
+      ...(edit ? { verbs: through(["g"], edit, hits) } : {}),
+    });
+
+  it("the control: the same record, read steadily, is handed all four", async () => {
+    const r = mkRig();
+    await putWasmRaw(r, ROUTE, { imports: ALL, httpVerb: JS_HTTP });
+    const res = await r.call("POST", "/" + ROUTE, { as: "alice", body: "x" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const handed = Object.keys(handedOf(r.wasm.invokes[0]?.opts.imports));
+    for (const k of FOUR) assert.ok(handed.includes(k), "the premise: " + k + " in " + handed);
+  });
+
+  it("a run is handed no compose, object, request or response", async () => {
+    const hits = { n: 0 };
+    const r = mkRig(flaky("arm"), hits);
+    await putWasmRaw(r, ROUTE, { imports: ALL, httpVerb: JS_HTTP });
+    const res = await r.call("POST", "/" + ROUTE, { as: "alice", body: "x" });
+    assert.ok(hits.n > 0, "the record was handed back through the interception");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.wasm.invokes.length, 1, "the driver ran");
+    const handed = Object.keys(handedOf(r.wasm.invokes[0]?.opts.imports));
+    for (const k of FOUR) assert.ok(!handed.includes(k), k + " was handed: " + handed);
+  });
+
+  it("discovery and meta list none of the four", async () => {
+    const hits = { n: 0 };
+    const r = mkRig(flaky("first"), hits);
+    await putWasmRaw(r, ROUTE, { imports: ALL, httpVerb: JS_HTTP });
+    const entry = await entryFor(r, ROUTE, "alice");
+    assert.ok(hits.n > 0, "the record was handed back through the interception");
+    const meta = (await (
+      await r.call("GET", "/" + ROUTE + "/meta", { as: "alice" })
+    ).json()) as Decl;
+    for (const [what, e] of [
+      ["discovery", entry],
+      ["meta", meta],
+    ] as const) {
+      const listed = (member(e, "capabilities") as { interfaces?: string[] } | undefined)
+        ?.interfaces;
+      assert.ok(Array.isArray(listed), what + " lists interfaces");
+      for (const k of [COMPOSE, OBJECT, REQUEST, RESPONSE]) {
+        assert.ok(!listed.includes(k), what + " lists " + k + ": " + listed);
+      }
+    }
+  });
+});
+
+describe("a stored own __proto__ member is shown as an own member of the entry (ADR 0025 section 7)", () => {
+  it("discovery and meta carry it as data, not as the entry's prototype", async () => {
+    const hits = { n: 0 };
+    const r = grantRig({
+      verbs: through(
+        ["g"],
+        // JSON.parse makes a true own "__proto__" key, which an object literal would not.
+        (d) => ({ ...d, ...(JSON.parse('{"__proto__":{"tag":1}}') as Decl) }),
+        hits,
+      ),
+    });
+    await putRaw(r, "a/b:g", { declarations: { kind: "action" } });
+    const entry = await entryFor(r, "a/b:g", "alice");
+    assert.ok(hits.n > 0, "the record was handed back through the interception");
+    const meta = (await (await r.call("GET", "/a/b:g/meta", { as: "alice" })).json()) as Decl;
+    for (const [what, e] of [
+      ["discovery", entry],
+      ["meta", meta],
+    ] as const) {
+      const verb = e?.verb as Decl;
+      assert.ok(Object.hasOwn(verb, "__proto__"), what + ": an own __proto__ key");
+      assert.deepEqual(Object.getOwnPropertyDescriptor(verb, "__proto__")?.value, { tag: 1 });
+      assert.equal(Object.getPrototypeOf(verb), Object.prototype, what + ": prototype untouched");
+    }
+  });
+});
+
+// A store or driver may hand the whole declarations row back as a class instance (ADR 0025 section 7). It is still the
+// record's declarations, so the verb runs on every entry: a core that demanded a plain object would refuse it.
+describe("a stored declarations row that is a class instance runs on every entry (ADR 0025 section 7)", () => {
+  const RUNS: [string, (r: CRig, route: string) => Promise<boolean>][] = [
+    [
+      "the route",
+      async (r, route) =>
+        (await r.call("POST", "/" + route, { as: "alice", body: "x" })).status === 200,
+    ],
+    [
+      "a composed call",
+      async (r, route) => {
+        const parent = "p:c" + parents++;
+        await act(r, parent, [["call", route, { mode: "pass" }]], [route]);
+        return (await r.call("POST", "/" + parent, { as: "alice", body: "x" })).status === 200;
+      },
+    ],
+    [
+      "core.invoke",
+      async (r, route) =>
+        (await r.core.invoke(route, enc.encode("x"), { principal: who("alice") })).ok,
+    ],
+    [
+      "MCP invoke_verb",
+      async (r, route) => {
+        const res = await r.core.fetch(
+          new Request("http://localhost" + BASE + "/mcp", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-as": "alice" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "invoke_verb", arguments: { route } },
+            }),
+          }),
+          {},
+          null,
+        );
+        const out = (await res.json()) as { result?: { isError?: boolean } };
+        return out.result !== undefined && out.result.isError !== true;
+      },
+    ],
+  ];
+  for (const [shape, build] of SHAPES) {
+    for (const [name, run] of RUNS) {
+      it(shape + ", " + name + ": the verb runs", async () => {
+        const hits = { n: 0 };
+        const r = composeRig({
+          mcp: true,
+          httpVerbs: {},
+          verbs: through(["g"], (d) => build(d), hits),
+        });
+        await putRaw(r, "a/b:g", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+        assert.equal(await run(r, "a/b:g"), true, "answered success");
+        assert.ok(hits.n > 0, "the record was handed back through the interception");
+        assert.equal(ranCount(r), 1, "the verb ran once");
+      });
+    }
+  }
+});
+
+// A record whose own `declarations` getter throws cannot be judged at all: no entry runs it or describes it, and the
+// store reads that fail answer 503, as for a store that is down. Discovery skips it and lists the rest.
+describe("a stored record whose declarations getter throws is unavailable, never a crash or a run (ADR 0025 section 7)", () => {
+  const hostile = (h: object) =>
+    Object.defineProperty({ ...h }, "declarations", {
+      enumerable: true,
+      get: () => {
+        throw new Error("trap declarations");
+      },
+    });
+  // Armed after the records are written: a deploy that names the record as an edge reads it too (reported separately).
+  const on = { v: false };
+  function rigOf(hits: { n: number }) {
+    on.v = false;
+    const wrap = (v: VerbStore): VerbStore => {
+      const fix = <T extends { name: string }>(h: T): T => {
+        if (h.name !== "g" || !on.v) return h;
+        hits.n++;
+        return hostile(h) as T;
+      };
+      return {
+        ...v,
+        list: (verb, cursor) => {
+          const page = v.list(verb, cursor) as Awaited<ReturnType<VerbStore["list"]>>;
+          return { ...page, items: page.items.map(fix) };
+        },
+        candidates: (p, n) => (v.candidates(p, n) as VerbHeader[]).map(fix),
+        get: (p, n) => {
+          const rec = v.get(p, n) as VerbRecord | undefined;
+          return rec && fix(rec);
+        },
+      };
+    };
+    return composeRig({ mcp: true, httpVerbs: {}, verbs: wrap });
+  }
+  const direct = ENTRIES.filter(([n]) => n !== "a composed call");
+  it("a composed call: 503 unavailable, nothing runs", async () => {
+    const hits = { n: 0 };
+    const r = rigOf(hits);
+    await putRaw(r, "a/b:g", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+    await act(r, "p:hostile", [["call", "a/b:g", { mode: "pass" }]], ["a/b:g"]);
+    on.v = true;
+    const res = await r.call("POST", "/p:hostile", { as: "alice", body: "x" });
+    assert.ok(hits.n > 0, "the record was handed back through the interception");
+    const body = (await res.json()) as Decl;
+    const got = problemSeen(body, res.status);
+    assert.deepEqual([got.status, got.code], [503, "unavailable"]);
+    assert.equal(ranCount(r), 0);
+  });
+  for (const [name, entry] of direct) {
+    it(name + ": 503 unavailable, nothing runs", async () => {
+      const hits = { n: 0 };
+      const r = rigOf(hits);
+      await putRaw(r, "a/b:g", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+      on.v = true;
+      const got = await entry(r, "a/b:g", "alice");
+      assert.ok(hits.n > 0, "the record was handed back through the interception");
+      assert.deepEqual([got.status, got.code], [503, "unavailable"]);
+      assert.equal(ranCount(r), 0);
+    });
+  }
+
+  it("meta is 503 unavailable and discovery answers, listing the other verbs only", async () => {
+    const hits = { n: 0 };
+    const r = rigOf(hits);
+    await putRaw(r, "a/b:g", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+    await putRaw(r, "a/b:t", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+    on.v = true;
+    const meta = await r.call("GET", "/a/b:g/meta", { as: "alice" });
+    assert.ok(hits.n > 0, "the record was handed back through the interception");
+    await assertProblem(meta, 503, "unavailable");
+    const routes = (await listing(r, "alice")).map(routeOf);
+    assert.deepEqual(routes, ["a/b:t"]);
     assert.equal(ranCount(r), 0);
   });
 });

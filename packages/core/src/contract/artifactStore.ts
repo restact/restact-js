@@ -77,14 +77,9 @@ export function artifactStoreContract(t: TestApi, name: string, make: Factory) {
       async () => {
         const s = await make();
         const o = { signal: new AbortController().signal };
-        const get = s.get as (
-          k: string,
-          opts: typeof o,
-        ) => Promise<Uint8Array | undefined> | Uint8Array | undefined;
-        const put = s.put as (k: string, b: Uint8Array, opts: typeof o) => Promise<void> | void;
-        assert.equal(await get.call(s, "k", o), undefined);
-        await put.call(s, "k", new Uint8Array([1, 2, 3]), o);
-        assertBytes(await get.call(s, "k", o), [1, 2, 3]);
+        assert.equal(await s.get("k", o), undefined);
+        await s.put("k", new Uint8Array([1, 2, 3]), o);
+        assertBytes(await s.get("k", o), [1, 2, 3]);
         assertBytes(await s.get("k"), [1, 2, 3]);
       },
     );

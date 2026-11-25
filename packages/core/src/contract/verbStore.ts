@@ -710,24 +710,24 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       async () => {
         const s = await make();
         const o = { signal: new AbortController().signal };
-        const call = (name: keyof VerbStore, ...a: unknown[]) =>
-          (s[name] as ((...x: unknown[]) => unknown) | undefined)?.call(s, ...a, o);
-        assert.equal(await call("get", "/animals/dogs", "noise"), undefined);
-        const v1 = await call("put", rec(), null);
+        assert.ok(s.put && s.delete, "the contract needs a writable store");
+        assert.equal(await s.get("/animals/dogs", "noise", o), undefined);
+        const v1 = await s.put(rec(), null, o);
         assert.equal(typeof v1, "string");
         assert.equal(
-          await call("put", rec({ owner: "bob" }), null),
+          await s.put(rec({ owner: "bob" }), null, o),
           false,
           "create-only still refuses",
         );
-        const got = (await call("get", "/animals/dogs", "noise")) as VerbRecord;
+        const got = await s.get("/animals/dogs", "noise", o);
+        assert.ok(got);
         assert.equal(got.version, v1);
         assertBytes(got.code, rec().code);
-        const listed = (await call("list", undefined, undefined)) as { items: VerbHeader[] };
+        const listed = await s.list(undefined, undefined, o);
         assert.deepEqual(listed.items.map(route), ["/animals/dogs:noise"]);
-        assert.equal(await call("delete", "/animals/dogs", "noise", "stale"), false);
-        assert.equal(await call("delete", "/animals/dogs", "noise", v1 as string), true);
-        assert.equal(await call("get", "/animals/dogs", "noise"), undefined);
+        assert.equal(await s.delete("/animals/dogs", "noise", "stale", o), false);
+        assert.equal(await s.delete("/animals/dogs", "noise", v1 as string, o), true);
+        assert.equal(await s.get("/animals/dogs", "noise", o), undefined);
       },
     );
   });

@@ -1,4 +1,4 @@
-// The in-process runner and the signal (#240, choice 10): it cannot preempt, but it checks the
+// The in-process runner and the signal (#240): it cannot preempt, but it checks the
 // signal where it checks the deadline, so an aborted call is `timeout`.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

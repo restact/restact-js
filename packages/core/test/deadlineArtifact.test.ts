@@ -27,7 +27,7 @@ import {
 
 const timeout = async (p: Promise<Response>) => {
   const body = await assertProblem(await answeredAfter(p), 504, "timeout");
-  assert.equal(body.detail, DETAIL, "choice 8: the fixed detail");
+  assert.equal(body.detail, DETAIL, "the fixed detail");
 };
 
 // A core on a fake driver behind the slow wrapper and a steerable artifact store, with the clock mocked.
@@ -128,7 +128,7 @@ describe("a component verb's artifact steps end at the request deadline", () => 
     await k.c.advance(30_000);
     await assertProblem(await answeredAfter(p), 503, "unavailable");
     const sig = k.slow.calls.find((x) => x.method === "get" && x.store === "artifacts")?.signal;
-    assert.ok(sig instanceof AbortSignal, "choice 9: the artifact read got opts.signal");
+    assert.ok(sig instanceof AbortSignal, "the artifact read got opts.signal");
     assert.equal(sig.aborted, false, "the request deadline is 30 s away");
     k.build.open();
     await flush();
@@ -147,7 +147,7 @@ describe("a component verb's artifact steps end at the request deadline", () => 
   });
 });
 
-describe("the writes around a shared build (choice 7)", () => {
+describe("the writes around a shared build", () => {
   it("a build released after the 504 still stores its artifact and lists the pin on the record", async (t) => {
     const k = wasmCore(t);
     // The record does not list this pin, so the leader's writes are an artifact put and an enlist.

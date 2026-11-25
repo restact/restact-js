@@ -482,8 +482,8 @@ for (const [name, ex] of MAJORS) {
 }
 
 // The request deadline (#240) bounds a body the adapter streams lazily into the core. Real timers and a
-// 100 ms deadline; the only assertion is that an answer comes (408 or 504), so load cannot flip it. The exact 408 is
-// choice 5 and lives in bodyDeadline408.test.ts.
+// 100 ms deadline; the only assertion is that an answer comes (408 or 504), so load cannot flip it. The exact 408 for a
+// slow body lives in bodyDeadline408.test.ts.
 for (const [label, ex] of MAJORS) {
   describe(`the request deadline through the Express adapter, ${label}`, () => {
     it("answers a body that never finishes", async () => {

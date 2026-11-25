@@ -19,11 +19,11 @@ import { ANON, assertProblem, BASE, DISCOVERY, fakeProvider, makeCore } from "./
 
 const timeout = async (p: Promise<Response>) => {
   const body = await assertProblem(await answered(p), 504, "timeout");
-  assert.equal(body.detail, DETAIL, "choice 8: the fixed detail");
+  assert.equal(body.detail, DETAIL, "the fixed detail");
 };
 
 describe("a slow lookup ends the request at the deadline", () => {
-  it("candidates held past the deadline is 504 timeout (choice 8: with the fixed detail)", async (t) => {
+  it("candidates held past the deadline is 504 timeout (with the fixed detail)", async (t) => {
     const { c, slow, r } = await deployed(t);
     slow.hold("verbs.candidates");
     const p = callVerb(r);
@@ -75,7 +75,7 @@ describe("a slow lookup ends the request at the deadline", () => {
     await h.fail(new Error("db down"));
     await assertProblem(await answered(p), 503, "unavailable");
     const sig = slow.calls.find((x) => x.method === "candidates")?.signal;
-    assert.ok(sig instanceof AbortSignal, "choice 9: the store call got opts.signal");
+    assert.ok(sig instanceof AbortSignal, "the store call got opts.signal");
     assert.equal(sig.aborted, false);
   });
 
@@ -104,7 +104,7 @@ describe("a slow lookup ends the request at the deadline", () => {
 });
 
 describe("the signal the stores get", () => {
-  it("choice 9: it is the request's, aborts at the deadline with a TimeoutError, and not before", async (t) => {
+  it("it is the request's, aborts at the deadline with a TimeoutError, and not before", async (t) => {
     const { c, slow, r } = await deployed(t);
     slow.hold("verbs.candidates");
     const p = callVerb(r);
@@ -131,7 +131,7 @@ describe("the signal the stores get", () => {
 });
 
 describe("the principal provider", () => {
-  it("choice 6: authenticate held past the deadline is 504 and was not handed the signal", async (t) => {
+  it("authenticate held past the deadline is 504 and was not handed the signal", async (t) => {
     const c = clock(t);
     const g = gate();
     const seen: unknown[][] = [];
@@ -154,7 +154,7 @@ describe("the principal provider", () => {
     await until(() => seen.length > 0, "authenticate called");
     await c.advance(MS);
     await timeout(p);
-    // Choice 6: the provider keeps main's (request, host) and is handed no signal.
+    // The provider keeps main's (request, host) and is handed no signal.
     assert.equal(seen[0]?.length, 2, "authenticate(request, host)");
     // The Request itself has a `signal` of the client's; only the arguments after it are the core's to add.
     for (const a of (seen[0] ?? []).slice(1)) {

@@ -1,5 +1,5 @@
 // The request deadline at the steps of a deploy that run the runner or the driver (#240, the request deadline record,
-// section 4 and choice 10): `validate` for a script and `compile` for a component. Held past the deadline each answers
+// section 4): `validate` for a script and `compile` for a component. Held past the deadline each answers
 // 504, writes nothing, and was given the request's signal; failing before the deadline they keep their own answers.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

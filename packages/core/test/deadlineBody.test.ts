@@ -1,5 +1,5 @@
 // A request body that never finishes (#240, the request deadline record, section 4): the read ends at the deadline, the source is
-// cancelled and nothing is written. The status is asserted in deadlineBody408.test.ts (choice 5), so these cells hold
+// cancelled and nothing is written. The status is asserted in deadlineBody408.test.ts, so these cells hold
 // under 408 and under 504.
 
 import assert from "node:assert/strict";

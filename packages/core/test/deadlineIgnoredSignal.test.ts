@@ -11,12 +11,12 @@ import { json, objectRig, seed as seedObject } from "./object.helpers.ts";
 
 const timeout = async (p: Promise<Response>) => {
   const body = await assertProblem(await answeredAfter(p), 504, "timeout");
-  assert.equal(body.detail, DETAIL, "choice 8: the fixed detail");
+  assert.equal(body.detail, DETAIL, "the fixed detail");
 };
 type Opts = NonNullable<Parameters<typeof objectRig>[0]>;
 
 describe("a store that ignores the signal", () => {
-  it("a data-plane write lands once after the 504, and the next request sees it (choice 9)", async (t) => {
+  it("a data-plane write lands once after the 504, and the next request sees it", async (t) => {
     const c = clock(t);
     const slow = slowStore(t);
     const r = rig({ objects: slow.objects, requestTimeoutMs: MS });

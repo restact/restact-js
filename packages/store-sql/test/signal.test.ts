@@ -1,4 +1,4 @@
-// The request deadline's signal at the SQL store (#240, choice 9): every method takes a trailing
+// The request deadline's signal at the SQL store (#240): every method takes a trailing
 // `{ signal }` and checks it before each statement it sends. The Driver gets no signal. The signal is driven by
 // hand, and a statement is held with a promise, so no test reads a clock.
 import assert from "node:assert/strict";

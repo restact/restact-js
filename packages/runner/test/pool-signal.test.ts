@@ -1,4 +1,4 @@
-// The request deadline's signal reaches the pool (#240, choice 10): an abort ends a job the way its
+// The request deadline's signal reaches the pool (#240): an abort ends a job the way its
 // own timer does. The signal is driven by hand, so no test reads a clock; `within` is only a backstop that turns a
 // missing abort into a failure after 3 s, where a working one answers at once.
 import assert from "node:assert/strict";

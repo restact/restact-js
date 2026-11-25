@@ -10,9 +10,9 @@ import { gate } from "./wasm.helpers.ts";
 
 export { gate };
 
-// The record's choice 8 sentence.
+// The fixed detail of a 504 from the request deadline.
 export const DETAIL = "the request ran out of time; writes it started may have landed";
-// A deadline every test but the default's own sets, so the figures do not move with choice 1.
+// A deadline every test but the default's own sets, so the figures do not move with the default.
 export const MS = 10_000;
 
 export const withDeadline = (

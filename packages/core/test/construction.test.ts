@@ -316,14 +316,14 @@ describe("createCore construction", () => {
 });
 
 describe("the request deadline option (#240)", () => {
-  it("choice 2: refuses a requestTimeoutMs that is not an integer from 1 to 2**31 - 1", () => {
+  it("refuses a requestTimeoutMs that is not an integer from 1 to 2**31 - 1", () => {
     for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31, "45000"]) {
       assert.throws(() => makeCore({ requestTimeoutMs: bad } as never), TypeError, String(bad));
     }
   });
 
   for (const ms of [1, 2 ** 31 - 1]) {
-    it(`choice 2: accepts ${ms}, and it is the deadline`, async (t) => {
+    it(`accepts ${ms}, and it is the deadline`, async (t) => {
       const { c, slow, r } = await deployed(t, { ms });
       slow.hold("verbs.candidates");
       const p = callVerb(r);
@@ -335,7 +335,7 @@ describe("the request deadline option (#240)", () => {
     });
   }
 
-  it("choice 1: the default is 45,000 ms", async (t) => {
+  it("the default is 45,000 ms", async (t) => {
     const { c, slow, r } = await deployed(t, { ms: null });
     slow.hold("verbs.candidates");
     const p = callVerb(r);

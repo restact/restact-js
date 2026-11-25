@@ -15,7 +15,7 @@ const SHARED = "/@shared/a/{id}";
 
 const timeout = async (p: Promise<Response>) => {
   const body = await assertProblem(await answeredAfter(p), 504, "timeout");
-  assert.equal(body.detail, DETAIL, "choice 8: the fixed detail");
+  assert.equal(body.detail, DETAIL, "the fixed detail");
 };
 const puts = (r: ORig) => r.spy.calls.filter((c) => c === "putObject").length;
 const members = async (r: ORig, path = "/a/b") => (await r.inner.getObject(path))?.members;

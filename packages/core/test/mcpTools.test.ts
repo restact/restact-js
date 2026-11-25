@@ -600,7 +600,7 @@ describe("mcp tools: the request deadline (#240)", () => {
     const body = problemOf(rpcOut.result as ToolResult);
     assert.equal(body.status, 504);
     assert.equal(body.restact_code, "timeout");
-    assert.equal(body.detail, DETAIL, "choice 8: the fixed detail");
+    assert.equal(body.detail, DETAIL, "the fixed detail");
   }
 
   it("invoke_verb with the route lookup held is a tool error with the 504 problem", async (t) => {

@@ -46,10 +46,7 @@ describe("the request deadline caps a frame's wall", () => {
     const { r } = await deployed(t, { ms: 45_000 });
     assert.equal((await callVerb(r)).status, 200);
     assert.equal(optsOf(r.stub).deadlineMs, 2000);
-    assert.ok(
-      optsOf(r.stub).signal instanceof AbortSignal,
-      "choice 10: signal in the runner's options",
-    );
+    assert.ok(optsOf(r.stub).signal instanceof AbortSignal, "signal in the runner's options");
   });
 
   it("a composed child that reports more remainingMs than the tree has is held to the time left", async (t) => {
@@ -78,7 +75,7 @@ describe("the signal the runner gets", () => {
     const p = callVerb(r);
     await until(() => r.stub.calls.length > 0, "the runner call");
     const sig = optsOf(r.stub).signal;
-    assert.ok(sig instanceof AbortSignal, "choice 10: the runner call got a signal");
+    assert.ok(sig instanceof AbortSignal, "the runner call got a signal");
     await c.advance(MS - 1);
     assert.equal(sig.aborted, false);
     await c.advance(1);
@@ -91,7 +88,7 @@ describe("the signal the runner gets", () => {
 });
 
 describe("core.invoke", () => {
-  it("choice 3: a call past the deadline returns { ok: false, status: 504, code: timeout }", async (t) => {
+  it("a call past the deadline returns { ok: false, status: 504, code: timeout }", async (t) => {
     const { c, slow, r } = await deployed(t);
     slow.hold("verbs.candidates");
     const p = r.core.invoke("k:v", new Uint8Array(), { principal: who("alice") });
@@ -100,7 +97,7 @@ describe("core.invoke", () => {
     assert.equal(await isPending(p), false, "invoke returned at the deadline");
     const out = await p;
     assert.deepEqual([out.ok, !out.ok && out.status, !out.ok && out.code], [false, 504, "timeout"]);
-    assert.equal(!out.ok && out.detail, DETAIL, "the fixed detail (choice 8)");
+    assert.equal(!out.ok && out.detail, DETAIL, "the fixed detail");
   });
 });
 

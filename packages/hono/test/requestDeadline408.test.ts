@@ -8,6 +8,7 @@ describe("choice 5: a slow body through the Hono adapter is 408", () => {
   it("through app.request()", async () => {
     const r = rig("base", false, { requestTimeoutMs: 100 });
     const body = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) });
+    let backstop: NodeJS.Timeout | undefined;
     const res = await Promise.race([
       r.app.request(`http://localhost${BASE}/v1/pets/fido`, {
         method: "PUT",
@@ -15,10 +16,11 @@ describe("choice 5: a slow body through the Hono adapter is 408", () => {
         body,
         duplex: "half",
       } as RequestInit),
-      new Promise<Response>((resolve) =>
-        setTimeout(() => resolve(new Response(null, { status: 599 })), 5000),
-      ),
+      new Promise<Response>((resolve) => {
+        backstop = setTimeout(() => resolve(new Response(null, { status: 599 })), 5000);
+      }),
     ]);
+    clearTimeout(backstop); // a pending timer would keep the process alive after the answer
     assert.equal(res.status, 408);
   });
 

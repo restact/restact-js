@@ -1,7 +1,7 @@
 // Long native builtins are stopped in process by the runner's interrupt (restactd ADR-0182: the builtins poll it), by the
 // tick cap (maxTicks) and by the deadline, which the runner's clock read turns into a trap. The list below is what
 // restactd's examples/js-runner/quickjs/POLL-INVENTORY.md calls polled. The one that is not tick-bounded is kept as
-// its own case, so the table in ADR 0003 stays what was observed. Measured on Node 22.23.4, nightly-20261123.
+// its own case; ADR 0003 (Limits) records what was observed. Measured on Node 22.23.4, nightly-20261123.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -38,6 +38,14 @@ const tickBounded: [string, string][] = [
     "var s = 'a'.repeat(1 << 20); for (;;) { s = s + 'y'; if (s.length > (8 << 20)) s = 'a'.repeat(1 << 20); }",
   ],
 ];
+// One call each, sized to run many seconds if nothing polled; they end by the tick cap or the deadline, never by themselves.
+const singleCall: [string, string][] = [
+  ["one backtracking RegExp test", "return String(/(a+)+$/.test('a'.repeat(34) + 'b'));"],
+  [
+    "one default-comparator sort",
+    "var p = 'a'.repeat(1 << 20), k = []; for (var j = 0; j < 8; j++) k.push(p + j); var a = []; for (var i = 0; i < 200000; i++) a.push(k[i % 8]); a.sort(); return String(a.length);",
+  ],
+];
 // Not charged by the tick cap here (restactd follow-up #1675: the tail of a TypedArray sort); the deadline still ends it.
 const deadlineOnly: [string, string][] = [
   [
@@ -46,7 +54,7 @@ const deadlineOnly: [string, string][] = [
   ],
 ];
 
-for (const [name, body] of tickBounded) {
+for (const [name, body] of [...tickBounded, ...singleCall]) {
   test(`in process, ${name} is ended by the tick cap: cpu-budget, minted`, async () => {
     const r = createRunner({ wasm: source(), maxTicks: LOW });
     await r.invoke(verb("return ''"), bytes(""), { deadlineMs: 30_000 }); // warm
@@ -55,7 +63,7 @@ for (const [name, body] of tickBounded) {
   });
 }
 
-for (const [name, body] of [...tickBounded, ...deadlineOnly]) {
+for (const [name, body] of [...tickBounded, ...singleCall, ...deadlineOnly]) {
   test(`in process, ${name} is ended by the deadline: timeout near it`, async () => {
     const r = createRunner({ wasm: source() });
     await r.invoke(verb("return ''"), bytes(""), { deadlineMs: 30_000 }); // warm

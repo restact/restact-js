@@ -124,11 +124,14 @@ trusted.
   not (ADR 0003). The pool preempts at the deadline. In process the deadline ends a pure loop at the next interrupt
   tick, and workerd's clock does not advance, so there the wall limit holds only at imports, clock reads and
   return (ADR 0003).
-- Memory: the runner's 24 MiB QuickJS heap is the memory limit on every call (l.1158), and the core passes the runner no
-  memory option (the runner package's `heapBytes`, #17, is not used by the core). A deploy with `mem_mb` of 24 or more stores `maxMemoryBytes: 25165824`, clamped as `wall_ms` is. A
-  `mem_mb` below 24 asks for a limit the core cannot enforce and is refused `501` (`unsupported-feature`) naming the
-  parameter, deploying nothing, as l.980-984 refuses an unenforceable `fuel` (N1). Heap exhaustion surfaces as
-  `memory-limit` (`507`) (restactd#1239).
+- Memory: a script's `mem_mb` is its heap (l.1158). A deploy stores `mem_mb` times 1 MiB as `maxMemoryBytes`, clamped
+  to the runner's 24 MiB QuickJS heap (`25165824`) as `wall_ms` is, and the core passes the stored value to the runner
+  as `heapBytes` on every call. With no `mem_mb` the call has the full heap and the core passes no `heapBytes`. The
+  core accepts a `mem_mb` below 24 only from a runner that reports `heapCap`, as both drivers of `@restact/runner` do.
+  On a runner without it, such a `mem_mb` asks for a limit the core cannot enforce: the deploy is refused `501`
+  (`unsupported-feature`) naming the parameter, deploying nothing, as l.980-984 refuses an unenforceable `fuel`, and a
+  stored record that holds one is `501` at invoke without running (N1). Heap exhaustion surfaces as `memory-limit`
+  (`507`) (restactd#1239).
 - Input: 12 MiB, the runner's `MAX_INPUT_BYTES`, for a body or an `input` value. Larger is `413`
   (`payload-too-large`) before the run. A URL is also bounded by the platform's request-line limit (16 KiB on Node).
 - Source: a deploy refuses code over 256 KiB, the runner's `MAX_SOURCE_BYTES`, with `413` (`payload-too-large`), so
@@ -253,7 +256,7 @@ never tagged.
   pass `settle`: a server-attested code it was not handed becomes `invalid-input` with no `WWW-Authenticate` or
   `Retry-After`, a malformed code becomes `invalid-input`, and a message reaches only the problem's `detail`, a JSON
   string. It gets no imports in T4, so it can reach no store and no identity.
-- A deployer chooses `wall_ms` (clamped to 30 s), `mem_mb` (24 MiB or refused), `produces` (one media type, a legal
+- A deployer chooses `wall_ms` (clamped to 30 s), `mem_mb` (1 to 24 MiB, clamped), `produces` (one media type, a legal
   header value) and source up to 256 KiB. It cannot raise a limit past the ceiling or choose a header the core sets.
 - A caller chooses the route, the method, the input (12 MiB, or what the URL holds), the preconditions and the
   credential. Resolution never depends on the caller, so a caller cannot steer which code runs. `execute` is decided
@@ -282,8 +285,8 @@ Node runs the full suite; Deno, Bun and workerd run a smoke.
   differently by runtime, and ADR 0004's seam would change.
 - Running a `GET` that carries content with an empty input: it discards what the client sent (l.696-697).
 - Lossy `URLSearchParams` decoding of `input`: `%FF` would reach the verb as U+FFFD, bytes the client never sent.
-- `mem_mb` below 24 accepted and raised to 24: a deployer would believe a lower limit holds. Refused `400`: the
-  declaration is well formed, only unenforceable.
+- `mem_mb` below 24 accepted and raised to 24 on a runner without `heapCap`: a deployer would believe a lower limit
+  holds. Refused `400`: the declaration is well formed, only unenforceable.
 - `wall_ms` over the ceiling refused: the conformance fixtures declare 30000, and restactd clamps.
 - `script-error` as `trap` or `internal`: `trap` names a WebAssembly trap, `internal` says the request did not cause
   the failure, and restactd keeps it the verb's.
@@ -307,10 +310,11 @@ Rulings (Nathan, 2026-11-11):
 
 - N1: `mem_mb` below 24 is refused `501` naming the parameter, as above; restactd is asked for a per-call heap cap
   in the run frame (stackumi/restactd#1428), after which the core honours lower values. In the conformance suite only
-  CORE/LIM-05, a SHOULD check from nightly-20261120 on, sets `mem_mb` (16); it is an expected WARN: the core refuses
-  `mem_mb` below 24 with `501`, and the deploy is refused until restactd#1428 (the per-call heap cap) is in the runner pin and
-  the core honours lower values (#17 tracks the re-pin; ADR 0008). restactd#1239 only turns the later heap exhaustion
-  into a `507`.
+  CORE/LIM-05, a SHOULD check from nightly-20261120 on, sets `mem_mb` (16). restactd#1239 only turns the later heap
+  exhaustion into a `507`.
+- Amendment line, 2026-11-25 (#288; Chris on #17): restactd#1428 is in the runner pin as `heapBytes`, so the floor is
+  the runner's 1 MiB minimum and the core passes the stored `mem_mb` as the heap cap, on a runner that reports
+  `heapCap`. On one that does not, N1's `501` stands. CORE/LIM-05 passes.
 - N2: a function's input sent as `GET` content is refused `400` naming `?input=`, the form l.689-691 requires
   (content is a MAY, l.691). restactd is asked to move `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and
   `CORE/RES-05` to `?input=` (stackumi/restactd#1429, closed 2026-11-12). All four pass at the pin
@@ -382,7 +386,11 @@ Limits:
 
 - stub: `deadlineMs` is 2000 with no `wall_ms`, 500 with `wall_ms=500`, and 30000 with `wall_ms=60000`, whose meta
   shows `maxDurationSeconds: 30` (l.949-951, l.1158).
-- stub: `mem_mb=64` deploys with `maxMemoryBytes: 25165824`; `mem_mb=8` is `501` naming `mem_mb`, nothing stored.
+- stub: `mem_mb=64` deploys with `maxMemoryBytes: 25165824` and the runner gets `heapBytes: 25165824`; `mem_mb=8`
+  stores and passes 8 MiB; with no `mem_mb` the runner gets no `heapBytes`.
+- stub without `heapCap`: `mem_mb=8` is `501` naming `mem_mb`, nothing stored; a stored 8 MiB record is `501` at invoke
+  and the runner is not called.
+- real runner, both drivers: a script deployed with `mem_mb=2` that retains 8 MiB answers `507` `memory-limit`.
 - stub: a body of 12 MiB runs; 12 MiB + 1 is `413` `payload-too-large` and the runner is not called.
 - stub: a deploy of 256 KiB of source succeeds; 256 KiB + 1 is `413`, nothing stored.
 - stub: the core's input and source caps equal the runner's `MAX_INPUT_BYTES` and `MAX_SOURCE_BYTES`.

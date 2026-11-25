@@ -56,6 +56,7 @@ import {
   MAX_FUEL,
   MAX_MEMORY,
   MAX_WALL_MS,
+  MIN_HEAP,
   type Rec,
   replaced,
   WASM,
@@ -554,11 +555,12 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     // Any positive integer is accepted and clamped, so a large one is never a 400 (ADR 0009 section 4).
     if (!/^[0-9]+$/.test(v) || n < 1) return bad(k, `parameter ${k} must be a positive integer`);
     if (k === "wall_ms") caps.maxDurationSeconds = Math.min(n, MAX_WALL_MS) / 1000;
-    // The runner's heap is fixed, so a smaller limit cannot hold (N1); refused with the other 501s below.
     // A component's memory is the driver's to enforce, so it is stored clamped and not held to the heap.
     else if (wasm) caps.maxMemoryBytes = Math.min(n, MAX_WASM_MEM_MB) * MiB;
-    else if (n < HEAP / MiB) memTooSmall = true;
-    else caps.maxMemoryBytes = HEAP;
+    // A script's limit is the runner's heap cap, clamped to the heap; below the heap it holds only on a runner that
+    // honours heapBytes (N1), else it is refused with the other 501s below.
+    else if (n < HEAP / MiB && ctx.runner.heapCap !== true) memTooSmall = true;
+    else caps.maxMemoryBytes = Math.min(n * MiB, HEAP);
   }
   const fuel = q.get("fuel");
   if (wasm && fuel !== null) {
@@ -627,7 +629,8 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   ) {
     return bad("lang", "parameter lang does not match the Content-Type");
   }
-  // A limit the core cannot enforce is 501 after every 400 and 415 (§deployment): `fuel`, and `mem_mb` below the heap.
+  // A limit the core cannot enforce is 501 after every 400 and 415 (§deployment): `fuel`, and `mem_mb` below the heap
+  // on a runner without heapCap.
   if (q.has("fuel") && !wasm)
     return bad("fuel", "parameter fuel is not supported", 501, "unsupported-feature");
   if (memTooSmall) {
@@ -792,7 +795,8 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
       if (code === null) return problem(413, "payload-too-large");
       // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
       if (built?.http !== undefined && !(cur && isHttpVerb(cur))) return httpUndeclared(built.http);
-      // A fresh script deploy refuses fuel and a memory limit below the heap, so a script never inherits them.
+      // A script never inherits fuel, nor a memory limit below what the runner can hold: the heap without heapCap,
+      // and the cap's 1 MiB minimum with it.
       const stored = cur?.declarations.capabilities as Record<string, unknown> | null | undefined;
       if (!built && stored && typeof stored === "object") {
         const mem = stored.maxMemoryBytes;
@@ -803,10 +807,11 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
             501,
             "unsupported-feature",
           );
-        if (typeof mem === "number" && mem < HEAP)
+        const floor = ctx.runner.heapCap === true ? MIN_HEAP : HEAP;
+        if (typeof mem === "number" && mem < floor)
           return bad(
             "mem_mb",
-            `a script cannot carry a mem_mb limit below ${HEAP / MiB}`,
+            `a script cannot carry a mem_mb limit below ${floor / MiB}`,
             501,
             "unsupported-feature",
           );

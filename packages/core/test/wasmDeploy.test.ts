@@ -875,11 +875,12 @@ describe("replacing a component", () => {
   });
 
   for (const [query, param] of [
-    ["mem_mb=1", "mem_mb"],
     ["fuel=5", "fuel"],
+    ["mem_mb=1", "mem_mb"],
   ] as const) {
-    it(`a script over a component with ${query} is 501 naming ${param} and writes nothing`, async () => {
-      const r = wasmRig();
+    // Without heapCap a script cannot take a limit below the heap, so mem_mb=1 stays refused; fuel never carries over.
+    it(`a script over a component with ${query} is 501 naming ${param} and writes nothing${param === "mem_mb" ? " on a runner without heapCap" : ""}`, async () => {
+      const r = wasmRig({ heapCap: param !== "mem_mb" });
       await deployWasm(r, ROUTE, { query });
       const b = await assertProblem(
         await putCode(r, VERB, { as: "alice", src: SRC }),
@@ -889,6 +890,17 @@ describe("replacing a component", () => {
       assert.match(String(b.detail), new RegExp(param));
       assert.equal((await rec(r))?.lang, "application/wasm");
       assert.deepEqual((await rec(r))?.code, COMPONENT);
+    });
+  }
+
+  for (const mb of [1, 8]) {
+    it(`a script over a component with mem_mb=${mb} inherits ${mb} MiB with heapCap`, async () => {
+      const r = wasmRig();
+      await deployWasm(r, ROUTE, { query: `mem_mb=${mb}` });
+      assert.equal((await putCode(r, VERB, { as: "alice", src: SRC })).status, 200);
+      assert.equal((await rec(r))?.lang, "text/javascript");
+      assert.equal((await caps(r)).maxMemoryBytes, mb * MiB);
+      assert.equal((await rec(r))?.artifactHashes, undefined);
     });
   }
 

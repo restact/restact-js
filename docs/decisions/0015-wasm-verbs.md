@@ -220,8 +220,9 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
 
 1. Is `501` (`unsupported-feature`) on a core whose runner has no `wasmVerbs` or no ArtifactStore. A stored HTTP verb on a core that
    does not advertise `verb-http-handler` has already been refused `501` naming the token, before it runs, on every
-   entry (ADR 0011 section 9, H17). A script cannot replace a component whose record carries fuel or a memory limit
-   below the heap: that `PUT` is `501` naming `fuel` or `mem_mb`, as a fresh script deploy refuses both.
+   entry (ADR 0011 section 9, H17). A script cannot replace a component whose record carries fuel, or a memory limit
+   below what its runner can hold (1 MiB on a runner with `heapCap`, else the 24 MiB heap): that `PUT` is `501` naming
+   `fuel` or `mem_mb`, as a fresh script deploy refuses both. A memory limit it keeps is clamped to the heap.
 2. Takes the hash its own pin's compiler produced for the record: the `artifactHashes` entry whose `pin` is the
    driver's (section 6). No entry is "unlisted". A malformed list is `500` (`internal`) and nothing is compiled,
    fetched or run.

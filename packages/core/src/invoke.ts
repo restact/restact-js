@@ -36,7 +36,15 @@ import type {
   VerbLogEntry,
   VerbRecord,
 } from "./types.ts";
-import { MAX_FUEL, MAX_MEMORY, MAX_WALL_MS, MIN_MEMORY, WASM } from "./verbRecord.ts";
+import {
+  HEAP,
+  MAX_FUEL,
+  MAX_MEMORY,
+  MAX_WALL_MS,
+  MIN_HEAP,
+  MIN_MEMORY,
+  WASM,
+} from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // The route comes from the caller's path, so a log line must not carry its control or non-ASCII bytes: each byte
@@ -298,6 +306,23 @@ async function runVerb(
   }
   const caps = rec.declarations.capabilities as Parameters<typeof wasmLimits>[1] | undefined;
   const wall = caps?.maxDurationSeconds;
+  // A script's memory limit is the runner's heap cap. Below the heap it holds only on a runner with heapCap, so a
+  // record that asks for less there is refused rather than run on the full heap.
+  const mem = wasm ? undefined : caps?.maxMemoryBytes;
+  const capped = ctx.runner.heapCap === true;
+  if (
+    typeof mem === "number" &&
+    mem < HEAP &&
+    !(capped && Number.isInteger(mem) && mem >= MIN_HEAP)
+  ) {
+    return problem(
+      501,
+      "unsupported-feature",
+      {},
+      { detail: "the verb's memory limit is below what this server's runner can hold" },
+    );
+  }
+  const heapBytes = capped && typeof mem === "number" ? Math.min(mem, HEAP) : undefined;
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
@@ -360,6 +385,7 @@ async function runVerb(
       out = await ctx.runner.invoke(source, input, {
         deadlineMs,
         ...(fr.isHttp ? { http: true } : {}),
+        ...(heapBytes === undefined ? {} : { heapBytes }),
         imports: { compose, object: objects.imports, ...fr.imports },
         ...onLog,
       });

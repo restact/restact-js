@@ -69,7 +69,10 @@ practical bound sets the maximum.
 
 The time counts from the call to `fetch`, before the Host check, and runs across the principal provider, the route
 lookup, the body read, the artifact build, the verb's run and the commit. A request that is not finished when the time
-is up answers `504` (`timeout`) with the detail "the request ran out of time; writes it started may have landed".
+is up answers `504` (`timeout`) with the detail "the request ran out of time; writes it started may have landed". If
+the time runs out while the request body is still being read, the answer is `408` (`timeout`) with no detail: every
+path reads its body before its first write, so a `408` tells the caller that the request wrote nothing and a retry is
+safe.
 The default is the 30 s `wall_ms` ceiling, the pool's 10 s build bound and 5 s for authentication, lookup, the body
 and the commit, so a verb at the ceiling keeps its whole wall after a cold build.
 [ADR 0022](../../docs/decisions/0022-request-deadline.md) gives the reasoning.
@@ -588,7 +591,8 @@ commit; for the data plane and deploy, the record write. The core does not roll 
 so in a fixed detail, "the request ran out of time; writes it started may have landed", and the same sentence goes
 with every `504` the deadline causes, whichever step it hit.
 
-A `504` tells the caller that the time ran out and nothing more. It does not say whether any write landed, how many, or
+A `408` from the same deadline, while the body was being read, says the opposite: nothing was written. A `504` tells
+the caller that the time ran out and nothing more. It does not say whether any write landed, how many, or
 which, and `detail` is for people, not for parsing. A caller that gets one re-reads before it repeats an action that
 is unsafe to replay, and retries with the explicit-idempotency forms above: an absolute value, an `expected` the
 request supplies, or a request key stored beside the update. A verb that returns after the deadline with nothing to

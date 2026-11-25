@@ -19,6 +19,7 @@ import {
   putPolicy,
   ROUTE,
   SRC,
+  SRC2,
   stored,
   VERB,
 } from "./deploy.helpers.ts";
@@ -647,10 +648,6 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
 
 // ADR 0025 section 6: what the host grants decides what a component may import, at POST /v1/modules and at PUT .../code.
 // `grants` is passed through grantWasmRig; the other hosts need no option.
-// Row D6 (ruling 2026-11-24, open question 1 (b)): a component importing compose on a host that does not advertise
-// composition does not list it, since its binding there is not full. One constant, so the answer flips in one place.
-const D6_COMPOSE_LISTED = false;
-
 describe("component deploy: the host's grants at upload (ADR 0025 section 6)", () => {
   const COMPOSE = "rest-act:plugin/compose@0.1.0";
   const OBJ = "rest-act:plugin/object@0.1.0";
@@ -896,9 +893,51 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
     it("D6: a component importing compose on a host without composition does not list it (its binding is not full)", async () => {
       const r = wasmRig({ wasm: both() });
       assert.equal((await deployWasm(r, ROUTE)).status, 201);
-      assert.equal((await listedOf(r)).includes("rest-act:plugin/compose"), D6_COMPOSE_LISTED);
+      assert.equal((await listedOf(r)).includes("rest-act:plugin/compose"), false);
     });
   });
+});
+
+// The PUT answer is the verb as discovery shows it: a widened or narrowed answer there would mislead a deployer.
+describe("PUT .../code answers the same interfaces and httpVerb as the deploy answer and meta (ADR 0025 section 6)", () => {
+  const ifaces = (o: Record<string, unknown> | undefined) =>
+    (member(o, "capabilities") as { interfaces?: string[] } | undefined)?.interfaces;
+  const verbOf = async (res: Response) =>
+    ((await res.json()) as { verb: Record<string, unknown> }).verb;
+  const cases: [string, (r: ReturnType<typeof wasmRig>) => Promise<[Response, Response]>][] = [
+    [
+      "a script that is an HTTP verb",
+      async (r) => [
+        await deploy(r, ROUTE, { as: "alice", query: "http=true" }),
+        await putCode(r, VERB, { as: "alice", src: SRC2 }),
+      ],
+    ],
+    [
+      "a component",
+      async (r) => [await deployWasm(r, ROUTE), await putWasm(r, VERB, { src: COMPONENT2 })],
+    ],
+  ];
+  for (const [name, go] of cases) {
+    it(name + ": the three agree", async () => {
+      const r = wasmRig();
+      const [dep, put] = await go(r);
+      assert.equal(dep.status, 201);
+      assert.equal(put.status, 200);
+      const deployed = await verbOf(dep);
+      const putAns = await verbOf(put);
+      const meta = (await (
+        await r.call("GET", `/${ROUTE}/meta`, { as: "alice" })
+      ).json()) as Record<string, unknown>;
+      assert.ok(
+        ifaces(deployed)?.includes("rest-act:plugin/host"),
+        "the premise: something listed",
+      );
+      assert.deepEqual(ifaces(putAns), ifaces(deployed), "interfaces: PUT and deploy");
+      assert.deepEqual(ifaces(putAns), ifaces(meta), "interfaces: PUT and meta");
+      assert.deepEqual(putAns.httpVerb, deployed.httpVerb, "httpVerb: PUT and deploy");
+      assert.deepEqual(putAns.httpVerb, member(meta, "httpVerb"), "httpVerb: PUT and meta");
+    });
+  }
 });
 
 describe("component deploy: the record", () => {

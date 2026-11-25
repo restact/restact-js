@@ -144,6 +144,21 @@ describe("a stored grants that is not a plain object withholds both kinds, howev
     });
   }
 
+  // The catch around the read is what keeps a hostile store from crashing the frame, and what makes it fail closed.
+  const trap = (target: object, hook: "getPrototypeOf" | "getOwnPropertyDescriptor") =>
+    new Proxy(target, {
+      [hook]: () => {
+        throw new Error("trap " + hook);
+      },
+    });
+  for (const hook of ["getPrototypeOf", "getOwnPropertyDescriptor"] as const) {
+    it("a grants Proxy whose " + hook + " throws withholds both kinds", async () => {
+      const got = await scenario(trap({ compose: "allow" }, hook));
+      assert.deepEqual(got.listed, [HOST], "neither kind is listed");
+      assert.deepEqual(got.ran, { compose: "forbidden" });
+    });
+  }
+
   it("a null-prototype object is plain: only the members it holds withhold", async () => {
     const got = await scenario(Object.assign(Object.create(null) as object, { compose: "allow" }));
     assert.deepEqual(got.listed, [HOST, OBJECT]);
@@ -180,6 +195,22 @@ describe("a stored httpVerb with a verify reachable in any way marks a verify-ga
       },
     );
   }
+
+  it("an httpVerb Proxy whose has trap throws is verify-gated: 501, never running", async () => {
+    const hostile = new Proxy(
+      { ...JS_HTTP },
+      {
+        has: () => {
+          throw new Error("trap has");
+        },
+      },
+    );
+    const { routes, res, r } = await scenario(hostile);
+    assert.ok(!routes.includes("a/b:g"), "not listed");
+    assert.equal(res.status, 501);
+    assert.match(String(((await res.json()) as Decl).detail), /webhook-verification/);
+    assert.equal(r.runner.calls.length, 0, "the verb never ran");
+  });
 
   it("the same shapes without a verify are listed and run (the control)", async () => {
     for (const [name, build] of SHAPES) {
@@ -225,6 +256,57 @@ describe("an ORM-shaped httpVerb is read: produces and header names come through
         "the frame sees the declared header",
       );
       assert.ok(hits.n > 0, "the record was handed back through the interception");
+    });
+  }
+});
+
+// An httpVerb whose members throw when read declares nothing: the verb is still an HTTP verb, never an exception.
+describe("an httpVerb whose members throw on read declares nothing (ADR 0025 section 7)", () => {
+  const NOTHING = { requestHeaders: [], produces: [], redirects: "none" };
+  const hostile: [string, () => object][] = [
+    [
+      "a throwing produces getter",
+      () =>
+        Object.defineProperty(
+          { requestHeaders: ["Accept"], redirects: "same-origin" },
+          "produces",
+          {
+            enumerable: true,
+            get: () => {
+              throw new Error("trap produces");
+            },
+          },
+        ),
+    ],
+    [
+      "a requestHeaders array that throws on an element read",
+      () => ({
+        produces: [],
+        redirects: "none",
+        requestHeaders: new Proxy(["Accept"], {
+          get(t, k, rcv) {
+            if (k === "0") throw new Error("trap element");
+            return Reflect.get(t, k, rcv);
+          },
+        }),
+      }),
+    ],
+  ];
+  for (const [name, build] of hostile) {
+    it(name + ": listed and run as an HTTP verb with no headers declared", async () => {
+      const hits = { n: 0 };
+      const r = grantRig({
+        httpVerbs: {},
+        verbs: through(["g"], (d) => ({ ...d, httpVerb: build() }), hits),
+      });
+      await putRaw(r, "a/b:g", { declarations: { kind: "action" } });
+      const entry = await entryFor(r, "a/b:g", "alice");
+      assert.ok(hits.n > 0, "the record was handed back through the interception");
+      const http = member(entry, "httpVerb") as Decl;
+      assert.deepEqual(http.requestHeaders, NOTHING.requestHeaders);
+      assert.deepEqual(http.produces, NOTHING.produces);
+      const res = await r.call("POST", "/a/b:g", { as: "alice", body: "x" });
+      assert.equal(res.status, 200, await res.clone().text());
     });
   }
 });
@@ -373,7 +455,6 @@ describe("a record whose lang and imports disagree is 500 internal on every entr
           const owner = await entry(r, "a/b:m", "alice");
           assert.deepEqual([owner.status, owner.code], [500, "internal"]);
           assert.equal(ranCount(r), 0, "nothing ran");
-          assert.equal(r.stub.calls.filter((c) => c.source === RAN).length, 0);
           const twin = await entry(r, "a/b:t", "bob");
           const bob = await entry(r, "a/b:m", "bob");
           assert.deepEqual(
@@ -384,6 +465,39 @@ describe("a record whose lang and imports disagree is 500 internal on every entr
           assert.deepEqual([bob.status, bob.code], [403, "forbidden"], "authority comes first");
         },
       );
+    }
+  }
+});
+
+describe("a held verb answers 501 on every entry even when lang and imports also disagree (ADR 0025 section 7, H l.231-237)", () => {
+  // Every invocation of a held verb is 501, so the hold wins over the mismatch's 500, both after authority.
+  const cases: [string, boolean, Decl, RegExp][] = [
+    [
+      "a script with imports that is verify-gated",
+      true,
+      { kind: "action", imports: [HOST], httpVerb: GATED },
+      /webhook-verification/,
+    ],
+    [
+      "a script with imports that is an HTTP verb on a host without httpVerbs",
+      false,
+      { kind: "action", imports: [HOST], httpVerb: JS_HTTP },
+      /verb-http-handler/,
+    ],
+  ];
+  for (const [what, http, declarations, token] of cases) {
+    for (const [name, entry] of ENTRIES) {
+      it(what + ", " + name + ": 501 naming the token for the owner, 403 otherwise", async () => {
+        const r = mk(http);
+        await putRaw(r, "a/b:g", { declarations, policy: OWNER, src: RAN });
+        const owner = await entry(r, "a/b:g", "alice");
+        assert.deepEqual([owner.status, owner.code], [501, "unsupported-feature"]);
+        assert.match(owner.detail, token);
+        const bob = await entry(r, "a/b:g", "bob");
+        assert.deepEqual([bob.status, bob.code], [403, "forbidden"], "authority comes first");
+        assert.doesNotMatch(bob.detail, token);
+        assert.equal(ranCount(r), 0);
+      });
     }
   }
 });
@@ -429,7 +543,27 @@ describe("the hold names its token even when the record also requires it (ADR 00
   }
 });
 
-describe("a stored record whose declarations is null is refused like any record, never a TypeError (ADR 0025 section 7)", () => {
+describe("a stored record whose declarations is null (ADR 0025 section 7)", () => {
+  for (const [name, entry] of ENTRIES) {
+    it(
+      name + ": a caller with authority gets 500 internal and the runner is never called",
+      async () => {
+        const hits = { n: 0 };
+        const r = composeRig({
+          mcp: true,
+          verbs: through(["g"], () => null, hits, { list: false }),
+        });
+        await putRaw(r, "a/b:g", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+        const got = await entry(r, "a/b:g", "alice");
+        assert.ok(hits.n > 0, "the record was handed back with null declarations");
+        assert.deepEqual([got.status, got.code], [500, "internal"]);
+        assert.equal(ranCount(r), 0);
+      },
+    );
+  }
+});
+
+describe("a stored record whose declarations is null is refused like any record for a caller without authority (ADR 0025 section 7)", () => {
   for (const [name, entry] of ENTRIES) {
     it(name + ": a caller without authority gets the refusal a normal record gives", async () => {
       const hits = { n: 0 };

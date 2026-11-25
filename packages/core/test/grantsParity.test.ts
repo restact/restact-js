@@ -3,6 +3,7 @@
 // the functions the row names. Part two: the shipped runners, probed one function at a time, so what discovery lists
 // is what a verb can use.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
 import { verb } from "../../runner/test/invoke-helpers.ts";
 import { calls } from "./compose.helpers.ts";
@@ -243,6 +244,8 @@ const OBJECT_FNS: { fn: string; call: string; working: (v: unknown) => boolean }
   { fn: "setAtIf", call: "obj.setAtIf('/p', 'w3', 'x', null)", working: () => true },
   { fn: "remove", call: "obj.remove('k2')", working: () => true },
   { fn: "removeAt", call: "obj.removeAt('/p', 'k3')", working: () => true },
+  { fn: "setSubject", call: "obj.setSubject('k')", working: () => true },
+  { fn: "setSubjectAt", call: "obj.setSubjectAt('/p', 'k')", working: () => true },
   {
     fn: "shape",
     call: "obj.shape()",
@@ -258,6 +261,20 @@ const OBJECT_FNS: { fn: string; call: string; working: (v: unknown) => boolean }
   { fn: "query", call: "obj.query({})", working: () => false },
 ];
 const READ_FNS = ["path", "get", "getAt"];
+
+// A re-pin that adds an object import must add a probe here, or a function would ship with no row in the table.
+describe("the probed object functions are exactly the pinned runner's object imports", () => {
+  it("js_runner.core.wasm imports the same set of object functions as OBJECT_FNS", async () => {
+    const bytes = await readFile(new URL("../../runner/gen/js_runner.core.wasm", import.meta.url));
+    const camel = (s: string) => s.replace(/-(\w)/g, (_, c: string) => c.toUpperCase());
+    const imported = WebAssembly.Module.imports(new WebAssembly.Module(bytes))
+      .filter((i) => i.module.startsWith("rest-act:plugin/object@"))
+      .map((i) => camel(i.name))
+      .sort();
+    assert.ok(imported.length > 0, "the pinned module has object imports to compare");
+    assert.deepEqual(OBJECT_FNS.map((f) => f.fn).sort(), imported);
+  });
+});
 
 // Section 3: what each binding gives a function, and what a record that withholds the kind changes.
 function expectClass(tier: Tier, withheld: boolean, fn: string): Class {

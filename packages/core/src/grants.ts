@@ -85,30 +85,35 @@ export function hostGrants(o: {
   });
 }
 
-// Whether a kind is withheld. Any stored `grants.<name>` withholds it, and so does a `grants` that is no object, which
-// only a record written around the deploy holds; an object without it grants it. A record from another host cannot
-// widen what this host gives, only narrow it.
+// Whether a kind is withheld. Any own `grants.<name>`, of any value, withholds it, and so does a `grants` that is not a
+// plain object (another realm's included), which only a record written around the deploy holds. A record from another
+// host cannot widen what this host gives, only narrow it; a Proxy that throws withholds.
 export function withheld(rec: Pick<VerbHeader, "declarations">, name: string): boolean {
-  const g = rec.declarations.grants;
-  if (g === undefined) return false;
-  if (typeof g !== "object" || g === null || Array.isArray(g)) return true;
-  return Object.hasOwn(g, name);
+  try {
+    const g = rec.declarations.grants;
+    if (g === undefined) return false;
+    return !isPlain(g) || Object.hasOwn(g as object, name);
+  } catch {
+    return true;
+  }
 }
 
 type Declared = { requestHeaders: string[]; produces: string[]; redirects: Grant };
 
 // The stored `httpVerb`, read defensively: a record from another host may hold anything. Any non-null value marks an
-// HTTP verb, so a core without the token holds it; a malformed one declares nothing.
+// HTTP verb, so a core without the token holds it; a malformed one, or one whose members throw on read, declares nothing.
 function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
   const h: unknown = rec.declarations.httpVerb;
   if (h === undefined || h === null) return undefined;
-  const o = (isPlain(h) ? h : {}) as {
-    requestHeaders?: unknown;
-    produces?: unknown;
-    redirects?: unknown;
-  };
   const strs = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  let o: { requestHeaders?: unknown; produces?: unknown; redirects?: unknown } = {};
+  try {
+    if (typeof h === "object" && !Array.isArray(h)) {
+      const s = h as Record<string, unknown>;
+      o = { requestHeaders: s.requestHeaders, produces: s.produces, redirects: s.redirects };
+    }
+  } catch {}
   const redirects = o.redirects;
   return {
     requestHeaders: strs(o.requestHeaders).map((n) => n.toLowerCase()),
@@ -118,14 +123,18 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
   };
 }
 
-// Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
+// Whether a stored record is an HTTP verb: the one test every path shares.
 export const isHttpVerb = (rec: Pick<VerbHeader, "declarations">) => httpDecl(rec) !== undefined;
 
-// A stored `httpVerb` with a `verify` member needs the webhook verification this core does not advertise (ADR 0025
-// section 7).
+// A stored `httpVerb` with a `verify` member, own or inherited, needs the webhook verification this core does not
+// advertise (ADR 0025 section 7). A read that throws counts as gated, so a trap cannot hide it.
 export function verifyGated(rec: Pick<VerbHeader, "declarations">): boolean {
-  const h = rec.declarations.httpVerb;
-  return isPlain(h) && Object.hasOwn(h as object, "verify");
+  try {
+    const h: unknown = rec.declarations.httpVerb;
+    return typeof h === "object" && h !== null && "verify" in h;
+  } catch {
+    return true;
+  }
 }
 
 const PLUGIN = "rest-act:plugin/";
@@ -136,7 +145,7 @@ const REQUEST = `${PLUGIN}request`;
 const RESPONSE = `${PLUGIN}response`;
 
 // A verb's effective grants: pure, reading only its declarations and the host's answer (ADR 0025 section 3). A
-// component is a record whose `imports` is an array, the test discovery has always used.
+// component is a record whose `imports` is an array.
 export function effectiveGrants(
   rec: Pick<VerbHeader, "declarations">,
   host: HostGrants,
@@ -162,7 +171,7 @@ export function effectiveGrants(
     request = http && imports.has(REQUEST) ? "full" : "none";
     response = http && imports.has(RESPONSE) ? "full" : "none";
     names = [...imports]
-      .filter((i) => !(i === COMPOSE && (compose === "none" || w.compose)))
+      .filter((i) => !(i === COMPOSE && (compose !== "full" || w.compose)))
       .filter((i) => !(i === OBJECT && (object === "none" || w.object)))
       .sort();
   } else {

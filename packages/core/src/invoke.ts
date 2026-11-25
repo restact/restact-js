@@ -100,7 +100,13 @@ export function outputHeaders(contentType: string): Record<string, string> {
 }
 
 type Route = { pattern: string; name: string };
-type Done = { rec: VerbRecord; output: Uint8Array; http?: HttpOutcome } | Response;
+type Ran = {
+  rec: VerbRecord;
+  output: Uint8Array;
+  http?: HttpOutcome;
+  requestHeaders?: readonly string[];
+};
+type Done = Ran | Response;
 
 export async function resolve(
   ctx: VerbsCtx,
@@ -205,7 +211,8 @@ function composeImport(
       const end = entry + (typeof left === "number" && Number.isFinite(left) ? left : 0);
       const d = await runVerb(ctx, t, p, {
         check: (c) =>
-          c.declarations.kind !== "function" && (parentIsFn || kind !== "action")
+          // Optional for the same reason as the route's check: it runs before authority.
+          c.declarations?.kind !== "function" && (parentIsFn || kind !== "action")
             ? problem(403, "forbidden-side-effect")
             : undefined,
         input: () => Promise.resolve(bytes),
@@ -256,8 +263,6 @@ async function runVerb(
   const rec = await resolve(ctx, route.pattern, route.name);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
-  // Once per frame: the bindings every import below is built from (ADR 0025).
-  const eff = effectiveGrants(rec, ctx.grants);
   const early = o.check?.(rec);
   if (early) return early;
   const rules = parseVerbStored(rec.policy);
@@ -269,11 +274,6 @@ async function runVerb(
   // A record whose language and imports disagree was not written by this core, so nothing of it runs (ADR 0025 section 7).
   if ((rec.lang === WASM) !== Array.isArray(rec.declarations.imports))
     return problem(500, "internal");
-  // After authority, so a caller who may not run the verb learns nothing of what it requires.
-  const req = rec.declarations.requiresFeatures;
-  if (Array.isArray(req) && req.some((t) => !ctx.features.includes(t as string))) {
-    return problem(501, "unsupported-feature");
-  }
   // Where the token is not advertised, as in a store shared with another host, the verb is held (H§http-features).
   if (isHttpVerb(rec) && !ctx.http) {
     return problem(
@@ -293,6 +293,14 @@ async function runVerb(
       { detail: "the verb needs webhook-verification, which this server does not run" },
     );
   }
+  // After authority, so a caller who may not run the verb learns nothing of what it requires.
+  const req = rec.declarations.requiresFeatures;
+  if (Array.isArray(req) && req.some((t) => !ctx.features.includes(t as string))) {
+    return problem(501, "unsupported-feature");
+  }
+  // Once per frame, after authority since it reads the declarations: the bindings every import below is built from
+  // (ADR 0025).
+  const eff = effectiveGrants(rec, ctx.grants);
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   let view: View = { method: rec.declarations.kind === "function" ? "GET" : "POST", fields: null };
   // A component needs the driver and the store.
@@ -420,14 +428,22 @@ async function runVerb(
     // An HTTP verb commits only below 400, and a Response drops the buffer (H§http-commit).
     const h = fr.isHttp ? fr.outcome(out.value.length) : undefined;
     if (h instanceof Response) return h;
-    if (h !== undefined && h.status >= 400) return { rec, output: out.value, http: h };
+    if (h !== undefined && h.status >= 400)
+      return {
+        rec,
+        output: out.value,
+        http: h,
+        requestHeaders: eff.httpVerb?.requestHeaders ?? [],
+      };
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
     // A child past the tree's deadline commits nothing: its parent is already ended.
     if (objects.pending() && o.until !== undefined && performance.now() >= o.until)
       return problem(504, "timeout");
     const refusedCommit = await objects.commit();
     if (refusedCommit) return refusedCommit;
-    return h === undefined ? { rec, output: out.value } : { rec, output: out.value, http: h };
+    return h === undefined
+      ? { rec, output: out.value }
+      : { rec, output: out.value, http: h, requestHeaders: eff.httpVerb?.requestHeaders ?? [] };
   }
   const s =
     typeof e?.code === "string" && typeof e.message === "string"
@@ -508,7 +524,7 @@ export async function facetInvoke(
   route: Route,
   input: Input,
   p: Principal,
-): Promise<Response | { rec: VerbRecord; output: Uint8Array; http?: HttpOutcome }> {
+): Promise<Response | Ran> {
   const d = await runVerb(ctx, route, p, { input });
   return d instanceof Response ? tagged(d, `:${route.name}`) : d;
 }
@@ -609,7 +625,8 @@ async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): 
   const d = await runVerb(ctx, route, p, {
     request: { method: m, headers: req.headers },
     check(rec) {
-      const fn = rec.declarations.kind === "function";
+      // Before authority, so a record stored with null declarations reads as an action and meets the authority refusal.
+      const fn = rec.declarations?.kind === "function";
       const allow = fn ? "GET, HEAD, OPTIONS" : "POST, OPTIONS";
       if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
       if (get !== fn || (!get && m !== "POST"))
@@ -626,7 +643,7 @@ async function answer(ctx: VerbsCtx, req: Request, p: Principal, route: Route): 
       get ? Promise.resolve(query.length > MAX_INPUT ? null : query) : readBytes(req, MAX_INPUT),
   });
   if (d instanceof Response) return d;
-  if (d.http) return httpAnswer(ctx, req, d.rec, d.http, d.output);
+  if (d.http) return httpAnswer(ctx, req, d.rec, d.http, d.output, d.requestHeaders ?? []);
   const headers = outputHeaders(contentTypeOf(d.rec));
   if (!get) return new Response(new Uint8Array(d.output), { headers });
 
@@ -654,6 +671,7 @@ async function httpAnswer(
   rec: VerbRecord,
   o: HttpOutcome,
   body: Uint8Array,
+  requestHeaders: readonly string[],
 ): Promise<Response> {
   const fn = rec.declarations.kind === "function";
   const h = new Headers(outputHeaders(o.contentType ?? contentTypeOf(rec)));
@@ -680,7 +698,7 @@ async function httpAnswer(
   const seen = new Set<string>();
   h.set(
     "vary",
-    [ctx.vary, ...(effectiveGrants(rec, ctx.grants).httpVerb?.requestHeaders ?? [])]
+    [ctx.vary, ...requestHeaders]
       .flatMap((x) => x.split(",").map((t) => t.trim()))
       .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()))
       .join(", "),

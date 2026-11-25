@@ -1,4 +1,4 @@
-// The request deadline's signal at the SQL store (ADR 0022 section 6, choice 9): every method takes a trailing
+// The request deadline's signal at the SQL store (#240, choice 9): every method takes a trailing
 // `{ signal }` and checks it before each statement it sends. The Driver gets no signal. The signal is driven by
 // hand, and a statement is held with a promise, so no test reads a clock.
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import { type Driver, sqliteDialect, sqlStore } from "../src/index.ts";
 import { driverFor, enc, freshDb, obj, verb } from "./helpers.ts";
 
 type Opts = { signal?: AbortSignal };
-// The store types do not have the trailing parameter yet; one cast here keeps the call sites plain.
+// The table-driven cells below call each method by name, so they go through one loose cast.
 type Loose = Record<string, (...a: unknown[]) => unknown>;
 const loose = (s: object) => s as unknown as Loose;
 
@@ -15,7 +15,7 @@ const reason = () => new DOMException("the request deadline passed", "TimeoutErr
 const isMeta = (sql: string) => sql.includes("restact_meta");
 
 // A driver that counts what reaches it and can hold one statement until the test lets it go.
-function tapped(kind: "sync" | "async", hold?: (sql: string, n: number) => boolean) {
+function tapped(kind: "sync" | "async", hold?: (sql: string, n: number) => boolean, per?: number) {
   const db = freshDb();
   const real = driverFor(db, kind);
   const calls: string[] = [];
@@ -45,6 +45,7 @@ function tapped(kind: "sync" | "async", hold?: (sql: string, n: number) => boole
           },
         }
       : {
+          ...(per === undefined ? {} : { chunksPerRead: per }),
           all: async (s, p) => {
             await run(s);
             return real.all(s, p);
@@ -95,12 +96,7 @@ for (const kind of ["sync", "async"] as const) {
           loose(t.store[member])[method]?.(...args, { signal: ctl.signal } satisfies Opts),
         );
         assert.equal(err, why);
-        const sent = t.calls.slice(before).filter((s) => !isMeta(s));
-        assert.deepEqual(
-          sent,
-          [],
-          "the schema probe is the only statement an aborted call may send",
-        );
+        assert.deepEqual(t.calls.slice(before), [], "an aborted call sends no statement at all");
       });
     }
   });
@@ -174,5 +170,88 @@ describe("store-sql signal: an artifact put aborted part-way", () => {
       bytes.length,
       "the swapped head is live",
     );
+  });
+});
+
+describe("store-sql signal: an abort while a read-side statement is held", () => {
+  const dataStatements = (calls: string[]) => calls.filter((c) => !isMeta(c));
+
+  it("aborted while the schema probe is held: no data statement follows", async () => {
+    const t = tapped("async", (s) => isMeta(s));
+    const ctl = new AbortController();
+    const why = reason();
+    const call = attempt(() => t.store.objects.getObject("/a", { signal: ctl.signal }));
+    for (let i = 0; i < 1000 && !t.held(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(t.held(), "the call reached the schema probe");
+    ctl.abort(why);
+    t.held()?.release();
+    assert.equal(await call, why);
+    assert.deepEqual(dataStatements(t.calls), []);
+  });
+
+  const isHeadRead = (s: string) =>
+    /^\s*SELECT gen, chunks, bytes_len FROM restact_artifacts/.test(s);
+  const isChunkRead = (s: string) => /^\s*SELECT bytes FROM restact_artifact_chunks/.test(s);
+  for (const per of [undefined, 1]) {
+    it(`an artifact get aborted while the head read is held sends no chunk read${per ? " (chunksPerRead 1)" : ""}`, async () => {
+      let armed = false;
+      const t = tapped("async", (s) => armed && isHeadRead(s), per);
+      const a = t.store.artifacts;
+      await a.put("k", enc("abc"));
+      armed = true;
+      const base = t.calls.length;
+      const ctl = new AbortController();
+      const why = reason();
+      const get = attempt(() => a.get("k", { signal: ctl.signal }));
+      for (let i = 0; i < 1000 && !t.held(); i++) await new Promise((r) => setImmediate(r));
+      assert.ok(t.held(), "the get reached its head read");
+      ctl.abort(why);
+      t.held()?.release();
+      assert.equal(await get, why);
+      assert.equal(t.calls.slice(base).filter(isChunkRead).length, 0);
+    });
+  }
+
+  it("a get aborted between two chunk groups reads no further group", async () => {
+    let armed = false;
+    let seen = 0;
+    const t = tapped("async", (s) => armed && isChunkRead(s) && ++seen === 1, 1);
+    const a = t.store.artifacts;
+    await a.put("k", new Uint8Array(1_048_576 * 2 + 5).fill(1)); // three chunks, read one per statement
+    armed = true;
+    const base = t.calls.length;
+    const ctl = new AbortController();
+    const why = reason();
+    const get = attempt(() => a.get("k", { signal: ctl.signal }));
+    for (let i = 0; i < 1000 && !t.held(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(t.held(), "the get reached its first chunk read");
+    ctl.abort(why);
+    t.held()?.release();
+    assert.equal(await get, why);
+    assert.equal(t.calls.slice(base).filter(isChunkRead).length, 1, "only the held group was read");
+  });
+
+  it("a torn read's retry sends no head read after the abort", async () => {
+    let armed = false;
+    const t = tapped("async", (s) => armed && isChunkRead(s));
+    const a = t.store.artifacts;
+    await a.put("k", enc("old"));
+    armed = true;
+    const base = t.calls.length;
+    const ctl = new AbortController();
+    const why = reason();
+    const get = attempt(() => a.get("k", { signal: ctl.signal }));
+    for (let i = 0; i < 1000 && !t.held(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(t.held(), "the get is holding its chunk read");
+    armed = false;
+    await a.put("k", enc("new")); // swaps the head and drops the generation the held read is about to read
+    ctl.abort(why);
+    t.held()?.release();
+    assert.equal(await get, why);
+    // After the abort the get may not start another read: the put's own head reads came earlier.
+    const after = t.calls.slice(base);
+    const lastHeadRead = after.map(isHeadRead).lastIndexOf(true);
+    const putEnd = after.findIndex((c) => /^\s*DELETE FROM restact_artifact_chunks/.test(c));
+    assert.ok(putEnd >= 0 && lastHeadRead < putEnd + 1, "no head read after the put finished");
   });
 });

@@ -904,6 +904,40 @@ describe("replacing a component", () => {
     });
   }
 
+  // A record another store wrote can hold a limit no deploy here makes; the runner takes neither value, so the script is
+  // refused rather than stored with a limit every call would refuse.
+  for (const [what, bytes] of [
+    ["512 KiB", 512 * 1024],
+    ["a fraction of a byte", 1.5 * MiB + 0.5],
+  ] as const) {
+    it(`a script over a component whose stored limit is ${what} is 501 naming mem_mb with heapCap`, async () => {
+      const r = wasmRig();
+      await deployWasm(r, ROUTE, { query: "mem_mb=8" });
+      const cur = await rec(r);
+      assert.ok(cur);
+      const { version, ...rest } = cur;
+      const capsNow = rest.declarations.capabilities as Record<string, unknown>;
+      const v = await r.innerVerbs.put?.(
+        {
+          ...rest,
+          declarations: {
+            ...rest.declarations,
+            capabilities: { ...capsNow, maxMemoryBytes: bytes },
+          },
+        },
+        version,
+      );
+      assert.equal(typeof v, "string", "the rewrite must land");
+      const b = await assertProblem(
+        await putCode(r, VERB, { as: "alice", src: SRC }),
+        501,
+        "unsupported-feature",
+      );
+      assert.match(String(b.detail), /mem_mb/);
+      assert.equal((await rec(r))?.lang, "application/wasm");
+    });
+  }
+
   it("a script over a component with mem_mb=48 stores the 24 MiB heap and drops the component's fields", async () => {
     const r = wasmRig();
     await deployWasm(r, ROUTE, { query: "mem_mb=48" });

@@ -119,6 +119,7 @@ describe("memory (l.1158, N1)", () => {
   for (const [what, bytes] of [
     ["512 KiB", 512 * 1024],
     ["a fraction of a byte", 1.5 * MiB + 0.5],
+    ["NaN", Number.NaN],
   ] as const) {
     it(`with heapCap, a stored limit of ${what} is 501 at invoke and the runner is not called`, async () => {
       const r = rig();

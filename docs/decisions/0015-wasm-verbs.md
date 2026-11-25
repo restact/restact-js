@@ -265,17 +265,17 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
   positive integer and stored in `capabilities.maxMemoryBytes`, clamped to the header's 512 MiB. The run and
   discovery use the smaller of that and the driver's `maxMemoryBytes`, raised to at least 64 KiB and floored to an
   integer, so one record means the same on a pool core and an in-process core that share a store.
-- The in-process ceiling is 16 MiB on every runtime (#44), because the driver cannot tell workerd from Deno, Bun or
-  Node, and a workerd isolate holds 128 MB. While a verb grows, the runner instance holds just under four times the
-  inner cap, and growth by `memory.size + 1` is the worst case (restactd "Memory"). At 16 MiB that is about 64 MiB
-  of inner memory. At the worst corner (a 12 MiB input and a 12 MiB echo after growth to the ceiling, in one call) the
-  total is 90.2 MiB, under the isolate's 122.1 MiB: the 13 MiB host baseline, the artifact store's 1.3 MiB copy, one
-  13.3 MiB frame holding the artifact and the input, 50.6 MiB of runner linear memory and the 12 MiB output. The
-  baseline and the artifact are constants and the rest is measured. With restactd's 77.5 MiB of linear memory in place
-  of the measured 50.6 the total is 117.1 MiB, still under. The frame is built in one buffer and neither the core nor
-  the driver holds another copy of the input while the run is on (#195; `packages/runner/test/wasm-peak.test.ts` fails
-  above 122.1 MiB). At 32 MiB the inner memory alone passes 127 MiB. A verb that asks for more, the 32 MiB default
-  included, runs at 16 MiB in process.
+- The in-process ceiling is 16 MiB on every runtime by default (`wasmMaxMemoryBytes`, #193) (#44), because the driver
+  cannot tell workerd from Deno, Bun or Node, and a workerd isolate holds 128 MB. While a verb grows, the runner
+  instance holds just under four times the inner cap, and growth by `memory.size + 1` is the worst case (restactd
+  "Memory"). At 16 MiB that is about 64 MiB of inner memory. At the worst corner (a 12 MiB input and a 12 MiB echo after
+  growth to the ceiling, in one call) the total is 90.2 MiB, under the isolate's 122.1 MiB: the 13 MiB host baseline,
+  the artifact store's 1.3 MiB copy, one 13.3 MiB frame holding the artifact and the input, 50.6 MiB of runner linear
+  memory and the 12 MiB output. The baseline and the artifact are constants and the rest is measured. With restactd's
+  77.5 MiB of linear memory in place of the measured 50.6 the total is 117.1 MiB, still under. The frame is built in one
+  buffer and neither the core nor the driver holds another copy of the input while the run is on (#195;
+  `packages/runner/test/wasm-peak.test.ts` fails above 122.1 MiB). At 32 MiB the inner memory alone passes 127 MiB. A
+  verb that asks for more, the 32 MiB default included, runs at 16 MiB in process.
 - Fuel (§limits, §deployment). `fuel` is accepted for a component as any positive integer, clamped to
   100,000,000,000 (restactd's `RESTACT_MAX_VERB_FUEL`, the header's maximum), and stored as
   `capabilities.maxComputeUnits`. For a script it stays `501` naming `fuel`, since nothing counts a script's compute
@@ -517,10 +517,11 @@ does. It is not part of this record.
 - Every RUN hashes the artifact, about 3 to 5 ms per MiB, outside the verb's fuel; the deadline covers it.
 - `maxObjectBytes` (default 1 MiB) caps a component as it caps a script, so the pool's 2 MiB cap applies only to a
   core configured with a larger `maxObjectBytes`.
-- On the pool a verb's memory ceiling is 512 MiB, and the runner instance can reach under 4 times that, 2112 MiB with
-  its own, while it grows. One worker per deepest tree level is blocked at a time (ADR 0003), so a tree of 9 wasm
-  frames, or 9 concurrent invocations, can hold about 18.6 GiB at worst, where scripts held 24 MiB of heap each. Any
-  deployer can write such a verb. The runner README states it and how `maxWorkers` bounds it (see ruling D).
+- On the pool a verb's memory ceiling is 512 MiB by default (`wasmMaxMemoryBytes`), and the runner instance can reach
+  under 4 times that, 2112 MiB with its own, while it grows. One worker per deepest tree level is blocked at a time (ADR
+  0003), so a tree of 9 wasm frames, or 9 concurrent invocations, can hold about 18.6 GiB at worst, where scripts held
+  24 MiB of heap each. Any deployer can write such a verb. The runner README states it and how `maxWorkers` bounds it
+  (see ruling D).
 - In process a verb's memory is at most 16 MiB, so a verb that fits restactd's 32 MiB default can answer
   `memory-limit` in process where it runs on restactd and on the pool. Discovery shows the 16 MiB.
 - A component deployed with `http=true` is an HTTP verb and runs in mode `0x03` on every entry. A component that
@@ -585,10 +586,11 @@ For #190 (Nathan, 2026-11-19 and 2026-11-20):
   `request` and `response` imports are bound to stand-ins that refuse, and mode `0x03` stays out of this record
   (#174). Superseded in part by ruling M.
 - **K. Memory.** The in-process ceiling is 16 MiB, the pool's stays 512 MiB, and the 32 MiB default clamps to the
-  ceiling (section 5). The ceiling is a constant; an option for it is #193. This closes #44: workerd, Deno and Bun
-  run #44's growth tests at 16 MiB, and on Node the runner's linear memory peaks at or under 84 MiB. With a 12 MiB
-  input and a 12 MiB echo after that growth the in-process total is 117.1 MiB by restactd's accounting (90.2 MiB
-  measured here), under the isolate's 122.1 MiB (section 5).
+  ceiling (section 5). The ceiling is the `wasmMaxMemoryBytes` option of `createRunner` and `createPool`, 64 KiB to 512
+  MiB, with these defaults (#193). This closes #44: workerd, Deno and Bun run #44's growth tests at 16 MiB, and on Node
+  the runner's linear memory peaks at or under 84 MiB. With a 12 MiB input and a 12 MiB echo after that growth the
+  in-process total at the default ceiling is 117.1 MiB by restactd's accounting (90.2 MiB measured here), under the
+  isolate's 122.1 MiB (section 5).
 - **L. The fuel rate.** In process, 100,000,000 per second of the verb's wall limit, against the lowest rate at
   `3d3c8bea5`, 1.89e8 per second (section 5).
 

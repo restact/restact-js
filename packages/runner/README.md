@@ -114,21 +114,41 @@ refuses an in-process runner unless the host sets `trustedVerbs: true`
 | In process | 1 MiB         | 16 MiB         | fuel, 100,000,000 per second of the verb's wall limit |
 | Pool       | 2 MiB         | 512 MiB        | fuel (1e11 at most) and `terminate()` at the deadline |
 
-`maxMemoryBytes` is the ceiling; the driver clamps a larger `memoryBytes`, up to the header's 512 MiB, to it; a value
-outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each `<import>#<function>` the
-component declares, which the core checks at deploy (restactd's rule H15, in its
-[wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md)).
+`maxMemoryBytes` is the ceiling, 16 MiB in process and 512 MiB on the pool unless the `wasmMaxMemoryBytes` option of
+`createRunner` or `createPool` sets it (see below); the driver clamps a larger `memoryBytes`, up to the header's 512
+MiB, to it; a value outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each
+`<import>#<function>` the component declares, which the core checks at deploy (restactd's rule H15, in its [wasm-runner
+host
+contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md)).
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
 the 1 MiB default. Every compile and every run gets a fresh instance, and there is no `invokeSync` for wasm.
 
-Pool worst case: a runner instance can reach under 4 times the memory ceiling while a verb grows, 2112 MiB with its
-own, and any deployer can write such a verb. One worker per deepest tree level is blocked at a time, so 9 concurrent
-runs (the default `maxWorkers`) can hold about 18.6 GiB. Lower `maxWorkers` to bound it: the worst case is
-`maxWorkers` times 2112 MiB, so 4 gives about 8.25 GiB, at the price of queueing and `503`s under load. In process the
-ceiling is 16 MiB and the 32 MiB default clamps to it. The worst growth measured at that ceiling, restactd's D12
-pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runner linear memory
-(`test/wasm-memory.test.ts`), inside the 84 MiB of a 128 MB isolate that ADR 0015 ruling K allows it.
+Pool worst case: a runner instance can reach under 4 times the memory ceiling while a verb grows, 2112 MiB with its own,
+and any deployer can write such a verb. One worker per deepest tree level is blocked at a time, so 9 concurrent runs
+(the default `maxWorkers`) can hold about 18.6 GiB. Lower `maxWorkers` to bound it: the worst case is `maxWorkers` times
+2112 MiB at the default 512 MiB ceiling (`maxWorkers` x (4 x ceiling + 64 MiB) in general), so 4 gives about 8.25 GiB,
+at the price of queueing and `503`s under load. In process the ceiling is 16 MiB and the 32 MiB default clamps to it.
+The worst growth measured at that ceiling, restactd's D12 pattern (`size+1` pages until refused, then one page), peaks
+at 65.4 MiB of runner linear memory (`test/wasm-memory.test.ts`), inside the 84 MiB of a 128 MB isolate that ADR 0015
+ruling K allows it.
+
+### The memory ceiling option
+
+`createRunner({ wasmMaxMemoryBytes })` and `createPool({ wasmMaxMemoryBytes })` set the ceiling a wasm verb's memory
+clamps to: an integer from 65,536 (64 KiB) to 536,870,912 (512 MiB), kept as given. The default is 16,777,216 in process
+and 536,870,912 on the pool. A value outside the range, or not an integer number, throws a `RangeError` at construction.
+A deploy's `mem_mb` above the ceiling clamps to it, and a run that needs more than the ceiling allows answers
+`memory-limit`. Discovery shows the verb's `maxMemoryBytes` clamped to the configured ceiling.
+
+To size it, take the runner instance's peak as just under four times the ceiling while a verb grows (the backing buffer
+doubles on the last grow, ADR 0015 section 5), plus the runner's own use, about 64 MiB, which is how the pool's 512 MiB
+becomes 2112 MiB of runner linear memory (the worker's V8 heap and the frame buffers come on top). The worked example: a
+ceiling of 64 MiB bounds an instance near 4 x 64 + 64 = 320 MiB of runner linear memory, so the 9 concurrent runs of the
+default `maxWorkers` hold about 2.8 GiB of it at worst, against 18.6 GiB at 512 MiB. In process the same arithmetic has
+to fit the host's memory: at 16 MiB the worst growth measured peaks at 65.4 MiB of runner linear memory, and raising it
+to 32 MiB passes 127 MiB of inner memory alone, which a 128 MB workerd isolate cannot hold. Raise the in-process ceiling
+only on a host with that room, and lower the pool's to bound its worst case.
 
 The worst in-process corner is a 12 MiB input, a 1 MiB component and a 12 MiB echo after D12 growth to the ceiling, in
 one call (probe mode 11). It totals 90.2 MiB against the 122.1 MiB a 128 MB isolate leaves. The terms, measured unless
@@ -205,7 +225,8 @@ is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can 
 limit queues, and with `maxQueue` (default 64) already waiting it resolves `unavailable`. `onLog` and `wasm` are
 the other options. Workers start on the first call. `validate` on the pool is limited to 10 s.
 
-`createRunner` takes `wasm`, `onLog` and `maxTicks`. `maxTicks` lowers the runner's per-call
+`createRunner` takes `wasm`, `onLog`, `maxTicks` and `wasmMaxMemoryBytes` ("The memory ceiling option" above).
+`maxTicks` lowers the runner's per-call
 tick cap, which defaults to 4,000,000 and which the runner never raises; a call that spends it ends `cpu-budget`. It
 must be an integer of at least 1 or the constructor throws a `RangeError`; a value above 4,000,000 is accepted and
 clamped by the runner. The package passes it through the runner's own WASI environment as the one variable

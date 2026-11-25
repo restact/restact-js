@@ -16,6 +16,7 @@ export type {
   PropertyValue,
   Runner,
   RunnerError,
+  RunnerOptions,
 } from "./runner.ts";
 export { createRunner, RunnerNotReadyError } from "./runner.ts";
 export type { LogEntry } from "./stubs.ts";

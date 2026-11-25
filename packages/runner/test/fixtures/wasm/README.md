@@ -30,6 +30,9 @@ input returns an empty payload.
 | 10   | #44's growth: to 127 pages, then a page at a time until refused. Return `memory.size` (u32 LE).                  |
 | 11   | The growth of 9, then return the rest of the input.                                                              |
 
+The probe's allocator traps with `unreachable` when a grow is refused, so a result larger than the memory cap allows is
+`memory-limit`.
+
 ## objects
 
 Imports `object`. Calls `get` with the whole input as the property name and returns the value's text, or an

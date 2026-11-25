@@ -23,15 +23,15 @@ runner-reserved code such as `cpu-budget` that this package would report as the 
 descends from `cbc0b19`. If a pinned runner fails the heap guard test (ADR 0003), the floor moves to the restactd
 commit that fixes it.
 
-The current pin is the js runner of restactd prerelease `nightly-20261114`, built from commit
-`1f40d0d3301eb9b8f55bc48501cc39fcb313203d` by release run 43654233518, asset
-`restactd-runners-v0.0.0-nightly.20261114.tar.gz` (sha256
-`1a801edd3714513b00e7f0c491775dce90906794ec3a6502f2f9e261dfe8cb82`, from the release's `checksums.txt`).
+The current pin is the js runner of restactd prerelease `nightly-20261123`, built from commit
+`c2bf9b5041718e7ce72ca3c07297749698f84cb6` by release run 45238952856, asset
+`restactd-runners-v0.0.0-nightly.20261123.tar.gz` (sha256
+`3feb67231799c341cf85d58c1217129bb02d473c40b972b08eee8bdce294ab51`, from the release's `checksums.txt`).
 `packages/runner/vendor/js_runner.wasm` has sha256
-`04c06be380d4c0ac0336032d988d555bd7b6cba35a78eb5d2641aaee858b80bb`. `vendor/js_runner.json` records the
+`d7e4ac38341505eae13b697c98b04b850476dc6ec0f3b07a612a34d16461b991`. `vendor/js_runner.json` records the
 repository, full commit, run URL, release, asset, file, sha256, retrieval date and an evidence link, the provenance
-comment on #2 (<https://github.com/stackumi/restact-js/issues/2#issuecomment-6887150525>). The committed bytes are
-the pin; the release page (<https://github.com/stackumi/restactd/releases/tag/nightly-20261114>) is where they came
+comment on #2 (<https://github.com/stackumi/restact-js/issues/2#issuecomment-7151309885>). The committed bytes are
+the pin; the release page (<https://github.com/stackumi/restactd/releases/tag/nightly-20261123>) is where they came
 from, and the comment is the lasting record.
 
 The bytes are checked twice:

@@ -120,6 +120,12 @@ export function mapValidateTrap(o: { capture: Uint8Array; recompile: boolean }):
   return { code: t.code, message: t.message, minted: true };
 }
 
+// maxTicks is the js runner's variable; a wasm verb's guest gets no environment.
+export const withoutEnv = <T extends { env?: unknown }>({
+  env: _jsEnv,
+  ...rest
+}: T): Omit<T, "env"> => rest;
+
 type Stubs = ReturnType<typeof createWasiStubs>;
 
 type Mods = Record<string, WebAssembly.Module>;
@@ -221,7 +227,8 @@ export function createWasmVerbs(
         if (signal?.aborted) return aborted();
         if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
         // A fresh runner instance per RUN, never shared across callers (H4).
-        const { slot, ...w } = host.wire();
+        const { slot, ...wired } = host.wire();
+        const w = withoutEnv(wired);
         const stubs = createWasiStubs(w);
         const root = await instantiateRunner(
           (name) => {

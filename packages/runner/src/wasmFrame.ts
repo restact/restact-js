@@ -54,6 +54,16 @@ function frame(mode: number, script: Uint8Array, input: Uint8Array): Uint8Array<
   return f;
 }
 
+// The `wasmMaxMemoryBytes` option: any integer a header can carry. Returns the value, or undefined when unset.
+export function checkMemoryOption(v: unknown): number | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < MIN_MEMORY || v > MAX_MEMORY)
+    throw new RangeError(
+      `wasmMaxMemoryBytes must be an integer from ${MIN_MEMORY} to ${MAX_MEMORY}`,
+    );
+  return v;
+}
+
 // The checks of encodeValidate and encodeRun without the frame, so the pool can refuse on the main thread without
 // copying a multi-MB artifact.
 export function checkValidate(component: Uint8Array, maxBytes: number): void {

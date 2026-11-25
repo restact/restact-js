@@ -11,6 +11,6 @@ const wasm = { bytes: async (n: string) => new Uint8Array(readFileSync(join(gen,
 
 defineMemoryOption(
   "pool",
-  (o) => createPool({ wasm, ...o } as never) as unknown as WasmRunner,
+  (o) => createPool(Object.assign(o, { wasm }) as never) as unknown as WasmRunner,
   512 * 1024 * 1024,
 );

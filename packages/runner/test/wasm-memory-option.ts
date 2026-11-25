@@ -100,4 +100,33 @@ export function defineMemoryOption(label: string, make: Make, dflt: number) {
       await r.close();
     }
   });
+
+  // Mode 0 echoes its input, so the 3 MiB result needs a buffer the 2 MiB ceiling refuses; the allocator traps on a
+  // refused grow and the runner mints memory-limit.
+  test(`${label}: a run that grows past the ceiling is memory-limit, minted`, async () => {
+    const input = new Uint8Array(3 * MiB + 1); // first byte 0 is the echo mode
+    const run = async (ceiling: number) => {
+      const r = make({ wasmMaxMemoryBytes: ceiling });
+      try {
+        const v = wasmVerbsOf(r);
+        const c = await v.compile(fixture("probe"), { recompile: false });
+        assert.ok(c.ok);
+        return await v.invoke(c.value.artifact, input, {
+          expectedSha256: c.value.artifactSha256,
+          fuel: 10_000_000_000,
+          memoryBytes: 32 * MiB,
+          deadlineMs: 60_000,
+        });
+      } finally {
+        await r.close();
+      }
+    };
+    const over = await run(2 * MiB);
+    assert.ok(!over.ok, "a 3 MiB input must not fit a 2 MiB ceiling");
+    assert.equal(over.error.code, "memory-limit");
+    assert.equal(over.error.minted, true);
+    const ok = await run(8 * MiB);
+    assert.ok(ok.ok, JSON.stringify(ok));
+    assert.equal(ok.value.byteLength, input.byteLength - 1);
+  });
 }

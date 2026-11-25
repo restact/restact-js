@@ -31,10 +31,13 @@ const timeout = async (p: Promise<Response>) => {
 };
 
 // A core on a fake driver behind the slow wrapper and a steerable artifact store, with the clock mocked.
+// The stores keep `sync` (keepSync): in process, ADR 0025 section 6 refuses a component that imports object over async
+// stores (403 disallowed-import), and the sync flag is only what the grant reads. asyncImports instead would put the
+// driver on the async-import path, which is not what these tests exercise. The holds still make the held calls async.
 // `build` holds every compile until the test opens it.
 function wasmCore(t: TestContext, ms = MS) {
   const c = clock(t);
-  const slow = slowStore(t);
+  const slow = slowStore(t, { keepSync: true });
   const steer = steerStore();
   const build = gate();
   const w = fakeWasm();

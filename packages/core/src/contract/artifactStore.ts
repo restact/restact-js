@@ -71,7 +71,7 @@ export function artifactStoreContract(t: TestApi, name: string, make: Factory) {
       assert.equal(got.length, 0);
     });
 
-    // ADR 0022 (choice 9): see the object contract. A trailing unaborted `{ signal }` changes no answer.
+    // The request deadline (#240): see the object contract. A trailing unaborted `{ signal }` changes no answer.
     t.it(
       "accepts a trailing unaborted { signal } on get and put and answers as without one",
       async () => {

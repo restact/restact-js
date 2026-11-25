@@ -1,4 +1,4 @@
-// The request deadline under contention (#240, ADR 0022 sections 3 and 6): a runner with one slot is held by one tree,
+// The request deadline under contention (#240, the request deadline record, sections 3 and 6): a runner with one slot is held by one tree,
 // and the deadline of a second tree ends its queued job. Time is the mocked clock; the slot is a held promise.
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";

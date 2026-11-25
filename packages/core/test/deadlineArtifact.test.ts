@@ -1,4 +1,4 @@
-// The request deadline at the artifact steps of a component verb (#240, ADR 0022 sections 3 and 5): the artifact read, a
+// The request deadline at the artifact steps of a component verb (#240, the request deadline record, sections 3 and 5): the artifact read, a
 // cold build, the figure the driver is handed and the writes around a build. Time is the mocked clock; the build is a
 // held promise the test opens.
 import assert from "node:assert/strict";

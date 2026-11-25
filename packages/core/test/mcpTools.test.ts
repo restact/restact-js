@@ -572,7 +572,7 @@ describe("mcp tools: fidelity and guards", () => {
 
 describe("mcp tools: the request deadline (#240)", () => {
   // A tool call whose store read is held past the deadline answers a tool error with the 504 problem, as it answers
-  // any refusal: the HTTP exchange itself is a 200 (ADR 0022 Consequences).
+  // any refusal: the HTTP exchange itself is a 200 (the request deadline record, Consequences).
   async function held(t: TestContext) {
     const c = clock(t);
     const slow = slowStore(t);

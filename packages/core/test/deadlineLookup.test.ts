@@ -1,4 +1,4 @@
-// The request deadline at the steps before a verb runs (#240, ADR 0022 sections 2 and 4): the principal provider, the
+// The request deadline at the steps before a verb runs (#240, the request deadline record, sections 2 and 4): the principal provider, the
 // route lookup and discovery. Time is the mocked clock; a store call is a held promise the test releases.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

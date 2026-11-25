@@ -344,9 +344,9 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
       assert.deepEqual(await walk(s, "/a"), ["/a/d"]);
     });
 
-    // ADR 0022 (choice 9): the core passes the request's `{ signal }` as the last argument, `undefined` for an optional
-    // parameter it skips. A store may ignore it; one that honors it answers an unaborted signal as it answers none.
-    // The cast stands until the store types carry the parameter.
+    // The request deadline (#240): the core passes the request's `{ signal }` as the last argument, `undefined` for an
+    // optional parameter it skips. A store may ignore it; one that honors it answers an unaborted signal as it answers
+    // none.
     t.it(
       "accepts a trailing unaborted { signal } on every method and answers as without one",
       async () => {

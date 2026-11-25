@@ -1,4 +1,4 @@
-// The request deadline at the writes of a request (#240, ADR 0022 section 5): no new write once the deadline has passed,
+// The request deadline at the writes of a request (#240, the request deadline record, section 5): no new write once the deadline has passed,
 // no rollback of one already issued (the contract of a refused commit). Time is the mocked clock; a write is a held
 // promise the test releases, so "held across the deadline" is exact.
 import assert from "node:assert/strict";
@@ -34,7 +34,6 @@ async function rigged(
     verbs: slow.verbs,
     ...(o.http ? { http: true } : {}),
     ...(o.dataProperties === undefined ? {} : { dataProperties: o.dataProperties }),
-    // requestTimeoutMs is not in the rig's options until the core takes it; objectRig passes the rest through to rig.
     requestTimeoutMs: MS,
   } as Opts;
   const r = objectRig(opts);

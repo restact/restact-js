@@ -66,7 +66,7 @@ export function rig(
     maxObjectBytes?: number;
     maxShapeChildren?: number;
     maxPathBytes?: number;
-    // The request deadline (#240); the option is not in CoreOptions until the core takes it.
+    // The request deadline (#240).
     requestTimeoutMs?: number;
     // ADR 0018 declarations; unknown because the bobSees and tree fixtures build them untyped.
     dataProperties?: unknown;

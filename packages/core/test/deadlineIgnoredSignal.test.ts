@@ -1,4 +1,4 @@
-// A store that ignores the signal stays correct (#240, ADR 0022 section 6, ruling bullet 4): after the 504 its write
+// A store that ignores the signal stays correct (#240, the request deadline record, section 6, ruling bullet 4): after the 504 its write
 // still lands, once, and the next request sees a consistent state. Every store here is the memory store behind the
 // slow wrapper, which records the signal each call carried and acts on none of it.
 import assert from "node:assert/strict";

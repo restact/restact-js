@@ -703,7 +703,7 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       },
     );
 
-    // ADR 0022 (choice 9): see the object contract. A trailing unaborted `{ signal }` changes no answer. `candidates`
+    // The request deadline (#240): see the object contract. A trailing unaborted `{ signal }` changes no answer. `candidates`
     // is left out: contractWrappers.test.ts expects a broken `candidates` to fail only the cases that name it.
     t.it(
       "accepts a trailing unaborted { signal } on get, put, list and delete and answers as without one",

@@ -20,7 +20,8 @@ export interface ObjectStore {
   deleteObject?(path: string, ifVersion: string): MaybePromise<boolean>;
   // Direct children of `path` (one segment deeper, keys of the form `/a/b`; the root is never a parent) that have
   // stored data, each once across pages, in an order stable across pages; `next` is set while more remain, and a page
-  // is never empty while it is. Optional: only a store with it can serve `shape`.
+  // is never empty while it is. Optional: only a store with it can serve `shape`, and a writable store without it gets
+  // the read tier of the object import alone (ADR 0025).
   children?(path: string, cursor?: string): MaybePromise<Page<string>>;
 }
 
@@ -206,6 +207,9 @@ export type CoreOptions<H = unknown> = {
   mcp?: boolean | { maxRequestBytes?: number };
   // ADR 0011 section 2: absent, `verb-http-handler` is neither advertised nor accepted (N5).
   httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] };
+  // ADR 0025: the operator's ceiling over what a verb may be granted. A member is "allow", the default, or "deny", which
+  // withholds the kind from every verb. It only withholds: the runner and the stores still decide what exists.
+  grants?: { compose?: "allow" | "deny"; object?: "allow" | "deny" };
 };
 export interface Core<H = unknown> {
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a

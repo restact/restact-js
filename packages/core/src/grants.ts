@@ -1,0 +1,189 @@
+// ADR 0025: what a verb is granted, decided once. The operator's ceiling, what the runner and stores can do and the
+// verb's own record meet here, and discovery, verb metadata and import binding all read the one answer.
+
+import { GRANTS, type Grant } from "./http.ts";
+import type { VerbHeader, VerbRunner } from "./types.ts";
+
+export type Ceiling = Readonly<{ compose: "allow" | "deny"; object: "allow" | "deny" }>;
+
+export type HostGrants = Readonly<{
+  compose: "full" | "unadvertised" | "denied";
+  object: "full" | "read" | "none";
+  http: boolean;
+}>;
+
+type Tri = "full" | "trap" | "none";
+
+export type EffectiveGrants = Readonly<{
+  compose: "full" | "stub" | "none";
+  object: "full" | "read" | "none";
+  request: Tri;
+  response: Tri;
+  // The record's own `grants`: a withheld kind that is bound still refuses every call.
+  withheld: Readonly<{ compose: boolean; object: boolean }>;
+  httpVerb?: Readonly<{ requestHeaders: string[]; produces: string[]; redirects: Grant }>;
+  interfaces: readonly string[];
+}>;
+
+const MEMBERS = ["compose", "object"] as const;
+const isPlain = (v: unknown) => {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
+
+// The `grants` option: absent, or a plain object of "allow" and "deny" members. Each member is read once and kept in a
+// frozen copy, so a getter or a Proxy cannot answer differently later. A misspelled key throws rather than leaving a
+// grant open.
+export function checkGrants(raw: unknown): Ceiling {
+  if (raw !== undefined && !isPlain(raw)) {
+    throw new TypeError("createCore: grants must be a plain object");
+  }
+  const src = (raw ?? {}) as Record<string, unknown>;
+  for (const key of Reflect.ownKeys(src)) {
+    if (typeof key !== "string" || !(MEMBERS as readonly string[]).includes(key)) {
+      throw new TypeError(
+        `createCore: grants.${String(key)} is not a grant; the members are compose and object`,
+      );
+    }
+  }
+  const out = { compose: "allow", object: "allow" } as { compose: string; object: string };
+  for (const m of MEMBERS) {
+    const v = src[m];
+    if (v === undefined) continue;
+    if (v !== "allow" && v !== "deny") {
+      throw new TypeError(`createCore: grants.${m} must be "allow" or "deny"`);
+    }
+    out[m] = v;
+  }
+  return Object.freeze(out) as Ceiling;
+}
+
+// What this host can give any verb, from its ceiling, its runner and its stores (ADR 0025 section 2).
+export function hostGrants(o: {
+  ceiling: Ceiling;
+  runner: Pick<VerbRunner, "asyncImports" | "preempts">;
+  objects: { writable: boolean; children: boolean; sync: boolean };
+  verbs: { sync: boolean };
+  http: boolean;
+}): HostGrants {
+  const async = o.runner.asyncImports === true;
+  const compose =
+    o.ceiling.compose === "deny"
+      ? "denied"
+      : async && o.runner.preempts === true
+        ? "full"
+        : "unadvertised";
+  // In process a read must answer synchronously, so only a sync store binds. `shape` asks the VerbStore, so the full
+  // tier needs it to answer in step too.
+  const reads = o.ceiling.object !== "deny" && (async || o.objects.sync);
+  const full = o.objects.writable && o.objects.children && (async || o.verbs.sync);
+  return Object.freeze({
+    compose,
+    object: reads ? (full ? "full" : "read") : "none",
+    http: o.http,
+  });
+}
+
+// Whether a kind is withheld. Any stored `grants.<name>` withholds it, and so does a `grants` that is no object, which
+// only a record written around the deploy holds; an object without it grants it. A record from another host cannot
+// widen what this host gives, only narrow it.
+export function withheld(rec: Pick<VerbHeader, "declarations">, name: string): boolean {
+  const g = rec.declarations.grants;
+  if (g === undefined) return false;
+  if (typeof g !== "object" || g === null || Array.isArray(g)) return true;
+  return Object.hasOwn(g, name);
+}
+
+type Declared = { requestHeaders: string[]; produces: string[]; redirects: Grant };
+
+// The stored `httpVerb`, read defensively: a record from another host may hold anything. Any non-null value marks an
+// HTTP verb, so a core without the token holds it; a malformed one declares nothing.
+function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
+  const h: unknown = rec.declarations.httpVerb;
+  if (h === undefined || h === null) return undefined;
+  const o = (isPlain(h) ? h : {}) as {
+    requestHeaders?: unknown;
+    produces?: unknown;
+    redirects?: unknown;
+  };
+  const strs = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  const redirects = o.redirects;
+  return {
+    requestHeaders: strs(o.requestHeaders).map((n) => n.toLowerCase()),
+    produces: strs(o.produces),
+    // An unknown redirect grant is no grant.
+    redirects: (GRANTS as readonly unknown[]).includes(redirects) ? (redirects as Grant) : "none",
+  };
+}
+
+// Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
+export const isHttpVerb = (rec: Pick<VerbHeader, "declarations">) => httpDecl(rec) !== undefined;
+
+// A stored `httpVerb` with a `verify` member needs the webhook verification this core does not advertise (ADR 0025
+// section 7).
+export function verifyGated(rec: Pick<VerbHeader, "declarations">): boolean {
+  const h = rec.declarations.httpVerb;
+  return isPlain(h) && Object.hasOwn(h as object, "verify");
+}
+
+const PLUGIN = "rest-act:plugin/";
+export const COMPOSE = `${PLUGIN}compose`;
+export const OBJECT = `${PLUGIN}object`;
+const HOST = `${PLUGIN}host`;
+const REQUEST = `${PLUGIN}request`;
+const RESPONSE = `${PLUGIN}response`;
+
+// A verb's effective grants: pure, reading only its declarations and the host's answer (ADR 0025 section 3). A
+// component is a record whose `imports` is an array, the test discovery has always used.
+export function effectiveGrants(
+  rec: Pick<VerbHeader, "declarations">,
+  host: HostGrants,
+): EffectiveGrants {
+  const w = { compose: withheld(rec, "compose"), object: withheld(rec, "object") };
+  const decl = httpDecl(rec);
+  const stored = rec.declarations.imports;
+  let compose: EffectiveGrants["compose"];
+  let object: EffectiveGrants["object"];
+  let request: Tri;
+  let response: Tri;
+  let names: string[];
+  if (Array.isArray(stored)) {
+    const imports = new Set(stored.filter((i): i is string => typeof i === "string"));
+    compose =
+      !imports.has(COMPOSE) || host.compose === "denied"
+        ? "none"
+        : host.compose === "full"
+          ? "full"
+          : "stub";
+    object = imports.has(OBJECT) ? host.object : "none";
+    const http = decl !== undefined && host.http;
+    request = http && imports.has(REQUEST) ? "full" : "none";
+    response = http && imports.has(RESPONSE) ? "full" : "none";
+    names = [...imports]
+      .filter((i) => !(i === COMPOSE && (compose === "none" || w.compose)))
+      .filter((i) => !(i === OBJECT && (object === "none" || w.object)))
+      .sort();
+  } else {
+    compose = host.compose === "full" ? "full" : "none";
+    object = host.object;
+    request = response = !host.http ? "none" : decl ? "full" : "trap";
+    names = [
+      HOST,
+      ...(compose === "full" && !w.compose ? [COMPOSE] : []),
+      ...(object !== "none" && !w.object ? [OBJECT] : []),
+      ...(request === "full" ? [REQUEST] : []),
+      ...(response === "full" ? [RESPONSE] : []),
+    ].sort();
+  }
+  return {
+    compose,
+    object,
+    request,
+    response,
+    withheld: w,
+    ...(decl ? { httpVerb: decl } : {}),
+    interfaces: names,
+  };
+}

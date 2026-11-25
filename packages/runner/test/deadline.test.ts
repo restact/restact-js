@@ -189,7 +189,7 @@ test("a pure-JS loop with no import ends in timeout near the deadline, in proces
   assert.ok(performance.now() - t0 < 2000, "ended near the deadline");
 });
 
-// Opt-in. Measured: cpu-budget after 159.9 s (Node 22.23.4, arm64, nightly-20261114). The deadline is set far past the
+// Opt-in. Measured: cpu-budget after 159.9 s (Node 22.23.4, arm64, nightly-20261114; unmeasured on the newer pin). The deadline is set far past the
 // tick cap so only the runner's own interrupt could end the loop. restactd#899's RESTACT_JS_MAX_TICKS has no effect
 // here, since stubs.ts gives the guest an empty WASI environment (containment). Timeout 15 min.
 test("slow: while(true){} ends in cpu-budget from the runner's interrupt", {

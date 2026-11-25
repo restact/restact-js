@@ -275,12 +275,12 @@ Deno needs two permissions:
 
 ## Provenance
 
-The package ships restactd's `js_runner.wasm` from restactd commit `1f40d0d3301eb9b8f55bc48501cc39fcb313203d`
-(release run 43654233518), sha256
-`04c06be380d4c0ac0336032d988d555bd7b6cba35a78eb5d2641aaee858b80bb`. The bytes came from the
-[`nightly-20261114` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261114), asset
-`restactd-runners-v0.0.0-nightly.20261114.tar.gz`; the lasting record is the
-[provenance comment on #2](https://github.com/stackumi/restact-js/issues/2#issuecomment-6887150525).
+The package ships restactd's `js_runner.wasm` from restactd commit `c2bf9b5041718e7ce72ca3c07297749698f84cb6`
+(release run 45238952856), sha256
+`d7e4ac38341505eae13b697c98b04b850476dc6ec0f3b07a612a34d16461b991`. The bytes came from the
+[`nightly-20261123` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261123), asset
+`restactd-runners-v0.0.0-nightly.20261123.tar.gz`; the lasting record is the
+[provenance comment on #2](https://github.com/stackumi/restact-js/issues/2#issuecomment-PENDING).
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

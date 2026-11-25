@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { type Driver, schema, sqliteDialect, sqlStore } from "../src/index.ts";
+import { type Driver, postgresDialect, schema, sqliteDialect, sqlStore } from "../src/index.ts";
 import { type SqliteLike, sqliteStore } from "../src/sqlite.ts";
 import {
+  candidatesOf,
   driverFor,
   enc,
   faulty,
@@ -93,6 +94,8 @@ describe("a path, pattern, name or owner the store cannot key is refused before 
       const db = freshDb();
       const rec = recorder(db);
       const { objects, verbs } = sqlStore(rec.driver, sqliteDialect);
+      // Taken before the ops, so a store without candidates fails here and not as a refusal.
+      const cand = candidatesOf(verbs);
       rec.calls.length = 0;
       const ops: [string, () => unknown][] = [
         ["getObject", () => objects.getObject(`/${bad}`)],
@@ -109,6 +112,7 @@ describe("a path, pattern, name or owner the store cannot key is refused before 
         ["verbs.delete pattern", () => verbs.delete?.(`/${bad}`, "noise", "v")],
         ["verbs.delete name", () => verbs.delete?.("/animals/dogs", bad, "v")],
         ["verbs.list name", () => verbs.list(bad)],
+        ["verbs.candidates name", () => cand("animals/dogs", bad)],
       ];
       for (const [what, op] of ops) {
         let refused = false;
@@ -355,6 +359,13 @@ describe("the statements the store sends", () => {
         if (c === undefined) break;
       }
     }
+    // Paths with wildcard characters, quotes and a deep tail, named and unnamed.
+    const cand = candidatesOf(verbs);
+    for (const name of [undefined, "noise"]) {
+      for (const path of ["", "animals", "animals/dogs/x/y", "a_%", "it's/100%"]) {
+        await cand(path, name);
+      }
+    }
     return rec.calls;
   }
 
@@ -385,6 +396,24 @@ describe("the statements the store sends", () => {
     }
     for (const s of await only(() => objects.getAccess?.("/a"), "restact_objects")) {
       assert.doesNotMatch(s.sql, /\bmembers\b|\*/i, `getAccess leaves members unread: ${s.sql}`);
+    }
+  });
+
+  it("candidates is one statement over the verbs table, selects no code, and binds every value", async () => {
+    const rec = recorder(freshDb());
+    const { verbs } = sqlStore(rec.driver, sqliteDialect);
+    await verbs.put?.(verb({ pattern: "animals/dogs", name: "noise" }), null);
+    const cand = candidatesOf(verbs);
+    for (const name of [undefined, "noise"]) {
+      rec.calls.length = 0;
+      await cand("animals/dogs/x", name);
+      const s = rec.calls.filter((c) => !c.sql.includes("restact_meta"));
+      assert.equal(s.length, 1, "one statement per call");
+      const sql = s[0]?.sql ?? "";
+      assert.match(sql, /restact_verbs/);
+      assert.doesNotMatch(sql, /\bcode\b|\*|restact_objects|restact_artifact/i, sql);
+      assert.doesNotMatch(sql, /animals|noise|dogs/, "no value is part of the text");
+      assert.ok(s[0]?.params.includes("noise") || name === undefined, "the name is bound");
     }
   });
 
@@ -637,6 +666,53 @@ describe("schema", () => {
       "updated_at",
     ]) {
       assert.ok(info("restact_verbs").includes(c), `verbs.${c}`);
+    }
+  });
+
+  it("indexes the verbs table over ns, pattern, name, in an index named for the prefix", () => {
+    const db = freshDb();
+    const idx = () =>
+      (db.prepare("PRAGMA index_list(restact_verbs)").all() as never[]).map(
+        (i: { name: string }) => ({
+          name: i.name,
+          cols: (db.prepare(`PRAGMA index_info(${JSON.stringify(i.name)})`).all() as never[]).map(
+            (c: { name: string }) => c.name,
+          ),
+        }),
+      );
+    const found = idx().filter((i) => i.name === "restact_verbs_pattern");
+    assert.equal(found.length, 1, JSON.stringify(idx()));
+    assert.deepEqual(found[0]?.cols, ["ns", "pattern", "name"]);
+    // Running the schema again, as a host's migration may, adds no second index and changes nothing.
+    install(db);
+    install(db);
+    sqliteStore(db);
+    assert.deepEqual(
+      idx()
+        .filter((i) => i.cols.join() === "ns,pattern,name")
+        .map((i) => i.name),
+      ["restact_verbs_pattern"],
+    );
+  });
+
+  it("the index statement is in the exported schema for both dialects, safe to run again", () => {
+    for (const d of [sqliteDialect, postgresDialect]) {
+      const stmts = schema(d, { prefix: "t_" }).map((s) => s.replace(/\s+/g, " "));
+      assert.ok(
+        stmts.includes("CREATE INDEX IF NOT EXISTS t_verbs_pattern ON t_verbs (ns, pattern, name)"),
+        stmts.join("\n"),
+      );
+    }
+  });
+
+  it("every index name stays under Postgres's 63-byte identifier limit at the longest prefix", () => {
+    const prefix = "a".repeat(32);
+    for (const d of [sqliteDialect, postgresDialect]) {
+      const names = schema(d, { prefix })
+        .map((s) => /CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(s)?.[1])
+        .filter((n): n is string => n !== undefined);
+      assert.ok(names.includes(`${prefix}verbs_pattern`), names.join());
+      for (const n of names) assert.ok(new TextEncoder().encode(n).length < 63, n);
     }
   });
 

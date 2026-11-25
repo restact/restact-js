@@ -41,6 +41,131 @@ async function walk(s: VerbStore, verb?: string): Promise<VerbHeader[][]> {
 const flat = async (s: VerbStore, verb?: string) => (await walk(s, verb)).flat();
 const route = (h: VerbHeader) => `${h.pattern}:${h.name}`;
 
+const segs = (p: string) => (p === "" ? [] : p.split("/"));
+// The contract's match rule, written out once: no deeper than the path, each segment equal or `{id}`.
+function matches(pattern: string, path: string): boolean {
+  const ps = segs(pattern);
+  const xs = segs(path);
+  return ps.length <= xs.length && ps.every((s, i) => s === "{id}" || s === xs[i]);
+}
+
+// `candidates` is required, so a store without it fails here by name instead of with a TypeError.
+async function ask(s: VerbStore, path: string, name?: string): Promise<VerbHeader[]> {
+  assert.equal(typeof s.candidates, "function", "VerbStore.candidates is required");
+  const got = await (name === undefined ? s.candidates(path) : s.candidates(path, name));
+  assert.ok(Array.isArray(got), "candidates answers one array");
+  // A header is the index entry: the record's bytes and the fields that only a get serves stay out of it.
+  for (const h of got) {
+    for (const k of ["code", "lang", "artifactHashes"]) {
+      assert.equal(k in h, false, `candidates must not carry ${k}`);
+    }
+  }
+  return got;
+}
+
+// Rethrows a failure with the context in front, so a loop over paths and forms names the one that failed.
+async function within(context: string, f: () => Promise<void>): Promise<void> {
+  try {
+    await f();
+  } catch (e) {
+    throw new Error(`${context}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+  }
+}
+
+// Extra headers are allowed; every match must be there, once. A literal `{id}` path segment matches a `{id}`
+// pattern segment one way only, so it must not come back twice.
+function assertCovers(
+  got: VerbHeader[],
+  entries: readonly (readonly [string, string])[],
+  path: string,
+  name: string | undefined,
+  label: string,
+) {
+  const have = got.map(route);
+  for (const [p, n] of entries) {
+    if (!matches(p, path) || (name !== undefined && n !== name)) continue;
+    assert.equal(
+      have.filter((r) => r === `${p}:${n}`).length,
+      1,
+      `${label}: ${JSON.stringify(p)}:${n} appears once for path ${JSON.stringify(path)}`,
+    );
+  }
+}
+
+async function seedAll(s: VerbStore, entries: readonly (readonly [string, string])[]) {
+  assert.ok(s.put, "a writable store has put");
+  for (const [pattern, name] of entries) {
+    assert.equal(typeof (await s.put(rec({ pattern, name, owner: "alice" }), null)), "string");
+  }
+}
+
+// Mulberry32: a fixed seed makes a failing catalog reproducible.
+function rng(seed: number) {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const CATALOG: readonly (readonly [string, string])[] = [
+  ["", "v"],
+  ["a", "v"],
+  ["a", "w"],
+  ["a/b", "v"],
+  ["a/{id}", "v"],
+  ["a/b/c", "v"],
+  ["a/b/c", "w"],
+  // Sorts between "a/b" and "a/b/", so a range scan on the prefix reaches it without it matching.
+  ["a/b-x", "v"],
+  ["a/b/c/d", "v"],
+  ["{id}", "v"],
+  ["{id}/b", "v"],
+  ["a/{id}/c", "v"],
+  ["x/y/z/w", "v"],
+  // A literal branch that dead-ends for d/e/q while the wildcard branch matches.
+  ["d", "v"],
+  ["d/e/f", "v"],
+  ["d/{id}/q", "v"],
+  ["K", "v"],
+  ["k", "v"],
+  ["a%", "v"],
+  ["a_", "v"],
+  ["a'b", "v"],
+  ["p/q", "w"],
+];
+const PATHS = [
+  "",
+  "a",
+  "a/b",
+  "a/b/c",
+  "a/b/c/d",
+  "a/b/c/d/e/f",
+  "a/b-x",
+  "a/b/x",
+  "a/q",
+  "a/{id}",
+  "{id}",
+  "{id}/b",
+  "x",
+  "x/y",
+  "x/y/z/w",
+  "d/e/q",
+  "d/e/f",
+  "d/g/q",
+  "K",
+  "k",
+  "A",
+  "a%",
+  "a_",
+  "a'b",
+  "a%25",
+  "zz",
+  "p/q/r",
+];
+
 function rec(over: Partial<Omit<VerbRecord, "version">> = {}): Omit<VerbRecord, "version"> {
   return {
     pattern: "/animals/dogs",
@@ -135,6 +260,11 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       assert.equal(listed.length, 1, "the one verb comes back, so the loop checks something");
       for (const h of listed)
         assert.equal("artifactHashes" in h, false, "list must not carry the hashes");
+      // The hashes stay off the candidates headers too, named and unnamed.
+      for (const named of [["noise"], []] as const) {
+        const heads = await ask(s, "/animals/dogs", ...named);
+        assert.ok(heads.length > 0, "candidates answers the verb, so the loop checks something");
+      }
     });
 
     // A component's imports ride in the declarations (ADR 0015 section 3); a store that flattens or drops
@@ -395,5 +525,182 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
       ((await s.list()).items[0]?.declarations.tags as string[] | undefined)?.push("evil");
       assert.deepEqual((await s.get("/animals/dogs", "noise"))?.declarations.tags, ["a"]);
     });
+
+    // Candidates (#241): every header that can match a path, found without reading the rest of the registry.
+    t.it("candidates: an empty store answers an empty array, named and unnamed", async () => {
+      const s = await make();
+      assert.deepEqual(await ask(s, "a/b", "v"), []);
+      assert.deepEqual(await ask(s, "a/b"), []);
+      assert.deepEqual(await ask(s, ""), []);
+    });
+
+    t.it("candidates: a store with sync set answers with a value, not a promise", async () => {
+      const s = await make();
+      if (s.sync !== true) return;
+      assert.equal(typeof s.candidates, "function", "VerbStore.candidates is required");
+      await seedAll(s, [["a", "v"]]);
+      for (const got of [s.candidates("a/b", "v"), s.candidates("a/b")]) {
+        assert.equal(typeof (got as { then?: unknown }).then, "undefined", "not thenable");
+        assert.ok(Array.isArray(got));
+      }
+    });
+
+    t.it("candidates: the root pattern matches every path", async () => {
+      const s = await make();
+      await seedAll(s, [["", "v"]]);
+      for (const path of ["", "a", "a/b/c", "{id}", "a%"]) {
+        assertCovers(await ask(s, path, "v"), [["", "v"]], path, "v", "named");
+        assertCovers(await ask(s, path), [["", "v"]], path, undefined, "unnamed");
+      }
+    });
+
+    for (const depth of [1, 2, 3, 4]) {
+      t.it(
+        `candidates: an all-literal and an all-{id} pattern at depth ${depth} both match`,
+        async () => {
+          const s = await make();
+          const lit = Array.from({ length: depth }, (_, i) => `s${i}`).join("/");
+          const wild = Array.from({ length: depth }, () => "{id}").join("/");
+          const mixed = Array.from({ length: depth }, (_, i) =>
+            i === depth - 1 ? "{id}" : `s${i}`,
+          ).join("/");
+          // At depth 1 the mixed pattern is the wildcard one; a create at a taken route is refused.
+          const entries = [...new Set([lit, wild, mixed])].map((p) => [p, "v"] as const);
+          await seedAll(s, entries);
+          const path = `${lit}/tail`;
+          assertCovers(await ask(s, path, "v"), entries, path, "v", "named");
+          assertCovers(await ask(s, lit, "v"), entries, lit, "v", "at the pattern's own depth");
+        },
+      );
+    }
+
+    // One seeded store serves every path: each seed is a round trip on a networked store. A failure names the path and
+    // the form that failed.
+    t.it(
+      "candidates: every matching header is present for every path, named and unnamed",
+      async () => {
+        const s = await make();
+        await seedAll(s, CATALOG);
+        for (const path of PATHS) {
+          const at = (form: string, name: string | undefined) =>
+            within(`path ${JSON.stringify(path)}, ${form}`, async () =>
+              assertCovers(await ask(s, path, name), CATALOG, path, name, form),
+            );
+          await at("named v", "v");
+          await at("named w", "w");
+          await at("unnamed", undefined);
+        }
+      },
+    );
+
+    t.it("candidates: a deleted header is gone and the rest still answer", async () => {
+      const s = await make();
+      assert.ok(s.delete, "a writable store has delete");
+      await seedAll(s, [
+        ["a/b", "v"],
+        ["a", "v"],
+      ]);
+      const gone = (await ask(s, "a/b/c", "v")).find((h) => h.pattern === "a/b");
+      assert.ok(gone, "present before the delete");
+      assert.equal(await s.delete("a/b", "v", gone.version), true);
+      const after = (await ask(s, "a/b/c", "v")).map(route);
+      assert.ok(!after.includes("a/b:v"), "the deleted header is not returned");
+      assert.ok(after.includes("a:v"), "its neighbour is");
+      assert.ok(!(await ask(s, "a/b")).map(route).includes("a/b:v"), "unnamed too");
+    });
+
+    t.it("candidates: a replaced header answers once, with the new version and owner", async () => {
+      const s = await make();
+      const v1 = (await s.put?.(
+        rec({ pattern: "a/b", name: "v", owner: "alice" }),
+        null,
+      )) as string;
+      const v2 = (await s.put?.(rec({ pattern: "a/b", name: "v", owner: "alice" }), v1)) as string;
+      assert.notEqual(v1, v2);
+      for (const name of ["v", undefined]) {
+        const hit = (await ask(s, "a/b/c", name)).filter((h) => route(h) === "a/b:v");
+        assert.equal(hit.length, 1, `once (${name ?? "unnamed"})`);
+        assert.equal(hit[0]?.version, v2);
+        assert.equal(hit[0]?.owner, "alice");
+      }
+      assert.ok(await s.delete?.("a/b", "v", v2));
+      const v3 = (await s.put?.(rec({ pattern: "a/b", name: "v", owner: "bob" }), null)) as string;
+      const hit = (await ask(s, "a/b", "v")).filter((h) => route(h) === "a/b:v");
+      assert.deepEqual(
+        hit.map((h) => [h.version, h.owner]),
+        [[v3, "bob"]],
+        "a recreated header carries its own version and owner",
+      );
+    });
+
+    t.it("candidates: headers carry the declarations and policy a list carries", async () => {
+      const s = await make();
+      const policy = { read: ["public"] };
+      await s.put?.(
+        rec({ pattern: "a", name: "v", declarations: { kind: "function" }, policy }),
+        null,
+      );
+      const hit = (await ask(s, "a/b", "v")).find((h) => route(h) === "a:v");
+      const listed = (await flat(s)).find((h) => route(h) === "a:v");
+      assert.ok(hit && listed);
+      assert.deepEqual(hit, listed);
+    });
+
+    t.it("candidates: returned headers are copies, and so is the array", async () => {
+      const s = await make();
+      await s.put?.(
+        rec({ pattern: "a", name: "v", declarations: { kind: "function", tags: ["a"] } }),
+        null,
+      );
+      const first = await ask(s, "a/b", "v");
+      const h = first.find((x) => route(x) === "a:v");
+      assert.ok(h);
+      (h.declarations.tags as string[]).push("evil");
+      h.declarations.kind = "action";
+      h.owner = "mallory";
+      first.length = 0;
+      const again = (await ask(s, "a/b", "v")).find((x) => route(x) === "a:v");
+      assert.deepEqual(again?.declarations, { kind: "function", tags: ["a"] });
+      assert.equal(again?.owner, "alice");
+      assert.deepEqual((await s.get("a", "v"))?.declarations.tags, ["a"]);
+    });
+
+    // The answer must hold every match that a full walk of the registry finds, whatever else it adds.
+    t.it(
+      "candidates: on a seeded random catalog the matches equal those of a full list walk",
+      async () => {
+        const next = rng(241);
+        const pick = <T>(xs: readonly T[]) => xs[Math.floor(next() * xs.length)] as T;
+        const alpha = ["a", "b", "c", "{id}", "a-b", "B"];
+        const names = ["v", "w", "x"];
+        const entries = new Map<string, readonly [string, string]>();
+        while (entries.size < 80) {
+          const depth = Math.floor(next() * 5);
+          const pattern = Array.from({ length: depth }, () => pick(alpha)).join("/");
+          const name = pick(names);
+          entries.set(`${pattern}:${name}`, [pattern, name]);
+        }
+        const s = await make();
+        await seedAll(s, [...entries.values()]);
+        const full = await flat(s);
+        assert.equal(full.length, 80);
+        const walkAlpha = [...alpha, "zz"];
+        for (let i = 0; i < 120; i++) {
+          const depth = Math.floor(next() * 7);
+          const path = Array.from({ length: depth }, () => pick(walkAlpha)).join("/");
+          for (const name of [undefined, "v", "w"]) {
+            const want = full
+              .filter((h) => matches(h.pattern, path) && (name === undefined || h.name === name))
+              .map(route)
+              .sort();
+            const got = (await ask(s, path, name))
+              .filter((h) => matches(h.pattern, path) && (name === undefined || h.name === name))
+              .map(route)
+              .sort();
+            assert.deepEqual(got, want, `path ${JSON.stringify(path)} name ${name ?? "(none)"}`);
+          }
+        }
+      },
+    );
   });
 }

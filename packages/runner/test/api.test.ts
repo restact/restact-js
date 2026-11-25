@@ -17,9 +17,29 @@ import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../src/frame.ts";
 // @ts-expect-error not exported from the root
 export type NotExported = import("../src/index.ts").RunnerComponent;
 
+import type { WasmVerbs } from "../src/index.ts";
+import type { Pool } from "../src/node/pool.ts";
 import { bytes, fail, forge, makeRunner, ok, refuse, text, verb } from "./invoke-helpers.ts";
 
 const D = 30_000;
+
+// Compile-time only (pnpm typecheck): a compile takes {recompile}. The directive sits on the property line, so
+// only the excess `deadlineMs` key can satisfy it.
+export function compileTakesOnlyRecompile(v: WasmVerbs, p: Pool["wasmVerbs"]): void {
+  const component = new Uint8Array();
+  void v.compile(component, { recompile: true });
+  void p.compile(component, { recompile: true });
+  void v.compile(component, {
+    recompile: true,
+    // @ts-expect-error compile has no deadlineMs
+    deadlineMs: 1 as never,
+  });
+  void p.compile(component, {
+    recompile: true,
+    // @ts-expect-error compile has no deadlineMs
+    deadlineMs: 1 as never,
+  });
+}
 
 test("root exports createRunner and not the raw loadRunner", async () => {
   const ns = (await import("../src/index.ts")) as Record<string, unknown>;

@@ -5,6 +5,9 @@ Status: Accepted, 2026-11-10. "Uploaded components" follows [0015](0015-wasm-ver
 Amended by ADR 0018 section 5 (2026-11-20): `PUT` is a member-wise merge, not a full replace; the core-owned
 `/@shared/` keys (section 8) are an exception to the store's path rule.
 
+Amended by ADR 0021 (2026-11-24): route lookup is `VerbStore.candidates(path, name?)`, not `list(name)`; see the notes under "The
+verb registry" and "Alternatives considered".
+
 Amended 2026-11-24 (Nathan), for #242: a record keeps one artifact hash per runner pin in `artifactHashes`, in place of
 `artifactSha256` and `runnerPin`.
 
@@ -29,7 +32,7 @@ await a promise.
 
 ## Decision
 
-Three interfaces. `ObjectStore` holds object data and can be mounted: the composite store of #6 is another
+Three interfaces. `ObjectStore` holds object data and can be mounted: the composite store of #266 is another
 `ObjectStore` that routes paths to the stores mounted in it. `VerbStore` is REST:ACT's own registry and is
 never mounted. `ArtifactStore` caches precompiled wasm artifacts. A sketch, illustrative and not the
 implementation:
@@ -59,6 +62,8 @@ interface VerbStore {
   readonly atomicConditional: boolean; // as on ObjectStore
   // headers: pattern, name, declarations, owner, policy, version
   list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>;
+  // Amended by ADR 0021 (2026-11-24): required; every header that can match `path`, extras allowed, no paging.
+  candidates(path: string, name?: string): MaybePromise<VerbHeader[]>;
   get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
   put?(
     rec: Omit<VerbRecord, "version">,
@@ -164,7 +169,7 @@ Timing:
 
 The verb registry:
 
-- `VerbStore` holds every verb definition. The core resolves a route over `list` (§resolution) and filters
+- `VerbStore` holds every verb definition. The core resolves a route over `list` (§resolution; amended by ADR 0021, 2026-11-24: over `candidates`) and filters
   discovery per caller (§discovery "Per-caller listing"). It is never mounted: resolution compares every
   definition on the ancestor chain, which mounts would split, and the replacement rule (§deployment
   "Replacement", §security "Verb seizure") needs one place where a registration is authorized.
@@ -177,6 +182,9 @@ The verb registry:
   (§resolution: resolution must not depend on the order definitions were stored). A database store
   serves `list(name)` from an index on the verb name, so resolution reads only the headers of one name.
   Discovery reads every header because the per-caller filter needs each header's policy (Nathan, 2026-11-17).
+  Amended by ADR 0021 (2026-11-24): a database store no longer serves resolution from `list(name)`, which still read
+  every header that shares the name. Resolution and `shape` call `candidates`, which returns the headers that can
+  match the path. `list` is read in full by discovery and the deploy `calls` check only.
 - A registration is a write to the definition at one path pattern and verb name, through `POST /v1/modules`,
   `PUT …:verb/code`, `PUT …:verb/policy` or `DELETE …:verb/code`, and it runs the same five steps as an
   object write:
@@ -304,6 +312,10 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   and resolution needs every definition on the ancestor chain in one place.
 - A `resolve(path, name)` method on `VerbStore` in place of `list(name)`: `list(name)` on an index is already one
   query, so a second method would add a code path to every store without saving a read (Nathan, 2026-11-17).
+  Superseded in part by ADR 0021 (2026-11-24): `list(name)` reads every header of the name, so the reads grew with the
+  catalog (21 for 10,000 definitions that share a name). The method that was added is `candidates`, which returns
+  every possible match and leaves the choice of winner to the core. A `resolve` that returns one winner stays
+  rejected, because it moves precedence into every store.
 - Async-only stores: no in-process composition on any store until JSPI.
 - Sync-only stores: rules out KV, D1 and SQL databases even on the HTTP path, where awaiting costs nothing.
 - An unkeyed hash of the members, owner and policy: a reader could confirm a guessed owner or policy offline by
@@ -352,7 +364,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - A store without compare-and-swap, such as Workers KV, is read-only to the core. D1, Durable Object storage
   and SQL databases have one (a conditional `UPDATE` on the version). The README states both.
 - A Workers deployment on KV or D1 gets no composition until JSPI (#15). The README states the cost.
-- A composite store (#6) can declare no more consistency than its weakest mount provides, and atomic
+- A composite store (#266) can declare no more consistency than its weakest mount provides, and atomic
   conditional writes only when every mount it writes through has them.
 - A wasm verb costs its component in the VerbStore and its artifact in the ArtifactStore. The runner hashes the
   artifact on every run frame, outside the verb's fuel (ADR 0015).
@@ -368,4 +380,4 @@ Revisit when:
   store (ADR 0010).
 - The core serves the Objects draft's listing or query: the store interface gains a `query` method with a caller,
   and the listing reads `children` as `shape` does.
-- #6 builds the composite store.
+- #266 builds the composite store.

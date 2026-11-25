@@ -611,6 +611,7 @@ describe("a read-only VerbStore (ADR 0005)", () => {
   const readOnly = (v: import("../src/index.ts").VerbStore) => ({
     atomicConditional: true,
     list: v.list.bind(v),
+    candidates: (...a: Parameters<typeof v.candidates>) => v.candidates(...a),
     get: v.get.bind(v),
   });
 

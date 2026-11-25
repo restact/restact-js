@@ -1,13 +1,29 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { type App, packAll, SmokeError, type Stage, smoke, type Tarballs } from "./smoke-pack.mts";
+import {
+  type App,
+  cooldown,
+  packAll,
+  SmokeError,
+  type Stage,
+  smoke,
+  type Tarballs,
+} from "./smoke-pack.mts";
 
 // Fresh-project smoke: the packed tarballs, installed outside the workspace, must serve a verb over HTTP.
 // Each negative test breaks one thing in a copy of a tarball and pins the stage that has to catch it.
@@ -42,7 +58,21 @@ const portOpen = (port: number) =>
     s.once("error", () => ok(false));
   });
 
-before(() => {
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+// Resolves false when the child outlives `ms`.
+const endsWithin = async (exited: Promise<void>, ms: number) => {
+  let late: ReturnType<typeof setTimeout> | undefined;
+  const r = await Promise.race([
+    exited.then(() => true),
+    new Promise<boolean>((ok) => {
+      late = setTimeout(() => ok(false), ms);
+    }),
+  ]);
+  clearTimeout(late);
+  return r;
+};
+
+before(async () => {
   // Not restact-smoke-*: that prefix is the smoke's own, and the leak check below watches it.
   scratch = mkdtempSync(join(tmpdir(), "restact-smoketest-"));
   // The smoke's temp projects (here and in the signal test's child) land under scratch, so the leak checks
@@ -53,7 +83,7 @@ before(() => {
   process.on("exit", clean);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     process.on(sig, () => process.exit(1));
-  tarballs = packAll(join(scratch, "packed"));
+  tarballs = await packAll(join(scratch, "packed"));
 }, slow);
 
 after(clean);
@@ -120,24 +150,23 @@ test("a missing runner wasm fails", slow, async () => {
   await rejectsAt(smoke("hono", bad), "import");
 });
 
-// The pair loads lazily, for wasm verbs only, so no verb call would notice it gone.
-test("a missing wasm pair fails", slow, async () => {
-  const bad = rewrite("@restact/runner", (p) => {
-    let gone = 0;
-    for (const half of ["wasm_compiler", "wasm_runner"]) {
+// The pair loads lazily, for wasm verbs only, so no verb call would notice it gone. One half per run, so a
+// check that covers only one of the two maps is caught.
+for (const half of ["wasm_compiler", "wasm_runner"]) {
+  test(`a missing ${half} module fails`, slow, async () => {
+    const bad = rewrite("@restact/runner", (p) => {
       const dir = join(p, "gen", half);
-      for (const f of readdirSync(dir).filter((f) => f.endsWith(".wasm"))) {
-        rmSync(join(dir, f));
-        gone++;
-      }
-    }
-    assert.ok(
-      gone > 0,
-      "fixture: the runner tarball has gen/wasm_compiler and gen/wasm_runner .wasm",
+      const gone = readdirSync(dir).filter((f) => f.endsWith(".wasm"));
+      assert.ok(gone.length > 0, `fixture: the runner tarball has gen/${half} .wasm`);
+      for (const f of gone) rmSync(join(dir, f));
+    });
+    await rejectsAt(
+      smoke("hono", bad),
+      "import",
+      new RegExp(`gen/${half}/${half}\\.core\\d*\\.wasm is missing`),
     );
   });
-  await rejectsAt(smoke("hono", bad), "import");
-});
+}
 
 test("a missing dist file fails", slow, async () => {
   const bad = rewrite("@restact/core", (p) => rmSync(join(p, "dist/bearer.js")));
@@ -231,8 +260,7 @@ await smoke("hono", new Map(JSON.parse(readFileSync(${JSON.stringify(pairs)}, "u
   const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   for (const s of [child.stdout, child.stderr]) s.on("data", (d) => (out += d));
-  const gone = new Promise<boolean>((ok) => child.once("exit", () => ok(true)));
-  const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+  const gone = new Promise<void>((ok) => child.once("exit", () => ok()));
   try {
     const until = Date.now() + 60_000;
     while (!(await portOpen(8787))) {
@@ -241,15 +269,7 @@ await smoke("hono", new Map(JSON.parse(readFileSync(${JSON.stringify(pairs)}, "u
       await sleep(200);
     }
     child.kill("SIGINT");
-    let late: ReturnType<typeof setTimeout> | undefined;
-    const exited = await Promise.race([
-      gone,
-      new Promise<boolean>((ok) => {
-        late = setTimeout(() => ok(false), 5_000);
-      }),
-    ]);
-    clearTimeout(late);
-    assert.ok(exited, "the smoke process outlived SIGINT by 5 s");
+    assert.ok(await endsWithin(gone, 5_000), "the smoke process outlived SIGINT by 5 s");
     assert.equal(child.exitCode, 1, `exit code after SIGINT\n${out}`);
     // The server group is killed synchronously in the exit handler; allow the OS a moment to free the port.
     for (let i = 0; i < 20 && !(await portFree(8787)); i++) await sleep(100);
@@ -268,5 +288,259 @@ await smoke("hono", new Map(JSON.parse(readFileSync(${JSON.stringify(pairs)}, "u
       } catch {} // ESRCH: already gone
     }
     await sleep(500);
+  }
+});
+
+// The root pnpm-workspace.yaml's cooldown is copied into the consumer project by hand, without a YAML parser.
+const entries = (text: string) =>
+  cooldown(text)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith("- "));
+
+function installError(fn: () => unknown) {
+  assert.throws(fn, (e) => {
+    assert.ok(e instanceof SmokeError, `expected SmokeError, got ${String(e)}`);
+    assert.equal(e.stage, "install");
+    return true;
+  });
+}
+
+test("cooldown copies a minimumReleaseAge that has a number, with or without a comment", () => {
+  assert.match(cooldown("minimumReleaseAge: 4320\n"), /^minimumReleaseAge: 4320$/m);
+  assert.match(cooldown("minimumReleaseAge: 4320 # three days\n"), /^minimumReleaseAge: 4320/m);
+  // A checkout with CRLF line ends must not be rejected.
+  assert.match(cooldown("minimumReleaseAge: 4320\r\n"), /^minimumReleaseAge: 4320/m);
+  assert.match(cooldown("minimumReleaseAge: 4320 # d\r\n"), /^minimumReleaseAge: 4320/m);
+});
+
+// A key with no value copies as null, which pnpm 12.15.0 treats as unset, so its own shorter default window
+// applies; an absent key has the same result. The copy does not parse YAML, so any other form than a plain
+// integer on the key's line is rejected too.
+const noCooldown: [string, string][] = [
+  ["nothing after it", "minimumReleaseAge:\n"],
+  ["a blank line, then an indented value", "minimumReleaseAge:\n\n  4320\n"],
+  ["a comment, then an indented value", "minimumReleaseAge:\n# days\n  4320\n"],
+  ["only a comment on its line", "minimumReleaseAge: # days\n"],
+  ["a non-number", "minimumReleaseAge: soon\n"],
+  ["a comment glued to the number", "minimumReleaseAge: 4320#x\n"],
+  ["letters after the number", "minimumReleaseAge: 4320abc\n"],
+  ["no space after the colon", "minimumReleaseAge:4320\n"],
+  ["no such key", "packages:\n  - a\n"],
+];
+for (const [name, text] of noCooldown) {
+  test(`cooldown rejects a minimumReleaseAge with ${name}`, () => {
+    installError(() => cooldown(text));
+  });
+}
+
+test("cooldown keeps every exclude entry across a blank line or a column-0 comment", () => {
+  for (const bullet of ["  - ", "- "]) {
+    const text = [
+      "minimumReleaseAge: 4320",
+      "minimumReleaseAgeExclude:",
+      "",
+      `${bullet}first`,
+      "",
+      "# a note at column 0",
+      `${bullet}second`,
+      "# another note",
+      "",
+      `${bullet}third`,
+      "",
+    ].join("\n");
+    assert.deepEqual(entries(text), ["- first", "- second", "- third"], `bullet "${bullet}"`);
+  }
+});
+
+test("cooldown does not copy the next key or its entries", () => {
+  for (const bullet of ["  - ", "- "]) {
+    const text = [
+      "minimumReleaseAge: 4320",
+      "minimumReleaseAgeExclude:",
+      `${bullet}kept`,
+      "",
+      "# workerd's script is not needed",
+      "allowBuilds:",
+      "  workerd: false",
+      `${bullet}stray`,
+      "",
+    ].join("\n");
+    const out = cooldown(text);
+    assert.deepEqual(entries(text), ["- kept"], `bullet "${bullet}"`);
+    assert.ok(!out.includes("allowBuilds"), out);
+    assert.ok(!out.includes("workerd"), out);
+  }
+});
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// A fake pnpm running `script` (PIDFILE stands for the pid file). HANG starts a descendant, records both pids and
+// waits on it for five minutes, so killing only pnpm's own pid leaves the descendant alive.
+function fakePnpm(dir: string, script: string): { bin: string; pidFile: string } {
+  const bin = join(dir, "bin");
+  const pidFile = join(dir, "pnpm.pid");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, "pnpm"),
+    `#!/bin/sh\n${script.replaceAll("PIDFILE", JSON.stringify(pidFile))}\n`,
+    { mode: 0o755 },
+  );
+  return { bin, pidFile };
+}
+
+const HANG = 'sleep 300 &\necho "$$ $!" > PIDFILE\nwait';
+
+// Resolves the recorded pids: pnpm's own, then its descendant's.
+async function fakePids(pidFile: string, child: ReturnType<typeof spawn>, out: () => string) {
+  const until = Date.now() + 20_000;
+  // The trailing newline marks a complete write.
+  while (!(existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n"))) {
+    assert.ok(Date.now() < until, `the fake pnpm never ran\n${out()}`);
+    assert.ok(child.exitCode === null && child.signalCode === null, `child ended early\n${out()}`);
+    await sleep(50);
+  }
+  return readFileSync(pidFile, "utf8").trim().split(" ").map(Number);
+}
+
+// Resolves the pids still alive after a grace period.
+async function stillAlive(pids: number[]) {
+  for (let i = 0; i < 30 && pids.some(alive); i++) await sleep(100);
+  return pids.filter(alive);
+}
+
+// Kills exactly the recorded pids, for a red run that left them.
+function reap(pids: number[]) {
+  for (const p of pids) {
+    try {
+      process.kill(p, "SIGKILL");
+    } catch {} // ESRCH: already gone
+  }
+}
+
+function packChild(dir: string, header: string, body: string) {
+  const script = join(dir, "pack-child.mts");
+  const mod = pathToFileURL(join(import.meta.dirname, "smoke-pack.mts")).href;
+  writeFileSync(
+    script,
+    `${header}
+import { packAll } from ${JSON.stringify(mod)};
+${body.replace("DEST", JSON.stringify(join(dir, "packed")))}
+`,
+  );
+  const { bin, pidFile } = fakePnpm(dir, HANG);
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  const child = spawn(process.execPath, [script], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  for (const s of [child.stdout, child.stderr]) s.on("data", (d) => (out += d));
+  const exited = new Promise<void>((ok) => child.once("exit", () => ok()));
+  return { child, pidFile, exited, out: () => out };
+}
+
+// Ctrl-C during pnpm pack must stop the pack at once and kill pnpm and its descendants, not wait for them.
+test("a signal during pnpm pack ends the process at once and kills pnpm", slow, async () => {
+  const dir = mkdtempSync(join(scratch, "pack-sig-"));
+  const { child, pidFile, exited, out } = packChild(
+    dir,
+    "",
+    `try { await packAll(DEST); } catch (e) { console.log("PACKERR=" + e.message); }`,
+  );
+  let pids: number[] = [];
+  try {
+    pids = await fakePids(pidFile, child, out);
+    // To the child only, not its group: the pnpm must die because the smoke kills it.
+    child.kill("SIGINT");
+    assert.ok(await endsWithin(exited, 5_000), `the process outlived SIGINT by 5 s\n${out()}`);
+    assert.equal(
+      child.exitCode,
+      1,
+      `exit code after SIGINT (signal ${child.signalCode})\n${out()}`,
+    );
+    assert.deepEqual(
+      await stillAlive(pids),
+      [],
+      "pnpm pack or its descendant outlived the smoke process",
+    );
+  } finally {
+    child.kill("SIGKILL");
+    reap(pids);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A reader that closes its end of a pipe (a --test parent that exits on the group signal) makes the next write raise
+// EPIPE. Under node --test the reporter's own write to a closed stdout ends the process with code 7 before any exit
+// handler runs, so the child keeps the NODE_TEST_CONTEXT that node --test sets. The stderr case exists because an
+// unhandled EPIPE there otherwise leaves the process running with its children alive.
+for (const stream of ["stdout", "stderr"] as const) {
+  test(`a closed ${stream} under node:test still runs the exit handlers`, slow, async () => {
+    const dir = mkdtempSync(join(scratch, "pack-pipe-"));
+    const { child, pidFile, exited, out } = packChild(
+      dir,
+      'import { test } from "node:test";',
+      // stdout: the reporter writes on each subtest, and that write is what exits 7; a write from the test body
+      // is only recorded as a failure. stderr: ticks make the write certain, without racing a signal.
+      stream === "stdout"
+        ? `test("holds a pack open", async (t) => {
+  const pack = packAll(DEST);
+  pack.catch(() => {});
+  for (let i = 0; i < 200; i++) await t.test("s" + i, () => new Promise((r) => setTimeout(r, 50)));
+  await pack;
+});`
+        : `test("holds a pack open", async () => {
+  const ticks = setInterval(() => process.stderr.write("tick\\n"), 50);
+  try { await packAll(DEST); } finally { clearInterval(ticks); }
+});`,
+    );
+    let pids: number[] = [];
+    try {
+      pids = await fakePids(pidFile, child, out);
+      child[stream].destroy();
+      assert.ok(
+        await endsWithin(exited, 5_000),
+        `the process outlived a closed ${stream} by 5 s\n${out()}`,
+      );
+      assert.equal(
+        child.exitCode,
+        1,
+        `exit code after the close (signal ${child.signalCode})\n${out()}`,
+      );
+      assert.deepEqual(
+        await stillAlive(pids),
+        [],
+        `pnpm pack or its descendant outlived the process after its ${stream} closed`,
+      );
+    } finally {
+      child.kill("SIGKILL");
+      reap(pids);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a failing pnpm pack names the package, the exit code and pnpm's output", slow, async () => {
+  const dir = mkdtempSync(join(scratch, "pack-fail-"));
+  const { bin } = fakePnpm(dir, 'echo "PACK-FAIL-MARKER"\nexit 3');
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    await assert.rejects(packAll(join(dir, "packed")), (e) => {
+      assert.ok(e instanceof SmokeError, `expected SmokeError, got ${String(e)}`);
+      assert.equal(e.stage, "pack");
+      assert.match(e.message, /^@restact\/\S+: /, "starts with the package name");
+      assert.match(e.message, /exited 3/);
+      assert.match(e.message, /PACK-FAIL-MARKER/);
+      return true;
+    });
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
   }
 });

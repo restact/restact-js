@@ -135,11 +135,12 @@ export function composeStub(flags: Flags = BOTH) {
   return Object.assign(s, { promised, caught, seen }, flags);
 }
 
-// A VerbStore wrapper that can be armed after the deploys: `list`/`get` throw once that many calls have passed, and
-// each calls `onRead` and waits `delay` ms first.
+// A VerbStore wrapper that can be armed after the deploys: `candidates`/`get` (an invocation's reads) and `list` (a
+// deploy's) throw once that many calls have passed, and each calls `onRead` and waits `delay` ms first.
 export function flakyVerbs() {
   const f = {
     list: Number.POSITIVE_INFINITY,
+    candidates: Number.POSITIVE_INFINITY,
     get: Number.POSITIVE_INFINITY,
     delay: 0,
     onRead: () => {},
@@ -154,6 +155,11 @@ export function flakyVerbs() {
       await wait();
       if (f.list-- <= 0) throw new Error("store down");
       return v.list(...a);
+    },
+    async candidates(...a) {
+      await wait();
+      if (f.candidates-- <= 0) throw new Error("store down");
+      return v.candidates(...a);
     },
     async get(...a) {
       await wait();

@@ -39,7 +39,7 @@ const { objects, verbs, artifacts } = memoryStore();
 
 const core = createCore({
   basePath: "/restact",
-  runner, // from @restact/runner; createCore throws unless it has an invoke function
+  runner, // createPool() from @restact/runner/node; createCore throws unless it has an invoke function
   objects,
   verbs,
   artifacts,
@@ -62,6 +62,31 @@ console.log(res.status); // 200, as the anonymous principal
 
 The second argument of `core.fetch` is the adapter's host value (Hono's context, Express's `req`). The core passes it
 to the principal provider and reads nothing from it.
+
+## Trusted verbs
+
+A runner that does not report `preempts: true` cannot end a verb that is inside a native builtin call when the deadline
+passes, so `createCore` throws a `TypeError` for it unless the host vouches for the code:
+
+```ts
+createCore({
+  // ...
+  runner: createRunner(), // in process: preempts is false
+  trustedVerbs: true, // every verb this store can return is the operator's own code
+});
+```
+
+Trusting the code does not bound a caller's input. In process, a native builtin call sized by the input runs past the
+deadline and blocks every other request: `text.includes(q)` over a 1,010,019-byte input with a 300 ms deadline took
+29 to 75 s in process and about 300 ms on the pool (measured on one laptop, idle and under load).
+
+The Node pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
+control. The rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
+another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
+`trustedVerbs: true` also says that everyone policy lets deploy is trusted. `trustedVerbs` must be a boolean when
+present (any other value is a `TypeError`), and it is accepted and ignored with a preempting runner. It changes nothing
+else: composition and discovery read `preempts`, not this option. An accepted opt-in logs nothing. The option does not
+isolate tenants or authorize deployment. See [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 
 ## Problem Details
 
@@ -220,10 +245,6 @@ one store must share the key, and each store should have its own. Without the op
 `createCore` logs a warning once. The core then draws a random key on its first tag, so tags change on restart: an old
 `If-Match` gets `412` and an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its own instance,
 so the random default gives each isolate its own tags; set `etagKey` there.
-
-`createCore` also logs one warning when it serves the verb store writable and the runner does not report
-`preempts: true`: an uploaded verb could then run past the deadline inside a native builtin call. Run untrusted verbs
-on the Node pool (`createPool`), or make the verb store read-only.
 
 ### Size and path limits
 
@@ -481,6 +502,39 @@ are `sync`; `shape` and `shapeAt` are supplied exactly then. Where they are, eac
 `rest-act:plugin/object` unless it was deployed with `object=deny`. See [ADR
 0013](../../docs/decisions/0013-object-imports.md) and [ADR 0014](../../docs/decisions/0014-object-shape.md).
 
+### Partial commits and retries
+
+A verb's writes do not commit as one unit, and a retry runs the verb again against whatever the first attempt left.
+What is written, and when, is in [The object import](#the-object-import). In short:
+
+- Outside an HTTP verb, a `setAt` or `removeAt` of another path and every `setAtIf` commit at the call. A later trap or
+  refusal does not undo them.
+- The rest wait in buffers and commit only when the verb returns successfully (below `400`, for an HTTP verb); a trap
+  discards them. The [`shared`](#declared-data-properties) records come first, one record per declaring pattern in the
+  order the verb first wrote them, each at the version the frame first saw. Then comes the bound object, and in an HTTP
+  verb the other held paths after it. A lost race on the bound object is decided again and is `409` only on the third
+  loss.
+- The commit stops at the first refusal: a record another request moved (`409` `conflict`), a policy that changed
+  against the caller, a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
+  later ones are not attempted, and the caller gets the refusal's status with the verb's own body dropped.
+
+That makes a read-modify-write unsafe to replay. Say a verb adds one to an `adoptions` counter declared `shared` on the
+root pattern and then sets a `shared` name declared on `shelters/{id}`. The two live in different records. If the
+second record loses a race, the counter record is already written, the caller sees `409`, and a retry that succeeds
+counts the adoption twice. A
+verb that appends to a list or keeps a running total has the same problem, and so does one that reads `n` and calls
+`setAtIf` with `n + 1` and an `expected` of `n`: the replay reads the new `n` and increments again.
+
+The core has no transactional write set and no idempotency key today, and how it will support safe retries is open
+([#243](https://github.com/stackumi/restact-js/issues/243)). A `shared` counter has no replay-safe form, since
+`setAtIf` is refused for a `shared` name. What a verb can do now:
+
+- Write an absolute value that the request determines, not one computed from the stored value. Setting `status` to
+  `"adopted"`, or `adopted-by` to the caller's subject, gives the same record on every replay.
+- Pass a `setAtIf` an `expected` that the request supplies. It compares committed state and, on a mismatch, is
+  `precondition-failed` and writes nothing, so a replay of the same request is refused once the first attempt's write
+  landed. It is `unsupported-consistency` in an HTTP verb.
+
 ### Composition
 
 `composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the Node pool of
@@ -554,7 +608,7 @@ header fields and a content type. The feature is off unless `createCore` gets `h
 ```ts
 createCore({
   // ...
-  runner, // createRunner() or createPool() from @restact/runner/node: both have httpFrames
+  runner, // createPool() from @restact/runner/node, or createRunner() with trustedVerbs: true; both have httpFrames
   httpVerbs: {
     requestHeaders: ["x-my-signature"], // added to the reference ceiling
     redirectOrigins: ["https://partner.example"], // https origins for the listed-origins grant; empty by default
@@ -853,8 +907,42 @@ reported as passed.
 everything in one page, as `memoryStore` does. `next` is set while more remain, and a page is never empty while it is.
 Every header present for the whole walk appears exactly once across the pages, in an order stable across pages. A
 cursor is opaque: it is passed back unchanged and only with the `verb` it came from. It names a position by key, never
-an offset, so a header deleted or created between page reads cannot make the walk skip or repeat another. A database
-store should serve `list(name)` from an index on the verb name.
+an offset, so a header deleted or created between page reads cannot make the walk skip or repeat another. The core
+reads `list` in full for discovery and for the deploy `calls` check, so a database store pages it by key.
+
+`VerbStore.candidates(path, name?)` is required. It is the route lookup: an invocation calls it once and then `get`, and
+`shape` and `shapeAt` call it once with no name. `path` is a concrete path with no leading slash (`""` is the root).
+The store returns every header whose pattern matches `path`, with `name` when one is given. A pattern matches when it is
+no deeper than `path` and each of its segments equals the path's segment byte for byte or is exactly `{id}`; the root
+pattern `""` matches every path. The answer is one array in any order, with no paging. Headers are copies without
+code: they omit `lang`, `code` and `artifactHashes`, and `verbStoreContract` checks that. Extra headers are allowed, so a
+small store may filter its own `list`; a missing match is a contract violation,
+because the core would run a less specific definition in its place. A `sync` store answers with a value, not a promise.
+The method takes no principal: the core chooses the winner (the deepest pattern, then the more literal one) before it
+evaluates authority. A throw, a rejection or an answer that is not an array is `503` for an invocation, and so is any
+entry that is not an object with a string `name` and a string `pattern`, whatever the entry's name. The core reads
+those fields once, so a class instance with getters is fine. For `shape` and `shapeAt` each of these ends in the
+lost-store answer. A path segment
+that is the text `{id}` matches a `{id}` pattern segment once, so return that header once.
+
+```ts
+import type { VerbHeader, VerbStore } from "@restact/core";
+
+// A small catalog kept in memory: `candidates` filters it with the contract's match rule.
+const headers: VerbHeader[] = [];
+const matches = (pattern: string, path: string) => {
+  const p = pattern === "" ? [] : pattern.split("/");
+  const s = path === "" ? [] : path.split("/");
+  return p.length <= s.length && p.every((seg, i) => seg === "{id}" || seg === s[i]);
+};
+const candidates: VerbStore["candidates"] = (path, name) =>
+  structuredClone(
+    headers.filter((h) => matches(h.pattern, path) && (name === undefined || h.name === name)),
+  );
+```
+
+A database store should answer from an index on the pattern, so the reads depend on the definitions that can match the
+path and not on how many share a name. See [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
 
 `getAccess` is optional. A store without it makes a non-reader's refusal read the whole object, so the refusal takes
 longer the larger the stored object. That timing signal is a known limit; a store that can read owner and policy

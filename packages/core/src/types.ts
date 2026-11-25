@@ -49,6 +49,13 @@ export interface VerbStore {
   // names a position by key, never an offset, so a header deleted or created between page reads cannot make the walk
   // skip or repeat another.
   list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>;
+  // The headers an invocation at `path` can match: `path` is concrete, in pattern form (no leading slash, "" is the root).
+  // Every stored header whose pattern matches (no deeper than `path`, each segment equal or exactly `{id}`, the root
+  // pattern matching every path) and has `name` when one is given must be present. Extra headers are allowed, so a
+  // small store may answer with everything from `list`; the core filters and picks. Any order, no paging, one array
+  // of copies without code. A path segment that is the text `{id}` matches a `{id}` pattern segment once. A sync store
+  // answers with a value. It takes no principal: choosing a definition is not an authority decision.
+  candidates(path: string, name?: string): MaybePromise<VerbHeader[]>;
   get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
   put?(rec: Omit<VerbRecord, "version">, ifVersion: string | null): MaybePromise<string | false>;
   delete?(pattern: string, verb: string, ifVersion: string): MaybePromise<boolean>;
@@ -99,7 +106,7 @@ export type WasmVerbDriver = {
   readonly maxMemoryBytes: number;
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean; deadlineMs?: number },
+    opts: { recompile: boolean },
   ): Promise<
     WasmOutcome<{
       artifactSha256: string;
@@ -127,6 +134,7 @@ export type WasmVerbDriver = {
 // The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
 export type VerbRunner = {
   // Composition is advertised only when both are true (ADR 0010 section 7); a runner without them gets none.
+  // `createCore` refuses a runner whose `preempts` is not true unless the host sets `trustedVerbs` (ADR 0019).
   readonly asyncImports?: boolean;
   readonly preempts?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
@@ -172,6 +180,9 @@ export type CoreOptions<H = unknown> = {
   runner: VerbRunner;
   objects: ObjectStore;
   verbs: VerbStore;
+  // The host asserts that every verb the VerbStore can return, and everyone policy lets deploy, is trusted, so a
+  // runner that cannot preempt is accepted (ADR 0019). Default false.
+  trustedVerbs?: boolean;
   artifacts?: ArtifactStore;
   principal: PrincipalProvider<H>;
   hosts?: readonly string[];

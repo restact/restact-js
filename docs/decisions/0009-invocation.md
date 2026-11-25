@@ -2,7 +2,7 @@
 
 Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings"). Amended
 2026-11-14 for repeated `requires` tokens (#47, section 6), and 2026-11-15 for `{id}` in verb-property writes
-(#45, section 1).
+(#45, section 1). Amended by ADR 0021 (2026-11-24): section 1 reads `candidates`, not `list(v)`.
 
 ## Context
 
@@ -34,6 +34,10 @@ trusted.
   error is `503` (`unavailable`). A `get` that misses after `list` listed the pattern means a delete raced the call, and
   is
   answered `404`.
+  Amended by ADR 0021 (2026-11-24): the core calls `verbs.candidates(pattern, v)` once, not `list(v)` page by page, then
+  picks the winner with the same rules and calls `get`. The store answers with every header that can match the path
+  and may add others. An answer that is not an array, a throw, or a malformed header is `503` (`unavailable`), because
+  a skipped header could be the definition that wins. The winner is still chosen before authority.
 - Resolution reads no object and ignores policy (l.763-764). A more specific definition the caller may not execute
   is refused `401` or `403` (section 3), never passed over for a less specific one the caller may execute
   (l.767-769). A route with no definition is `404` (`not-found`); the core does not advertise `verb-not-deployed`.

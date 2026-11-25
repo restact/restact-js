@@ -162,7 +162,8 @@ describe("invoking a component: the artifact (ADR 0015 section 4 steps 3 and 4)"
       const r = rigWith();
       await putWasmRaw(r, ROUTE, {}, { artifactHashes: value });
       const before = await stored(r);
-      const writes = () => r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
+      const writes = () =>
+        r.verbs.calls.filter((c) => !["get", "list", "candidates"].includes(c)).length;
       const writesBefore = writes();
       await assertProblem(await send(r), 500, "internal");
       assert.equal(r.wasm.compiles.length, 0);

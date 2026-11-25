@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
+import { composeRig } from "./compose.helpers.ts";
 import { isPrivate, varyHas } from "./dataPlane.helpers.ts";
 import {
   deploy,
@@ -12,6 +13,7 @@ import {
   rig,
   routeOf,
 } from "./deploy.helpers.ts";
+import { DISCOVERY, get, makeCore } from "./helpers.ts";
 
 type Doc = {
   service: Record<string, unknown>;
@@ -96,7 +98,12 @@ describe("discovery: the service object (draft Discovery)", () => {
       assert.ok(writable.includes(t), t);
     }
     const ro = rig({
-      verbs: (v) => ({ atomicConditional: true, list: v.list.bind(v), get: v.get.bind(v) }),
+      verbs: (v) => ({
+        atomicConditional: true,
+        list: v.list.bind(v),
+        candidates: (...a) => v.candidates(...a),
+        get: v.get.bind(v),
+      }),
     });
     const features = (await doc(ro)).service.features as string[];
     assert.ok(!features.includes("code-management"));
@@ -109,6 +116,29 @@ describe("discovery: the service object (draft Discovery)", () => {
     for (const t of ["composition", "policy-deny-rules", "verb-schemas", "verb-private-default"]) {
       assert.ok(!f.includes(t), t);
     }
+  });
+
+  // ADR 0019 rule 5: no discovery token reads trustedVerbs.
+  it("is the same document with trustedVerbs absent, false and true on a preempting runner", async () => {
+    const bodies: string[] = [];
+    for (const extra of [{}, { trustedVerbs: false }, { trustedVerbs: true }]) {
+      const core = makeCore(extra);
+      const res = await core.fetch(get(DISCOVERY), {}, DISCOVERY);
+      assert.equal(res.status, 200);
+      bodies.push(await res.text());
+    }
+    assert.ok(bodies[0] !== undefined && bodies[0].length > 2, "a document was read");
+    assert.equal(bodies[1], bodies[0]);
+    assert.equal(bodies[2], bodies[0]);
+  });
+
+  it("advertises composition only with preempts: trustedVerbs does not stand in for it (ADR 0010)", async () => {
+    const featuresOf = async (flags: { asyncImports: boolean; preempts: boolean }) =>
+      (await doc(composeRig({ flags }))).service.features as string[];
+    // The control: the same rig with a preempting runner does list it, so the absence below is not vacuous.
+    assert.ok((await featuresOf({ asyncImports: true, preempts: true })).includes("composition"));
+    // composeRig opts a non-preempting runner into trustedVerbs: true to construct.
+    assert.ok(!(await featuresOf({ asyncImports: true, preempts: false })).includes("composition"));
   });
 
   it("states no compute limit, as the core sets none per verb (draft l.1137)", async () => {

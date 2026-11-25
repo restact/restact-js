@@ -24,7 +24,7 @@ import {
   utf8,
   weak,
 } from "./objects.ts";
-import { bestHead, concreteRoute, routeKey } from "./path.ts";
+import { bestHead, checkedHeaders, concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
@@ -36,7 +36,6 @@ import type {
   VerbLogEntry,
   VerbRecord,
 } from "./types.ts";
-import { allHeaders } from "./verbList.ts";
 import { MAX_FUEL, MAX_MEMORY, MAX_WALL_MS, MIN_MEMORY, WASM } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
@@ -116,13 +115,14 @@ export async function resolve(
   pattern: string,
   name: string,
 ): Promise<VerbRecord | undefined | Response> {
-  let heads: VerbHeader[];
+  let best: VerbHeader | undefined;
   try {
-    heads = await allHeaders(ctx.verbs, name);
+    // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
+    // A malformed entry of any name throws in checkedHeaders and ends as 503.
+    best = bestHead(checkedHeaders(await ctx.verbs.candidates(pattern, name)), pattern, name);
   } catch {
     return unavailable();
   }
-  const best = bestHead(heads, pattern, name);
   if (!best) return undefined;
   try {
     // A miss here is a delete that raced the call.
@@ -484,8 +484,16 @@ export async function facetInvoke(
 export const verbTag = (r: { name: string; prop?: string }) =>
   r.prop === undefined ? `:${r.name}` : `:${r.name}/${r.prop}`;
 
+// The Responses that are an HTTP verb's own answer. ADR 0011 section 7: it is never Problem Details, so `tagged`
+// leaves it alone, whatever its status and body.
+const verbOwn = new WeakSet<Response>();
+
 export async function tagged(res: Response, tag: string): Promise<Response> {
-  if (res.ok || !res.headers.get("content-type")?.startsWith("application/problem+json"))
+  if (
+    verbOwn.has(res) ||
+    res.ok ||
+    !res.headers.get("content-type")?.startsWith("application/problem+json")
+  )
     return res;
   const body = (await res.json()) as object;
   return new Response(JSON.stringify({ ...body, restact_verb: tag }), res);
@@ -626,8 +634,11 @@ async function httpAnswer(
       h.has("content-disposition") ? `attachment${disp.slice(disp.search(/;|$/))}` : disp,
     );
   }
-  const send = (status: number, headers: Headers) =>
-    new Response(status === 204 ? null : new Uint8Array(body), { status, headers });
+  const send = (status: number, headers: Headers) => {
+    const res = new Response(status === 204 ? null : new Uint8Array(body), { status, headers });
+    verbOwn.add(res);
+    return res;
+  };
   if (!fn) {
     h.set("cache-control", "no-store");
     return send(o.status, h);

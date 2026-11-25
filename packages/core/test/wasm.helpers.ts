@@ -114,13 +114,10 @@ export function fakeWasm(
     maxComponentBytes: 64,
     maxMemoryBytes: 32 * MiB, // below the 512 MiB header ceiling, so a clamp to the driver's would show
     next,
-    compiles: [] as { component: Uint8Array; recompile: boolean; deadlineMs?: number }[],
-    compile(component: Uint8Array, opts: { recompile: boolean; deadlineMs?: number }) {
-      w.compiles.push({
-        component: new Uint8Array(component),
-        recompile: opts.recompile,
-        ...(opts.deadlineMs === undefined ? {} : { deadlineMs: opts.deadlineMs }),
-      });
+    compiles: [] as { component: Uint8Array; recompile: boolean }[],
+    compile(component: Uint8Array, opts: { recompile: boolean }) {
+      // Spreads the opts object it received, so a key the core adds at runtime shows in the record.
+      w.compiles.push({ component: new Uint8Array(component), ...opts });
       return Promise.resolve(w.next(component));
     },
     invokes: [] as { artifact: Uint8Array; input: Uint8Array; opts: RunCall }[],

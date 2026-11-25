@@ -1,0 +1,314 @@
+// verbs.candidates over SQLite (ADR 0021, #241): the headers that can match a path, in one statement, whatever
+// else the table holds. The oracle is `matches` in helpers.ts, written from the contract and not from the store.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { VerbHeader } from "@restact/core";
+import { sqliteDialect, sqlStore } from "../src/index.ts";
+import { sqliteStore } from "../src/sqlite.ts";
+import {
+  bulk,
+  CATALOG,
+  type Catalog,
+  candidatesOf,
+  driverFor,
+  expectedFor,
+  filler,
+  freshDb,
+  idsOf,
+  install,
+  PATHS,
+  recorder,
+  seed,
+} from "./helpers.ts";
+
+const NAMES = [undefined, "get", "put", "root", "none"];
+
+for (const kind of ["sync", "async"] as const) {
+  const make = (db = freshDb(), opts: { namespace?: string; prefix?: string } = {}) =>
+    sqlStore(driverFor(db, kind), sqliteDialect, opts).verbs;
+
+  describe(`verbs.candidates over a ${kind} driver`, () => {
+    it("returns exactly the matching headers, named and unnamed, for every path", async () => {
+      const verbs = make();
+      await seed(verbs, CATALOG);
+      const cand = candidatesOf(verbs);
+      for (const path of PATHS) {
+        for (const name of NAMES) {
+          assert.deepEqual(
+            idsOf(await cand(path, name)),
+            expectedFor(CATALOG, path, name),
+            `${JSON.stringify(path)} ${String(name)}`,
+          );
+        }
+      }
+    });
+
+    it("returns headers that carry no code and are copies", async () => {
+      const verbs = make();
+      await seed(verbs, [["a", "get"]]);
+      const cand = candidatesOf(verbs);
+      const [first] = await cand("a", "get");
+      assert.ok(first, "one header");
+      for (const k of ["pattern", "name", "declarations", "owner", "version"]) {
+        assert.ok(k in first, k);
+      }
+      assert.equal("code" in first, false, "no code");
+      (first as { owner: unknown }).owner = "mallory";
+      assert.equal(((await cand("a", "get"))[0] as VerbHeader).owner, "alice");
+    });
+
+    it("keeps two namespaces and two prefixes apart", async () => {
+      const db = freshDb();
+      install(db, "p2_");
+      const mine: Catalog = [
+        ["a/b", "get"],
+        ["a/{id}", "get"],
+        ["", "get"],
+      ];
+      const theirs: Catalog = [
+        ["a/b", "get"],
+        ["a/{id}", "other"],
+        ["a/b/c", "get"],
+      ];
+      const deep: Catalog = [["a/b/c/d", "get"]];
+      const a = make(db);
+      const b = make(db, { namespace: "other" });
+      const c = make(db, { prefix: "p2_" });
+      await seed(a, mine);
+      await seed(b, theirs);
+      await seed(c, deep);
+      for (const [store, cat] of [
+        [a, mine],
+        [b, theirs],
+        [c, deep],
+      ] as const) {
+        for (const name of [undefined, "get", "other"]) {
+          assert.deepEqual(
+            idsOf(await candidatesOf(store)("a/b/c/d", name)),
+            expectedFor(cat, "a/b/c/d", name),
+            String(name),
+          );
+        }
+      }
+    });
+
+    it("does not return siblings that sort between a prefix and the prefix and a slash", async () => {
+      const verbs = make();
+      const cat: Catalog = [
+        ["a/b-x", "n"],
+        ["a/b.x", "n"],
+        ["a/b0", "n"],
+        ["a/b\u0001", "n"],
+        ["a/b/c", "n"],
+        ["a/b/c/d", "n"],
+      ];
+      await seed(verbs, cat);
+      const cand = candidatesOf(verbs);
+      assert.deepEqual(idsOf(await cand("a/b/c", "n")), ["n@a/b/c"]);
+      assert.deepEqual(idsOf(await cand("a/b", "n")), []);
+      assert.deepEqual(idsOf(await cand("a/b/c/d", "n")), ["n@a/b/c", "n@a/b/c/d"]);
+    });
+
+    it("a literal branch that dead-ends does not hide the {id} branch", async () => {
+      const verbs = make();
+      await seed(verbs, [
+        ["a/lit/deep/x", "n"],
+        ["a/{id}", "n"],
+        ["{id}/lit/q", "n"],
+      ]);
+      const cand = candidatesOf(verbs);
+      assert.deepEqual(idsOf(await cand("a/lit", "n")), ["n@a/{id}"]);
+      assert.deepEqual(idsOf(await cand("a/lit/q", "n")), ["n@a/{id}", "n@{id}/lit/q"]);
+      assert.deepEqual(idsOf(await cand("a/lit/deep/x/y", "n")), ["n@a/lit/deep/x", "n@a/{id}"]);
+    });
+
+    it("a path segment that is the text {id} returns a {id} pattern once", async () => {
+      const verbs = make();
+      await seed(verbs, [
+        ["a/{id}", "n"],
+        ["a/{id}", "m"],
+        ["{id}", "n"],
+      ]);
+      const cand = candidatesOf(verbs);
+      const got = await cand("a/{id}", "n");
+      assert.equal(got.length, 2, JSON.stringify(got));
+      assert.deepEqual(idsOf(got), ["n@a/{id}", "n@{id}"]);
+      assert.equal((await cand("a/{id}")).length, 3);
+      assert.equal((await cand("{id}/{id}", "n")).length, 1);
+    });
+
+    for (const bad of ["b\u0000c", "b\ud800c", "\udc00", "b\ud800", "\u0000"]) {
+      it(`a path segment ${JSON.stringify(bad)} matches {id}, never a literal, and never reaches SQL`, async () => {
+        const db = freshDb();
+        const rec = recorder(db, kind);
+        const verbs = sqlStore(rec.driver, sqliteDialect).verbs;
+        await seed(verbs, [
+          ["a/{id}", "n"],
+          ["a/b", "n"],
+          ["a/{id}/z", "n"],
+          ["{id}", "m"],
+        ]);
+        const cand = candidatesOf(verbs);
+        rec.reads.length = 0;
+        const got = await cand(`a/${bad}`, "n");
+        assert.deepEqual(idsOf(got), ["n@a/{id}"]);
+        assert.deepEqual(idsOf(await cand(bad)), ["m@{id}"]);
+        assert.ok(rec.reads.length >= 2, "statements were recorded");
+        for (const r of rec.reads) {
+          for (const p of r.params) {
+            if (typeof p === "string") {
+              assert.doesNotMatch(p, /[\0\p{Surrogate}]/u, "no bad text is bound");
+              assert.doesNotMatch(
+                p,
+                /u0000|u[dD][89a-fA-F][0-9a-fA-F]{2}/,
+                "no escape of it either",
+              );
+            }
+          }
+        }
+      });
+    }
+
+    for (const bad of ["a\u0000b", "a\ud800b", "\udfffa"]) {
+      it(`a name ${JSON.stringify(bad)} throws as list(name) does, and sends nothing`, () => {
+        const rec = recorder(freshDb(), kind);
+        const verbs = sqlStore(rec.driver, sqliteDialect).verbs;
+        const cand = candidatesOf(verbs);
+        rec.reads.length = 0;
+        assert.throws(() => verbs.list(bad), TypeError);
+        assert.throws(() => cand("a/b", bad), TypeError);
+        assert.equal(rec.reads.length, 0);
+      });
+    }
+
+    it("a quote, a percent, an underscore, a comma or a backslash in a segment is only that character", async () => {
+      const verbs = make();
+      const segs = [
+        "it's",
+        '"q"',
+        "100%",
+        "a_b",
+        "a%b",
+        'x","y',
+        "\\",
+        "[1]",
+        "100x",
+        "aXb",
+        "a'; DROP TABLE t;--",
+      ];
+      const cat: Catalog = segs.map((s) => [`a/${s}`, "n"]);
+      cat.push(["a/{id}/z", "n"], ["a/%", "n"], ["a/_", "n"]);
+      await seed(verbs, cat);
+      const cand = candidatesOf(verbs);
+      for (const s of [...segs, "100", "a", "%", "_", "zz"]) {
+        assert.deepEqual(
+          idsOf(await cand(`a/${s}`, "n")),
+          expectedFor(cat, `a/${s}`, "n"),
+          JSON.stringify(s),
+        );
+      }
+      assert.deepEqual(idsOf(await cand("a/100%", "n")), ["n@a/100%"]);
+    });
+
+    it("a 512-segment path against a shallow catalog is answered correctly", async () => {
+      const verbs = make();
+      const cat: Catalog = [
+        ["", "n"],
+        ["a", "n"],
+        ["a/s0", "n"],
+        ["{id}/{id}", "n"],
+        ["{id}/{id}/{id}/{id}", "n"],
+        ["a/s0/s1/s2/s3/s4", "n"],
+      ];
+      await seed(verbs, cat);
+      const path = ["a", ...Array.from({ length: 511 }, (_, i) => `s${i}`)].join("/");
+      assert.equal(path.split("/").length, 512);
+      const t = performance.now();
+      const got = await candidatesOf(verbs)(path, "n");
+      const ms = performance.now() - t;
+      assert.deepEqual(idsOf(got), expectedFor(cat, path, "n"));
+      // A coarse guard; the bound that matters is the scaling test in candidatesBound.test.ts.
+      assert.ok(ms < 2000, `took ${ms.toFixed(0)} ms`);
+    });
+
+    it("a path deeper than every stored pattern still finds the shallow matches", async () => {
+      const verbs = make();
+      await seed(verbs, [["a/{id}", "n"]]);
+      const path = Array.from({ length: 300 }, (_, i) => `s${i}`).join("/");
+      assert.deepEqual(idsOf(await candidatesOf(verbs)(`a/${path}`, "n")), ["n@a/{id}"]);
+    });
+  });
+}
+
+describe("verbs.candidates and the sync flag", () => {
+  it("a sync driver answers with an array, not a promise", () => {
+    const { verbs } = sqliteStore(freshDb());
+    const r = candidatesOf(verbs)("a/b", "n");
+    assert.ok(Array.isArray(r), "a value");
+    assert.equal(typeof (r as { then?: unknown }).then, "undefined", "not thenable");
+  });
+
+  it("an async driver answers with a promise", async () => {
+    const verbs = sqlStore(driverFor(freshDb(), "async"), sqliteDialect).verbs;
+    const r = candidatesOf(verbs)("a/b", "n");
+    assert.equal(typeof (r as { then?: unknown }).then, "function");
+    assert.deepEqual(await r, []);
+  });
+});
+
+// One statement per call, whatever the table holds and however small a page is.
+describe("verbs.candidates sends one statement per call", () => {
+  const wanted: Catalog = [
+    ["", "pick"],
+    ["a", "pick"],
+    ["a/b/c", "pick"],
+    ["a/{id}/c", "pick"],
+  ];
+  for (const kind of ["sync", "async"] as const) {
+    for (const size of [1, 10_000]) {
+      for (const pageSize of [1, undefined]) {
+        it(`${kind} driver, ${size} same-name definitions, pageSize ${String(pageSize)}`, async () => {
+          const db = freshDb();
+          const cat: Catalog =
+            size === 1 ? [["a/b/c", "pick"]] : [...wanted, ...filler(size - 4, "pick")];
+          bulk(db, cat);
+          // The driver sees the row count each statement returns.
+          const inner = driverFor(db, kind);
+          const reads: string[] = [];
+          const rows: number[] = [];
+          const driver = {
+            ...inner,
+            all: (sql: string, params: readonly unknown[]) => {
+              reads.push(sql);
+              const r = inner.all(sql, params);
+              if (Array.isArray(r)) {
+                rows.push(r.length);
+                return r;
+              }
+              return r.then((x) => {
+                rows.push(x.length);
+                return x;
+              });
+            },
+          };
+          const opts = pageSize === undefined ? {} : { pageSize };
+          const cand = candidatesOf(sqlStore(driver, sqliteDialect, opts).verbs);
+          await cand("a/b/c", "pick"); // the first call on an async driver also runs the memoised schema check
+          for (const name of ["pick", undefined]) {
+            reads.length = 0;
+            rows.length = 0;
+            const got = await cand("a/b/c", name);
+            assert.equal(reads.length, 1, `one driver.all call: ${reads.join(" | ")}`);
+            const want = expectedFor(cat, "a/b/c", name);
+            assert.deepEqual(idsOf(got), want);
+            assert.deepEqual(
+              rows,
+              [want.length],
+              "the statement returned the matches and nothing else",
+            );
+          }
+        });
+      }
+    }
+  }
+});

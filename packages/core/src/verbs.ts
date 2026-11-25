@@ -1,4 +1,5 @@
 import type { Flight } from "./artifact.ts";
+import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import { composeWithheld, isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
@@ -219,9 +220,9 @@ const policyOf = (h: Head) => ({
 export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[] | Response> {
   let all: VerbHeader[];
   try {
-    all = await allHeaders(ctx.verbs);
+    all = await allHeaders(ctx.verbs, undefined, ctx.dl);
   } catch {
-    return unavailable();
+    return unavailable(ctx.dl);
   }
   return all.filter((h) => listedTo(h, p, ctx.features)).map((h) => entryOf(h, ctx));
 }
@@ -254,7 +255,7 @@ async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Resp
   // The caller has refused non-UTF-8 already, so this decode succeeds.
   const source = utf8(code) as string;
   try {
-    const r = await validate.call(ctx.runner, source);
+    const r = await ctx.dl.gate((o) => validate.call(ctx.runner, source, o));
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
       // Bounded, as every other detail is; the runner's message names a position near its start.
@@ -271,7 +272,7 @@ async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Resp
   } catch {
     // falls through to the closed refusal
   }
-  return unavailable();
+  return unavailable(ctx.dl);
 }
 
 const allowedMethods = (ctx: VerbsCtx, methods: readonly string[]) => [
@@ -291,9 +292,9 @@ function register(
     // Under implicit binding a verb act does not depend on the object at its path (draft l.322-327, l.1944).
     let cur: VerbRecord | undefined;
     try {
-      cur = await ctx.verbs.get(pattern, name);
+      cur = await ctx.dl.gate((o) => ctx.verbs.get(pattern, name, o));
     } catch {
-      return unavailable();
+      return unavailable(ctx.dl);
     }
     const d = decide(cur);
     if (d instanceof Response) return d;
@@ -301,14 +302,21 @@ function register(
     try {
       done =
         d.write === "delete"
-          ? await ctx.verbs.delete?.(pattern, name, (cur as VerbRecord).version)
-          : await ctx.verbs.put?.(d.write, cur ? cur.version : null);
+          ? await ctx.dl.gate((o) =>
+              ctx.verbs.delete?.(pattern, name, (cur as VerbRecord).version, o),
+            )
+          : await ctx.dl.gate((o) => ctx.verbs.put?.(d.write as Rec, cur ? cur.version : null, o));
     } catch {
-      return unavailable();
+      return unavailable(ctx.dl);
     }
     if (done === false || done === undefined) return null;
     // The artifact is a cache of the record's build, so a failed put never undoes the deploy.
-    await d.afterWrite?.().catch(() => {});
+    // Only the deadline answers: any other failure of the cache write is ignored.
+    try {
+      await d.afterWrite?.();
+    } catch (e) {
+      if (e instanceof RequestTimeout) return requestTimeout();
+    }
     return d.body === undefined ? new Response(null, { status: d.status }) : json(d.body, d.status);
   });
 }
@@ -435,16 +443,20 @@ async function validated(
   const wasm = ctx.wasm as NonNullable<VerbsCtx["wasm"]>;
   let out: Awaited<ReturnType<WasmVerbDriver["compile"]>>;
   try {
-    out = await wasm.driver.compile(code, { recompile: false });
+    out = await ctx.dl.gate((o) =>
+      wasm.driver.compile(code, { recompile: false, signal: o.signal }),
+    );
   } catch {
-    return problem(500, "internal");
+    return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");
   }
   if (!out.ok) {
     const { code: c, message } = out.error;
     if (c === "disallowed-import") return problem(403, c, {}, { detail: message });
     if (c === "invalid-component") return problem(400, c, {}, { detail: message });
     if (c === "timeout" || c === "unavailable")
-      return problem(503, "unavailable", {}, { detail: message });
+      return ctx.dl.expired()
+        ? requestTimeout()
+        : problem(503, "unavailable", {}, { detail: message });
     return problem(500, "internal");
   }
   const imports = new Set<string>();
@@ -498,7 +510,7 @@ async function validated(
     ...(declared === undefined && http !== undefined ? { http } : {}),
     imports: [...imports].sort(),
     artifactHash: { pin, sha256: artifactSha256 },
-    put: async () => void (await wasm.artifacts.put(key, artifact)),
+    put: async () => void (await ctx.dl.gate((o) => wasm.artifacts.put(key, artifact, o))),
   };
 }
 
@@ -646,7 +658,12 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("requires", `feature ${missing} is not advertised`, 501, "unsupported-feature");
   }
 
-  const code = await readBytes(req, wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE));
+  const code = await readBytes(
+    req,
+    wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE),
+    ctx.dl,
+  );
+  if (code instanceof Response) return code;
   if (!wasm && code !== null && utf8(code) === undefined) return badSource();
   // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
   let built: Component | undefined;
@@ -662,9 +679,9 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
     let stored: VerbHeader[];
     try {
-      stored = await allHeaders(ctx.verbs);
+      stored = await allHeaders(ctx.verbs, undefined, ctx.dl);
     } catch {
-      return unavailable();
+      return unavailable(ctx.dl);
     }
     // The definition being deployed resolves with its new kind, so an edge to itself is never judged by the old one.
     const self = { pattern: route.pattern, name: route.name, declarations: decl } as VerbHeader;
@@ -698,7 +715,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       if (exec) policy = { execute: exec };
     } else {
       const rules = parseVerbStored(cur.policy);
-      if (!rules) return unavailable();
+      if (!rules) return unavailable(ctx.dl);
       if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       // Only the owner may change the policy, so a write-grantee's `exec` is refused (§deployment, §security).
       if (exec && p.sub !== cur.owner)
@@ -761,7 +778,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   if (prop === "code" && m === "DELETE") {
     return register(ctx, r.pattern, r.name, (cur) => {
       if (!cur) return notFound(ctx);
-      if (!parseVerbStored(cur.policy)) return unavailable();
+      if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
       // A write-grantee that could delete could re-create the route as its owner (§security, verb seizure).
       if (p.sub !== cur.owner) return forbidden(ctx);
       return { write: "delete", status: 204 };
@@ -774,7 +791,9 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     const code = await readBytes(
       req,
       wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE),
+      ctx.dl,
     );
+    if (code instanceof Response) return code;
     if (!wasm && code !== null && utf8(code) === undefined) return badSource();
     let built: Component | undefined;
     if (wasm) {
@@ -789,7 +808,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     return register(ctx, r.pattern, r.name, (cur) => {
       if (cur) {
         const rules = parseVerbStored(cur.policy);
-        if (!rules) return unavailable();
+        if (!rules) return unavailable(ctx.dl);
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
       if (code === null) return problem(413, "payload-too-large");
@@ -844,7 +863,8 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
 
   // PUT policy
   if (!isJsonType(req.headers.get("content-type"))) return problem(415, "invalid-input");
-  const raw = await readBytes(req, ctx.maxBytes);
+  const raw = await readBytes(req, ctx.maxBytes, ctx.dl);
+  if (raw instanceof Response) return raw;
   let owner: string | undefined;
   let patch: ObjectPolicy = {};
   if (raw) {
@@ -863,7 +883,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   }
   return register(ctx, r.pattern, r.name, (cur) => {
     if (!cur) return notFound(ctx);
-    if (!parseVerbStored(cur.policy)) return unavailable();
+    if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
     // Manage is the owner alone, and ownership is fixed: restating it is allowed, changing it is not.
     if (p.sub !== cur.owner || (owner !== undefined && owner !== cur.owner)) return forbidden(ctx);
     if (raw === null) return problem(413, "payload-too-large");
@@ -883,7 +903,7 @@ async function read(
   if (cur instanceof Response) return cur;
   if (!cur) return notFound(ctx);
   const rules = parseVerbStored(cur.policy);
-  if (!rules) return unavailable();
+  if (!rules) return unavailable(ctx.dl);
   if (cur.owner !== p.sub && !admits(rules.read, p, cur.owner)) {
     return refuseAnon(ctx, p) ?? forbidden(ctx);
   }

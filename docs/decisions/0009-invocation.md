@@ -4,6 +4,8 @@ Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026
 2026-11-14 for repeated `requires` tokens (#47, section 6), and 2026-11-15 for `{id}` in verb-property writes
 (#45, section 1). Amended by ADR 0021 (2026-11-24): section 1 reads `candidates`, not `list(v)`.
 
+Amended by ADR 0022 (2026-11-25): section 4's wall clock is capped by the request deadline.
+
 ## Context
 
 The core resolves, authorizes and runs verbs for HTTP callers and for host code through `core.invoke`. ADR 0007
@@ -124,14 +126,16 @@ trusted.
   not (ADR 0003). The pool preempts at the deadline. In process the deadline ends a pure loop at the next interrupt
   tick, and workerd's clock does not advance, so there the wall limit holds only at imports, clock reads and
   return (ADR 0003).
+  Amended by ADR 0022 (2026-11-25): the runner's `deadlineMs` is the smaller of the verb's wall limit and the time the
+  request has left. A wall that ends first is `504` `timeout`; the request deadline's own `504` carries a fixed detail.
 - Memory: a script's `mem_mb` is its heap (l.1158). A deploy stores `mem_mb` times 1 MiB as `maxMemoryBytes`, clamped
   to the runner's 24 MiB QuickJS heap (`25165824`) as `wall_ms` is, and the core passes the stored value as
-  `heapBytes` on every call to a runner that reports `heapCap`. With no `mem_mb` the call has the full heap and the core passes no `heapBytes`. The
-  core accepts a `mem_mb` below 24 only from a runner that reports `heapCap`, as both drivers of `@restact/runner` do.
-  On a runner without it, such a `mem_mb` asks for a limit the core cannot enforce: the deploy is refused `501`
-  (`unsupported-feature`) naming the parameter, deploying nothing, as l.980-984 refuses an unenforceable `fuel`, and a
-  stored record that holds one is `501` at invoke without running (N1). Heap exhaustion surfaces as `memory-limit`
-  (`507`) (restactd#1239).
+  `heapBytes` on every call to a runner that reports `heapCap`. With no `mem_mb` the call has the full heap and the
+  core passes no `heapBytes`. The core accepts a `mem_mb` below 24 only from a runner that reports `heapCap`, as both
+  drivers of `@restact/runner` do. On a runner without it, such a `mem_mb` asks for a limit the core cannot enforce:
+  the deploy is refused `501` (`unsupported-feature`) naming the parameter, deploying nothing, as l.980-984 refuses an
+  unenforceable `fuel`, and a stored record that holds one is `501` at invoke without running (N1). Heap exhaustion
+  surfaces as `memory-limit` (`507`) (restactd#1239).
 - Input: 12 MiB, the runner's `MAX_INPUT_BYTES`, for a body or an `input` value. Larger is `413`
   (`payload-too-large`) before the run. A URL is also bounded by the platform's request-line limit (16 KiB on Node).
 - Source: a deploy refuses code over 256 KiB, the runner's `MAX_SOURCE_BYTES`, with `413` (`payload-too-large`), so

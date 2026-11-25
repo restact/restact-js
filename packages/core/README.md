@@ -81,11 +81,12 @@ deadline and blocks every other request: `text.includes(q)` over a 1,010,019-byt
 29 to 75 s in process and about 300 ms on the pool (measured on one laptop, idle and under load).
 
 A wasm verb's memory ceiling belongs to the runner, not the core: `createRunner({ wasmMaxMemoryBytes })` and
-`createPool({ wasmMaxMemoryBytes })` take an integer from 65,536 to 536,870,912 bytes (defaults 16 MiB in process, 512 MiB
-on the pool; a bad value is a `RangeError` at construction). A deploy's `mem_mb` clamps to the configured ceiling and
-discovery shows it. A runner instance peaks at just under four times the ceiling while a verb grows, plus about 64 MiB of
-its own, so size it as 4 x ceiling + 64 MiB per concurrent wasm run; the
-[runner README](../runner/README.md#the-memory-ceiling-option) has a worked example and ADR 0015 section 5 the reasoning.
+`createPool({ wasmMaxMemoryBytes })` take an integer from 65,536 to 536,870,912 bytes (defaults 16 MiB in process, 512
+MiB on the pool; a bad value is a `RangeError` at construction). A deploy's `mem_mb` clamps to the configured ceiling
+and discovery shows it. A runner instance peaks at just under four times the ceiling while a verb grows, plus about 64
+MiB of its own, so size it as 4 x ceiling + 64 MiB of runner linear memory per concurrent wasm run (the worker's heap
+and frame buffers come on top); the [runner README](../runner/README.md#the-memory-ceiling-option) has a worked example
+and ADR 0015 section 5 the reasoning.
 
 The Node pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
 control. The rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that

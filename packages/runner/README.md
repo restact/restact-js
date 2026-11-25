@@ -133,14 +133,18 @@ pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runn
 ## API
 
 - `validate(source)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.
-- `invoke(source, input, { deadlineMs, imports?, onLog?, http? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
+- `invoke(source, input, { deadlineMs, imports?, onLog?, http?, heapBytes? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
   `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function. A missing or
   malformed argument resolves `host-error` before the verb runs. `http: true` runs the verb in an HTTP frame (mode
   `0x03`); the pool carries the flag to its worker. The `request` and `response` functions can be called in any
   frame; what a frame's embedder does with them is its own. In mode `0x03` the runner calls the script's
   `handle(input)` when it defines one and applies the `{status, headers, body}` it returns through `setStatus`,
   `setHeader` and, for the content type, `setContentType`; with no `handle` it calls `invoke(input)`, as mode `0x01`
-  does. A verb that returns a forged `invalid-verb-response` is reported as `invalid-input`.
+  does. A verb that returns a forged `invalid-verb-response` is reported as `invalid-input`. `heapBytes` (a
+  provisional name) lowers this call's QuickJS heap below the 24 MiB default, through the frame's heap-cap flag
+  (restactd ADR-0171); a verb that outgrows it gets `memory-limit`. It must be an integer of at least 1 MiB, else the
+  call resolves `host-error`; omitted, or at or above 24 MiB, the call gets the 24 MiB heap. `invokeSync` and the
+  pool's `invoke` take it too.
 - `invokeSync(source, input, { deadlineMs, imports?, onLog?, http? })`: `Outcome<Uint8Array>`, on the in-process runner
   only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on the same thread.
   Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from `@restact/runner`);

@@ -80,6 +80,7 @@ port0.on(
     log: boolean;
     ms: number;
     http?: boolean;
+    heapBytes?: number;
     wasm?: WasmJob;
   }) => {
     if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
@@ -111,6 +112,7 @@ port0.on(
                 imports,
                 onLog: m.log ? sink : undefined,
                 http: m.http,
+                heapBytes: m.heapBytes,
               })
             : await runner.validate(m.source);
     } catch {

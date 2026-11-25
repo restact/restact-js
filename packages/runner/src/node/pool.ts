@@ -2,7 +2,7 @@
 // thread, imports run on the main thread through a blocking bridge, and the deadline enforced by terminate().
 import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
 import { pin, wasmCompiler, wasmRunner } from "../../gen/integrity.js";
-import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
+import { heapCapToSend, MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
 import { compileModules, loadFailure, pluginFunctions, type RunnerSource } from "../load.ts";
 import {
   checkCallOptions,
@@ -43,6 +43,7 @@ export type Pool = {
       imports?: PoolImports;
       onLog?: (e: LogEntry) => void;
       http?: boolean;
+      heapBytes?: number; // see CallOptions
     },
   ): Promise<Outcome<Uint8Array>>;
   readonly httpFrames: true; // the runner accepts frame mode 0x03
@@ -78,6 +79,7 @@ type Job = {
   imports?: PoolImports;
   onLog?: (e: LogEntry) => void; // replaces the pool-level sink for this job
   http?: boolean;
+  heapBytes?: number; // already checked: undefined or a cap that lowers the heap
   deadlineAt: number;
   settle(o: Outcome<Uint8Array>): void;
   done: boolean;
@@ -228,6 +230,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           input: job.input,
           wasm: job.wasm,
           http: job.http,
+          heapBytes: job.heapBytes,
           log: (job.onLog ?? opts.onLog) !== undefined,
           ms: Math.max(0, job.deadlineAt - performance.now()),
         });
@@ -363,6 +366,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     ms: number,
     onLog?: (e: LogEntry) => void,
     http?: boolean,
+    heapBytes?: number,
     wasm?: { job: Omit<WasmJob, "mods">; build: ReturnType<typeof lazyModules> },
   ): Promise<Outcome<T>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
@@ -387,6 +391,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         imports,
         onLog,
         http,
+        heapBytes,
         deadlineAt: performance.now() + ms,
         done: false,
         logFailed: false,
@@ -458,15 +463,25 @@ export function createPool(opts: PoolOptions = {}): Pool {
       }
       if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
       // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
-      return submit<Envelope>("validate", "", undefined, undefined, compileMs, undefined, false, {
-        build: compiler,
-        job: {
-          op: "compile",
-          cap: wasmVerbs.maxComponentBytes,
-          bytes: new Uint8Array(component),
-          recompile: o.recompile,
+      return submit<Envelope>(
+        "validate",
+        "",
+        undefined,
+        undefined,
+        compileMs,
+        undefined,
+        false,
+        undefined,
+        {
+          build: compiler,
+          job: {
+            op: "compile",
+            cap: wasmVerbs.maxComponentBytes,
+            bytes: new Uint8Array(component),
+            recompile: o.recompile,
+          },
         },
-      });
+      );
     },
     async invoke(artifact, input, o) {
       try {
@@ -483,7 +498,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           return frameFailure(e);
         }
         if (!runtime.present()) return failed("unavailable", "this host has no wasm runner");
-        return await submit("run", "", input, imports, ms, onLog, http === true, {
+        return await submit("run", "", input, imports, ms, onLog, http === true, undefined, {
           build: runtime,
           job: {
             op: "run",
@@ -515,7 +530,23 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const http = o?.http === true;
         const bad = checkCallOptions(input, ms, onLog);
         if (bad) return bad;
-        return await submit("run", source, input as Uint8Array, imports, ms, onLog, http);
+        // Checked here, before a worker is involved; the worker re-frames with the checked value.
+        let heapBytes: number | undefined;
+        try {
+          heapBytes = heapCapToSend(o?.heapBytes);
+        } catch (e) {
+          return frameFailure(e);
+        }
+        return await submit(
+          "run",
+          source,
+          input as Uint8Array,
+          imports,
+          ms,
+          onLog,
+          http,
+          heapBytes,
+        );
       } catch {
         return failed("host-error", "the host failed during the call");
       }

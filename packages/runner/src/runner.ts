@@ -53,6 +53,9 @@ export type CallOptions = {
   imports?: Imports;
   onLog?: (e: LogEntry) => void;
   http?: boolean;
+  // Lowers this call's QuickJS heap below the runner's 24 MiB (restactd ADR-0171): an integer of at least 1 MiB, else
+  // the call is host-error. Omitted, or at or above 24 MiB, the call gets the 24 MiB heap. Provisional name.
+  heapBytes?: number;
 };
 
 // Thrown by invokeSync until the modules have loaded: a synchronous caller cannot wait for them. The call
@@ -472,6 +475,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     const imports = o?.imports;
     const sink = o?.onLog;
     const mode = o?.http === true ? FRAME_HTTP : FRAME_RUN;
+    const heapBytes = o?.heapBytes;
     const bad = checkCallOptions(input, deadlineMs, sink);
     if (bad) return bad;
     return {
@@ -479,7 +483,12 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
         // byteLength works across realms; checked first so an oversized input is never copied.
         if ((input as Uint8Array).byteLength > MAX_INPUT_BYTES)
           throw new PayloadTooLargeError("input exceeds the input cap");
-        return encodeFrame(mode, encodeSource(source), new Uint8Array(input as Uint8Array));
+        return encodeFrame(
+          mode,
+          encodeSource(source),
+          new Uint8Array(input as Uint8Array),
+          heapBytes,
+        );
       },
       imports,
       sink,

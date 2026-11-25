@@ -7,7 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { verb } from "../../runner/test/invoke-helpers.ts";
 import { calls } from "./compose.helpers.ts";
 import { seed } from "./dataPlane.helpers.ts";
-import { deploy, entryFor, listing, member } from "./deploy.helpers.ts";
+import { deploy, entryFor, member } from "./deploy.helpers.ts";
 import {
   BINDING_FUNCTIONS,
   expectComposition,
@@ -26,7 +26,7 @@ import {
   VERBS_KINDS,
   type VerbsKind,
 } from "./grants.helpers.ts";
-import { put, putRaw } from "./invoke.helpers.ts";
+import { put } from "./invoke.helpers.ts";
 import { keepEvidence, run, tracedPool, tracedRunner } from "./object.helpers.ts";
 
 keepEvidence();
@@ -388,7 +388,7 @@ describe("shipped runners: compose, row by row (ADR 0025 A1 to A6)", () => {
   }
 });
 
-// Request and response, rows C1 to C6.
+// Request and response, rows C1 to C3 here; C4 to C6 are in grantsRecords.test.ts.
 describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)", () => {
   const HTTP_FNS: { fn: string; call: string }[] = [
     { fn: "method", call: "request.method()" },
@@ -447,76 +447,5 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
     );
   }
 
-  // C4 to C6: a record this host did not write.
-  const stored = (extra: Record<string, unknown>) => ({
-    declarations: {
-      kind: "action",
-      httpVerb: {
-        requestHeaders: [],
-        produces: ["application/octet-stream"],
-        redirects: "none",
-        ...extra,
-      },
-    },
-    src: probe("request.method()"),
-  });
-  for (const runner of RUNNERS) {
-    it(
-      "C4: " +
-        runner +
-        ", httpVerbs absent, an HTTP verb from another host is not listed and never runs: 501 naming verb-http-handler",
-      async () => {
-        const r = grantsRig({ runner: runnerOf(runner) as never });
-        await putRaw(r, "p:h", stored({}));
-        assert.equal(await entryFor(r, "p:h", "alice"), undefined, "not listed");
-        const res = await r.call("POST", "/p:h", { as: "alice", body: "x" });
-        assert.equal(res.status, 501);
-        const b = (await res.json()) as { restact_code: string; detail?: string };
-        assert.equal(b.restact_code, "unsupported-feature");
-        assert.match(JSON.stringify(b), /verb-http-handler/);
-      },
-    );
-
-    it(
-      "C5: " +
-        runner +
-        ", an HTTP verb with verify is not listed and never runs: 501 naming webhook-verification",
-      async () => {
-        const r = grantsRig({ runner: runnerOf(runner) as never, httpVerbs: {} });
-        await putRaw(r, "p:ok", stored({}));
-        assert.ok(
-          await entryFor(r, "p:ok", "alice"),
-          "control: the same record without verify is listed",
-        );
-        await putRaw(r, "p:h", stored({ verify: { scheme: "hmac-sha256" } }));
-        assert.equal(await entryFor(r, "p:h", "alice"), undefined, "not listed");
-        assert.ok(
-          !(await listing(r, "alice")).some((e) => JSON.stringify(e).includes('"p:h"')),
-          "named nowhere in discovery",
-        );
-        const res = await r.call("POST", "/p:h", { as: "alice", body: "x" });
-        assert.equal(res.status, 501);
-        const b = (await res.json()) as { restact_code: string };
-        assert.equal(b.restact_code, "unsupported-feature");
-        assert.match(JSON.stringify(b), /webhook-verification/);
-      },
-    );
-
-    it(
-      "C6: " +
-        runner +
-        ", an HTTP verb with an unknown redirects is listed, and httpVerb.redirects is none",
-      async () => {
-        const r = grantsRig({ runner: runnerOf(runner) as never, httpVerbs: {} });
-        await putRaw(r, "p:h", stored({ redirects: "anywhere" }));
-        const e = await entryFor(r, "p:h", "alice");
-        assert.ok(e, "listed");
-        assert.deepEqual(member(e, "httpVerb"), {
-          requestHeaders: [],
-          produces: ["application/octet-stream"],
-          redirects: "none",
-        });
-      },
-    );
-  }
+  // C4 to C6 (a record this host did not write) are proven once, in grantsRecords.test.ts: they involve no runner.
 });

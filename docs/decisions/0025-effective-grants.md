@@ -323,7 +323,9 @@ A record may come from another host or from a write around the deploy. Every rul
 - A record whose `lang` and `imports` disagree, an `application/wasm` record without an `imports` array or a script
   with one, is malformed. `runVerb` answers `500` `internal` after authority and runs nothing, as ADR 0015 treats a
   malformed `artifactHashes`. This core writes neither.
-- A stored `interfaces` or `world` member is dropped, as on main.
+- A stored top-level `world` member and a stored `capabilities.interfaces` are dropped, as on main: discovery and `meta`
+  show the `interfaces` this host computes. A stored top-level `declarations.interfaces` is not handled on main and
+  passes through like any other stored member; this record does not change that.
 
 ### 8. Parity
 
@@ -464,7 +466,8 @@ No dependency is added.
 - Tests that pin main's answers change: `objectRead.test.ts` (`path` alone on an async store in process),
   `objectShape.test.ts` (the stores with no token), `objectWrite.test.ts` and `objectHttp.test.ts` (a read-only store's
   `unsupported-feature`), `composeDeploy.test.ts` (in process), `wasmDeploy.test.ts` (a component accepted on a core
-  that advertises no object token), and `conformance.test.ts` in `packages/hono` (the eighteen features).
+  that advertises no object token), and `conformance.test.ts` in `packages/hono` (nineteen features, where main advertises eighteen: `object-data-read` is the
+  new one).
 - `expected.ts` gains `object-data-read` in `REQUIRED_FEATURES` with this change, since a test holds that list equal to
   discovery. The pinned binary has no check of that token, so its run does not change.
 - `OPT/JS-COMPOSE-DENY` in restactd's suite is gated on `source-languages` alone. CI runs the suite on the pool, where

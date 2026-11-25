@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import type { ObjectStore, VerbStore } from "../src/index.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery, entryFor, member } from "./deploy.helpers.ts";
-import { OBJECT_ALL } from "./grantsRig.helpers.ts";
+import { OBJECT_ALL } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {

@@ -7,7 +7,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { rig as plainRig, type Rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, entryFor, member, ROUTE, stored } from "./deploy.helpers.ts";
-import { grantWasmRig, OBJECT_ALL, OBJECT_FULL } from "./grantsRig.helpers.ts";
+import { grantWasmRig, OBJECT_ALL, OBJECT_FULL } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
 import { asyncStore } from "./object.helpers.ts";

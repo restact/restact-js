@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { memoryStore } from "../src/index.ts";
 import { deploy, entryFor, listing, member, ROUTE, routeOf, stored } from "./deploy.helpers.ts";
-import { grantRig } from "./grantsRig.helpers.ts";
+import { grantRig } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putRaw } from "./invoke.helpers.ts";
 import { json, NONE, objectRig, run, seed } from "./object.helpers.ts";

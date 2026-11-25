@@ -22,7 +22,7 @@ import {
   stored,
   VERB,
 } from "./deploy.helpers.ts";
-import { grantWasmRig } from "./grantsRig.helpers.ts";
+import { grantWasmRig } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
 import {

@@ -109,22 +109,36 @@ terminates a running invocation at the tree deadline: the pool does, the in-proc
 advertises composition only on the pool. The [package README](../../packages/runner/README.md) states the gap, the
 in-process one especially.
 
-The tick cap is the runner's interrupt from restactd#818: 4 million ticks of 250,000 or more fuel units each,
-about 1e12, above restactd's own 100G fuel ceiling. Because the interrupt reads the clock too (restactd#1308), the
-deadline ends a pure-JS loop long before the cap. Native array builtins never poll the interrupt (restactd#906), so
-one long builtin call runs past both. `RESTACT_JS_MAX_TICKS` (restactd#899) has no effect: `stubs.ts` passes the guest
-an empty WASI environment, which containment wants.
+The tick cap is the runner's interrupt from restactd#818: 4 million ticks, each a poll of its interrupt handler, about
+1e12 fuel units in restactd. Because the interrupt reads the clock too (restactd#1308), the deadline ends a pure-JS
+loop long before the cap. The runner's native builtins poll it as well (restactd ADR-0182), so a looped sort,
+`JSON.stringify` or `JSON.parse`, `repeat`, `replace`, a backtracking `RegExp` or a long concatenation ends at the
+deadline in process (`test/native-interrupt.test.ts`); what restactd's POLL-INVENTORY lists as unpolled can still run
+past it. Two are measured: `TypedArray.prototype.sort` is not charged by the tick cap (restactd#1675), so only the
+deadline ends a loop of it, and a 100,000-deep prototype chain overran a 300 ms deadline by 3.2 s (restactd#1676). Measured on Node 22.23.4 (x86_64), a tick costs about 30 microseconds in a tight loop and 190 to 260
+microseconds in a call loop or a native sort loop, so the default cap is about three minutes of `while (true) {}` (193 s measured) and
+many minutes of heavier work. A tick count is not a time bound, only a bound on interrupt polls.
+
+`maxTicks` (#17) is how an embedder lowers it. The runner reads `RESTACT_JS_MAX_TICKS` from its WASI
+environment (restactd#899): lower-only, a plain positive integer, clamped at 4,000,000, and anything malformed or `0`
+fails every frame closed with `internal`. This package therefore validates at construction (an integer of at least 1,
+else `RangeError`, so a mistyped bound is never silently ignored) and puts exactly that one variable in the guest's
+environment; `process.env` is never forwarded, and the environment stays empty when the option is unset. Wasm verbs
+never get it. The per-call heap cap works the same way through the frame (`heapBytes`, restactd ADR-0171): an integer
+of at least 1 MiB, lower-only, and a value at or above 24 MiB sends no flag.
 
 ## Memory
 
 The QuickJS heap is capped at 24 MiB, and under jco the cap counts typed-array data: retained 1 MiB `Uint8Array`
 chunks fail at 23 MiB. The heap guard test expects the throw between 20 and 24 MiB; a runner past 24 MiB is a stop
-reported to Chris, not a test to fix. Exhaustion surfaces as `script-error`, not `memory-limit` (§limits: `507`);
-restactd#1239 asks the runner to report `memory-limit`. A wasm stack overflow traps, and this package reports it as
-`memory-limit`, as restactd maps `Trap::StackOverflow`. The core module declares no linear-memory maximum and
-Node's `resourceLimits` cap V8's heap, not wasm memory, so memory outside the heap is bounded only by the size caps
-(source 256 KiB, input 12 MiB). restactd#1238 asks for a declared maximum and a recheck of restactd's record that
-the cap misses typed arrays.
+reported to Chris, not a test to fix. Exhaustion surfaces as the runner's own `memory-limit` (§limits: `507`), minted
+(restactd#1239, in the nightly-20261123 pin); a string that doubles until QuickJS's length limit is still an ordinary
+`script-error` RangeError. A wasm stack overflow traps, and this package reports it as `memory-limit`, as restactd
+maps `Trap::StackOverflow`. The core module declares a linear-memory maximum of 2560 pages (160 MiB; minimum 19
+pages), checked by `test/runner-memory.test.ts` (restactd#1238), so memory outside the heap has a ceiling beside the
+size caps (source 256 KiB, input 12 MiB). Node's `resourceLimits` cap V8's heap, not wasm memory. A call can lower
+its own heap with `heapBytes`: under a 4 MiB cap the 1 MiB-chunk script above stops after 3 MiB, and under 2 MiB an
+8 MiB allocation answers `memory-limit` (`test/heap-bytes.test.ts`).
 
 On workerd, `performance.now()` and `Date.now()` are frozen during synchronous execution, so the in-process
 deadline does not fire there; the platform CPU limit is the bound (see the runner README).
@@ -184,8 +198,7 @@ availability, never authority.
 
 - Off Node the deadline bounds a pure loop at its next interrupt tick, except on workerd, whose clocks are frozen. In
   process rule 3 can overrun by one native builtin call per running frame.
-- Heap exhaustion reports `script-error` until restactd#1239 is fixed and re-pinned.
-- Revisit when restactd#899 or #1239 lands (re-pin), Chris rules on in-process composition (ADR 0007), the
+- Revisit when Chris rules on in-process composition (ADR 0007), the
   runner supports JSPI, or a Dynamic Workers driver gives workerd a deadline that preempts.
 
 ## payload-too-large

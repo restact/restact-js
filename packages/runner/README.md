@@ -162,14 +162,18 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
 ## API
 
 - `validate(source)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.
-- `invoke(source, input, { deadlineMs, imports?, onLog?, http? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
+- `invoke(source, input, { deadlineMs, imports?, onLog?, http?, heapBytes? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
   `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function. A missing or
   malformed argument resolves `host-error` before the verb runs. `http: true` runs the verb in an HTTP frame (mode
   `0x03`); the pool carries the flag to its worker. The `request` and `response` functions can be called in any
   frame; what a frame's embedder does with them is its own. In mode `0x03` the runner calls the script's
   `handle(input)` when it defines one and applies the `{status, headers, body}` it returns through `setStatus`,
   `setHeader` and, for the content type, `setContentType`; with no `handle` it calls `invoke(input)`, as mode `0x01`
-  does. A verb that returns a forged `invalid-verb-response` is reported as `invalid-input`.
+  does. A verb that returns a forged `invalid-verb-response` is reported as `invalid-input`. `heapBytes`
+  lowers this call's QuickJS heap below the 24 MiB default, through the frame's heap-cap flag
+  (restactd ADR-0171); a verb that outgrows it gets `memory-limit`. It must be an integer of at least 1 MiB, else the
+  call resolves `host-error`; omitted, or at or above 24 MiB, the call gets the 24 MiB heap. `invokeSync` and the
+  pool's `invoke` take it too.
 - `invokeSync(source, input, { deadlineMs, imports?, onLog?, http? })`: `Outcome<Uint8Array>`, on the in-process runner
   only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on the same thread.
   Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from `@restact/runner`);
@@ -186,8 +190,9 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.
 - `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a pure-JS
-  loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run) but
-  a native builtin call is not. `@restact/core` throws for a runner that does not report `true` unless its host sets
+  loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run), and
+  so is nearly every native builtin, since the runner's builtins poll the interrupt (restactd ADR-0182); the few it
+  does not poll, such as a very long prototype chain, can run past it. `@restact/core` throws for a runner that does not report `true` unless its host sets
   `trustedVerbs: true`, and advertises composition only for a runner with both `asyncImports` and `preempts` true.
 - `close()`: refuses later calls with `unavailable`. On the pool it also resolves queued calls and composed
   children with `unavailable`, lets in-flight calls finish or reach their own deadlines (so a long deadline delays
@@ -220,7 +225,15 @@ is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can 
 limit queues, and with `maxQueue` (default 64) already waiting it resolves `unavailable`. `onLog` and `wasm` are
 the other options. Workers start on the first call. `validate` on the pool is limited to 10 s.
 
-`createRunner` takes `wasm` and `onLog`. A call's own `onLog` replaces that one for the call; the runner's is the
+`createRunner` takes `wasm`, `onLog`, `maxTicks` and `wasmMaxMemoryBytes` ("The memory ceiling option" above).
+`maxTicks` lowers the runner's per-call
+tick cap, which defaults to 4,000,000 and which the runner never raises; a call that spends it ends `cpu-budget`. It
+must be an integer of at least 1 or the constructor throws a `RangeError`; a value above 4,000,000 is accepted and
+clamped by the runner. The package passes it through the runner's own WASI environment as the one variable
+`RESTACT_JS_MAX_TICKS` (restactd#899) and never forwards `process.env`; unset, the environment stays empty. `createPool`
+takes `maxTicks` too and hands it to every worker. A tick is about 30 microseconds of a tight loop on the reference
+machine, so the default is about three minutes of CPU for `while (true) {}`; see ADR 0003. Wasm verbs get no environment. A call's own
+`onLog` replaces that one for the call; the runner's is the
 fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
 logged them, so concurrent calls never see each other's lines. Each `onLog` entry is
 `{ stream: "log" | "stderr", level?, line, truncated }`, capped at 64 lines of 4096 bytes per call. `line` is a
@@ -235,10 +248,10 @@ pinned to Unicode 17.0) are escaped too, so a line carries no raw control or inv
 | --------------------- | -------------------------------------------------------------------------------------- |
 | `timeout`             | The deadline passed.                                                                   |
 | `trap`                | The wasm instance trapped.                                                             |
-| `memory-limit`        | A stack overflow in the verb or in a callback it recursed into.                        |
-| `cpu-budget`          | The runner's tick cap ran out.                                                         |
+| `memory-limit`        | The heap ran out, or a stack overflow in the verb or in a callback it recursed into.   |
+| `cpu-budget`          | The runner's tick cap ran out (see `maxTicks`).                                        |
 | `syntax-error`        | `validate` found a parse error. `invoke` reports unparseable source as `script-error`. |
-| `script-error`        | The verb threw or failed to parse. Heap exhaustion is also `script-error`.             |
+| `script-error`        | The verb threw or failed to parse.                                                     |
 | `internal`            | The runner's own fault.                                                                |
 | `invalid-input`       | The verb returned a forged reserved code, or the script has no `invoke` function.      |
 | `unsupported-feature` | The verb called an import you did not supply.                                          |
@@ -273,13 +286,17 @@ resolves `trap` ("Out of bounds memory access") instead of `memory-limit`, and t
 browser row has no test.
 
 In process, nothing preempts wasm, but the runner reads the clock on every interrupt tick (restactd#1308), so a
-pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. Native builtins never poll the
-interrupt (restactd#906), so one long builtin call runs past the deadline. On workerd `performance.now()` and
-`Date.now()` are frozen during synchronous code, so the in-process deadline does not fire at all, and the platform's
-CPU limit ends the request with no `504`. `RESTACT_JS_MAX_TICKS` (restactd#899) has no effect, because the guest's
-WASI environment is empty. Untrusted verbs, wasm included, belong on the pool only, whose wall-clock deadline preempts a
-native builtin call, a loop and a hung import alike; `createCore` requires `trustedVerbs: true` for an in-process
-runner. Across a composition tree in process the overrun is a native builtin call per frame (ADR 0003).
+pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. The runner's native builtins poll
+the interrupt too (restactd ADR-0182), so a looped sort, `JSON.stringify` or `JSON.parse`, `repeat`, `replace`, a
+backtracking `RegExp` or a long concatenation ends at the deadline as well. What the runner does not poll still runs
+past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those, a 100,000-deep prototype chain
+overran a 300 ms deadline by 3.2 s, measured (restactd#1676), and a looped `TypedArray.prototype.sort` is not charged by the
+tick cap (restactd#1675), so only the deadline ends it. On workerd `performance.now()` and `Date.now()` are frozen during
+synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request
+with no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
+pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
+requires `trustedVerbs: true` for an in-process runner. Across a composition tree in process the overrun is a native
+builtin call per frame (ADR 0003).
 
 Deno needs two permissions:
 
@@ -291,10 +308,11 @@ Deno needs two permissions:
 ## Limits and memory
 
 - Source 256 KiB, input 12 MiB, both checked before framing.
-- The QuickJS heap is capped at 24 MiB, typed-array data included. Heap exhaustion comes back as `script-error`,
-  not `memory-limit` ([stackumi/restactd#1239](https://github.com/stackumi/restactd/issues/1239)). A stack
-  overflow comes back as `memory-limit`. The runner declares no linear-memory maximum, so memory outside the heap
-  is bounded only by the size caps ([#1238](https://github.com/stackumi/restactd/issues/1238)).
+- The QuickJS heap is capped at 24 MiB, typed-array data included, and a call can lower it with `heapBytes`.
+  Heap exhaustion comes back as `memory-limit`, minted
+  ([stackumi/restactd#1239](https://github.com/stackumi/restactd/issues/1239)), as does a stack overflow. The
+  runner's linear memory declares a 160 MiB maximum, 2560 pages
+  ([#1238](https://github.com/stackumi/restactd/issues/1238)).
 - Every call gets a fresh instance; nothing carries over between calls.
 - Pool memory: one added worker (instance plus spare) costs about 12 to 14 MiB of RSS, measured once by hand on
   Node 22, arm64 macOS. Peak is `maxWorkers` times the 24 MiB heap plus that overhead. A composition tree holds at
@@ -304,12 +322,12 @@ Deno needs two permissions:
 
 ## Provenance
 
-The package ships restactd's `js_runner.wasm` from restactd commit `1f40d0d3301eb9b8f55bc48501cc39fcb313203d`
-(release run 43654233518), sha256
-`04c06be380d4c0ac0336032d988d555bd7b6cba35a78eb5d2641aaee858b80bb`. The bytes came from the
-[`nightly-20261114` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261114), asset
-`restactd-runners-v0.0.0-nightly.20261114.tar.gz`; the lasting record is the
-[provenance comment on #2](https://github.com/stackumi/restact-js/issues/2#issuecomment-6887150525).
+The package ships restactd's `js_runner.wasm` from restactd commit `c2bf9b5041718e7ce72ca3c07297749698f84cb6`
+(release run 45238952856), sha256
+`d7e4ac38341505eae13b697c98b04b850476dc6ec0f3b07a612a34d16461b991`. The bytes came from the
+[`nightly-20261123` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261123), asset
+`restactd-runners-v0.0.0-nightly.20261123.tar.gz`; the lasting record is the
+[provenance comment on #2](https://github.com/stackumi/restact-js/issues/2#issuecomment-7151309885).
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

@@ -54,6 +54,9 @@ export type CallOptions = {
   imports?: Imports;
   onLog?: (e: LogEntry) => void;
   http?: boolean;
+  // Lowers this call's QuickJS heap below the runner's 24 MiB (restactd ADR-0171): an integer of at least 1 MiB, else
+  // the call is host-error. Omitted, or at or above 24 MiB, the call gets the 24 MiB heap.
+  heapBytes?: number;
 };
 
 // Thrown by invokeSync until the modules have loaded: a synchronous caller cannot wait for them. The call
@@ -286,15 +289,30 @@ const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error
 // caller's thread cannot preempt. A string key in the options would be reachable by any embedder.
 export const poolCap = Symbol("poolCap");
 
-export function createRunner(
-  opts: {
-    wasm?: RunnerSource;
-    onLog?: (e: LogEntry) => void;
-    // The ceiling a wasm verb's memory clamps to, 65,536 to 536,870,912; default 16 MiB.
-    wasmMaxMemoryBytes?: number;
-  } = {},
-): Runner {
+// The tick cap is the runner's own interrupt budget (restactd#899): the one variable the guest's environment
+// holds. Unset leaves the environment empty and the runner at its default.
+export const TICK_CAP_ENV = "RESTACT_JS_MAX_TICKS";
+
+export type RunnerOptions = {
+  wasm?: RunnerSource;
+  onLog?: (e: LogEntry) => void;
+  // Lowers the runner's per-call tick cap (default and ceiling 4,000,000); a call that spends it ends in cpu-budget.
+  maxTicks?: number;
+  // The ceiling a wasm verb's memory clamps to, 65,536 to 536,870,912; default 16 MiB.
+  wasmMaxMemoryBytes?: number;
+};
+
+// A safe integer >= 1, so its decimal text is plain digits for the runner. Above the runner's own 4,000,000 is
+// fine: it clamps and never raises. Fails at construction, never as a silently ignored safety bound.
+export function checkMaxTicks(v: unknown): void {
+  if (v !== undefined && !(typeof v === "number" && Number.isSafeInteger(v) && v >= 1))
+    throw new RangeError("maxTicks must be an integer of at least 1");
+}
+
+export function createRunner(opts: RunnerOptions = {}): Runner {
   // Read once: a getter must not change between the check and the use.
+  const maxTicks = opts.maxTicks;
+  checkMaxTicks(maxTicks);
   const memoryOption = checkMemoryOption(opts.wasmMaxMemoryBytes);
   const seam = (opts as { [poolCap]?: { component?: unknown; memory?: unknown } })[poolCap];
   // The memory ceiling is its own field, never inferred from the component cap.
@@ -340,6 +358,7 @@ export function createRunner(
     return {
       slot,
       plugin,
+      env: maxTicks === undefined ? undefined : ([[TICK_CAP_ENV, String(maxTicks)]] as const),
       onLog,
       wanted: () => !!(slot.call?.sink ?? opts.onLog),
       deadline: () => slot.call?.check(),
@@ -459,6 +478,7 @@ export function createRunner(
     const imports = o?.imports;
     const sink = o?.onLog;
     const mode = o?.http === true ? FRAME_HTTP : FRAME_RUN;
+    const heapBytes = o?.heapBytes;
     const bad = checkCallOptions(input, deadlineMs, sink);
     if (bad) return bad;
     return {
@@ -466,7 +486,12 @@ export function createRunner(
         // byteLength works across realms; checked first so an oversized input is never copied.
         if ((input as Uint8Array).byteLength > MAX_INPUT_BYTES)
           throw new PayloadTooLargeError("input exceeds the input cap");
-        return encodeFrame(mode, encodeSource(source), new Uint8Array(input as Uint8Array));
+        return encodeFrame(
+          mode,
+          encodeSource(source),
+          new Uint8Array(input as Uint8Array),
+          heapBytes,
+        );
       },
       imports,
       sink,

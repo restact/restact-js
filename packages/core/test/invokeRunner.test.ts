@@ -99,16 +99,15 @@ for (const d of drivers) {
       assert.equal(await (await r.call("POST", "/a:ok", { as: "alice", body: "x" })).text(), "up");
     });
 
-    // restactd#1239: heap exhaustion surfaces as the verb's own error until the runner is re-pinned.
-    it("heap exhaustion is 422 script-error, the known gap (restactd#1239), and the host stays responsive", async () => {
+    // restactd#1239: the runner answers heap exhaustion with its own memory-limit.
+    it("heap exhaustion is 507 memory-limit, and the host stays responsive", async () => {
       const r = mk();
       await put(r, "a:v", { src: verb("var a = []; for (;;) a.push(new Array(100000).fill(1))") });
-      const body = await verbProblem(
+      await verbProblem(
         await r.call("POST", "/a:v", { as: "alice", body: "x" }),
-        422,
-        "script-error",
+        507,
+        "memory-limit",
       );
-      assert.match(String(body.detail), /out of memory/);
       await put(r, "a:ok", { src: verb("return 'up'") });
       assert.equal(await (await r.call("POST", "/a:ok", { as: "alice", body: "x" })).text(), "up");
     });

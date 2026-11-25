@@ -12,12 +12,13 @@ import { createRunner, failed, poolCap } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import type { WasmJob } from "./pool.ts";
 
-const { modules, memoryCeiling, sab, port, crash, late } = workerData as {
+const { modules, memoryCeiling, sab, port, crash, late, maxTicks } = workerData as {
   modules: Record<string, WebAssembly.Module>;
   memoryCeiling: number; // the pool's wasmMaxMemoryBytes, already checked
   sab: SharedArrayBuffer;
   port: MessagePort;
   crash: boolean;
+  maxTicks?: number;
   late: boolean; // test seam: the first request waits late, see __lateNotify in pool.ts
 };
 const port0 = parentPort as NonNullable<typeof parentPort>;
@@ -67,7 +68,7 @@ const imports = Object.fromEntries(
   ]),
 ) as Imports;
 
-const runner = createRunner({ wasm: { modules } });
+const runner = createRunner({ wasm: { modules }, maxTicks });
 const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
 
 port0.on(
@@ -79,6 +80,7 @@ port0.on(
     log: boolean;
     ms: number;
     http?: boolean;
+    heapBytes?: number;
     wasm?: WasmJob;
   }) => {
     if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
@@ -110,6 +112,7 @@ port0.on(
                 imports,
                 onLog: m.log ? sink : undefined,
                 http: m.http,
+                heapBytes: m.heapBytes,
               })
             : await runner.validate(m.source);
     } catch {

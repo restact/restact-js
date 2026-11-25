@@ -281,8 +281,8 @@ describe("an httpVerb whose members throw on read declares nothing (ADR 0025 sec
     [
       "a requestHeaders array that throws on an element read",
       () => ({
-        produces: [],
-        redirects: "none",
+        produces: ["text/plain"],
+        redirects: "same-origin",
         requestHeaders: new Proxy(["Accept"], {
           get(t, k, rcv) {
             if (k === "0") throw new Error("trap element");
@@ -303,8 +303,8 @@ describe("an httpVerb whose members throw on read declares nothing (ADR 0025 sec
       const entry = await entryFor(r, "a/b:g", "alice");
       assert.ok(hits.n > 0, "the record was handed back through the interception");
       const http = member(entry, "httpVerb") as Decl;
-      assert.deepEqual(http.requestHeaders, NOTHING.requestHeaders);
-      assert.deepEqual(http.produces, NOTHING.produces);
+      // Whole, so a member kept after the throw (produces, redirects) fails as loudly as one dropped.
+      assert.deepEqual(http, NOTHING);
       const res = await r.call("POST", "/a/b:g", { as: "alice", body: "x" });
       assert.equal(res.status, 200, await res.clone().text());
     });
@@ -557,6 +557,8 @@ describe("a stored record whose declarations is null (ADR 0025 section 7)", () =
         const got = await entry(r, "a/b:g", "alice");
         assert.ok(hits.n > 0, "the record was handed back with null declarations");
         assert.deepEqual([got.status, got.code], [500, "internal"]);
+        // The composed entry's child is refused on the null check itself, not crashed into the generic detail.
+        assert.doesNotMatch(got.detail, /the verb failed/);
         assert.equal(ranCount(r), 0);
       },
     );
@@ -582,4 +584,134 @@ describe("a stored record whose declarations is null is refused like any record 
       assert.equal(ranCount(r), 0);
     });
   }
+});
+
+// A declarations that is not an object at all (a driver bug or a foreign write) is treated as null is: refused 500,
+// and refused like any record for a caller without authority. An array is an object to typeof, so it is the case a
+// typeof-only check lets through.
+describe("a stored record whose declarations is not an object is refused on every entry (ADR 0025 section 7)", () => {
+  const values: [string, unknown][] = [
+    ["undefined", undefined],
+    ["a string", "action"],
+    ["a number", 5],
+    ["an array", []],
+  ];
+  for (const [what, value] of values) {
+    for (const [name, entry] of ENTRIES) {
+      it(
+        what + ", " + name + ": 500 internal for the owner, 403 for a caller without authority",
+        async () => {
+          const hits = { n: 0 };
+          const r = composeRig({
+            mcp: true,
+            verbs: through(["g"], () => value, hits, { list: false }),
+          });
+          await putRaw(r, "a/b:g", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+          await putRaw(r, "a/b:t", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+          const owner = await entry(r, "a/b:g", "alice");
+          assert.ok(hits.n > 0, "the record was handed back with the odd declarations");
+          assert.deepEqual([owner.status, owner.code], [500, "internal"]);
+          assert.doesNotMatch(owner.detail, /the verb failed/);
+          const twin = await entry(r, "a/b:t", "bob");
+          const bob = await entry(r, "a/b:g", "bob");
+          assert.deepEqual([twin.status, twin.code], [403, "forbidden"], "the premise");
+          assert.deepEqual([bob.status, bob.code], [403, "forbidden"], "authority comes first");
+          assert.equal(ranCount(r), 0);
+        },
+      );
+    }
+  }
+});
+
+describe("the mismatch's 500 comes before the requires refusal (ADR 0025 section 7)", () => {
+  // The record both disagrees on lang/imports and requires a token this host lacks: it is malformed, so 500, not 501.
+  for (const [name, entry] of ENTRIES) {
+    it(name + ": 500 internal for the owner, 403 for a caller without authority", async () => {
+      const r = mk();
+      await putRaw(r, "a/b:g", {
+        declarations: { kind: "action", imports: [HOST], requiresFeatures: ["no-such-token"] },
+        policy: OWNER,
+        src: RAN,
+      });
+      await putRaw(r, "a/b:r", {
+        declarations: { kind: "action", requiresFeatures: ["no-such-token"] },
+        policy: OWNER,
+        src: RAN,
+      });
+      const premise = await entry(r, "a/b:r", "alice");
+      assert.deepEqual([premise.status, premise.code], [501, "unsupported-feature"], "the premise");
+      const owner = await entry(r, "a/b:g", "alice");
+      assert.deepEqual([owner.status, owner.code], [500, "internal"]);
+      const bob = await entry(r, "a/b:g", "bob");
+      assert.deepEqual([bob.status, bob.code], [403, "forbidden"], "authority comes first");
+      assert.equal(ranCount(r), 0);
+    });
+  }
+});
+
+describe("a stored record whose httpVerb getter throws is held, never a crash (ADR 0025 section 7)", () => {
+  // Unreadable means unknown, so it fails closed as a verify-gated verb: 501 for the owner, nothing runs.
+  const hostile = (d: Decl) =>
+    Object.defineProperty({ ...d }, "httpVerb", {
+      enumerable: true,
+      get: () => {
+        throw new Error("trap httpVerb");
+      },
+    });
+  for (const [name, entry] of ENTRIES) {
+    it(
+      name + ": 501 naming webhook-verification for the owner, 403 for a caller without authority",
+      async () => {
+        const hits = { n: 0 };
+        const r = composeRig({ mcp: true, httpVerbs: {}, verbs: through(["g"], hostile, hits) });
+        await putRaw(r, "a/b:g", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+        await putRaw(r, "a/b:t", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+        const owner = await entry(r, "a/b:g", "alice");
+        assert.ok(hits.n > 0, "the record was handed back through the interception");
+        assert.deepEqual([owner.status, owner.code], [501, "unsupported-feature"]);
+        assert.match(owner.detail, /webhook-verification/);
+        const twin = await entry(r, "a/b:t", "bob");
+        const bob = await entry(r, "a/b:g", "bob");
+        assert.deepEqual([twin.status, twin.code], [403, "forbidden"], "the premise");
+        assert.deepEqual([bob.status, bob.code], [403, "forbidden"], "authority comes first");
+        assert.doesNotMatch(bob.detail, /webhook-verification/);
+        assert.equal(ranCount(r), 0);
+      },
+    );
+  }
+
+  it("discovery, meta, the MCP listing and the other verbs' listings still answer", async () => {
+    const hits = { n: 0 };
+    const r = composeRig({ mcp: true, httpVerbs: {}, verbs: through(["g"], hostile, hits) });
+    await putRaw(r, "a/b:g", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+    await putRaw(r, "a/b:t", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
+    const routes = (await listing(r, "alice")).map(routeOf);
+    assert.ok(hits.n > 0, "the record was handed back through the interception");
+    assert.ok(routes.includes("a/b:t"), "the other verb is listed: " + routes);
+    const meta = await r.call("GET", "/a/b:g/meta", { as: "alice" });
+    assert.equal(meta.status, 200, await meta.clone().text());
+    const res = await r.core.fetch(
+      new Request("http://localhost" + BASE + "/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-as": "alice" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "list_verbs", arguments: {} },
+        }),
+      }),
+      {},
+      null,
+    );
+    const out = (await res.json()) as {
+      result?: { isError?: boolean; structuredContent?: { verbs?: { route: string }[] } };
+    };
+    assert.notEqual(out.result?.isError, true, JSON.stringify(out));
+    const listed = (out.result?.structuredContent?.verbs ?? []).map((e) =>
+      e.route.replace(/^\//, ""),
+    );
+    assert.ok(listed.includes("a/b:t"), "MCP lists the other verb: " + listed);
+    assert.equal(ranCount(r), 0);
+  });
 });

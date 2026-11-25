@@ -904,6 +904,9 @@ describe("PUT .../code answers the same interfaces and httpVerb as the deploy an
     (member(o, "capabilities") as { interfaces?: string[] } | undefined)?.interfaces;
   const verbOf = async (res: Response) =>
     ((await res.json()) as { verb: Record<string, unknown> }).verb;
+  // The component imports compose on a host without composition: the raw imports list it, the interfaces (D6) do not,
+  // so a PUT answering the raw imports disagrees with the deploy answer.
+  const two = () => fakeWasm(() => envelope({ imports: [...IMPORTS, "rest-act:plugin/compose"] }));
   const cases: [string, (r: ReturnType<typeof wasmRig>) => Promise<[Response, Response]>][] = [
     [
       "a script that is an HTTP verb",
@@ -919,7 +922,7 @@ describe("PUT .../code answers the same interfaces and httpVerb as the deploy an
   ];
   for (const [name, go] of cases) {
     it(name + ": the three agree", async () => {
-      const r = wasmRig();
+      const r = wasmRig(name === "a component" ? { wasm: two() } : {});
       const [dep, put] = await go(r);
       assert.equal(dep.status, 201);
       assert.equal(put.status, 200);
@@ -932,6 +935,13 @@ describe("PUT .../code answers the same interfaces and httpVerb as the deploy an
         ifaces(deployed)?.includes("rest-act:plugin/host"),
         "the premise: something listed",
       );
+      if (name === "a component") {
+        assert.equal(
+          ifaces(deployed)?.includes("rest-act:plugin/compose"),
+          false,
+          "the premise: compose is imported, not listed",
+        );
+      }
       assert.deepEqual(ifaces(putAns), ifaces(deployed), "interfaces: PUT and deploy");
       assert.deepEqual(ifaces(putAns), ifaces(meta), "interfaces: PUT and meta");
       assert.deepEqual(putAns.httpVerb, deployed.httpVerb, "httpVerb: PUT and deploy");

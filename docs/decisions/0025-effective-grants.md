@@ -1,7 +1,7 @@
 # 0025. Effective grants
 
-Status: Proposed, 2026-11-25, for #245. Rulings 1 to 7 and the two on the open questions: Nathan, 2026-11-24 (#245). The
-maintainer has not yet said the record is accepted.
+Status: Accepted, 2026-11-25, for #245. Rulings 1 to 7 and the two on the open questions: Nathan, 2026-11-24 (#245). Accepted
+by Nathan, 2026-11-25.
 
 ## Context
 

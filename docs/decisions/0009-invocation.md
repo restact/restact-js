@@ -124,11 +124,11 @@ trusted.
   not (ADR 0003). The pool preempts at the deadline. In process the deadline ends a pure loop at the next interrupt
   tick, and workerd's clock does not advance, so there the wall limit holds only at imports, clock reads and
   return (ADR 0003).
-- Memory: the runner's 24 MiB QuickJS heap is the memory limit on every call (l.1158), and the runner takes no
-  memory option. A deploy with `mem_mb` of 24 or more stores `maxMemoryBytes: 25165824`, clamped as `wall_ms` is. A
+- Memory: the runner's 24 MiB QuickJS heap is the memory limit on every call (l.1158), and the runner took no
+  memory option when this was decided; the package now takes `heapBytes` (#17), which the core has not adopted, so the floor below stands until a ruling. A deploy with `mem_mb` of 24 or more stores `maxMemoryBytes: 25165824`, clamped as `wall_ms` is. A
   `mem_mb` below 24 asks for a limit the core cannot enforce and is refused `501` (`unsupported-feature`) naming the
   parameter, deploying nothing, as l.980-984 refuses an unenforceable `fuel` (N1). Heap exhaustion surfaces as
-  `script-error` until restactd#1239 is re-pinned (E4 in the plan).
+  `memory-limit` (`507`) since the runner pin of nightly-20261123 (restactd#1239; E4 in the plan said `script-error` until then).
 - Input: 12 MiB, the runner's `MAX_INPUT_BYTES`, for a body or an `input` value. Larger is `413`
   (`payload-too-large`) before the run. A URL is also bounded by the platform's request-line limit (16 KiB on Node).
 - Source: a deploy refuses code over 256 KiB, the runner's `MAX_SOURCE_BYTES`, with `413` (`payload-too-large`), so
@@ -299,7 +299,7 @@ Node runs the full suite; Deno, Bun and workerd run a smoke.
 - A deploy now refuses source over 256 KiB and `mem_mb` below 24, clamps `wall_ms` and `mem_mb`, normalizes `a/:x`,
   and refuses a `produces` that is not a legal header value.
 - Each function call hashes its output once for the entity tag.
-- Expected reds in T6, beside E3 (#27): `CORE/LIM-01` (heap exhaustion is `422`, E4, restactd#1239); `CORE/LIM-02`
+- Expected reds in T6, beside E3 (#27): `CORE/LIM-01` (heap exhaustion was `422`, E4; it is `507` since the nightly-20261123 pin, restactd#1239); `CORE/LIM-02`
   (a SHOULD, warns: the tick cap outlasts every wall limit); and, under N2, every core check that sends a
   function's input as `GET` content: `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and `CORE/RES-05`.
 
@@ -389,7 +389,7 @@ Limits:
 - stub: `defaultCapabilities` carries the four members of section 4 and no `maxComputeUnits` (l.1166, l.1822-1830).
 - runner, pool: `while (true) {}` with `wall_ms=300` is `504` `timeout` (l.1163-1165).
 - runner: unbounded recursion is `507` `memory-limit`.
-- runner: heap exhaustion is `422` `script-error`, asserted as the known gap and naming restactd#1239 (l.1164).
+- runner: heap exhaustion is `507` `memory-limit` (l.1164; restactd#1239, in the nightly-20261123 pin).
 
 Settlement:
 

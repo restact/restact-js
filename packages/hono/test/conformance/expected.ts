@@ -3,9 +3,6 @@
 // RESTACT_CONFORMANCE_TAG in ci.yml re-checks both.
 export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
 
-const fail = (issue: string, ...ids: string[]): Expected[] =>
-  ids.map((id) => ({ id, outcome: "FAIL", issue }));
-
 export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.

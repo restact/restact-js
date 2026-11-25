@@ -114,17 +114,17 @@ names (ADR 0011 section 2), and `grants` does not repeat it.
   VerbStore, ADR 0014), else `read`.
 - `http` is whether `httpVerbs` is set.
 
-| Runner | ObjectStore | VerbStore | Object |
-| --- | --- | --- | --- |
-| `asyncImports` (the Node pool) | writable, with `children` | any | `full` |
-| `asyncImports` | writable, without `children` | any | `read` |
-| `asyncImports` | read-only | any | `read` |
-| in process | writable, `sync`, with `children` | `sync` | `full` |
-| in process | writable, `sync`, with `children` | async | `read` |
-| in process | writable, `sync`, without `children` | any | `read` |
-| in process | read-only, `sync` | any | `read` |
-| in process | async, writable or read-only | any | `none` |
-| any, with `grants.object: "deny"` | any | any | `none` |
+| Runner                            | ObjectStore                          | VerbStore | Object |
+| --------------------------------- | ------------------------------------ | --------- | ------ |
+| `asyncImports` (the Node pool)    | writable, with `children`            | any       | `full` |
+| `asyncImports`                    | writable, without `children`         | any       | `read` |
+| `asyncImports`                    | read-only                            | any       | `read` |
+| in process                        | writable, `sync`, with `children`    | `sync`    | `full` |
+| in process                        | writable, `sync`, with `children`    | async     | `read` |
+| in process                        | writable, `sync`, without `children` | any       | `read` |
+| in process                        | read-only, `sync`                    | any       | `read` |
+| in process                        | async, writable or read-only         | any       | `none` |
+| any, with `grants.object: "deny"` | any                                  | any       | `none` |
 
 A writable store whose shape cannot be served gets the read tier. `shape` and `shape-at` are bound to
 `object-data-access` (O l.686-689), so the full tier cannot be advertised there. O l.820-822 lets a server advertise
@@ -133,11 +133,11 @@ bind. The writes that worked there on main without a token are refused (O l.838-
 
 The features list reads this answer:
 
-| Token | Advertised when |
-| --- | --- |
-| `composition` | compose is `full` |
-| `object-data-read`, `object-self-path` | object is `full` or `read` |
-| `object-data-access`, `object-cas`, `object-remove` | object is `full` |
+| Token                                               | Advertised when            |
+| --------------------------------------------------- | -------------------------- |
+| `composition`                                       | compose is `full`          |
+| `object-data-read`, `object-self-path`              | object is `full` or `read` |
+| `object-data-access`, `object-cas`, `object-remove` | object is `full`           |
 
 `path` is therefore offered exactly where `object-self-path` is advertised (O l.830-831), and every implication of
 O l.822-834 holds in every configuration: access implies read, self-path implies read, and cas and remove imply access.
@@ -204,13 +204,13 @@ is `403` `forbidden` before the edge check (ADR 0010 section 7); `path`, `get` a
 Under `read` the builder supplies all seventeen functions of the interface (O l.693-754), so no call reaches the
 runner's stand-in, for a script and for a component alike (O l.845-858):
 
-| Functions | Answer |
-| --- | --- |
-| `path`, `get`, `getAt` | as under `full` (O l.835-836), none when withheld |
+| Functions                                                                                               | Answer                                                                                          |
+| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `path`, `get`, `getAt`                                                                                  | as under `full` (O l.835-836), none when withheld                                               |
 | `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt` | `forbidden`, recorded as every refusal is, so the frame answers `403` when the verb lets it out |
-| `shape`, `shapeAt` | an `object-shape` with three empty lists |
-| `getBytes`, `getBytesAt` | none |
-| `query` | a page with no rows and no cursor |
+| `shape`, `shapeAt`                                                                                      | an `object-shape` with three empty lists                                                        |
+| `getBytes`, `getBytesAt`                                                                                | none                                                                                            |
+| `query`                                                                                                 | a page with no rows and no cursor                                                               |
 
 The last four rows look at nothing: no argument, no kind of verb or frame, no principal, no earlier failed read, no
 store. A write is refused before `forbidden-side-effect`, `unsupported-consistency`, `unauthorized` and every check of
@@ -220,10 +220,10 @@ pinned `js_runner.wasm` imports thirteen of them, all but `setSubject`, `setSubj
 
 For a script:
 
-| Interface | Binding |
-| --- | --- |
-| compose | `full` when the host's compose is `full`; else `none` |
-| object | the host's: `full`, `read` or `none` |
+| Interface         | Binding                                                                   |
+| ----------------- | ------------------------------------------------------------------------- |
+| compose           | `full` when the host's compose is `full`; else `none`                     |
+| object            | the host's: `full`, `read` or `none`                                      |
 | request, response | `none` without `http`; `full` for an HTTP verb; `trap` for any other verb |
 
 Its `interfaces` are `rest-act:plugin/host`; compose where the binding is `full` and the record does not withhold it;
@@ -232,11 +232,11 @@ object where the binding is `full` or `read` and the record does not withhold it
 
 For a component, the record's `imports` decide which interfaces are supplied at all (ADR 0015 section 4 step 6):
 
-| Interface | Binding |
-| --- | --- |
-| compose | `none` when not imported or the host's compose is `denied`; `full` when it is `full`; else `stub` |
-| object | `none` when not imported; else the host's |
-| request, response | `full` for an HTTP verb on a host with `http` whose record imports it; else `none` |
+| Interface         | Binding                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------- |
+| compose           | `none` when not imported or the host's compose is `denied`; `full` when it is `full`; else `stub` |
+| object            | `none` when not imported; else the host's                                                         |
+| request, response | `full` for an HTTP verb on a host with `http` whose record imports it; else `none`                |
 
 Its `interfaces` are the strings of its `imports`, each once and sorted, without `compose` where its binding is `none`
 or the record withholds it, and without `object` on the same test (ruling 7; for object on a host with no object
@@ -334,56 +334,56 @@ A record may come from another host or from a write around the deploy. Every rul
 
 Compose, for a script:
 
-| Row | Runner | Ceiling | Record | Listed | A compose call | On main at d1e82e1 |
-| --- | --- | --- | --- | --- | --- | --- |
-| A1 | P | allow | allow | yes | runs the child | same |
-| A2 | P | allow | deny | no | `403` `forbidden` | same |
-| A3 | P | deny | either | no | unsupported | no ceiling |
-| A4 | I | allow | allow | no | unsupported | `403` `not-declared`; `501` from the core for a declared edge |
-| A5 | I | allow | deny | no | unsupported | `403` `forbidden` |
-| A6 | I | deny | either | no | unsupported | no ceiling |
+| Row | Runner | Ceiling | Record | Listed | A compose call    | On main at d1e82e1                                            |
+| --- | ------ | ------- | ------ | ------ | ----------------- | ------------------------------------------------------------- |
+| A1  | P      | allow   | allow  | yes    | runs the child    | same                                                          |
+| A2  | P      | allow   | deny   | no     | `403` `forbidden` | same                                                          |
+| A3  | P      | deny    | either | no     | unsupported       | no ceiling                                                    |
+| A4  | I      | allow   | allow  | no     | unsupported       | `403` `not-declared`; `501` from the core for a declared edge |
+| A5  | I      | allow   | deny   | no     | unsupported       | `403` `forbidden`                                             |
+| A6  | I      | deny    | either | no     | unsupported       | no ceiling                                                    |
 
 Object, for a script. "The seven" are the functions named in the Context. On main every function past the ten is
 unsupported, so the read tier's answers for them are new in each row that gets it.
 
-| Row | Runner | ObjectStore | VerbStore | Ceiling | Record | Tier | Listed | Functions given | On main at d1e82e1 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| B1 | P | W, c, s or a | any | allow | allow | full | yes | all ten | same, without `object-data-read` |
-| B2 | P | W, c, s or a | any | allow | deny | full | no | all ten, withheld | same, without the token |
-| B3 | I | W, c, s | s | allow | allow | full | yes | all ten | same, without the token |
-| B4 | I | W, c, s | s | allow | deny | full | no | all ten, withheld | same, without the token |
-| B5 | P | W, no `children` | any | allow | allow | read | yes | the read tier | no tokens, unlisted; `path` and the seven, writes working |
-| B6 | P | R | any | allow | allow | read | yes | the read tier | no tokens, unlisted; `path` and the seven, writes `unsupported-feature` |
-| B7 | I | W, c, s | a | allow | allow | read | yes | the read tier | as B5 |
-| B8 | I | W, s, no `children` | any | allow | allow | read | yes | the read tier | as B5 |
-| B9 | I | R, s | any | allow | allow | read | yes | the read tier | as B6 |
-| B10 | as B5 to B9 | as B5 to B9 | as B5 to B9 | allow | deny | read | no | the read tier, withheld | no tokens; `shape` and `shapeAt` unsupported, the rest the same |
-| B11 | I | W or R, a | any | allow | either | none | no | none | `path` |
-| B12 | P or I | any | any | deny | either | none | no | none | no ceiling |
+| Row | Runner      | ObjectStore         | VerbStore   | Ceiling | Record | Tier | Listed | Functions given         | On main at d1e82e1                                                      |
+| --- | ----------- | ------------------- | ----------- | ------- | ------ | ---- | ------ | ----------------------- | ----------------------------------------------------------------------- |
+| B1  | P           | W, c, s or a        | any         | allow   | allow  | full | yes    | all ten                 | same, without `object-data-read`                                        |
+| B2  | P           | W, c, s or a        | any         | allow   | deny   | full | no     | all ten, withheld       | same, without the token                                                 |
+| B3  | I           | W, c, s             | s           | allow   | allow  | full | yes    | all ten                 | same, without the token                                                 |
+| B4  | I           | W, c, s             | s           | allow   | deny   | full | no     | all ten, withheld       | same, without the token                                                 |
+| B5  | P           | W, no `children`    | any         | allow   | allow  | read | yes    | the read tier           | no tokens, unlisted; `path` and the seven, writes working               |
+| B6  | P           | R                   | any         | allow   | allow  | read | yes    | the read tier           | no tokens, unlisted; `path` and the seven, writes `unsupported-feature` |
+| B7  | I           | W, c, s             | a           | allow   | allow  | read | yes    | the read tier           | as B5                                                                   |
+| B8  | I           | W, s, no `children` | any         | allow   | allow  | read | yes    | the read tier           | as B5                                                                   |
+| B9  | I           | R, s                | any         | allow   | allow  | read | yes    | the read tier           | as B6                                                                   |
+| B10 | as B5 to B9 | as B5 to B9         | as B5 to B9 | allow   | deny   | read | no     | the read tier, withheld | no tokens; `shape` and `shapeAt` unsupported, the rest the same         |
+| B11 | I           | W or R, a           | any         | allow   | either | none | no     | none                    | `path`                                                                  |
+| B12 | P or I      | any                 | any         | deny    | either | none | no     | none                    | no ceiling                                                              |
 
 Request and response, for a script:
 
-| Row | `httpVerbs` | Verb | Listed | A call | On main at d1e82e1 |
-| --- | --- | --- | --- | --- | --- |
-| C1 | set | HTTP verb | both | the frame's | same |
-| C2 | set | not an HTTP verb | neither | ends the frame `500` `trap` | same |
-| C3 | absent | not an HTTP verb | neither | unsupported | the same code, from the core, with another detail |
-| C4 | absent | HTTP verb from another host | the verb is not listed | never runs: `501` naming `verb-http-handler` | same |
-| C5 | set | HTTP verb with `verify` | the verb is not listed | never runs: `501` naming `webhook-verification` | listed, and runs unverified |
-| C6 | set | HTTP verb with an unknown `redirects` | both; `httpVerb.redirects` is `none` | grant `none` | discovery shows the stored value |
+| Row | `httpVerbs` | Verb                                  | Listed                               | A call                                          | On main at d1e82e1                                |
+| --- | ----------- | ------------------------------------- | ------------------------------------ | ----------------------------------------------- | ------------------------------------------------- |
+| C1  | set         | HTTP verb                             | both                                 | the frame's                                     | same                                              |
+| C2  | set         | not an HTTP verb                      | neither                              | ends the frame `500` `trap`                     | same                                              |
+| C3  | absent      | not an HTTP verb                      | neither                              | unsupported                                     | the same code, from the core, with another detail |
+| C4  | absent      | HTTP verb from another host           | the verb is not listed               | never runs: `501` naming `verb-http-handler`    | same                                              |
+| C5  | set         | HTTP verb with `verify`               | the verb is not listed               | never runs: `501` naming `webhook-verification` | listed, and runs unverified                       |
+| C6  | set         | HTTP verb with an unknown `redirects` | both; `httpVerb.redirects` is `none` | grant `none`                                    | discovery shows the stored value                  |
 
 Components:
 
-| Row | Case | Listed | Given | On main at d1e82e1 |
-| --- | --- | --- | --- | --- |
-| D1 | upload importing compose under a denying ceiling, or object where the host's object is `none` | refused `403` naming the import | nothing stored | no ceiling; object in process over an async store accepted |
-| D2 | upload on a read-tier host importing a function outside the tier | refused `403` naming each function | nothing stored | accepted |
-| D3 | upload on a read-tier host importing only `path`, `get` and `get-at` | `object` | the read tier | accepted and listed; `path` and the seven |
-| D4 | a stored record importing object, on a read-tier host | `object` | the read tier, as a script | listed; `path` and the seven |
-| D5 | a stored record importing a kind bound `none` | not that kind | `none` | listed; object in process over an async store got `path` |
-| D6 | importing compose, `I`, ceiling allows | its imports (open question 1) | `stub` | same |
-| D7 | deployed with `compose=deny` or `object=deny` | not that kind | refused as for a script | listed |
-| D8 | `application/wasm` without `imports`, or a script with them | judged by `imports` | never runs: `500` `internal` | runs, judged by `lang` |
+| Row | Case                                                                                          | Listed                             | Given                        | On main at d1e82e1                                         |
+| --- | --------------------------------------------------------------------------------------------- | ---------------------------------- | ---------------------------- | ---------------------------------------------------------- |
+| D1  | upload importing compose under a denying ceiling, or object where the host's object is `none` | refused `403` naming the import    | nothing stored               | no ceiling; object in process over an async store accepted |
+| D2  | upload on a read-tier host importing a function outside the tier                              | refused `403` naming each function | nothing stored               | accepted                                                   |
+| D3  | upload on a read-tier host importing only `path`, `get` and `get-at`                          | `object`                           | the read tier                | accepted and listed; `path` and the seven                  |
+| D4  | a stored record importing object, on a read-tier host                                         | `object`                           | the read tier, as a script   | listed; `path` and the seven                               |
+| D5  | a stored record importing a kind bound `none`                                                 | not that kind                      | `none`                       | listed; object in process over an async store got `path`   |
+| D6  | importing compose, `I`, ceiling allows                                                        | its imports (open question 1)      | `stub`                       | same                                                       |
+| D7  | deployed with `compose=deny` or `object=deny`                                                 | not that kind                      | refused as for a script      | listed                                                     |
+| D8  | `application/wasm` without `imports`, or a script with them                                   | judged by `imports`                | never runs: `500` `internal` | runs, judged by `lang`                                     |
 
 Rows A4, A5, B5 to B11, C5, C6, D1 to D5, D7 and D8 change what a run is given or what discovery or an upload answers.
 B1 to B4 gain a token, C3 changes only a detail, and A3, A6, B12 and the ceiling half of D1 need the new option.
@@ -423,13 +423,13 @@ B1 to B4 gain a token, C3 changes only a detail, and A3, A6, B12 and the ceiling
 
 ## Threat model
 
-| Attacker controls | Gains | Why it stays within the caller's authority |
-| --- | --- | --- |
-| a verb's code | the functions its bindings give | each given function decides for the frame's principal as on main (ruling 5); a `none` one is the runner's refusal and reaches no store; a withheld one refuses before any store read; on the read tier a read is decided as under the full one, and every other function answers the same for every argument and reaches no store, so it tells the verb nothing of an object or its policy (O l.1256-1258) |
-| a verb, as deployer | `compose=deny`, `object=deny`, `http`, `redirects`, `calls`, a component's imports | the flags only withhold; the ceiling, the tier and the tokens are the operator's and are never read from a deploy; a component import the host does not grant is refused before any store call, with a detail of bounded length |
-| a stored record | any `grants`, `httpVerb`, `imports` or `lang` | the ceiling and the runner's and stores' abilities come from the host; a malformed `grants`, or any stored value for a known kind, withholds; a component stored by a full host gets this host's tier; a descriptor shows what the frame enforces; a verify-gated or mismatched record never runs |
-| a request | nothing new | `effectiveGrants` reads no request |
-| an object value | nothing new | `effectiveGrants` reads no object |
+| Attacker controls   | Gains                                                                              | Why it stays within the caller's authority                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a verb's code       | the functions its bindings give                                                    | each given function decides for the frame's principal as on main (ruling 5); a `none` one is the runner's refusal and reaches no store; a withheld one refuses before any store read; on the read tier a read is decided as under the full one, and every other function answers the same for every argument and reaches no store, so it tells the verb nothing of an object or its policy (O l.1256-1258) |
+| a verb, as deployer | `compose=deny`, `object=deny`, `http`, `redirects`, `calls`, a component's imports | the flags only withhold; the ceiling, the tier and the tokens are the operator's and are never read from a deploy; a component import the host does not grant is refused before any store call, with a detail of bounded length                                                                                                                                                                            |
+| a stored record     | any `grants`, `httpVerb`, `imports` or `lang`                                      | the ceiling and the runner's and stores' abilities come from the host; a malformed `grants`, or any stored value for a known kind, withholds; a component stored by a full host gets this host's tier; a descriptor shows what the frame enforces; a verify-gated or mismatched record never runs                                                                                                          |
+| a request           | nothing new                                                                        | `effectiveGrants` reads no request                                                                                                                                                                                                                                                                                                                                                                         |
+| an object value     | nothing new                                                                        | `effectiveGrants` reads no object                                                                                                                                                                                                                                                                                                                                                                          |
 
 The read tier limits what a verb writes, not what it reads (O l.1250-1258). On a read-tier host whose store is writable
 a caller can still write an object with `PUT` where the policy allows it, and a verb cannot.

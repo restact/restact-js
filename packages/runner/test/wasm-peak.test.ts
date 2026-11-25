@@ -74,12 +74,20 @@ test("the worst corner, a 12 MiB echo beside D12 growth at the 16 MiB ceiling, f
     const make = () => new Uint8Array(MAX_INPUT_BYTES).fill(1, 1).fill(mode, 0, 1);
     live = 0;
     armed = true;
-    const o = await v.invoke(artifact, make(), {
-      expectedSha256: c.value.artifactSha256,
-      fuel: 1e10,
-      memoryBytes: v.maxMemoryBytes,
-      deadlineMs: 60_000,
-    });
+    // The arguments go through an array that is emptied at the call, so no register of this frame keeps the input.
+    const args = [
+      artifact,
+      make(),
+      {
+        expectedSha256: c.value.artifactSha256,
+        fuel: 1e10,
+        memoryBytes: v.maxMemoryBytes,
+        deadlineMs: 60_000,
+      },
+    ];
+    const pending = Reflect.apply(v.invoke, v, args) as ReturnType<typeof v.invoke>;
+    args.length = 0;
+    const o = await pending;
     armed = false;
     assert.ok(o.ok, JSON.stringify(o));
     const memories = new Set<WebAssembly.Memory>();

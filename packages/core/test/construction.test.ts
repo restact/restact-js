@@ -362,20 +362,23 @@ describe("grants (ADR 0025)", () => {
       });
     }
 
-    it(kind + ": absent, {} and every member allow give one discovery document, byte for byte", async () => {
-      const a = await body(build(kind, undefined, true));
-      assert.ok(a.length > 2, "a document was read");
-      for (const v of [
-        undefined,
-        {},
-        { compose: "allow" },
-        { object: "allow" },
-        { compose: "allow", object: "allow" },
-        { compose: undefined, object: undefined },
-      ]) {
-        assert.equal(await body(build(kind, v)), a, JSON.stringify(v));
-      }
-    });
+    it(
+      kind + ": absent, {} and every member allow give one discovery document, byte for byte",
+      async () => {
+        const a = await body(build(kind, undefined, true));
+        assert.ok(a.length > 2, "a document was read");
+        for (const v of [
+          undefined,
+          {},
+          { compose: "allow" },
+          { object: "allow" },
+          { compose: "allow", object: "allow" },
+          { compose: undefined, object: undefined },
+        ]) {
+          assert.equal(await body(build(kind, v)), a, JSON.stringify(v));
+        }
+      },
+    );
 
     // The negative control for the tests below: a ceiling that denies does change discovery, so a core that ignored
     // the option would fail here and not pass the byte-for-byte check by accident.
@@ -441,16 +444,24 @@ describe("grants (ADR 0025)", () => {
     ];
     for (const member of ["compose", "object"]) {
       for (const [name, value] of BAD_VALUES) {
-        it(kind + ": " + member + " " + name + " is a TypeError naming the member and the two values", () => {
-          assert.throws(
-            () => build(kind, { [member]: value }),
-            (e: unknown) =>
-              e instanceof TypeError &&
-              e.message.includes(member) &&
-              /"allow"/.test(e.message) &&
-              /"deny"/.test(e.message),
-          );
-        });
+        it(
+          kind +
+            ": " +
+            member +
+            " " +
+            name +
+            " is a TypeError naming the member and the two values",
+          () => {
+            assert.throws(
+              () => build(kind, { [member]: value }),
+              (e: unknown) =>
+                e instanceof TypeError &&
+                e.message.includes(member) &&
+                /"allow"/.test(e.message) &&
+                /"deny"/.test(e.message),
+            );
+          },
+        );
       }
     }
 
@@ -458,20 +469,26 @@ describe("grants (ADR 0025)", () => {
     const advertised = async (core: ReturnType<typeof build>) =>
       (await featuresOf(core)).service.features.includes("object-self-path");
 
-    it(kind + ": a getter member is read once, and a later request sees the value it gave then", async () => {
-      assert.ok(await advertised(build(kind, undefined, true)), "control: the host advertises object-self-path");
-      let reads = 0;
-      const grants = {
-        get object() {
-          reads++;
-          return reads === 1 ? "deny" : "allow";
-        },
-      };
-      const core = build(kind, grants);
-      assert.equal(reads, 1, "each member is read once, at construction");
-      for (let i = 0; i < 3; i++) assert.equal(await advertised(core), false);
-      assert.equal(reads, 1, "no request reads it again");
-    });
+    it(
+      kind + ": a getter member is read once, and a later request sees the value it gave then",
+      async () => {
+        assert.ok(
+          await advertised(build(kind, undefined, true)),
+          "control: the host advertises object-self-path",
+        );
+        let reads = 0;
+        const grants = {
+          get object() {
+            reads++;
+            return reads === 1 ? "deny" : "allow";
+          },
+        };
+        const core = build(kind, grants);
+        assert.equal(reads, 1, "each member is read once, at construction");
+        for (let i = 0; i < 3; i++) assert.equal(await advertised(core), false);
+        assert.equal(reads, 1, "no request reads it again");
+      },
+    );
 
     it(kind + ": a Proxy cannot answer differently after construction", async () => {
       let flip = false;

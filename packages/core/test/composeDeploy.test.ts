@@ -18,10 +18,10 @@ import {
   stored,
   verbProblem,
 } from "./compose.helpers.ts";
-import { deploy, discovery, entryFor, listing, member, putCode } from "./deploy.helpers.ts";
-import { assertProblem } from "./helpers.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
+import { deploy, discovery, entryFor, listing, member, putCode } from "./deploy.helpers.ts";
 import { capturingRunner, dep as depOn, grantsRig, hostRig, SEVENTEEN } from "./grants.helpers.ts";
+import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
 
 const graphOf = async (r: CRig, route: string) =>
@@ -396,7 +396,10 @@ describe("compose=deny (ruling N4, l.954)", () => {
     await act(r, "a:v", [["call", "zz:v"]], [], "compose=deny");
     await post(r, "a:v");
     assert.equal(r.stub.calls.length, 1, "the verb ran, so the assertion below is not vacuous");
-    assert.ok(!("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})), "no compose import");
+    assert.ok(
+      !("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})),
+      "no compose import",
+    );
     assert.deepEqual(r.stub.promised, [], "no compose call reached the core");
   });
 });
@@ -434,7 +437,10 @@ describe("a record written where composition was advertised, read where it is no
     await put(r, "b:v", { src: prog(["out", "child"]) });
     await post(r, "a:v");
     assert.equal(r.stub.calls.length, 1, "the verb ran and the child did not");
-    assert.ok(!("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})), "no compose import");
+    assert.ok(
+      !("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})),
+      "no compose import",
+    );
     assert.deepEqual(r.stub.promised, []);
   });
 
@@ -443,7 +449,10 @@ describe("a record written where composition was advertised, read where it is no
     await put(r, "a:v", { src: prog(["call", "noexist:verb"]) });
     await post(r, "a:v");
     assert.equal(r.stub.calls.length, 1);
-    assert.ok(!("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})), "no compose import");
+    assert.ok(
+      !("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})),
+      "no compose import",
+    );
     assert.deepEqual(r.stub.promised, []);
   });
 });
@@ -659,7 +668,8 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
 // flags only withhold, and the ceiling is read from the host for every decision and never written into a record.
 describe("a deploy under the ceiling (ADR 0025 section 5)", () => {
   const route = "a/b";
-  const runBody = (r: Rig, v: string) => r.call("POST", "/" + route + ":" + v, { as: "alice", body: "x" });
+  const runBody = (r: Rig, v: string) =>
+    r.call("POST", "/" + route + ":" + v, { as: "alice", body: "x" });
   const interfaces = async (r: Rig, v: string) =>
     interfacesOf(await entryFor(r, route + ":" + v, "alice"));
 
@@ -668,40 +678,72 @@ describe("a deploy under the ceiling (ADR 0025 section 5)", () => {
     // The ceiling's host: the pool over memoryStore, so without the ceiling both kinds are full.
     const ceilinged = () => hostRig("P", "W,c,s", "s", { grants: { [kind]: "deny" } });
 
-    it(kind + ": allow is 201, stores no grants and lists no " + kind + " on a host that denies it", async () => {
-      const r = ceilinged();
-      const res = await depOn(r, route + ":one", kind + "=allow");
-      assert.equal(res.status, 201, await res.clone().text());
-      assert.equal((await stored(r))[0]?.declarations.grants, undefined);
-      assert.ok(!(await interfaces(r, "one") as string[]).includes(IFACE), "the verb is not listed with it");
-      const meta = (await (await r.call("GET", "/" + route + ":one/meta", { as: "alice" })).json()) as Record<string, unknown>;
-      assert.deepEqual(interfacesOf(meta), await interfaces(r, "one"), "meta and discovery agree");
-      assert.ok(!(interfacesOf(meta) as string[]).includes(IFACE));
-    });
+    it(
+      kind + ": allow is 201, stores no grants and lists no " + kind + " on a host that denies it",
+      async () => {
+        const r = ceilinged();
+        const res = await depOn(r, route + ":one", kind + "=allow");
+        assert.equal(res.status, 201, await res.clone().text());
+        assert.equal((await stored(r))[0]?.declarations.grants, undefined);
+        assert.ok(
+          !((await interfaces(r, "one")) as string[]).includes(IFACE),
+          "the verb is not listed with it",
+        );
+        const meta = (await (
+          await r.call("GET", "/" + route + ":one/meta", { as: "alice" })
+        ).json()) as Record<string, unknown>;
+        assert.deepEqual(
+          interfacesOf(meta),
+          await interfaces(r, "one"),
+          "meta and discovery agree",
+        );
+        assert.ok(!(interfacesOf(meta) as string[]).includes(IFACE));
+      },
+    );
 
     // The attacker's deploy asked for the grant; the verb must not be given it.
-    it(kind + ": a verb deployed with " + kind + "=allow is given no " + kind + " import under the ceiling", async () => {
-      const r = ceilinged();
-      await depOn(r, route + ":one", kind + "=allow");
-      assert.equal((await runBody(r, "one")).status, 200);
-      assert.equal(r.cap.seen.length, 1, "the verb ran, so the absence below is not vacuous");
-      assert.deepEqual(r.cap.seen[0]?.[kind], undefined, "the runner was handed no " + kind);
-    });
+    it(
+      kind +
+        ": a verb deployed with " +
+        kind +
+        "=allow is given no " +
+        kind +
+        " import under the ceiling",
+      async () => {
+        const r = ceilinged();
+        await depOn(r, route + ":one", kind + "=allow");
+        assert.equal((await runBody(r, "one")).status, 200);
+        assert.equal(r.cap.seen.length, 1, "the verb ran, so the absence below is not vacuous");
+        assert.deepEqual(r.cap.seen[0]?.[kind], undefined, "the runner was handed no " + kind);
+      },
+    );
 
-    it(kind + ": deny is stored as it is anywhere, and a host without the ceiling over the same store still withholds it", async () => {
-      const r = ceilinged();
-      assert.equal((await depOn(r, route + ":allowed", kind + "=allow")).status, 201);
-      assert.equal((await depOn(r, route + ":denied", kind + "=deny")).status, 201);
-      const grants = Object.fromEntries((await stored(r)).map((h) => [h?.name, h?.declarations.grants]));
-      assert.deepEqual(grants, { allowed: undefined, denied: { [kind]: "deny" } });
-      // The control: a core over the same store with no ceiling grants the kind to the first verb only.
-      const open = grantsRig({ runner: capturingRunner("P"), over: r });
-      assert.ok((await interfaces(open, "allowed") as string[]).includes(IFACE), "listed without the ceiling");
-      assert.ok(!(await interfaces(open, "denied") as string[]).includes(IFACE), "still withheld by its record");
-      // And back: the ceilinged core lists neither.
-      assert.ok(!(await interfaces(r, "allowed") as string[]).includes(IFACE));
-      assert.ok(!(await interfaces(r, "denied") as string[]).includes(IFACE));
-    });
+    it(
+      kind +
+        ": deny is stored as it is anywhere, and a host without the ceiling over the same store still withholds it",
+      async () => {
+        const r = ceilinged();
+        assert.equal((await depOn(r, route + ":allowed", kind + "=allow")).status, 201);
+        assert.equal((await depOn(r, route + ":denied", kind + "=deny")).status, 201);
+        const grants = Object.fromEntries(
+          (await stored(r)).map((h) => [h?.name, h?.declarations.grants]),
+        );
+        assert.deepEqual(grants, { allowed: undefined, denied: { [kind]: "deny" } });
+        // The control: a core over the same store with no ceiling grants the kind to the first verb only.
+        const open = grantsRig({ runner: capturingRunner("P"), over: r });
+        assert.ok(
+          ((await interfaces(open, "allowed")) as string[]).includes(IFACE),
+          "listed without the ceiling",
+        );
+        assert.ok(
+          !((await interfaces(open, "denied")) as string[]).includes(IFACE),
+          "still withheld by its record",
+        );
+        // And back: the ceilinged core lists neither.
+        assert.ok(!((await interfaces(r, "allowed")) as string[]).includes(IFACE));
+        assert.ok(!((await interfaces(r, "denied")) as string[]).includes(IFACE));
+      },
+    );
 
     it(kind + ": nothing the ceiling decides is written into a record", async () => {
       const r = ceilinged();
@@ -715,10 +757,16 @@ describe("a deploy under the ceiling (ADR 0025 section 5)", () => {
     const r = hostRig("P", "R,s", "s");
     assert.equal((await depOn(r, route + ":allowed", "object=allow")).status, 201);
     assert.equal((await depOn(r, route + ":denied", "object=deny")).status, 201);
-    assert.ok((await interfaces(r, "allowed") as string[]).includes(OBJECT));
-    assert.ok(!(await interfaces(r, "denied") as string[]).includes(OBJECT));
+    assert.ok(((await interfaces(r, "allowed")) as string[]).includes(OBJECT));
+    assert.ok(!((await interfaces(r, "denied")) as string[]).includes(OBJECT));
     await runBody(r, "allowed");
-    assert.deepEqual(r.cap.seen[0]?.object, SEVENTEEN.slice().sort(), "the read tier's seventeen functions");
-    assert.deepEqual((await stored(r)).map((h) => h?.declarations.grants).filter(Boolean), [{ object: "deny" }]);
+    assert.deepEqual(
+      r.cap.seen[0]?.object,
+      SEVENTEEN.slice().sort(),
+      "the read tier's seventeen functions",
+    );
+    assert.deepEqual((await stored(r)).map((h) => h?.declarations.grants).filter(Boolean), [
+      { object: "deny" },
+    ]);
   });
 });

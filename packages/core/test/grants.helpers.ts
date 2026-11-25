@@ -83,7 +83,13 @@ export function expectObject(
 export const expectComposition = (runner: RunnerKind, deny = false) => runner === "P" && !deny;
 
 // Section 2's table, one row per line (the last row is the ceiling).
-export const SECTION2: { runner: RunnerKind; store: StoreKind; verbs: VerbsKind; deny?: true; tier: Tier }[] = [
+export const SECTION2: {
+  runner: RunnerKind;
+  store: StoreKind;
+  verbs: VerbsKind;
+  deny?: true;
+  tier: Tier;
+}[] = [
   { runner: "P", store: "W,c,s", verbs: "s", tier: "full" },
   { runner: "P", store: "W,c,a", verbs: "a", tier: "full" },
   { runner: "P", store: "W,s", verbs: "s", tier: "read" },
@@ -116,7 +122,12 @@ export const TOKENS: Record<Tier, readonly string[]> = {
   none: [],
 };
 // The tokens restact-js never advertises (section 2).
-export const NEVER = ["object-binary", "object-binary-write", "object-set-subject", "verb-object-query"];
+export const NEVER = [
+  "object-binary",
+  "object-binary-write",
+  "object-set-subject",
+  "verb-object-query",
+];
 
 // ADR 0013 and 0014: the ten functions of the full tier, and the seventeen of the interface (O l.693-754).
 export const TEN = [
@@ -154,13 +165,25 @@ export function namesOf(imports: unknown): Names {
 }
 
 // A stub runner flagged P or I that records, for each call, the function names under each interface of imports.
+// For each call it also records what object.path() answered inside the frame: "absent" where the import has no path.
 export function capturingRunner(kind: RunnerKind, o: { http?: boolean } = {}) {
   const seen: Names[] = [];
-  const s = stubRunner((c) => {
-    seen.push(namesOf(c.opts.imports));
+  const paths: unknown[] = [];
+  const s = stubRunner(async (c) => {
+    const imports = c.opts.imports as { object?: Record<string, unknown> } | undefined;
+    seen.push(namesOf(imports));
+    const path = imports?.object?.path;
+    if (typeof path !== "function") paths.push("absent");
+    else {
+      try {
+        paths.push(await path.call(imports?.object));
+      } catch (e) {
+        paths.push("threw: " + String(e));
+      }
+    }
     return outOk("out");
   });
-  return Object.assign(s, flagsOf(kind), o.http ? { httpFrames: true } : {}, { seen });
+  return Object.assign(s, flagsOf(kind), o.http ? { httpFrames: true } : {}, { seen, paths });
 }
 export type Capturing = ReturnType<typeof capturingRunner>;
 
@@ -219,7 +242,11 @@ export function grantsRig(o: GrantsRigOpts): Rig {
           ? (init.body as BodyInit)
           : JSON.stringify(init.body);
     if (body !== undefined) headers["content-type"] ??= "application/json";
-    return core.fetch(new Request("http://localhost" + target, { method, headers, body }), {}, target);
+    return core.fetch(
+      new Request("http://localhost" + target, { method, headers, body }),
+      {},
+      target,
+    );
   }
   // The same shape rig() returns, so the deploy and discovery helpers take it.
   return {
@@ -265,11 +292,17 @@ export async function features(r: Rig): Promise<string[]> {
 // The O l.822-834 implications, over a features list.
 export function assertImplications(f: string[], label: string) {
   const has = (t: string) => f.includes(t);
-  for (const t of ["object-data-access", "object-self-path", "object-binary", "verb-object-query"]) {
+  for (const t of [
+    "object-data-access",
+    "object-self-path",
+    "object-binary",
+    "verb-object-query",
+  ]) {
     if (has(t)) assert.ok(has("object-data-read"), label + ": " + t + " implies object-data-read");
   }
   for (const t of ["object-cas", "object-remove", "object-set-subject", "object-binary-write"]) {
-    if (has(t)) assert.ok(has("object-data-access"), label + ": " + t + " implies object-data-access");
+    if (has(t))
+      assert.ok(has("object-data-access"), label + ": " + t + " implies object-data-access");
   }
 }
 

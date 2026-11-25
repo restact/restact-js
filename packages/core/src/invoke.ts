@@ -1,14 +1,6 @@
 import { artifactOf, type WasmCtx } from "./artifact.ts";
-import {
-  answered,
-  composeWithheld,
-  entryView,
-  type HttpOutcome,
-  httpDecl,
-  httpFrame,
-  isHttpVerb,
-  type View,
-} from "./frame.ts";
+import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
+import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
 import { sha256Hex } from "./json.ts";
 import { objectImport } from "./objectImport.ts";
 import {
@@ -143,6 +135,7 @@ const MAX_FANOUT = 16;
 function composeImport(
   ctx: VerbsCtx,
   rec: VerbRecord,
+  eff: EffectiveGrants,
   record: Map<string, Settled>,
   at: Place,
   p: Principal,
@@ -171,7 +164,7 @@ function composeImport(
   };
   // Withheld before the declared edge: a verb denied compose learns nothing of which routes it declared.
   const check = (target: unknown) => {
-    if (composeWithheld(rec)) throw refuse(403, "forbidden", "the verb is not granted compose");
+    if (eff.withheld.compose) throw refuse(403, "forbidden", "the verb is not granted compose");
     // The target is parsed as an edge is, and never decoded; anything else cannot equal one (l.1182-1183).
     const t = typeof target === "string" ? concreteRoute(target, ctx.maxPathBytes) : undefined;
     const key = t && routeKey(t);
@@ -182,9 +175,9 @@ function composeImport(
     return { t, key, kind };
   };
   const unsupported = () => refuse(501, "unsupported-feature", "composition is not available here");
-  // Where composition is not advertised the import is synchronous and never runs a child (ADR 0010 sections 6, 7):
-  // a runner that cannot end a running child at the tree deadline composes nothing (l.1202-1216).
-  if (!ctx.features.includes("composition")) {
+  // A component that imports compose on a host that does not grant it gets a synchronous import that never runs a child
+  // (ADR 0010 section 6, ADR 0025 section 3); a script on such a host gets none.
+  if (eff.compose === "stub") {
     return {
       invoke(target: unknown): Uint8Array {
         check(target);
@@ -263,6 +256,8 @@ async function runVerb(
   const rec = await resolve(ctx, route.pattern, route.name);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
+  // Once per frame: the bindings every import below is built from (ADR 0025).
+  const eff = effectiveGrants(rec, ctx.grants);
   const early = o.check?.(rec);
   if (early) return early;
   const rules = parseVerbStored(rec.policy);
@@ -271,6 +266,9 @@ async function runVerb(
   if (!admits(rules.execute, p, rec.owner)) {
     return refuseAnon(ctx, p) ?? problem(403, "forbidden", PRIVATE(ctx));
   }
+  // A record whose language and imports disagree was not written by this core, so nothing of it runs (ADR 0025 section 7).
+  if ((rec.lang === WASM) !== Array.isArray(rec.declarations.imports))
+    return problem(500, "internal");
   // After authority, so a caller who may not run the verb learns nothing of what it requires.
   const req = rec.declarations.requiresFeatures;
   if (Array.isArray(req) && req.some((t) => !ctx.features.includes(t as string))) {
@@ -285,6 +283,16 @@ async function runVerb(
       { detail: "the verb needs verb-http-handler, which this server does not run" },
     );
   }
+  // webhook-verification is never advertised, so a verify-gated verb is held as an HTTP verb on a host without the
+  // token is (ADR 0025 section 7).
+  if (verifyGated(rec)) {
+    return problem(
+      501,
+      "unsupported-feature",
+      {},
+      { detail: "the verb needs webhook-verification, which this server does not run" },
+    );
+  }
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   let view: View = { method: rec.declarations.kind === "function" ? "GET" : "POST", fields: null };
   // A component needs the driver and the store.
@@ -292,7 +300,7 @@ async function runVerb(
   if (rec.lang === WASM && !wasm) return problem(501, "unsupported-feature");
   // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
   if (o.request && isHttpVerb(rec)) {
-    const v = entryView(ctx, rec, o.request.method, o.request.headers);
+    const v = entryView(ctx, eff.httpVerb, o.request.method, o.request.headers);
     if (v instanceof Response) return v;
     view = v;
   }
@@ -315,10 +323,10 @@ async function runVerb(
   const at = o.at ?? { depth: 0, ancestors: [key] };
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
-  const fr = httpFrame(ctx, rec, view, record);
+  const fr = httpFrame(ctx, rec, eff, view, record);
   // The frame's deadline starts at the runner call, so a component's build does not use it up.
   let frameEnd = performance.now() + deadlineMs;
-  const objects = objectImport(ctx, rec, record, route.pattern, p, () => frameEnd);
+  const objects = objectImport(ctx, rec, eff, record, route.pattern, p, () => frameEnd);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   // A throwing log sink must not fail the verb.
   const onLog = sink
@@ -330,7 +338,13 @@ async function runVerb(
         },
       }
     : {};
-  const compose = composeImport(ctx, rec, record, at, p, sink, objects.stop);
+  const compose = composeImport(ctx, rec, eff, record, at, p, sink, objects.stop);
+  // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
+  const imports = {
+    ...(eff.compose === "none" ? {} : { compose }),
+    ...(eff.object === "none" ? {} : { object: objects.imports }),
+    ...fr.imports,
+  };
   try {
     if (wasm) {
       let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(
@@ -344,9 +358,6 @@ async function runVerb(
       const left = o.until === undefined ? own : Math.min(own, o.until - performance.now());
       if (left <= 0) return problem(504, "timeout");
       frameEnd = performance.now() + left;
-      // Only the interfaces the record imports; a withheld one answers its refusal inside the import.
-      const listed = rec.declarations.imports;
-      const has = (n: string) => Array.isArray(listed) && listed.includes(`rest-act:plugin/${n}`);
       const lim = wasmLimits({ ...ctx, wasm }, caps ?? {});
       // The driver builds its frame from these two and keeps neither (#195). They go through an array that is emptied
       // at the call, so no register or variable of this frame holds the input or the artifact while the run is on.
@@ -358,12 +369,7 @@ async function runVerb(
           fuel: lim.maxComputeUnits,
           memoryBytes: lim.maxMemoryBytes,
           deadlineMs: left,
-          imports: {
-            ...(has("compose") ? { compose } : {}),
-            ...(has("object") ? { object: objects.imports } : {}),
-            ...(fr.isHttp && has("request") ? { request: fr.imports.request } : {}),
-            ...(fr.isHttp && has("response") ? { response: fr.imports.response } : {}),
-          },
+          imports,
           ...(fr.isHttp ? { http: true } : {}),
           ...onLog,
         },
@@ -379,7 +385,7 @@ async function runVerb(
       out = await ctx.runner.invoke(source, input, {
         deadlineMs,
         ...(fr.isHttp ? { http: true } : {}),
-        imports: { compose, object: objects.imports, ...fr.imports },
+        imports,
         ...onLog,
       });
     }
@@ -674,7 +680,7 @@ async function httpAnswer(
   const seen = new Set<string>();
   h.set(
     "vary",
-    [ctx.vary, ...(httpDecl(rec)?.names ?? [])]
+    [ctx.vary, ...(effectiveGrants(rec, ctx.grants).httpVerb?.requestHeaders ?? [])]
       .flatMap((x) => x.split(",").map((t) => t.trim()))
       .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()))
       .join(", "),

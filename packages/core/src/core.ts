@@ -1,3 +1,4 @@
+import { checkGrants, hostGrants } from "./grants.ts";
 import { checkHttpVerbs } from "./http.ts";
 import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
@@ -126,6 +127,7 @@ const hasWrites = (s: object, ...methods: string[]) =>
 
 export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const base = checkBasePath(opts.basePath);
+  const ceiling = checkGrants(opts.grants);
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
   const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
   const { principal: provider } = opts;
@@ -254,6 +256,18 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes < 1) {
     throw new TypeError("createCore: mcp.maxRequestBytes must be a positive integer");
   }
+  // The one answer to what this host can grant; the feature tokens and every verb's bindings read it (ADR 0025).
+  const grants = hostGrants({
+    ceiling,
+    runner: opts.runner,
+    objects: {
+      writable: objectsCtx.writable,
+      children: hasWrites(opts.objects, "children"),
+      sync: opts.objects.sync === true,
+    },
+    verbs: { sync: opts.verbs.sync === true },
+    http: http !== undefined,
+  });
   const features = [
     "query-input",
     ...(objectsCtx.writable ? ["conditional-requests"] : []),
@@ -268,15 +282,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           "property-inheritance",
         ]
       : []),
-    // shape calls `verbs.candidates()` inside a synchronous import in process, so both stores must answer synchronously there.
-    ...(objectsCtx.writable &&
-    hasWrites(opts.objects, "children") &&
-    (opts.runner.asyncImports === true || (opts.objects.sync === true && opts.verbs.sync === true))
-      ? ["object-data-access", "object-self-path", "object-cas", "object-remove"]
-      : []),
+    ...(grants.object === "none" ? [] : ["object-data-read", "object-self-path"]),
+    ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
     ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
-    // A child must run on a worker the deadline can terminate, or a loop in one frame outlives the tree.
-    ...(opts.runner.asyncImports === true && opts.runner.preempts === true ? ["composition"] : []),
+    ...(grants.compose === "full" ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
   ];
@@ -285,6 +294,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     verbs: opts.verbs,
     verbsWritable,
     features,
+    grants,
     base,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.

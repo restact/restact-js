@@ -1,5 +1,6 @@
 import type { Flight } from "./artifact.ts";
-import { composeWithheld, isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
+import { listedTo } from "./frame.ts";
+import { COMPOSE, effectiveGrants, type HostGrants, isHttpVerb, OBJECT } from "./grants.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
   MAX_SOURCE,
@@ -67,6 +68,8 @@ export type VerbsCtx = ObjectsCtx & {
   verbsWritable: boolean;
   // The feature tokens the core advertises; a deployed verb may require only these.
   features: readonly string[];
+  // What this host can grant any verb (ADR 0025); the tokens above and every verb's bindings read it.
+  grants: HostGrants;
   base: string;
   runner: VerbRunner;
   // Present when components can be deployed: a driver and an artifact store.
@@ -138,31 +141,13 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
 
 type Head = Omit<VerbHeader, "version">;
 const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
-// What the verb is granted, computed from the record and this core's features, never read from storage (ADR 0010
-// section 7). The ADR asks for the list sorted, so its order does not depend on how the record was written.
-const interfacesOf = (h: Head, features: readonly string[]) =>
-  // A component's interfaces are the imports its record was accepted with (ADR 0015 section 7).
-  Array.isArray(h.declarations.imports)
-    ? [...new Set(h.declarations.imports.filter((i) => typeof i === "string"))].sort()
-    : [
-        "rest-act:plugin/host",
-        ...(features.includes("composition") && !composeWithheld(h)
-          ? ["rest-act:plugin/compose"]
-          : []),
-        ...(features.includes("object-data-access") && !objectWithheld(h)
-          ? ["rest-act:plugin/object"]
-          : []),
-        ...(isHttpVerb(h) && features.includes("verb-http-handler")
-          ? ["rest-act:plugin/request", "rest-act:plugin/response"]
-          : []),
-      ].sort();
 const entryOf = (h: Head, ctx: VerbsCtx) => {
-  const { features } = ctx;
-  // A stored httpVerb that is not a declaration is no HTTP verb, so it emits no member (H§http-features).
-  // `grants` is the deploy's own record of a withheld grant; discovery shows it as `interfaces`.
+  // What the frame enforces, so the descriptor shows the parse of a stored `httpVerb` and the interfaces this host gives
+  // (ADR 0025). `grants` is the deploy's own record of a withheld grant; discovery shows it as `interfaces`.
   // A stored `world` is dropped (ADR 0010 section 7); other stored declaration members pass through as stored.
+  const eff = effectiveGrants(h, ctx.grants);
   const {
-    httpVerb,
+    httpVerb: _httpVerb,
     grants: _grants,
     world: _world,
     imports: _imports,
@@ -198,8 +183,8 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
       name: h.name,
       ...rest,
       ...req,
-      ...(isHttpVerb(h) ? { httpVerb } : {}),
-      capabilities: { ...limits, interfaces: interfacesOf(h, features) },
+      ...(eff.httpVerb ? { httpVerb: eff.httpVerb } : {}),
+      capabilities: { ...limits, interfaces: [...eff.interfaces] },
     },
   };
 };
@@ -412,6 +397,23 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
     ]),
   ],
 ]);
+// The fourteen functions of `object` outside the read tier (path, get, get-at), in WIT order (ADR 0025 section 6).
+const OUTSIDE_TIER = [
+  "set",
+  "set-at",
+  "set-at-if",
+  "set-subject",
+  "set-subject-at",
+  "remove",
+  "remove-at",
+  "shape",
+  "shape-at",
+  "get-bytes",
+  "get-bytes-at",
+  "set-bytes",
+  "set-bytes-at",
+  "query",
+];
 // Step 1: the interfaces a component may import at all; `types` has no functions.
 const ALLOWED = new Set([`${PLUGIN}types`, ...HTTP_IFACES, ...IMPLEMENTED.keys()]);
 const httpUndeclared = (name: string) =>
@@ -453,6 +455,14 @@ async function validated(
     if (name.startsWith("wasi:")) continue;
     if (!name.startsWith(PLUGIN)) return refusedImport(full);
     if (!ALLOWED.has(name)) return refusedImport(full);
+    // A kind this host never gives is refused here, before any store call (ADR 0025 section 6). Compose that is only
+    // unadvertised keeps the acceptance ADR 0015 gives it.
+    if (
+      (name === COMPOSE && ctx.grants.compose === "denied") ||
+      (name === OBJECT && ctx.grants.object === "none")
+    ) {
+      return refusedImport(full);
+    }
     if (!name.endsWith("/types")) imports.add(name);
     if (http === undefined && HTTP_IFACES.has(name)) http = full;
   }
@@ -470,9 +480,30 @@ async function validated(
   const fns: unknown = out.value.functions;
   if (!Array.isArray(fns)) return problem(500, "internal");
   for (const entry of fns) {
-    if (typeof entry !== "string") return problem(500, "internal");
+    if (typeof entry !== "string" || entry.lastIndexOf("#") < 0) return problem(500, "internal");
+  }
+  // The read tier names what it lacks, whatever order the list gave and however many versions import it; a name the WIT
+  // does not define is left to H15 below.
+  if (ctx.grants.object === "read") {
+    const asked = new Set<string>();
+    for (const entry of fns as string[]) {
+      const i = entry.lastIndexOf("#");
+      if (strip(entry.slice(0, i)) === OBJECT) asked.add(entry.slice(i + 1));
+    }
+    const lacking = OUTSIDE_TIER.filter((n) => asked.has(n));
+    if (lacking.length > 0) {
+      return problem(
+        403,
+        "disallowed-import",
+        {},
+        {
+          detail: `the server offers only the read tier of ${OBJECT}; the component also imports ${lacking.map((n) => `'${n}'`).join(", ")}`,
+        },
+      );
+    }
+  }
+  for (const entry of fns as string[]) {
     const i = entry.lastIndexOf("#");
-    if (i < 0) return problem(500, "internal");
     // Every non-wasi interface, so a function of `types` or any unlisted name is refused too (Map: no prototype keys).
     const iface = strip(entry.slice(0, i));
     if (iface.startsWith("wasi:")) continue;

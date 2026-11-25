@@ -1,4 +1,5 @@
-import { isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
+import { listedTo } from "./frame.ts";
+import { type EffectiveGrants, isHttpVerb } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
   ATTEMPTS,
@@ -102,6 +103,7 @@ type Code = keyof typeof SAY;
 export function objectImport(
   ctx: VerbsCtx,
   rec: VerbRecord,
+  eff: EffectiveGrants,
   record: Map<string, Settled>,
   bound: string,
   p: Principal,
@@ -138,7 +140,7 @@ export function objectImport(
     if (readLost) throw refuse("unavailable");
     if (ended) throw refuse(ended);
   };
-  const denied = objectWithheld(rec);
+  const denied = eff.withheld.object;
   const path = () => (denied || bound === "" ? undefined : bound);
   // The frame's writes to its own object wait here until the verb returns (section 7).
   const buffer = new Map<string, Held>();
@@ -387,7 +389,6 @@ export function objectImport(
   const gate = (at: string | undefined, name: unknown, conditional = false) => {
     if (denied) throw refuse("forbidden");
     if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
-    if (!ctx.writable) throw refuse("unsupported-feature");
     // An HTTP verb's writes are held until its status is known (H§http-commit); no setAtIf there.
     if (isHttpVerb(rec)) {
       if (conditional) throw refuse("unsupported-consistency");
@@ -615,13 +616,23 @@ export function objectImport(
     );
   };
 
-  // On the pool the other functions run on the main thread and may await; in process only a sync store answers.
+  // Under `full` the ten functions of ADR 0013 and ADR 0014 act. Under `read` all seventeen of the interface are
+  // supplied, so no call reaches the runner's stand-in: reads answer as under `full`, every other function answers
+  // the same for every argument and reaches no store (ADR 0025 section 3). Under `none` nothing is supplied.
+  const reads = {
+    path,
+    get: (name: unknown) => read(path(), name),
+    getAt: (at: unknown, name: unknown) => read(pathOf(at, ctx.maxPathBytes), name),
+  };
+  const forbidden = () => {
+    throw refuse("forbidden");
+  };
+  const noShape = () => ({ properties: [], children: [], verbs: [] });
+  const noBytes = () => undefined;
   const imports =
-    ctx.runner.asyncImports === true || ctx.store.sync === true
+    eff.object === "full"
       ? {
-          path,
-          get: (name: unknown) => read(path(), name),
-          getAt: (at: unknown, name: unknown) => read(pathOf(at, ctx.maxPathBytes), name),
+          ...reads,
           set: (name: unknown, value: unknown) => write(path(), name, value),
           setAt: (at: unknown, name: unknown, value: unknown) =>
             write(pathOf(at, ctx.maxPathBytes), name, value),
@@ -629,17 +640,28 @@ export function objectImport(
             write(pathOf(at, ctx.maxPathBytes), name, value, { expected }),
           remove: (name: unknown) => unset(path(), name),
           removeAt: (at: unknown, name: unknown) => unset(pathOf(at, ctx.maxPathBytes), name),
-          // Only where the tokens are advertised, which is where `children` exists and no read can return a promise
-          // into a synchronous import.
-          ...(ctx.features.includes("object-data-access")
-            ? {
-                shape: () => shapeOf(path()),
-                shapeAt: (at: unknown) =>
-                  shapeOf(denied ? undefined : pathOf(at, ctx.maxPathBytes)),
-              }
-            : {}),
+          shape: () => shapeOf(path()),
+          shapeAt: (at: unknown) => shapeOf(denied ? undefined : pathOf(at, ctx.maxPathBytes)),
         }
-      : { path };
+      : eff.object === "read"
+        ? {
+            ...reads,
+            set: forbidden,
+            setAt: forbidden,
+            setAtIf: forbidden,
+            setSubject: forbidden,
+            setSubjectAt: forbidden,
+            remove: forbidden,
+            removeAt: forbidden,
+            setBytes: forbidden,
+            setBytesAt: forbidden,
+            shape: noShape,
+            shapeAt: noShape,
+            getBytes: noBytes,
+            getBytesAt: noBytes,
+            query: () => ({ objects: [] }),
+          }
+        : {};
   // The frame's answer once a read failed or a refusal ended the frame, whatever the verb did after (checked before
   // any other outcome).
   const lostAnswer = () =>

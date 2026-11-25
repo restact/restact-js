@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createRunner } from "../src/index.ts";
+import { createPool } from "../src/node/index.ts";
 import { createWasiStubs } from "../src/stubs.ts";
 import { ensureGen, iface } from "./helpers.ts";
 import { bytes, fail, makeRunner, ok, verb } from "./invoke-helpers.ts";
@@ -83,4 +84,22 @@ test("a wasm verb's guest gets no environment even when maxTicks is set", () => 
     iface(createWasiStubs({ capture: true }), "wasi:cli/environment").getEnvironment(),
     [],
   );
+});
+
+// An integer >= 1; above the runner's 4,000,000 is accepted because the runner clamps (lower-only).
+for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "10", null, 2 ** 53]) {
+  test(`maxTicks ${String(bad)} is a RangeError at construction, in the runner and the pool`, () => {
+    assert.throws(() => createRunner({ maxTicks: bad as never }), RangeError);
+    assert.throws(() => createPool({ maxTicks: bad as never }), RangeError);
+  });
+}
+
+test("maxTicks 1, and a value above the runner's ceiling, are accepted", async () => {
+  for (const n of [1, 4_000_000, 4_000_001, 2 ** 32, Number.MAX_SAFE_INTEGER]) {
+    const r = createRunner({ wasm: source(), maxTicks: n });
+    await r.close();
+    await createPool({ wasm: source(), maxTicks: n }).close();
+  }
+  // Undefined is "unset", not invalid.
+  await createRunner({ wasm: source(), maxTicks: undefined }).close();
 });

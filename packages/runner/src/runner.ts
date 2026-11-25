@@ -296,7 +296,15 @@ export type RunnerOptions = {
   maxTicks?: number;
 };
 
+// A safe integer >= 1, so its decimal text is plain digits for the runner. Above the runner's own 4,000,000 is
+// fine: it clamps and never raises. Fails at construction, never as a silently ignored safety bound.
+export function checkMaxTicks(v: unknown): void {
+  if (v !== undefined && !(typeof v === "number" && Number.isSafeInteger(v) && v >= 1))
+    throw new RangeError("maxTicks must be an integer of at least 1");
+}
+
 export function createRunner(opts: RunnerOptions = {}): Runner {
+  checkMaxTicks(opts.maxTicks);
   const seam = (opts as { [poolCap]?: { component?: unknown; memory?: unknown } })[poolCap];
   // The memory ceiling is its own field, never inferred from the component cap.
   const field = (v: unknown) =>

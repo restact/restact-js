@@ -6,6 +6,7 @@ import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
 import { compileModules, loadFailure, pluginFunctions, type RunnerSource } from "../load.ts";
 import {
   checkCallOptions,
+  checkMaxTicks,
   failed,
   frameFailure,
   type Imports,
@@ -106,6 +107,7 @@ const utf8 = new TextEncoder();
 const workerUrl = new URL(`./worker${ext}`, import.meta.url);
 
 export function createPool(opts: PoolOptions = {}): Pool {
+  checkMaxTicks(opts.maxTicks);
   const size = Math.max(1, opts.size ?? 2);
   const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1); // depth 8 + 1: one deepest tree fits
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);

@@ -1,4 +1,4 @@
-// Choice 5 (#240, ADR 0022 section 4): a body still being read at the deadline is 408 timeout, not 504. It departs from
+// Choice 5 (#240, the request deadline record, section 4): a body still being read at the deadline is 408 timeout, not 504. It departs from
 // the maintainer's ruling and lives in its own file so that ruling can drop it whole.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

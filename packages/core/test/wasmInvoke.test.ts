@@ -4,10 +4,13 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { makeRunner } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
+import type { ObjectStore } from "../src/index.ts";
 import { rig as plainRig, type Rig, seed } from "./dataPlane.helpers.ts";
-import { deploy, ROUTE, stored } from "./deploy.helpers.ts";
+import { deploy, entryFor, member, ROUTE, stored } from "./deploy.helpers.ts";
+import { grantWasmRig, OBJECT_ALL, OBJECT_FULL } from "./grantsRig.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
+import { asyncStore } from "./object.helpers.ts";
 import {
   artifactKey,
   COMPONENT,
@@ -305,6 +308,118 @@ describe("invoking a component: only the granted imports are supplied (H5, H8)",
     await send(r);
     assert.equal(reached, false);
     assert.equal(r.wasm.invokes.length, 1);
+  });
+});
+
+// ADR 0025 sections 3, 6 and 7: the frame's object and compose come from this host's grants, not from the record's
+// imports alone. A record written around the deploy (putWasmRaw) can import what this host cannot give.
+describe("invoking a stored component: the host's grants decide what it is handed (ADR 0025)", () => {
+  const readOnly = (i: ObjectStore): ObjectStore => {
+    const { putObject: _p, deleteObject: _d, ...rest } = i;
+    return rest;
+  };
+  const ifacesOf = async (r: Rig, route = ROUTE) =>
+    (
+      member(await entryFor(r, route, "alice"), "capabilities") as {
+        interfaces?: string[];
+      }
+    ).interfaces ?? [];
+  const handed = (r: { wasm: ReturnType<typeof fakeWasm> }) =>
+    r.wasm.invokes[0]?.opts.imports as Record<string, Record<string, unknown> | undefined>;
+
+  it("D4: on a read-tier host a stored component importing object gets the seventeen functions a script gets", async () => {
+    const r = wasmRig({ objects: readOnly });
+    await putWasmRaw(r, ROUTE);
+    const res = await send(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), OBJECT_ALL);
+    assert.ok((await ifacesOf(r)).includes("rest-act:plugin/object"), "and lists object");
+  });
+
+  it("D4: its writes are forbidden and its reads are the data plane's, as a script's are", async () => {
+    const r = wasmRig({ objects: readOnly });
+    await seed(r.inner, "/animals/dogs/fido", { owner: "alice", members: { s: "secret" } });
+    await putWasmRaw(r, ROUTE);
+    let read: unknown;
+    r.wasm.run = async (_i, o) => {
+      const obj = o.imports?.object as Record<string, (...a: unknown[]) => unknown>;
+      read = await obj.getAt?.("animals/dogs/fido", "s");
+      try {
+        await obj.set?.("n", { tag: "json", val: "1" });
+        return { ok: true, value: new Uint8Array() };
+      } catch (e) {
+        const x = e as { code: string; message: string };
+        return runErr(x.code, x.message);
+      }
+    };
+    await assertProblem(await send(r), 403, "forbidden");
+    assert.deepEqual(read, { tag: "text", val: "secret" });
+    assert.ok(!r.spy.calls.includes("putObject"), "nothing was written");
+  });
+
+  it("D5: in process over an async ObjectStore a stored component importing object is handed no object, and lists none", async () => {
+    const r = wasmRig({ objects: asyncStore });
+    await putWasmRaw(r, ROUTE);
+    const res = await send(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.wasm.invokes.length, 1, "the driver ran (the intercept fired)");
+    assert.equal(handed(r).object, undefined, "no object import is supplied");
+    assert.deepEqual(await ifacesOf(r), ["rest-act:plugin/host"]);
+  });
+
+  it("D5: a stored component importing compose under a compose-denying ceiling is handed no compose, and lists none", async () => {
+    const r = grantWasmRig({
+      grants: { compose: "deny" },
+      composes: true,
+    }) as unknown as ReturnType<typeof wasmRig>;
+    await putWasmRaw(r, ROUTE, { imports: ["rest-act:plugin/host", "rest-act:plugin/compose"] });
+    const res = await send(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.wasm.invokes.length, 1, "the driver ran (the intercept fired)");
+    assert.equal(handed(r).compose, undefined, "no compose import is supplied");
+    assert.deepEqual(await ifacesOf(r), ["rest-act:plugin/host"]);
+  });
+
+  it("a record that imports object, on an object-denying ceiling, is handed none; and a ceiling is never read from the record", async () => {
+    const r = grantWasmRig({ grants: { object: "deny" }, composes: true }) as unknown as ReturnType<
+      typeof wasmRig
+    >;
+    // the record carries no grants member at all, so nothing in it withholds object: the host's ceiling does
+    await putWasmRaw(r, ROUTE);
+    assert.equal((await send(r)).status, 200);
+    assert.equal(handed(r).object, undefined);
+    assert.deepEqual(await ifacesOf(r), ["rest-act:plugin/host"]);
+  });
+
+  // A withheld kind is still supplied: the builder refuses (reads none, writes forbidden), as for a script.
+  it("a record's own grants member withholds the kind, whatever its value: reads none, writes forbidden, and it is not listed", async () => {
+    for (const grants of [{ object: "deny" }, { object: "allow" }, "x"]) {
+      const r = wasmRig({ composes: true });
+      await seed(r.inner, "/animals/dogs/fido", { owner: "alice", members: { s: "secret" } });
+      await putWasmRaw(r, ROUTE, { grants });
+      let read: unknown = "unset";
+      r.wasm.run = async (_i, o) => {
+        const obj = o.imports?.object as Record<string, (...a: unknown[]) => unknown> | undefined;
+        read = await obj?.get?.("s");
+        try {
+          await obj?.set?.("n", { tag: "json", val: "1" });
+          return { ok: true, value: new Uint8Array() };
+        } catch (e) {
+          const x = e as { code: string; message: string };
+          return runErr(x.code, x.message);
+        }
+      };
+      await assertProblem(await send(r), 403, "forbidden");
+      assert.equal(read, undefined, `${JSON.stringify(grants)}: the read is none`);
+      assert.ok(!(await ifacesOf(r)).includes("rest-act:plugin/object"), JSON.stringify(grants));
+    }
+  });
+
+  it("the control: on a full host the same record is handed the ten functions", async () => {
+    const r = wasmRig({ composes: true });
+    await putWasmRaw(r, ROUTE);
+    assert.equal((await send(r)).status, 200);
+    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), OBJECT_FULL);
   });
 });
 

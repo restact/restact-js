@@ -483,7 +483,9 @@ describe("what an HTTP verb's frame cannot hold (#130)", () => {
 
 // ADR 0013 section 6 step 3 as amended: the store check comes first, then the frame kind, then the principal.
 describe("the order of an HTTP frame's write checks (#130)", () => {
-  it("setAtIf on a read-only store is unsupported-feature: the store check precedes the frame-kind check", async () => {
+  // ADR 0025: the read tier refuses before the frame-kind check, so a read-only store answers forbidden, not
+  // unsupported-feature and not unsupported-consistency.
+  it("setAtIf on a read-only store is forbidden: the tier check precedes the frame-kind check", async () => {
     const readOnly = (i: ObjectStore): ObjectStore => {
       const { putObject: _p, deleteObject: _d, ...rest } = i;
       return rest;
@@ -496,7 +498,7 @@ describe("the order of an HTTP frame's write checks (#130)", () => {
     });
     r.spy.calls.length = 0;
     assert.equal((await post(r)).status, 200);
-    assert.equal(saw, "unsupported-feature");
+    assert.equal(saw, "forbidden");
     assert.deepEqual(await members(r), SEEDED);
   });
 

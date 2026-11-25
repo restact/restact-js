@@ -52,7 +52,8 @@ describe("abort listeners on one request's signal", () => {
         const last = i === DEPTH - 1;
         await put(r, route(i), {
           src: verb(last ? "return obj.get('s')" : `return compose('${route(i + 1)}', '')`),
-          ...(last ? {} : { query: calls(route(i + 1)) }),
+          // Each frame's own wall (2 s by default) spans the cold worker starts of the frames below it.
+          query: [last ? "" : calls(route(i + 1)), "wall_ms=30000"].filter(Boolean).join("&"),
         });
       }
       seen.length = 0;

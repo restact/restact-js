@@ -48,10 +48,12 @@ export function clock(t: TestContext) {
   };
 }
 
-// Waits, a bounded number of event-loop turns, until `cond` holds, so a test moves the clock only once the request has
-// reached the step it holds; a count of turns would change with every await the core adds on the way there.
-export async function until(cond: () => boolean, what: string, rounds = 500): Promise<void> {
-  for (let i = 0; i < rounds && !cond(); i++) await flush(1);
+// Waits until `cond` holds, so a test moves the clock only once the request has reached the step it holds. The bound is
+// real time, not a count of turns: a step behind crypto.subtle work, which runs on libuv's thread pool, can take many
+// turns on a loaded machine (#240). hrtime, because a test may mock Date and performance.now.
+export async function until(cond: () => boolean, what: string, ms = 10_000): Promise<void> {
+  const end = process.hrtime.bigint() + BigInt(ms) * 1_000_000n;
+  while (!cond() && process.hrtime.bigint() < end) await flush(1);
   assert.ok(cond(), `never reached: ${what}`);
 }
 

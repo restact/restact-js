@@ -24,3 +24,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0020](0020-tarball-smoke.md) Tarball smoke (accepted)
 - [0021](0021-indexed-route-lookup.md) Indexed route lookup (accepted)
 - [0022](0022-request-deadline.md) Request deadline (proposed)
+- [0026](0026-owner-quota.md) Owner quota (proposed)

@@ -164,11 +164,11 @@ export function sqlStore(
     check();
     ok = true;
   }
-  // Only a pass is kept, so a host that fixes `meta` under a running store recovers.
   // #240: the request's signal is checked before each statement; the Driver itself gets none.
   const stop = (signal: AbortSignal | undefined) => {
     if (signal?.aborted) throw signal.reason;
   };
+  // Only a pass is kept, so a host that fixes `meta` under a running store recovers.
   const ready = <T>(f: () => MaybePromise<T>, signal?: AbortSignal): MaybePromise<T> => {
     if (signal?.aborted) {
       if (driver.sync) throw signal.reason;
@@ -520,8 +520,9 @@ export function sqlStore(
   // One read of the head and its chunks: undefined when there is no head, `{ torn: gen }` when a concurrent put
   // replaced the generation under the read (gen is the head's generation at the start of this read).
   type Torn = { torn: unknown };
-  const read = (k: string, signal?: AbortSignal): MaybePromise<Uint8Array | undefined | Torn> =>
-    then(
+  const read = (k: string, signal?: AbortSignal): MaybePromise<Uint8Array | undefined | Torn> => {
+    stop(signal); // a retried read after a torn one sends its own head read
+    return then(
       all(`SELECT gen, chunks, bytes_len FROM ${arts} WHERE ns = ? AND key = ?`, [ns, k]),
       ([head]) => {
         if (!head) return undefined;
@@ -540,6 +541,7 @@ export function sqlStore(
         });
       },
     );
+  };
 
   // After a torn read, `get` reads again once, and again only while the head's generation keeps changing (each
   // change is a put that completed), at most 4 reads in all so a run of puts cannot hold a reader. A head that
@@ -627,7 +629,7 @@ export function sqlStore(
                       ),
                   // The winner removes the generation it replaced; a loser removes its own.
                   (won) => {
-                    // An abort after the swap leaves the old generation's chunks for a sweep.
+                    // An abort here leaves the generation the drop would have removed for a sweep.
                     stop(signal);
                     return then(
                       won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true),

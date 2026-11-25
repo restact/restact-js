@@ -272,7 +272,11 @@ async function runVerb(
     return refuseAnon(ctx, p) ?? problem(403, "forbidden", PRIVATE(ctx));
   }
   // A record with no declarations was not written by this core, so nothing of it runs (ADR 0025 section 7).
-  if (typeof rec.declarations !== "object" || rec.declarations === null)
+  if (
+    typeof rec.declarations !== "object" ||
+    rec.declarations === null ||
+    Array.isArray(rec.declarations)
+  )
     return problem(500, "internal");
   // Where the token is not advertised, as in a store shared with another host, the verb is held (H§http-features).
   if (isHttpVerb(rec) && !ctx.http) {
@@ -293,7 +297,7 @@ async function runVerb(
       { detail: "the verb needs webhook-verification, which this server does not run" },
     );
   }
-  // After both holds, which H l.231-237 puts ahead of any other refusal of a held verb.
+  // After authority, the null-declarations 500, the 405 and the 400, and after both holds (H l.231-237).
   if ((rec.lang === WASM) !== Array.isArray(rec.declarations.imports))
     return problem(500, "internal");
   // After authority, so a caller who may not run the verb learns nothing of what it requires.

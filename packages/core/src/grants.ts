@@ -98,12 +98,29 @@ export function withheld(rec: Pick<VerbHeader, "declarations">, name: string): b
   }
 }
 
+// Throws on null or undefined declarations, as the plain member read does.
+const httpOf = (decls: unknown): never => (decls as { httpVerb: never }).httpVerb;
+
 type Declared = { requestHeaders: string[]; produces: string[]; redirects: Grant };
 
 // The stored `httpVerb`, read defensively: a record from another host may hold anything. Any non-null value marks an
 // HTTP verb, so a core without the token holds it; a malformed one, or one whose members throw on read, declares nothing.
 function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
-  const h: unknown = rec.declarations.httpVerb;
+  let decls: unknown;
+  try {
+    decls = rec.declarations;
+  } catch {
+    return { requestHeaders: [], produces: [], redirects: "none" };
+  }
+  // Missing declarations are a lost store, not a malformed member: this read stays loud for the caller's 503.
+  if (decls === null || decls === undefined) return httpOf(decls);
+  let h: unknown;
+  try {
+    h = (decls as Record<string, unknown>).httpVerb;
+  } catch {
+    // Unreadable, so it may be an HTTP verb: held as one (and gated by verifyGated), declaring nothing.
+    return { requestHeaders: [], produces: [], redirects: "none" };
+  }
   if (h === undefined || h === null) return undefined;
   const strs = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
@@ -114,16 +131,16 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
   try {
     if (typeof h === "object" && !Array.isArray(h)) {
       const s = h as Record<string, unknown>;
+      // Locals first, assigned together, so a throw part-way leaves all three empty.
       const rh = strs(s.requestHeaders).map((n) => n.toLowerCase());
       const pr = strs(s.produces);
-      redirects = s.redirects;
+      const rd = s.redirects;
       requestHeaders = rh;
       produces = pr;
+      redirects = rd;
     }
   } catch {
-    requestHeaders = [];
-    produces = [];
-    redirects = undefined;
+    // Nothing was assigned: the assignments above cannot throw.
   }
   return {
     requestHeaders,
@@ -162,7 +179,12 @@ export function effectiveGrants(
 ): EffectiveGrants {
   const w = { compose: withheld(rec, "compose"), object: withheld(rec, "object") };
   const decl = httpDecl(rec);
-  const stored = rec.declarations.imports;
+  let stored: unknown;
+  try {
+    stored = rec.declarations.imports;
+  } catch {
+    stored = undefined;
+  }
   let compose: EffectiveGrants["compose"];
   let object: EffectiveGrants["object"];
   let request: Tri;

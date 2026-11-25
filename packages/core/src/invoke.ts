@@ -448,15 +448,26 @@ export const contentTypeOf = (rec: VerbRecord) =>
     ? rec.declarations.produces
     : "application/octet-stream";
 
+// The input leaves its holder with the one call to the returned function, so a component's call is the only owner of
+// it while the run is on (#195). The caller's own argument is the one reference this cannot clear.
+export type Input = () => Promise<Uint8Array | null>;
+export function handOver(held: Uint8Array | null): Input {
+  return () => {
+    const i = held;
+    held = null;
+    return Promise.resolve(i === null || i.length > MAX_INPUT ? null : i);
+  };
+}
+
 export async function invokeRoute(
   ctx: VerbsCtx,
   route: Route,
-  input: Uint8Array,
+  input: Input,
   p: Principal,
   onLog?: VerbLog,
 ): Promise<InvokeResult> {
   const d = await runVerb(ctx, route, p, {
-    input: () => Promise.resolve(input.length > MAX_INPUT ? null : input),
+    input,
     ...(onLog ? { onLog } : {}),
   });
   if (!(d instanceof Response)) {
@@ -489,12 +500,10 @@ export async function invokeRoute(
 export async function facetInvoke(
   ctx: VerbsCtx,
   route: Route,
-  input: Uint8Array,
+  input: Input,
   p: Principal,
 ): Promise<Response | { rec: VerbRecord; output: Uint8Array; http?: HttpOutcome }> {
-  const d = await runVerb(ctx, route, p, {
-    input: () => Promise.resolve(input.length > MAX_INPUT ? null : input),
-  });
+  const d = await runVerb(ctx, route, p, { input });
   return d instanceof Response ? tagged(d, `:${route.name}`) : d;
 }
 

@@ -1,5 +1,5 @@
 // CallOptions.heapBytes (restactd ADR-0171): a per-call cap that lowers the runner's 24 MiB heap, through the frame,
-// in the in-process runner and in the pool's workers. The name is provisional until the maintainer confirms it.
+// in the in-process runner and in the pool's workers.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bytes, fail, makeRunner, ok, text, verb } from "./invoke-helpers.ts";

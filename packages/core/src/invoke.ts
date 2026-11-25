@@ -326,7 +326,8 @@ async function runVerb(
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
-  const input = await o.input();
+  // Not a const: a component's call lets go of it (below), so the frame the driver builds is the only copy it holds.
+  let input = await o.input();
   if (input === null) return problem(413, "payload-too-large");
   const source = wasm ? "" : utf8(rec.code);
   if (source === undefined) return problem(500, "internal");
@@ -357,8 +358,13 @@ async function runVerb(
   const compose = composeImport(ctx, rec, record, at, p, sink, objects.stop);
   try {
     if (wasm) {
-      const built = await artifactOf({ ...ctx, wasm }, rec, o.until);
+      let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(
+        { ...ctx, wasm },
+        rec,
+        o.until,
+      );
       if (built instanceof Response) return built;
+      const sha = built.sha;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
       const left = o.until === undefined ? own : Math.min(own, o.until - performance.now());
       if (left <= 0) return problem(504, "timeout");
@@ -367,20 +373,33 @@ async function runVerb(
       const listed = rec.declarations.imports;
       const has = (n: string) => Array.isArray(listed) && listed.includes(`rest-act:plugin/${n}`);
       const lim = wasmLimits({ ...ctx, wasm }, caps ?? {});
-      out = await wasm.driver.invoke(built.art, input, {
-        expectedSha256: built.sha,
-        fuel: lim.maxComputeUnits,
-        memoryBytes: lim.maxMemoryBytes,
-        deadlineMs: left,
-        imports: {
-          ...(has("compose") ? { compose } : {}),
-          ...(has("object") ? { object: objects.imports } : {}),
-          ...(fr.isHttp && has("request") ? { request: fr.imports.request } : {}),
-          ...(fr.isHttp && has("response") ? { response: fr.imports.response } : {}),
+      // The driver builds its frame from these two and keeps neither (#195). They go through an array that is emptied
+      // at the call, so no register or variable of this frame holds the input or the artifact while the run is on.
+      const args: Parameters<typeof wasm.driver.invoke>[number][] = [
+        built.art,
+        input,
+        {
+          expectedSha256: sha,
+          fuel: lim.maxComputeUnits,
+          memoryBytes: lim.maxMemoryBytes,
+          deadlineMs: left,
+          imports: {
+            ...(has("compose") ? { compose } : {}),
+            ...(has("object") ? { object: objects.imports } : {}),
+            ...(fr.isHttp && has("request") ? { request: fr.imports.request } : {}),
+            ...(fr.isHttp && has("response") ? { response: fr.imports.response } : {}),
+          },
+          ...(fr.isHttp ? { http: true } : {}),
+          ...onLog,
         },
-        ...(fr.isHttp ? { http: true } : {}),
-        ...onLog,
-      });
+      ];
+      built = undefined;
+      input = null;
+      const pending = Reflect.apply(wasm.driver.invoke, wasm.driver, args) as ReturnType<
+        typeof wasm.driver.invoke
+      >;
+      args.length = 0;
+      out = await pending;
     } else {
       out = await ctx.runner.invoke(source, input, {
         deadlineMs,
@@ -455,15 +474,26 @@ export const contentTypeOf = (rec: VerbRecord) =>
     ? rec.declarations.produces
     : "application/octet-stream";
 
+// The input leaves its holder with the one call to the returned function, so a component's call is the only owner of
+// it while the run is on (#195). The caller's own argument is the one reference this cannot clear.
+export type Input = () => Promise<Uint8Array | null>;
+export function handOver(held: Uint8Array | null): Input {
+  return () => {
+    const i = held;
+    held = null;
+    return Promise.resolve(i === null || i.length > MAX_INPUT ? null : i);
+  };
+}
+
 export async function invokeRoute(
   ctx: VerbsCtx,
   route: Route,
-  input: Uint8Array,
+  input: Input,
   p: Principal,
   onLog?: VerbLog,
 ): Promise<InvokeResult> {
   const d = await runVerb(ctx, route, p, {
-    input: () => Promise.resolve(input.length > MAX_INPUT ? null : input),
+    input,
     ...(onLog ? { onLog } : {}),
   });
   if (!(d instanceof Response)) {
@@ -496,12 +526,10 @@ export async function invokeRoute(
 export async function facetInvoke(
   ctx: VerbsCtx,
   route: Route,
-  input: Uint8Array,
+  input: Input,
   p: Principal,
 ): Promise<Response | { rec: VerbRecord; output: Uint8Array; http?: HttpOutcome }> {
-  const d = await runVerb(ctx, route, p, {
-    input: () => Promise.resolve(input.length > MAX_INPUT ? null : input),
-  });
+  const d = await runVerb(ctx, route, p, { input });
   return d instanceof Response ? tagged(d, `:${route.name}`) : d;
 }
 

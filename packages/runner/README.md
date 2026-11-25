@@ -130,6 +130,15 @@ ceiling is 16 MiB and the 32 MiB default clamps to it. The worst growth measured
 pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runner linear memory
 (`test/wasm-memory.test.ts`), inside the 84 MiB of a 128 MB isolate that ADR 0015 ruling K allows it.
 
+The worst in-process corner is a 12 MiB input, a 1 MiB component and a 12 MiB echo after D12 growth to the ceiling, in
+one call (probe mode 11). It totals 90.2 MiB against the 122.1 MiB a 128 MB isolate leaves. The terms, measured unless
+marked: 13 MiB host baseline (restactd's figure, a constant), 1.3 MiB for the artifact the store holds (a constant: the
+probe's artifact is a few KiB), 13.3 MiB for the one frame a call holds (the artifact and the input in a single buffer,
+counted live after a collection), 50.6 MiB of runner linear memory and 12 MiB of output. With the 77.5 MiB of linear
+memory restactd measured at this corner in place of 50.6, the total is 117.1 MiB, still under. `test/wasm-peak.test.ts`
+counts the buffers and fails above 122.1 MiB. A call keeps one copy of the input: the core hands it over and the driver
+drops it once the frame is built, so a caller that keeps its own reference to a 12 MiB input adds that copy.
+
 ## API
 
 - `validate(source)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.
@@ -140,8 +149,8 @@ pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runn
   frame; what a frame's embedder does with them is its own. In mode `0x03` the runner calls the script's
   `handle(input)` when it defines one and applies the `{status, headers, body}` it returns through `setStatus`,
   `setHeader` and, for the content type, `setContentType`; with no `handle` it calls `invoke(input)`, as mode `0x01`
-  does. A verb that returns a forged `invalid-verb-response` is reported as `invalid-input`. `heapBytes` (a
-  provisional name) lowers this call's QuickJS heap below the 24 MiB default, through the frame's heap-cap flag
+  does. A verb that returns a forged `invalid-verb-response` is reported as `invalid-input`. `heapBytes`
+  lowers this call's QuickJS heap below the 24 MiB default, through the frame's heap-cap flag
   (restactd ADR-0171); a verb that outgrows it gets `memory-limit`. It must be an integer of at least 1 MiB, else the
   call resolves `host-error`; omitted, or at or above 24 MiB, the call gets the 24 MiB heap. `invokeSync` and the
   pool's `invoke` take it too.
@@ -198,7 +207,7 @@ the other options. Workers start on the first call. `validate` on the pool is li
 
 `createRunner` takes `wasm`, `onLog` and `maxTicks`. `maxTicks` lowers the runner's per-call
 tick cap, which defaults to 4,000,000 and which the runner never raises; a call that spends it ends `cpu-budget`. It
-must be an integer of at least 1 or the constructor throws a `RangeError` (that rule is provisional); a value above 4,000,000 is accepted and
+must be an integer of at least 1 or the constructor throws a `RangeError`; a value above 4,000,000 is accepted and
 clamped by the runner. The package passes it through the runner's own WASI environment as the one variable
 `RESTACT_JS_MAX_TICKS` (restactd#899) and never forwards `process.env`; unset, the environment stays empty. `createPool`
 takes `maxTicks` too and hands it to every worker. A tick is about 30 microseconds of a tight loop on the reference

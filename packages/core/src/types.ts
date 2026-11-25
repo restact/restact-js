@@ -217,7 +217,8 @@ export interface Core<H = unknown> {
   // parsed Request. Required, so every caller decides: a parsed Request has lost its dot segments and any `\`.
   fetch(request: Request, host: H, target: string | null): Promise<Response>;
   // Runs a verb as `principal`, with the authority HTTP gives it (ADR 0009). `route` is `a/b:v` or `:v`, undecoded.
-  // `onLog` replaces the core's `log` for this call.
+  // `onLog` replaces the core's `log` for this call. The core keeps no reference to `input` while a component runs, so a
+  // caller that keeps its own reference to it adds a copy to the call's memory.
   invoke(
     route: string,
     input: Uint8Array,

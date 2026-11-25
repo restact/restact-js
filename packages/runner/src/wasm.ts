@@ -97,6 +97,7 @@ export type WasmHost = {
 };
 
 const MiB = 1024 * 1024;
+const NONE = new Uint8Array();
 const fail = (code: string, message: string): { ok: false; error: RunnerError } => ({
   ok: false,
   error: { code, message, minted: true },
@@ -200,6 +201,9 @@ export function createWasmVerbs(
         } catch (e) {
           return frameFailure(e);
         }
+        // The frame holds both now; letting go of the caller's buffers lets the input and the artifact be collected
+        // while the run is under way (#195).
+        artifact = input = NONE;
         if (!host) return fail("unavailable", "this host cannot run wasm verbs");
         if (!runtime.present()) return fail("unavailable", "this host has no wasm runner");
         let mods: Mods;

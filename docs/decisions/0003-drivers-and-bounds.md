@@ -119,7 +119,7 @@ deadline ends a loop of it, and a 100,000-deep prototype chain overran a 300 ms 
 microseconds in a call loop or a native sort loop, so the default cap is about three minutes of `while (true) {}` (193 s measured) and
 many minutes of heavier work. A tick count is not a time bound, only a bound on interrupt polls.
 
-`maxTicks` (#17) is how an embedder lowers it; its construction rule below is provisional. The runner reads `RESTACT_JS_MAX_TICKS` from its WASI
+`maxTicks` (#17) is how an embedder lowers it. The runner reads `RESTACT_JS_MAX_TICKS` from its WASI
 environment (restactd#899): lower-only, a plain positive integer, clamped at 4,000,000, and anything malformed or `0`
 fails every frame closed with `internal`. This package therefore validates at construction (an integer of at least 1,
 else `RangeError`, so a mistyped bound is never silently ignored) and puts exactly that one variable in the guest's

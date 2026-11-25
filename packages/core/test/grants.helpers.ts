@@ -171,12 +171,15 @@ export type GrantsRigOpts = {
   // Not a CoreOptions member until the option exists; any value goes through so a test can pass a bad one.
   grants?: unknown;
   httpVerbs?: CoreOptions["httpVerbs"];
-  noGrantsKey?: boolean;
+  // A second core over this rig's stores, to read the same records under other host options.
+  over?: Rig;
 };
 
 // rig() from dataPlane.helpers, plus the grants option. Principals are chosen by the x-as header.
 export function grantsRig(o: GrantsRigOpts): Rig {
-  const m = memoryStore();
+  const m = o.over
+    ? { objects: o.over.inner, verbs: o.over.innerVerbs, artifacts: o.over.innerArtifacts }
+    : memoryStore();
   const objects = spyStore(o.objects ? o.objects(m.objects) : m.objects);
   const verbs = spyStore(o.verbs ? o.verbs(m.verbs) : m.verbs);
   const artifacts = spyStore(m.artifacts);
@@ -199,7 +202,7 @@ export function grantsRig(o: GrantsRigOpts): Rig {
     verbs,
     artifacts,
     principal: provider,
-    ...((o.noGrantsKey ? {} : { grants: o.grants }) as unknown as Partial<CoreOptions>),
+    ...((o.grants === undefined ? {} : { grants: o.grants }) as unknown as Partial<CoreOptions>),
   });
   async function call(
     method: string,

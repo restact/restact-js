@@ -66,6 +66,8 @@ export function rig(
     maxObjectBytes?: number;
     maxShapeChildren?: number;
     maxPathBytes?: number;
+    // The request deadline (#240).
+    requestTimeoutMs?: number;
     // ADR 0018 declarations; unknown because the bobSees and tree fixtures build them untyped.
     dataProperties?: unknown;
     // The runner the core calls; the default is a stub that answers "out" and records its calls.
@@ -79,7 +81,7 @@ export function rig(
     noEtagKey?: boolean;
   } = {},
 ) {
-  const stub: Stub = Object.assign(stubRunner(), { preempts: true });
+  const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
   const m = memoryStore();
   const objects = over.objects ? over.objects(m.objects) : m.objects;
   const spy = spyStore(objects);
@@ -109,6 +111,9 @@ export function rig(
     ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
     ...(over.maxShapeChildren === undefined ? {} : { maxShapeChildren: over.maxShapeChildren }),
     ...(over.maxPathBytes === undefined ? {} : { maxPathBytes: over.maxPathBytes }),
+    ...((over.requestTimeoutMs === undefined
+      ? {}
+      : { requestTimeoutMs: over.requestTimeoutMs }) as Partial<CoreOptions>),
     ...((over.dataProperties === undefined
       ? {}
       : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),

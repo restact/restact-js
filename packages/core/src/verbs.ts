@@ -1,4 +1,5 @@
 import type { Flight } from "./artifact.ts";
+import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import { listedTo } from "./frame.ts";
 import { COMPOSE, effectiveGrants, type HostGrants, isHttpVerb, OBJECT } from "./grants.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
@@ -57,6 +58,7 @@ import {
   MAX_FUEL,
   MAX_MEMORY,
   MAX_WALL_MS,
+  MIN_HEAP,
   type Rec,
   replaced,
   WASM,
@@ -202,9 +204,9 @@ const policyOf = (h: Head) => ({
 export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[] | Response> {
   let all: VerbHeader[];
   try {
-    all = await allHeaders(ctx.verbs);
+    all = await allHeaders(ctx.verbs, undefined, ctx.dl);
   } catch {
-    return unavailable();
+    return unavailable(ctx.dl);
   }
   return all.filter((h) => listedTo(h, p, ctx.features)).map((h) => entryOf(h, ctx));
 }
@@ -237,7 +239,7 @@ async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Resp
   // The caller has refused non-UTF-8 already, so this decode succeeds.
   const source = utf8(code) as string;
   try {
-    const r = await validate.call(ctx.runner, source);
+    const r = await ctx.dl.gate((o) => validate.call(ctx.runner, source, o));
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
       // Bounded, as every other detail is; the runner's message names a position near its start.
@@ -254,7 +256,7 @@ async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Resp
   } catch {
     // falls through to the closed refusal
   }
-  return unavailable();
+  return unavailable(ctx.dl);
 }
 
 const allowedMethods = (ctx: VerbsCtx, methods: readonly string[]) => [
@@ -274,9 +276,9 @@ function register(
     // Under implicit binding a verb act does not depend on the object at its path (draft l.322-327, l.1944).
     let cur: VerbRecord | undefined;
     try {
-      cur = await ctx.verbs.get(pattern, name);
+      cur = await ctx.dl.gate((o) => ctx.verbs.get(pattern, name, o));
     } catch {
-      return unavailable();
+      return unavailable(ctx.dl);
     }
     const d = decide(cur);
     if (d instanceof Response) return d;
@@ -284,19 +286,26 @@ function register(
     try {
       done =
         d.write === "delete"
-          ? await ctx.verbs.delete?.(pattern, name, (cur as VerbRecord).version)
-          : await ctx.verbs.put?.(d.write, cur ? cur.version : null);
+          ? await ctx.dl.gate((o) =>
+              ctx.verbs.delete?.(pattern, name, (cur as VerbRecord).version, o),
+            )
+          : await ctx.dl.gate((o) => ctx.verbs.put?.(d.write as Rec, cur ? cur.version : null, o));
     } catch {
-      return unavailable();
+      return unavailable(ctx.dl);
     }
     if (done === false || done === undefined) return null;
     // The artifact is a cache of the record's build, so a failed put never undoes the deploy.
-    await d.afterWrite?.().catch(() => {});
+    // Only the deadline answers: any other failure of the cache write is ignored.
+    try {
+      await d.afterWrite?.();
+    } catch (e) {
+      if (e instanceof RequestTimeout) return requestTimeout();
+    }
     return d.body === undefined ? new Response(null, { status: d.status }) : json(d.body, d.status);
   });
 }
 
-// A component over a script drops the script's memory limit (the heap's), so it gets a fresh deploy's default; over a
+// A component over a script drops the script's memory limit (a heap cap), so it gets a fresh deploy's default; over a
 // component its limits stay, since a code PUT carries no query limits.
 function componentOver(cur: VerbRecord, imports: string[]): Rec["declarations"] {
   const d = withoutImports(cur.declarations);
@@ -435,16 +444,20 @@ async function validated(
   const wasm = ctx.wasm as NonNullable<VerbsCtx["wasm"]>;
   let out: Awaited<ReturnType<WasmVerbDriver["compile"]>>;
   try {
-    out = await wasm.driver.compile(code, { recompile: false });
+    out = await ctx.dl.gate((o) =>
+      wasm.driver.compile(code, { recompile: false, signal: o.signal }),
+    );
   } catch {
-    return problem(500, "internal");
+    return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");
   }
   if (!out.ok) {
     const { code: c, message } = out.error;
     if (c === "disallowed-import") return problem(403, c, {}, { detail: message });
     if (c === "invalid-component") return problem(400, c, {}, { detail: message });
     if (c === "timeout" || c === "unavailable")
-      return problem(503, "unavailable", {}, { detail: message });
+      return ctx.dl.expired()
+        ? requestTimeout()
+        : problem(503, "unavailable", {}, { detail: message });
     return problem(500, "internal");
   }
   const imports = new Set<string>();
@@ -527,7 +540,7 @@ async function validated(
     ...(declared === undefined && http !== undefined ? { http } : {}),
     imports: [...imports].sort(),
     artifactHash: { pin, sha256: artifactSha256 },
-    put: async () => void (await wasm.artifacts.put(key, artifact)),
+    put: async () => void (await ctx.dl.gate((o) => wasm.artifacts.put(key, artifact, o))),
   };
 }
 
@@ -584,11 +597,12 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     // Any positive integer is accepted and clamped, so a large one is never a 400 (ADR 0009 section 4).
     if (!/^[0-9]+$/.test(v) || n < 1) return bad(k, `parameter ${k} must be a positive integer`);
     if (k === "wall_ms") caps.maxDurationSeconds = Math.min(n, MAX_WALL_MS) / 1000;
-    // The runner's heap is fixed, so a smaller limit cannot hold (N1); refused with the other 501s below.
     // A component's memory is the driver's to enforce, so it is stored clamped and not held to the heap.
     else if (wasm) caps.maxMemoryBytes = Math.min(n, MAX_WASM_MEM_MB) * MiB;
-    else if (n < HEAP / MiB) memTooSmall = true;
-    else caps.maxMemoryBytes = HEAP;
+    // A script's limit is the runner's heap cap, clamped to the heap; below the heap it holds only on a runner that
+    // honours heapBytes (N1), else it is refused with the other 501s below.
+    else if (n < HEAP / MiB && ctx.runner.heapCap !== true) memTooSmall = true;
+    else caps.maxMemoryBytes = Math.min(n * MiB, HEAP);
   }
   const fuel = q.get("fuel");
   if (wasm && fuel !== null) {
@@ -657,7 +671,8 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   ) {
     return bad("lang", "parameter lang does not match the Content-Type");
   }
-  // A limit the core cannot enforce is 501 after every 400 and 415 (§deployment): `fuel`, and `mem_mb` below the heap.
+  // A limit the core cannot enforce is 501 after every 400 and 415 (§deployment): `fuel`, and `mem_mb` below the heap
+  // on a runner without heapCap.
   if (q.has("fuel") && !wasm)
     return bad("fuel", "parameter fuel is not supported", 501, "unsupported-feature");
   if (memTooSmall) {
@@ -673,7 +688,12 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return bad("requires", `feature ${missing} is not advertised`, 501, "unsupported-feature");
   }
 
-  const code = await readBytes(req, wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE));
+  const code = await readBytes(
+    req,
+    wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE),
+    ctx.dl,
+  );
+  if (code instanceof Response) return code;
   if (!wasm && code !== null && utf8(code) === undefined) return badSource();
   // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
   let built: Component | undefined;
@@ -689,9 +709,9 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
     let stored: VerbHeader[];
     try {
-      stored = await allHeaders(ctx.verbs);
+      stored = await allHeaders(ctx.verbs, undefined, ctx.dl);
     } catch {
-      return unavailable();
+      return unavailable(ctx.dl);
     }
     // The definition being deployed resolves with its new kind, so an edge to itself is never judged by the old one.
     const self = { pattern: route.pattern, name: route.name, declarations: decl } as VerbHeader;
@@ -725,7 +745,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       if (exec) policy = { execute: exec };
     } else {
       const rules = parseVerbStored(cur.policy);
-      if (!rules) return unavailable();
+      if (!rules) return unavailable(ctx.dl);
       if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       // Only the owner may change the policy, so a write-grantee's `exec` is refused (§deployment, §security).
       if (exec && p.sub !== cur.owner)
@@ -788,7 +808,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   if (prop === "code" && m === "DELETE") {
     return register(ctx, r.pattern, r.name, (cur) => {
       if (!cur) return notFound(ctx);
-      if (!parseVerbStored(cur.policy)) return unavailable();
+      if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
       // A write-grantee that could delete could re-create the route as its owner (§security, verb seizure).
       if (p.sub !== cur.owner) return forbidden(ctx);
       return { write: "delete", status: 204 };
@@ -801,7 +821,9 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     const code = await readBytes(
       req,
       wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE),
+      ctx.dl,
     );
+    if (code instanceof Response) return code;
     if (!wasm && code !== null && utf8(code) === undefined) return badSource();
     let built: Component | undefined;
     if (wasm) {
@@ -816,13 +838,14 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     return register(ctx, r.pattern, r.name, (cur) => {
       if (cur) {
         const rules = parseVerbStored(cur.policy);
-        if (!rules) return unavailable();
+        if (!rules) return unavailable(ctx.dl);
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
       if (code === null) return problem(413, "payload-too-large");
       // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
       if (built?.http !== undefined && !(cur && isHttpVerb(cur))) return httpUndeclared(built.http);
-      // A fresh script deploy refuses fuel and a memory limit below the heap, so a script never inherits them.
+      // A script never inherits fuel, nor a memory limit below what the runner can hold: the heap without heapCap,
+      // and the cap's 1 MiB minimum with it.
       const stored = cur?.declarations.capabilities as Record<string, unknown> | null | undefined;
       if (!built && stored && typeof stored === "object") {
         const mem = stored.maxMemoryBytes;
@@ -833,10 +856,11 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
             501,
             "unsupported-feature",
           );
-        if (typeof mem === "number" && mem < HEAP)
+        const floor = ctx.runner.heapCap === true ? MIN_HEAP : HEAP;
+        if (typeof mem === "number" && !(mem >= HEAP) && !(Number.isInteger(mem) && mem >= floor))
           return bad(
             "mem_mb",
-            `a script cannot carry a mem_mb limit below ${HEAP / MiB}`,
+            `a script cannot carry a mem_mb limit below ${floor / MiB}`,
             501,
             "unsupported-feature",
           );
@@ -869,7 +893,8 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
 
   // PUT policy
   if (!isJsonType(req.headers.get("content-type"))) return problem(415, "invalid-input");
-  const raw = await readBytes(req, ctx.maxBytes);
+  const raw = await readBytes(req, ctx.maxBytes, ctx.dl);
+  if (raw instanceof Response) return raw;
   let owner: string | undefined;
   let patch: ObjectPolicy = {};
   if (raw) {
@@ -888,7 +913,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   }
   return register(ctx, r.pattern, r.name, (cur) => {
     if (!cur) return notFound(ctx);
-    if (!parseVerbStored(cur.policy)) return unavailable();
+    if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
     // Manage is the owner alone, and ownership is fixed: restating it is allowed, changing it is not.
     if (p.sub !== cur.owner || (owner !== undefined && owner !== cur.owner)) return forbidden(ctx);
     if (raw === null) return problem(413, "payload-too-large");
@@ -908,7 +933,7 @@ async function read(
   if (cur instanceof Response) return cur;
   if (!cur) return notFound(ctx);
   const rules = parseVerbStored(cur.policy);
-  if (!rules) return unavailable();
+  if (!rules) return unavailable(ctx.dl);
   if (cur.owner !== p.sub && !admits(rules.read, p, cur.owner)) {
     return refuseAnon(ctx, p) ?? forbidden(ctx);
   }

@@ -31,8 +31,17 @@ export function logVerbs(
 }
 
 // The arguments of every call to one method.
+// The request deadline's trailing `{ signal }`, and the `undefined` the core passes for a parameter it skips, are not
+// one of the call's own arguments (#240).
+const ownArgs = (a: unknown[]) => {
+  const last = a[a.length - 1] as { signal?: unknown } | undefined;
+  const own =
+    last && typeof last === "object" && last.signal instanceof AbortSignal ? a.slice(0, -1) : a;
+  while (own.length > 0 && own[own.length - 1] === undefined) own.pop();
+  return own;
+};
 export const argsOf = (log: readonly StoreCall[], method: StoreCall[0]) =>
-  log.filter((c) => c[0] === method).map((c) => c.slice(1));
+  log.filter((c) => c[0] === method).map((c) => ownArgs(c.slice(1)));
 
 type Sync<T> = Exclude<T, Promise<unknown>>;
 export type SyncVerbs = Omit<VerbStore, "list" | "candidates"> & {

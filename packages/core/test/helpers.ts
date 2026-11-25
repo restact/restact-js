@@ -84,6 +84,7 @@ export type StubCall = {
   opts: {
     deadlineMs: number;
     imports?: unknown;
+    heapBytes?: number;
     http?: boolean;
     onLog?: (e: { stream: "log" | "stderr"; line: string; truncated: boolean }) => void;
   };

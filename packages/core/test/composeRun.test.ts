@@ -15,6 +15,7 @@ import {
   put,
   verbProblem,
 } from "./compose.helpers.ts";
+import { clock, DETAIL } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { MAX_INPUT, putRaw, text, who } from "./invoke.helpers.ts";
@@ -149,7 +150,8 @@ describe("the child runs as the tree's principal, under its own policy (section 
     const r = composeRig();
     await put(r, "c:v", { src: prog(["out", "child"]) });
     await act(r, "p:v", [["call", "c:v", { remaining: "none" }]], ["c:v"]);
-    await verbProblem(await post(r, "p:v"), 504, "timeout");
+    const b = await verbProblem(await post(r, "p:v"), 504, "timeout");
+    assert.notEqual(b.detail, DETAIL, "the parent's wall ran out, not the request's (#240)");
     assert.equal(r.stub.calls.length, 1);
   });
 
@@ -303,6 +305,14 @@ describe("tree limits (section 3)", () => {
     await verbProblem(await post(b, await chain(b, 9)), 508, "composition-cycle");
   });
 
+  it("the depth limit does not depend on time: with the clock frozen a chain of 8 runs and a chain of 9 is 508", async (t) => {
+    clock(t);
+    const a = composeRig();
+    await ok200(await post(a, await chain(a, 8)), "leaf");
+    const b = composeRig();
+    await verbProblem(await post(b, await chain(b, 9)), 508, "composition-cycle");
+  });
+
   it("a verb calling itself, and a to b to a, are 508", async () => {
     const r = composeRig();
     await act(r, "a:v", [["call", "a:v"]], ["a:v"]);
@@ -407,7 +417,8 @@ describe("tree limits (section 3)", () => {
     await put(r, "c:v", { src: prog(["out", "ok"]) });
     await act(r, "p:v", [["call", "c:v", { remaining: 50 }]], ["c:v"]);
     f.delay = 200;
-    await verbProblem(await post(r, "p:v"), 504, "timeout");
+    const b = await verbProblem(await post(r, "p:v"), 504, "timeout");
+    assert.notEqual(b.detail, DETAIL, "the parent's wall ran out, not the request's (#240)");
     assert.equal(r.stub.calls.length, 1);
   });
 });

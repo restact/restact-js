@@ -1,10 +1,12 @@
 // Replicas on different runner pins sharing one verb store and one artifact store (#242, ADR 0015). Each core has its
 // own fake driver with its own pin, envelope hash and artifact bytes, so a run that used another pin's artifact or hash
 // shows in the recorded invoke.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { artifactOf, type WasmCtx } from "../src/artifact.ts";
 import type { VerbRecord } from "../src/index.ts";
+import { NO_DEADLINE } from "./deadline.helpers.ts";
 import { deploy, ROUTE, VERB } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import {
@@ -585,6 +587,7 @@ function fake(pin = B) {
     put: (key: string, bytes: Uint8Array): unknown => void held.set(key, bytes),
   };
   const ctx = {
+    dl: NO_DEADLINE,
     verbsWritable: true,
     verbs: {
       put: async (rec: VerbRecord) => {

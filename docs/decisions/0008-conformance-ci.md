@@ -285,7 +285,7 @@ The run, in order:
    - the summary is missing or its counts differ from the lines, or an id appears twice;
    - a FAIL or WARN is not on the list with that outcome;
    - a listed id comes out any other way or not at all, so the list shrinks as fixes land;
-   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (90 at the nightly-20261123 runner pin). Fewer means a passing
+   - the number of PASS lines differs from `EXPECTED_PASSES` in `expected.ts` (91 at the nightly-20261123 runner pin). Fewer means a passing
      check turned into a SKIP or vanished, which no FAIL would show; more means the list is stale. Both fail, so the
      count moves with the list in the same PR;
    - the number of SKIP lines differs from `EXPECTED_SKIPS` in `expected.ts` (68 at the pin). A check that starts or
@@ -296,18 +296,15 @@ The run, in order:
 
 WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting is a regression too.
 
-### Expected reds as of 2026-11-23
+### Expected reds as of 2026-11-25
 
 The first pass's list is the reds of the run against nightly-20261122 with the asset's fixtures and the
-nightly-20261123 runner pin: 2 entries, both WARN. The second pass's list is empty. Each entry in `expected.ts` names the issue that clears it. Each
+nightly-20261123 runner pin: 1 entry, a WARN. The second pass's list is empty. Each entry in `expected.ts` names the issue that clears it. Each
 entry below is FAIL unless it says WARN.
 
 - WARN, a `SHOULD`: `CORE/LIM-02` (restactd#899, closed 2026-11-12), since a runaway loop meets the 2 s deadline
   (`504`) long before the runner's tick cap (`429`). The pool's `maxTicks` (#17) could let `429` fire first; the
   conformance harness does not set it.
-- WARN, a `SHOULD`: `CORE/LIM-05`, since the probe deploys `mem_mb=16` and the core refuses `mem_mb` below 24 with
-  `501` (ADR 0009 N1). restactd#1428 (the per-call heap cap) is in the runner pin and the runner package takes it as
-  `heapBytes`, so the core can honour a lower `mem_mb`; the core lowers its floor in #288.
 - Second pass: none.
 
 The eight checks that waited on the wasm upload pass: `CORE/METH-05`, `OPT/CAP-01`, `OPT/VERB-DESCRIPTION`,
@@ -414,8 +411,7 @@ Revisit when, besides the list above:
 - stackumi/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
   job to the nightly asset on 2026-11-12.
 - The harness parses `--format json`, which the pinned binary prints, instead of the table.
-- #288 lowers the core's `mem_mb` floor: `CORE/LIM-05` then leaves the WARN list. The harness sets a `maxTicks` (#17):
-  `CORE/LIM-02` then leaves it.
+- The harness sets a `maxTicks` (#17): `CORE/LIM-02` then leaves the WARN list.
 - The pinned nightly is deleted 90 days after its release: bump it before then.
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
@@ -511,3 +507,6 @@ The `conformance` job, `needs: restactd-source`, runs (the step layout is illust
 Amendment line, 2026-11-25 (#17): the js runner moved to nightly-20261123 (ADR 0002); the conformance binary stays at
 nightly-20261122. The first pass is 90 PASS, 0 FAIL, 2 WARN and 68 SKIP; `EXPECTED_PASSES` is 90 and `CORE/LIM-01`
 left the list.
+
+Amendment line, 2026-11-25 (#288): the core passes a script's `mem_mb` to the runner as its heap cap (ADR 0009 section
+4), so `CORE/LIM-05` passes. The first pass is 91 PASS, 0 FAIL, 1 WARN and 68 SKIP; `EXPECTED_PASSES` is 91.

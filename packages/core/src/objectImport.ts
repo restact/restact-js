@@ -1,3 +1,4 @@
+import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { listedTo } from "./frame.ts";
 import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
@@ -111,16 +112,20 @@ export function objectImport(
   until: () => number,
 ) {
   const refuse = (code: Code) => {
-    const [status, message] = SAY[code];
+    const [status, message0] = SAY[code];
+    // The request deadline's timeout carries its own detail; SAY.timeout is the verb's wall timeout.
+    const message = code === "timeout" && ctx.dl.expired() ? TIMEOUT_DETAIL : message0;
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
     return { code, message };
   };
+  // A store call that failed: a timeout once the request deadline has passed (#240), else unavailable.
+  const down = () => refuse(ctx.dl.expired() ? "timeout" : "unavailable");
   // A failed read (get, getAt, shape) is the frame's answer even if the verb catches the refusal: a verb must never
   // act on a value it could not read.
   let readLost = false;
   const lost = () => {
     readLost = true;
-    return refuse("unavailable");
+    return down();
   };
   // A refusal by a property acl or by `final` ends the frame (ADR 0018 section 9): the buffer is dropped and every
   // later write or composed call gets the same code, even if the verb caught the refusal.
@@ -137,7 +142,7 @@ export function objectImport(
   // No write and no composed call follows a read that failed, since the verb may be acting on what it could not
   // read, nor an acl or `final` refusal, which ends the frame (ADR 0018 section 9).
   const stop = () => {
-    if (readLost) throw refuse("unavailable");
+    if (readLost) throw down();
     if (ended) throw refuse(ended);
   };
   const denied = eff.withheld.object;
@@ -167,7 +172,7 @@ export function objectImport(
     firstSeen.has(key)
       ? firstSeen.get(key)
       : after(
-          guard(() => ctx.store.getObject(key)),
+          guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o))),
           (o) => {
             if (o !== FAIL) firstSeen.set(key, o);
             return o;
@@ -177,7 +182,7 @@ export function objectImport(
     if (denied || at === undefined || !readable(name)) return undefined;
     const key = `/${at}`;
     return after(
-      guard(() => ctx.store.getObject(key)),
+      guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o))),
       (o) => {
         if (o === FAIL) throw lost();
         const d = decide(o, p);
@@ -258,7 +263,7 @@ export function objectImport(
       return go(at, add, o, tries + 1);
     };
     return after(readAccess(ctx, key), (acc) => {
-      if (acc === FAIL) throw refuse("unavailable");
+      if (acc === FAIL) throw down();
       // Judged on stored state with the buffer applied, before authority: a free path with buffered sets holds an
       // object. A removal finding none is not-found; the commit, with only removals left, writes nothing.
       if (!acc && !hasSets(buf)) {
@@ -266,7 +271,7 @@ export function objectImport(
         if (add.size === 0) return;
       }
       const d = decide(acc, p);
-      if (!d) throw refuse("unavailable");
+      if (!d) throw down();
       // The names this call writes; a commit (no `add`) writes the whole buffer, each decided again.
       const gov = ctx.props.at(key);
       const names = [...add.keys(), ...(add.size === 0 ? buf.keys() : [])];
@@ -293,7 +298,7 @@ export function objectImport(
         throw refuse("precondition-failed");
       }
       return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
-        if (stored === FAIL) throw refuse("unavailable");
+        if (stored === FAIL) throw down();
         if (stored === null) return again();
         if (cas) {
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
@@ -357,9 +362,13 @@ export function objectImport(
           ...(acc?.policy ? { policy: acc.policy } : {}),
         };
         return after(
-          guard(() => ctx.store.putObject?.(key, body, acc ? acc.version : null) ?? false),
+          guard(
+            () =>
+              ctx.dl.gate((o) => ctx.store.putObject?.(key, body, acc ? acc.version : null, o)) ??
+              false,
+          ),
           (v) => {
-            if (v === FAIL) throw refuse("unavailable");
+            if (v === FAIL) throw down();
             if (v === false) return again();
           },
         );
@@ -407,7 +416,7 @@ export function objectImport(
     if (!admits(g.write, p, NOBODY)) throw end("forbidden");
     const sk = sharedKey(g);
     return after(sight(sk), (s) => {
-      if (s === FAIL) throw refuse("unavailable");
+      if (s === FAIL) throw down();
       const m = view(s, sbuf.get(sk));
       if (g.final && m.has(name)) throw end("property-final");
       if (big) throw refuse("object-too-large");
@@ -481,10 +490,11 @@ export function objectImport(
         if (!o && Object.keys(next).length === 0) continue;
         const v = await guard(
           () =>
-            ctx.store.putObject?.(key, { owner: null, members: next }, o ? o.version : null) ??
-            false,
+            ctx.dl.gate((s) =>
+              ctx.store.putObject?.(key, { owner: null, members: next }, o ? o.version : null, s),
+            ) ?? false,
         );
-        if (v === FAIL) throw refuse("unavailable");
+        if (v === FAIL) throw down();
         if (v === false) throw refuse("conflict");
       }
       if (buffer.size > 0) await go(bound, new Map(), {});
@@ -499,6 +509,8 @@ export function objectImport(
       const code = (e as { code?: unknown }).code;
       const c: Code =
         typeof code === "string" && Object.hasOwn(SAY, code) ? (code as Code) : "unavailable";
+      // The request deadline's 504 has the one detail; a verb's own wall timeout keeps SAY's.
+      if (c === "timeout" && ctx.dl.expired()) return requestTimeout();
       return problem(SAY[c][0], c, {}, { detail: SAY[c][1] });
     }
     return undefined;
@@ -511,7 +523,7 @@ export function objectImport(
     const key = `/${at}`;
     const properties = (): MaybePromise<string[]> =>
       after(
-        guard(() => ctx.store.getObject(key)),
+        guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o))),
         (o) => {
           if (o === FAIL) throw lost();
           const d = decide(o, p);
@@ -570,7 +582,11 @@ export function objectImport(
       };
       const page = (cursor?: string): MaybePromise<string[]> =>
         after(
-          guard(() => (ctx.store.children as NonNullable<typeof ctx.store.children>)(key, cursor)),
+          guard(() =>
+            ctx.dl.gate((o) =>
+              (ctx.store.children as NonNullable<typeof ctx.store.children>)(key, cursor, o),
+            ),
+          ),
           (pg) => {
             if (pg === FAIL) throw lost();
             if (pg.items.length === 0) return out;
@@ -584,7 +600,7 @@ export function objectImport(
     // A name is listed when the definition an invocation here would run is listed to the caller.
     const verbs = (): MaybePromise<string[]> =>
       after(
-        guard(() => ctx.verbs.candidates(at)),
+        guard(() => ctx.dl.gate((o) => ctx.verbs.candidates(at, undefined, o))),
         (answer: unknown) => {
           if (answer === FAIL) throw lost();
           // Any throw below is the lost-store answer, so no host error text reaches the verb. A malformed entry may
@@ -666,7 +682,9 @@ export function objectImport(
   // any other outcome).
   const lostAnswer = () =>
     readLost
-      ? problem(503, "unavailable", {}, { detail: SAY.unavailable[1] })
+      ? ctx.dl.expired()
+        ? requestTimeout()
+        : problem(503, "unavailable", {}, { detail: SAY.unavailable[1] })
       : ended
         ? problem(SAY[ended][0], ended, {}, { detail: SAY[ended][1] })
         : undefined;

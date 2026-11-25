@@ -343,5 +343,44 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
       await s.deleteObject?.("/a/b", v);
       assert.deepEqual(await walk(s, "/a"), ["/a/d"]);
     });
+
+    // The request deadline (#240): the core passes the request's `{ signal }` as the last argument, `undefined` for an
+    // optional parameter it skips. A store may ignore it; one that honors it answers an unaborted signal as it answers
+    // none.
+    t.it(
+      "accepts a trailing unaborted { signal } on every method and answers as without one",
+      async () => {
+        const s = await make();
+        const o = { signal: new AbortController().signal };
+        assert.ok(s.putObject && s.deleteObject, "the contract needs a writable store");
+        assert.equal(await s.getObject("/a", o), undefined);
+        const v1 = await s.putObject("/a", body("alice", 1), null, o);
+        assert.equal(typeof v1, "string");
+        assert.equal(
+          await s.putObject("/a", body("bob", 2), null, o),
+          false,
+          "create-only still refuses",
+        );
+        const got = await s.getObject("/a", o);
+        assert.ok(got);
+        assert.equal(got.owner, "alice");
+        assert.deepEqual(got.members, { n: 1 });
+        assert.equal(got.version, v1);
+        if (s.getAccess) assert.equal((await s.getAccess("/a", o))?.version, v1);
+        const v2 = await s.putObject("/a", body("alice", 3), v1 as string, o);
+        assert.equal(typeof v2, "string");
+        if (s.children) {
+          const page = await s.children("/a", undefined, o);
+          assert.ok(Array.isArray(page.items));
+        }
+        assert.equal(
+          await s.deleteObject("/a", v1 as string, o),
+          false,
+          "a stale version deletes nothing",
+        );
+        assert.equal(await s.deleteObject("/a", v2 as string, o), true);
+        assert.equal(await s.getObject("/a", o), undefined);
+      },
+    );
   });
 }

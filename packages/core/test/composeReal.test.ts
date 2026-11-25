@@ -9,7 +9,11 @@ import { rig } from "./deploy.helpers.ts";
 import { put, putFn, verbProblem, who } from "./invoke.helpers.ts";
 
 type Pool = Awaited<ReturnType<typeof makePool>>;
-const pr = (pool: Pool) => rig({ runner: pool as never });
+// The timing tests below set the request deadline well past the default, so a loaded machine cannot turn a chain into 504
+// (#240); the stub twin of a scenario needs no figure.
+const TIMING_MS = 120_000;
+const pr = (pool: Pool, requestTimeoutMs?: number) =>
+  rig({ runner: pool as never, ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }) });
 const edges = (...r: string[]) => (r.length ? calls(...r) : "");
 const post = (r: { call: CRig["call"] }, route: string, as: string | null = "alice") =>
   r.call("POST", `/${route}`, { ...(as === null ? {} : { as }), body: "x" });
@@ -34,23 +38,6 @@ describe("composition on the Node pool", () => {
     await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
     const b = await verbProblem(await post(r, "p:v"), 500, "trap");
     assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
-  });
-
-  it("a chain of 8 frames completes on the default pool (size 2, maxWorkers 9)", async () => {
-    const r = pr(pool);
-    // Seven frames wait on a cold worker start, and every frame's own wall (2 s by default) spans the frames below
-    // it, so a loaded machine can exhaust the default. Each takes the maximum: this checks that the chain completes,
-    // not how fast.
-    for (let i = 0; i < 8; i++) {
-      const last = i === 7;
-      await put(r, `k${i}:v`, {
-        src: verb(last ? "return 'leaf'" : `return compose('k${i + 1}:v', input)`),
-        query: [edges(...(last ? [] : [`k${i + 1}:v`])), "wall_ms=30000"].filter(Boolean).join("&"),
-      });
-    }
-    const res = await post(r, "k0:v");
-    assert.equal(res.status, 200, await res.clone().text());
-    assert.equal(await res.text(), "leaf");
   });
 
   it("a verb with no edges composing noexist:verb is 403 not-declared (OPT/JS-COMPOSE-DENY)", async () => {
@@ -99,6 +86,31 @@ describe("composition on the Node pool", () => {
     assert.ok(a.ok && b.ok);
     assert.deepEqual(seen[1], ['"root1"@m/r1:v/0', '"child1"@m/c1:v/1']);
     assert.deepEqual(seen[2], ['"root2"@m/r2:v/0', '"child2"@m/c2:v/1']);
+  });
+});
+
+describe("timing: a chain of 8 frames on the Node pool", () => {
+  let pool: Pool;
+  before(async () => {
+    pool = await makePool();
+  });
+  after(() => pool.close());
+
+  it("a chain of 8 frames completes on the default pool (size 2, maxWorkers 9)", async () => {
+    const r = pr(pool, TIMING_MS);
+    // Seven frames wait on a cold worker start, and every frame's own wall (2 s by default) spans the frames below
+    // it, so a loaded machine can exhaust the default. Each takes the maximum: this checks that the chain completes,
+    // not how fast.
+    for (let i = 0; i < 8; i++) {
+      const last = i === 7;
+      await put(r, `k${i}:v`, {
+        src: verb(last ? "return 'leaf'" : `return compose('k${i + 1}:v', input)`),
+        query: [edges(...(last ? [] : [`k${i + 1}:v`])), "wall_ms=30000"].filter(Boolean).join("&"),
+      });
+    }
+    const res = await post(r, "k0:v");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), "leaf");
   });
 });
 
@@ -267,7 +279,7 @@ const scenarios: Scn[] = [
   },
 ];
 
-describe("one tree gives the same status, code and body on the pool and on the stub (#32)", () => {
+describe("timing: one tree gives the same status, code and body on the pool and on the stub (#32)", () => {
   let pool: Pool;
   before(async () => {
     pool = await makePool();
@@ -288,7 +300,7 @@ describe("one tree gives the same status, code and body on the pool and on the s
     it(s.name, async () => {
       const stub = composeRig();
       await s.setup(stub, "stub");
-      const real = { ...pr(pool), stub: stub.stub } as CRig;
+      const real = { ...pr(pool, TIMING_MS), stub: stub.stub } as CRig;
       await s.setup(real, "js");
       const [a, b] = [await answer(stub, s), await answer(real, s)];
       assert.deepEqual(b, a);

@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { createCore, memoryStore } from "../src/index.ts";
-import { BASE, DISCOVERY, fakeProvider, get, makeCore, stubRunner } from "./helpers.ts";
+import { answered, callVerb, deployed, isPending } from "./deadline.helpers.ts";
+import {
+  assertProblem,
+  BASE,
+  DISCOVERY,
+  fakeProvider,
+  get,
+  makeCore,
+  stubRunner,
+} from "./helpers.ts";
 
 // A preempting runner needs no trustedVerbs opt-in (ADR 0019), so the warning counts below see only their own subject.
 const preemptingRunner = () => ({ ...stubRunner(), preempts: true });
@@ -555,5 +564,37 @@ describe("grants (ADR 0025)", () => {
       base.filter((t) => t !== "composition"),
       denied,
     );
+  });
+});
+
+describe("the request deadline option (#240)", () => {
+  it("refuses a requestTimeoutMs that is not an integer from 1 to 2**31 - 1", () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31, "45000"]) {
+      assert.throws(() => makeCore({ requestTimeoutMs: bad } as never), TypeError, String(bad));
+    }
+  });
+
+  for (const ms of [1, 2 ** 31 - 1]) {
+    it(`accepts ${ms}, and it is the deadline`, async (t) => {
+      const { c, slow, r } = await deployed(t, { ms });
+      slow.hold("verbs.candidates");
+      const p = callVerb(r);
+      await slow.reached("verbs.candidates");
+      await c.advance(ms - 1);
+      assert.equal(await isPending(p), true, `still waiting at ${ms - 1} ms`);
+      await c.advance(1);
+      await assertProblem(await answered(p), 504, "timeout");
+    });
+  }
+
+  it("the default is 45,000 ms", async (t) => {
+    const { c, slow, r } = await deployed(t, { ms: null });
+    slow.hold("verbs.candidates");
+    const p = callVerb(r);
+    await slow.reached("verbs.candidates");
+    await c.advance(44_999);
+    assert.equal(await isPending(p), true, "still waiting at 44,999 ms");
+    await c.advance(1);
+    await assertProblem(await answered(p), 504, "timeout");
   });
 });

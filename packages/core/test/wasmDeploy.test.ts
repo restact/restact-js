@@ -1183,11 +1183,12 @@ describe("replacing a component", () => {
   });
 
   for (const [query, param] of [
-    ["mem_mb=1", "mem_mb"],
     ["fuel=5", "fuel"],
+    ["mem_mb=1", "mem_mb"],
   ] as const) {
-    it(`a script over a component with ${query} is 501 naming ${param} and writes nothing`, async () => {
-      const r = wasmRig();
+    // Without heapCap a script cannot take a limit below the heap, so mem_mb=1 stays refused; fuel never carries over.
+    it(`a script over a component with ${query} is 501 naming ${param} and writes nothing${param === "mem_mb" ? " on a runner without heapCap" : ""}`, async () => {
+      const r = wasmRig({ heapCap: param !== "mem_mb" });
       await deployWasm(r, ROUTE, { query });
       const b = await assertProblem(
         await putCode(r, VERB, { as: "alice", src: SRC }),
@@ -1197,6 +1198,51 @@ describe("replacing a component", () => {
       assert.match(String(b.detail), new RegExp(param));
       assert.equal((await rec(r))?.lang, "application/wasm");
       assert.deepEqual((await rec(r))?.code, COMPONENT);
+    });
+  }
+
+  for (const mb of [1, 8]) {
+    it(`a script over a component with mem_mb=${mb} inherits ${mb} MiB with heapCap`, async () => {
+      const r = wasmRig();
+      await deployWasm(r, ROUTE, { query: `mem_mb=${mb}` });
+      assert.equal((await putCode(r, VERB, { as: "alice", src: SRC })).status, 200);
+      assert.equal((await rec(r))?.lang, "text/javascript");
+      assert.equal((await caps(r)).maxMemoryBytes, mb * MiB);
+      assert.equal((await rec(r))?.artifactHashes, undefined);
+    });
+  }
+
+  // A record another store wrote can hold a limit no deploy here makes; the runner takes neither value, so the script is
+  // refused rather than stored with a limit every call would refuse.
+  for (const [what, bytes] of [
+    ["512 KiB", 512 * 1024],
+    ["a fraction of a byte", 1.5 * MiB + 0.5],
+  ] as const) {
+    it(`a script over a component whose stored limit is ${what} is 501 naming mem_mb with heapCap`, async () => {
+      const r = wasmRig();
+      await deployWasm(r, ROUTE, { query: "mem_mb=8" });
+      const cur = await rec(r);
+      assert.ok(cur);
+      const { version, ...rest } = cur;
+      const capsNow = rest.declarations.capabilities as Record<string, unknown>;
+      const v = await r.innerVerbs.put?.(
+        {
+          ...rest,
+          declarations: {
+            ...rest.declarations,
+            capabilities: { ...capsNow, maxMemoryBytes: bytes },
+          },
+        },
+        version,
+      );
+      assert.equal(typeof v, "string", "the rewrite must land");
+      const b = await assertProblem(
+        await putCode(r, VERB, { as: "alice", src: SRC }),
+        501,
+        "unsupported-feature",
+      );
+      assert.match(String(b.detail), /mem_mb/);
+      assert.equal((await rec(r))?.lang, "application/wasm");
     });
   }
 

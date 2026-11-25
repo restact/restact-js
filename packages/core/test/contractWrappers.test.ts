@@ -123,6 +123,14 @@ describe("the verb suite rejects a store whose candidates is wrong", () => {
           .map((h) => ({ ...h, code: new Uint8Array(1) })) as never,
     ],
   ];
+  // The core calls `candidates(path, undefined, { signal })` on every request; a store that reads its arguments by count
+  // treats the third as a name filter.
+  sabotage.push([
+    "misreads a trailing opts argument",
+    (v) =>
+      ((path: string, name?: string, o?: unknown) =>
+        o === undefined ? syncVerbs(v).candidates(path, name) : []) as VerbStore["candidates"],
+  ]);
   sabotage.push([
     "carries the record's lang",
     (v) => (path) =>

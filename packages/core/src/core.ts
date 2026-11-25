@@ -1,3 +1,11 @@
+import {
+  checkRequestTimeout,
+  type Deadline,
+  RequestTimeout,
+  requestTimeout,
+  startDeadline,
+  TIMEOUT_DETAIL,
+} from "./deadline.ts";
 import { checkGrants, hostGrants } from "./grants.ts";
 import { checkHttpVerbs } from "./http.ts";
 import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
@@ -190,6 +198,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxPathBytes) || maxPathBytes < 1) {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
   }
+  const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
   const k = opts.etagKey;
   // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
   // guessable, and an empty one cannot be imported.
@@ -202,7 +211,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if ((k !== undefined && keyBytes === undefined) || (keyBytes && keyBytes.length < 32)) {
     throw new TypeError("createCore: etagKey must be a string or Uint8Array of at least 32 bytes");
   }
-  const objectsCtx: ObjectsCtx = {
+  const objectsCtx: Omit<ObjectsCtx, "dl"> = {
     etag: etagMaker(keyBytes),
     store: opts.objects,
     provider,
@@ -289,7 +298,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(http ? ["verb-http-handler"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
   ];
-  const verbsCtx: VerbsCtx = {
+  const verbsCtx: Omit<VerbsCtx, "dl"> = {
     ...objectsCtx,
     verbs: opts.verbs,
     verbsWritable,
@@ -334,9 +343,18 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   return {
     async fetch(request, host, target) {
-      const res = await serve(request, host, target);
-      // A HEAD answer carries the GET answer's status and fields, never a body (RFC 9110 9.3.2).
-      return request.method === "HEAD" && res.body ? new Response(null, res) : res;
+      // Fixed before the Host check, so every step of the request counts against it (#240).
+      const { dl, done } = startDeadline(requestTimeoutMs);
+      try {
+        const res = await serve(request, host, target, dl);
+        // A HEAD answer carries the GET answer's status and fields, never a body (RFC 9110 9.3.2).
+        return request.method === "HEAD" && res.body ? new Response(null, res) : res;
+      } catch (e) {
+        if (e instanceof RequestTimeout) return requestTimeout();
+        throw e;
+      } finally {
+        done();
+      }
     },
     async invoke(route, input, o) {
       let p: Principal | undefined;
@@ -350,12 +368,29 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // The caller's own argument is the one reference left, so the call is the input's only owner (#195).
       const give = handOver(input);
       input = null as never;
-      return invokeRoute(verbsCtx, r, give, p, o.onLog);
+      const { dl, done } = startDeadline(requestTimeoutMs);
+      try {
+        return await invokeRoute({ ...verbsCtx, dl }, r, give, p, o.onLog);
+      } catch (e) {
+        if (e instanceof RequestTimeout)
+          return { ok: false, status: 504, code: "timeout", detail: TIMEOUT_DETAIL };
+        throw e;
+      } finally {
+        done();
+      }
     },
   };
 
-  async function serve(request: Request, host: H, target: string | null): Promise<Response> {
+  async function serve(
+    request: Request,
+    host: H,
+    target: string | null,
+    dl: Deadline,
+  ): Promise<Response> {
     {
+      // Shallow copies: the flight map and the stores are shared, only the deadline is the request's.
+      const octx: ObjectsCtx = { ...objectsCtx, dl };
+      const vctx: VerbsCtx = { ...verbsCtx, dl };
       // First refusal: a caller controls Host, and the principal provider must not see a joined or malformed value.
       // No field (HTTP/2, HTTP/1.0, a Request built in code) passes to the URL checks.
       const hostField = request.headers.get("host");
@@ -385,9 +420,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (mcp !== undefined && url.pathname === `${base}/mcp`) {
         // Every method: the check above skips safe ones, and no cross-origin page has business here.
         if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
-        const mctx: McpCtx = { verbs: verbsCtx, maxRequestBytes, origin: url.origin };
+        const mctx: McpCtx = { verbs: vctx, maxRequestBytes, origin: url.origin };
         return serveMcp(mctx, request, () =>
-          authenticate(provider, request, host, objectsCtx.vary),
+          authenticate(provider, request, host, objectsCtx.vary, dl),
         );
       }
 
@@ -401,29 +436,29 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       const refusal = grammarRefusal(route);
       if (refusal) return refusal;
 
-      const auth = await authenticate(provider, request, host, objectsCtx.vary);
+      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl);
       if (auth instanceof Response) return auth;
 
       // The service object is the same for every caller; only the verbs list is per caller (draft Per-caller listing).
       if (url.pathname === discovery) {
         if (request.method === "GET" || request.method === "HEAD") {
-          const verbs = await verbEntries(verbsCtx, auth);
+          const verbs = await verbEntries(vctx, auth);
           if (verbs instanceof Response) {
             // Computed for this caller like the 200, so it varies on the same fields.
             verbs.headers.set("vary", objectsCtx.vary);
             return verbs;
           }
           return new Response(JSON.stringify({ service, verbs }), {
-            headers: { "content-type": "application/json", ...PRIVATE(objectsCtx) },
+            headers: { "content-type": "application/json", ...PRIVATE(octx) },
           });
         }
         return problem(405, "method-not-allowed", { allow: "GET, HEAD", vary: objectsCtx.vary });
       }
       if (route?.kind === "object" && route.path === "/modules") {
-        return serveModules(verbsCtx, request, auth);
+        return serveModules(vctx, request, auth);
       }
-      if (route?.kind === "verb") return serveVerb(verbsCtx, request, auth, route);
-      if (route?.kind === "object") return serveObject(objectsCtx, request, auth, route.path);
+      if (route?.kind === "verb") return serveVerb(vctx, request, auth, route);
+      if (route?.kind === "object") return serveObject(octx, request, auth, route.path);
       return problem(404, "not-found");
     }
   }
@@ -442,16 +477,18 @@ async function authenticate<H>(
   request: Request,
   host: H,
   vary: string,
+  dl: Deadline,
 ): Promise<Principal | Response> {
   // A refusal depends on the credential like the answer it stands in for, so a cache must key it on the same fields.
   const refusal = (status: number, code: string, headers: Record<string, string> = {}) =>
     problem(status, code, { ...headers, vary });
   let out: Awaited<ReturnType<typeof provider.authenticate>>;
   try {
-    out = await provider.authenticate(request, host);
+    // Raced only: the provider is not handed the signal.
+    out = await dl.gate(() => provider.authenticate(request, host));
   } catch {
     // No detail: a provider's error text can carry backend internals.
-    return refusal(503, "unavailable");
+    return dl.expired() ? requestTimeout({ vary }) : refusal(503, "unavailable");
   }
   // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch.
   try {

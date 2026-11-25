@@ -23,4 +23,5 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0019](0019-trusted-verbs.md) Trusted verbs and runners that cannot preempt (accepted)
 - [0020](0020-tarball-smoke.md) Tarball smoke (accepted)
 - [0021](0021-indexed-route-lookup.md) Indexed route lookup (accepted)
+- [0022](0022-request-deadline.md) Request deadline (accepted)
 - [0025](0025-effective-grants.md) Effective grants (accepted)

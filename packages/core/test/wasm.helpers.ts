@@ -115,9 +115,14 @@ export function fakeWasm(
     maxMemoryBytes: 32 * MiB, // below the 512 MiB header ceiling, so a clamp to the driver's would show
     next,
     compiles: [] as { component: Uint8Array; recompile: boolean }[],
+    // The request deadline's signal of each compile, apart from `compiles` so those keep their shape (#240).
+    compileSignals: [] as (AbortSignal | undefined)[],
     compile(component: Uint8Array, opts: { recompile: boolean }) {
       // Spreads the opts object it received, so a key the core adds at runtime shows in the record.
-      w.compiles.push({ component: new Uint8Array(component), ...opts });
+      // The request deadline's signal is not part of what a deploy's compile is asked (#240).
+      const { signal, ...own } = opts as typeof opts & { signal?: AbortSignal };
+      w.compileSignals.push(signal);
+      w.compiles.push({ component: new Uint8Array(component), ...own });
       return Promise.resolve(w.next(component));
     },
     invokes: [] as { artifact: Uint8Array; input: Uint8Array; opts: RunCall }[],
@@ -138,13 +143,15 @@ type WasmRigOpts = Omit<NonNullable<Parameters<typeof rig>[0]>, "runner"> & {
   wasm?: FakeWasm | null; // null: a runner without wasmVerbs
   composes?: boolean; // a runner that advertises composition
   preempts?: boolean; // false: an in-process driver, whose deadline cannot end a run (default true)
+  heapCap?: boolean; // false: a runner that cannot lower the heap per call (default true)
 };
 export function wasmRig(o: WasmRigOpts = {}) {
-  const { wasm, composes, preempts, ...rest } = o;
+  const { wasm, composes, preempts, heapCap, ...rest } = o;
   const w = wasm === null ? undefined : (wasm ?? fakeWasm());
   const runner = Object.assign(stubRunner(), {
     preempts: preempts ?? true,
     httpFrames: true,
+    ...(heapCap === false ? {} : { heapCap: true }),
     ...(composes ? { asyncImports: true } : {}),
     ...(w ? { wasmVerbs: w } : {}),
   });

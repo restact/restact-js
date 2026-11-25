@@ -15,7 +15,7 @@ import {
   stored,
   VERB,
 } from "./deploy.helpers.ts";
-import { assertProblem, BASE } from "./helpers.ts";
+import { assertProblem, BASE, stubRunner } from "./helpers.ts";
 
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 
@@ -326,7 +326,7 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
       unknown
     >;
     assert.equal(caps.maxDurationSeconds, 5);
-    // ADR 0009 section 4: the runner's 24 MiB heap is the limit on every call, so a larger request stores it
+    // ADR 0009 section 4: a script's limit is clamped to the runner's 24 MiB heap
     assert.equal(caps.maxMemoryBytes, 24 * 1024 * 1024);
     // draft l.1137: absent when the server enforces no per-verb compute limit
     assert.equal("maxComputeUnits" in caps, false);
@@ -350,7 +350,8 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
 
   // draft l.980-984: a 501 for a limit the server cannot enforce comes after every 400 and 415.
   it("answers a malformed parameter 400 before mem_mb below 24 is 501", async () => {
-    const r = rig();
+    // Only a runner without heapCap refuses mem_mb=8.
+    const r = rig({ runner: Object.assign(stubRunner(), { preempts: true }) });
     await refused(
       r,
       await deploy(r, ROUTE, { as: "alice", query: "mem_mb=8&exec=bogus" }),

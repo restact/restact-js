@@ -702,5 +702,54 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
         }
       },
     );
+
+    // The request deadline (#240): see the object contract. A trailing unaborted `{ signal }` changes no answer.
+    t.it(
+      "accepts a trailing unaborted { signal } on get, put, list and delete and answers as without one",
+      async () => {
+        const s = await make();
+        const o = { signal: new AbortController().signal };
+        assert.ok(s.put && s.delete, "the contract needs a writable store");
+        assert.equal(await s.get("/animals/dogs", "noise", o), undefined);
+        const v1 = await s.put(rec(), null, o);
+        assert.equal(typeof v1, "string");
+        assert.equal(
+          await s.put(rec({ owner: "bob" }), null, o),
+          false,
+          "create-only still refuses",
+        );
+        const got = await s.get("/animals/dogs", "noise", o);
+        assert.ok(got);
+        assert.equal(got.version, v1);
+        assertBytes(got.code, rec().code);
+        const listed = await s.list(undefined, undefined, o);
+        assert.deepEqual(listed.items.map(route), ["/animals/dogs:noise"]);
+        assert.equal(await s.delete("/animals/dogs", "noise", "stale", o), false);
+        assert.equal(await s.delete("/animals/dogs", "noise", v1 as string, o), true);
+        assert.equal(await s.get("/animals/dogs", "noise", o), undefined);
+      },
+    );
+
+    // The core asks `candidates(path, undefined, { signal })` on every request.
+    t.it(
+      "candidates: accepts a trailing unaborted { signal } and answers as without one",
+      async () => {
+        const s = await make();
+        assert.ok(s.put, "the contract needs a writable store");
+        assert.equal(typeof (await s.put(rec(), null)), "string");
+        const o = { signal: new AbortController().signal };
+        const routes = (hs: VerbHeader[]) => hs.map(route).sort();
+        const path = "/animals/dogs";
+        assert.deepEqual(
+          routes(await s.candidates(path, undefined, o)),
+          routes(await s.candidates(path)),
+        );
+        assert.deepEqual(
+          routes(await s.candidates(path, "noise", o)),
+          routes(await s.candidates(path, "noise")),
+        );
+        assert.ok((await s.candidates(path, undefined, o)).length > 0, "the seeded verb answers");
+      },
+    );
   });
 }

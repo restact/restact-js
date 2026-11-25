@@ -5,24 +5,27 @@ export type ObjectPolicy = Record<string, Json>;
 export type Page<T> = { items: T[]; next?: string };
 export type Access = { owner: string | null; policy?: ObjectPolicy; version: string };
 export type Stored = Access & { members: Record<string, Json> };
+// The request's cancellation (#240): a store may stop early when it aborts, and one that ignores it stays correct.
+type CallOpts = { signal?: AbortSignal };
 
 export interface ObjectStore {
   readonly sync?: true;
   readonly consistency: "eventual" | "conditional";
   readonly atomicConditional: boolean;
-  getObject(path: string): MaybePromise<Stored | undefined>;
-  getAccess?(path: string): MaybePromise<Access | undefined>;
+  getObject(path: string, opts?: CallOpts): MaybePromise<Stored | undefined>;
+  getAccess?(path: string, opts?: CallOpts): MaybePromise<Access | undefined>;
   putObject?(
     path: string,
     next: Omit<Stored, "version">,
     ifVersion: string | null,
+    opts?: CallOpts,
   ): MaybePromise<string | false>;
-  deleteObject?(path: string, ifVersion: string): MaybePromise<boolean>;
+  deleteObject?(path: string, ifVersion: string, opts?: CallOpts): MaybePromise<boolean>;
   // Direct children of `path` (one segment deeper, keys of the form `/a/b`; the root is never a parent) that have
   // stored data, each once across pages, in an order stable across pages; `next` is set while more remain, and a page
   // is never empty while it is. Optional: only a store with it can serve `shape`, and a writable store without it gets
   // the read tier of the object import alone (ADR 0025).
-  children?(path: string, cursor?: string): MaybePromise<Page<string>>;
+  children?(path: string, cursor?: string, opts?: CallOpts): MaybePromise<Page<string>>;
 }
 
 export type VerbHeader = {
@@ -49,23 +52,27 @@ export interface VerbStore {
   // `cursor` is opaque: pass back the `next` a call returned, unchanged, and only with the `verb` it came from. It
   // names a position by key, never an offset, so a header deleted or created between page reads cannot make the walk
   // skip or repeat another.
-  list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>;
+  list(verb?: string, cursor?: string, opts?: CallOpts): MaybePromise<Page<VerbHeader>>;
   // The headers an invocation at `path` can match: `path` is concrete, in pattern form (no leading slash, "" is the root).
   // Every stored header whose pattern matches (no deeper than `path`, each segment equal or exactly `{id}`, the root
   // pattern matching every path) and has `name` when one is given must be present. Extra headers are allowed, so a
   // small store may answer with everything from `list`; the core filters and picks. Any order, no paging, one array
   // of copies without code. A path segment that is the text `{id}` matches a `{id}` pattern segment once. A sync store
   // answers with a value. It takes no principal: choosing a definition is not an authority decision.
-  candidates(path: string, name?: string): MaybePromise<VerbHeader[]>;
-  get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
-  put?(rec: Omit<VerbRecord, "version">, ifVersion: string | null): MaybePromise<string | false>;
-  delete?(pattern: string, verb: string, ifVersion: string): MaybePromise<boolean>;
+  candidates(path: string, name?: string, opts?: CallOpts): MaybePromise<VerbHeader[]>;
+  get(pattern: string, verb: string, opts?: CallOpts): MaybePromise<VerbRecord | undefined>;
+  put?(
+    rec: Omit<VerbRecord, "version">,
+    ifVersion: string | null,
+    opts?: CallOpts,
+  ): MaybePromise<string | false>;
+  delete?(pattern: string, verb: string, ifVersion: string, opts?: CallOpts): MaybePromise<boolean>;
 }
 export interface ArtifactStore {
   readonly sync?: true;
-  get(key: string): MaybePromise<Uint8Array | undefined>;
+  get(key: string, opts?: CallOpts): MaybePromise<Uint8Array | undefined>;
   // Must not mutate or transfer `bytes`: the same buffer is returned to the caller that runs it.
-  put(key: string, bytes: Uint8Array): MaybePromise<void>;
+  put(key: string, bytes: Uint8Array, opts?: CallOpts): MaybePromise<void>;
 }
 
 export type Principal = Readonly<{
@@ -107,7 +114,7 @@ export type WasmVerbDriver = {
   readonly maxMemoryBytes: number;
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean },
+    opts: { recompile: boolean; signal?: AbortSignal },
   ): Promise<
     WasmOutcome<{
       artifactSha256: string;
@@ -128,6 +135,8 @@ export type WasmVerbDriver = {
       imports?: unknown;
       onLog?: (e: VerbLogEntry) => void;
       http?: boolean; // run as an HTTP verb (RUN mode 0x03), decided by the record
+      // The request deadline's signal (#240); the call resolves `timeout` when it aborts.
+      signal?: AbortSignal;
     },
   ): Promise<WasmOutcome<Uint8Array>>;
 };
@@ -140,10 +149,14 @@ export type VerbRunner = {
   readonly preempts?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
+  // The runner honours `heapBytes`. Without it a script's `mem_mb` below the 24 MiB heap is refused 501, since
+  // nothing would hold it.
+  readonly heapCap?: boolean;
   readonly wasmVerbs?: WasmVerbDriver;
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
     source: string,
+    opts?: { signal?: AbortSignal },
   ): Promise<
     { ok: true } | { ok: false; error: { code: string; message: string; minted: boolean } }
   >;
@@ -156,6 +169,11 @@ export type VerbRunner = {
       // ADR 0011 section 4: frame mode 0x03, set for an HTTP verb's frame only.
       http?: boolean;
       onLog?: (e: VerbLogEntry) => void;
+      // The verb's memory limit in bytes, from its stored `mem_mb`; passed only to a runner with `heapCap`.
+      heapBytes?: number;
+      // The request deadline's signal (#240): resolve `timeout` when it aborts. A rejection after the deadline is
+      // still answered 504.
+      signal?: AbortSignal;
     },
   ): Promise<
     | { ok: true; value: Uint8Array }
@@ -198,6 +216,9 @@ export type CoreOptions<H = unknown> = {
   maxPathBytes?: number;
   // Most child keys one `shape` call examines. Default 1000.
   maxShapeChildren?: number;
+  // #240: one deadline per request, in milliseconds from `fetch` entry, over lookup, body, build and commit. An
+  // integer from 1 to 2147483647. Default 45000.
+  requestTimeoutMs?: number;
   // Secret for object ETags (HMAC key; a string is its UTF-8 bytes). Instances sharing a store must share it.
   // Absent, a random key per core is used and tags change on restart.
   etagKey?: string | Uint8Array;

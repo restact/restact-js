@@ -86,7 +86,7 @@ advertised features: atomic-conditional, code-management, composition, condition
   PASS CORE/RES-05   core §Verb Resolution and Inheritance [1375 ms]
   PASS CORE/RES-04   core §Verb Resolution and Inheritance [48 ms]
   PASS CORE/LIM-04   core §Resource Limits  [302 ms]
-  WARN CORE/LIM-05   core §Resource Limits  — status 501 (wanted 201); body={"type":"about:blank","title":"Unsupported feature","status":501,"restact_code":"unsupported-feature","detail":"parameter mem_mb below 24 is not supported","err… [0 ms]
+  PASS CORE/LIM-05   core §Resource Limits  [123 ms]
   PASS OPT/COMP-05   core §Composition      [596 ms]
   PASS OPT/COMP-06   core §Composition      [135 ms]
   PASS OPT/POL-01    core §Verb properties (the program itself) [0 ms]
@@ -162,4 +162,4 @@ advertised features: atomic-conditional, code-management, composition, condition
   SKIP IDENT/REQUIRES-REAL core §Caller Identity  (feature 'identity-subject-kind' not advertised) [0 ms]
   SKIP IDENT/REQUIRES-REAL-PY core §Caller Identity  (text/x-python not advertised) [0 ms]
 
-90 passed, 0 failed, 2 warned, 68 skipped
+91 passed, 0 failed, 1 warned, 68 skipped

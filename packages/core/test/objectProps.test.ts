@@ -1161,7 +1161,7 @@ describe("a request key stored beside the update makes the retry safe (section 8
   const keyed = (
     r: ReturnType<typeof rig>,
     key: () => string,
-    meddle: (run: number) => Promise<void>,
+    meddle?: (run: number) => Promise<void>,
   ) => {
     let runs = 0;
     r.use(async (o) => {
@@ -1176,7 +1176,7 @@ describe("a request key stored beside the update makes the retry safe (section 8
       }
       await o.set?.("count", num(1));
       await o.set?.("n", num(2));
-      await meddle(runs);
+      await meddle?.(runs);
       return "done";
     });
   };
@@ -1211,17 +1211,14 @@ describe("a request key stored beside the update makes the retry safe (section 8
       "the retry found its key and did not count again",
     );
     assert.deepEqual(await members(r, "/a/1"), { n: 2 }, "and wrote the rest");
+    assert.equal(r.imports().length, 2, "the verb ran twice (the intercept fired)");
   });
 
   it("another request's key counts", async () => {
     const r = rig();
     await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
     let key = "req-1";
-    keyed(
-      r,
-      () => key,
-      async () => {},
-    );
+    keyed(r, () => key);
     await put(r, "a/1:v");
 
     assert.equal((await run(r, "a/1:v", "alice")).status, 200);
@@ -1230,10 +1227,11 @@ describe("a request key stored beside the update makes the retry safe (section 8
     assert.deepEqual(await members(r, "/@shared"), { g: 2, keys: ["req-1", "req-2"] });
   });
 
-  it("the keyed record commits only at the version the verb read, so a racing attempt cannot count twice", async () => {
+  it("the keyed record commits at the version the frame first saw, so another request's count is not overwritten", async () => {
     const r = rig();
     await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
-    // Another attempt of the same request commits the keyed record between this attempt's read and its commit.
+    const v0 = await seed(r.inner, "/@shared", { owner: null, members: { g: 0, keys: [] } });
+    // Another request commits the keyed record between this attempt's read and its commit.
     keyed(
       r,
       () => "req-1",
@@ -1241,8 +1239,8 @@ describe("a request key stored beside the update makes the retry safe (section 8
         if (run === 1) {
           await r.inner.putObject?.(
             "/@shared",
-            { owner: null, members: { g: 1, keys: ["req-1"] } },
-            null,
+            { owner: null, members: { g: 1, keys: ["req-0"] } },
+            v0,
           );
         }
       },
@@ -1252,9 +1250,17 @@ describe("a request key stored beside the update makes the retry safe (section 8
     await assertProblem((await run(r, "a/1:v", "alice")).res as Response, 409, "conflict");
     assert.deepEqual(
       await members(r, "/@shared"),
-      { g: 1, keys: ["req-1"] },
-      "the stale attempt wrote nothing over the record",
+      { g: 1, keys: ["req-0"] },
+      "the other request's count and key stand",
     );
     assert.deepEqual(await members(r, "/a/1"), { n: 1 });
+
+    assert.equal((await run(r, "a/1:v", "alice")).status, 200);
+    assert.deepEqual(
+      await members(r, "/@shared"),
+      { g: 2, keys: ["req-0", "req-1"] },
+      "the retry counts on top of it",
+    );
+    assert.equal(r.imports().length, 2, "the verb ran twice (the intercept fired)");
   });
 });

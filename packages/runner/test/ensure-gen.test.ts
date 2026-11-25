@@ -14,8 +14,29 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
+import { after, describe, type TestContext, test } from "node:test";
 import { PKG } from "./helpers.ts";
+
+// One transpile for the file: every fixture starts from a copy of this pristine gen/, which is what a transpile of
+// the unchanged vendor/ gives (the copied vendor of the tests that edit it starts out identical). The rebuilds the
+// tests provoke still run the real ensure-gen.ts and transpile.ts.
+let pristine: { root: string; gen: string } | undefined;
+function pristineGen() {
+  if (pristine) return pristine;
+  const root = mkdtempSync(join(tmpdir(), "ensure-template-"));
+  cpSync(join(PKG, "scripts"), join(root, "scripts"), { recursive: true });
+  symlinkSync(join(PKG, "vendor"), join(root, "vendor"));
+  symlinkSync(join(PKG, "node_modules"), join(root, "node_modules"));
+  const built = spawnSync(process.execPath, [join(root, "scripts", "transpile.ts")], {
+    encoding: "utf8",
+  });
+  assert.equal(built.status, 0, built.stderr);
+  pristine = { root, gen: join(root, "gen") };
+  return pristine;
+}
+after(() => {
+  if (pristine) rmSync(pristine.root, { recursive: true, force: true });
+});
 
 function fixture(t: TestContext, copyVendor = false) {
   const pkg = mkdtempSync(join(tmpdir(), "ensure-"));
@@ -27,92 +48,94 @@ function fixture(t: TestContext, copyVendor = false) {
   symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
   const sh = (script: string) =>
     spawnSync(process.execPath, [join(pkg, "scripts", script)], { encoding: "utf8" });
-  const built = sh("transpile.ts");
-  assert.equal(built.status, 0, built.stderr);
   const gen = join(pkg, "gen");
+  cpSync(pristineGen().gen, gen, { recursive: true });
   writeFileSync(join(gen, "sentinel.txt"), "x"); // a rebuild clears gen/, so this marks one
   return { pkg, gen, ensure: () => sh("ensure-gen.ts") };
 }
 
-test("control: a fresh gen/ is left alone", (t) => {
-  const { gen, ensure } = fixture(t);
-  assert.equal(ensure().status, 0);
-  assert.ok(existsSync(join(gen, "sentinel.txt")), "fresh gen/ must not be rebuilt");
+// The cases share nothing (each has its own copy of the package), and each spends seconds in jco, so they overlap.
+describe("ensure-gen", { concurrency: 4 }, () => {
+  test("control: a fresh gen/ is left alone", (t) => {
+    const { gen, ensure } = fixture(t);
+    assert.equal(ensure().status, 0);
+    assert.ok(existsSync(join(gen, "sentinel.txt")), "fresh gen/ must not be rebuilt");
+  });
+
+  test("integrity.js exports the jco version that built gen/", () => {
+    const src = readFileSync(join(PKG, "gen", "integrity.js"), "utf8");
+    const want = (
+      JSON.parse(
+        readFileSync(join(PKG, "node_modules/@bytecodealliance/jco/package.json"), "utf8"),
+      ) as { version: string }
+    ).version;
+    assert.match(src, new RegExp(`export const jco = ${JSON.stringify(want)}`));
+  });
+
+  test("a gen/ built by a different jco version is rebuilt", (t) => {
+    const { gen, ensure } = fixture(t);
+    const f = join(gen, "integrity.js");
+    const src = readFileSync(f, "utf8").replace(/^export const jco = .*\n/m, "");
+    writeFileSync(f, `${src}export const jco = "0.0.0";\n`);
+    assert.equal(ensure().status, 0);
+    assert.ok(!existsSync(join(gen, "sentinel.txt")), "stale jco version must trigger a rebuild");
+  });
+
+  for (const missing of ["js_runner.core2.wasm", "js_runner.js"]) {
+    test(`a gen/ missing ${missing} is rebuilt`, (t) => {
+      const { gen, ensure } = fixture(t);
+      rmSync(join(gen, missing));
+      assert.equal(ensure().status, 0);
+      assert.ok(existsSync(join(gen, missing)), `${missing} must be restored`);
+      assert.ok(!existsSync(join(gen, "sentinel.txt")));
+    });
+  }
+
+  for (const name of ["wasm_compiler", "wasm_runner"]) {
+    const core = (gen: string) => {
+      const f = readdirSync(join(gen, name)).find(
+        (n) => n.startsWith(`${name}.core`) && n.endsWith(".wasm"),
+      );
+      assert.ok(f, `the build emitted no ${name} core module`);
+      return join(name, f);
+    };
+
+    test(`a corrupted ${name} core module rebuilds gen/`, (t) => {
+      const { gen, ensure } = fixture(t);
+      const f = join(gen, core(gen));
+      writeFileSync(f, Buffer.concat([readFileSync(f), Buffer.from([0])]));
+      assert.equal(ensure().status, 0);
+      assert.ok(!existsSync(join(gen, "sentinel.txt")), "a corrupted pair module must rebuild");
+    });
+
+    test(`a hand-edited ${name} glue rebuilds gen/`, (t) => {
+      const { gen, ensure } = fixture(t);
+      const f = join(gen, name, `${name}.js`);
+      writeFileSync(f, `${readFileSync(f, "utf8")}\n// edited\n`);
+      assert.equal(ensure().status, 0);
+      assert.ok(!existsSync(join(gen, "sentinel.txt")), "a hand-edited pair glue must rebuild");
+      assert.ok(!readFileSync(f, "utf8").includes("// edited"));
+    });
+
+    test(`a gen/ missing its ${name} core module is rebuilt`, (t) => {
+      const { gen, ensure } = fixture(t);
+      const gone = core(gen);
+      rmSync(join(gen, gone));
+      assert.equal(ensure().status, 0);
+      assert.ok(existsSync(join(gen, gone)), `${gone} must be restored`);
+      assert.ok(!existsSync(join(gen, "sentinel.txt")));
+    });
+
+    test(`a vendored ${name}.wasm off its pin is refused and gen/ is left as it was`, (t) => {
+      const { pkg, gen, ensure } = fixture(t, true);
+      const f = join(pkg, "vendor", "wasm-runner", `${name}.wasm`);
+      const b = readFileSync(f);
+      b[b.length - 1] = (b[b.length - 1] ?? 0) ^ 0xff;
+      writeFileSync(f, b);
+      const r = ensure();
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /sha256/i);
+      assert.ok(existsSync(join(gen, "sentinel.txt")), "a refusal must not rebuild");
+    });
+  }
 });
-
-test("integrity.js exports the jco version that built gen/", () => {
-  const src = readFileSync(join(PKG, "gen", "integrity.js"), "utf8");
-  const want = (
-    JSON.parse(
-      readFileSync(join(PKG, "node_modules/@bytecodealliance/jco/package.json"), "utf8"),
-    ) as { version: string }
-  ).version;
-  assert.match(src, new RegExp(`export const jco = ${JSON.stringify(want)}`));
-});
-
-test("a gen/ built by a different jco version is rebuilt", (t) => {
-  const { gen, ensure } = fixture(t);
-  const f = join(gen, "integrity.js");
-  const src = readFileSync(f, "utf8").replace(/^export const jco = .*\n/m, "");
-  writeFileSync(f, `${src}export const jco = "0.0.0";\n`);
-  assert.equal(ensure().status, 0);
-  assert.ok(!existsSync(join(gen, "sentinel.txt")), "stale jco version must trigger a rebuild");
-});
-
-for (const missing of ["js_runner.core2.wasm", "js_runner.js"]) {
-  test(`a gen/ missing ${missing} is rebuilt`, (t) => {
-    const { gen, ensure } = fixture(t);
-    rmSync(join(gen, missing));
-    assert.equal(ensure().status, 0);
-    assert.ok(existsSync(join(gen, missing)), `${missing} must be restored`);
-    assert.ok(!existsSync(join(gen, "sentinel.txt")));
-  });
-}
-
-for (const name of ["wasm_compiler", "wasm_runner"]) {
-  const core = (gen: string) => {
-    const f = readdirSync(join(gen, name)).find(
-      (n) => n.startsWith(`${name}.core`) && n.endsWith(".wasm"),
-    );
-    assert.ok(f, `the build emitted no ${name} core module`);
-    return join(name, f);
-  };
-
-  test(`a corrupted ${name} core module rebuilds gen/`, (t) => {
-    const { gen, ensure } = fixture(t);
-    const f = join(gen, core(gen));
-    writeFileSync(f, Buffer.concat([readFileSync(f), Buffer.from([0])]));
-    assert.equal(ensure().status, 0);
-    assert.ok(!existsSync(join(gen, "sentinel.txt")), "a corrupted pair module must rebuild");
-  });
-
-  test(`a hand-edited ${name} glue rebuilds gen/`, (t) => {
-    const { gen, ensure } = fixture(t);
-    const f = join(gen, name, `${name}.js`);
-    writeFileSync(f, `${readFileSync(f, "utf8")}\n// edited\n`);
-    assert.equal(ensure().status, 0);
-    assert.ok(!existsSync(join(gen, "sentinel.txt")), "a hand-edited pair glue must rebuild");
-    assert.ok(!readFileSync(f, "utf8").includes("// edited"));
-  });
-
-  test(`a gen/ missing its ${name} core module is rebuilt`, (t) => {
-    const { gen, ensure } = fixture(t);
-    const gone = core(gen);
-    rmSync(join(gen, gone));
-    assert.equal(ensure().status, 0);
-    assert.ok(existsSync(join(gen, gone)), `${gone} must be restored`);
-    assert.ok(!existsSync(join(gen, "sentinel.txt")));
-  });
-
-  test(`a vendored ${name}.wasm off its pin is refused and gen/ is left as it was`, (t) => {
-    const { pkg, gen, ensure } = fixture(t, true);
-    const f = join(pkg, "vendor", "wasm-runner", `${name}.wasm`);
-    const b = readFileSync(f);
-    b[b.length - 1] = (b[b.length - 1] ?? 0) ^ 0xff;
-    writeFileSync(f, b);
-    const r = ensure();
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /sha256/i);
-    assert.ok(existsSync(join(gen, "sentinel.txt")), "a refusal must not rebuild");
-  });
-}

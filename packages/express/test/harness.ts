@@ -34,7 +34,13 @@ export type Fetch = Core["fetch"];
 export function rig(
   ex: Express,
   mount: "base" | "root" | "router" = "base",
-  o: { pre?: (app: express.Express) => void; stub?: Fetch; mcp?: boolean } = {},
+  o: {
+    pre?: (app: express.Express) => void;
+    stub?: Fetch;
+    mcp?: boolean;
+    // #240: not in the core's option type yet.
+    requestTimeoutMs?: number;
+  } = {},
 ) {
   const m = memoryStore();
   const hosts: unknown[] = [];
@@ -57,6 +63,7 @@ export function rig(
     artifacts: m.artifacts,
     principal,
     ...(o.mcp ? { mcp: true } : {}),
+    ...(o.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: o.requestTimeoutMs }),
   });
   const fetched: { request: Request; target: string | null; bodyUsed: boolean; host: unknown }[] =
     [];
@@ -221,4 +228,47 @@ export async function until(cond: () => boolean, what: string, ms = 5000) {
     if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 20));
   }
+}
+
+// Writes a request head that declares a 1 MiB body, sends 16 bytes of it and stops, and answers the status of the
+// first response line plus when the server closed the socket (-1: it did not within `ms`). Status 0 means no response
+// arrived within `ms`, a backstop that fails a missing deadline and is never what ends the request.
+export function stalled(
+  port: number,
+  method: string,
+  path: string,
+  ms = 5000,
+): Promise<{ status: number; closeAt: number }> {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const out = { status: 0, closeAt: -1 };
+    let got = "";
+    const sock = connect(port, "127.0.0.1", () => {
+      sock.write(
+        `${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n`,
+      );
+      sock.write(Buffer.alloc(16));
+    });
+    let timer: NodeJS.Timeout | undefined;
+    const finish = () => {
+      clearTimeout(timer);
+      sock.destroy();
+      resolve(out);
+    };
+    sock.on("error", () => {});
+    sock.on("data", (d) => {
+      got += d.toString("latin1");
+      const m = /^HTTP\/1\.1 (\d{3})/.exec(got);
+      // A response has arrived; give the server up to 1.5 s more to close, which discard's 500 ms bound must beat.
+      if (m && out.status === 0) {
+        out.status = Number(m[1]);
+        timer = setTimeout(finish, 1500);
+      }
+    });
+    sock.on("close", () => {
+      out.closeAt = Date.now() - t0;
+      finish();
+    });
+    timer = setTimeout(finish, ms);
+  });
 }

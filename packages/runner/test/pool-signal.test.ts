@@ -1,0 +1,273 @@
+// The request deadline's signal reaches the pool (ADR 0022 section 6, choice 10): an abort ends a job the way its
+// own timer does. The signal is driven by hand, so no test reads a clock; `within` is only a backstop that turns a
+// missing abort into a failure after 3 s, where a working one answers at once.
+import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
+import { test } from "node:test";
+import type { Outcome } from "./contract.ts";
+import { bytes, fail, ok, text, verb } from "./invoke-helpers.ts";
+import { makePool } from "./pool-helpers.ts";
+import { fixture, type WasmVerbs } from "./wasm-contract.ts";
+
+// The options a call takes once the signal exists; the typed `Pool` does not have them yet.
+type Sig = {
+  deadlineMs: number;
+  signal?: AbortSignal;
+  imports?: Record<string, Record<string, unknown>>;
+};
+type SigPool = {
+  invoke(source: string, input: Uint8Array, o: Sig): Promise<Outcome<Uint8Array>>;
+  validate(source: string, o?: { signal?: AbortSignal }): Promise<Outcome<void>>;
+  wasmVerbs: WasmVerbs & {
+    invoke(a: Uint8Array, i: Uint8Array, o: Sig & Wasm): Promise<Outcome<Uint8Array>>;
+    compile(
+      c: Uint8Array,
+      o: { recompile: boolean; signal?: AbortSignal },
+    ): Promise<Outcome<unknown>>;
+  };
+  close(): Promise<void>;
+};
+type Wasm = { expectedSha256: string; fuel: number; memoryBytes: number };
+
+const D = 8_000; // the jobs' own deadline: far past every abort here, and the longest a failing run waits
+const PENDING = Symbol("pending");
+const within = async <T>(p: Promise<T>, ms = 3_000): Promise<T | typeof PENDING> => {
+  let h: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<typeof PENDING>((r) => (h = setTimeout(() => r(PENDING), ms))),
+    ]);
+  } finally {
+    clearTimeout(h);
+  }
+};
+const settled = async <T>(p: Promise<T>): Promise<T> => {
+  const r = await within(p);
+  assert.notEqual(r, PENDING, "the call is still waiting after its signal aborted");
+  return r as T;
+};
+
+// A verb that is running on its worker and stays there until `release`: it calls an async import that waits.
+function parked() {
+  let release!: (v: Uint8Array) => void;
+  let started!: () => void;
+  const running = new Promise<void>((r) => (started = r));
+  const gate = new Promise<Uint8Array>((r) => (release = r));
+  return {
+    running,
+    release: () => release(bytes("held")),
+    imports: {
+      compose: {
+        invoke: () => {
+          started();
+          return gate;
+        },
+      },
+    },
+  };
+}
+const PARK = verb("return compose('v', '')");
+
+async function withPool(opts: Parameters<typeof makePool>[0], fn: (p: SigPool) => Promise<void>) {
+  const p = await makePool(opts);
+  try {
+    await fn(p as unknown as SigPool);
+  } finally {
+    await p.close();
+  }
+}
+
+test("pool signal: an already-aborted signal is timeout, the verb never runs, even with a full queue", async () => {
+  await withPool({ size: 1, maxWorkers: 1, maxQueue: 0 }, async (p) => {
+    const ran = { n: 0 };
+    const spy = {
+      compose: {
+        invoke: () => {
+          ran.n++;
+          return bytes("x");
+        },
+      },
+    };
+    const aborted = AbortSignal.abort();
+    const e = fail(
+      await p.invoke(PARK, bytes(""), { deadlineMs: D, signal: aborted, imports: spy }),
+    );
+    assert.equal(e.code, "timeout");
+    assert.equal(ran.n, 0);
+    // With the one worker busy and no queue, a refusal by capacity would be `unavailable`; the abort comes first.
+    const hold = parked();
+    const busy = p.invoke(PARK, bytes(""), { deadlineMs: D, imports: hold.imports });
+    await hold.running;
+    const e2 = fail(
+      await p.invoke(PARK, bytes(""), { deadlineMs: D, signal: aborted, imports: spy }),
+    );
+    assert.equal(e2.code, "timeout");
+    assert.equal(ran.n, 0);
+    hold.release();
+    assert.equal(text(ok(await busy)), "held");
+  });
+});
+
+test("pool signal: aborting a queued job removes it from the queue at once and leaves the running job alone", async () => {
+  await withPool({ size: 1, maxWorkers: 1, maxQueue: 1 }, async (p) => {
+    const hold = parked();
+    const a = p.invoke(PARK, bytes(""), { deadlineMs: D, imports: hold.imports });
+    await hold.running;
+    const ctl = new AbortController();
+    const b = p.invoke(verb("return 'b'"), bytes(""), { deadlineMs: D, signal: ctl.signal });
+    await new Promise((r) => setImmediate(r)); // b has reached the queue
+    ctl.abort(new DOMException("deadline", "TimeoutError"));
+    assert.equal(fail(await settled(b)).code, "timeout");
+    // b's slot is free again: a third call queues instead of being refused for capacity.
+    const c = p.invoke(verb("return 'c'"), bytes(""), { deadlineMs: D });
+    hold.release();
+    assert.equal(text(ok(await a)), "held", "the running job is unaffected");
+    assert.equal(text(ok(await c)), "c", "the freed queue slot was usable");
+  });
+});
+
+test("pool signal: aborting a running job ends its worker, and the next job runs", async () => {
+  await withPool({ size: 1, maxWorkers: 1 }, async (p) => {
+    const hold = parked();
+    const ctl = new AbortController();
+    const a = p.invoke(PARK, bytes(""), {
+      deadlineMs: D,
+      signal: ctl.signal,
+      imports: hold.imports,
+    });
+    await hold.running;
+    ctl.abort(new DOMException("deadline", "TimeoutError"));
+    assert.equal(fail(await settled(a)).code, "timeout");
+    assert.equal(
+      text(ok(await settled(p.invoke(verb("return 'next'"), bytes(""), { deadlineMs: D })))),
+      "next",
+    );
+  });
+});
+
+test("pool signal: a wasm run honours the signal: aborted already, and aborted while a loop runs", async () => {
+  await withPool({ size: 1, maxWorkers: 1 }, async (p) => {
+    const compiled = await p.wasmVerbs.compile(fixture("probe"), { recompile: false });
+    assert.ok(compiled.ok);
+    const env = compiled.value as { artifact: Uint8Array; artifactSha256: string };
+    const call = {
+      expectedSha256: env.artifactSha256,
+      fuel: 100_000_000_000,
+      memoryBytes: 32 * 1024 * 1024,
+      deadlineMs: D,
+    };
+    const pre = await p.wasmVerbs.invoke(env.artifact, new Uint8Array([0, 1]), {
+      ...call,
+      signal: AbortSignal.abort(),
+    });
+    assert.ok(!pre.ok);
+    assert.equal(pre.error.code, "timeout", "an aborted signal is refused before the run");
+    const ctl = new AbortController();
+    const loop = p.wasmVerbs.invoke(env.artifact, new Uint8Array([1]), {
+      ...call,
+      signal: ctl.signal,
+    });
+    await new Promise((r) => setImmediate(r));
+    ctl.abort(new DOMException("deadline", "TimeoutError"));
+    const o = await settled(loop);
+    assert.ok(!o.ok);
+    assert.equal(o.error.code, "timeout");
+    const again = await settled(p.wasmVerbs.invoke(env.artifact, new Uint8Array([0, 7]), call));
+    assert.ok(again.ok, "the worker was replaced");
+  });
+});
+
+test("pool signal: a queued compile and a queued validate leave the queue on abort, and an aborted one never starts", async () => {
+  await withPool({ size: 1, maxWorkers: 1, maxQueue: 4 }, async (p) => {
+    const hold = parked();
+    const a = p.invoke(PARK, bytes(""), { deadlineMs: D, imports: hold.imports });
+    await hold.running;
+    const c1 = new AbortController();
+    const compile = p.wasmVerbs.compile(fixture("probe"), { recompile: false, signal: c1.signal });
+    const c2 = new AbortController();
+    const validate = p.validate("function invoke(i) { return i }", { signal: c2.signal });
+    await new Promise((r) => setImmediate(r));
+    c1.abort(new DOMException("deadline", "TimeoutError"));
+    c2.abort(new DOMException("deadline", "TimeoutError"));
+    const co = await settled(compile);
+    assert.ok(!co.ok);
+    assert.equal(co.error.code, "timeout");
+    const vo = await settled(validate);
+    assert.ok(!vo.ok);
+    assert.equal(vo.error.code, "timeout");
+    const pre = await p.validate("function invoke(i) { return i }", {
+      signal: AbortSignal.abort(),
+    });
+    assert.ok(!pre.ok);
+    assert.equal(pre.error.code, "timeout");
+    hold.release();
+    assert.equal(text(ok(await a)), "held");
+  });
+});
+
+test("pool signal: the abort listener is on the signal while the job lives and gone after every way it ends", async () => {
+  await withPool({ size: 1, maxWorkers: 1 }, async (p) => {
+    const abortListeners = (s: AbortSignal) => getEventListeners(s, "abort").length;
+    // Finished normally.
+    const hold = parked();
+    const done = new AbortController();
+    const a = p.invoke(PARK, bytes(""), {
+      deadlineMs: D,
+      signal: done.signal,
+      imports: hold.imports,
+    });
+    await hold.running;
+    assert.equal(abortListeners(done.signal), 1, "listening while the job runs");
+    hold.release();
+    ok(await a);
+    assert.equal(abortListeners(done.signal), 0, "removed when the job settles");
+    // Ended by the abort itself.
+    const h2 = parked();
+    const ab = new AbortController();
+    const b = p.invoke(PARK, bytes(""), { deadlineMs: D, signal: ab.signal, imports: h2.imports });
+    await h2.running;
+    assert.equal(abortListeners(ab.signal), 1);
+    ab.abort(new DOMException("deadline", "TimeoutError"));
+    await settled(b);
+    assert.equal(abortListeners(ab.signal), 0);
+    // Ended by its own timer: the signal outlives the job.
+    const h3 = parked();
+    const late = new AbortController();
+    const c = p.invoke(PARK, bytes(""), {
+      deadlineMs: 300,
+      signal: late.signal,
+      imports: h3.imports,
+    });
+    await h3.running;
+    assert.equal(abortListeners(late.signal), 1);
+    assert.equal(fail(await c).code, "timeout");
+    assert.equal(abortListeners(late.signal), 0);
+  });
+});
+
+test("pool signal: a signal that is not an AbortSignal is a host-error, before anything runs", async () => {
+  await withPool({}, async (p) => {
+    for (const bad of [{}, "abort", 1, null, { aborted: false, addEventListener() {} }]) {
+      const e = fail(
+        await p.invoke(verb("return 1"), bytes(""), {
+          deadlineMs: D,
+          signal: bad as unknown as AbortSignal,
+        }),
+      );
+      assert.equal(e.code, "host-error", JSON.stringify(bad));
+    }
+    const w = await p.wasmVerbs.compile(fixture("probe"), { recompile: false });
+    assert.ok(w.ok);
+    const env = w.value as { artifact: Uint8Array; artifactSha256: string };
+    const o = await p.wasmVerbs.invoke(env.artifact, new Uint8Array([0]), {
+      expectedSha256: env.artifactSha256,
+      fuel: 1_000_000,
+      memoryBytes: 32 * 1024 * 1024,
+      deadlineMs: D,
+      signal: {} as unknown as AbortSignal,
+    });
+    assert.ok(!o.ok);
+    assert.equal(o.error.code, "host-error");
+  });
+});

@@ -702,5 +702,33 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
         }
       },
     );
+
+    // ADR 0022 (choice 9): see the object contract. A trailing unaborted `{ signal }` changes no answer. `candidates`
+    // is left out: contractWrappers.test.ts expects a broken `candidates` to fail only the cases that name it.
+    t.it(
+      "accepts a trailing unaborted { signal } on get, put, list and delete and answers as without one",
+      async () => {
+        const s = await make();
+        const o = { signal: new AbortController().signal };
+        const call = (name: keyof VerbStore, ...a: unknown[]) =>
+          (s[name] as ((...x: unknown[]) => unknown) | undefined)?.call(s, ...a, o);
+        assert.equal(await call("get", "/animals/dogs", "noise"), undefined);
+        const v1 = await call("put", rec(), null);
+        assert.equal(typeof v1, "string");
+        assert.equal(
+          await call("put", rec({ owner: "bob" }), null),
+          false,
+          "create-only still refuses",
+        );
+        const got = (await call("get", "/animals/dogs", "noise")) as VerbRecord;
+        assert.equal(got.version, v1);
+        assertBytes(got.code, rec().code);
+        const listed = (await call("list", undefined, undefined)) as { items: VerbHeader[] };
+        assert.deepEqual(listed.items.map(route), ["/animals/dogs:noise"]);
+        assert.equal(await call("delete", "/animals/dogs", "noise", "stale"), false);
+        assert.equal(await call("delete", "/animals/dogs", "noise", v1 as string), true);
+        assert.equal(await call("get", "/animals/dogs", "noise"), undefined);
+      },
+    );
   });
 }

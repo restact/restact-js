@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Context } from "hono";
 import { restact } from "../src/index.ts";
-import { BASE, rig } from "./harness.ts";
+import { BASE, listen, rig, stalled } from "./harness.ts";
 
 // ADR 0004 (Nathan, 2026-11-12): with no raw target from @hono/node-server the target is null and the core reads the
 // Request's own url. Where the runtime parsed it (Node's Request) it has no dot segments left; where it did not (Deno,
@@ -94,5 +94,40 @@ describe("restact(core) through app.request(), no Node server", () => {
     });
     assert.equal(r.fetched.length, 1, "the adapter called core.fetch");
     assert.equal(r.hosts.length, 0, "the principal provider was not consulted");
+  });
+});
+
+// The request deadline (#240, ADR 0022) reaches a body the adapter hands over unread. Real timers and a 100 ms
+// deadline; the only assertion is that an answer comes (408 or 504), so load cannot flip it. The exact 408 is choice
+// 5 and lives in requestDeadline408.test.ts.
+describe("the request deadline through the Hono adapter", () => {
+  const answered = (n: number) =>
+    assert.ok(n === 408 || n === 504, `status ${n}, 599 means no answer`);
+
+  it("answers a body that never finishes, through app.request()", async () => {
+    const r = rig("base", false, { requestTimeoutMs: 100 });
+    const body = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) });
+    const res = await Promise.race([
+      r.app.request(`http://localhost${BASE}/v1/pets/fido`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body,
+        duplex: "half",
+      } as RequestInit),
+      new Promise<Response>((resolve) =>
+        setTimeout(() => resolve(new Response(null, { status: 599 })), 5000),
+      ),
+    ]);
+    answered(res.status);
+  });
+
+  it("answers a body that never finishes, through a Node server", async () => {
+    const r = rig("base", false, { requestTimeoutMs: 100 });
+    const s = await listen(r.app);
+    try {
+      answered(await stalled(s.port, "PUT", `${BASE}/v1/pets/fido`));
+    } finally {
+      await s.close();
+    }
   });
 });

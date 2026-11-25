@@ -4,7 +4,17 @@ import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import type express from "express";
 import { restact } from "../src/index.ts";
-import { BASE, deploy, exchange, listen, MAJORS, problemCode, raw, rig } from "./harness.ts";
+import {
+  BASE,
+  deploy,
+  exchange,
+  listen,
+  MAJORS,
+  problemCode,
+  raw,
+  rig,
+  stalled,
+} from "./harness.ts";
 
 type Req = express.Request & { rawBody?: unknown };
 const ECHO = `${BASE}/v1/a:echo`;
@@ -464,6 +474,24 @@ for (const [name, ex] of MAJORS) {
         assert.equal(big?.status, 413);
         assert.equal(problemCode(big?.body ?? ""), "payload-too-large");
         assert.equal(next?.status, 200);
+      } finally {
+        await s.close();
+      }
+    });
+  });
+}
+
+// The request deadline (#240, ADR 0022) bounds a body the adapter streams lazily into the core. Real timers and a
+// 100 ms deadline; the only assertion is that an answer comes (408 or 504), so load cannot flip it. The exact 408 is
+// choice 5 and lives in bodyDeadline408.test.ts.
+for (const [label, ex] of MAJORS) {
+  describe(`the request deadline through the Express adapter, ${label}`, () => {
+    it("answers a body that never finishes", async () => {
+      const r = rig(ex, "base", { requestTimeoutMs: 100 });
+      const s = await listen(r.app);
+      try {
+        const { status } = await stalled(s.port, "PUT", `${BASE}/v1/pets/fido`);
+        assert.ok(status === 408 || status === 504, `status ${status}, 0 means no answer`);
       } finally {
         await s.close();
       }

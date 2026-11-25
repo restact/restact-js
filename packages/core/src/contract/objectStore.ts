@@ -343,5 +343,49 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
       await s.deleteObject?.("/a/b", v);
       assert.deepEqual(await walk(s, "/a"), ["/a/d"]);
     });
+
+    // ADR 0022 (choice 9): the core passes the request's `{ signal }` as the last argument, `undefined` for an optional
+    // parameter it skips. A store may ignore it; one that honors it answers an unaborted signal as it answers none.
+    // The cast stands until the store types carry the parameter.
+    t.it(
+      "accepts a trailing unaborted { signal } on every method and answers as without one",
+      async () => {
+        const s = await make();
+        const o = { signal: new AbortController().signal };
+        const call = (name: keyof ObjectStore, ...a: unknown[]) =>
+          (s[name] as ((...x: unknown[]) => unknown) | undefined)?.call(s, ...a, o);
+        assert.equal(await call("getObject", "/a"), undefined);
+        const v1 = await call("putObject", "/a", body("alice", 1), null);
+        assert.equal(typeof v1, "string");
+        assert.equal(
+          await call("putObject", "/a", body("bob", 2), null),
+          false,
+          "create-only still refuses",
+        );
+        const got = (await call("getObject", "/a")) as {
+          owner: unknown;
+          members: unknown;
+          version: unknown;
+        };
+        assert.equal(got.owner, "alice");
+        assert.deepEqual(got.members, { n: 1 });
+        assert.equal(got.version, v1);
+        if (s.getAccess)
+          assert.equal(((await call("getAccess", "/a")) as { version: string }).version, v1);
+        const v2 = await call("putObject", "/a", body("alice", 3), v1 as string);
+        assert.equal(typeof v2, "string");
+        if (s.children) {
+          const page = (await call("children", "/a", undefined)) as { items: string[] };
+          assert.ok(Array.isArray(page.items));
+        }
+        assert.equal(
+          await call("deleteObject", "/a", v1 as string),
+          false,
+          "a stale version deletes nothing",
+        );
+        assert.equal(await call("deleteObject", "/a", v2 as string), true);
+        assert.equal(await call("getObject", "/a"), undefined);
+      },
+    );
   });
 }

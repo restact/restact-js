@@ -29,7 +29,12 @@ export type Rig = ReturnType<typeof rig>;
 
 // A real core wrapped so each test sees what the adapter handed core.fetch (the intercept is asserted by the
 // callers through `fetched`, so a rename of the seam fails them loudly).
-export function rig(mount: "base" | "all" = "base", mcp = false) {
+export function rig(
+  mount: "base" | "all" = "base",
+  mcp = false,
+  // Core options the rig does not set itself; `requestTimeoutMs` (#240) is not in the core's option type yet.
+  extra: { requestTimeoutMs?: number } = {},
+) {
   const m = memoryStore();
   const hosts: unknown[] = [];
   const principal: PrincipalProvider = {
@@ -50,6 +55,7 @@ export function rig(mount: "base" | "all" = "base", mcp = false) {
     artifacts: m.artifacts,
     principal,
     ...(mcp ? { mcp: true } : {}),
+    ...extra,
   });
   const fetched: { request: Request; target: string | null; bodyUsed: boolean }[] = [];
   const core: Core = {
@@ -114,4 +120,28 @@ export async function deploy(origin: string, route: string, produces = "applicat
     },
   );
   assert.equal(res.status, 201, await res.clone().text());
+}
+
+// Writes a request head that declares a 1 MiB body and never sends it, and answers the status of the first response
+// line, or 0 if none arrives within `ms` (a backstop that fails a missing deadline; it is never what ends the request).
+export function stalled(port: number, method: string, path: string, ms = 5000): Promise<number> {
+  return new Promise((resolve) => {
+    let got = "";
+    const sock = connect(port, "127.0.0.1", () =>
+      sock.write(
+        `${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n`,
+      ),
+    );
+    const done = (n: number) => {
+      sock.destroy();
+      resolve(n);
+    };
+    sock.on("error", () => done(0));
+    sock.on("data", (d) => {
+      got += d.toString("latin1");
+      const m = /^HTTP\/1\.1 (\d{3})/.exec(got);
+      if (m) done(Number(m[1]));
+    });
+    sock.setTimeout(ms, () => done(0));
+  });
 }

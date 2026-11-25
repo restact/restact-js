@@ -1,6 +1,7 @@
 // ADR 0009 section 3: authority, core.invoke and its parity with HTTP. Line numbers are the draft's.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import type { CoreOptions } from "../src/index.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { putPolicy, rig } from "./deploy.helpers.ts";
 import { grantRig } from "./grants.helpers.ts";
@@ -232,7 +233,7 @@ describe("what the runner is handed", () => {
   // configuration is an exact list, never a subset: a new import, or one given where the host or the ceiling holds it
   // back, must fail here, since each could carry the principal.
   const POOL = { asyncImports: true, preempts: true, httpFrames: true };
-  const pooled = (o: { httpVerbs?: object; grants?: unknown }) =>
+  const pooled = (o: { httpVerbs?: object; grants?: CoreOptions["grants"] }) =>
     grantRig({ runner: Object.assign(stubRunner(), POOL), ...o });
   const configs: [string, () => Rig, string[]][] = [
     ["a sync store and a runner that cannot compose", () => rig(), ["object"]],

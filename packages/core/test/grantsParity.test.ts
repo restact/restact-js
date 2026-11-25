@@ -59,6 +59,27 @@ describe("the oracle of this file agrees with ADR 0025 section 2's table (harnes
   }
 });
 
+describe("the classifier of this file counts a status only with its own code (harness check)", () => {
+  it("a 500, 501 or 403 with another code is not the class its status names", () => {
+    const any = () => true;
+    assert.equal(classify({ status: 500, out: { restact_code: "trap" } }, any), "trap");
+    assert.match(classify({ status: 500, out: { restact_code: "internal" } }, any), /^other: 500/);
+    assert.equal(
+      classify({ status: 501, out: { restact_code: "unsupported-feature" } }, any),
+      "unsupported",
+    );
+    assert.match(
+      classify({ status: 501, out: { restact_code: "unsupported-consistency" } }, any),
+      /^other: 501/,
+    );
+    assert.equal(classify({ status: 403, out: { restact_code: "forbidden" } }, any), "denied");
+    assert.match(
+      classify({ status: 403, out: { restact_code: "forbidden-side-effect" } }, any),
+      /^other: 403/,
+    );
+  });
+});
+
 // Part one. A capturing runner flagged P or I, over every store variant.
 type HttpMode = "absent" | "http verb" | "other verb";
 const MODES: HttpMode[] = ["absent", "http verb", "other verb"];
@@ -70,8 +91,8 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
         for (const mode of MODES) {
           it(runner + ", " + store + ", verbs " + verbs + ", httpVerbs " + mode, async () => {
             let runs = 0;
-            for (const cc of ["allow", "deny"]) {
-              for (const co of ["allow", "deny"]) {
+            for (const cc of ["allow", "deny"] as const) {
+              for (const co of ["allow", "deny"] as const) {
                 const r = hostRig(runner, store, verbs, {
                   grants: { compose: cc, object: co },
                   ...(mode === "absent" ? {} : { http: true }),
@@ -193,9 +214,16 @@ const probe = (call: string) =>
 
 function classify(res: Out, working: (v: unknown) => boolean): Class {
   const { status, out } = res;
-  if (status === 501) return "unsupported";
-  if (status === 500) return "trap";
-  if (status === 403) return "denied";
+  // A status counts only with its own code: a 500 that is not the trap is no trap.
+  const code = (out as { restact_code?: unknown } | null)?.restact_code;
+  const own: Record<number, [string, Class]> = {
+    501: ["unsupported-feature", "unsupported"],
+    500: ["trap", "trap"],
+    403: ["forbidden", "denied"],
+  };
+  const mine = own[status];
+  if (mine)
+    return code === mine[0] ? mine[1] : (`other: ${status} ${JSON.stringify(out)}` as Class);
   assert.equal(status, 200, "a probe answers 200, 403, 500 or 501: " + JSON.stringify(out));
   const o = out as { ok?: unknown; err?: string };
   if (o.err !== undefined) {

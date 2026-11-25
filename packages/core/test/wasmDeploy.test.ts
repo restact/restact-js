@@ -646,10 +646,10 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
 });
 
 // ADR 0025 section 6: what the host grants decides what a component may import, at POST /v1/modules and at PUT .../code.
-// `grants` is the new createCore option, passed through grantWasmRig; the other hosts need no option.
-// Row D6 (open question 1): a component importing compose on a host that does not advertise composition. The record
-// keeps it listed (a); the other answer, (b), leaves it out. Flip this one constant if the question is settled as (b).
-const D6_COMPOSE_LISTED = true;
+// `grants` is passed through grantWasmRig; the other hosts need no option.
+// Row D6 (ruling 2026-11-24, open question 1 (b)): a component importing compose on a host that does not advertise
+// composition does not list it, since its binding there is not full. One constant, so the answer flips in one place.
+const D6_COMPOSE_LISTED = false;
 
 describe("component deploy: the host's grants at upload (ADR 0025 section 6)", () => {
   const COMPOSE = "rest-act:plugin/compose@0.1.0";
@@ -734,6 +734,41 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       assert.equal(b.detail, `${TIER} 'set', 'set-at-if', 'shape', 'query'`);
       await refusedAfterOneCompile(r);
     });
+
+    // The fourteen functions of the interface outside the tier, in the WIT's order (Objects draft l.718-752), written out
+    // here and not read from the code under test.
+    const OUTSIDE_TIER = [
+      "set",
+      "set-at",
+      "set-at-if",
+      "set-subject",
+      "set-subject-at",
+      "remove",
+      "remove-at",
+      "shape",
+      "shape-at",
+      "get-bytes",
+      "get-bytes-at",
+      "set-bytes",
+      "set-bytes-at",
+      "query",
+    ];
+
+    it("names all fourteen functions outside the tier, once each and in WIT order, when the list gave them in reverse", async () => {
+      const r = mk(objFns("path", "get", "get-at", ...[...OUTSIDE_TIER].reverse()));
+      const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+      assert.equal(b.detail, `${TIER} ${OUTSIDE_TIER.map((n) => `'${n}'`).join(", ")}`);
+      await refusedAfterOneCompile(r);
+    });
+
+    for (const fn of OUTSIDE_TIER) {
+      it(`names ${fn} alone when it is the only function outside the tier`, async () => {
+        const r = mk(objFns("path", "get", "get-at", fn));
+        const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+        assert.equal(b.detail, `${TIER} '${fn}'`);
+        await refusedAfterOneCompile(r);
+      });
+    }
 
     it("names a function once when the component imports the interface under two versions", async () => {
       const r = mk(
@@ -843,8 +878,8 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
         const listed = await listedOf(r);
         assert.ok(!listed.includes(absent), `${flag}: ${absent} is withheld, got ${listed}`);
         assert.ok(listed.includes(present), `${flag}: ${present} stays, got ${listed}`);
-        if (fromBody !== undefined)
-          assert.deepEqual(fromBody, listed, "the deploy answer lists the same");
+        assert.ok(fromBody, "the deploy answer carries interfaces");
+        assert.deepEqual(fromBody, listed, "the deploy answer lists the same");
       }
     });
 
@@ -858,7 +893,7 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       );
     });
 
-    it("D6: a component importing compose on a host without composition keeps the record's answer", async () => {
+    it("D6: a component importing compose on a host without composition does not list it (its binding is not full)", async () => {
       const r = wasmRig({ wasm: both() });
       assert.equal((await deployWasm(r, ROUTE)).status, 201);
       assert.equal((await listedOf(r)).includes("rest-act:plugin/compose"), D6_COMPOSE_LISTED);

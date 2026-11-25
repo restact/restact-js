@@ -319,6 +319,17 @@ describe("a record whose lang and imports disagree is malformed: 500 internal af
     });
   }
 
+  it("a component record whose stored imports hold non-strings, repeats and an unsorted order lists strings only, once, sorted", async () => {
+    const r = wasmRig({ composes: true, wasm: fakeWasm(() => envelope()) });
+    await putWasmRaw(r, ROUTE, {
+      imports: [OBJECT, 5, null, HOST, OBJECT, { not: "a name" }, COMPOSE, ["x"], HOST],
+    });
+    assert.deepEqual(await interfacesOf(r, ROUTE), [COMPOSE, HOST, OBJECT]);
+    const res = await r.call("POST", `/${ROUTE}`, { as: "alice", body: "x" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.wasm.invokes.length, 1, "the driver ran (the intercept fired)");
+  });
+
   it("a well-formed component record still runs (the control)", async () => {
     const r = wasmRig({ wasm: fakeWasm(() => envelope()) });
     await putWasmRaw(r, ROUTE);
@@ -328,8 +339,8 @@ describe("a record whose lang and imports disagree is malformed: 500 internal af
   });
 });
 
-// The ADR says "a stored `interfaces` or `world` member"; on main a top-level declarations.interfaces passes through
-// to the entry like any unknown member, so only capabilities.interfaces (the one the entry computes) and world are pinned.
+// A top-level declarations.interfaces passes through to the entry like any unknown member (ADR 0025 section 7), so only
+// capabilities.interfaces (the one the entry computes) and world are pinned.
 describe("a stored capabilities.interfaces or world member is dropped (ADR 0010 section 7)", () => {
   it("the listing is computed from the host and the record's grants, never read from storage", async () => {
     const r = objectRig();

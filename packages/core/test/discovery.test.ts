@@ -303,8 +303,8 @@ describe("discovery: object and composition tokens by host (ADR 0025)", () => {
           ": the implications hold across both stores' kinds and every ceiling, and path follows object-self-path",
         async () => {
           for (const verbs of VERBS_KINDS) {
-            for (const compose of ["allow", "deny"]) {
-              for (const object of ["allow", "deny"]) {
+            for (const compose of ["allow", "deny"] as const) {
+              for (const object of ["allow", "deny"] as const) {
                 const label = [runner, store, verbs, compose, object].join(" ");
                 const r = hostRig(runner, store, verbs, { grants: { compose, object } });
                 const f = await features(r);

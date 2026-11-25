@@ -481,7 +481,7 @@ describe("a frame that may not write, and the order of steps 1 to 5 (section 6)"
     assert.deepEqual(await members(r, "/a/b"), {});
   });
 
-  // ADR 0025: a read-only store gets the read tier, whose writes are `forbidden` (they were unsupported-feature).
+  // ADR 0025: a read-only store gets the read tier, whose writes are `forbidden`.
   it("a store that is not writable answers every removal forbidden, with no write", async () => {
     const r = objectRig({ objects: readOnly });
     await seed(r.inner, "/a/b", { members: { n: 1 } });

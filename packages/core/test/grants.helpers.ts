@@ -1,7 +1,6 @@
 // Shared rig for the grants tests (ADR 0025): a core whose host options (runner, both stores, the ceiling, httpVerbs)
 // the test chooses, the store variants of section 2's table, and the answers section 2 and 3 give for each, written
-// out here from the record and not from the code under test. `grants` is cast: the option does not exist in
-// CoreOptions until the implementation adds it.
+// out here from the record and not from the code under test.
 import assert from "node:assert/strict";
 import {
   type CoreOptions,
@@ -174,40 +173,7 @@ export const SEVENTEEN = [
 ].sort();
 export const BINDING_FUNCTIONS: Record<Tier, string[]> = { full: TEN, read: SEVENTEEN, none: [] };
 
-// What the core hands the runner, as interface -> sorted function names.
-export type Names = Record<string, string[]>;
-export function namesOf(imports: unknown): Names {
-  const out: Names = {};
-  for (const [k, v] of Object.entries((imports ?? {}) as Record<string, unknown>)) {
-    out[k] = v && typeof v === "object" ? Object.keys(v).sort() : [];
-  }
-  return out;
-}
-
-// A stub runner flagged P or I that records, for each call, the function names under each interface of imports.
-// For each call it also records what object.path() answered inside the frame: "absent" where the import has no path.
-export function capturingRunner(kind: RunnerKind, o: { http?: boolean } = {}) {
-  const seen: Names[] = [];
-  const paths: unknown[] = [];
-  const s = stubRunner(async (c) => {
-    const imports = c.opts.imports as { object?: Record<string, unknown> } | undefined;
-    seen.push(namesOf(imports));
-    const path = imports?.object?.path;
-    if (typeof path !== "function") paths.push("absent");
-    else {
-      try {
-        paths.push(await path.call(imports?.object));
-      } catch (e) {
-        paths.push("threw: " + String(e));
-      }
-    }
-    return outOk("out");
-  });
-  return Object.assign(s, flagsOf(kind), o.http ? { httpFrames: true } : {}, { seen, paths });
-}
-export type Capturing = ReturnType<typeof capturingRunner>;
-
-// What one call was handed: interface name ("object", "compose", ...) to its supplied function names, sorted.
+// What the core hands the runner: interface name ("object", "compose", ...) to its supplied function names, sorted.
 export type Handed = Record<string, string[]>;
 export const handedOf = (imports: unknown): Handed =>
   Object.fromEntries(
@@ -222,33 +188,10 @@ export const handedOf = (imports: unknown): Handed =>
       ]),
   );
 
-export const READ_TIER = ["get", "getAt", "path"];
-export const OBJECT_FULL = [
-  "get",
-  "getAt",
-  "path",
-  "remove",
-  "removeAt",
-  "set",
-  "setAt",
-  "setAtIf",
-  "shape",
-  "shapeAt",
-];
-// All seventeen functions of the interface (O l.693-754): what the read tier hands, and what the runner's guest binds.
-export const OBJECT_ALL = [
-  ...OBJECT_FULL,
-  "getBytes",
-  "getBytesAt",
-  "query",
-  "setBytes",
-  "setBytesAt",
-  "setSubject",
-  "setSubjectAt",
-].sort();
-
 export type Capture = Stub & {
   seen: Handed[];
+  // What object.path() answered inside each call: "absent" where the import has no path.
+  paths: unknown[];
   use(f: (c: StubCall) => StubOutcome | Promise<StubOutcome>): void;
 };
 // A runner stub that records what each call was handed and runs a replaceable handler (`ok` by default).
@@ -256,13 +199,25 @@ export function captureRunner(
   flags: Flags & { httpFrames?: boolean; wasmVerbs?: unknown } = {},
 ): Capture {
   const seen: Handed[] = [];
+  const paths: unknown[] = [];
   let fn: (c: StubCall) => StubOutcome | Promise<StubOutcome> = () => outOk("ok");
-  const stub = stubRunner((c) => {
-    seen.push(handedOf(c.opts.imports));
+  const stub = stubRunner(async (c) => {
+    const imports = c.opts.imports as { object?: Record<string, unknown> } | undefined;
+    seen.push(handedOf(imports));
+    const path = imports?.object?.path;
+    if (typeof path !== "function") paths.push("absent");
+    else {
+      try {
+        paths.push(await path.call(imports?.object));
+      } catch (e) {
+        paths.push("threw: " + String(e));
+      }
+    }
     return fn(c);
   });
   return Object.assign(stub, flags, {
     seen,
+    paths,
     use(f: typeof fn) {
       fn = f;
     },
@@ -277,8 +232,7 @@ export type Over = {
   flags?: Flags;
   objects?: (inner: ObjectStore) => ObjectStore;
   verbs?: (inner: VerbStore) => VerbStore;
-  grants?: unknown; // passed as given, so a test can hand it a bad value
-  noGrantsKey?: true; // leaves the option out entirely
+  grants?: CoreOptions["grants"];
   httpVerbs?: CoreOptions["httpVerbs"];
   dataProperties?: unknown;
 };
@@ -314,11 +268,11 @@ export function grantRig(o: Over = {}) {
     verbs,
     artifacts,
     principal: provider,
-    ...(o.noGrantsKey || o.grants === undefined ? {} : { grants: o.grants }),
+    ...(o.grants === undefined ? {} : { grants: o.grants }),
     ...((o.dataProperties === undefined
       ? {}
       : { dataProperties: o.dataProperties }) as Partial<CoreOptions>),
-  } as CoreOptions);
+  });
   async function call(
     method: string,
     path: string,
@@ -373,14 +327,13 @@ export type GrantsRigOpts = {
   runner: CoreOptions["runner"];
   objects?: (inner: ObjectStore) => ObjectStore;
   verbs?: (inner: VerbStore) => VerbStore;
-  // Not a CoreOptions member until the option exists; any value goes through so a test can pass a bad one.
-  grants?: unknown;
+  grants?: CoreOptions["grants"];
   httpVerbs?: CoreOptions["httpVerbs"];
   // A second core over this rig's stores, to read the same records under other host options.
   over?: Rig;
 };
 
-// grantRig below with the runner required: the rig the host-matrix tests build on. Principals are chosen by x-as.
+// grantRig with the runner required: the rig the host-matrix tests build on. Principals are chosen by x-as.
 export function grantsRig(o: GrantsRigOpts): Rig {
   return grantRig(o);
 }
@@ -393,7 +346,7 @@ export function hostRig(
   extra: Partial<GrantsRigOpts> & { http?: boolean } = {},
 ) {
   const { http, ...rest } = extra;
-  const cap = capturingRunner(runner, { http: http === true });
+  const cap = captureRunner({ ...flagsOf(runner), ...(http ? { httpFrames: true } : {}) });
   const r = grantsRig({
     runner: cap,
     objects: STORES[store],

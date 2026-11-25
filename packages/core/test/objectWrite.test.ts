@@ -461,7 +461,7 @@ describe("a frame that may not write (section 3)", () => {
     assert.deepEqual(await members(r, "/free/path"), { n: 2 });
   });
 
-  // ADR 0025: a read-only store gets the read tier, whose writes are `forbidden` (they were unsupported-feature).
+  // ADR 0025: a read-only store gets the read tier, whose writes are `forbidden`.
   it("a store that is not writable answers every write forbidden, with no write", async () => {
     const r = objectRig({ objects: readOnly });
     await seed(r.inner, "/a/b", { members: { n: 1 } });
@@ -714,7 +714,7 @@ describe("each code of section 9 answers its status when the verb lets it out", 
     { code: "forbidden", status: 403, path: "q/@zzpath" },
     { code: "forbidden", status: 403, seeded: { owner: "carol", policy: NO_WRITE }, as: "bob" },
     { code: "forbidden-side-effect", status: 403, fn: true },
-    // a read-only store: the read tier refuses every write (ADR 0025), where main answered 501 unsupported-feature
+    // a read-only store: the read tier refuses every write (ADR 0025)
     { code: "forbidden", status: 403, opts: { objects: readOnly }, tier: true },
     { code: "not-found", status: 404, seeded: { owner: "carol", policy: HIDDEN }, as: "bob" },
     { code: "invalid-input", status: 422, value: json("{") },

@@ -4,11 +4,11 @@
 // look at nothing. A stub runner over a real core, as object.helpers.ts sets up; the shipped runners are in
 // grantsParity.test.ts.
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import type { ObjectStore, VerbStore } from "../src/index.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery, entryFor, member } from "./deploy.helpers.ts";
-import { OBJECT_ALL } from "./grants.helpers.ts";
+import { SEVENTEEN } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
@@ -24,6 +24,7 @@ import {
 } from "./object.helpers.ts";
 
 const OBJECT = "rest-act:plugin/object";
+const code = (v: unknown) => (v as { code: string }).code;
 const EMPTY = { properties: [], children: [], verbs: [] };
 
 const readOnly = (i: ObjectStore): ObjectStore => {
@@ -92,6 +93,58 @@ const WRITES: [string, (o: Obj) => unknown][] = [
   ["setBytesAt", (o) => o.setBytesAt?.("a/b", "text/plain", new Uint8Array([1]))],
 ];
 
+// A store with write methods and no atomic conditional writes is served read-only (the core says so once), so its
+// object is the read tier: ADR 0025 section 2's "writable" asks for the atomic write as the data plane does.
+describe("a store with write methods and atomicConditional false gets the read tier (ADR 0025 section 2)", () => {
+  const unsafe = (i: ObjectStore): ObjectStore => ({ ...i, atomicConditional: false });
+  for (const [name, flags] of [
+    ["the pool", undefined],
+    ["in process", IN_PROCESS],
+  ] as const) {
+    it(
+      name +
+        ": advertises the read tokens only, hands seventeen functions and refuses every write forbidden",
+      async () => {
+        const warn = mock.method(console, "warn", () => {});
+        try {
+          const r = objectRig({ ...(flags ? { flags } : {}), objects: unsafe });
+          assert.ok(
+            warn.mock.calls.some((c) => /atomic/i.test(String(c.arguments[0]))),
+            "the store was seen as one with write methods and no atomic write (the intercept fired)",
+          );
+          const f = await featuresOf(r);
+          assert.ok(
+            f.includes("object-data-read") && f.includes("object-self-path"),
+            "read tokens",
+          );
+          for (const t of ["object-data-access", "object-cas", "object-remove", "data-plane"]) {
+            assert.ok(!f.includes(t), t + " is not advertised");
+          }
+          await seed(r.inner, "/a/b", { owner: "alice", members: { n: 1 } });
+          r.use(async (o) => {
+            const codes: Record<string, string> = {};
+            for (const [fn, call] of WRITES) codes[fn] = code(await refusal(() => call(o)));
+            return { codes, read: await o.get?.("n") };
+          });
+          await put(r, "a/b:v");
+          r.spy.calls.length = 0;
+          const res = await run(r, "a/b:v");
+          assert.equal(res.status, 200, JSON.stringify(res.out));
+          assert.deepEqual(
+            (res.out as { codes: Record<string, string> }).codes,
+            Object.fromEntries(WRITES.map(([fn]) => [fn, "forbidden"])),
+          );
+          assert.deepEqual((res.out as { read: unknown }).read, json("1"), "the read binds");
+          assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), SEVENTEEN);
+          assert.ok(!r.spy.calls.includes("putObject"), "nothing was written");
+        } finally {
+          warn.mock.restore();
+        }
+      },
+    );
+  }
+});
+
 describe("what a read-tier host advertises and hands (ADR 0025 section 2, 3)", () => {
   for (const h of HOSTS) {
     it(`${h.name}: advertises object-data-read and object-self-path and none of access, cas and remove`, async () => {
@@ -108,7 +161,7 @@ describe("what a read-tier host advertises and hands (ADR 0025 section 2, 3)", (
       r.use(() => "ok");
       await put(r, "a/b:v");
       assert.equal((await run(r, "a/b:v")).out, "ok");
-      assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), OBJECT_ALL);
+      assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), SEVENTEEN);
     });
 
     it(`${h.name}: lists the object interface, and requires=object-data-read deploys and runs while requires=object-data-access is 501`, async () => {
@@ -142,6 +195,9 @@ describe("path, get and getAt answer as on a full host (O l.835-836)", () => {
   const decls = [
     { pattern: "pets", name: "color", inherit: true },
     { pattern: "p/q", name: "secret", acl: { read: ["owner"] } },
+    // Shared declarations keep their values in one record per pattern; its acl alone decides who reads.
+    { pattern: "p/q", name: "count", scope: "shared" },
+    { pattern: "p/q", name: "hidden", scope: "shared", acl: { read: ["owner"] } },
   ];
   async function scenario(r: ORig) {
     await seed(r.inner, "/a/b", {
@@ -154,6 +210,7 @@ describe("path, get and getAt answer as on a full host (O l.835-836)", () => {
       policy: { read: ["public"] },
       members: { secret: "x", open: "y" },
     });
+    await seed(r.inner, "/@shared/p/q", { owner: null, members: { count: 7, hidden: 1 } });
     await seed(r.inner, "/pets", {
       owner: "alice",
       policy: { read: ["public"] },
@@ -174,6 +231,8 @@ describe("path, get and getAt answer as on a full host (O l.835-836)", () => {
       o.getAt?.("p/q", "open"),
       o.getAt?.("pets/fido", "color"),
       o.getAt?.("a//b", "s"),
+      o.getAt?.("p/q", "count"),
+      o.getAt?.("p/q", "hidden"),
     ]);
     await put(r, "a/b:v");
     const by = async (as: string | null) => {
@@ -185,13 +244,15 @@ describe("path, get and getAt answer as on a full host (O l.835-836)", () => {
   }
 
   for (const h of HOSTS) {
-    it(`${h.name}: text and json values, a refused caller, a property acl and an inherited declaration match the full host`, async () => {
+    it(`${h.name}: text and json values, a refused caller, a property acl, and an inherited and a shared declaration match the full host`, async () => {
       const full = await scenario(objectRig({ dataProperties: decls }));
       const tier = await scenario(rigFor(h, { dataProperties: decls }));
       // the premise: the full host answers with values, the owner and others differently
       const a = full.alice as unknown[];
       assert.deepEqual(a.slice(0, 3), ["a/b", text("hi"), json("5")]);
       assert.deepEqual(a[7], text("red"), "an inherited value");
+      assert.deepEqual(a[9], json("7"), "a shared value");
+      assert.equal(a[10], NONE, "a shared value its acl refuses is none, even to the owner");
       assert.notDeepEqual(full.alice, full.bob, "the policy and the acl change the answer");
       assert.deepEqual(tier, full);
     });

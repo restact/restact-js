@@ -7,7 +7,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { rig as plainRig, type Rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, entryFor, member, ROUTE, stored } from "./deploy.helpers.ts";
-import { grantWasmRig, OBJECT_ALL, OBJECT_FULL } from "./grants.helpers.ts";
+import { grantWasmRig, SEVENTEEN, TEN } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
@@ -332,7 +332,7 @@ describe("invoking a stored component: the host's grants decide what it is hande
     await putWasmRaw(r, ROUTE);
     const res = await send(r);
     assert.equal(res.status, 200, await res.clone().text());
-    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), OBJECT_ALL);
+    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), SEVENTEEN);
     assert.ok((await ifacesOf(r)).includes("rest-act:plugin/object"), "and lists object");
   });
 
@@ -419,8 +419,99 @@ describe("invoking a stored component: the host's grants decide what it is hande
     const r = wasmRig({ composes: true });
     await putWasmRaw(r, ROUTE);
     assert.equal((await send(r)).status, 200);
-    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), OBJECT_FULL);
+    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), TEN);
   });
+});
+
+// ADR 0025 row D6: a component that imports compose on a host that composes nothing is handed ADR 0010 section 6's
+// synchronous import. It checks the edge as the full import does and then refuses, running no child.
+describe("a component's compose import in process (ADR 0025 D6)", () => {
+  const IMPORTS_COMPOSE = ["rest-act:plugin/host", "rest-act:plugin/compose"];
+  type Seen = { thrown?: { code: string; message: string }; returned: unknown };
+
+  // Calls the import once and records how it answered: a throw on the call itself, or what it returned. A returned
+  // promise is kept quiet so a stub that became async fails the assertions, not the process.
+  async function attempt(target: string, declarations: Record<string, unknown>) {
+    const r = wasmRig();
+    await put(r, "c:v", { src: "child" });
+    await putWasmRaw(r, ROUTE, {
+      imports: IMPORTS_COMPOSE,
+      callGraph: [{ verb: "c:v", kind: "action" }],
+      ...declarations,
+    });
+    const seen: Seen = { returned: "not called" };
+    r.wasm.run = (_i, o) => {
+      const invoke = o.imports?.compose?.invoke;
+      assert.equal(typeof invoke, "function", "the component was handed a compose import");
+      try {
+        seen.returned = invoke?.(target, new Uint8Array(), { remainingMs: 1000 });
+      } catch (e) {
+        seen.thrown = e as Seen["thrown"];
+      }
+      const then = (seen.returned as { then?: (a: () => void, b: () => void) => void } | null)
+        ?.then;
+      if (typeof then === "function")
+        then.call(
+          seen.returned,
+          () => {},
+          () => {},
+        );
+      return seen.thrown
+        ? runErr(seen.thrown.code, seen.thrown.message)
+        : { ok: true, value: new Uint8Array() };
+    };
+    const res = await send(r);
+    assert.equal(r.wasm.invokes.length, 1, "the driver ran (the intercept fired)");
+    assert.equal(r.stub.calls.length, 0, "no child ran");
+    return { res, seen };
+  }
+
+  it("D6: it is not listed, in discovery or in meta, since its binding is not full; on a host that composes it is", async () => {
+    const listed = async (composes: boolean) => {
+      const r = wasmRig({ composes });
+      await putWasmRaw(r, ROUTE, { imports: IMPORTS_COMPOSE });
+      const entry = await entryFor(r, ROUTE, "alice");
+      const meta = (await (
+        await r.call("GET", `/${ROUTE}/meta`, { as: "alice" })
+      ).json()) as Record<string, unknown>;
+      const of = (o: Record<string, unknown> | undefined) =>
+        (member(o, "capabilities") as { interfaces?: string[] } | undefined)?.interfaces;
+      assert.deepEqual(of(meta), of(entry), "discovery and meta list one thing");
+      return of(entry);
+    };
+    assert.deepEqual(await listed(true), ["rest-act:plugin/compose", "rest-act:plugin/host"]);
+    assert.deepEqual(await listed(false), ["rest-act:plugin/host"]);
+  });
+
+  const rows: [string, string, Record<string, unknown>, number, string][] = [
+    ["an undeclared target is not-declared", "zz:v", {}, 403, "not-declared"],
+    ["a declared target is unsupported-feature", "c:v", {}, 501, "unsupported-feature"],
+    [
+      "a declared target under compose=deny is forbidden",
+      "c:v",
+      { grants: { compose: "deny" } },
+      403,
+      "forbidden",
+    ],
+    [
+      "an undeclared target under compose=deny is forbidden, before the edge is read",
+      "zz:v",
+      { grants: { compose: "deny" } },
+      403,
+      "forbidden",
+    ],
+  ];
+  for (const [name, target, declarations, status, code] of rows) {
+    it(
+      name + ": thrown on the call itself, answered " + status + ", and no child runs",
+      async () => {
+        const { res, seen } = await attempt(target, declarations);
+        assert.equal(seen.thrown?.code, code, "the import threw synchronously");
+        assert.equal(seen.returned, "not called", "it did not return a promise");
+        await assertProblem(res, status, code);
+      },
+    );
+  }
 });
 
 describe("invoking a component without a driver (ADR 0015 section 4 step 1)", () => {

@@ -479,6 +479,49 @@ describe("what an HTTP verb's frame cannot hold (#130)", () => {
     assert.equal(b.restact_code, "unsupported-consistency");
     assert.deepEqual(await members(r), SEEDED);
   });
+
+  // The refusal's own status: 501 unsupported-feature when the verb lets it out, with no store call and nothing written.
+  describe("an uncaught unsupported-feature answers 501 (ADR 0013 section 6 step 3)", () => {
+    const letOut: [string, (o: Obj) => unknown, string][] = [
+      ["an invalid path", (o) => o.setAt?.("a/../b", "n", json("2")), "a/b:h"],
+      ["a dot segment in a removal's path", (o) => o.removeAt?.("a/./b", "n"), "a/b:h"],
+      ["a path with an {id} segment", (o) => o.setAt?.("x/{id}", "n", json("2")), "a/b:h"],
+      [
+        "set by an unbound verb, which has no object of its own",
+        (o) => o.set?.("n", json("2")),
+        ":h",
+      ],
+      ["a write to the root by an unbound verb", (o) => o.setAt?.("/", "n", json("2")), ":h"],
+    ];
+    for (const [name, call, route] of letOut) {
+      it(name + " is 501 unsupported-feature, and nothing is written", async () => {
+        const r = await rigged();
+        if (route === ":h") {
+          const d = await deploy(r, ":h", { as: "alice", query: "http=true" });
+          assert.equal(d.status, 201, await d.clone().text());
+        }
+        let ran = 0;
+        r.use((o: Obj) => {
+          ran++;
+          return call(o);
+        });
+        r.spy.calls.length = 0;
+        const b = await assertProblem(await post(r, route), 501, "unsupported-feature");
+        assert.equal(b.restact_code, "unsupported-feature");
+        assert.equal(ran, 1, "the verb ran (the intercept fired)");
+        assert.equal(puts(r), 0, "no write reached the store");
+        assert.deepEqual(await members(r), SEEDED);
+      });
+    }
+
+    it("the control: a write to another real path, let out, is 200 and commits", async () => {
+      const r = await rigged();
+      r.use((o: Obj) => o.setAt?.("x/y", "n", json("2")));
+      r.spy.calls.length = 0;
+      assert.equal((await post(r)).status, 200);
+      assert.deepEqual(await members(r, "/x/y"), { n: 2 });
+    });
+  });
 });
 
 // ADR 0013 section 6 step 3 as amended: the store check comes first, then the frame kind, then the principal.

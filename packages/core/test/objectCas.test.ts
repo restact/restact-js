@@ -542,7 +542,7 @@ describe("a frame that may not write, and the grant (section 6 steps 1 to 4)", (
     assert.equal(await members(r), undefined);
   });
 
-  // ADR 0025: a read-only store gets the read tier, whose writes are `forbidden` (they were unsupported-feature).
+  // ADR 0025: a read-only store gets the read tier, whose writes are `forbidden`.
   it("a read-only store is forbidden by the read tier, with no store call", async () => {
     const r = objectRig({ objects: readOnly });
     r.use((o) => cas(o, "x/y", "n", text("z")));

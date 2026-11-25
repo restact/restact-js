@@ -20,7 +20,14 @@ import {
 } from "./compose.helpers.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { deploy, discovery, entryFor, listing, member, putCode } from "./deploy.helpers.ts";
-import { capturingRunner, dep as depOn, grantsRig, hostRig, SEVENTEEN } from "./grants.helpers.ts";
+import {
+  captureRunner,
+  dep as depOn,
+  flagsOf,
+  grantsRig,
+  hostRig,
+  SEVENTEEN,
+} from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
 
@@ -389,8 +396,8 @@ describe("compose=deny (ruling N4, l.954)", () => {
     await verbProblem(await post(r, "a:v"), 403, "forbidden");
   });
 
-  // ADR 0025 row A5: in process the host grants no compose, so a record that withholds it changes nothing there. It is
-  // given no compose import, where main gave one that answered 403 forbidden.
+  // ADR 0025 row A5: in process the host grants no compose, so a record that withholds it changes nothing there: the
+  // verb is given no compose import.
   it("in process the verb is given no compose import whatever its record says (ADR 0025 A5)", async () => {
     const r = composeRig({ flags: IN_PROCESS });
     await act(r, "a:v", [["call", "zz:v"]], [], "compose=deny");
@@ -443,8 +450,7 @@ describe("a record written where composition was advertised, read where it is no
   }
 
   // ADR 0025 row A4: in process the host grants no compose, so the verb is given no compose import and the runner's
-  // stand-in answers 501 unsupported-feature (grantsParity.test.ts runs that on the shipped runner). On main the core
-  // gave it an import that answered from the core: 501 for a declared edge, 403 not-declared for any other.
+  // stand-in answers 501 unsupported-feature (grantsParity.test.ts runs that on the shipped runner).
   it("an edge in a record gets no compose import in process: no child runs and no call reaches the core", async () => {
     const r = composeRig({ flags: IN_PROCESS });
     await putRaw(r, "a:v", {
@@ -747,7 +753,7 @@ describe("a deploy under the ceiling (ADR 0025 section 5)", () => {
         );
         assert.deepEqual(grants, { allowed: undefined, denied: { [kind]: "deny" } });
         // The control: a core over the same store with no ceiling grants the kind to the first verb only.
-        const open = grantsRig({ runner: capturingRunner("P"), over: r });
+        const open = grantsRig({ runner: captureRunner(flagsOf("P")), over: r });
         assert.ok(
           ((await interfaces(open, "allowed")) as string[]).includes(IFACE),
           "listed without the ceiling",

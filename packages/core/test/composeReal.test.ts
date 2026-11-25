@@ -136,8 +136,7 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
 });
 
 describe("in process", () => {
-  // ADR 0025 row A4: in process the host grants no compose, so the real runner's stand-in answers, not the core's
-  // import (which said 403 not-declared on main).
+  // ADR 0025 row A4: in process the host grants no compose, so the real runner's stand-in answers, not the core's.
   it("a verb with no edges composing noexist:verb is 501 unsupported-feature from the runner's stand-in (OPT/JS-COMPOSE-DENY, A4), and the host stays responsive", async () => {
     const runner = await makeRunner();
     try {

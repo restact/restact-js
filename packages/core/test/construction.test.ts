@@ -314,8 +314,8 @@ describe("createCore construction", () => {
   });
 });
 
-// ADR 0025 section 1: the host's ceiling. The option does not exist until the implementation lands, so every test here
-// passes it through a cast; a bad value must be refused at construction, never read later.
+// ADR 0025 section 1: the host's ceiling. Tests hand it bad values on purpose, so they pass it through a cast; a bad
+// value must be refused at construction, never read later.
 describe("grants (ADR 0025)", () => {
   type Kind = "pool" | "in process";
   const KINDS: Kind[] = ["pool", "in process"];
@@ -433,6 +433,33 @@ describe("grants (ADR 0025)", () => {
 
     it(kind + ": a bad key beside a good member is still refused", () => {
       assert.throws(() => build(kind, { compose: "allow", redirects: "none" }), /redirects/);
+    });
+
+    // Every own key is judged, whatever its kind or enumerability, so a misspelling cannot hide from an Object.keys.
+    it(kind + ": a symbol key is a TypeError", () => {
+      assert.throws(
+        () => build(kind, { compose: "allow", [Symbol("object")]: "deny" }),
+        (e: unknown) => e instanceof TypeError && /\bcompose\b/.test(String(e.message)),
+      );
+    });
+
+    it(kind + ": a non-enumerable key is a TypeError naming it and the two members", () => {
+      const hidden = Object.defineProperty({ compose: "allow" }, "composer", {
+        value: "deny",
+        enumerable: false,
+      });
+      assert.deepEqual(
+        Object.keys(hidden),
+        ["compose"],
+        "the premise: Object.keys does not see it",
+      );
+      assert.throws(
+        () => build(kind, hidden),
+        (e: unknown) =>
+          e instanceof TypeError &&
+          e.message.includes("composer") &&
+          /\bobject\b/.test(e.message.replace("composer", "")),
+      );
     });
 
     const BAD_VALUES: [string, unknown][] = [

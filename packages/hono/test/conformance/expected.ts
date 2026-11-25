@@ -1,24 +1,20 @@
-// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261122 (ADR 0008,
+// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261122 against the nightly-20261123 runner (ADR 0008,
 // "Expected reds"), and the features the core advertises, which the binary must find or fail. A bump of
 // RESTACT_CONFORMANCE_TAG in ci.yml re-checks both.
 export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
 
-const fail = (issue: string, ...ids: string[]): Expected[] =>
-  ids.map((id) => ({ id, outcome: "FAIL", issue }));
-
 export const EXPECTED: Expected[] = [
-  // The JavaScript runner reports heap exhaustion as 422 `script-error`, not the 507 `memory-limit` the check wants.
-  ...fail("#17", "CORE/LIM-01"),
-  // WARN, a SHOULD the core meets a different way.
+  // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
+  // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
-  // The probe deploys mem_mb=16; the core refuses a limit below 24 with 501 (ADR 0009), and the deploy stays refused
-  // until restactd#1428 (the per-call heap cap) is in a runner re-pin; restactd#1239 only makes the later exhaustion 507.
-  { id: "CORE/LIM-05", outcome: "WARN", issue: "#17" },
+  // The probe deploys mem_mb=16; the core refuses a limit below 24 with 501 (ADR 0009) although the pinned runner
+  // takes a per-call heap cap (heapBytes). #288 lowers the core's floor to use it.
+  { id: "CORE/LIM-05", outcome: "WARN", issue: "#288" },
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 89;
+export const EXPECTED_PASSES = 90;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR.

@@ -2,10 +2,11 @@
 // thread, imports run on the main thread through a blocking bridge, and the deadline enforced by terminate().
 import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
 import { pin, wasmCompiler, wasmRunner } from "../../gen/integrity.js";
-import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
+import { heapCapToSend, MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
 import { compileModules, loadFailure, pluginFunctions, type RunnerSource } from "../load.ts";
 import {
   checkCallOptions,
+  checkMaxTicks,
   failed,
   frameFailure,
   type Imports,
@@ -16,7 +17,7 @@ import {
 } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
-import { checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
+import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
 import { nodeSource } from "./source.ts";
 
 export type PoolOptions = {
@@ -25,6 +26,10 @@ export type PoolOptions = {
   maxQueue?: number;
   onLog?: (e: LogEntry) => void;
   wasm?: RunnerSource;
+  // Lowers the runner's per-call tick cap in every worker (see RunnerOptions).
+  maxTicks?: number;
+  // The ceiling a wasm verb's memory clamps to, 65,536 to 536,870,912; default 512 MiB.
+  wasmMaxMemoryBytes?: number;
 };
 // Imports may be async here: they run on the main thread.
 export type PoolImports = {
@@ -40,6 +45,7 @@ export type Pool = {
       imports?: PoolImports;
       onLog?: (e: LogEntry) => void;
       http?: boolean;
+      heapBytes?: number; // see CallOptions
     },
   ): Promise<Outcome<Uint8Array>>;
   readonly httpFrames: true; // the runner accepts frame mode 0x03
@@ -75,6 +81,7 @@ type Job = {
   imports?: PoolImports;
   onLog?: (e: LogEntry) => void; // replaces the pool-level sink for this job
   http?: boolean;
+  heapBytes?: number; // already checked: undefined or a cap that lowers the heap
   deadlineAt: number;
   settle(o: Outcome<Uint8Array>): void;
   done: boolean;
@@ -104,6 +111,10 @@ const utf8 = new TextEncoder();
 const workerUrl = new URL(`./worker${ext}`, import.meta.url);
 
 export function createPool(opts: PoolOptions = {}): Pool {
+  // Read once: a getter must not change between the check and the use.
+  const maxTicks = opts.maxTicks;
+  checkMaxTicks(maxTicks);
+  const memoryCeiling = checkMemoryOption(opts.wasmMaxMemoryBytes) ?? MAX_MEMORY;
   const size = Math.max(1, opts.size ?? 2);
   const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1); // depth 8 + 1: one deepest tree fits
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
@@ -150,10 +161,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
     const w = new Worker(workerUrl, {
       workerData: {
         modules: mods,
+        memoryCeiling,
         sab,
         port: ch.port2,
         crash: crashNext,
         late: lateNext,
+        maxTicks,
       },
       transferList: [ch.port2],
     });
@@ -223,6 +236,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           input: job.input,
           wasm: job.wasm,
           http: job.http,
+          heapBytes: job.heapBytes,
           log: (job.onLog ?? opts.onLog) !== undefined,
           ms: Math.max(0, job.deadlineAt - performance.now()),
         });
@@ -358,6 +372,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     ms: number,
     onLog?: (e: LogEntry) => void,
     http?: boolean,
+    heapBytes?: number,
     wasm?: { job: Omit<WasmJob, "mods">; build: ReturnType<typeof lazyModules> },
   ): Promise<Outcome<T>> => {
     if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
@@ -371,6 +386,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
         (source.length * 3 > MAX_SOURCE_BYTES && utf8.encode(source).length > MAX_SOURCE_BYTES))
     )
       return Promise.resolve(failed("payload-too-large", "script exceeds the source cap"));
+    // After the size caps, so the order matches the in-process runner; the worker re-frames the checked value.
+    try {
+      heapBytes = heapCapToSend(heapBytes);
+    } catch (e) {
+      return Promise.resolve(frameFailure(e));
+    }
     // A copy of the view's own bytes (Buffer.slice() would share the parent buffer). Taken before the promise,
     // so a detached input throws into the caller's try and resolves host-error.
     const copy = input === undefined ? undefined : new Uint8Array(input);
@@ -382,6 +403,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         imports,
         onLog,
         http,
+        heapBytes,
         deadlineAt: performance.now() + ms,
         done: false,
         logFailed: false,
@@ -442,7 +464,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const wasmVerbs: PoolWasmVerbs = {
     pin,
     maxComponentBytes: 2 * MiB, // ruling D: a verb's ceiling; the pinned compiler's own is MAX_COMPONENT_BYTES
-    maxMemoryBytes: MAX_MEMORY,
+    maxMemoryBytes: memoryCeiling,
     async compile(component, o) {
       if (closed) return gone();
       // The cap comes first: nothing over it is fetched or compiled (H12).
@@ -453,15 +475,25 @@ export function createPool(opts: PoolOptions = {}): Pool {
       }
       if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
       // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
-      return submit<Envelope>("validate", "", undefined, undefined, compileMs, undefined, false, {
-        build: compiler,
-        job: {
-          op: "compile",
-          cap: wasmVerbs.maxComponentBytes,
-          bytes: new Uint8Array(component),
-          recompile: o.recompile,
+      return submit<Envelope>(
+        "validate",
+        "",
+        undefined,
+        undefined,
+        compileMs,
+        undefined,
+        false,
+        undefined,
+        {
+          build: compiler,
+          job: {
+            op: "compile",
+            cap: wasmVerbs.maxComponentBytes,
+            bytes: new Uint8Array(component),
+            recompile: o.recompile,
+          },
         },
-      });
+      );
     },
     async invoke(artifact, input, o) {
       try {
@@ -478,7 +510,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           return frameFailure(e);
         }
         if (!runtime.present()) return failed("unavailable", "this host has no wasm runner");
-        return await submit("run", "", input, imports, ms, onLog, http === true, {
+        return await submit("run", "", input, imports, ms, onLog, http === true, undefined, {
           build: runtime,
           job: {
             op: "run",
@@ -510,7 +542,17 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const http = o?.http === true;
         const bad = checkCallOptions(input, ms, onLog);
         if (bad) return bad;
-        return await submit("run", source, input as Uint8Array, imports, ms, onLog, http);
+        const heapBytes = o?.heapBytes; // read once; checked in submit, after the size caps, as in process
+        return await submit(
+          "run",
+          source,
+          input as Uint8Array,
+          imports,
+          ms,
+          onLog,
+          http,
+          heapBytes,
+        );
       } catch {
         return failed("host-error", "the host failed during the call");
       }

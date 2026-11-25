@@ -1,4 +1,4 @@
-// Deny-by-default WASI 0.2 imports for the runner: empty environment, no preopens, no cwd, no stdin,
+// Deny-by-default WASI 0.2 imports for the runner: environment empty unless the driver lists variables, no preopens, no cwd, no stdin,
 // stdout dropped, stderr to onLog. A verb gets no ambient authority from here; only clocks and randomness.
 import { VALIDATE_TRAP } from "./wasmFrame.ts";
 
@@ -114,6 +114,8 @@ export function createWasiStubs(
     deadline?: () => void;
     wanted?: () => boolean;
     capture?: boolean; // keep the first VALIDATE_TRAP.captureBytes of stderr for captured() (H14)
+    // The guest's whole environment: only what the driver lists, never the host's process.env.
+    env?: readonly (readonly [string, string])[];
   } = {},
 ) {
   const tick = () => opts.deadline?.();
@@ -206,7 +208,7 @@ export function createWasiStubs(
 
   const imports = {
     "wasi:cli/environment": {
-      getEnvironment: () => [],
+      getEnvironment: () => (opts.env ?? []).map(([k, v]) => [k, v] as [string, string]),
     },
     "wasi:cli/exit": { exit: unsupported("exit") },
     "wasi:cli/stderr": { getStderr: () => stderr },

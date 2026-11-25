@@ -1,6 +1,6 @@
 # 0025. Effective grants
 
-Status: Proposed, 2026-11-24, for #245. Rulings 1 to 7: Nathan, 2026-11-24 (#245).
+Status: Accepted, 2026-11-25, for #245. Rulings 1 to 7 and the two on the open questions: Nathan, 2026-11-24 (#245).
 
 ## Context
 
@@ -238,9 +238,11 @@ For a component, the record's `imports` decide which interfaces are supplied at 
 | object            | `none` when not imported; else the host's                                                         |
 | request, response | `full` for an HTTP verb on a host with `http` whose record imports it; else `none`                |
 
-Its `interfaces` are the strings of its `imports`, each once and sorted, without `compose` where its binding is `none`
-or the record withholds it, and without `object` on the same test (ruling 7; for object on a host with no object
-token, O l.866-868). Compose bound as `stub` stays listed (open question 1).
+Its `interfaces` are the strings of its `imports`, each once and sorted, without `compose` where its binding is not
+`full` or the record withholds it, and without `object` where its binding is `none` or the record withholds it (ruling 7;
+for object on a host with no object token, O l.866-868). Compose bound as `stub` is left out, since every call to it is
+refused (ruling of 2026-11-24, which closed open question 1 as (b)). The binding is unchanged, so upload and run do not
+change.
 
 `httpVerb` is present for an HTTP verb and is `httpDecl`'s parse: the declared names lowercased and the media types,
 strings only, in stored order, and a redirect grant that is `none` unless the stored value is one of the three. For a
@@ -254,8 +256,9 @@ record this core wrote, it equals the stored member byte for byte.
   goes through it: `verbEntries` (discovery, and the MCP facet's listing) and `metaOf` (`GET …:verb/meta`, the deploy
   answer and the code `PUT` answer). `interfacesOf` is removed.
 - `validated` (`verbs.ts`) refuses a component import the host does not grant (section 6).
-- `runVerb` (`invoke.ts`) calls `effectiveGrants(rec, ctx.grants)` once per frame and builds the runner's `imports`
-  from it, leaving out each `none`, for a script and a component alike. Its `has(...)` test is removed.
+- `runVerb` (`invoke.ts`) calls `effectiveGrants(rec, ctx.grants)` once per frame, after authority and after the holds of
+  section 7 and the `requires` check, and builds the runner's `imports` from it, leaving out each `none`, for a script
+  and a component alike. Its `has(...)` test is removed.
 - `composeImport` (`invoke.ts`) takes its binding and `withheld.compose` in place of reading
   `ctx.features.includes("composition")` and `composeWithheld(rec)`.
 - `objectImport` (`objectImport.ts`) takes its binding and `withheld.object` in place of `objectWithheld(rec)`, the
@@ -308,7 +311,8 @@ every call (ADR 0015 section 4 step 6).
 
 A record may come from another host or from a write around the deploy. Every rule fails closed.
 
-- `grants` absent withholds nothing. A value that is not a plain object withholds compose and object. An own
+- `grants` absent withholds nothing. A value that is not a plain object withholds compose and object: `null`, an array,
+  a string, a number, a class instance, an object from another realm, and a Proxy whose read throws. An own
   `compose` or `object` member with any value, `"allow"` included, withholds that kind (ADR 0010 section 7, ADR 0013
   section 1). A member naming a kind the core does not implement, such as `event`, changes nothing, since no such
   interface is supplied. On a read-tier host a verb whose object is withheld does not list it and its reads are none;
@@ -316,12 +320,15 @@ A record may come from another host or from a write around the deploy. Every rul
 - The ceiling and what the runner and stores can do come from this host, never from the record. A record written
   under a wider ceiling, or on a full host, gains nothing here.
 - `httpVerb`: discovery and `meta` show the parse of section 3, so a descriptor says what the frame enforces.
-- A stored `httpVerb` object with a `verify` member marks a verify-gated verb. restact-js does not advertise
-  `webhook-verification`, so `listedTo` leaves the verb out of discovery and out of `shape`'s `verbs`, and `runVerb`
-  answers every entry `501` `unsupported-feature` naming `webhook-verification`, after authority and before the verb
-  runs, as it answers an HTTP verb on a host without `verb-http-handler` (H l.231-237).
+- A stored `httpVerb` object with a `verify` member marks a verify-gated verb, whether the member is own or inherited and
+  whatever its value; a read that throws counts as gated. restact-js does not advertise `webhook-verification`, so
+  `listedTo` leaves the verb out of discovery and out of `shape`'s `verbs`, and `runVerb` answers every entry `501`
+  `unsupported-feature` naming `webhook-verification`, as it answers an HTTP verb on a host without
+  `verb-http-handler` (H l.231-237). Both 501 holds come after authority and before the `requires` check, so a caller
+  who may not run the verb learns nothing of them, and the verb never runs. Any non-null `httpVerb` marks an HTTP verb,
+  so `httpVerb: true` is one that declares no names, no media types and no redirects.
 - A record whose `lang` and `imports` disagree, an `application/wasm` record without an `imports` array or a script
-  with one, is malformed. `runVerb` answers `500` `internal` after authority and runs nothing, as ADR 0015 treats a
+  with one, is malformed. `runVerb` answers `500` `internal` after authority, before the two holds above, and runs nothing, as ADR 0015 treats a
   malformed `artifactHashes`. This core writes neither.
 - A stored top-level `world` member and a stored `capabilities.interfaces` are dropped, as on main: discovery and `meta`
   show the `interfaces` this host computes. A stored top-level `declarations.interfaces` is not handled on main and
@@ -383,7 +390,7 @@ Components:
 | D3  | upload on a read-tier host importing only `path`, `get` and `get-at`                          | `object`                           | the read tier                | accepted and listed; `path` and the seven                  |
 | D4  | a stored record importing object, on a read-tier host                                         | `object`                           | the read tier, as a script   | listed; `path` and the seven                               |
 | D5  | a stored record importing a kind bound `none`                                                 | not that kind                      | `none`                       | listed; object in process over an async store got `path`   |
-| D6  | importing compose, `I`, ceiling allows                                                        | its imports (open question 1)      | `stub`                       | same                                                       |
+| D6  | importing compose, `I`, ceiling allows                                                        | not compose                        | `stub`                       | listed                                                     |
 | D7  | deployed with `compose=deny` or `object=deny`                                                 | not that kind                      | refused as for a script      | listed                                                     |
 | D8  | `application/wasm` without `imports`, or a script with them                                   | judged by `imports`                | never runs: `500` `internal` | runs, judged by `lang`                                     |
 
@@ -458,14 +465,20 @@ No dependency is added.
 - The rows named in section 8 change; every other row answers as on main.
 - A host that denies a kind loses its tokens, and a verb that `requires` one is `501` at deploy and at invoke.
 - A script or a stored component on a writable store without `children`, or in process beside an async VerbStore, loses
-  writes that worked on main. Adding `children`, or a `sync` VerbStore in process, gives the full tier. On a read-only
+  writes that worked on main. Nathan accepted this on 2026-11-24 (#245). Adding `children`, or a `sync` VerbStore in
+  process, gives the full tier. On a read-only
   store a write's answer moves from `501` `unsupported-feature` to `403` `forbidden`.
 - In process over an async store a script loses `path`, and a component that imports object is refused at upload.
-- A component's `interfaces` now depends on the host that answers, as a script's does.
+- A component's `interfaces` now depends on the host that answers, as a script's does. Compose is left out wherever its
+  binding is not `full`, `stub` included.
 - `effectiveGrants` costs one pure call per discovery entry and per frame.
 - Tests that pin main's answers change: `objectRead.test.ts` (`path` alone on an async store in process),
   `objectShape.test.ts` (the stores with no token), `objectWrite.test.ts` and `objectHttp.test.ts` (a read-only store's
-  `unsupported-feature`), `composeDeploy.test.ts` (in process), `wasmDeploy.test.ts` (a component accepted on a core
+  `unsupported-feature`), `objectCas.test.ts` and `objectRemove.test.ts` (a read-only store's `forbidden`),
+  `objectReal.test.ts` (in process over a store that is not `sync`), `composeDeploy.test.ts` (in process),
+  `composeReal.test.ts` (a script's compose call in process is the runner's `501`), `composeRun.test.ts` and
+  `invokeAuthority.test.ts` (the imports a frame is given), `httpInvoke.test.ts` (a core without the token hands no
+  `request` or `response`), `wasmDeploy.test.ts` (a component accepted on a core
   that advertises no object token), and `conformance.test.ts` in `packages/hono` (nineteen features, where main advertises eighteen: `object-data-read` is the
   new one).
 - `expected.ts` gains `object-data-read` in `REQUIRED_FEATURES` with this change, since a test holds that list equal to
@@ -495,24 +508,12 @@ No dependency is added.
 
 ## Open questions
 
-1. A component that imports compose on a host that does not advertise `composition` (row D6). Ruling 7 takes out the
-   kinds the record withholds or the ceiling denies, and here neither does, so compose stays listed (l.2132: "the
-   imported capability interface ids") while every call is refused.
-   - (a) Keep it listed. This record does.
-   - (b) Leave it out where the binding is not `full`. One condition in `effectiveGrants`; upload and run do not change.
-   - Recommendation: (b). The wording stackumi/restact#203 proposes, "less any the verb's record or the server
-     withholds", covers it, and O l.866-868 already settles object that way. It is the one row left where a listed
-     interface cannot be called.
-2. What a read-only data plane advertises. On a read-only store `GET` and the read tier's `get` return typed values and
-   apply declared properties, while `core.ts` advertises `typed-values`, `data-properties` and `property-inheritance`
-   for a writable store alone (ADR 0018 section 10). That is main's behaviour and this record does not change it, but
-   `object-data-read` now advertises those reads: O l.835-836 has them answer as on a full server, l.899-901 says a
-   server without `typed-values` "returns only strings", and l.390-392 asks for the token of every extension behaviour
-   offered.
-   - (a) Leave it, and ask stackumi/restact which tokens a server that cannot write its data plane advertises.
-   - (b) Advertise the three wherever object is not `none`.
-   - Recommendation: (a), as its own issue. `OPT/TYPED-01` in restactd's suite is gated on `typed-values` alone and
-     needs a `PUT` accepted, so a read-only host that advertises the token fails it.
+1. Closed, 2026-11-24. A component that imports compose on a host that does not advertise `composition` (row D6) leaves
+   it out of `interfaces`, as option (b) proposed: every call is refused, and the wording stackumi/restact#203 proposes
+   covers it. Upload and run do not change.
+2. What a read-only data plane advertises is not part of this change. `object-data-read` advertises reads that return
+   typed values and apply declared properties, while `core.ts` advertises `typed-values`, `data-properties` and
+   `property-inheritance` for a writable store alone (ADR 0018 section 10). It is issue #290.
 
 ## Tests
 
@@ -599,7 +600,8 @@ nothing stored and no store call on a refusal:
   gets. One that imports a kind bound `none` runs, does not list it, and a call through that import gets the driver's
   `unsupported-feature`.
 - A component deployed with `compose=deny` lists no compose, and one with `object=deny` no object, in the entry, `meta`
-  and the deploy answer. Row D6 keeps its answer.
+  and the deploy answer. A component importing compose on `createRunner()` lists no compose, and a call to it is
+  refused (row D6).
 
 Stored records, written straight to the store:
 

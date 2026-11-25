@@ -4,6 +4,8 @@ Status: Accepted, 2026-11-19, for #131. Implemented in P1 to P5, 2026-11-20.
 Rulings on Q1 to Q9 under "Rulings" (Nathan, 2026-11-19). It amends ADR 0005 (`PUT` semantics, core-owned store
 keys), ADR 0013 (the order of checks for an object write) and ADR 0014 (`properties`).
 
+Amended by ADR 0025 (2026-11-25): section 7 step 3 changes as ADR 0013 section 6 does.
+
 ## Context
 
 The Objects draft's `data-properties` feature lets an object declare named properties with a scope, a write-once

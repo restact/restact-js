@@ -4,6 +4,8 @@ Status: Accepted, 2026-11-12, for #32 (task T5). Rulings N3 and N4: Nathan, 2026
 `capabilities.interfaces` in place of `grants` (#52, section 7), and 2026-11-15 for the order of splitting and
 decoding `calls` (#139, section 1).
 
+Amended by ADR 0025 (2026-11-25): section 6's synchronous compose import is no longer given to a script, so a compose call in process is the runner's `501` `unsupported-feature`; section 7's `interfaces` rule and the new `createCore({ grants })` ceiling decide whether `rest-act:plugin/compose` is listed and bound.
+
 ## Context
 
 ADR 0003 gives the drivers, the tree deadline and the pool's worker bound. ADR 0005 gives the stores and their `sync`

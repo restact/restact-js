@@ -87,9 +87,11 @@ What is not there yet:
 - Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
   is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
   see [ADR 0010](docs/decisions/0010-composition.md).
-- The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132). In process, the object imports need
-  a `sync` store, and `shape`, `shapeAt` and the `object-*` tokens a `sync` verb store as well. See
-  [ADR 0013](docs/decisions/0013-object-imports.md).
+- The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132). In process, a verb reads objects only
+  from a `sync` ObjectStore. Writes, `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
+  the full tier: a writable store with `children` and, in process, a `sync` VerbStore. Without it a verb has the read
+  tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and
+  [ADR 0025](docs/decisions/0025-effective-grants.md).
 - Serving behind a proxy that strips the base path (#37).
 
 Design records are in [docs/decisions](docs/decisions/README.md).

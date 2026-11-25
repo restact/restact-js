@@ -6,6 +6,8 @@ Amended by ADR 0018 section 6 (2026-11-20): `properties` lists the names a `getA
 
 Amended by ADR 0021 (2026-11-24): `verbs` is one `verbs.candidates(at)` call, not a walk of `verbs.list()`.
 
+Amended by ADR 0025 (2026-11-25): section 4: the tokens follow the tier, and a writable store without `children` gets the read tier.
+
 ## Context
 
 ADR 0013 supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`, and advertises no object

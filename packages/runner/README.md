@@ -196,14 +196,14 @@ is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can 
 limit queues, and with `maxQueue` (default 64) already waiting it resolves `unavailable`. `onLog` and `wasm` are
 the other options. Workers start on the first call. `validate` on the pool is limited to 10 s.
 
-`createRunner` takes `wasm`, `onLog` and `maxTicks`. `maxTicks` (a provisional name) lowers the runner's per-call
+`createRunner` takes `wasm`, `onLog` and `maxTicks`. `maxTicks` lowers the runner's per-call
 tick cap, which defaults to 4,000,000 and which the runner never raises; a call that spends it ends `cpu-budget`. It
-must be an integer of at least 1 or the constructor throws a `RangeError`; a value above 4,000,000 is accepted and
+must be an integer of at least 1 or the constructor throws a `RangeError` (that rule is provisional); a value above 4,000,000 is accepted and
 clamped by the runner. The package passes it through the runner's own WASI environment as the one variable
 `RESTACT_JS_MAX_TICKS` (restactd#899) and never forwards `process.env`; unset, the environment stays empty. `createPool`
 takes `maxTicks` too and hands it to every worker. A tick is about 30 microseconds of a tight loop on the reference
 machine, so the default is about three minutes of CPU for `while (true) {}`; see ADR 0003. Wasm verbs get no environment. A call's own
-`onLog` replaces that one for the call; the runner's is the A call's own `onLog` replaces that one for the call; the runner's is the
+`onLog` replaces that one for the call; the runner's is the
 fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
 logged them, so concurrent calls never see each other's lines. Each `onLog` entry is
 `{ stream: "log" | "stderr", level?, line, truncated }`, capped at 64 lines of 4096 bytes per call. `line` is a
@@ -259,8 +259,9 @@ In process, nothing preempts wasm, but the runner reads the clock on every inter
 pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. The runner's native builtins poll
 the interrupt too (restactd ADR-0182), so a looped sort, `JSON.stringify` or `JSON.parse`, `repeat`, `replace`, a
 backtracking `RegExp` or a long concatenation ends at the deadline as well. What the runner does not poll still runs
-past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those, and a 100,000-deep prototype chain
-overran a 300 ms deadline by 3.2 s, measured. On workerd `performance.now()` and `Date.now()` are frozen during
+past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those, a 100,000-deep prototype chain
+overran a 300 ms deadline by 3.2 s, measured (restactd#1676), and a looped `TypedArray.prototype.sort` is not charged by the
+tick cap (restactd#1675), so only the deadline ends it. On workerd `performance.now()` and `Date.now()` are frozen during
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request
 with no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
 pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`

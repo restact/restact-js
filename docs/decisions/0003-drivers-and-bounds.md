@@ -114,11 +114,12 @@ The tick cap is the runner's interrupt from restactd#818: 4 million ticks, each 
 loop long before the cap. The runner's native builtins poll it as well (restactd ADR-0182), so a looped sort,
 `JSON.stringify` or `JSON.parse`, `repeat`, `replace`, a backtracking `RegExp` or a long concatenation ends at the
 deadline in process (`test/native-interrupt.test.ts`); what restactd's POLL-INVENTORY lists as unpolled can still run
-past it. Measured on Node 22.23.4 (x86_64), a tick costs about 30 microseconds in a tight loop and 190 to 260
+past it. Two are measured: `TypedArray.prototype.sort` is not charged by the tick cap (restactd#1675), so only the
+deadline ends a loop of it, and a 100,000-deep prototype chain overran a 300 ms deadline by 3.2 s (restactd#1676). Measured on Node 22.23.4 (x86_64), a tick costs about 30 microseconds in a tight loop and 190 to 260
 microseconds in a call loop or a native sort loop, so the default cap is about three minutes of `while (true) {}` (193 s measured) and
 many minutes of heavier work. A tick count is not a time bound, only a bound on interrupt polls.
 
-`maxTicks` (a provisional name, #17) is how an embedder lowers it. The runner reads `RESTACT_JS_MAX_TICKS` from its WASI
+`maxTicks` (#17) is how an embedder lowers it; its construction rule below is provisional. The runner reads `RESTACT_JS_MAX_TICKS` from its WASI
 environment (restactd#899): lower-only, a plain positive integer, clamped at 4,000,000, and anything malformed or `0`
 fails every frame closed with `internal`. This package therefore validates at construction (an integer of at least 1,
 else `RangeError`, so a mistyped bound is never silently ignored) and puts exactly that one variable in the guest's

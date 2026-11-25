@@ -7,8 +7,8 @@ export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
-  // The probe deploys mem_mb=16; the core refuses a limit below 24 with 501 (ADR 0009) although the pinned runner now
-  // takes a per-call heap cap (heapBytes). The core still needs to honour a lower mem_mb: open question on #17.
+  // The probe deploys mem_mb=16; the core refuses a limit below 24 with 501 (ADR 0009) although the pinned runner
+  // takes a per-call heap cap (heapBytes). Whether the core honours a lower mem_mb is an open question on #17.
   { id: "CORE/LIM-05", outcome: "WARN", issue: "#17" },
 ];
 

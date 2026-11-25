@@ -31,8 +31,15 @@ export function logVerbs(
 }
 
 // The arguments of every call to one method.
+// The request deadline's trailing `{ signal }` is not one of the call's own arguments (#240).
+const ownArgs = (a: unknown[]) => {
+  const last = a[a.length - 1] as { signal?: unknown } | undefined;
+  return last && typeof last === "object" && last.signal instanceof AbortSignal
+    ? a.slice(0, -1)
+    : a;
+};
 export const argsOf = (log: readonly StoreCall[], method: StoreCall[0]) =>
-  log.filter((c) => c[0] === method).map((c) => c.slice(1));
+  log.filter((c) => c[0] === method).map((c) => ownArgs(c.slice(1)));
 
 type Sync<T> = Exclude<T, Promise<unknown>>;
 export type SyncVerbs = Omit<VerbStore, "list" | "candidates"> & {

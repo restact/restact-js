@@ -117,7 +117,9 @@ export function fakeWasm(
     compiles: [] as { component: Uint8Array; recompile: boolean }[],
     compile(component: Uint8Array, opts: { recompile: boolean }) {
       // Spreads the opts object it received, so a key the core adds at runtime shows in the record.
-      w.compiles.push({ component: new Uint8Array(component), ...opts });
+      // The request deadline's signal is not part of what a deploy's compile is asked (#240).
+      const { signal: _signal, ...own } = opts as typeof opts & { signal?: unknown };
+      w.compiles.push({ component: new Uint8Array(component), ...own });
       return Promise.resolve(w.next(component));
     },
     invokes: [] as { artifact: Uint8Array; input: Uint8Array; opts: RunCall }[],

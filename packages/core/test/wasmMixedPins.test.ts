@@ -576,6 +576,15 @@ describe("one flight, many records: each is held to its own list", () => {
 
 // A ctx with only the members artifactOf reads, the cast standing in for a whole core. The hooks can be reassigned
 // mid-test; the artifact store is a map by default.
+// No request deadline: the tests here call artifactOf directly with their own clocks.
+const NO_DEADLINE = {
+  at: Number.POSITIVE_INFINITY,
+  signal: new AbortController().signal,
+  left: () => Number.POSITIVE_INFINITY,
+  expired: () => false,
+  gate: <T>(call: (o: { signal: AbortSignal }) => T) =>
+    call({ signal: new AbortController().signal }),
+};
 function fake(pin = B) {
   const s = { compiles: 0, artifactPuts: 0, written: [] as VerbRecord[] };
   const held = new Map<string, Uint8Array>();
@@ -585,6 +594,7 @@ function fake(pin = B) {
     put: (key: string, bytes: Uint8Array): unknown => void held.set(key, bytes),
   };
   const ctx = {
+    dl: NO_DEADLINE,
     verbsWritable: true,
     verbs: {
       put: async (rec: VerbRecord) => {

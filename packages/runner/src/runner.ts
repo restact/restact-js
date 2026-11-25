@@ -76,6 +76,7 @@ export type Runner = {
   // preempted; the deadline is checked at imports. Instantiates synchronously from the compiled modules.
   invokeSync(source: string, input: Uint8Array, opts: CallOptions): Outcome<Uint8Array>;
   readonly httpFrames: true; // the runner accepts frame mode 0x03
+  readonly heapCap: true; // the runner honours CallOptions.heapBytes
   readonly asyncImports: false; // imports must return synchronously; the pool's may be async
   readonly preempts: false; // in process a native builtin call runs past the deadline (ADR 0010 section 7)
   readonly wasmVerbs: WasmVerbs;
@@ -540,6 +541,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     },
     wasmVerbs: createWasmVerbs(opts.wasm, () => closed, undefined, { wire, runOn }, cap, ceiling),
     httpFrames: true,
+    heapCap: true,
     asyncImports: false,
     preempts: false,
     close: async () => {

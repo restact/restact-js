@@ -47,6 +47,7 @@ export type Pool = {
     },
   ): Promise<Outcome<Uint8Array>>;
   readonly httpFrames: true; // the runner accepts frame mode 0x03
+  readonly heapCap: true; // the pool honours heapBytes
   readonly asyncImports: true; // imports may return promises: they run on the main thread
   readonly preempts: true; // terminate() ends a running invocation at its deadline
   readonly wasmVerbs: PoolWasmVerbs;
@@ -524,6 +525,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   return {
     wasmVerbs,
     httpFrames: true,
+    heapCap: true,
     asyncImports: true,
     preempts: true,
     validate: async (source) => {

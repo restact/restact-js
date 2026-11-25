@@ -139,6 +139,9 @@ export type VerbRunner = {
   readonly preempts?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
+  // The runner honours `heapBytes`. Without it a script's `mem_mb` below the 24 MiB heap is refused 501, since
+  // nothing would hold it.
+  readonly heapCap?: boolean;
   readonly wasmVerbs?: WasmVerbDriver;
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
@@ -155,6 +158,8 @@ export type VerbRunner = {
       // ADR 0011 section 4: frame mode 0x03, set for an HTTP verb's frame only.
       http?: boolean;
       onLog?: (e: VerbLogEntry) => void;
+      // The verb's memory limit in bytes, from its stored `mem_mb`; passed only to a runner with `heapCap`.
+      heapBytes?: number;
     },
   ): Promise<
     | { ok: true; value: Uint8Array }

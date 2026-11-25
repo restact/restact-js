@@ -1,0 +1,286 @@
+// Shared rig for the grants tests (ADR 0025): a core whose host options (runner, both stores, the ceiling, httpVerbs)
+// the test chooses, the store variants of section 2's table, and the answers section 2 and 3 give for each, written
+// out here from the record and not from the code under test.
+import assert from "node:assert/strict";
+import type { CoreOptions, ObjectStore, VerbStore } from "../src/index.ts";
+import { createCore, memoryStore } from "../src/index.ts";
+import { type Rig, rig } from "./dataPlane.helpers.ts";
+import { deploy, discovery } from "./deploy.helpers.ts";
+import { ANON, assertProblem, fakeProvider, outOk, spyStore, stubRunner } from "./helpers.ts";
+import { asyncStore } from "./object.helpers.ts";
+
+export { rig };
+
+// P is the Node pool (asyncImports, preempts); I is the in-process runner (neither).
+export type RunnerKind = "P" | "I";
+export const RUNNERS: RunnerKind[] = ["P", "I"];
+export const flagsOf = (k: RunnerKind) =>
+  k === "P" ? { asyncImports: true, preempts: true } : { asyncImports: false, preempts: false };
+
+// ObjectStores: writable (W) or read-only (R), sync (s) or async (a), with children (c) or without.
+export type StoreKind = "W,c,s" | "W,c,a" | "W,s" | "W,a" | "R,s" | "R,a";
+export const STORE_KINDS: StoreKind[] = ["W,c,s", "W,c,a", "W,s", "W,a", "R,s", "R,a"];
+const noChildren = (i: ObjectStore): ObjectStore => {
+  const { children: _c, ...rest } = i;
+  return rest;
+};
+const readOnly = (i: ObjectStore): ObjectStore => {
+  const { putObject: _p, deleteObject: _d, ...rest } = i;
+  return rest;
+};
+export const STORES: Record<StoreKind, (i: ObjectStore) => ObjectStore> = {
+  "W,c,s": (i) => i,
+  "W,c,a": asyncStore,
+  "W,s": noChildren,
+  "W,a": (i) => noChildren(asyncStore(i)),
+  "R,s": readOnly,
+  "R,a": (i) => readOnly(asyncStore(i)),
+};
+const INFO: Record<StoreKind, { writable: boolean; children: boolean; sync: boolean }> = {
+  "W,c,s": { writable: true, children: true, sync: true },
+  "W,c,a": { writable: true, children: true, sync: false },
+  "W,s": { writable: true, children: false, sync: true },
+  "W,a": { writable: true, children: false, sync: false },
+  "R,s": { writable: false, children: false, sync: true },
+  "R,a": { writable: false, children: false, sync: false },
+};
+
+// VerbStores: sync (s) or async (a), as shape asks the VerbStore (ADR 0014).
+export type VerbsKind = "s" | "a";
+export const VERBS_KINDS: VerbsKind[] = ["s", "a"];
+export const asyncVerbs = (v: VerbStore): VerbStore => {
+  const out: VerbStore = {
+    atomicConditional: v.atomicConditional,
+    list: (...a) => Promise.resolve(v.list(...a)),
+    candidates: (...a) => Promise.resolve(v.candidates(...a)),
+    get: (...a) => Promise.resolve(v.get(...a)),
+  };
+  const put = v.put?.bind(v);
+  if (put) out.put = (...a) => Promise.resolve(put(...a));
+  const del = v.delete?.bind(v);
+  if (del) out.delete = (...a) => Promise.resolve(del(...a));
+  return out;
+};
+export const VERBS: Record<VerbsKind, (v: VerbStore) => VerbStore> = {
+  s: (v) => v,
+  a: asyncVerbs,
+};
+
+export type Tier = "full" | "read" | "none";
+
+// Section 2, "What the host can grant". deny is the ceiling's object member.
+export function expectObject(
+  runner: RunnerKind,
+  store: StoreKind,
+  verbs: VerbsKind,
+  deny = false,
+): Tier {
+  const s = INFO[store];
+  if (deny) return "none";
+  if (!(runner === "P" || s.sync)) return "none";
+  return s.writable && s.children && (runner === "P" || verbs === "s") ? "full" : "read";
+}
+export const expectComposition = (runner: RunnerKind, deny = false) => runner === "P" && !deny;
+
+// Section 2's table, one row per line (the last row is the ceiling).
+export const SECTION2: { runner: RunnerKind; store: StoreKind; verbs: VerbsKind; deny?: true; tier: Tier }[] = [
+  { runner: "P", store: "W,c,s", verbs: "s", tier: "full" },
+  { runner: "P", store: "W,c,a", verbs: "a", tier: "full" },
+  { runner: "P", store: "W,s", verbs: "s", tier: "read" },
+  { runner: "P", store: "W,a", verbs: "a", tier: "read" },
+  { runner: "P", store: "R,s", verbs: "s", tier: "read" },
+  { runner: "P", store: "R,a", verbs: "a", tier: "read" },
+  { runner: "I", store: "W,c,s", verbs: "s", tier: "full" },
+  { runner: "I", store: "W,c,s", verbs: "a", tier: "read" },
+  { runner: "I", store: "W,s", verbs: "s", tier: "read" },
+  { runner: "I", store: "W,s", verbs: "a", tier: "read" },
+  { runner: "I", store: "R,s", verbs: "s", tier: "read" },
+  { runner: "I", store: "R,s", verbs: "a", tier: "read" },
+  { runner: "I", store: "W,c,a", verbs: "s", tier: "none" },
+  { runner: "I", store: "R,a", verbs: "s", tier: "none" },
+  { runner: "I", store: "W,a", verbs: "s", tier: "none" },
+  { runner: "P", store: "W,c,s", verbs: "s", deny: true, tier: "none" },
+  { runner: "I", store: "W,c,s", verbs: "s", deny: true, tier: "none" },
+];
+
+export const OBJECT_TOKENS = [
+  "object-data-read",
+  "object-self-path",
+  "object-data-access",
+  "object-cas",
+  "object-remove",
+] as const;
+export const TOKENS: Record<Tier, readonly string[]> = {
+  full: OBJECT_TOKENS,
+  read: ["object-data-read", "object-self-path"],
+  none: [],
+};
+// The tokens restact-js never advertises (section 2).
+export const NEVER = ["object-binary", "object-binary-write", "object-set-subject", "verb-object-query"];
+
+// ADR 0013 and 0014: the ten functions of the full tier, and the seventeen of the interface (O l.693-754).
+export const TEN = [
+  "get",
+  "getAt",
+  "path",
+  "remove",
+  "removeAt",
+  "set",
+  "setAt",
+  "setAtIf",
+  "shape",
+  "shapeAt",
+];
+export const SEVENTEEN = [
+  ...TEN,
+  "getBytes",
+  "getBytesAt",
+  "query",
+  "setBytes",
+  "setBytesAt",
+  "setSubject",
+  "setSubjectAt",
+].sort();
+export const BINDING_FUNCTIONS: Record<Tier, string[]> = { full: TEN, read: SEVENTEEN, none: [] };
+
+// What the core hands the runner, as interface -> sorted function names.
+export type Names = Record<string, string[]>;
+export function namesOf(imports: unknown): Names {
+  const out: Names = {};
+  for (const [k, v] of Object.entries((imports ?? {}) as Record<string, unknown>)) {
+    out[k] = v && typeof v === "object" ? Object.keys(v).sort() : [];
+  }
+  return out;
+}
+
+// A stub runner flagged P or I that records, for each call, the function names under each interface of imports.
+export function capturingRunner(kind: RunnerKind, o: { http?: boolean } = {}) {
+  const seen: Names[] = [];
+  const s = stubRunner((c) => {
+    seen.push(namesOf(c.opts.imports));
+    return outOk("out");
+  });
+  return Object.assign(s, flagsOf(kind), o.http ? { httpFrames: true } : {}, { seen });
+}
+export type Capturing = ReturnType<typeof capturingRunner>;
+
+export type GrantsRigOpts = {
+  runner: CoreOptions["runner"];
+  objects?: (inner: ObjectStore) => ObjectStore;
+  verbs?: (inner: VerbStore) => VerbStore;
+  // Not a CoreOptions member until the option exists; any value goes through so a test can pass a bad one.
+  grants?: unknown;
+  httpVerbs?: CoreOptions["httpVerbs"];
+  noGrantsKey?: boolean;
+};
+
+// rig() from dataPlane.helpers, plus the grants option. Principals are chosen by the x-as header.
+export function grantsRig(o: GrantsRigOpts): Rig {
+  const m = memoryStore();
+  const objects = spyStore(o.objects ? o.objects(m.objects) : m.objects);
+  const verbs = spyStore(o.verbs ? o.verbs(m.verbs) : m.verbs);
+  const artifacts = spyStore(m.artifacts);
+  const provider = fakeProvider((req) => {
+    const who = req.headers.get("x-as");
+    return {
+      principal: who
+        ? { sub: who, roles: [], groups: [], scopes: [], claims: new Map<string, string>() }
+        : ANON,
+    };
+  });
+  const preempts = (o.runner as { preempts?: unknown }).preempts === true;
+  const core = createCore({
+    basePath: "/restact",
+    runner: o.runner,
+    ...(preempts ? {} : { trustedVerbs: true }),
+    ...(o.httpVerbs ? { httpVerbs: o.httpVerbs } : {}),
+    etagKey: "grants-key-padded-to-32-bytes-or-more",
+    objects,
+    verbs,
+    artifacts,
+    principal: provider,
+    ...((o.noGrantsKey ? {} : { grants: o.grants }) as unknown as Partial<CoreOptions>),
+  });
+  async function call(
+    method: string,
+    path: string,
+    init: { as?: string | null; body?: unknown; headers?: Record<string, string> } = {},
+  ): Promise<Response> {
+    const target = "/restact/v1" + path;
+    const headers: Record<string, string> = { ...init.headers };
+    if (init.as) headers["x-as"] = init.as;
+    const body =
+      init.body === undefined
+        ? undefined
+        : typeof init.body === "string" || init.body instanceof Uint8Array
+          ? (init.body as BodyInit)
+          : JSON.stringify(init.body);
+    if (body !== undefined) headers["content-type"] ??= "application/json";
+    return core.fetch(new Request("http://localhost" + target, { method, headers, body }), {}, target);
+  }
+  // The same shape rig() returns, so the deploy and discovery helpers take it.
+  return {
+    core,
+    call,
+    inner: m.objects,
+    innerVerbs: m.verbs,
+    innerArtifacts: m.artifacts,
+    artifacts,
+    spy: objects,
+    verbs,
+    provider,
+    stub: stubRunner() as Rig["stub"],
+  } as unknown as Rig;
+}
+
+// A rig for a runner kind, a store variant and a verb store variant, over a capturing runner.
+export function hostRig(
+  runner: RunnerKind,
+  store: StoreKind,
+  verbs: VerbsKind,
+  extra: Partial<GrantsRigOpts> & { http?: boolean } = {},
+) {
+  const { http, ...rest } = extra;
+  const cap = capturingRunner(runner, { http: http === true });
+  const r = grantsRig({
+    runner: cap,
+    objects: STORES[store],
+    verbs: VERBS[verbs],
+    ...(http ? { httpVerbs: {} } : {}),
+    ...rest,
+  });
+  return Object.assign(r, { cap });
+}
+export type HostRig = ReturnType<typeof hostRig>;
+
+export async function features(r: Rig): Promise<string[]> {
+  const res = await discovery(r);
+  assert.equal(res.status, 200);
+  return ((await res.json()) as { service: { features: string[] } }).service.features;
+}
+
+// The O l.822-834 implications, over a features list.
+export function assertImplications(f: string[], label: string) {
+  const has = (t: string) => f.includes(t);
+  for (const t of ["object-data-access", "object-self-path", "object-binary", "verb-object-query"]) {
+    if (has(t)) assert.ok(has("object-data-read"), label + ": " + t + " implies object-data-read");
+  }
+  for (const t of ["object-cas", "object-remove", "object-set-subject", "object-binary-write"]) {
+    if (has(t)) assert.ok(has("object-data-access"), label + ": " + t + " implies object-data-access");
+  }
+}
+
+// A refused deploy: the problem, the parameter it names, and nothing stored.
+export async function refused(r: Rig, res: Response, status: number, code: string, param: string) {
+  const b = await assertProblem(res, status, code);
+  const errs = b.errors as { source?: { parameter?: string } }[] | undefined;
+  assert.ok(
+    Array.isArray(errs) && errs.some((e) => e.source?.parameter === param),
+    "errors[].source.parameter names " + param,
+  );
+  const hs = (await r.innerVerbs.list()).items;
+  assert.deepEqual(hs, [], "nothing was deployed");
+}
+
+export const dep = (r: Rig, route: string, query: string, kind = "action") =>
+  deploy(r, route, { as: "alice", kind, query, src: "return 1" });

@@ -2,9 +2,7 @@
 
 All notable changes to restact-js are recorded here, in the form of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-<!-- PLACEHOLDER: the 0.x versioning rule is pending a maintainer decision (see issue #108): what a bump means while the API is 0.x, and whether the five packages share one version -->
-
-Two things are not decided yet: what a version bump means while the API is `0.x`, and whether the five packages share one version. Every package is at `0.0.0` and private.
+The five packages share one version. The rule for what a bump means while the version is `0.x` is in [CONTRIBUTING.md](CONTRIBUTING.md#version-rule). Every package is at `0.0.0` and private.
 
 ## Unreleased
 

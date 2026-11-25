@@ -14,6 +14,7 @@ Two things are not decided yet: what a version bump means while the API is `0.x`
 - `@restact/core` is the core profile as a function from a Fetch `Request` to a `Response`, with the MCP facet.
 - `@restact/hono` and `@restact/express` mount a core in a Hono or Express app.
 - `@restact/store-sql` keeps objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1.
+- `createRunner` and `createPool` in `@restact/runner` take `wasmMaxMemoryBytes`, the ceiling a wasm verb's memory clamps to: an integer from 65,536 to 536,870,912 bytes, defaulting to 16 MiB in process and 512 MiB on the pool, with a `RangeError` at construction for any other value. A deploy's `mem_mb` clamps to it ([#193](https://github.com/stackumi/restact-js/issues/193), [ADR 0015](docs/decisions/0015-wasm-verbs.md)).
 
 ### Changed
 

@@ -38,7 +38,7 @@ export function rig(
     pre?: (app: express.Express) => void;
     stub?: Fetch;
     mcp?: boolean;
-    // #240: not in the core's option type yet.
+    // #240: the request deadline, for the cells that stall a body.
     requestTimeoutMs?: number;
   } = {},
 ) {
@@ -250,7 +250,9 @@ export function stalled(
       sock.write(Buffer.alloc(16));
     });
     let timer: NodeJS.Timeout | undefined;
+    let finished = false;
     const finish = () => {
+      finished = true;
       clearTimeout(timer);
       sock.destroy();
       resolve(out);
@@ -266,6 +268,8 @@ export function stalled(
       }
     });
     sock.on("close", () => {
+      // The close this helper causes itself is not the server's.
+      if (finished) return;
       out.closeAt = Date.now() - t0;
       finish();
     });

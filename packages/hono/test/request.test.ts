@@ -97,7 +97,7 @@ describe("restact(core) through app.request(), no Node server", () => {
   });
 });
 
-// The request deadline (#240, ADR 0022) reaches a body the adapter hands over unread. Real timers and a 100 ms
+// The request deadline (#240) reaches a body the adapter hands over unread. Real timers and a 100 ms
 // deadline; the only assertion is that an answer comes (408 or 504), so load cannot flip it. The exact 408 is choice
 // 5 and lives in requestDeadline408.test.ts.
 describe("the request deadline through the Hono adapter", () => {
@@ -107,6 +107,7 @@ describe("the request deadline through the Hono adapter", () => {
   it("answers a body that never finishes, through app.request()", async () => {
     const r = rig("base", false, { requestTimeoutMs: 100 });
     const body = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) });
+    let backstop: NodeJS.Timeout | undefined;
     const res = await Promise.race([
       r.app.request(`http://localhost${BASE}/v1/pets/fido`, {
         method: "PUT",
@@ -114,10 +115,11 @@ describe("the request deadline through the Hono adapter", () => {
         body,
         duplex: "half",
       } as RequestInit),
-      new Promise<Response>((resolve) =>
-        setTimeout(() => resolve(new Response(null, { status: 599 })), 5000),
-      ),
+      new Promise<Response>((resolve) => {
+        backstop = setTimeout(() => resolve(new Response(null, { status: 599 })), 5000);
+      }),
     ]);
+    clearTimeout(backstop); // a pending timer would keep the process alive after the answer
     answered(res.status);
   });
 

@@ -32,7 +32,7 @@ export type Rig = ReturnType<typeof rig>;
 export function rig(
   mount: "base" | "all" = "base",
   mcp = false,
-  // Core options the rig does not set itself; `requestTimeoutMs` (#240) is not in the core's option type yet.
+  // Core options the rig does not set itself, such as `requestTimeoutMs` (#240).
   extra: { requestTimeoutMs?: number } = {},
 ) {
   const m = memoryStore();

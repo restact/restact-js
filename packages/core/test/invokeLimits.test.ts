@@ -115,6 +115,35 @@ describe("memory (l.1158, N1)", () => {
     assert.equal(r.stub.calls.length, 0);
   });
 
+  // The runner takes a whole number of bytes from 1 MiB; any other stored limit would end host-error, so it is refused.
+  for (const [what, bytes] of [
+    ["512 KiB", 512 * 1024],
+    ["a fraction of a byte", 1.5 * MiB + 0.5],
+  ] as const) {
+    it(`with heapCap, a stored limit of ${what} is 501 at invoke and the runner is not called`, async () => {
+      const r = rig();
+      await putRaw(r, "a:v", {
+        declarations: { kind: "action", capabilities: { maxMemoryBytes: bytes } },
+      });
+      await verbProblem(
+        await r.call("POST", "/a:v", { as: "alice", body: "x" }),
+        501,
+        "unsupported-feature",
+      );
+      assert.equal(r.stub.calls.length, 0);
+    });
+  }
+
+  it("the invoke 501 comes after authority: a caller who may not run the verb gets 403", async () => {
+    const r = noHeapCap();
+    await putRaw(r, "a:v", {
+      declarations: { kind: "action", capabilities: { maxMemoryBytes: 8 * MiB } },
+      policy: { execute: ["sub:alice"] },
+    });
+    await verbProblem(await r.call("POST", "/a:v", { as: "bob", body: "x" }), 403, "forbidden");
+    assert.equal(r.stub.calls.length, 0);
+  });
+
   it("without heapCap, a stored 24 MiB limit still runs", async () => {
     const r = noHeapCap();
     await putRaw(r, "a:v", {

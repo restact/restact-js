@@ -15,6 +15,7 @@ const UP = verb("return 'up'");
 
 type Driver = {
   invoke(s: string, i: Uint8Array, o: { deadlineMs: number; heapBytes?: number }): Promise<never>;
+  readonly heapCap?: boolean;
 };
 const drivers: [string, () => Promise<{ d: Driver; close(): Promise<void> }>][] = [
   [
@@ -35,7 +36,7 @@ for (const [name, make] of drivers) {
   test(`${name}: the driver reports heapCap`, async () => {
     const { d, close } = await make();
     try {
-      assert.equal((d as unknown as { heapCap?: boolean }).heapCap, true);
+      assert.equal(d.heapCap, true);
     } finally {
       await close();
     }

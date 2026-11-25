@@ -125,8 +125,8 @@ trusted.
   tick, and workerd's clock does not advance, so there the wall limit holds only at imports, clock reads and
   return (ADR 0003).
 - Memory: a script's `mem_mb` is its heap (l.1158). A deploy stores `mem_mb` times 1 MiB as `maxMemoryBytes`, clamped
-  to the runner's 24 MiB QuickJS heap (`25165824`) as `wall_ms` is, and the core passes the stored value to the runner
-  as `heapBytes` on every call. With no `mem_mb` the call has the full heap and the core passes no `heapBytes`. The
+  to the runner's 24 MiB QuickJS heap (`25165824`) as `wall_ms` is, and the core passes the stored value as
+  `heapBytes` on every call to a runner that reports `heapCap`. With no `mem_mb` the call has the full heap and the core passes no `heapBytes`. The
   core accepts a `mem_mb` below 24 only from a runner that reports `heapCap`, as both drivers of `@restact/runner` do.
   On a runner without it, such a `mem_mb` asks for a limit the core cannot enforce: the deploy is refused `501`
   (`unsupported-feature`) naming the parameter, deploying nothing, as l.980-984 refuses an unenforceable `fuel`, and a
@@ -299,7 +299,7 @@ Node runs the full suite; Deno, Bun and workerd run a smoke.
 
 - Reads of `code`, `meta` and `policy` now resolve up, so T3's tests that read a child path move to the effective
   definition.
-- A deploy now refuses source over 256 KiB and `mem_mb` below 24, clamps `wall_ms` and `mem_mb`, normalizes `a/:x`,
+- A deploy now refuses source over 256 KiB and, on a runner without `heapCap`, `mem_mb` below 24, clamps `wall_ms` and `mem_mb`, normalizes `a/:x`,
   and refuses a `produces` that is not a legal header value.
 - Each function call hashes its output once for the entity tag.
 - Expected reds in T6, beside E3 (#27): `CORE/LIM-01` (heap exhaustion is `507`, restactd#1239); `CORE/LIM-02`

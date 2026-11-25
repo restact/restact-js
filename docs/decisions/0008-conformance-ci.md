@@ -294,7 +294,7 @@ The run, in order:
 
 WARN entries sit on the list beside FAIL ones: a `SHOULD` the core stops meeting is a regression too.
 
-### Expected reds as of 2026-11-23
+### Expected reds as of 2026-11-25
 
 The first pass's list is the reds of the run against nightly-20261122 with the asset's fixtures and the
 nightly-20261123 runner pin: 1 entry, a WARN. The second pass's list is empty. Each entry in `expected.ts` names the issue that clears it. Each

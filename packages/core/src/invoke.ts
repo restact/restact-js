@@ -298,21 +298,14 @@ async function runVerb(
   // A component needs the driver and the store.
   const wasm = rec.lang === WASM ? ctx.wasm : undefined;
   if (rec.lang === WASM && !wasm) return problem(501, "unsupported-feature");
-  // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
-  if (o.request && isHttpVerb(rec)) {
-    const v = entryView(ctx, rec, o.request.method, o.request.headers);
-    if (v instanceof Response) return v;
-    view = v;
-  }
   const caps = rec.declarations.capabilities as Parameters<typeof wasmLimits>[1] | undefined;
-  const wall = caps?.maxDurationSeconds;
-  // A script's memory limit is the runner's heap cap. Below the heap it holds only on a runner with heapCap, so a
-  // record that asks for less there is refused rather than run on the full heap.
+  // A script's memory limit is the runner's heap cap. Below the heap it holds only on a runner with heapCap, and only
+  // as a whole number of bytes from 1 MiB, so any other record is refused rather than run on the full heap.
   const mem = wasm ? undefined : caps?.maxMemoryBytes;
   const capped = ctx.runner.heapCap === true;
   if (
     typeof mem === "number" &&
-    mem < HEAP &&
+    !(mem >= HEAP) &&
     !(capped && Number.isInteger(mem) && mem >= MIN_HEAP)
   ) {
     return problem(
@@ -323,6 +316,13 @@ async function runVerb(
     );
   }
   const heapBytes = capped && typeof mem === "number" ? Math.min(mem, HEAP) : undefined;
+  // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
+  if (o.request && isHttpVerb(rec)) {
+    const v = entryView(ctx, rec, o.request.method, o.request.headers);
+    if (v instanceof Response) return v;
+    view = v;
+  }
+  const wall = caps?.maxDurationSeconds;
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;

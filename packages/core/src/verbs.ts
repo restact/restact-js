@@ -313,7 +313,7 @@ function register(
   });
 }
 
-// A component over a script drops the script's memory limit (the heap's), so it gets a fresh deploy's default; over a
+// A component over a script drops the script's memory limit (a heap cap), so it gets a fresh deploy's default; over a
 // component its limits stay, since a code PUT carries no query limits.
 function componentOver(cur: VerbRecord, imports: string[]): Rec["declarations"] {
   const d = withoutImports(cur.declarations);
@@ -808,7 +808,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
             "unsupported-feature",
           );
         const floor = ctx.runner.heapCap === true ? MIN_HEAP : HEAP;
-        if (typeof mem === "number" && mem < floor)
+        if (typeof mem === "number" && !(mem >= HEAP) && !(Number.isInteger(mem) && mem >= floor))
           return bad(
             "mem_mb",
             `a script cannot carry a mem_mb limit below ${floor / MiB}`,

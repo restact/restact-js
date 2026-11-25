@@ -165,6 +165,8 @@ export type VerbRunner = {
       // ADR 0011 section 4: frame mode 0x03, set for an HTTP verb's frame only.
       http?: boolean;
       onLog?: (e: VerbLogEntry) => void;
+      // The request deadline's signal (#240): resolve `timeout` when it aborts. A rejection after the deadline is
+      // still answered 504.
       signal?: AbortSignal;
     },
   ): Promise<

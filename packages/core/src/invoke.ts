@@ -108,6 +108,11 @@ export function outputHeaders(contentType: string): Record<string, string> {
   };
 }
 
+// A frame's end is the request deadline for a root and its parent's wall end for a child: only the first is the
+// request running out of time (#240).
+const treeTimeout = (ctx: VerbsCtx) =>
+  ctx.dl.expired() ? requestTimeout() : problem(504, "timeout");
+
 type Route = { pattern: string; name: string };
 type Done = { rec: VerbRecord; output: Uint8Array; http?: HttpOutcome } | Response;
 
@@ -232,7 +237,7 @@ function composeImport(
           at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
             ? problem(508, "composition-cycle")
             : end <= performance.now()
-              ? requestTimeout()
+              ? treeTimeout(ctx)
               : undefined,
         until: end,
       });
@@ -320,7 +325,7 @@ async function runVerb(
   if (source === undefined) return problem(500, "internal");
   // Measured last, so no frame outlives the tree (ADR 0010 section 3).
   const deadlineMs = Math.min(own, until - performance.now());
-  if (deadlineMs <= 0) return requestTimeout();
+  if (deadlineMs <= 0) return treeTimeout(ctx);
 
   const sink = o.onLog ?? ctx.log;
   const key = routeKey(route);
@@ -332,6 +337,7 @@ async function runVerb(
   let frameEnd = performance.now() + deadlineMs;
   const objects = objectImport(ctx, rec, record, route.pattern, p, () => frameEnd);
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
+  let threw = false;
   // A throwing log sink must not fail the verb.
   const onLog = sink
     ? {
@@ -349,7 +355,7 @@ async function runVerb(
       if (built instanceof Response) return built;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
       const left = Math.min(own, until - performance.now());
-      if (left <= 0) return requestTimeout();
+      if (left <= 0) return treeTimeout(ctx);
       frameEnd = performance.now() + left;
       // Only the interfaces the record imports; a withheld one answers its refusal inside the import.
       const listed = rec.declarations.imports;
@@ -380,6 +386,7 @@ async function runVerb(
       });
     }
   } catch {
+    threw = true;
     out = { ok: false, error: { code: "host-error", message: "", minted: true } };
   }
   // The runner is host-supplied: an outcome of the wrong shape is a host fault, never a throw.
@@ -389,6 +396,8 @@ async function runVerb(
   // A failed read (ADR 0013 section 5) or an ended frame (ADR 0018 section 9) outranks every other outcome.
   const lost = objects.lostAnswer();
   if (lost) return lost;
+  // A runner that rejects when the signal aborts, as fetch does, is the deadline's answer too.
+  if (threw && ctx.dl.expired()) return requestTimeout();
   // ADR 0011 section 4: a trap, a limit or a runner failure outranks a refused setter; otherwise the first refusal
   // is the answer, whatever the verb returned.
   const hard =
@@ -413,7 +422,7 @@ async function runVerb(
     if (h !== undefined && h.status >= 400) return { rec, output: out.value, http: h };
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
     // A frame past the tree's deadline, a root included, commits nothing (#240).
-    if (objects.pending() && performance.now() >= until) return requestTimeout();
+    if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
     const refusedCommit = await objects.commit();
     if (refusedCommit) return refusedCommit;
     return h === undefined ? { rec, output: out.value } : { rec, output: out.value, http: h };

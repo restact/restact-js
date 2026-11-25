@@ -1,4 +1,4 @@
-// The request deadline caps a frame's wall and reaches the runner (#240, ADR 0022 sections 2, 3 and 6): the figure the
+// The request deadline caps a frame's wall and reaches the runner (#240, the request deadline record, sections 2, 3 and 6): the figure the
 // runner is handed, the signal, a composed child, `core.invoke` and the separation of two requests.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -100,6 +100,41 @@ describe("core.invoke", () => {
     assert.equal(await isPending(p), false, "invoke returned at the deadline");
     const out = await p;
     assert.deepEqual([out.ok, !out.ok && out.status, !out.ok && out.code], [false, 504, "timeout"]);
+    assert.equal(!out.ok && out.detail, DETAIL, "the fixed detail (choice 8)");
+  });
+});
+
+describe("a runner that ignores the signal", () => {
+  it("and returns after the deadline with nothing to commit answers 200: a true answer that wrote nothing (#240)", async (t) => {
+    const { c, r } = await deployed(t);
+    let finish: () => void = () => {};
+    r.stub.handler = () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ ok: true, value: new TextEncoder().encode("late") });
+      });
+    const p = callVerb(r);
+    await until(() => r.stub.calls.length === 1, "the runner was called");
+    await c.advance(MS);
+    finish();
+    const res = await answered(p);
+    assert.equal(res.status, 200);
+  });
+});
+
+describe("a runner that rejects when the signal aborts", () => {
+  it("is still the deadline's 504 with the fixed detail, not a 500 (#240)", async (t) => {
+    const { c, r } = await deployed(t);
+    r.stub.handler = (call) =>
+      new Promise((_resolve, reject) => {
+        (call.opts as { signal?: AbortSignal }).signal?.addEventListener("abort", () =>
+          reject(new DOMException("aborted", "TimeoutError")),
+        );
+      });
+    const p = callVerb(r);
+    await until(() => r.stub.calls.length === 1, "the runner was called");
+    await c.advance(MS);
+    const res = await answered(p);
+    assert.equal((await assertProblem(res, 504, "timeout")).detail, DETAIL);
   });
 });
 

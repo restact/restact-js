@@ -15,7 +15,7 @@ import {
   put,
   verbProblem,
 } from "./compose.helpers.ts";
-import { clock } from "./deadline.helpers.ts";
+import { clock, DETAIL } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { MAX_INPUT, putRaw, text, who } from "./invoke.helpers.ts";
@@ -150,7 +150,8 @@ describe("the child runs as the tree's principal, under its own policy (section 
     const r = composeRig();
     await put(r, "c:v", { src: prog(["out", "child"]) });
     await act(r, "p:v", [["call", "c:v", { remaining: "none" }]], ["c:v"]);
-    await verbProblem(await post(r, "p:v"), 504, "timeout");
+    const b = await verbProblem(await post(r, "p:v"), 504, "timeout");
+    assert.notEqual(b.detail, DETAIL, "the parent's wall ran out, not the request's (#240)");
     assert.equal(r.stub.calls.length, 1);
   });
 
@@ -416,7 +417,8 @@ describe("tree limits (section 3)", () => {
     await put(r, "c:v", { src: prog(["out", "ok"]) });
     await act(r, "p:v", [["call", "c:v", { remaining: 50 }]], ["c:v"]);
     f.delay = 200;
-    await verbProblem(await post(r, "p:v"), 504, "timeout");
+    const b = await verbProblem(await post(r, "p:v"), 504, "timeout");
+    assert.notEqual(b.detail, DETAIL, "the parent's wall ran out, not the request's (#240)");
     assert.equal(r.stub.calls.length, 1);
   });
 });

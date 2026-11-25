@@ -4,6 +4,7 @@ import {
   RequestTimeout,
   requestTimeout,
   startDeadline,
+  TIMEOUT_DETAIL,
 } from "./deadline.ts";
 import { checkHttpVerbs } from "./http.ts";
 import { DEFAULT_WALL_MS, invokeRoute, MAX_INPUT } from "./invoke.ts";
@@ -358,7 +359,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       try {
         return await invokeRoute({ ...verbsCtx, dl }, r, input, p, o.onLog);
       } catch (e) {
-        if (e instanceof RequestTimeout) return { ok: false, status: 504, code: "timeout" };
+        if (e instanceof RequestTimeout)
+          return { ok: false, status: 504, code: "timeout", detail: TIMEOUT_DETAIL };
         throw e;
       } finally {
         done();

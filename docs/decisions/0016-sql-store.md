@@ -68,7 +68,7 @@ d1Store(db, opts?); d1Schema(opts?);
   as in `@restact/hono`.
 - Backend arguments are typed by shape. No `node:sqlite`, `pg` or Cloudflare type is imported, so `better-sqlite3`
   and `bun:sqlite` fit `sqliteStore`, and `pg` or postgres.js fit `postgresStore` through a query function. The tests
-  cover `node:sqlite` and `pg` against a Postgres 17 server, and D1 under miniflare.
+  cover `node:sqlite`, `pg` and postgres.js against a Postgres 17 server, and D1 under miniflare.
 - D1 uses `sqliteDialect`. SQLite and Postgres share `ON CONFLICT DO NOTHING`, so the store writes every
   insert-if-absent once: an object or verb create, an artifact head where there was none, and the `meta` rows. The
   dialect has no hook for it. A dialect that needs another form adds an optional field ("Extension path").

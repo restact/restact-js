@@ -25,6 +25,8 @@ export type PoolOptions = {
   maxQueue?: number;
   onLog?: (e: LogEntry) => void;
   wasm?: RunnerSource;
+  // Lowers the runner's per-call tick cap in every worker (see RunnerOptions).
+  maxTicks?: number;
 };
 // Imports may be async here: they run on the main thread.
 export type PoolImports = {
@@ -154,6 +156,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         port: ch.port2,
         crash: crashNext,
         late: lateNext,
+        maxTicks: opts.maxTicks,
       },
       transferList: [ch.port2],
     });

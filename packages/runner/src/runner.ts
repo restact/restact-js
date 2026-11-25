@@ -285,9 +285,18 @@ const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error
 // caller's thread cannot preempt. A string key in the options would be reachable by any embedder.
 export const poolCap = Symbol("poolCap");
 
-export function createRunner(
-  opts: { wasm?: RunnerSource; onLog?: (e: LogEntry) => void } = {},
-): Runner {
+// The tick cap is the runner's own interrupt budget (restactd#899): the one variable the guest's environment
+// holds. Unset leaves the environment empty and the runner at its default.
+export const TICK_CAP_ENV = "RESTACT_JS_MAX_TICKS";
+
+export type RunnerOptions = {
+  wasm?: RunnerSource;
+  onLog?: (e: LogEntry) => void;
+  // Lowers the runner's per-call tick cap (default and ceiling 4,000,000); a call that spends it ends in cpu-budget.
+  maxTicks?: number;
+};
+
+export function createRunner(opts: RunnerOptions = {}): Runner {
   const seam = (opts as { [poolCap]?: { component?: unknown; memory?: unknown } })[poolCap];
   // The memory ceiling is its own field, never inferred from the component cap.
   const field = (v: unknown) =>
@@ -332,6 +341,10 @@ export function createRunner(
     return {
       slot,
       plugin,
+      env:
+        opts.maxTicks === undefined
+          ? undefined
+          : ([[TICK_CAP_ENV, String(opts.maxTicks)]] as const),
       onLog,
       wanted: () => !!(slot.call?.sink ?? opts.onLog),
       deadline: () => slot.call?.check(),

@@ -207,7 +207,8 @@ export function createWasmVerbs(
         // An already-spent deadline refuses before the verb's instance exists.
         if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
         // A fresh runner instance per RUN, never shared across callers (H4).
-        const { slot, ...w } = host.wire();
+        // maxTicks is the js runner's variable; a wasm verb's guest gets no environment.
+        const { slot, env: _jsEnv, ...w } = host.wire();
         const stubs = createWasiStubs(w);
         const root = await instantiateRunner(
           (name) => {

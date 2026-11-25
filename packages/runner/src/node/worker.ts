@@ -13,11 +13,12 @@ import type { LogEntry } from "../stubs.ts";
 import { MAX_MEMORY } from "../wasmFrame.ts";
 import type { WasmJob } from "./pool.ts";
 
-const { modules, sab, port, crash, late } = workerData as {
+const { modules, sab, port, crash, late, maxTicks } = workerData as {
   modules: Record<string, WebAssembly.Module>;
   sab: SharedArrayBuffer;
   port: MessagePort;
   crash: boolean;
+  maxTicks?: number;
   late: boolean; // test seam: the first request waits late, see __lateNotify in pool.ts
 };
 const port0 = parentPort as NonNullable<typeof parentPort>;
@@ -67,7 +68,7 @@ const imports = Object.fromEntries(
   ]),
 ) as Imports;
 
-const runner = createRunner({ wasm: { modules } });
+const runner = createRunner({ wasm: { modules }, maxTicks });
 const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
 
 port0.on(

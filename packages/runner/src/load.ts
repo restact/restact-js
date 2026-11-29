@@ -1,4 +1,4 @@
-import integrity, { wasmCompiler, wasmRunner } from "../gen/integrity.js";
+import integrity, { jspiRunner, wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { instantiate, type Root } from "../gen/js_runner.js";
 import { createWasiStubs, type LogEntry } from "./stubs.ts";
 
@@ -102,6 +102,7 @@ export async function compileModules(
       ...Object.keys(integrity),
       ...Object.keys(wasmCompiler),
       ...Object.keys(wasmRunner),
+      ...Object.keys(jspiRunner),
     ]);
     const have = (n: string) => Object.hasOwn(source.modules, n);
     if (!Object.keys(source.modules).every((n) => known.has(n)) || !names.every(have)) {

@@ -34,7 +34,9 @@ const fresh = (() => {
     const field = (n: string) => new RegExp(`const ${n} = "([^"]*)"`).exec(src)?.[1];
     // Core module paths and hashes come from the integrity maps themselves.
     const cores = [
-      ...src.matchAll(/"((?:js_runner|wasm_\w+\/wasm_\w+)\.core[^"]*\.wasm)":\s*"([0-9a-f]+)"/g),
+      ...src.matchAll(
+        /"((?:js_runner|wasm_\w+\/wasm_\w+)\.core[^"]*\.wasm|js_runner_jspi\/[^"]+\.wasm)":\s*"([0-9a-f]+)"/g,
+      ),
     ];
     return (
       field("component") === pin &&
@@ -45,8 +47,10 @@ const fresh = (() => {
       field("wasmCompilerGlue") ===
         sha256(readFileSync(gen("wasm_compiler", "wasm_compiler.js"))) &&
       field("wasmRunnerGlue") === sha256(readFileSync(gen("wasm_runner", "wasm_runner.js"))) &&
-      // Nor a corrupted or missing core module, from any of the three builds.
-      ["js_runner.core", "wasm_compiler/", "wasm_runner/"].every((p) =>
+      field("jspiRunnerGlue") ===
+        sha256(readFileSync(gen("js_runner_jspi", "js_runner_jspi.js"))) &&
+      // Nor a corrupted or missing core module, from any of the four builds.
+      ["js_runner.core", "wasm_compiler/", "wasm_runner/", "js_runner_jspi/"].every((p) =>
         cores.some((m) => (m[1] as string).startsWith(p)),
       ) &&
       cores.every((m) => sha256(readFileSync(gen(m[1] as string))) === m[2]) &&
@@ -54,6 +58,7 @@ const fresh = (() => {
         "js_runner.d.ts",
         "wasm_compiler/wasm_compiler.d.ts",
         "wasm_runner/wasm_runner.d.ts",
+        "js_runner_jspi/js_runner_jspi.d.ts",
         "integrity.d.ts",
       ].every((f) => existsSync(gen(f)))
     );

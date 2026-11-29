@@ -39,6 +39,10 @@ export const PRIVATE = (ctx: Pick<ObjectsCtx, "vary">) => ({
 export const unavailable = (dl?: Deadline) =>
   dl?.expired() ? requestTimeout() : problem(503, "unavailable");
 
+// Stored size of a policy: it is kept re-serialized, so a number like 9e15 grows past its request bytes.
+export const policyBytes = (policy: ObjectPolicy): number =>
+  new TextEncoder().encode(JSON.stringify(policy)).length;
+
 // The one read/write authority decision, shared by the data plane and the object imports. No access read is a
 // free path: the caller would own it, so both are admitted. undefined is an unparseable stored policy: fail closed.
 export function decide(acc: Pick<Access, "owner" | "policy"> | undefined, p: Principal) {
@@ -529,6 +533,10 @@ async function put(
   // A body that only removes shrinks the object, so it is never refused for size (as an import's removal is not).
   const sets = Object.keys(body.members).length > 0;
   if (sets && new TextEncoder().encode(JSON.stringify(members)).length > ctx.maxBytes) {
+    return problem(413, "object-too-large");
+  }
+  // Only a policy written now is measured: a kept one passed when it was written, a removed one shrinks.
+  if (!removePolicy && body.policy && policyBytes(body.policy) > ctx.maxBytes) {
     return problem(413, "object-too-large");
   }
   const policy = removePolicy ? undefined : (body.policy ?? acc?.policy);

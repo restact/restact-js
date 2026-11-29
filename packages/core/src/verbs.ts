@@ -21,6 +21,7 @@ import {
   notFound,
   type ObjectsCtx,
   PRIVATE,
+  policyBytes,
   readBytes,
   refuseAnon,
   retrying,
@@ -751,6 +752,8 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       if (exec && p.sub !== cur.owner)
         return bad("exec", "parameter exec is changed by the verb's owner alone");
       policy = exec ? { ...cur.policy, execute: exec } : cur.policy;
+      if (exec && policy && policyBytes(policy) > ctx.maxBytes)
+        return problem(413, "payload-too-large");
     }
     if (code === null) return problem(413, "payload-too-large");
     const rec: Rec = {
@@ -917,7 +920,10 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     // Manage is the owner alone, and ownership is fixed: restating it is allowed, changing it is not.
     if (p.sub !== cur.owner || (owner !== undefined && owner !== cur.owner)) return forbidden(ctx);
     if (raw === null) return problem(413, "payload-too-large");
-    const rec = replaced(cur, { policy: { ...cur.policy, ...patch } });
+    // Three rules merge from separate requests, so the stored policy is measured, not the patch.
+    const merged = { ...cur.policy, ...patch };
+    if (policyBytes(merged) > ctx.maxBytes) return problem(413, "payload-too-large");
+    const rec = replaced(cur, { policy: merged });
     return { write: rec, status: 200, body: policyOf(rec) };
   });
 }

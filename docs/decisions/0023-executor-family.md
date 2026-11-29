@@ -445,10 +445,11 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     `unshare -U true` as a slot uid, and `ulimit -f 0` under Node and the runner. Bounded, on a throwaway VM only and
     never on the development machine; the exact commands are still shown to Nathan when slice 8 is written (2026-11-28).
 
-Ruling B (Nathan, 2026-11-24; its public location is to be confirmed): the process executor's threat model, option B. A
-separate process with memory and time limits and a launcher hook; the child gets an empty environment, and the operator
-can wrap it in bubblewrap, a container or another uid. Containment is documented and tested with one reference wrapper,
-but not required. A missing memory limit is refused at startup.
+Ruling B (Nathan, 2026-11-24; recorded in [a comment on
+#247](https://github.com/stackumi/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,
+option B. A separate process with memory and time limits and a launcher hook; the child gets an empty environment, and
+the operator can wrap it in bubblewrap, a container or another uid. Containment is documented and tested with one
+reference wrapper, but not required. A missing memory limit is refused at startup.
 
 Chris, 2026-11-10 (ADR 0010, "Rulings in force"): composition is advertised only on the Node pool.
 

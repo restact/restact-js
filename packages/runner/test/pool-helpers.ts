@@ -57,5 +57,5 @@ export async function makePool(opts: PoolOpts = {}): Promise<Pool> {
   return createPool({
     wasm: { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) },
     ...opts,
-  }) as unknown as Pool;
+  });
 }

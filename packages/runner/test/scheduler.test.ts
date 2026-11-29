@@ -3,6 +3,7 @@
 // for the seam these tests assume.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Outcome } from "./contract.ts";
 import { bytes } from "./invoke-helpers.ts";
 import {
   type Counts,
@@ -14,6 +15,7 @@ import {
   type JobSpec,
   kinds,
   makeSched,
+  type watch,
 } from "./scheduler-helpers.ts";
 
 const zero: Counts = { live: 0, spare: 0, lost: 0, backingOff: 0 };
@@ -593,5 +595,129 @@ test("scheduler: after 20 lost slots recover in a row the pool serves and leaves
   assert.equal(code(last.value), "ok");
   assert.equal(clock.pending, 0, "a timer is left behind");
   await finish(t, clock);
+  f.check();
+});
+
+// 6. Review findings: ended without an exit report, a bridge request before ready, and a subscriber that calls back in.
+test("scheduler: an executor whose end is observed without an exit report frees its slot", async () => {
+  // A one-shot executor can settle `ended` with no onExit first; the slot must not wait for a second end.
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  const t = await makeSched({ size: 1, maxWorkers: 1, factory: f, clock });
+  const a = t.submit({ correlationId: "a" });
+  await flush();
+  const e0 = f.execs[0];
+  assert.ok(e0, "the fake factory was never asked to start: the test proved nothing");
+  e0.settleEnd(); // no crash(): onExit is never called
+  await flush();
+  assert.equal(code(a.value), "host-error");
+  assert.deepEqual(t.counts(), zero, "the slot was not freed");
+  await clock.advance(1500);
+  assert.deepEqual(
+    kinds(t.events).filter((k) => k === "slot-lost" || k === "all-slots-lost"),
+    [],
+    "a slot whose end was already observed was reported lost",
+  );
+  const b = t.submit({ correlationId: "b" });
+  await flush();
+  assert.equal(code(b.value), "pending", "the next call was refused: the slot is still held");
+  assert.equal(f.execs.length, 2, "no executor started on the freed slot");
+  f.execs[1]?.done();
+  await flush();
+  assert.equal(code(b.value), "ok");
+  assert.equal(clock.pending, 0, "a timer is left behind");
+  f.check();
+  await finish(t, clock);
+});
+
+// Green today: pins that a bridge request means the executor ran, so an exit after it is not a failed start.
+test("scheduler: a bridge request before ready, then an exit, is host-error and not a failed start", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ autoReady: false });
+  const t = await makeSched({ size: 1, maxWorkers: 1, factory: f, clock });
+  const h = hold();
+  const j = t.submit({ correlationId: "j", imports: h.imports });
+  await flush();
+  const e0 = f.execs[0];
+  assert.ok(e0, "the fake factory was never asked to start: the test proved nothing");
+  e0.bridge(1); // ready has not fired
+  await flush();
+  e0.crash("exit");
+  await flush();
+  assert.equal(
+    code(j.value),
+    "host-error",
+    "a job that reached the bridge was reported as nothing-ran",
+  );
+  assert.deepEqual(
+    kinds(t.events),
+    ["executor-lost"],
+    "the exit after a bridge request was classified as a failed start",
+  );
+  h.release();
+  await finish(t, clock);
+});
+
+// An event is delivered after its slot is retired, so a call made from inside the event never reaches the dying slot.
+for (const cause of ["executor-lost", "start-failed"] as const) {
+  test(
+    "scheduler: a subscriber that submits from inside " + cause + " does not reach the dying slot",
+    async () => {
+      const clock = new FakeClock();
+      const f = fakeFactory({ autoReady: cause === "executor-lost" });
+      let inner: ReturnType<typeof watch<Outcome<Uint8Array>>> | undefined;
+      let fired = 0;
+      // The submit runs inside the subscriber, as an embedder's retry handler would.
+      // biome-ignore lint/style/useConst: the closure needs t, which needs this callback
+      let t!: Awaited<ReturnType<typeof makeSched>>;
+      t = await makeSched({
+        size: 1,
+        maxWorkers: 1,
+        factory: f,
+        clock,
+        onEvent: (e) => {
+          if (e.kind !== cause) return;
+          fired++;
+          inner = t.submit({ correlationId: "inner", deadlineMs: 5000 });
+        },
+      });
+      const outer = t.submit({ correlationId: "outer" });
+      await flush();
+      const e0 = f.execs[0];
+      assert.ok(e0, "the fake factory was never asked to start: the test proved nothing");
+      e0.crash("exit");
+      await flush();
+      assert.equal(fired, 1, "the subscriber did not see " + cause);
+      assert.ok(inner, "the subscriber's call was never made");
+      assert.notEqual(code(outer.value), "pending");
+      assert.equal(e0.sent.length, 1, "the call made inside the event was sent to the dying slot");
+      await clock.advance(1100); // past a backoff, so a refused call is refused and a queued one has started
+      if (!inner.done) {
+        const next = f.execs.find((x) => x !== e0 && x.busy);
+        assert.ok(next, "the call made inside the event is waiting on no executor");
+        next.done();
+        await flush();
+        assert.equal(code(inner.value), "ok");
+      } else {
+        assert.equal(code(inner.value), "unavailable");
+      }
+      f.check();
+      await finish(t, clock);
+    },
+  );
+}
+
+test("scheduler: close with a lost slot resolves and leaves no timer", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" });
+  const t = await makeSched({ size: 2, maxWorkers: 2, factory: f, clock });
+  const a = t.submit({ deadlineMs: 100, correlationId: "a" });
+  await flush();
+  await clock.advance(100);
+  assert.equal(code(a.value), "timeout");
+  await clock.advance(1000);
+  assert.equal(t.counts().lost, 1, "the slot was not lost: the test proved nothing");
+  await finish(t, clock); // the lost slot's end never comes; close must not wait on it past its bound
+  assert.equal(clock.pending, 0, "a timer is left behind after close");
   f.check();
 });

@@ -827,11 +827,10 @@ test("pool: a worker that crashes mid-call is an executor-lost event with the ca
   await withPool(
     { size: 1, maxWorkers: 1, __crashFirstWorker: true, onEvent: (e) => void events.push(e) },
     async (p) => {
-      const o = await (
-        p as never as {
-          invoke(s: string, i: Uint8Array, o: object): Promise<Parameters<typeof fail>[0]>;
-        }
-      ).invoke(verb("return 1"), bytes(""), { deadlineMs: D, correlationId: "req-crash" });
+      const o = await p.invoke(verb("return 1"), bytes(""), {
+        deadlineMs: D,
+        correlationId: "req-crash",
+      });
       assert.equal(fail(o).code, "host-error");
     },
   );

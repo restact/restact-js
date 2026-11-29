@@ -252,7 +252,7 @@ if (scenario === "tooLarge") {
   const o = await p.invoke(verb("return 1"), bytes(""), {
     deadlineMs: 20_000,
     correlationId: "req-1",
-  } as never);
+  });
   const first = stats.spawned;
   await new Promise((r) => setTimeout(r, 2000));
   console.log(
@@ -265,7 +265,7 @@ if (scenario === "tooLarge") {
   const o = await p.invoke(verb("return 1"), bytes(""), {
     deadlineMs: 5000,
     correlationId: "req-1",
-  } as never);
+  });
   console.log(
     JSON.stringify({
       code: o.ok ? "ok" : o.error.code,
@@ -288,7 +288,7 @@ if (scenario === "tooLarge") {
   // first second, no respawn while idle, then a call is served after the period (a real second is waited).
   const p = await makePool({ size: 1, maxWorkers: 1, onEvent });
   const call = (o: object = {}) =>
-    p.invoke(verb("return 'up'"), bytes(""), { deadlineMs: 20_000, ...o } as never);
+    p.invoke(verb("return 'up'"), bytes(""), { deadlineMs: 20_000, ...o });
   const code = (o: { ok: boolean; error?: { code: string } }) => (o.ok ? "ok" : o.error?.code);
   const first = await call({ correlationId: "req-1" });
   const t0 = performance.now();
@@ -313,7 +313,7 @@ if (scenario === "tooLarge") {
 } else if (scenario === "readyExit") {
   const p = await makePool({ size: 1, maxWorkers: 1, onEvent });
   const call = (o: object = {}) =>
-    p.invoke(verb("return 'up'"), bytes(""), { deadlineMs: 20_000, ...o } as never);
+    p.invoke(verb("return 'up'"), bytes(""), { deadlineMs: 20_000, ...o });
   const code = (o: { ok: boolean; error?: { code: string } }) => (o.ok ? "ok" : o.error?.code);
   const first = await call({ correlationId: "req-1" });
   const next = await call();

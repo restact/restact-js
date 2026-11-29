@@ -362,6 +362,11 @@ test("events: an executor lost by error carries the escaped, cut message as untr
         assert.equal(e.classification, "error");
         const head = e.untrustedHead ?? "";
         assert.ok(head.includes("EXEC-TEXT-MARK"), "untrustedHead is missing");
+        // The README says "the escaped first 4 KiB": no quote marks around it.
+        assert.ok(
+          !head.startsWith('"') && !head.endsWith('"'),
+          "untrustedHead has surrounding quotes",
+        );
         assert.ok(new TextEncoder().encode(head).length <= 4096, "untrustedHead is over 4 KiB");
         assert.ok(!head.includes("TAIL-AFTER-CUT"), "untrustedHead was not cut");
         assert.ok(

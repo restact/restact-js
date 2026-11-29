@@ -1,13 +1,14 @@
 import { type Driver, type StoreOptions, schema, sqliteDialect, sqlStore } from "./index.ts";
 
 // The shape of a D1 binding; nothing is imported from Cloudflare.
+type D1Bound = {
+  all(): Promise<{ results: Record<string, unknown>[] }>;
+  run(): Promise<{ meta: { changes: number } }>;
+};
 export type D1Like = {
-  prepare(sql: string): {
-    bind(...params: unknown[]): {
-      all(): Promise<{ results: Record<string, unknown>[] }>;
-      run(): Promise<{ meta: { changes: number } }>;
-    };
-  };
+  prepare(sql: string): { bind(...params: unknown[]): D1Bound };
+  // D1 runs a batch atomically. Without it the store has no putBound.
+  batch?(statements: D1Bound[]): Promise<{ meta: { changes: number } }[]>;
 };
 
 export function d1Store(db: D1Like, opts: StoreOptions = {}): ReturnType<typeof sqlStore> {
@@ -30,6 +31,16 @@ export function d1Store(db: D1Like, opts: StoreOptions = {}): ReturnType<typeof 
       ).meta.changes;
       return typeof c === "number" ? c : Number.NaN;
     },
+    ...(db.batch
+      ? {
+          batch: async (stmts) =>
+            (
+              await (db.batch as NonNullable<D1Like["batch"]>)(
+                stmts.map((s) => db.prepare(s.sql).bind(...s.params)),
+              )
+            ).map((r) => (typeof r.meta.changes === "number" ? r.meta.changes : Number.NaN)),
+        }
+      : {}),
     // One chunk per query: through miniflare, one SELECT of 32 chunks of 1 MiB kills the runtime (a few work), and
     // reads cost about the same per MiB whatever the group size.
     chunksPerRead: 1,

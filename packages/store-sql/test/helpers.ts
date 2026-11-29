@@ -21,10 +21,22 @@ export function driverFor(db: DatabaseSync, kind: Kind = "sync", log?: Call[]): 
     log?.push({ sql, params });
     return Number(db.prepare(sql).run(...(params as never[])).changes);
   };
-  if (kind === "sync") return { sync: true, all, run };
+  const batch: NonNullable<Driver["batch"]> = (stmts) => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const out = stmts.map((s) => run(s.sql, s.params));
+      db.exec("COMMIT");
+      return out;
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  };
+  if (kind === "sync") return { sync: true, all, run, batch };
   return {
     all: (s, p) => Promise.resolve().then(() => all(s, p)),
     run: (s, p) => Promise.resolve().then(() => run(s, p)),
+    batch: (st) => Promise.resolve().then(() => batch(st)),
   };
 }
 
@@ -42,6 +54,11 @@ export function recorder(db: DatabaseSync, kind: Kind = "sync"): Recorder {
     run: (s, p) => {
       writes.push({ sql: s, params: p });
       return inner.run(s, p);
+    },
+    // The statements of a batch are recorded as writes, like any other.
+    batch: (stmts) => {
+      for (const s of stmts) writes.push({ sql: s.sql, params: s.params });
+      return (inner.batch as NonNullable<Driver["batch"]>)(stmts);
     },
   };
   return { driver, calls, reads, writes };

@@ -31,6 +31,9 @@ test("the packed tarball installs and runs validate + invoke by package name", {
   for (const want of ["vendor/js_runner.json", "gen/js_runner.js", "gen/integrity.js"]) {
     assert.ok(listing.includes(`package/${want}`), `tarball lacks ${want}`);
   }
+  for (const want of ["dist/contract/index.js", "dist/contract/index.d.ts"]) {
+    assert.ok(listing.includes(`package/${want}`), `tarball lacks ${want}`);
+  }
   assert.ok(
     listing.some((f) => f.startsWith("package/dist/")),
     "tarball lacks dist/",
@@ -62,6 +65,7 @@ test("the packed tarball installs and runs validate + invoke by package name", {
 import { join } from "node:path";
 import { createRunner } from "@restact/runner";
 import { createPool } from "@restact/runner/node";
+import { contractChecks } from "@restact/runner/contract";
 const gen = join(import.meta.dirname, "node_modules/@restact/runner/gen");
 const r = createRunner({ wasm: { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) } });
 const src = "function invoke(input) { return input.toUpperCase() }";
@@ -71,7 +75,9 @@ await r.close();
 const pool = createPool({ wasm: { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) } });
 const po = await pool.invoke(src, new TextEncoder().encode("hi"), { deadlineMs: 20000 });
 await pool.close();
-console.log(JSON.stringify({ v, text: o.ok ? new TextDecoder().decode(o.value) : o, pool: po.ok ? new TextDecoder().decode(po.value) : po }));
+const compile = contractChecks.find((c) => c.id === "p1-compile-settles");
+const cr = await compile.run(() => createPool({ size: 2, maxWorkers: 4, wasm: { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) } }));
+console.log(JSON.stringify({ contract: { checks: contractChecks.length, compile: cr.status }, v, text: o.ok ? new TextDecoder().decode(o.value) : o, pool: po.ok ? new TextDecoder().decode(po.value) : po }));
 `,
   );
   const res = execFileSync(process.execPath, ["run.mjs"], { cwd: proj, encoding: "utf8" });
@@ -79,5 +85,6 @@ console.log(JSON.stringify({ v, text: o.ok ? new TextDecoder().decode(o.value) :
     v: { ok: true },
     text: "HI",
     pool: "HI",
+    contract: { checks: 14, compile: "pass" },
   });
 });

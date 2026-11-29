@@ -28,4 +28,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0024](0024-process-executor.md) Process executor (accepted)
 - [0025](0025-effective-grants.md) Effective grants (accepted)
 - [0026](0026-dynamic-workers-executor.md) Dynamic Workers executor (accepted)
-- [0027](0027-object-binding.md) Object binding (proposed)
+- [0027](0027-object-binding.md) Object binding (accepted)

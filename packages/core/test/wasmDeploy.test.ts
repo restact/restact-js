@@ -26,6 +26,7 @@ import {
 import { grantWasmRig } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
+import { malformedThrough } from "./storedRecords.helpers.ts";
 import {
   artifactKey,
   COMPONENT,
@@ -349,6 +350,42 @@ describe("component deploy: H16, request and response imports", () => {
       assert.deepEqual(after?.[k], before?.[k], `${k} kept`);
     assert.deepEqual(after?.declarations.imports, before?.declarations.imports);
   });
+
+  // A stored record whose declarations are null or undefined is not an HTTP verb, so the same 400 answers and nothing
+  // is written (#293). `names` starts empty so the deploy writes a well-formed record, and is filled to arm the interception.
+  for (const [what, made] of [
+    ["null", () => null],
+    ["undefined", () => undefined],
+  ] as const) {
+    for (const [ifaceName, iface] of [
+      ["request", REQ],
+      ["response", RESP],
+    ] as const) {
+      it(`PUT .../code importing ${ifaceName} over a record whose declarations are ${what} is 400 invalid-input and writes nothing`, async () => {
+        const hits = { n: 0 };
+        const names: string[] = [];
+        const r = wasmRig({
+          verbs: (v) => malformedThrough(names, made as never, hits)(v),
+        });
+        await deployWasm(r, ROUTE);
+        names.push("noise");
+        const writesBefore = r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
+        r.wasm.next = () => withImports(iface);
+        let res: Response | undefined;
+        await assert.doesNotReject(async () => {
+          res = await putWasm(r, VERB, { src: COMPONENT2 });
+        });
+        assert.ok(hits.n > 0, "the record was handed back through the interception");
+        const b = await assertProblem(res as Response, 400, "invalid-input");
+        assert.match(String(b.detail), /http=true/);
+        assert.equal(
+          r.verbs.calls.filter((c) => c !== "get" && c !== "list").length,
+          writesBefore,
+          "no VerbStore write",
+        );
+      });
+    }
+  }
 
   it("an unimplemented interface outranks H16: identity with request is 403 naming identity", async () => {
     const r = wasmRig({

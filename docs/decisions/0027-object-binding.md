@@ -379,6 +379,8 @@ policies the cascade parses, and `foreignBelow`. A stored `owner` that is neithe
   authorization decision itself (l.1011-1013). One exception: a caller who holds `delete` on the object but may not
   read it gets the absent body after the anchored listing reads, so that caller's answer takes longer than a plain
   absent one.
+- A code delete by a caller who may not read the anchor gets the absent-anchor answer whatever else it lacks, the
+  write rule and the verb's ownership included.
 - A reader gets `403` `forbidden`.
 
 ### 11. Discovery, features and conformance

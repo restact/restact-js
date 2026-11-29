@@ -4,7 +4,7 @@
 //   isRootScope(pattern)               "" or a first segment of {id}
 //   anchorOf(pattern)                  "/a/b" for a/b, a/b/{id}/x ...; undefined for "" and {id}-first
 //   isOperator(ctx, principal)         root-scope authority; asked once per principal object and core
-//   bindingDecision(ctx, p, pattern)   { ok, anchor? } to carry into putBound, or { ok: false, response }
+//   bindingDecision(ctx, p, pattern, op?, verbOwner?)   { ok, anchor? } to carry into putBound, or { ok: false, response }
 //   refuseRootScope / refuseUnanchorable   a refusal Response or null; call before reading the body
 //   anchoredForm(path)                 "/a/b" to "a/b"
 //
@@ -127,16 +127,20 @@ const unbound = (ctx: ObjectsCtx, anchor: string) =>
 
 // Under strict, for a define, replace, policy write ("bind") or code delete ("remove"). An unanchored pattern ("")
 // passes with no anchor; so does a {id}-first one on removal, which the verb's owner check then decides. Removal needs
-// the anchor's write rule to admit the caller, not ownership of the anchor: the verb's own owner check follows. The anchor read goes through the request deadline; a failed or malformed read is 503, never a pass and never
-// the non-reader answer.
+// the anchor's write rule to admit the caller, not ownership of the anchor, and the caller must own the verb. A caller
+// who may not read the anchor gets the absent-anchor answer whatever else it lacks, so the answer reveals nothing. A
+// reader with write who is not the verb's owner passes here and is refused by the verb's own owner check. The anchor
+// read goes through the request deadline; a failed or malformed read is 503, never a pass and never the non-reader
+// answer.
 export async function bindingDecision(
   ctx: ObjectsCtx,
   principal: Principal,
   pattern: string,
-  act: "bind" | "remove" = "bind",
+  op: "bind" | "remove" = "bind",
+  verbOwner: string | null = null,
 ): Promise<Binding> {
   if (ctx.binding.mode !== "strict" || pattern === "") return { ok: true };
-  if (act === "remove" && anchorOf(pattern) === undefined) return { ok: true };
+  if (op === "remove" && anchorOf(pattern) === undefined) return { ok: true };
   const refused = refuseUnanchorable(ctx, pattern);
   if (refused) return { ok: false, response: refused };
   const path = anchorOf(pattern) as string;
@@ -161,7 +165,11 @@ export async function bindingDecision(
   // A null owner matches no authenticated caller, and with a provider an anonymous caller owns nothing; the object's
   // own write decision must also admit the caller.
   const named = principal.sub !== null || !ctx.provider.configured;
-  if (act === "remove" ? d.canWrite : named && principal.sub === owner && d.canWrite)
+  if (
+    op === "remove"
+      ? d.canWrite && (d.canRead || (named && principal.sub === verbOwner))
+      : named && principal.sub === owner && d.canWrite
+  )
     return { ok: true, anchor: { path, version } };
   if (d.canRead) {
     // This caller may read the object, so naming it tells them nothing new.
@@ -169,7 +177,7 @@ export async function bindingDecision(
       ok: false,
       response: problem(403, "forbidden", PRIVATE(ctx), {
         detail:
-          act === "remove"
+          op === "remove"
             ? `removing a verb on ${path} needs write access to it`
             : `only the owner of ${path}, with write access to it, may bind or change a verb there`,
       }),

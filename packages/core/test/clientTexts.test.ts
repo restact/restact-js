@@ -1,0 +1,282 @@
+// ADR 0023 section 5: the two kinds of answer a client tells apart by the problem detail, over HTTP invoke, /mcp
+// tools/call and core.invoke, on a fake runner. Retry-After values are in retryAfter.test.ts.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  detailOf,
+  FAILED,
+  INTEGRITY,
+  INTEGRITY_MESSAGE,
+  MARK,
+  MAY_HAVE_WRITTEN,
+  minted,
+  NOTHING_RAN,
+  OPERATOR,
+  OPERATOR_MESSAGE,
+  retryMembers,
+  SURFACES,
+  TIMEOUT,
+  UNAVAILABLE,
+} from "./clientTexts.helpers.ts";
+import { act, composeRig, flakyVerbs, post, prog, put as putC } from "./compose.helpers.ts";
+import { rig } from "./dataPlane.helpers.ts";
+import { clock, DETAIL, MS, until } from "./deadline.helpers.ts";
+import { deploy, ROUTE } from "./deploy.helpers.ts";
+import { assertProblem, stubRunner } from "./helpers.ts";
+import { put } from "./invoke.helpers.ts";
+import {
+  artifactKey,
+  COMPONENT,
+  deployWasm,
+  fakeWasm,
+  PIN,
+  refuse,
+  runErr,
+  steerStore,
+  wasmRig,
+} from "./wasm.helpers.ts";
+
+// One verb whose runner answers `outcome`; a function outcome throws or returns as the runner would.
+async function answerWith(via: (typeof SURFACES)[number][1], outcome: unknown | (() => never)) {
+  const r = rig({ mcp: true });
+  await put(r, "a:v");
+  r.stub.handler =
+    typeof outcome === "function" ? (outcome as () => never) : () => outcome as never;
+  const a = await via(r, "a:v");
+  // The intercept fired: a stub that was never called would make every case below vacuous.
+  assert.equal(r.stub.calls.length, 1, "the runner was reached");
+  return a;
+}
+
+for (const [name, via] of SURFACES) {
+  describe(`client texts, ${name}`, () => {
+    it("a minted unavailable is 503 and says nothing ran", async () => {
+      const a = await answerWith(via, minted("unavailable", MARK));
+      assert.equal(a.status, 503);
+      assert.equal(a.code, "unavailable");
+      assert.equal(a.detail, detailOf(UNAVAILABLE, NOTHING_RAN));
+      assert.ok(!a.raw.includes(MARK), "no driver text reaches the client");
+    });
+
+    it("a verb's time limit is 504 and says it may have written", async () => {
+      const a = await answerWith(via, minted("timeout", MARK));
+      assert.equal(a.status, 504);
+      assert.equal(a.code, "timeout");
+      assert.equal(a.detail, detailOf(TIMEOUT, MAY_HAVE_WRITTEN));
+      assert.ok(!a.raw.includes(MARK));
+    });
+
+    // A lost executor (exit, error) and a breach reach the core as the same minted host-error: one text for both.
+    for (const msg of [
+      `executor exited with code 1 ${MARK}`,
+      `protocol breach: wrong id ${MARK}`,
+    ]) {
+      it(`a minted host-error (${msg.split(" ").slice(0, 2).join(" ")}) is 500 internal with the shared text`, async () => {
+        const a = await answerWith(via, minted("host-error", msg));
+        assert.equal(a.status, 500);
+        assert.equal(a.code, "internal");
+        assert.equal(a.detail, detailOf(FAILED, MAY_HAVE_WRITTEN));
+        assert.ok(!a.raw.includes(MARK), "no driver message text is echoed");
+      });
+    }
+
+    it("a runner that throws is the same host fault", async () => {
+      const a = await answerWith(via, () => {
+        throw new Error(MARK);
+      });
+      assert.equal(a.status, 500);
+      assert.equal(a.detail, detailOf(FAILED, MAY_HAVE_WRITTEN));
+      assert.ok(!a.raw.includes(MARK));
+    });
+
+    it("the permanent integrity failure has its own whole text and no kind clause", async () => {
+      const a = await answerWith(via, minted("host-error", INTEGRITY_MESSAGE));
+      assert.equal(a.status, 500);
+      assert.equal(a.code, "internal");
+      assert.equal(a.detail, INTEGRITY);
+    });
+
+    it("the operator case has its own text, says nothing ran, and shows no driver text", async () => {
+      const a = await answerWith(via, minted("unavailable", `${OPERATOR_MESSAGE} ${MARK}`));
+      assert.equal(a.status, 503);
+      assert.equal(a.code, "unavailable");
+      assert.equal(a.detail, OPERATOR);
+      assert.ok(!a.raw.includes(MARK));
+    });
+
+    // Negative: a verb (an unminted outcome) cannot make the core say nothing ran, or blame the runner.
+    it("an unminted unavailable is the verb's forged code: 422, never a retry hint", async () => {
+      const a = await answerWith(via, {
+        ok: false,
+        error: { code: "unavailable", message: "x", minted: false },
+      });
+      assert.equal(a.status, 422);
+      assert.equal(a.code, "invalid-input");
+      assert.ok(!a.detail.includes(NOTHING_RAN), "a verb's code never claims nothing ran");
+      assert.equal(a.retryAfter, null);
+    });
+
+    it("a 503 before the root's driver call is made says nothing ran", async () => {
+      const { f, wrap } = flakyVerbs();
+      const r = rig({ mcp: true, verbs: wrap });
+      await put(r, "a:v");
+      f.candidates = 0;
+      const a = await via(r, "a:v");
+      assert.equal(r.stub.calls.length, 0, "no driver call was made");
+      assert.equal(a.status, 503);
+      assert.equal(a.code, "unavailable");
+      // The cause text is the core's to choose; the clause is the design note's.
+      assert.ok(a.detail.endsWith(`; ${NOTHING_RAN}`), a.detail);
+    });
+
+    it("a parent that passes up a child's refusal is 503 and says it may have written", async () => {
+      const r = composeRig({ mcp: true });
+      await putC(r, "c:v", { src: prog(["err", "unavailable", "child down", true]) });
+      await act(r, "p:v", [["call", "c:v"]], ["c:v"]);
+      const a = await via(r as never, "p:v");
+      assert.equal(r.stub.calls.length, 2, "the parent and the child both ran");
+      assert.equal(a.status, 503);
+      assert.equal(a.code, "unavailable");
+      assert.equal(a.detail, detailOf(UNAVAILABLE, MAY_HAVE_WRITTEN));
+    });
+
+    it("an unavailable on a component's root frame (driver invoke) says nothing ran", async () => {
+      const w = fakeWasm();
+      const r = wasmRig({ wasm: w, mcp: true });
+      const d = await deployWasm(r, "a:w");
+      assert.equal(d.status, 201, await d.clone().text());
+      w.run = () => runErr("unavailable", MARK);
+      const a = await via(r as never, "a:w");
+      assert.equal(w.invokes.length, 1, "the driver's invoke was reached");
+      assert.equal(a.status, 503);
+      assert.equal(a.detail, detailOf(UNAVAILABLE, NOTHING_RAN));
+    });
+
+    it("a build the driver cannot make is 503 raised before any run: nothing ran", async () => {
+      const s = steerStore();
+      const w = fakeWasm();
+      const r = wasmRig({ wasm: w, mcp: true, artifacts: s.wrap });
+      const d = await deployWasm(r, "a:w");
+      assert.equal(d.status, 201, await d.clone().text());
+      s.mode = "miss";
+      w.next = () => refuse("unavailable", MARK);
+      const a = await via(r as never, "a:w");
+      assert.equal(w.compiles.length, 2, "the rebuild was tried");
+      assert.equal(w.invokes.length, 0, "nothing ran");
+      assert.equal(a.status, 503);
+      assert.ok(a.detail.endsWith(`; ${NOTHING_RAN}`), a.detail);
+      assert.ok(!a.raw.includes(MARK));
+    });
+
+    it("no member offers a retry time over this surface", async () => {
+      const a = await answerWith(via, minted("unavailable", "busy", { retryAfterMs: 2500 }));
+      assert.deepEqual(retryMembers(a), []);
+    });
+  });
+}
+
+describe("a deploy's driver refusals show no driver text", () => {
+  it("a compile that answers unavailable is 503 and does not echo the driver's message", async () => {
+    const w = fakeWasm(() => refuse("unavailable", MARK));
+    const r = wasmRig({ wasm: w });
+    const res = await deployWasm(r, ROUTE);
+    await assertProblem(res.clone(), 503, "unavailable");
+    assert.equal(w.compiles.length, 1, "the compile was reached");
+    assert.ok(!(await res.text()).includes(MARK));
+  });
+
+  it("a validate that answers host-error is 503 and does not echo the runner's message", async () => {
+    const seen: string[] = [];
+    const runner = Object.assign(stubRunner(), {
+      preempts: true,
+      validate(src: string) {
+        seen.push(src);
+        return Promise.resolve({
+          ok: false as const,
+          error: { code: "host-error", message: MARK, minted: true },
+        });
+      },
+    });
+    const r = rig({ runner });
+    const res = await deploy(r, ROUTE, { as: "alice" });
+    await assertProblem(res.clone(), 503, "unavailable");
+    assert.equal(seen.length, 1, "validate was reached");
+    assert.ok(!(await res.text()).includes(MARK));
+  });
+});
+
+// At or past the request deadline the answer is 504 whatever the driver's code (ADR 0023 section 5).
+describe("a deploy's driver call that answers at or past the request deadline", () => {
+  for (const code of ["unavailable", "timeout", "host-error", "internal"]) {
+    it(`compile ${code} is 504 with the fixed detail`, async (t) => {
+      const c = clock(t);
+      let open: () => void = () => {};
+      const w = fakeWasm(
+        () =>
+          new Promise((res) => {
+            open = () => res(refuse(code, MARK));
+          }),
+      );
+      const r = wasmRig({ wasm: w, requestTimeoutMs: MS });
+      const p = deployWasm(r, ROUTE);
+      await until(() => w.compileSignals.length === 1, "compile was called");
+      // The clock moves and no timer fires, so the answer arrives after the deadline by the clock alone.
+      await c.skew(MS);
+      open();
+      const body = await assertProblem(await p, 504, "timeout");
+      assert.equal(body.detail, DETAIL);
+    });
+  }
+
+  for (const code of ["unavailable", "timeout", "host-error"]) {
+    it(`validate ${code} is 504 with the fixed detail`, async (t) => {
+      const c = clock(t);
+      let open: () => void = () => {};
+      const calls: number[] = [];
+      const runner = Object.assign(stubRunner(), {
+        preempts: true,
+        validate() {
+          calls.push(1);
+          return new Promise<{
+            ok: false;
+            error: { code: string; message: string; minted: boolean };
+          }>((res) => {
+            open = () => res({ ok: false, error: { code, message: MARK, minted: true } });
+          });
+        },
+      });
+      const r = rig({ runner, requestTimeoutMs: MS });
+      const p = deploy(r, ROUTE, { as: "alice" });
+      await until(() => calls.length === 1, "validate was called");
+      await c.skew(MS);
+      open();
+      const body = await assertProblem(await p, 504, "timeout");
+      assert.equal(body.detail, DETAIL);
+    });
+  }
+
+  it("with time left a compile's timeout is 503 and a host-error is 500", async (t) => {
+    clock(t);
+    const mk = (code: string) =>
+      wasmRig({ wasm: fakeWasm(() => refuse(code, MARK)), requestTimeoutMs: MS });
+    const a = await deployWasm(mk("timeout"), ROUTE);
+    await assertProblem(a.clone(), 503, "unavailable");
+    assert.ok(!(await a.text()).includes(MARK));
+    await assertProblem(await deployWasm(mk("host-error"), ROUTE), 500, "internal");
+  });
+});
+
+describe("the recompile of a stored component", () => {
+  it("keeps the table's 503 with time left and says nothing ran", async () => {
+    const s = steerStore();
+    const w = fakeWasm();
+    const r = wasmRig({ wasm: w, artifacts: s.wrap });
+    assert.equal((await deployWasm(r, "a:w")).status, 201);
+    s.mode = "miss";
+    w.next = () => refuse("timeout", MARK);
+    const res = await post(r as never, "a:w");
+    const b = await assertProblem(res, 503, "unavailable");
+    assert.ok(String(b.detail).endsWith(`; ${NOTHING_RAN}`), String(b.detail));
+    assert.ok(s.gets.includes(artifactKey(COMPONENT, PIN)), "the artifact lookup missed first");
+  });
+});

@@ -126,13 +126,14 @@ export async function resolve(
   ctx: VerbsCtx,
   pattern: string,
   name: string,
+  unreadable = false,
 ): Promise<VerbRecord | undefined | Response> {
   let best: VerbHeader | undefined;
   try {
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
     // A malformed entry of any name throws in checkedHeaders and ends as 503.
     best = bestHead(
-      checkedHeaders(await ctx.dl.gate((o) => ctx.verbs.candidates(pattern, name, o))),
+      checkedHeaders(await ctx.dl.gate((o) => ctx.verbs.candidates(pattern, name, o)), unreadable),
       pattern,
       name,
     );

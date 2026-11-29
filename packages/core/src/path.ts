@@ -137,14 +137,22 @@ export const routeKey = (r: { pattern: string; name: string }) => `${r.pattern}:
 // less specific one run. The six header fields are read once each by property access, so a getter or a class instance
 // (an ORM row) works and a getter cannot answer differently later. Throws on anything else; the callers turn that
 // into their fail-closed answer.
-export function checkedHeaders(heads: unknown): VerbHeader[] {
+export function checkedHeaders(heads: unknown, unreadable = false): VerbHeader[] {
   if (!Array.isArray(heads)) throw new TypeError("candidates is not an array");
   const out: VerbHeader[] = [];
   for (const h of heads as unknown[]) {
     if (typeof h !== "object" || h === null)
       throw new TypeError("candidates entry is not an object");
     const o = h as Partial<VerbHeader>;
-    const { pattern, name, declarations, owner, policy, version } = o;
+    const { pattern, name, owner, policy, version } = o;
+    // With `unreadable`, a declarations getter that throws is held as null: the record stays a candidate, so it cannot
+    // hide the winning definition, and the caller answers it as malformed. Otherwise the throw is the caller's 503.
+    let declarations: unknown = null;
+    try {
+      declarations = o.declarations;
+    } catch (e) {
+      if (!unreadable) throw e;
+    }
     if (typeof name !== "string" || typeof pattern !== "string") {
       throw new TypeError("candidates entry has no string name and pattern");
     }

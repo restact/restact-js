@@ -68,7 +68,12 @@ export function isOperator(
   if (seen !== undefined) return seen;
   let yes = false;
   const { operator } = ctx.binding;
-  if (ctx.provider.configured && principal.sub !== null && operator && fullAuthority.has(principal)) {
+  if (
+    ctx.provider.configured &&
+    principal.sub !== null &&
+    operator &&
+    fullAuthority.has(principal)
+  ) {
     try {
       // A frozen subject-only copy: the host cannot admit by role or claim, and cannot edit the real principal.
       const copy: Principal = Object.freeze({

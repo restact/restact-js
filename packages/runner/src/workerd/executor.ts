@@ -14,6 +14,9 @@ const MAX_IN_FLIGHT = 10;
 const MAX_WAITING = 16;
 /** The rejection an inline abortIsolate() produces; it marks the isolate's end, not a failure to retire. */
 const ABORT_MESSAGE = "abortIsolate() was called.";
+/** Quarantined ids per executor instance, across kinds. Each may hold a live isolate, so the cap bounds the spend:
+ * ids in flight plus quarantined stay under 20. Past it the instance refuses to start anything until it resets. */
+const MAX_QUARANTINED = 10;
 
 export type FrontBridge = {
   call(iface: string, fn: string, args: unknown): unknown;
@@ -41,7 +44,11 @@ export type ExecutorOptions = {
   code(kind: string): unknown;
   /** "L2" reuses isolates within the slot; "L1" retires the isolate after each call (needs `retire`). */
   reuse?: "L2" | "L1";
-  /** The injected abortIsolate hook. Under "L1" its promise settles when the old isolate's end is observed. */
+  /**
+   * The injected abortIsolate hook. Under "L1" its promise settles when the old isolate's end is observed. The hook
+   * must settle in bounded time: the slot stays busy until it does, and the executor has no timer of its own. W5
+   * bounds it (#336).
+   */
   retire?(id: string, stub: unknown): Promise<void>;
 };
 
@@ -209,6 +216,7 @@ export class ExecutorSession {
     opts?: unknown,
   ): Promise<RunResult> {
     if (this.#released) return Promise.resolve(unavailable("session released"));
+    if (this.#capped()) return Promise.resolve(unavailable("executor quarantine cap reached"));
     // The kind becomes part of an isolate id and picks the code, so only the three known values pass.
     if (typeof kind !== "string" || !KINDS.has(kind))
       return Promise.resolve(unavailable("unknown child kind"));
@@ -265,6 +273,11 @@ export class ExecutorSession {
     }
   }
 
+  #capped(): boolean {
+    const q = this.#host.quarantine;
+    return q.js.size + q.wr.size + q.cc.size >= MAX_QUARANTINED;
+  }
+
   #lease(kind: ChildKind): number {
     const used = this.#used[kind];
     const bad = this.#host.quarantine[kind];
@@ -289,6 +302,14 @@ export class ExecutorSession {
   }
 
   #start(q: QueuedFrame): void {
+    // A quarantine can reach the cap while this frame waited in the queue.
+    if (this.#capped()) {
+      this.#tokens.delete(q.token);
+      q.resolve(unavailable("executor quarantine cap reached"));
+      this.#drain();
+      this.#maybeFree();
+      return;
+    }
     const o = this.#host.options;
     const k = this.#lease(q.kind);
     const id = `${q.kind}:${o.build}:${o.slot}:${k}`;
@@ -314,7 +335,9 @@ export class ExecutorSession {
     try {
       stub = this.#host.loader().get(id, o.code(q.kind));
       entry = stub.getEntrypoint("Runner", { limits: { cpuMs: q.cpuMs } });
-      started = Promise.resolve(entry.run(q.frame, fwd, q.opts));
+      // The token is the executor's own; the child gets a copy without it and the caller's object stays intact.
+      const { token: _token, ...childOpts } = q.opts as { token?: unknown };
+      started = Promise.resolve(entry.run(q.frame, fwd, childOpts));
     } catch {
       // A synchronous throw means the call never reached a child, so the id is free and the caller may retry.
       revoked = true;
@@ -353,7 +376,13 @@ export class ExecutorSession {
     };
     let p: Promise<void>;
     try {
-      p = Promise.resolve(this.#host.options.retire?.(id, stub));
+      const r: unknown = this.#host.options.retire?.(id, stub);
+      // A hook that returns no promise gave nothing to observe, so the isolate's end is unknown.
+      if (typeof (r as { then?: unknown } | null | undefined)?.then !== "function") {
+        done(false);
+        return;
+      }
+      p = Promise.resolve(r as Promise<void>);
     } catch {
       done(false);
       return;

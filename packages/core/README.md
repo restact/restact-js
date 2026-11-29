@@ -392,8 +392,11 @@ so the random default gives each isolate its own tags; set `etagKey` there.
 
 ### Size and path limits
 
-`maxObjectBytes` (default 1 MiB) caps a request body and the object a `PUT` leaves after the merge; either over it is
-`413` (`object-too-large`).
+`maxObjectBytes` (default 1 MiB) caps a request body, the object a `PUT` leaves after the merge, and an object's policy
+as it is stored (the UTF-8 length of its JSON); any of these over it is `413` (`object-too-large`). It also caps a verb's
+code, and a verb's policy after a `PUT` of the policy merges into the stored one or after a deploy with `exec` sets the
+`execute` rule of an existing verb's policy; those are `413` (`payload-too-large`), and nothing is written. A policy
+that a write keeps or removes is not measured.
 `maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
 `createCore` throws a `TypeError` unless it is a positive integer.
 

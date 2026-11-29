@@ -24,7 +24,11 @@ const GATED: [string, Record<string, unknown>][] = [
 
 const snapshot = (r: Rig) => r.innerVerbs.get("a/b", "v");
 
-async function seedGated(r: Rig, declarations: Record<string, unknown>, policy?: Record<string, unknown>) {
+async function seedGated(
+  r: Rig,
+  declarations: Record<string, unknown>,
+  policy?: Record<string, unknown>,
+) {
   await putRaw(r, ROUTE, { declarations, ...(policy ? { policy } : {}) });
 }
 

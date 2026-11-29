@@ -13,18 +13,49 @@ export const THROWS = () => {
 
 const THROWING_DECLARATIONS = Symbol("throwing declarations");
 
-// The ways a stored record is malformed in its declarations.
-export const MALFORMED: [string, (d: Decl) => Decl | null][] = [
-  ["a null declarations", () => null],
-  [
-    "a declarations whose members are unreadable",
+export type Malformed = {
+  what: string;
+  edit: (d: Decl) => Decl | null;
+  // ADR 0025 section 7: a getter that throws is a failed store read (503 unavailable); declarations that are not an
+  // object are a malformed record (500 internal).
+  status: 503 | 500;
+  code: "unavailable" | "internal";
+  // Whether a deploy whose calls= names the record must be refused with the same answer.
+  deploy: boolean;
+};
+
+// The ways a stored record is malformed or unreadable.
+export const MALFORMED: Malformed[] = [
+  { what: "a null declarations", edit: () => null, status: 500, code: "internal", deploy: true },
+  {
+    what: "a declarations that is not an object",
+    edit: () => "kind=action" as unknown as Decl,
+    status: 500,
+    code: "internal",
+    deploy: true,
+  },
+  {
+    what: "a declarations getter that throws",
     // A header whose `declarations` getter throws is built in `rewrite`; this marker is replaced there.
-    () => THROWING_DECLARATIONS as unknown as Decl,
-  ],
-  [
-    "an imports getter that throws",
-    (d) => Object.defineProperty({ ...d }, "imports", { get: THROWS, enumerable: true }),
-  ],
+    edit: () => THROWING_DECLARATIONS as unknown as Decl,
+    status: 503,
+    code: "unavailable",
+    deploy: true,
+  },
+  {
+    what: "a declarations member (kind) whose getter throws",
+    edit: (d) => Object.defineProperty({ ...d }, "kind", { get: THROWS, enumerable: true }),
+    status: 503,
+    code: "unavailable",
+    deploy: false,
+  },
+  {
+    what: "an imports getter that throws",
+    edit: (d) => Object.defineProperty({ ...d }, "imports", { get: THROWS, enumerable: true }),
+    status: 503,
+    code: "unavailable",
+    deploy: false,
+  },
 ];
 
 function rewrite<T extends Named>(h: T, edit: (d: Decl) => Decl | null): T {

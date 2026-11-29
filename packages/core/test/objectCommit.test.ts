@@ -8,7 +8,6 @@ import { after, before, describe, it } from "node:test";
 import { verb } from "../../runner/test/invoke-helpers.ts";
 import type { ObjectStore, Stored } from "../src/index.ts";
 import { calls } from "./compose.helpers.ts";
-import { rig } from "./dataPlane.helpers.ts";
 import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
   asyncStore,
@@ -21,6 +20,7 @@ import {
   objectRig,
   refusal,
   rewrite,
+  implicitRig as rig,
   run,
   seed,
   text,

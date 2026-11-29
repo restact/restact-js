@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { VerbHeader, VerbRecord, VerbStore } from "../index.ts";
+import type { ObjectStore, VerbHeader, VerbRecord, VerbStore } from "../index.ts";
 import type { TestApi } from "./index.ts";
 
 type Factory = () => VerbStore | Promise<VerbStore>;
@@ -178,8 +178,18 @@ function rec(over: Partial<Omit<VerbRecord, "version">> = {}): Omit<VerbRecord, 
   };
 }
 
-// Runs against any VerbStore so a host's registry is held to the same contract.
-export function verbStoreContract(t: TestApi, name: string, make: Factory) {
+// A store pair built together: the bound cases need the ObjectStore the VerbStore ties its writes to.
+type PairFactory = () =>
+  | { verbs: VerbStore; objects: ObjectStore }
+  | Promise<{ verbs: VerbStore; objects: ObjectStore }>;
+
+type CallOpts = { signal?: AbortSignal };
+
+// Runs against any VerbStore so a host's registry is held to the same contract. `pair` opts in to the optional
+// members putBound, anchors and anchored: TestApi has no skip, so a store that omits `pair` does not register those
+// cases, and one that passes `pair` without the members fails them by name.
+export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?: PairFactory) {
+  if (pair) boundVerbCases(t, name, pair);
   t.describe(`VerbStore contract: ${name}`, () => {
     t.it("declares atomicConditional", async () => {
       assert.equal(typeof (await make()).atomicConditional, "boolean");
@@ -749,6 +759,466 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory) {
           routes(await s.candidates(path, "noise")),
         );
         assert.ok((await s.candidates(path, undefined, o)).length > 0, "the seeded verb answers");
+      },
+    );
+  });
+}
+
+const ANCHOR = "/counters";
+const BOUND_PATTERN = "counters/{id}";
+
+async function boundPair(pair: PairFactory) {
+  const { verbs, objects } = await pair();
+  const s = verbs as VerbStore;
+  assert.equal(typeof s.putBound, "function", "VerbStore.putBound is required for strict binding");
+  assert.ok(objects.putObject, "the contract needs a writable object store");
+  const policy = { read: ["public"] };
+  const created = await objects.putObject(
+    ANCHOR,
+    { owner: "alice", policy, members: { k: "v" } },
+    null,
+  );
+  assert.equal(typeof created, "string");
+  return { s, objects, policy, anchorVersion: created as string };
+}
+
+// Cases for ADR 0027 sections 6 and 7.
+function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
+  t.describe(`VerbStore bound contract: ${name}`, () => {
+    t.it("anchors is the ObjectStore the store pair was built with", async () => {
+      const { verbs, objects } = await pair();
+      assert.ok((verbs as VerbStore).anchors, "VerbStore.anchors is required for strict binding");
+      assert.equal((verbs as VerbStore).anchors, objects);
+    });
+
+    t.it("putBound creates a verb when none is stored and the anchor version matches", async () => {
+      const { s, anchorVersion } = await boundPair(pair);
+      assert.ok(s.putBound);
+      const v1 = await s.putBound(rec({ pattern: BOUND_PATTERN }), null, {
+        path: ANCHOR,
+        version: anchorVersion,
+      });
+      assert.equal(typeof v1, "string");
+      const got = await s.get(BOUND_PATTERN, "noise");
+      assert.equal(got?.version, v1);
+      assertBytes(got?.code, rec().code);
+    });
+
+    t.it("putBound gives the anchor a new version and changes nothing else about it", async () => {
+      const { s, objects, policy, anchorVersion } = await boundPair(pair);
+      assert.ok(s.putBound);
+      await s.putBound(rec({ pattern: BOUND_PATTERN }), null, {
+        path: ANCHOR,
+        version: anchorVersion,
+      });
+      const after = await objects.getObject(ANCHOR);
+      assert.ok(after);
+      assert.notEqual(after.version, anchorVersion, "the anchor has a new version");
+      assert.equal(after.owner, "alice");
+      assert.deepEqual(after.policy, policy);
+      assert.deepEqual(after.members, { k: "v" });
+      if (objects.getAccess)
+        assert.equal((await objects.getAccess(ANCHOR))?.version, after.version);
+    });
+
+    t.it("putBound replaces a stored verb at its version and bumps the anchor again", async () => {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      assert.ok(s.putBound);
+      const v1 = (await s.putBound(rec({ pattern: BOUND_PATTERN }), null, {
+        path: ANCHOR,
+        version: anchorVersion,
+      })) as string;
+      const a2 = (await objects.getObject(ANCHOR))?.version as string;
+      const v2 = await s.putBound(rec({ pattern: BOUND_PATTERN, code: enc("two") }), v1, {
+        path: ANCHOR,
+        version: a2,
+      });
+      assert.equal(typeof v2, "string");
+      assert.notEqual(v2, v1);
+      assertBytes((await s.get(BOUND_PATTERN, "noise"))?.code, enc("two"));
+      assert.notEqual((await objects.getObject(ANCHOR))?.version, a2);
+    });
+
+    t.it("putBound with a stale verb version is false and writes and bumps nothing", async () => {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      assert.ok(s.put && s.putBound);
+      assert.equal(typeof (await s.put(rec({ pattern: BOUND_PATTERN }), null)), "string");
+      const before = await s.get(BOUND_PATTERN, "noise");
+      const got = await s.putBound(rec({ pattern: BOUND_PATTERN, code: enc("evil") }), "stale", {
+        path: ANCHOR,
+        version: anchorVersion,
+      });
+      assert.equal(got, false);
+      assert.equal((await s.get(BOUND_PATTERN, "noise"))?.version, before?.version);
+      assertBytes((await s.get(BOUND_PATTERN, "noise"))?.code, rec().code);
+      assert.equal(
+        (await objects.getObject(ANCHOR))?.version,
+        anchorVersion,
+        "the anchor is unchanged",
+      );
+    });
+
+    t.it("putBound with ifVersion null is false when a verb is already stored", async () => {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      assert.ok(s.put && s.putBound);
+      await s.put(rec({ pattern: BOUND_PATTERN }), null);
+      const got = await s.putBound(rec({ pattern: BOUND_PATTERN, code: enc("evil") }), null, {
+        path: ANCHOR,
+        version: anchorVersion,
+      });
+      assert.equal(got, false);
+      assertBytes((await s.get(BOUND_PATTERN, "noise"))?.code, rec().code);
+      assert.equal((await objects.getObject(ANCHOR))?.version, anchorVersion);
+    });
+
+    t.it("putBound with a stale anchor version is false and writes no verb", async () => {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      assert.ok(s.putBound);
+      const got = await s.putBound(rec({ pattern: BOUND_PATTERN }), null, {
+        path: ANCHOR,
+        version: "stale",
+      });
+      assert.equal(got, false);
+      assert.equal(await s.get(BOUND_PATTERN, "noise"), undefined, "no verb was written");
+      assert.equal((await objects.getObject(ANCHOR))?.version, anchorVersion);
+    });
+
+    // A deploy that decided against an object since deleted and re-created must not bind to the new object.
+    t.it("putBound against a replaced anchor is false and writes no verb", async () => {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      assert.ok(s.putBound && objects.deleteObject && objects.putObject);
+      assert.equal(await objects.deleteObject(ANCHOR, anchorVersion), true);
+      await objects.putObject(ANCHOR, { owner: "mallory", members: {} }, null);
+      const got = await s.putBound(rec({ pattern: BOUND_PATTERN }), null, {
+        path: ANCHOR,
+        version: anchorVersion,
+      });
+      assert.equal(got, false);
+      assert.equal(await s.get(BOUND_PATTERN, "noise"), undefined);
+    });
+
+    t.it("putBound with an absent anchor is false and writes no verb", async () => {
+      const { s } = await boundPair(pair);
+      assert.ok(s.putBound);
+      const got = await s.putBound(rec({ pattern: "nowhere/{id}" }), null, {
+        path: "/nowhere",
+        version: "any",
+      });
+      assert.equal(got, false);
+      assert.equal(await s.get("nowhere/{id}", "noise"), undefined);
+    });
+
+    t.it(
+      "the anchor version a putBound returned is spent: the old one is refused, the new one works",
+      async () => {
+        const { s, objects, anchorVersion } = await boundPair(pair);
+        assert.ok(s.putBound);
+        await s.putBound(rec({ pattern: BOUND_PATTERN, name: "one" }), null, {
+          path: ANCHOR,
+          version: anchorVersion,
+        });
+        const next = (await objects.getObject(ANCHOR))?.version as string;
+        assert.equal(
+          await s.putBound(rec({ pattern: BOUND_PATTERN, name: "two" }), null, {
+            path: ANCHOR,
+            version: anchorVersion,
+          }),
+          false,
+          "the version the first write read is stale",
+        );
+        assert.equal(
+          typeof (await s.putBound(rec({ pattern: BOUND_PATTERN, name: "two" }), null, {
+            path: ANCHOR,
+            version: next,
+          })),
+          "string",
+        );
+      },
+    );
+
+    t.it(
+      "two concurrent putBound calls on one verb and one anchor version: exactly one wins",
+      async () => {
+        const { s, anchorVersion } = await boundPair(pair);
+        assert.ok(s.putBound);
+        const anchor = { path: ANCHOR, version: anchorVersion };
+        const put = s.putBound.bind(s);
+        const results = await Promise.all([
+          (async () => put(rec({ pattern: BOUND_PATTERN, code: enc("one") }), null, anchor))(),
+          (async () => put(rec({ pattern: BOUND_PATTERN, code: enc("two") }), null, anchor))(),
+        ]);
+        const wins = results.filter((r) => typeof r === "string");
+        assert.equal(wins.length, 1, `one winner, got ${JSON.stringify(results)}`);
+        assert.equal(results.filter((r) => r === false).length, 1);
+        const stored = await s.get(BOUND_PATTERN, "noise");
+        assert.equal(stored?.version, wins[0]);
+      },
+    );
+
+    // Two different verbs share the anchor, so the anchor version is what serializes them.
+    t.it(
+      "two concurrent putBound calls on different verbs and one anchor version: exactly one wins",
+      async () => {
+        const { s, anchorVersion } = await boundPair(pair);
+        assert.ok(s.putBound);
+        const anchor = { path: ANCHOR, version: anchorVersion };
+        const put = s.putBound.bind(s);
+        const results = await Promise.all([
+          (async () => put(rec({ pattern: BOUND_PATTERN, name: "one" }), null, anchor))(),
+          (async () => put(rec({ pattern: BOUND_PATTERN, name: "two" }), null, anchor))(),
+        ]);
+        assert.equal(
+          results.filter((r) => typeof r === "string").length,
+          1,
+          JSON.stringify(results),
+        );
+        const stored = [await s.get(BOUND_PATTERN, "one"), await s.get(BOUND_PATTERN, "two")];
+        assert.equal(
+          stored.filter((r) => r !== undefined).length,
+          1,
+          "exactly one verb was written",
+        );
+      },
+    );
+
+    t.it(
+      "putBound accepts a trailing unaborted { signal } and answers as without one",
+      async () => {
+        const { s, anchorVersion } = await boundPair(pair);
+        assert.ok(s.putBound);
+        const o = { signal: new AbortController().signal };
+        assert.equal(
+          typeof (await s.putBound(
+            rec({ pattern: BOUND_PATTERN }),
+            null,
+            { path: ANCHOR, version: anchorVersion },
+            o,
+          )),
+          "string",
+        );
+      },
+    );
+
+    t.it("putBound keeps the stored header's owner and declarations", async () => {
+      const { s, anchorVersion } = await boundPair(pair);
+      assert.ok(s.putBound);
+      await s.putBound(
+        rec({ pattern: BOUND_PATTERN, owner: "bob", declarations: { kind: "function", n: 1 } }),
+        null,
+        { path: ANCHOR, version: anchorVersion },
+      );
+      const got = await s.get(BOUND_PATTERN, "noise");
+      assert.equal(got?.owner, "bob");
+      assert.deepEqual(got?.declarations, { kind: "function", n: 1 });
+    });
+  });
+
+  t.describe(`VerbStore anchored contract: ${name}`, () => {
+    // Each entry's anchor is its literal segments before the first {id} (ADR 0027 section 3).
+    const SEED: readonly (readonly [string, string])[] = [
+      ["a", "v"],
+      ["a", "w"],
+      ["a/{id}", "v"],
+      ["a/{id}/x", "v"],
+      ["a/{id}/b/{id}", "v"],
+      ["a/b", "v"],
+      ["a/b/{id}", "v"],
+      ["a/b/c", "v"],
+      ["ab", "v"],
+      ["ab/{id}", "v"],
+      ["a-x", "v"],
+      ["a_", "v"],
+      ["a%", "v"],
+      ["{id}", "v"],
+      ["{id}/x", "v"],
+      ["", "v"],
+      ["z/{id}", "v"],
+    ];
+    const want: Record<string, string[]> = {
+      a: ["a:v", "a:w", "a/{id}:v", "a/{id}/x:v", "a/{id}/b/{id}:v"],
+      "a/b": ["a/b:v", "a/b/{id}:v"],
+      "a/b/c": ["a/b/c:v"],
+      ab: ["ab:v", "ab/{id}:v"],
+      "a-x": ["a-x:v"],
+      a_: ["a_:v"],
+      "a%": ["a%:v"],
+      z: ["z/{id}:v"],
+    };
+
+    const wantA = want["a"] as string[];
+
+    async function seeded(): Promise<VerbStore> {
+      const { verbs } = await pair();
+      const s = verbs as VerbStore;
+      assert.equal(
+        typeof s.anchored,
+        "function",
+        "VerbStore.anchored is required for the coupled delete",
+      );
+      await seedAll(s, SEED);
+      return s;
+    }
+    async function walkAnchored(s: VerbStore, path: string, opts?: CallOpts) {
+      assert.ok(s.anchored);
+      const items: VerbHeader[] = [];
+      const sent = new Set<string>();
+      let cursor: string | undefined;
+      let pages = 0;
+      do {
+        const page = await s.anchored(path, cursor, opts);
+        if (page.next !== undefined) {
+          assert.ok(page.items.length > 0, "a page with next set is never empty");
+          assert.ok(!sent.has(page.next), "next is not a cursor already sent");
+          sent.add(page.next);
+        }
+        items.push(...page.items);
+        cursor = page.next;
+        assert.ok(++pages < 100, "paging ends");
+      } while (cursor !== undefined);
+      return items;
+    }
+
+    for (const [path, routes] of Object.entries(want)) {
+      t.it(
+        `anchored(${JSON.stringify(path)}) lists exactly the headers anchored there`,
+        async () => {
+          const s = await seeded();
+          const got = (await walkAnchored(s, path)).map(route).sort();
+          assert.deepEqual(got, [...routes].sort());
+        },
+      );
+    }
+
+    // The memory store indexes eight segments and keeps deeper patterns apart; a database store may split its keys
+    // by length too, so the boundary and a few depths past it are checked.
+    for (const depth of [7, 8, 9, 12]) {
+      t.it(
+        `anchored at depth ${depth} lists the anchor's own patterns and nothing near them`,
+        async () => {
+          const { verbs } = await pair();
+          const s = verbs as VerbStore;
+          assert.ok(s.anchored, "VerbStore.anchored is required for the coupled delete");
+          const segs = Array.from({ length: depth }, (_, i) => `s${i}`);
+          const at = segs.join("/");
+          const mine = [at, `${at}/{id}`, `${at}/{id}/x`, `${at}/{id}/b/{id}`];
+          // A parent, a sibling sharing the last segment's prefix, and a child that is its own anchor.
+          const near = [segs.slice(0, -1).join("/"), `${at}c`, `${at}/c`, `${at}/c/{id}`];
+          await seedAll(
+            s,
+            [...mine, ...near].map((p) => [p, "v"] as const),
+          );
+          const got = (await walkAnchored(s, at)).map(route).sort();
+          assert.deepEqual(got, mine.map((p) => `${p}:v`).sort());
+        },
+      );
+    }
+
+    // An object path may contain a segment spelled {id} (core/src/path.ts allows it); the patterns below are
+    // wildcards, so a literal {id} in the asked path matches none of them.
+    t.it(
+      "anchored answers an empty page when a segment of the path is a literal {id}",
+      async () => {
+        const { verbs } = await pair();
+        const s = verbs as VerbStore;
+        assert.ok(s.anchored, "VerbStore.anchored is required for the coupled delete");
+        await seedAll(s, [
+          ["a", "v"],
+          ["a/{id}", "v"],
+          ["a/{id}/{id}", "v"],
+          ["a/{id}/x", "v"],
+        ]);
+        for (const path of ["a/{id}", "a/{id}/{id}", "{id}", "{id}/a"]) {
+          assert.deepEqual(await s.anchored(path), { items: [] }, `anchored(${path})`);
+        }
+        assert.equal((await walkAnchored(s, "a")).length, 4, "the real anchor still lists its own");
+      },
+    );
+
+    t.it("anchored refuses a path with a leading slash", async () => {
+      const { verbs } = await pair();
+      const s = verbs as VerbStore;
+      assert.ok(s.anchored, "VerbStore.anchored is required for the coupled delete");
+      await seedAll(s, [["a", "v"]]);
+      const anchored = s.anchored.bind(s);
+      // a TypeError, as binding.ts throws for a leading slash, not any rejection
+      await assert.rejects(async () => anchored("/a"), TypeError);
+    });
+
+    t.it(
+      "anchored never lists a parent's exact verb, the root verb or an unanchored {id} verb",
+      async () => {
+        const s = await seeded();
+        for (const path of Object.keys(want)) {
+          const got = (await walkAnchored(s, path)).map(route);
+          for (const r of [":v", "{id}:v", "{id}/x:v"]) {
+            assert.equal(got.includes(r), false, `${r} is not anchored at ${path}`);
+          }
+        }
+      },
+    );
+
+    t.it(
+      "anchored answers a path nothing is anchored at with an empty page and no next",
+      async () => {
+        const s = await seeded();
+        assert.ok(s.anchored);
+        assert.deepEqual(await s.anchored("nothing/here"), { items: [] });
+      },
+    );
+
+    t.it("anchored answers headers: the code and the fields only get serves stay out", async () => {
+      const s = await seeded();
+      for (const h of await walkAnchored(s, "a")) {
+        for (const k of ["code", "lang", "artifactHashes"]) {
+          assert.equal(k in h, false, `anchored must not carry ${k}`);
+        }
+        assert.equal(h.owner, "alice");
+        assert.equal(typeof h.version, "string");
+        assert.deepEqual(h.declarations, { kind: "function" });
+      }
+    });
+
+    t.it(
+      "anchored pages like list: every header once, no empty page with next, a repeat-free cursor",
+      async () => {
+        const s = await seeded();
+        const got = (await walkAnchored(s, "a")).map(route);
+        assert.equal(new Set(got).size, got.length, "each header appears once across the pages");
+        assert.equal(got.length, wantA.length);
+      },
+    );
+
+    t.it(
+      "anchored follows a deletion between page reads without skipping or repeating",
+      async () => {
+        const s = await seeded();
+        assert.ok(s.anchored && s.delete);
+        const first = await s.anchored("a");
+        const seen = first.items.map(route);
+        if (first.next === undefined) return; // a store that answers one page has nothing to resume
+        const gone = first.items[0] as VerbHeader;
+        assert.equal(await s.delete(gone.pattern, gone.name, gone.version), true);
+        let cursor: string | undefined = first.next;
+        while (cursor !== undefined) {
+          const page = await s.anchored("a", cursor);
+          seen.push(...page.items.map(route));
+          cursor = page.next;
+        }
+        assert.equal(new Set(seen).size, seen.length, "no header repeats");
+        for (const r of wantA)
+          assert.ok(seen.includes(r) || r === route(gone), `${r} is not skipped`);
+      },
+    );
+
+    t.it(
+      "anchored accepts a trailing unaborted { signal } and answers as without one",
+      async () => {
+        const s = await seeded();
+        const o = { signal: new AbortController().signal };
+        assert.deepEqual(
+          (await walkAnchored(s, "a", o)).map(route).sort(),
+          (await walkAnchored(s, "a")).map(route).sort(),
+        );
       },
     );
   });

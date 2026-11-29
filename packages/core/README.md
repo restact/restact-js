@@ -20,7 +20,8 @@ version of the companion extension the document targets), `features` (`query-inp
 `atomic-conditional`,
 `typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable; the five `object-*`
 tokens by the tier in [Grant ceiling](#grant-ceiling); `composition` where it is granted; `code-management`,
-`verb-reference-deployment` and `source-languages` while the VerbStore is writable; `verb-http-handler` with the
+`verb-reference-deployment` and `source-languages` while the VerbStore is writable; `object-binding` under strict
+[object binding](#object-binding), and `ancestor-creation-guard` with it when a provider is configured; `verb-http-handler` with the
 `httpVerbs` option; `mcp-facet` with the `mcp` option; nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
@@ -471,10 +472,151 @@ A request body that nests JSON containers deeper than 64 (the top level is 1), o
 member name, is `400` before anything is stored. `identityFields` of a provider must be legal header field names
 (RFC 9110 tokens); `createCore` throws on any other entry.
 
+## Object binding
+
+A verb is bound to the object at its pattern. With a principal provider configured, `createCore` enforces that
+binding by default: a verb deploys only on an object that exists and that the deployer owns.
+
+```ts
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  ...memoryStore(),
+  principal, // a configured provider, so objectBinding defaults to "strict"
+  operator: (principal) => principal.sub === "ops@example.com", // may deploy at root scope
+});
+```
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke() { return 1; }' "$BASE/v1/modules?verb=demo:one&kind=function"   # 409 object-binding
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{}' "$BASE/v1/demo"
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke() { return 1; }' "$BASE/v1/modules?verb=demo:one&kind=function"   # 201
+```
+
+The rules are in [ADR 0027](../../docs/decisions/0027-object-binding.md), which is proposed and not yet accepted.
+
+### Options
+
+- `objectBinding` is `"implicit"` or `"strict"`; any other value throws a `TypeError`. Absent, it is `"strict"` when the
+  provider is configured and `"implicit"` otherwise. `strict` without authentication is accepted: every caller is the
+  anonymous principal, so the check reduces to "the anchor exists".
+- An explicit `"implicit"` with a configured provider logs one `console.warn` at construction. Under `implicit`, any
+  principal who may deploy can bind a verb above another principal's objects.
+- `operator` is a synchronous function of a principal. A non-function throws a `TypeError`. It is read only when the
+  provider is configured, and without it nobody may deploy at root scope.
+
+Under `strict`, discovery reports `service.objectBinding: "strict"` and the feature `object-binding`, plus
+`ancestor-creation-guard` when the provider is configured. Under `implicit` it reports neither.
+
+### Root scope and the operator
+
+A pattern is at root scope when it is `""` (`:ping`) or begins with `{id}` (`{id}:ping`, `{id}/x:ping`). Such a verb
+reaches every object. On a configured provider, in both modes, `POST /v1/modules` and `PUT …:verb/code` at root scope
+are `403` `forbidden` for anyone but an operator, whether or not a verb is defined there. The refusal reads nothing
+stored and comes after the anonymous `401`. Invocation, reads, `PUT …:verb/policy` and `DELETE …:verb/code` are not
+gated this way.
+
+An operator removes a root-scope verb with `DELETE …:verb/code` without owning it, which is how a verb left by a former
+operator is cleaned up.
+
+`operator` receives a frozen copy of the principal with its subject alone: `roles`, `groups`, `scopes` and `claims` are
+empty, so it cannot admit by role. It runs at most once per request, and a throw or any return other than `true` means
+no. It is never asked for the anonymous principal, and never for a principal that arrived with a reduced credential:
+the core marks a principal whose provider output carried no `act` claim as holding full authority, and only a marked
+principal reaches `operator`. A host provider that accepts a reduced credential must signal it with an `act` claim.
+
+### The anchor
+
+The anchor of a pattern is its deepest concrete ancestor: the literal segments before the first `{id}`.
+
+| Pattern           | Anchor      |
+| ----------------- | ----------- |
+| `a/b`             | `/a/b`      |
+| `counters/{id}`   | `/counters` |
+| `counters/{id}/x` | `/counters` |
+| `ws/1/{id}/{id}`  | `/ws/1`     |
+| `""`              | none        |
+| `{id}`, `{id}/x`  | none        |
+
+Under `strict`, a define, a replace or a `policy` write needs its anchor to exist, to be owned by the caller and to
+admit the caller's `write`. A pattern that begins with `{id}` is `409` `object-binding`, because it has no anchor. A
+`PUT /a/b/c:verb/code` writes the definition on the exact pattern `a/b/c`, so it is anchored at `/a/b/c` whatever
+definition it shadows. Resolution and invocation never read the anchor.
+
+Removal needs less: `DELETE …:verb/code` needs the verb's own owner check and the anchor's `write` rule, not ownership
+of the anchor, and a code delete at a `{id}`-first pattern skips the binding step and goes to the owner check.
+
+### Refusals
+
+| Case                                                  | Answer                                                     |
+| ----------------------------------------------------- | ---------------------------------------------------------- |
+| Root scope, caller is not an operator                 | `403` `forbidden`                                          |
+| `{id}`-first pattern (not a code delete)              | `409` `object-binding`                                     |
+| Anchor absent                                         | `409` `object-binding`, naming the anchor                  |
+| Anchor the caller may read but may not bind or remove | `403` `forbidden`, naming the anchor and the right needed  |
+| Anchor the caller may not read                        | the absent answer: `409` `object-binding`, identical       |
+| Create above another principal's objects              | `409` `ancestor-claim`                                     |
+| A read of the anchor, the cascade or the guard fails  | `503` `unavailable`, `504` past the deadline; never a pass |
+
+A caller who holds `delete` on an object but may not read it gets the absent body after the cascade's listing reads,
+so that answer takes a little longer than a plain absent one.
+
+The binding answer comes after every refusal that depends on nothing stored (a component that does not compile,
+source that does not parse, a body over the cap) and before every check on stored state. The call-graph check for
+`calls` runs after the authority decisions, so a redeploy by a caller without the verb's `write` is `403` in both modes.
+
+### The cascade
+
+Under `strict`, an object `DELETE` also removes every definition anchored at the object. The caller must own each of
+them and the object's `write` rule must admit the caller; otherwise the answer is `403` to a reader and `404` to a
+non-reader, and nothing is removed. Verbs go first, then the object, and a deploy that lands in between makes the
+cascade start again. Under `implicit` a `DELETE` removes data only.
+
+### The ancestor-creation guard
+
+Under `strict` with a configured provider, creating an object is `409` `ancestor-claim` when an object strictly below
+the path has another owner (an `owner` of `null` counts as another), or when more than 1000 objects lie below. The
+detail is one fixed sentence that names no object or owner. The guard covers the data-plane `PUT` and the creates a
+verb makes through the [object import](#the-object-import): an unbuffered `setAt` to another path gets the refusal as
+that write's error, and a held write gets it at commit, where the frame answers `409`. There is no operator
+exemption. The core's own `/@shared` records are outside it.
+
+### Store members
+
+Under `strict` a writable store pair needs four optional members, and `createCore` throws a `TypeError` that names the
+missing one and the opt-out `objectBinding: "implicit"`:
+
+| Member                                    | On            | Used for                                                                    |
+| ----------------------------------------- | ------------- | --------------------------------------------------------------------------- |
+| `putBound(rec, ifVersion, anchor, opts?)` | `VerbStore`   | one atomic write of a verb and the anchor's new version; `false` on a loss  |
+| `anchors`                                 | `VerbStore`   | the `ObjectStore` `putBound` versions; it must be the `objects` store given |
+| `anchored(path, cursor?, opts?)`          | `VerbStore`   | the headers anchored at a path, in pages, for the cascade                   |
+| `foreignBelow(path, owner, limit, opts?)` | `ObjectStore` | `"none"`, `"found"` or `"bound"`, reading at most `limit + 1` records       |
+
+`memoryStore()` and `@restact/store-sql` implement them; `@restact/core/contract` tests them. On `memoryStore` the
+guard scans every object key, so a create under `strict` with authentication costs the number of objects held
+([#304](https://github.com/stackumi/restact-js/issues/304) tracks a prefix index). The store-sql costs are in its
+[README](../store-sql/README.md#object-binding).
+
+A deploy bumps its anchor's version, so a data-plane write that races it can lose its compare-and-set and retry, and a
+busy anchor can make a deploy `409` `conflict` after three attempts. Entity tags do not change.
+
+### Switching a store to strict
+
+Switching a store that already holds verbs from `implicit` to `strict` checks nothing in it. A verb on an absent anchor
+waits for its anchor to be created. A verb on an object that another principal owns keeps running there, and the
+object's owner can remove neither the verb (that needs the verb owner's authority) nor the object (the cascade refuses)
+until the store is cleaned under `implicit`. An audit helper is tracked in
+[#305](https://github.com/stackumi/restact-js/issues/305), and the spec question is
+[stackumi/restact#207](https://github.com/stackumi/restact/issues/207).
+
 ## Verbs: deploy and properties
 
 `POST <base>/v1/modules?verb=<route>&kind=action|function` deploys JavaScript source (`Content-Type: text/javascript`)
-at a route such as `animals/dogs/fido:noise` or `pets/{id}:feed`; `201` creates, `200` replaces. The deployer owns a
+at a route such as `animals/dogs/fido:noise` or `pets/{id}:feed`; `201` creates, `200` replaces. Under strict
+[object binding](#object-binding) the object the route binds to (`/animals/dogs/fido`, `/pets`) has to exist first. The deployer owns a
 new verb, which is born with `read: public`, `execute: public`, `write: owner`. A replacement is authorized against the
 existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`, and
 `exec` from anyone else is `400`.
@@ -965,8 +1107,8 @@ found as verb resolution finds a verb. A name with no declaration keeps the obje
   It does not advertise `property-defaults`; a `default` is served all the same.
 - The core has no `props` verb property: `GET <path>:verb/props` is `404`, and declarations come from this option
   only. Declaring them from a verb's author is the post-release work in
-  [#186](https://github.com/stackumi/restact-js/issues/186), which waits on
-  [#185](https://github.com/stackumi/restact-js/issues/185).
+  [#186](https://github.com/stackumi/restact-js/issues/186), after the release. [#185](https://github.com/stackumi/restact-js/issues/185),
+  which it waited on, is settled by [ADR 0027](../../docs/decisions/0027-object-binding.md).
 
 The rules are in [ADR 0018](../../docs/decisions/0018-data-properties.md).
 

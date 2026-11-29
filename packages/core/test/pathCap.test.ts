@@ -214,7 +214,8 @@ describe("a 3-byte character", () => {
 
 describe("object and verb at one path", () => {
   it("a path of 1024 bytes is both a verb pattern and an object, though the object key is 1025 bytes", async () => {
-    const r = rig();
+    // The object is created after the verb, so the deploy must not make its anchor (ADR 0027 implicit binding).
+    const r = rig({ objectBinding: "implicit", noAnchors: true });
     await put(r, `${pat(1024)}:v`);
     assert.equal((await r.call("POST", `/${pat(1024)}:v`, { as: "alice", body: "x" })).status, 200);
     assert.equal(

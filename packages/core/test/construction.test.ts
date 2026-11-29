@@ -85,11 +85,13 @@ describe("createCore construction", () => {
     }
     const build = (objects: object, verbs: object) => () => {
       const m = memoryStore();
+      // the copied object store is the one the core gets, so the verb store's anchors names it (ADR 0027 section 6)
+      const copy = { ...m.objects, ...objects };
       createCore({
         basePath: BASE,
         runner: preemptingRunner(),
-        objects: { ...m.objects, ...objects } as never,
-        verbs: { ...m.verbs, ...verbs } as never,
+        objects: copy as never,
+        verbs: { ...m.verbs, ...verbs, anchors: copy } as never,
         principal: fakeProvider(),
         etagKey: "k".repeat(32),
       });
@@ -131,11 +133,12 @@ describe("createCore construction", () => {
     it("a read-only object store with no etagKey gets no warning", () => {
       const w = warnings(() => {
         const m = memoryStore();
+        const readOnly = { ...m.objects, putObject: undefined, deleteObject: undefined };
         createCore({
           basePath: BASE,
           runner: preemptingRunner(),
-          objects: { ...m.objects, putObject: undefined, deleteObject: undefined } as never,
-          verbs: m.verbs,
+          objects: readOnly as never,
+          verbs: { ...m.verbs, anchors: readOnly } as never,
           artifacts: m.artifacts,
           principal: fakeProvider(),
         });

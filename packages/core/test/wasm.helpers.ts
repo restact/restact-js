@@ -229,17 +229,30 @@ export function spyPuts(readOnly = false) {
     lose: false,
     throws: false,
     wrap: (inner: VerbStore): VerbStore => {
-      const { put: real, ...rest } = inner;
+      const { put: real, putBound: realBound, ...rest } = inner;
       if (readOnly) return rest;
+      // Strict create and replace writes go through putBound (ADR 0027), so the same fault and the same count apply there.
+      const write = async (go: () => Promise<string | false>, ifVersion: string | null) => {
+        s.puts.push({ ifVersion });
+        if (s.throws) throw new Error("store down");
+        const r = s.lose ? false : await go();
+        s.results.push(r);
+        return r;
+      };
       return {
         ...rest,
-        put: async (rec, ifVersion) => {
-          s.puts.push({ ifVersion });
-          if (s.throws) throw new Error("store down");
-          const r = s.lose ? false : await (real as NonNullable<VerbStore["put"]>)(rec, ifVersion);
-          s.results.push(r);
-          return r;
-        },
+        put: (rec, ifVersion) =>
+          write(
+            async () =>
+              (await (real as NonNullable<VerbStore["put"]>)(rec, ifVersion)) as string | false,
+            ifVersion,
+          ),
+        ...(realBound
+          ? {
+              putBound: (rec, ifVersion, anchor, o) =>
+                write(async () => realBound.call(inner, rec, ifVersion, anchor, o), ifVersion),
+            }
+          : {}),
       };
     },
   };

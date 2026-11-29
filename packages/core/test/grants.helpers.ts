@@ -10,7 +10,7 @@ import {
   type VerbStore,
 } from "../src/index.ts";
 import type { Flags } from "./compose.helpers.ts";
-import { type Rig, rig } from "./dataPlane.helpers.ts";
+import { anchoring, type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy, discovery } from "./deploy.helpers.ts";
 import {
   ANON,
@@ -24,6 +24,7 @@ import {
   type StubOutcome,
   spyStore,
   stubRunner,
+  tiedTo,
 } from "./helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
 import { type FakeWasm, fakeWasm } from "./wasm.helpers.ts";
@@ -76,6 +77,12 @@ export const asyncVerbs = (v: VerbStore): VerbStore => {
   };
   const put = v.put?.bind(v);
   if (put) out.put = (...a) => Promise.resolve(put(...a));
+  // the strict-binding members (ADR 0027); `anchors` is re-tied to the core's object store by tiedTo
+  const bound = v.putBound?.bind(v);
+  if (bound) out.putBound = (...a) => Promise.resolve(bound(...a));
+  const anch = v.anchored?.bind(v);
+  if (anch) out.anchored = (...a) => Promise.resolve(anch(...a));
+  if (v.anchors !== undefined) (out as { anchors?: unknown }).anchors = v.anchors;
   const del = v.delete?.bind(v);
   if (del) out.delete = (...a) => Promise.resolve(del(...a));
   return out;
@@ -247,8 +254,9 @@ export function grantRig(o: Over = {}) {
   const m = o.over
     ? { objects: o.over.inner, verbs: o.over.innerVerbs, artifacts: o.over.innerArtifacts }
     : memoryStore();
-  const spy = spyStore(o.objects ? o.objects(m.objects) : m.objects);
-  const verbs = spyStore(o.verbs ? o.verbs(m.verbs) : m.verbs);
+  const objectsInner = o.objects ? o.objects(m.objects) : m.objects;
+  const spy = spyStore(objectsInner);
+  const verbs = tiedTo(spyStore(o.verbs ? o.verbs(m.verbs) : m.verbs), spy);
   const artifacts = spyStore(m.artifacts);
   const provider = fakeProvider((req) => {
     const who = req.headers.get("x-as");
@@ -273,6 +281,7 @@ export function grantRig(o: Over = {}) {
       ? {}
       : { dataProperties: o.dataProperties }) as Partial<CoreOptions>),
   });
+  const anchorFirst = anchoring(objectsInner, m.objects);
   async function call(
     method: string,
     path: string,
@@ -281,6 +290,7 @@ export function grantRig(o: Over = {}) {
     const target = `${BASE}/v1${path}`;
     const headers: Record<string, string> = { ...init.headers };
     if (init.as !== undefined && init.as !== null) headers["x-as"] = init.as;
+    await anchorFirst(method, path, init.as ?? null);
     const body =
       init.body === undefined
         ? undefined

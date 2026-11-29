@@ -177,9 +177,10 @@ describe("the writes around a shared build", () => {
 
   it("the deploy's own artifact put is skipped once the deadline has passed, and the answer is 504", async (t) => {
     const k = wasmCore(t);
-    const h = k.slow.hold("verbs.put");
+    // a strict create is written through putBound (ADR 0027), so that is the write held here
+    const h = k.slow.hold("verbs.putBound");
     const p = deployWasm(k.r, "k:v", { as: "alice" });
-    await k.slow.reached("verbs.put");
+    await k.slow.reached("verbs.putBound");
     await k.c.skew(MS);
     await h.release();
     await timeout(p);

@@ -15,4 +15,15 @@ objectStoreContract(
   "d1Store, default page size",
   async () => (await make()).objects,
 );
-verbStoreContract({ describe, it }, "d1Store, default page size", async () => (await make()).verbs);
+verbStoreContract(
+  { describe, it },
+  "d1Store, default page size",
+  async () => (await make()).verbs,
+  async () => make(),
+);
+objectStoreContract(
+  { describe, it },
+  "d1Store, default page size, guard",
+  async () => (await make()).objects,
+  { guard: true },
+);

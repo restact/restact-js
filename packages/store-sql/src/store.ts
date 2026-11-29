@@ -16,6 +16,9 @@ export type Driver = {
   readonly sync?: true; // every call returns a value, never a promise
   all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>;
   run(sql: string, params: readonly unknown[]): MaybePromise<number>; // rows changed
+  // Runs the statements in order as one transaction, atomic and isolated, and returns the rows each changed. A driver
+  // that cannot promise that must not provide batch; without it a store on a two-statement dialect has no putBound.
+  batch?(stmts: readonly { sql: string; params: readonly unknown[] }[]): MaybePromise<number[]>;
   lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
   // `get` reads this many chunk rows per query (through miniflare, 32 MiB in one query fails)
   chunksPerRead?: number;
@@ -295,6 +298,27 @@ export function sqlStore(
         o?.signal,
       );
     },
+    // Strictly below the path: the primary-key range from path/ to path0, so _ and % are literal and a sibling such
+    // as /ab for /a is outside. The owner is compared here, over at most limit + 1 rows.
+    foreignBelow: (path, who, limit, o) => {
+      objPath(path);
+      key(who, "owner");
+      if (!Number.isSafeInteger(limit) || limit < 0) {
+        throw new TypeError("@restact/store-sql: limit must be a non-negative safe integer");
+      }
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT owner FROM ${objs} WHERE ns = ? AND path >= ? AND path < ? ORDER BY path LIMIT ?`,
+              [ns, `${path}/`, `${path}0`, limit + 1],
+            ),
+            (rows) =>
+              rows.some((r) => r.owner !== who) ? "found" : rows.length > limit ? "bound" : "none",
+          ),
+        o?.signal,
+      );
+    },
   };
 
   const header = (r: Row): VerbHeader => ({
@@ -304,24 +328,155 @@ export function sqlStore(
     ...access(r),
   });
 
+  const verbBody = (rec: Omit<VerbRecord, "version">) => {
+    const { pattern, name, declarations, owner: who, policy, lang, code, ...extra } = rec;
+    const version = crypto.randomUUID();
+    return {
+      pattern,
+      name,
+      version,
+      t: now(),
+      body: [
+        who,
+        optJson(policy),
+        JSON.stringify(declarations),
+        lang,
+        new Uint8Array(code),
+        JSON.stringify(extra),
+        version,
+      ],
+    };
+  };
+  const VERB_COLS =
+    "ns, name, pattern, owner, policy, declarations, lang, code, extra, version, created_at, updated_at";
+  const VERB_SET =
+    "owner = ?, policy = ?, declarations = ?, lang = ?, code = ?, extra = ?, version = ?, updated_at = ?";
+  const marks = (n: number) => Array.from({ length: n }, () => "?").join(", ");
+
+  // The tied write of ADR 0027 section 6: the anchor's new version and the verb row change together or not at all.
+  const putBound: VerbStore["putBound"] | undefined =
+    dialect.boundWrite === "with" || driver.batch
+      ? (rec, ifVersion, anchor, o) => {
+          key(rec.pattern, "pattern");
+          key(rec.name, "name");
+          if (rec.owner !== null) key(rec.owner, "owner");
+          objPath(anchor.path);
+          const { pattern, name, body, version, t } = verbBody(rec);
+          const anchorVersion = crypto.randomUUID();
+          const at = [ns, anchor.path];
+          const there = [ns, name, pattern];
+          const insert = `INSERT INTO ${verbs} (${VERB_COLS}) SELECT ${marks(12)}`;
+          const update = `UPDATE ${verbs} SET ${VERB_SET} WHERE ns = ? AND name = ? AND pattern = ? AND version = ?`;
+          const row = [ns, name, pattern, ...body, t, t];
+          const seen = `SELECT 1 FROM ${verbs} WHERE ns = ? AND name = ? AND pattern = ?`;
+          const bump = `UPDATE ${objs} SET version = ?, updated_at = ? WHERE ns = ? AND path = ? AND version = ?`;
+          return ready(() => {
+            if (dialect.boundWrite === "with") {
+              // One statement. a locks the anchor row at the decided version, so putBound calls on one anchor
+              // queue. w is the verb write, made only where a returned a row and the verb precondition holds. The
+              // final UPDATE bumps the anchor only where w wrote, and its row count is the result: a verb write
+              // that lost to a concurrent put or delete leaves the anchor's version unchanged.
+              const lock = `WITH a AS (SELECT 1 FROM ${objs} WHERE ns = ? AND path = ? AND version = ? FOR UPDATE), `;
+              const have = "EXISTS (SELECT 1 FROM a)";
+              const tail = ` UPDATE ${objs} SET version = ?, updated_at = ? WHERE ns = ? AND path = ? AND version = ? AND EXISTS (SELECT 1 FROM w)`;
+              const bumpArgs = [anchorVersion, t, ...at, anchor.version];
+              const head = [...at, anchor.version];
+              return then(
+                ifVersion === null
+                  ? wrote(
+                      `${lock}w AS (${insert} WHERE ${have} ON CONFLICT DO NOTHING RETURNING 1)${tail}`,
+                      [...head, ...row, ...bumpArgs],
+                    )
+                  : wrote(`${lock}w AS (${update} AND ${have} RETURNING 1)${tail}`, [
+                      ...head,
+                      ...body,
+                      t,
+                      ...there,
+                      ifVersion,
+                      ...bumpArgs,
+                    ]),
+                (won) => (won ? version : false),
+              );
+            }
+            // Two statements in one transaction: the verb write only where the anchor still has the decided version,
+            // then the anchor's new version only where the verb row now has the new verb version.
+            const anchorOk = `EXISTS (SELECT 1 FROM ${objs} WHERE ns = ? AND path = ? AND version = ?)`;
+            const write =
+              ifVersion === null
+                ? {
+                    sql: `${insert} WHERE ${anchorOk} ON CONFLICT DO NOTHING`,
+                    params: [...row, ...at, anchor.version],
+                  }
+                : {
+                    sql: `${update} AND ${anchorOk}`,
+                    params: [...body, t, ...there, ifVersion, ...at, anchor.version],
+                  };
+            const tie = {
+              sql: `${bump} AND EXISTS (${seen} AND version = ?)`,
+              params: [anchorVersion, t, ...at, anchor.version, ...there, version],
+            };
+            return then(
+              (driver.batch as NonNullable<Driver["batch"]>)(
+                [write, tie].map((s) => ({ sql: fix(s.sql), params: s.params })),
+              ),
+              (n) => (n.length === 2 && Number(n[0]) === 1 && Number(n[1]) === 1 ? version : false),
+            );
+          }, o?.signal);
+        }
+      : undefined;
+
+  // A list cursor is the last (name, pattern) returned, as JSON.
+  const cursorPos = (cursor: string | undefined): unknown[] => {
+    if (cursor === undefined) return [];
+    let pos: unknown;
+    try {
+      pos = JSON.parse(cursor);
+    } catch {
+      pos = [];
+    }
+    if (!Array.isArray(pos) || pos.length !== 2 || pos.some((p) => typeof p !== "string")) {
+      throw new TypeError("@restact/store-sql: malformed cursor");
+    }
+    for (const p of pos) key(p as string, "cursor");
+    return pos;
+  };
+
   const verbStore: VerbStore = {
     ...syncFlag,
     atomicConditional: true,
+    anchors: objects,
+    ...(putBound ? { putBound } : {}),
+    // The patterns P and P/{id}...: a range scan of verbs_pattern, never a LIKE, so _ and % in a path stay literal.
+    anchored: (path, cursor, o) => {
+      key(path, "path");
+      if (path.startsWith("/")) {
+        throw new TypeError('@restact/store-sql: anchored path must not start with "/"');
+      }
+      const pos = cursorPos(cursor);
+      // The stored patterns treat {id} as a wildcard, so a path that spells it literally is anchored by none of them.
+      if (path.split("/").includes("{id}")) {
+        return ready(() => page([], header, () => ""), o?.signal);
+      }
+      const idp = path === "" ? "{id}" : `${path}/{id}`;
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT pattern, name, declarations, owner, policy, version FROM ${verbs} WHERE ns = ? ` +
+                "AND (pattern = ? OR pattern = ? OR (pattern >= ? AND pattern < ?)) " +
+                (cursor === undefined ? "" : "AND (name, pattern) > (?, ?) ") +
+                "ORDER BY name, pattern LIMIT ?",
+              [ns, path, idp, `${idp}/`, `${idp}0`, ...pos, pageSize + 1],
+            ),
+            (rows) => page(rows, header, (r) => JSON.stringify([r.name, r.pattern])),
+          ),
+        o?.signal,
+      );
+    },
     // The cursor is the last (name, pattern) returned, as JSON.
     list: (verb, cursor, o) => {
       if (verb !== undefined) key(verb, "name");
-      let pos: unknown[] = [];
-      if (cursor !== undefined) {
-        try {
-          pos = JSON.parse(cursor);
-        } catch {
-          pos = [];
-        }
-        if (!Array.isArray(pos) || pos.length !== 2 || pos.some((p) => typeof p !== "string")) {
-          throw new TypeError("@restact/store-sql: malformed cursor");
-        }
-        for (const p of pos) key(p as string, "cursor");
-      }
+      const pos = cursorPos(cursor);
       return ready(
         () =>
           then(
@@ -430,18 +585,7 @@ export function sqlStore(
       key(rec.pattern, "pattern");
       key(rec.name, "name");
       if (rec.owner !== null) key(rec.owner, "owner");
-      const { pattern, name, declarations, owner: who, policy, lang, code, ...extra } = rec;
-      const version = crypto.randomUUID();
-      const t = now();
-      const body = [
-        who,
-        optJson(policy),
-        JSON.stringify(declarations),
-        lang,
-        new Uint8Array(code),
-        JSON.stringify(extra),
-        version,
-      ];
+      const { pattern, name, body, version, t } = verbBody(rec);
       return ready(
         () =>
           then(

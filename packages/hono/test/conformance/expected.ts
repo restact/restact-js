@@ -1,4 +1,4 @@
-// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261122 against the nightly-20261123 runner (ADR 0008,
+// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261125 (ADR 0008,
 // "Expected reds"), and the features the core advertises, which the binary must find or fail. A bump of
 // RESTACT_CONFORMANCE_TAG in ci.yml re-checks both.
 export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
@@ -11,12 +11,14 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 91;
+export const EXPECTED_PASSES = 95;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR.
-export const EXPECTED_SKIPS = 68;
+export const EXPECTED_SKIPS = 66;
 
+// The harness runs implicit binding (harness.ts), under which discovery does not advertise object-binding or
+// ancestor-creation-guard; a strict run (#312) adds them back.
 export const REQUIRED_FEATURES: string[] = [
   "atomic-conditional",
   "code-management",
@@ -46,7 +48,7 @@ export const HTTPV_ONLY: string[] = ["OPT/HTTPV-"];
 
 export const HTTPV_EXPECTED: Expected[] = [];
 
-// PASS lines of the second pass: every `OPT/HTTPV-` check but OPT/HTTPV-ABSENT.
+// PASS lines of the second pass: the `OPT/HTTPV-` checks that do not deploy a verb (all of them, under implicit binding).
 export const HTTPV_PASSES = 21;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`.

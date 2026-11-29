@@ -10,4 +10,15 @@ objectStoreContract(
   "d1Store, pageSize 1",
   async () => (await make(opts)).objects,
 );
-verbStoreContract({ describe, it }, "d1Store, pageSize 1", async () => (await make(opts)).verbs);
+verbStoreContract(
+  { describe, it },
+  "d1Store, pageSize 1",
+  async () => (await make(opts)).verbs,
+  async () => make(opts),
+);
+objectStoreContract(
+  { describe, it },
+  "d1Store, pageSize 1, guard",
+  async () => (await make(opts)).objects,
+  { guard: true },
+);

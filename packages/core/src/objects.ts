@@ -1,6 +1,8 @@
+import { anchoredForm, type BindingConfig } from "./binding.ts";
 import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
 import { type etagMaker, parseObject } from "./json.ts";
-import { admits, parseStored, parseWritten, type Rules } from "./policy.ts";
+import { checkedHeaders } from "./path.ts";
+import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Props } from "./props.ts";
 import type {
@@ -12,6 +14,7 @@ import type {
   Principal,
   PrincipalProvider,
   Stored,
+  VerbHeader,
 } from "./types.ts";
 
 export type ObjectsCtx = {
@@ -24,6 +27,7 @@ export type ObjectsCtx = {
   writable: boolean;
   vary: string;
   etag: ReturnType<typeof etagMaker>;
+  binding: BindingConfig;
   // The request's deadline (#240); every store call goes through its gate.
   dl: Deadline;
 };
@@ -141,6 +145,75 @@ export const readAccess = (ctx: ObjectsCtx, path: string) =>
   guard(() =>
     ctx.dl.gate((o) => (ctx.store.getAccess ?? ctx.store.getObject).call(ctx.store, path, o)),
   );
+
+// The ancestor-creation guard (ADR 0027 section 8): one fixed detail, so the answer names no object and no owner.
+export const CLAIM_DETAIL = "this path cannot be created here; resubmitting will not succeed";
+const FOREIGN_LIMIT = 1000;
+
+// Right before a create, after every other refusal. "claimed" for a foreign object below and for a tree past the
+// bound; "lost" for a failed or malformed read, which is never a pass.
+export function foreignCheck(
+  ctx: ObjectsCtx,
+  p: Principal,
+  path: string,
+): MaybePromise<"clear" | "claimed" | "lost"> {
+  if (!ctx.binding.guard) return "clear";
+  // An anonymous caller owns nothing; creates by one are refused before this point.
+  if (p.sub === null) return "claimed";
+  const sub = p.sub;
+  const below = ctx.store.foreignBelow;
+  if (typeof below !== "function") return "lost";
+  return after(
+    guard(() => ctx.dl.gate((o) => below.call(ctx.store, path, sub, FOREIGN_LIMIT, o))),
+    (v) => {
+      if (v === "none") return "clear";
+      return v === "found" || v === "bound" ? "claimed" : "lost";
+    },
+  );
+}
+
+const claimed = () => problem(409, "ancestor-claim", {}, { detail: CLAIM_DETAIL });
+
+// Every verb anchored at `path`, all pages, each checked like a candidates answer. undefined: a read failed or an
+// entry is malformed (503). A store that pages without end is cut off rather than followed.
+const MAX_ANCHORED_PAGES = 10_000;
+async function anchoredVerbs(ctx: ObjectsCtx, path: string): Promise<VerbHeader[] | undefined> {
+  const { verbs } = ctx.binding;
+  const out: VerbHeader[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let n = 0; n < MAX_ANCHORED_PAGES; n++) {
+    const at = cursor;
+    const page = await guard(() =>
+      ctx.dl.gate((o) =>
+        (verbs.anchored as NonNullable<typeof verbs.anchored>)(anchoredForm(path), at, o),
+      ),
+    );
+    if (page === FAIL) return undefined;
+    try {
+      const items = (page as { items?: unknown } | null)?.items;
+      const next = (page as { next?: unknown }).next;
+      const heads = checkedHeaders(items);
+      // A stored owner that is neither a string nor null, or a policy that does not parse, is malformed.
+      for (const h of heads) {
+        if (
+          (h.owner !== null && typeof h.owner !== "string") ||
+          typeof h.version !== "string" ||
+          !parseVerbStored(h.policy)
+        )
+          return undefined;
+      }
+      out.push(...heads);
+      if (next === undefined) return out;
+      if (typeof next !== "string" || seen.has(next)) return undefined;
+      seen.add(next);
+      cursor = next;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
 
 export const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
 
@@ -554,6 +627,11 @@ async function put(
     headers.etag = t;
     shown = rep.members;
   }
+  if (!acc) {
+    const c = await foreignCheck(ctx, p, path);
+    if (c === "lost") return unavailable(ctx.dl);
+    if (c === "claimed") return claimed();
+  }
   let v: string | false;
   try {
     v =
@@ -582,6 +660,22 @@ async function del(
   if (!acc) return notFound(ctx);
   if (!admits(rules.delete, p, acc.owner))
     return canRead ? problem(403, "forbidden") : notFound(ctx);
+  // Under strict binding the verbs anchored here go with the object (ADR 0027 section 7), so none is left for a
+  // later creator of the path to inherit. The caller must own each, as `DELETE …:verb/code` requires.
+  let listed: VerbHeader[] = [];
+  if (ctx.binding.mode === "strict") {
+    const heads = await anchoredVerbs(ctx, path);
+    if (!heads) return unavailable(ctx.dl);
+    // Removing a verb on an existing object needs write authority on it, besides owning the verb.
+    if (
+      heads.length > 0 &&
+      (!ctx.binding.verbs.delete ||
+        !admits(rules.write, p, acc.owner) ||
+        heads.some((h) => h.owner !== p.sub))
+    )
+      return canRead ? problem(403, "forbidden") : notFound(ctx);
+    listed = heads;
+  }
   let tag: string | null = null;
   if (hasPrecondition(req)) {
     const t = canRead ? await currentTag(ctx, path, acc, p) : "";
@@ -590,6 +684,18 @@ async function del(
     tag = t;
   }
   if (preconditionFails(req, tag, !canRead)) return problem(412, "precondition-failed");
+  // Verbs first: a failure part-way leaves the object with fewer verbs, never a verb on an absent object.
+  const { verbs } = ctx.binding;
+  for (const h of listed) {
+    const gone = await guard(
+      () =>
+        ctx.dl.gate((o) =>
+          (verbs.delete as NonNullable<typeof verbs.delete>)(h.pattern, h.name, h.version, o),
+        ) ?? false,
+    );
+    if (gone === FAIL) return unavailable(ctx.dl);
+    if (gone !== true) return null;
+  }
   let done: boolean;
   try {
     done = (await ctx.dl.gate((o) => ctx.store.deleteObject?.(path, acc.version, o))) ?? false;

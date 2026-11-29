@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { calls } from "./compose.helpers.ts";
+import { aliceOperator } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
@@ -145,7 +146,7 @@ describe("an HTTP verb's bound writes (#130)", () => {
   });
 
   it("an unbound HTTP verb has no object of its own: set is unsupported-feature, a held write to a path is not", async () => {
-    const r = await rigged();
+    const r = await rigged({ operator: aliceOperator });
     r.use(async (o) => [
       code(await refusal(() => o.set?.("n", json("2")))),
       code(await refusal(() => o.setAt?.("/", "n", json("2")))),
@@ -495,7 +496,7 @@ describe("what an HTTP verb's frame cannot hold (#130)", () => {
     ];
     for (const [name, call, route] of letOut) {
       it(name + " is 501 unsupported-feature, and nothing is written", async () => {
-        const r = await rigged();
+        const r = await rigged({ operator: aliceOperator });
         if (route === ":h") {
           const d = await deploy(r, ":h", { as: "alice", query: "http=true" });
           assert.equal(d.status, 201, await d.clone().text());

@@ -1,3 +1,4 @@
+import { type BindingConfig, markFullAuthority } from "./binding.ts";
 import {
   checkRequestTimeout,
   type Deadline,
@@ -114,24 +115,84 @@ function validPrincipal(p: unknown): Principal | undefined {
   if (!r || !g || !sc) return undefined;
   if (!(claims instanceof Map)) return undefined;
   const copy = new Map<string, string>();
+  let acting = false;
   for (const [k, v] of claims) {
     if (typeof k !== "string") return undefined;
-    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy.
-    if (k === "act") continue;
+    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy. It means a
+    // delegated request, which is never marked full-authority and so never an operator.
+    if (k === "act") {
+      acting = true;
+      continue;
+    }
     if (typeof v !== "string") return undefined;
     copy.set(k, v);
   }
-  return Object.freeze({
+  const out: Principal = Object.freeze({
     sub,
     roles: Object.freeze(r),
     groups: Object.freeze(g),
     scopes: Object.freeze(sc),
     claims: copy,
   });
+  if (!acting) markFullAuthority(out);
+  return out;
 }
 
 const hasWrites = (s: object, ...methods: string[]) =>
   methods.some((m) => typeof (s as Record<string, unknown>)[m] === "function");
+
+// ADR 0027 section 1: the mode, the operator predicate and whether the ancestor guard applies.
+function resolveBinding<H>(opts: CoreOptions<H>, provider: PrincipalProvider<H>): BindingConfig {
+  const { objectBinding, operator } = opts;
+  if (objectBinding !== undefined && objectBinding !== "implicit" && objectBinding !== "strict") {
+    throw new TypeError('createCore: objectBinding must be "implicit" or "strict"');
+  }
+  if (operator !== undefined && typeof operator !== "function") {
+    throw new TypeError("createCore: operator must be a function when present");
+  }
+  const mode = objectBinding ?? (provider.configured ? "strict" : "implicit");
+  if (mode === "implicit" && provider.configured && objectBinding === "implicit") {
+    console.warn(
+      'restact: objectBinding "implicit" with authentication lets any principal who may deploy bind a verb above ' +
+        'another principal\'s objects; remove the option, or set "strict", to bind a verb to an object its deployer owns',
+    );
+  }
+  return {
+    mode,
+    operator,
+    guard: mode === "strict" && provider.configured,
+    verbs: opts.verbs,
+  };
+}
+
+// Strict binding needs the store pair to tie a write to the anchor it decided on, to list a cascade and to look
+// below a path; each missing member is named with the opt-out. Only a writable store needs its members.
+function checkStrictPair<H>(
+  opts: CoreOptions<H>,
+  objectsWritable: boolean,
+  verbsWritable: boolean,
+  guard: boolean,
+): void {
+  const need = (member: string, store: string) => {
+    throw new TypeError(
+      `createCore: objectBinding "strict" needs ${member} on the ${store} store; implement it or set objectBinding: "implicit"`,
+    );
+  };
+  const { verbs, objects } = opts;
+  if (verbsWritable) {
+    if (typeof verbs.putBound !== "function") need("putBound", "verbs");
+    if (verbs.anchors === undefined || verbs.anchors !== objects) {
+      throw new TypeError(
+        'createCore: objectBinding "strict" needs the verbs store\'s anchors to be the objects store the core is given; ' +
+          'build the pair together or set objectBinding: "implicit"',
+      );
+    }
+  }
+  if (objectsWritable) {
+    if (typeof verbs.anchored !== "function") need("anchored", "verbs");
+    if (guard && typeof objects.foreignBelow !== "function") need("foreignBelow", "objects");
+  }
+}
 
 export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const base = checkBasePath(opts.basePath);
@@ -185,6 +246,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         "store can return is your own.",
     );
   }
+  const binding = resolveBinding(opts, provider);
   const discovery = `${base}/.well-known/restact`;
   const maxBytes = opts.maxObjectBytes ?? 1024 * 1024;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
@@ -223,6 +285,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       opts.objects.atomicConditional &&
       hasWrites(opts.objects, "putObject") &&
       hasWrites(opts.objects, "deleteObject"),
+    binding,
     // Identity fields a caller-dependent answer varies on, one entry per field name.
     vary: [
       ...new Map([
@@ -277,6 +340,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     verbs: { sync: opts.verbs.sync === true },
     http: http !== undefined,
   });
+  if (binding.mode === "strict") {
+    checkStrictPair(opts, objectsCtx.writable, verbsWritable, binding.guard);
+  }
   const features = [
     "query-input",
     ...(objectsCtx.writable ? ["conditional-requests"] : []),
@@ -297,6 +363,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(grants.compose === "full" ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
+    ...(binding.mode === "strict" ? ["object-binding"] : []),
+    ...(binding.guard ? ["ancestor-creation-guard"] : []),
   ];
   const verbsCtx: Omit<VerbsCtx, "dl"> = {
     ...objectsCtx,
@@ -325,6 +393,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features: verbsCtx.features,
     ...(http ? { httpVerbs: { requestHeaders: http.ceiling } } : {}),
     consistency: opts.objects.consistency,
+    ...(binding.mode === "strict" ? { objectBinding: "strict" } : {}),
     ...(verbsWritable
       ? {
           acceptedSourceLanguages: verbsCtx.wasm

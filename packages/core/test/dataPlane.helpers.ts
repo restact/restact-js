@@ -10,9 +10,21 @@ import type {
   VerbStore,
 } from "../src/index.ts";
 import { createCore, memoryStore } from "../src/index.ts";
-import { ANON, BASE, fakeProvider, type Stub, spyStore, stubRunner } from "./helpers.ts";
+import {
+  ANON,
+  anchorOfRoute,
+  BASE,
+  fakeProvider,
+  type Stub,
+  spyStore,
+  stubRunner,
+  tiedTo,
+} from "./helpers.ts";
 
 export type Who = string | null;
+
+// The operator predicate for a test that deploys at root scope (ADR 0027 section 2): alice is the operator.
+export const aliceOperator = (p: Principal) => p.sub === "alice";
 export type Spec = Partial<{
   sub: string;
   roles: string[];
@@ -50,7 +62,49 @@ export type CallInit = {
   as?: Who | Spec;
   body?: unknown; // string is sent as is, anything else as JSON
   headers?: Record<string, string>;
+  // A deploy by an authenticated caller gets its anchor object created first; this skips that.
+  noAnchor?: boolean;
 };
+
+// The route a deploy request names: the `verb` parameter of POST /modules, or the path of PUT <verb>/code.
+function deployRoute(method: string, path: string): string | null {
+  try {
+    if (method === "POST" && /^\/modules(\?|$)/.test(path)) {
+      return new URLSearchParams(path.split("?")[1] ?? "").get("verb");
+    }
+    if (method === "PUT" && path.endsWith("/code")) return decodeURIComponent(path.slice(0, -5));
+  } catch {
+    // a malformed escape is a refusal the test is after; there is no anchor to make
+  }
+  return null;
+}
+
+// Under strict binding (ADR 0027) a deploy needs its anchor, owned by the deployer. This creates it as the same
+// principal would, straight in the store so a spy and the request counts stay untouched. `read` is the store the core
+// sits on; `fallback` takes the write when that store is read-only (its reads see the memory store anyway).
+export function anchoring(read: ObjectStore, fallback: ObjectStore) {
+  return async (method: string, path: string, who: string | null) => {
+    if (who === null) return;
+    const route = deployRoute(method, path);
+    const anchor = route === null ? null : anchorOfRoute(route);
+    if (anchor === null) return;
+    const sub = principalFor(who).sub;
+    if (sub === null) return;
+    // a store the test makes fail answers nothing here; the memory store underneath takes the anchor then
+    let target = read;
+    try {
+      if ((await read.getObject(anchor)) !== undefined) return;
+    } catch {
+      target = fallback;
+      if ((await fallback.getObject(anchor)) !== undefined) return;
+    }
+    await (target.putObject ? target : fallback).putObject?.(
+      anchor,
+      { owner: sub, members: {} } as Omit<Stored, "version">,
+      null,
+    );
+  };
+}
 
 export type Rig = ReturnType<typeof rig>;
 
@@ -79,13 +133,22 @@ export function rig(
     etagKey?: string | Uint8Array;
     // Leaves etagKey unset, for the tests that exercise the random per-core key.
     noEtagKey?: boolean;
+    // ADR 0027: who may deploy at root scope. Passed through a cast so the rig typechecks before CoreOptions names it.
+    operator?: (p: Principal) => boolean;
+    // ADR 0027: "implicit" for a test whose point is a deploy with no anchor object.
+    objectBinding?: "implicit" | "strict";
+    // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
+    noAnchors?: boolean;
   } = {},
 ) {
   const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
   const m = memoryStore();
   const objects = over.objects ? over.objects(m.objects) : m.objects;
   const spy = spyStore(objects);
-  const verbs = spyStore(over.verbs ? over.verbs(m.verbs) : m.verbs);
+  const verbsSpied = spyStore(over.verbs ? over.verbs(m.verbs) : m.verbs);
+  // Under strict binding (ADR 0027 section 6) the verb store's `anchors` must be the very ObjectStore the core
+  // gets, which here is the spy; a store without the member keeps lacking it.
+  const verbs = tiedTo(verbsSpied, spy);
   const artifacts =
     over.artifacts === null ? undefined : spyStore(over.artifacts?.(m.artifacts) ?? m.artifacts);
   const provider = fakeProvider((req) => ({ principal: principalFor(req.headers.get("x-as")) }), {
@@ -117,12 +180,24 @@ export function rig(
     ...((over.dataProperties === undefined
       ? {}
       : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
+    ...((over.operator === undefined ? {} : { operator: over.operator }) as Partial<CoreOptions>),
+    ...((over.objectBinding === undefined
+      ? {}
+      : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),
   });
+  const anchorFirst = anchoring(objects, m.objects);
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
     const target = `${BASE}/v1${path}`;
     const headers: Record<string, string> = { ...init.headers };
     if (init.as !== undefined && init.as !== null) {
       headers["x-as"] = typeof init.as === "string" ? init.as : JSON.stringify(init.as);
+    }
+    if (!init.noAnchor && !over.noAnchors && init.as !== undefined && init.as !== null) {
+      await anchorFirst(
+        method,
+        path,
+        typeof init.as === "string" ? init.as : JSON.stringify(init.as),
+      );
     }
     const body =
       init.body === undefined

@@ -20,6 +20,7 @@ const core = createCore({
   ...memoryStore(), // objects, verbs and artifacts, in memory
   etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
   principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
+  operator: (principal) => principal.sub === "dev-user", // the only subject that may deploy at root scope
 });
 
 const app = new Hono();
@@ -37,6 +38,19 @@ console.log(
   `curl -H 'Authorization: Bearer ${token}' http://localhost:8787/restact/.well-known/restact`,
 );
 ```
+
+A verb binds to an object that exists, so create the object, then deploy and call the verb (`$TOKEN` is the token the
+example signs, and `$BASE` is `http://localhost:8787/restact`):
+
+```sh
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{}' "$BASE/v1/demo"
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke(input) { return "hello, " + input; }' "$BASE/v1/modules?verb=demo:greet&kind=function"
+curl -H "Authorization: Bearer $TOKEN" "$BASE/v1/demo:greet?input=world" # hello, world
+```
+
+Object binding is on by default when a provider is configured; [Object binding](packages/core/README.md#object-binding)
+has the rules, and [Getting started](docs/getting-started.md) walks through the rest.
 
 The example signs its own token with [`jose`](https://github.com/panva/jose), so it runs without an identity
 provider. In production, give `bearerProvider` your issuer and its key set instead of a key, and drop the signing:

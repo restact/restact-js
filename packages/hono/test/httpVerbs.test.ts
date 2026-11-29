@@ -9,7 +9,7 @@ import { createCore, memoryStore } from "../../core/src/index.ts";
 import { makeRunner } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import { restact } from "../src/index.ts";
-import { BASE, listen, problemCode, raw } from "./harness.ts";
+import { anchored, BASE, listen, problemCode, raw } from "./harness.ts";
 
 const ALICE: Principal = { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map() };
 
@@ -131,6 +131,7 @@ for (const d of drivers) {
       app.all(`${BASE}/*`, restact(core));
       server = await listen(app);
       for (const [name, v] of Object.entries(VERBS)) {
+        await anchored(server.origin, `a:${name}`);
         const res = await fetch(
           `${server.origin}${BASE}/v1/modules?verb=${encodeURIComponent(`a:${name}`)}&kind=${v.kind}&${v.query}`,
           { method: "POST", headers: { "content-type": "text/javascript" }, body: v.src },
@@ -214,6 +215,7 @@ for (const d of drivers) {
     });
 
     it("Authorization cannot be declared: the deploy is 400 naming request_headers", async () => {
+      await anchored(server.origin, "a:nope");
       const res = await fetch(
         `${server.origin}${BASE}/v1/modules?verb=a:nope&kind=function&http=true&request_headers=authorization`,
         { method: "POST", headers: { "content-type": "text/javascript" }, body: VERBS.auth?.src },
@@ -291,6 +293,7 @@ describe("the same HTTP verbs on createRunner and on createPool", () => {
       try {
         const out: Record<string, Awaited<ReturnType<typeof seen>>> = {};
         for (const [name, v] of Object.entries(VERBS)) {
+          await anchored(server.origin, `a:${name}`);
           const dep = await fetch(
             `${server.origin}${BASE}/v1/modules?verb=a:${name}&kind=${v.kind}&${v.query}`,
             { method: "POST", headers: { "content-type": "text/javascript" }, body: v.src },
@@ -359,6 +362,7 @@ describe("a wasm component HTTP verb over Hono on the real pool (#174)", () => {
       const wasm = readFileSync(
         new URL("../../runner/test/fixtures/wasm/http-handler.wasm", import.meta.url),
       );
+      await anchored(server.origin, "a:h");
       const dep = await fetch(
         `${server.origin}${BASE}/v1/modules?verb=${encodeURIComponent("a:h")}&kind=action&http=true`,
         { method: "POST", headers: { "content-type": "application/wasm" }, body: wasm },

@@ -1,4 +1,11 @@
 import type { Flight } from "./artifact.ts";
+import {
+  bindingDecision,
+  isOperator,
+  isRootScope,
+  refuseRootScope,
+  refuseUnanchorable,
+} from "./binding.ts";
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import { listedTo } from "./frame.ts";
 import { COMPOSE, effectiveGrants, type HostGrants, isHttpVerb, OBJECT } from "./grants.ts";
@@ -86,7 +93,14 @@ export type VerbsCtx = ObjectsCtx & {
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
 type Decision =
   | Response
-  | { write: Rec | "delete"; status: number; body?: unknown; afterWrite?: () => Promise<void> };
+  | {
+      write: Rec | "delete";
+      status: number;
+      body?: unknown;
+      afterWrite?: () => Promise<void>;
+      // Set for a create or replace under strict binding: the write is tied to the anchor version this attempt read.
+      anchor?: { path: string; version: string };
+    };
 
 // Only declarations this core implements; anything else is refused (§deployment).
 const PARAMS = new Set([
@@ -265,32 +279,39 @@ const allowedMethods = (ctx: VerbsCtx, methods: readonly string[]) => [
   "OPTIONS",
 ];
 
-// One registration, tied to the version its authority was decided on (ADR 0005). Only the verb's own policy
-// decides it.
+// One registration, tied to the version its authority was decided on (ADR 0005). `decide` runs once per attempt, on
+// fresh reads, and answers the binding, the verb's own policy and the call graph in that order.
 function register(
   ctx: VerbsCtx,
   pattern: string,
   name: string,
-  decide: (cur: VerbRecord | undefined) => Decision,
+  decide: (cur: VerbRecord | undefined) => Decision | Promise<Decision>,
 ): Promise<Response> {
   return retrying(async () => {
-    // Under implicit binding a verb act does not depend on the object at its path (draft l.322-327, l.1944).
     let cur: VerbRecord | undefined;
     try {
       cur = await ctx.dl.gate((o) => ctx.verbs.get(pattern, name, o));
     } catch {
       return unavailable(ctx.dl);
     }
-    const d = decide(cur);
+    const d = await decide(cur);
     if (d instanceof Response) return d;
     let done: string | boolean | undefined;
+    const anchor = d.anchor as { path: string; version: string };
     try {
       done =
         d.write === "delete"
           ? await ctx.dl.gate((o) =>
               ctx.verbs.delete?.(pattern, name, (cur as VerbRecord).version, o),
             )
-          : await ctx.dl.gate((o) => ctx.verbs.put?.(d.write as Rec, cur ? cur.version : null, o));
+          : d.anchor
+            ? // The anchor's version moves with the verb write, so a cascade that listed the object fails its delete.
+              await ctx.dl.gate((o) =>
+                ctx.verbs.putBound?.(d.write as Rec, cur ? cur.version : null, anchor, o),
+              )
+            : await ctx.dl.gate((o) =>
+                ctx.verbs.put?.(d.write as Rec, cur ? cur.version : null, o),
+              );
     } catch {
       return unavailable(ctx.dl);
     }
@@ -584,6 +605,9 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     }
     return bad("verb", "parameter verb is missing or is not a route this server accepts");
   }
+  // Both depend on the route and the credential alone, so they come before the other parameters and the body.
+  const early = refuseRootScope(ctx, p, route.pattern) ?? refuseUnanchorable(ctx, route.pattern);
+  if (early) return early;
   const kind = q.get("kind") ?? "action";
   if (kind !== "action" && kind !== "function")
     return bad("kind", "parameter kind must be action or function");
@@ -705,8 +729,11 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     built = v;
     decl.imports = v.imports;
   }
-  // Source over the cap is refused 413 at the write, so its edges are not resolved.
-  if (edges.size && code !== null) {
+  // Runs inside each attempt, after every authority decision, so a caller who may not write never learns a callee's kind
+  // and a retry resolves against fresh headers. A source over the cap is refused 413 at the write, so its edges are not
+  // resolved.
+  const resolveGraph = async (): Promise<Response | undefined> => {
+    if (!edges.size || code === null) return undefined;
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
     let stored: VerbHeader[];
     try {
@@ -735,12 +762,15 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       });
     }
     decl.callGraph = graph;
-  }
+    return undefined;
+  };
   if (!built) {
     const refused = await checkSource(ctx, code);
     if (refused) return refused;
   }
-  return register(ctx, route.pattern, route.name, (cur) => {
+  return register(ctx, route.pattern, route.name, async (cur) => {
+    const bound = await bindingDecision(ctx, p, route.pattern);
+    if (!bound.ok) return bound.response;
     let policy: ObjectPolicy | undefined;
     if (!cur) {
       if (exec) policy = { execute: exec };
@@ -755,6 +785,10 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       if (exec && policy && policyBytes(policy) > ctx.maxBytes)
         return problem(413, "payload-too-large");
     }
+    // Checks on the stored verb record attach here, after every authority decision (#291).
+    // The call-graph resolution attaches here too (#293).
+    const refusedGraph = await resolveGraph();
+    if (refusedGraph) return refusedGraph;
     if (code === null) return problem(413, "payload-too-large");
     const rec: Rec = {
       pattern: route.pattern,
@@ -771,6 +805,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       status: cur ? 200 : 201,
       body: metaOf(rec, ctx),
       ...(built ? { afterWrite: built.put } : {}),
+      ...(bound.anchor ? { anchor: bound.anchor } : {}),
     };
   });
 }
@@ -809,15 +844,24 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   if (anon) return anon;
 
   if (prop === "code" && m === "DELETE") {
-    return register(ctx, r.pattern, r.name, (cur) => {
+    return register(ctx, r.pattern, r.name, async (cur) => {
       if (!cur) return notFound(ctx);
+      // The only clean-up for a root-scope verb whose owner is gone or never was (ADR 0027 choice 3).
+      const operator = isRootScope(r.pattern) && isOperator(ctx, p);
+      if (!operator) {
+        const bound = await bindingDecision(ctx, p, r.pattern, "remove", cur.owner);
+        if (!bound.ok) return bound.response;
+      }
       if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
       // A write-grantee that could delete could re-create the route as its owner (§security, verb seizure).
-      if (p.sub !== cur.owner) return forbidden(ctx);
+      if (!operator && p.sub !== cur.owner) return forbidden(ctx);
       return { write: "delete", status: 204 };
     });
   }
   if (prop === "code") {
+    // Both depend on the route and the credential alone, so they come before the media type and the body.
+    const early = refuseRootScope(ctx, p, r.pattern) ?? refuseUnanchorable(ctx, r.pattern);
+    if (early) return early;
     const lang = languageOf(ctx, req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
     const wasm = lang === WASM;
@@ -838,12 +882,15 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
       const refused = await checkSource(ctx, code);
       if (refused) return refused;
     }
-    return register(ctx, r.pattern, r.name, (cur) => {
+    return register(ctx, r.pattern, r.name, async (cur) => {
+      const bound = await bindingDecision(ctx, p, r.pattern);
+      if (!bound.ok) return bound.response;
       if (cur) {
         const rules = parseVerbStored(cur.policy);
         if (!rules) return unavailable(ctx.dl);
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
+      // Checks on the stored verb record attach here, after every authority decision (#291).
       if (code === null) return problem(413, "payload-too-large");
       // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
       if (built?.http !== undefined && !(cur && isHttpVerb(cur))) return httpUndeclared(built.http);
@@ -890,6 +937,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
         status: cur ? 200 : 201,
         body: metaOf(rec, ctx),
         ...(built ? { afterWrite: built.put } : {}),
+        ...(bound.anchor ? { anchor: bound.anchor } : {}),
       };
     });
   }
@@ -914,8 +962,10 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     owner = o as string | undefined;
     patch = written;
   }
-  return register(ctx, r.pattern, r.name, (cur) => {
+  return register(ctx, r.pattern, r.name, async (cur) => {
     if (!cur) return notFound(ctx);
+    const bound = await bindingDecision(ctx, p, r.pattern);
+    if (!bound.ok) return bound.response;
     if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
     // Manage is the owner alone, and ownership is fixed: restating it is allowed, changing it is not.
     if (p.sub !== cur.owner || (owner !== undefined && owner !== cur.owner)) return forbidden(ctx);

@@ -6,6 +6,7 @@ import type { VerbHeader, VerbStore } from "../src/index.ts";
 import { bestHead } from "../src/path.ts";
 import { argsOf, logVerbs, syncVerbs } from "./candidates.helpers.ts";
 import { act, composeRig, post } from "./compose.helpers.ts";
+import { aliceOperator } from "./dataPlane.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, who } from "./invoke.helpers.ts";
@@ -16,7 +17,8 @@ const ran = (r: { stub: { calls: { source: string }[] } }) => r.stub.calls.map((
 // A rig whose registry logs its reads; the log is cleared after the seeding so only the call under test shows.
 function logged(over: Parameters<typeof logVerbs>[1] = {}) {
   let lv: ReturnType<typeof logVerbs> | undefined;
-  const r = rig({ verbs: (v) => (lv = logVerbs(v, over)) });
+  // alice is the operator: the tests here deploy root definitions (ADR 0027 section 2)
+  const r = rig({ operator: aliceOperator, verbs: (v) => (lv = logVerbs(v, over)) });
   assert.ok(lv, "the rig wrapped the registry");
   return { r, log: (lv as ReturnType<typeof logVerbs>).log };
 }

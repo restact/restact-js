@@ -5,8 +5,10 @@ import { jcs, parseJson } from "./json.ts";
 import {
   ATTEMPTS,
   after,
+  CLAIM_DETAIL,
   decide,
   FAIL,
+  foreignCheck,
   guard,
   isThenable,
   membersAt,
@@ -93,6 +95,7 @@ const SAY = {
   "object-too-large": [413, "the object would be too large"],
   conflict: [409, "the object changed during the write"],
   "property-final": [409, "a final property is already set"],
+  "ancestor-claim": [409, CLAIM_DETAIL],
   unavailable: [503, "the object store is unavailable"],
   timeout: [504, "the invocation ran out of time"],
 } as const;
@@ -361,17 +364,22 @@ export function objectImport(
           members: next,
           ...(acc?.policy ? { policy: acc.policy } : {}),
         };
-        return after(
-          guard(
-            () =>
-              ctx.dl.gate((o) => ctx.store.putObject?.(key, body, acc ? acc.version : null, o)) ??
-              false,
-          ),
-          (v) => {
-            if (v === FAIL) throw down();
-            if (v === false) return again();
-          },
-        );
+        // A create is checked against the objects below it right before it is written (ADR 0027 section 8).
+        return after(acc ? "clear" : foreignCheck(ctx, p, key), (c) => {
+          if (c === "lost") throw down();
+          if (c === "claimed") throw refuse("ancestor-claim");
+          return after(
+            guard(
+              () =>
+                ctx.dl.gate((o) => ctx.store.putObject?.(key, body, acc ? acc.version : null, o)) ??
+                false,
+            ),
+            (v) => {
+              if (v === FAIL) throw down();
+              if (v === false) return again();
+            },
+          );
+        });
       });
     });
   };

@@ -144,13 +144,23 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   `consistency: "conditional"`.
 - Before this Worker moves to a `@restact/runner` with a new pin, list the pin from the writable deployment; see the
   core README's [Upgrading the runner](../core/README.md#upgrading-the-runner).
-- D1 documents a 2,000,000-byte limit on a value or row. A record's fields share one row (an object's data and its
-  policy; a verb's code, policy and declarations), so the limit bounds their sum, not each field alone. Artifacts are
-  stored in 1 MiB chunks, which fit. A manual run against real D1 on 2026-11-28
-  ([#285](https://github.com/stackumi/restact-js/issues/285)) accepted single BLOBs of 2,001,000 and 2,100,000 bytes and
-  a store object of about 2.1 MB, and read each back at full length. Nothing larger was tried, and the documented
-  2,000,000 bytes stays the bound. What the store does about the difference is
-  [#187](https://github.com/stackumi/restact-js/issues/187).
+- On D1, keep `maxObjectBytes` at or below 960 KiB (983,040 bytes). D1 documents a 2,000,000-byte limit on a value or
+  row, and a record's fields share one row. An object's members are capped by `maxObjectBytes` as stored, and its policy
+  as written; a policy kept from an earlier write sits beside members of the full cap. Two capped fields of 983,040
+  bytes come to 1,966,080 bytes and leave 33,920 for the keys and metadata, which take about 2.4 KB at the default
+  `maxPathBytes`, plus the owner. A stored policy can be longer than the request that wrote it: numbers in its `inherit`
+  member are stored as JavaScript prints them, so `9e15` is stored as 16 digits, and a policy written at the cap can be
+  stored at about 3.4 times it ([#308](https://github.com/stackumi/restact-js/issues/308)). A verb's code is capped (the
+  smaller of `maxObjectBytes` and 256 KiB for JavaScript, the driver's `maxComponentBytes` for wasm). Its policy can
+  reach about three times `maxObjectBytes`, because a `PUT` of the policy merges into the stored one and each of its
+  three rules can be written by its own request ([#308](https://github.com/stackumi/restact-js/issues/308)), and its
+  declarations have no total cap. The 960 KiB figure therefore covers an object row whose policy holds no such numbers,
+  and not a verb row. A write past the limit gets the driver's error, which the core answers `503`. Artifacts are stored
+  in 1 MiB chunks, which fit. A run of plain SQL against real D1 on the free plan on 2026-11-28
+  ([#187](https://github.com/stackumi/restact-js/issues/187)) stored and read back single BLOBs of 4,000,000 and
+  8,000,000 bytes and refused 8,500,000 bytes and every larger size tried (`SQLITE_TOOBIG`); two 6,000,000-byte BLOBs in
+  one row were refused, so the limit is on the row. That is about four times the documented figure, on one plan and one
+  date. Cloudflare may enforce the documented limit, and 2,000,000 bytes stays the bound to plan for.
 - Artifacts cost one query per MiB to write and one per MiB to read. D1 documents a limit of 50 queries per Worker
   invocation on the free plan and 1,000 on the paid plan, so a large artifact uses a large share of that. The first call
   on a store instance adds the `meta` read. After a torn read, `get` repeats the head and chunk queries once, and again
@@ -169,10 +179,11 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   component, [ADR 0015](../../docs/decisions/0015-wasm-verbs.md) section 8), the default 1 MiB component cap gives an
   artifact of about 1.7 MiB. See [#302](https://github.com/stackumi/restact-js/issues/302).
 - The automated tests run against miniflare's D1 from Node, not against real D1 and not inside a Worker. Miniflare does
-  not enforce the 2,000,000-byte limit. The manual run ran the store code on Node against real D1 through a remote
-  binding: `d1.test.ts`, `d1Contract.test.ts` and `d1ContractPaged.test.ts` passed 184 of 184, as under miniflare, with
-  the same `rows_read` and `rows_written` counts. The same run deployed `d1Store` in a Worker: every `verbs.candidates`
-  answer matched the expected headers, with at most 4 queries per request.
+  not enforce the 2,000,000-byte limit. A manual run on 2026-11-28
+  ([#285](https://github.com/stackumi/restact-js/issues/285)) ran the store code on Node against real D1 through a
+  remote binding: `d1.test.ts`, `d1Contract.test.ts` and `d1ContractPaged.test.ts` passed 184 of 184, as under
+  miniflare, with the same `rows_read` and `rows_written` counts. The same run deployed `d1Store` in a Worker: every
+  `verbs.candidates` answer matched the expected headers, with at most 4 queries per request.
 
 ## Options
 

@@ -1,7 +1,7 @@
 // The fourteen checks of ADR 0023 section 2. Each one drives a fresh driver through its public members only: no
 // pool internals and no test seam, so what passes here is what a host gets. Every await on the driver races a
-// backstop, so a driver that never settles fails the check and cannot hang the host. The suite never uses a
-// Node API: it runs wherever the driver does.
+// backstop, so a driver that never settles fails the check and cannot hang the host. The suite imports
+// nothing from node:, so it loads on any runtime that runs the driver.
 import type {
   CheckResult,
   ContractCall,
@@ -291,14 +291,25 @@ async function endOneNotOther(c: Ctx): Promise<Verdict> {
     () => c.driver.invoke(SLOW_B, EMPTY, { deadlineMs: WARM_MS }),
     WARM_BACKSTOP_MS,
   );
+  // Counted only until B settles: a line after that does not show A started beside B.
+  let bSettled = false;
+  void b.then(() => {
+    bSettled = true;
+  });
   await sleep(100);
   let aLines = 0;
   const a = await observe(
-    () => c.driver.invoke(LOOP_A, EMPTY, { deadlineMs: LIMIT_MS, onLog: () => void aLines++ }),
+    () =>
+      c.driver.invoke(LOOP_A, EMPTY, {
+        deadlineMs: LIMIT_MS,
+        onLog: () => {
+          if (!bSettled) aLines++;
+        },
+      }),
     INVOKE_BACKSTOP_MS,
   );
   const bs = await b;
-  // A's line shows that A started while B ran; without it A waited behind B and the check shows less.
+  // An A line seen before B settled shows A started while B ran; without it the check shows less.
   const beside = aLines > 0 ? "B ran beside A" : "A did not start beside B";
   const t = timedOut(a);
   if (!t.ok) return fail({ A: view(a), B: view(bs), note: beside }, a.ms);
@@ -551,7 +562,7 @@ function closeQuietly(d: unknown): void {
   }
 }
 
-export const DEFAULT_CONCURRENCY = 2;
+const DEFAULT_CONCURRENCY = 2;
 
 /** The concurrency to use, or a message saying why the value is not one. */
 export function concurrencyOf(v: unknown): number | string {
@@ -582,6 +593,7 @@ function toCheck(spec: Spec): ContractCheck {
         ms: elapsed(),
       });
       // run never rejects: whatever the driver or the make does, the host gets a result.
+      let madeDriver: unknown;
       try {
         const concurrency = concurrencyOf(opts?.concurrency);
         if (typeof concurrency === "string") return failure({ options: concurrency }, 0);
@@ -594,6 +606,7 @@ function toCheck(spec: Spec): ContractCheck {
         const made = await observe(make, MAKE_BACKSTOP_MS, closeQuietly);
         if (made.kind !== "value") return failure({ make: view(made) }, elapsed());
         const driver = made.value;
+        madeDriver = driver;
         if (!isDriver(driver)) {
           closeQuietly(driver);
           return failure(
@@ -626,6 +639,8 @@ function toCheck(spec: Spec): ContractCheck {
         }
         return result;
       } catch (e) {
+        // A getter that throws on the driver ends up here; close it where close can still be read.
+        closeQuietly(madeDriver);
         return failure({ threw: message(e) }, elapsed());
       }
     },

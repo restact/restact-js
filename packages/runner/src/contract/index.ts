@@ -4,8 +4,8 @@
 //   for (const line of report.lines) console.log(line);
 //   if (!report.ok) process.exit(1);
 //
-// Black-box and framework-free, so it runs on Node, Deno, Bun and workerd. The types below are structural and
-// import nothing, which keeps this entry from pulling the runner into a host that only wants the suite.
+// Black-box and framework-free, so it imports nothing from node: and loads on any runtime that runs the driver. The types below
+// are structural and import nothing, which keeps this entry from pulling the runner into a host that only wants the suite.
 import { concurrencyOf, contractChecks } from "./checks.ts";
 
 export { contractChecks };

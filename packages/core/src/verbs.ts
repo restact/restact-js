@@ -199,7 +199,10 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
       name: h.name,
       ...rest,
       ...req,
-      ...(eff.httpVerb ? { httpVerb: eff.httpVerb } : {}),
+      // Without verb-http-handler the descriptor names no HTTP parameters, whatever a shared store holds.
+      ...(eff.httpVerb && ctx.features.includes("verb-http-handler")
+        ? { httpVerb: eff.httpVerb }
+        : {}),
       capabilities: { ...limits, interfaces: [...eff.interfaces] },
     },
   };
@@ -208,6 +211,69 @@ const metaOf = (h: Head, ctx: VerbsCtx) => ({
   ...entryOf(h, ctx),
   ...(h.owner === null ? {} : { owner: h.owner }),
 });
+// A stored record this core did not write may hold declarations that are not an object (500, malformed) or getters
+// that throw on read (503, a failed store read; ADR 0025 section 7). The classification lives here once, so no
+// caller branches on a half-read record.
+type Unread = 500 | 503;
+const unread = (s: Unread, ctx: VerbsCtx) =>
+  s === 503 ? unavailable(ctx.dl) : problem(500, "internal");
+
+// The record's declarations object, read once, or why it cannot be used.
+function declaredOf(h: Head): { decl: Record<string, unknown> } | Unread {
+  try {
+    const d: unknown = h.declarations;
+    if (typeof d !== "object" || d === null || Array.isArray(d)) return 500;
+    // A throwing httpVerb getter is a failed read for every caller of this helper, so none judges it as absent.
+    void (d as Record<string, unknown>).httpVerb;
+    return { decl: d as Record<string, unknown> };
+  } catch {
+    return 503;
+  }
+}
+
+function descriptor(h: Head, ctx: VerbsCtx): ReturnType<typeof metaOf> | Unread {
+  const d = declaredOf(h);
+  if (typeof d === "number") return d;
+  try {
+    return metaOf(h, ctx);
+  } catch {
+    return 503;
+  }
+}
+
+// The kind of a stored callee, or why it cannot be read: a callee that meta would refuse is refused the same way.
+function calleeKind(h: Head, ctx: VerbsCtx): { kind: unknown } | Unread {
+  const d = descriptor(h, ctx);
+  if (typeof d === "number") return d;
+  try {
+    return { kind: (h.declarations as Record<string, unknown>).kind };
+  } catch {
+    return 503;
+  }
+}
+
+// webhook-verification is never advertised, so a stored record that carries `verify` is not rewritten (ADR 0025
+// section 7): a replacement would drop the declaration or leave a verb that runs without the check.
+// A record whose declarations are malformed cannot carry `verify`, so a repair over it proceeds; one whose getters
+// throw is refused as a failed read, so a trap cannot hide the declaration.
+function verifyHeld(cur: Head, ctx: VerbsCtx): Response | undefined {
+  const d = declaredOf(cur);
+  if (d === 503) return unavailable(ctx.dl);
+  if (d === 500) return undefined;
+  try {
+    const hv = d.decl.httpVerb;
+    if (typeof hv !== "object" || hv === null || !("verify" in hv)) return undefined;
+  } catch {
+    return unavailable(ctx.dl);
+  }
+  return problem(
+    501,
+    "unsupported-feature",
+    {},
+    { detail: "the stored verb needs webhook-verification, which this server does not run" },
+  );
+}
+
 const policyOf = (h: Head) => ({
   ...(h.owner === null ? {} : { owner: h.owner }),
   read: h.policy?.read ?? "public",
@@ -223,7 +289,16 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
   } catch {
     return unavailable(ctx.dl);
   }
-  return all.filter((h) => listedTo(h, p, ctx.features)).map((h) => entryOf(h, ctx));
+  // A record whose declarations cannot be read is left out, not a reason to refuse the listing for everyone.
+  return all.flatMap((h) => {
+    try {
+      if (!listedTo(h, p, ctx.features)) return [];
+    } catch {
+      return [];
+    }
+    const e = descriptor(h, ctx);
+    return typeof e === "number" ? [] : [{ route: e.route, verb: e.verb }];
+  });
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
@@ -746,7 +821,11 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     const heads = [...stored.filter((h) => routeKey(h) !== routeKey(route)), self];
     const graph: { verb: string; kind: string }[] = [];
     for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      const callee = bestHead(heads, t.pattern, t.name)?.declarations.kind;
+      const head = bestHead(heads, t.pattern, t.name);
+      const read = head && calleeKind(head, ctx);
+      // An unreadable record refuses the deploy as meta answers it, not by guessing its kind.
+      if (typeof read === "number") return unread(read, ctx);
+      const callee = read?.kind;
       // Only a deployed action refuses a function's edge; a route that resolves to nothing is a function call.
       if ((kind === "function" || http) && callee !== undefined && callee !== "function") {
         return bad(
@@ -785,8 +864,9 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       if (exec && policy && policyBytes(policy) > ctx.maxBytes)
         return problem(413, "payload-too-large");
     }
-    // Checks on the stored verb record attach here, after every authority decision (#291).
-    // The call-graph resolution attaches here too (#293).
+    // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
+    const held = cur && verifyHeld(cur, ctx);
+    if (held) return held;
     const refusedGraph = await resolveGraph();
     if (refusedGraph) return refusedGraph;
     if (code === null) return problem(413, "payload-too-large");
@@ -890,13 +970,27 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
         if (!rules) return unavailable(ctx.dl);
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
-      // Checks on the stored verb record attach here, after every authority decision (#291).
+      // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
+      const held = cur && verifyHeld(cur, ctx);
+      if (held) return held;
       if (code === null) return problem(413, "payload-too-large");
       // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
-      if (built?.http !== undefined && !(cur && isHttpVerb(cur))) return httpUndeclared(built.http);
+      // A malformed record declares no HTTP verb, so a repair over it is refused the same 400.
+      if (built?.http !== undefined) {
+        const dd = cur && declaredOf(cur);
+        if (dd === 503) return unavailable(ctx.dl);
+        if (!(cur && typeof dd === "object" && isHttpVerb(cur))) return httpUndeclared(built.http);
+      }
       // A script never inherits fuel, nor a memory limit below what the runner can hold: the heap without heapCap,
       // and the cap's 1 MiB minimum with it.
-      const stored = cur?.declarations.capabilities as Record<string, unknown> | null | undefined;
+      // A record with malformed declarations stores no capabilities; a getter that throws is a failed store read.
+      let stored: Record<string, unknown> | null | undefined;
+      try {
+        const d = cur && declaredOf(cur);
+        stored = typeof d === "object" ? (d.decl.capabilities as typeof stored) : undefined;
+      } catch {
+        return unavailable(ctx.dl);
+      }
       if (!built && stored && typeof stored === "object") {
         const mem = stored.maxMemoryBytes;
         if (stored.maxComputeUnits !== undefined)
@@ -973,7 +1067,13 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     // Three rules merge from separate requests, so the stored policy is measured, not the patch.
     const merged = { ...cur.policy, ...patch };
     if (policyBytes(merged) > ctx.maxBytes) return problem(413, "payload-too-large");
-    const rec = replaced(cur, { policy: merged });
+    let rec: Rec;
+    try {
+      rec = replaced(cur, { policy: merged });
+    } catch {
+      // A header getter that throws is a failed store read; nothing is written.
+      return unavailable(ctx.dl);
+    }
     return { write: rec, status: 200, body: policyOf(rec) };
   });
 }
@@ -1007,5 +1107,9 @@ async function read(
       headers: { ...outputHeaders(cur.lang), ...h },
     });
   }
-  return json(prop === "meta" ? metaOf(cur, ctx) : policyOf(cur), 200, h);
+  if (prop === "meta") {
+    const d = descriptor(cur, ctx);
+    return typeof d === "number" ? unread(d, ctx) : json(d, 200, h);
+  }
+  return json(policyOf(cur), 200, h);
 }

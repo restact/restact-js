@@ -207,8 +207,8 @@ settle in bounded time; the driver bounds it and must not trust the child's own 
   root principal.
 - Caps: T = 1 tree per slot, held until all the tree's children have ended; 10 ids per slot; a per-slot queue of 16
   waiters, counting both frames waiting for an id and trees waiting in admit, each under its own deadline, beyond
-  which the call is `unavailable` (503, "nothing ran", `Retry-After: 1`); byte admission per slot (#248), which keeps the executor's own isolate, which carries frames up to
-  the 32 MiB RPC cap, under its memory limit.
+  which the call is `unavailable` (503, "nothing ran", `Retry-After: 1`); byte admission per slot (#248), which keeps
+  the executor's own isolate, which carries frames up to the 32 MiB RPC cap, under its memory limit.
 - The caps live in the executor because the core's counters for #248 and #301 live in each front isolate's memory, so on
   Workers they are not a global bound. A Durable Object name is a global singleton, so S x T per tenant holds across all
   front isolates and locations. That bound limits an attacker's spend. Defaults: S = 2 for an identified tenant, 4 for

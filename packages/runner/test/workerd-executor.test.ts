@@ -34,7 +34,7 @@
 // Under "L1" an id stays leased until retire settles, and the slot stays busy until then. A retire that throws,
 // rejects with anything other than "abortIsolate() was called.", or returns a non-thenable quarantines the id for the
 // life of the executor instance, across trees. After 10 quarantines the instance refuses every run with "nothing ran".
-// biome-ignore-all lint/suspicious/noExplicitAny: the fake child's forwarder and the forged host are loose on purpose; the rest is typed
+// biome-ignore-all lint/suspicious/noExplicitAny: the fake child's forwarder, the fake loader's options, the spy ctx and the forged host are loose on purpose
 import assert from "node:assert/strict";
 import { mock, test as nodeTest } from "node:test";
 import {

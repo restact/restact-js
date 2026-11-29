@@ -9,6 +9,7 @@ The five packages share one version. The rule for what a bump means while the ve
 ### Added
 
 - `@restact/runner` runs REST:ACT JavaScript and WebAssembly verbs through jco.
+- `@restact/runner` generates a second build of the pinned `js_runner.wasm` in `gen/js_runner_jspi/`, made with jco's JSPI async mode so the `rest-act:plugin` imports and the monotonic clock can be async. Its core modules and glue have their own entries in `gen/integrity.js` (`jspiRunner`, `jspiRunnerGlue`), and `scripts/ensure-gen.ts` rebuilds `gen/` when any of them is missing or changed.
 - `@restact/core` is the core profile as a function from a Fetch `Request` to a `Response`, with the MCP facet.
 - `@restact/hono` and `@restact/express` mount a core in a Hono or Express app.
 - `@restact/store-sql` keeps objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1.

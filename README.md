@@ -93,7 +93,9 @@ The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
 
 Preemption: a runner in process cannot end a long native builtin call, and on workerd its clock does not advance during
 a run, so `createCore` throws unless the runner preempts (the Node pool does) or the host sets `trustedVerbs: true`, for
-a writable and a read-only verb store alike. Run untrusted verbs on the Node pool. See
+a writable and a read-only verb store alike. Run untrusted verbs on the Node pool. A Dynamic Workers driver that
+preempts on hosted Cloudflare is planned ([ADR 0026](docs/decisions/0026-dynamic-workers-executor.md), tracked in
+[#314](https://github.com/stackumi/restact-js/issues/314)); until it ships, a Worker needs `trustedVerbs: true`. See
 [ADR 0019](docs/decisions/0019-trusted-verbs.md).
 
 What is not there yet:

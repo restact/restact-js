@@ -846,7 +846,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
       // The only clean-up for a root-scope verb whose owner is gone or never was (ADR 0027 choice 3).
       const operator = isRootScope(r.pattern) && isOperator(ctx, p);
       if (!operator) {
-        const bound = await bindingDecision(ctx, p, r.pattern);
+        const bound = await bindingDecision(ctx, p, r.pattern, "remove");
         if (!bound.ok) return bound.response;
       }
       if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);

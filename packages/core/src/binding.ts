@@ -125,15 +125,18 @@ const unbound = (ctx: ObjectsCtx, anchor: string) =>
     detail: `no object exists at ${anchor}; create it first`,
   });
 
-// Under strict, for a define, replace, policy write or code delete. An unanchored pattern ("") passes with no
-// anchor. The anchor read goes through the request deadline; a failed or malformed read is 503, never a pass and never
+// Under strict, for a define, replace, policy write ("bind") or code delete ("remove"). An unanchored pattern ("")
+// passes with no anchor; so does a {id}-first one on removal, which the verb's owner check then decides. Removal needs
+// the anchor's write rule to admit the caller, not ownership of the anchor: the verb's own owner check follows. The anchor read goes through the request deadline; a failed or malformed read is 503, never a pass and never
 // the non-reader answer.
 export async function bindingDecision(
   ctx: ObjectsCtx,
   principal: Principal,
   pattern: string,
+  act: "bind" | "remove" = "bind",
 ): Promise<Binding> {
   if (ctx.binding.mode !== "strict" || pattern === "") return { ok: true };
+  if (act === "remove" && anchorOf(pattern) === undefined) return { ok: true };
   const refused = refuseUnanchorable(ctx, pattern);
   if (refused) return { ok: false, response: refused };
   const path = anchorOf(pattern) as string;
@@ -158,14 +161,17 @@ export async function bindingDecision(
   // A null owner matches no authenticated caller, and with a provider an anonymous caller owns nothing; the object's
   // own write decision must also admit the caller.
   const named = principal.sub !== null || !ctx.provider.configured;
-  if (named && principal.sub === owner && d.canWrite)
+  if (act === "remove" ? d.canWrite : named && principal.sub === owner && d.canWrite)
     return { ok: true, anchor: { path, version } };
   if (d.canRead) {
     // This caller may read the object, so naming it tells them nothing new.
     return {
       ok: false,
       response: problem(403, "forbidden", PRIVATE(ctx), {
-        detail: `only the owner of ${path} may bind a verb to it`,
+        detail:
+          act === "remove"
+            ? `removing a verb on ${path} needs write access to it`
+            : `only the owner of ${path}, with write access to it, may bind or change a verb there`,
       }),
     };
   }

@@ -301,12 +301,17 @@ async function runVerb(
     return refuseAnon(ctx, p) ?? problem(403, "forbidden", PRIVATE(ctx));
   }
   // A record whose declarations are not an object was not written by this core, so nothing of it runs (ADR 0025 section 7).
-  if (
-    typeof rec.declarations !== "object" ||
-    rec.declarations === null ||
-    Array.isArray(rec.declarations)
-  )
-    return problem(500, "internal");
+  // Every read of the record sits in the try: a getter that throws, httpVerb included, is a failed store read and is
+  // classified before the HTTP and verify holds, which would otherwise read a throw as gated.
+  let decls: Record<string, unknown>;
+  try {
+    const d: unknown = rec.declarations;
+    if (typeof d !== "object" || d === null || Array.isArray(d)) return problem(500, "internal");
+    decls = d as Record<string, unknown>;
+    void decls.httpVerb;
+  } catch {
+    return unavailable(ctx.dl);
+  }
   // Where the token is not advertised, as in a store shared with another host, the verb is held (H§http-features).
   if (isHttpVerb(rec) && !ctx.http) {
     return problem(
@@ -333,11 +338,10 @@ async function runVerb(
   let declaredKind: unknown;
   let declaredCaps: unknown;
   try {
-    const d = rec.declarations;
-    declaredImports = d.imports;
-    required = d.requiresFeatures;
-    declaredKind = d.kind;
-    declaredCaps = d.capabilities;
+    declaredImports = decls.imports;
+    required = decls.requiresFeatures;
+    declaredKind = decls.kind;
+    declaredCaps = decls.capabilities;
   } catch {
     return unavailable(ctx.dl);
   }

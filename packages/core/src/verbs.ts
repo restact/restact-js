@@ -223,6 +223,8 @@ function declaredOf(h: Head): { decl: Record<string, unknown> } | Unread {
   try {
     const d: unknown = h.declarations;
     if (typeof d !== "object" || d === null || Array.isArray(d)) return 500;
+    // A throwing httpVerb getter is a failed read for every caller of this helper, so none judges it as absent.
+    void (d as Record<string, unknown>).httpVerb;
     return { decl: d as Record<string, unknown> };
   } catch {
     return 503;
@@ -973,7 +975,12 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
       if (held) return held;
       if (code === null) return problem(413, "payload-too-large");
       // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
-      if (built?.http !== undefined && !(cur && isHttpVerb(cur))) return httpUndeclared(built.http);
+      // A malformed record declares no HTTP verb, so a repair over it is refused the same 400.
+      if (built?.http !== undefined) {
+        const dd = cur && declaredOf(cur);
+        if (dd === 503) return unavailable(ctx.dl);
+        if (!(cur && typeof dd === "object" && isHttpVerb(cur))) return httpUndeclared(built.http);
+      }
       // A script never inherits fuel, nor a memory limit below what the runner can hold: the heap without heapCap,
       // and the cap's 1 MiB minimum with it.
       // A record with malformed declarations stores no capabilities; a getter that throws is a failed store read.

@@ -161,6 +161,8 @@ for (const [mode, mk] of MODES) {
             assert.notDeepEqual(after, before, "the write changed the record");
             assert.equal(typeof after?.declarations, "object");
             assert.notEqual(after?.declarations, null);
+            // A code replacement writes the plain action's declarations; a redeploy writes what its own parameters say.
+            if (entry === "PUT code") assert.deepEqual(after?.declarations, { kind: "action" });
             assert.equal((await r.call("GET", "/a/b:v/meta", { as: "alice" })).status, 200);
           });
         }

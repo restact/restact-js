@@ -257,7 +257,8 @@ pinned to Unicode 17.0) are escaped too, so a line carries no raw control or inv
 ## Driver contract suite
 
 `@restact/runner/contract` is the suite a driver with `preempts: true` must pass ([ADR 0023](../../docs/decisions/0023-executor-family.md)
-sections 1 and 2). It runs on Node, Deno, Bun and workerd and needs no test framework.
+sections 1 and 2). It imports nothing from `node:`, so it loads on Node, Deno, Bun and workerd, and it needs no test
+framework.
 
 ```ts
 import { createPool } from "@restact/runner/node";
@@ -268,10 +269,14 @@ for (const line of report.lines) console.log(line);
 if (!report.ok) throw new Error("the driver does not keep the promises");
 ```
 
-The argument is a function that returns a fresh driver. Each of the 14 checks calls it once and closes the driver
-afterwards, so a check never sees another's state. One check alone runs as
+The argument is a function that returns a fresh driver. Each check that runs calls it once and closes the driver
+afterwards, so a check never sees another's state; a skipped check does not call it. A result of `make` that is not
+an object with `invoke`, `validate` and `close` fails the check, and a driver that arrives after the 30 s wait is
+closed. One check alone runs as
 `contractChecks.find((c) => c.id === "p1-invoke-loop")?.run(make)`. A check never rejects: a driver that throws, hangs
-or rejects fails its check, with the call it was making and what came back.
+or rejects fails its check, with the call it was making and what came back. Every wait on the driver has a backstop
+of its limit plus 1 s plus 5 s: 6.5 s for a call, 16 s for `validate` and `compile`, 36 s for a warm-up call, 30 s
+for `make` and 5 s for `close`.
 
 The promises of a `preempts: true` driver, each shown through what the host can see:
 
@@ -286,7 +291,9 @@ The promises of a `preempts: true` driver, each shown through what the host can 
 `validate` and a wasm `compile` settle within the driver's 10 s limit too. Two slow checks fill the executors with busy
 loops and show that a queued `validate` or `compile` ends as a `timeout` at that limit; they take about 11 s each, and
 `slow: false` skips them. `concurrency` (an integer from 1 to 9, default 2) is how many calls the driver runs at once;
-set it to the driver's size.
+set it to the driver's size. A value outside that is a `RangeError` from `runContract` and a `fail` result from one
+check's `run`. At `concurrency: 1` the check for promise 4 needs two calls at once and is `not-applicable`, so `ok` can
+be true with promise 4 never shown; run at least 2 to show it.
 
 Each result has a `status`:
 

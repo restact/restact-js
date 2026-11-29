@@ -2,16 +2,15 @@
 // pool internals and no test seam, so what passes here is what a host gets. Every await on the driver races a
 // backstop, so a driver that never settles fails the check and cannot hang the host. The suite never uses a
 // Node API: it runs wherever the driver does.
-import {
-  type CheckResult,
-  type ContractCall,
-  type ContractCheck,
-  type ContractDriver,
-  type ContractEnvelope,
-  type ContractOptions,
-  type ContractOutcome,
-  concurrencyOf,
-  type MakeDriver,
+import type {
+  CheckResult,
+  ContractCall,
+  ContractCheck,
+  ContractDriver,
+  ContractEnvelope,
+  ContractOptions,
+  ContractOutcome,
+  MakeDriver,
 } from "./index.ts";
 import { probeBytes } from "./probe.ts";
 
@@ -20,11 +19,15 @@ const R4 = "§security, isolation between tenants";
 
 const LIMIT_MS = 500; // the deadline every timed call gets
 const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
-const INVOKE_BACKSTOP_MS = LIMIT_MS + GRACE_MS + 5_000;
+// Every await on the driver gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, validate and compile 16 s,
+// warm-up 36 s, make 30 s, close 5 s.
+const BACKSTOP_SLACK_MS = GRACE_MS + 5_000;
+const INVOKE_BACKSTOP_MS = LIMIT_MS + BACKSTOP_SLACK_MS;
 const WARM_MS = 30_000; // generous: a warm-up call is not under test
-const WARM_BACKSTOP_MS = WARM_MS + GRACE_MS + 5_000;
-const VALIDATE_BOUND_MS = 11_000; // the driver's 10 s validate limit plus the grace
-const VALIDATE_BACKSTOP_MS = VALIDATE_BOUND_MS + GRACE_MS + 5_000;
+const WARM_BACKSTOP_MS = WARM_MS + BACKSTOP_SLACK_MS;
+const VALIDATE_LIMIT_MS = 10_000; // the driver's validate and compile limit
+const VALIDATE_BOUND_MS = VALIDATE_LIMIT_MS + GRACE_MS;
+const VALIDATE_BACKSTOP_MS = VALIDATE_LIMIT_MS + BACKSTOP_SLACK_MS;
 const FILLER_MS = 13_000; // outlasts the validate limit, so the queue stays full while the limit runs
 const CLOSE_BACKSTOP_MS = 5_000;
 const MAKE_BACKSTOP_MS = 30_000;
@@ -42,6 +45,7 @@ const LOOP = "function invoke(input) { for (;;) {} }";
 const BUILTIN = "function invoke(input) { return String(/(a+)+$/.test('a'.repeat(34) + 'b')); }";
 const COMPOSE = "function invoke(input) { return compose('v', ''); }";
 const BUSY = "var t = Date.now(); while (Date.now() - t < 20) {} ";
+const LOOP_A = "function invoke(input) { console.log('a'); for (;;) {} }";
 const LOOP_COMPOSE = `function invoke(input) { for (;;) { compose('v', ''); ${BUSY}} }`;
 const LOOP_LOG = `function invoke(input) { for (;;) { console.log('x'); ${BUSY}} }`;
 const SLOW_B =
@@ -53,11 +57,22 @@ type Seen<T> =
   | { kind: "rejected"; error: string; ms: number }
   | { kind: "hung"; after: number; ms: number };
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// Total: String() throws for an object with no prototype, and a thrown value is the driver's, not ours.
+const message = (e: unknown): string => {
+  try {
+    return e instanceof Error ? e.message : String(e);
+  } catch {
+    return "a value that cannot be printed";
+  }
+};
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Awaits one driver call; settles with how it ended, never rejects, and gives up after backstopMs. */
-function observe<T>(call: () => T | Promise<T>, backstopMs: number): Promise<Seen<T>> {
+function observe<T>(
+  call: () => T | Promise<T>,
+  backstopMs: number,
+  late?: (value: T) => void, // gets a value that arrives after the backstop gave up on it
+): Promise<Seen<T>> {
   const t0 = performance.now();
   return new Promise((resolve) => {
     let done = false;
@@ -71,7 +86,7 @@ function observe<T>(call: () => T | Promise<T>, backstopMs: number): Promise<See
     timer = setTimeout(() => finish({ kind: "hung", after: backstopMs }), backstopMs);
     try {
       Promise.resolve(call()).then(
-        (value) => finish({ kind: "value", value }),
+        (value) => (done ? late?.(value) : finish({ kind: "value", value })),
         (e) => finish({ kind: "rejected", error: message(e) }),
       );
     } catch (e) {
@@ -107,9 +122,9 @@ function show(v: unknown): string {
       x instanceof Uint8Array ? { bytes: x.length, text: dec.decode(x.subarray(0, 64)) } : x,
     );
   } catch {
-    s = String(v);
+    s = message(v);
   }
-  s ??= String(v);
+  s ??= message(v);
   return s.length > 512 ? `${s.slice(0, 512)}…` : s;
 }
 
@@ -247,33 +262,44 @@ async function lateReply(c: Ctx): Promise<Verdict> {
   release();
   const t = timedOut(a);
   if (!t.ok) return t;
-  const b = await observe(
-    () =>
-      c.driver.invoke(COMPOSE, EMPTY, {
-        deadlineMs: WARM_MS,
-        imports: { compose: { invoke: () => enc.encode("own") } },
-      }),
-    WARM_BACKSTOP_MS,
+  // One B per executor, so every executor serves one. Each answers only after the late reply has come due, so a
+  // driver that pushes it into a reused channel delivers it to a B that is already waiting.
+  const own = () => late.then(() => sleep(300)).then(() => enc.encode("own"));
+  const bs = await Promise.all(
+    Array.from({ length: c.concurrency }, () =>
+      observe(
+        () =>
+          c.driver.invoke(COMPOSE, EMPTY, {
+            deadlineMs: WARM_MS,
+            imports: { compose: { invoke: own } },
+          }),
+        WARM_BACKSTOP_MS,
+      ),
+    ),
   );
-  if (b.kind === "value" && outText(b.value) === "own") {
-    return pass("the call after the timeout got its own reply", a.ms);
+  for (const b of bs) {
+    if (!(b.kind === "value" && outText(b.value) === "own"))
+      return fail({ secondCall: view(b) }, b.ms);
   }
-  return fail({ secondCall: view(b) }, b.ms);
+  return pass("every call after the timeout got its own reply", a.ms);
 }
 
 async function endOneNotOther(c: Ctx): Promise<Verdict> {
   const bad = await warm(c);
   if (bad) return bad;
-  const t0 = performance.now();
   const b = observe(
     () => c.driver.invoke(SLOW_B, EMPTY, { deadlineMs: WARM_MS }),
     WARM_BACKSTOP_MS,
   );
   await sleep(100);
-  const a = await runCall(c, LOOP, { deadlineMs: LIMIT_MS });
-  const aEnd = performance.now() - t0;
+  let aLines = 0;
+  const a = await observe(
+    () => c.driver.invoke(LOOP_A, EMPTY, { deadlineMs: LIMIT_MS, onLog: () => void aLines++ }),
+    INVOKE_BACKSTOP_MS,
+  );
   const bs = await b;
-  const beside = aEnd < bs.ms ? "B ran beside A" : "B finished before A ended";
+  // A's line shows that A started while B ran; without it A waited behind B and the check shows less.
+  const beside = aLines > 0 ? "B ran beside A" : "A did not start beside B";
   const t = timedOut(a);
   if (!t.ok) return fail({ A: view(a), B: view(bs), note: beside }, a.ms);
   if (bs.kind === "value" && outText(bs.value) === "b") return pass(beside, a.ms);
@@ -461,7 +487,7 @@ const SPECS: readonly Spec[] = [
     rule: R1,
     title: "a validate that queues behind busy executors ends as a timeout at the validate limit",
     slow: true,
-    body: (c) => queued(c, () => c.driver.validate(WARM)),
+    body: async (c) => (await warm(c)) ?? queued(c, () => c.driver.validate(WARM)),
   },
   {
     id: "p1-compile-settles",
@@ -510,6 +536,30 @@ function skipReason(spec: Spec, d: ContractDriver, concurrency: number): string 
   return undefined;
 }
 
+const isDriver = (d: unknown): d is ContractDriver =>
+  isObj(d) &&
+  typeof d.invoke === "function" &&
+  typeof d.validate === "function" &&
+  typeof d.close === "function";
+
+/** Closes a driver nobody will use again; a failure to close it is not ours to report. */
+function closeQuietly(d: unknown): void {
+  try {
+    if (isObj(d) && typeof d.close === "function") Promise.resolve(d.close()).catch(() => {});
+  } catch {
+    // a throwing close is the driver's own business
+  }
+}
+
+export const DEFAULT_CONCURRENCY = 2;
+
+/** The concurrency to use, or a message saying why the value is not one. */
+export function concurrencyOf(v: unknown): number | string {
+  if (v === undefined) return DEFAULT_CONCURRENCY;
+  if (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 9) return v;
+  return "concurrency must be an integer from 1 to 9";
+}
+
 function toCheck(spec: Spec): ContractCheck {
   const failure = (observed: unknown, ms: number): CheckResult => ({
     id: spec.id,
@@ -531,42 +581,55 @@ function toCheck(spec: Spec): ContractCheck {
         message: `${status === "skipped" ? "SKIP" : "N/A"} ${spec.id}: ${why}`,
         ms: elapsed(),
       });
-      const concurrency = concurrencyOf(opts?.concurrency);
-      if (typeof concurrency === "string") return failure({ options: concurrency }, 0);
-      if (spec.slow && opts?.slow === false) {
-        return other(
-          "skipped",
-          "slow: false leaves out the checks that wait out the validate limit",
-        );
-      }
-      const made = await observe(make, MAKE_BACKSTOP_MS);
-      if (made.kind !== "value") return failure({ make: view(made) }, elapsed());
-      const driver = made.value;
-      let result: CheckResult;
+      // run never rejects: whatever the driver or the make does, the host gets a result.
       try {
-        const why = skipReason(spec, driver, concurrency);
-        if (why) result = other("not-applicable", why);
-        else {
-          const v = await spec
-            .body({ driver, concurrency })
-            .catch((e: unknown): Verdict => fail({ threw: message(e) }));
-          const ms = v.ms ?? elapsed();
-          result = v.ok
-            ? { id: spec.id, status: "pass", message: `PASS ${spec.id}: ${v.note}`, ms }
-            : failure(v.observed, ms);
+        const concurrency = concurrencyOf(opts?.concurrency);
+        if (typeof concurrency === "string") return failure({ options: concurrency }, 0);
+        if (spec.slow && opts?.slow === false) {
+          return other(
+            "skipped",
+            "slow: false leaves out the checks that wait out the validate limit",
+          );
         }
-      } finally {
-        // Closed even when the check failed. A close that rejects is the driver's own business; one that
-        // never settles is reported below.
-        const closed = await observe(() => driver.close(), CLOSE_BACKSTOP_MS);
-        if (closed.kind === "hung") {
-          result = failure({ close: view(closed) }, elapsed());
+        const made = await observe(make, MAKE_BACKSTOP_MS, closeQuietly);
+        if (made.kind !== "value") return failure({ make: view(made) }, elapsed());
+        const driver = made.value;
+        if (!isDriver(driver)) {
+          closeQuietly(driver);
+          return failure(
+            { make: "returned something that is not a driver with invoke, validate and close" },
+            elapsed(),
+          );
         }
+        let result: CheckResult;
+        try {
+          const why = skipReason(spec, driver, concurrency);
+          if (why) result = other("not-applicable", why);
+          else {
+            const v = await spec
+              .body({ driver, concurrency })
+              .catch((e: unknown): Verdict => fail({ threw: message(e) }));
+            const ms = v.ms ?? elapsed();
+            result = v.ok
+              ? { id: spec.id, status: "pass", message: `PASS ${spec.id}: ${v.note}`, ms }
+              : failure(v.observed, ms);
+          }
+        } catch (e) {
+          result = failure({ threw: message(e) }, elapsed());
+        } finally {
+          // Closed even when the check failed. A close that rejects is the driver's own business; one that
+          // never settles is reported below.
+          const closed = await observe(() => driver.close(), CLOSE_BACKSTOP_MS);
+          if (closed.kind === "hung") {
+            result = failure({ close: view(closed) }, elapsed());
+          }
+        }
+        return result;
+      } catch (e) {
+        return failure({ threw: message(e) }, elapsed());
       }
-      return result;
     },
   };
 }
 
 export const contractChecks: readonly ContractCheck[] = SPECS.map(toCheck);
-export type { MakeDriver };

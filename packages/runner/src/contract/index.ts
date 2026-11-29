@@ -6,7 +6,7 @@
 //
 // Black-box and framework-free, so it runs on Node, Deno, Bun and workerd. The types below are structural and
 // import nothing, which keeps this entry from pulling the runner into a host that only wants the suite.
-import { contractChecks } from "./checks.ts";
+import { concurrencyOf, contractChecks } from "./checks.ts";
 
 export { contractChecks };
 
@@ -94,15 +94,6 @@ export type ContractReport = {
   readonly results: readonly CheckResult[];
   readonly lines: readonly string[];
 };
-
-export const DEFAULT_CONCURRENCY = 2;
-
-/** The concurrency to use, or a message saying why the value is not one. */
-export function concurrencyOf(v: unknown): number | string {
-  if (v === undefined) return DEFAULT_CONCURRENCY;
-  if (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 9) return v;
-  return "concurrency must be an integer from 1 to 9";
-}
 
 /** Runs every check in list order, each against its own driver. Rejects only for a bad option. */
 export async function runContract(

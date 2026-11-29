@@ -144,8 +144,7 @@ export function checkedHeaders(heads: unknown): VerbHeader[] {
     if (typeof h !== "object" || h === null)
       throw new TypeError("candidates entry is not an object");
     const o = h as Partial<VerbHeader>;
-    const { pattern, name, owner, policy, version } = o;
-    const { declarations } = o;
+    const { pattern, name, declarations, owner, policy, version } = o;
     if (typeof name !== "string" || typeof pattern !== "string") {
       throw new TypeError("candidates entry has no string name and pattern");
     }

@@ -286,7 +286,13 @@ async function runVerb(
   const rec = await resolve(ctx, route.pattern, route.name);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
-  const early = o.check?.(rec);
+  let early: Response | undefined;
+  try {
+    early = o.check?.(rec);
+  } catch {
+    // A header getter that throws is a failed store read, and nothing runs.
+    return unavailable(ctx.dl);
+  }
   if (early) return early;
   const rules = parseVerbStored(rec.policy);
   if (!rules) return unavailable(ctx.dl);
@@ -321,22 +327,34 @@ async function runVerb(
     );
   }
   // After authority, the declarations 500, the 405 and the 400, and after both holds (H l.231-237).
-  if ((rec.lang === WASM) !== Array.isArray(rec.declarations.imports))
-    return problem(500, "internal");
+  // Each member is read once; a getter that throws is a failed store read (503), never a rejection or a run.
+  let declaredImports: unknown;
+  let required: unknown;
+  let declaredKind: unknown;
+  let declaredCaps: unknown;
+  try {
+    const d = rec.declarations;
+    declaredImports = d.imports;
+    required = d.requiresFeatures;
+    declaredKind = d.kind;
+    declaredCaps = d.capabilities;
+  } catch {
+    return unavailable(ctx.dl);
+  }
+  if ((rec.lang === WASM) !== Array.isArray(declaredImports)) return problem(500, "internal");
   // After authority, so a caller who may not run the verb learns nothing of what it requires.
-  const req = rec.declarations.requiresFeatures;
-  if (Array.isArray(req) && req.some((t) => !ctx.features.includes(t as string))) {
+  if (Array.isArray(required) && required.some((t) => !ctx.features.includes(t as string))) {
     return problem(501, "unsupported-feature");
   }
   // Once per frame, after authority since it reads the declarations: the bindings every import below is built from
   // (ADR 0025).
   const eff = effectiveGrants(rec, ctx.grants);
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
-  let view: View = { method: rec.declarations.kind === "function" ? "GET" : "POST", fields: null };
+  let view: View = { method: declaredKind === "function" ? "GET" : "POST", fields: null };
   // A component needs the driver and the store.
   const wasm = rec.lang === WASM ? ctx.wasm : undefined;
   if (rec.lang === WASM && !wasm) return problem(501, "unsupported-feature");
-  const caps = rec.declarations.capabilities as Parameters<typeof wasmLimits>[1] | undefined;
+  const caps = declaredCaps as Parameters<typeof wasmLimits>[1] | undefined;
   // A script's memory limit is the runner's heap cap. Below the heap it holds only on a runner with heapCap, and only
   // as a whole number of bytes from 1 MiB, so any other record is refused rather than run on the full heap.
   const mem = wasm ? undefined : caps?.maxMemoryBytes;

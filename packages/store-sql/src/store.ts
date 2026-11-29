@@ -16,8 +16,8 @@ export type Driver = {
   readonly sync?: true; // every call returns a value, never a promise
   all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>;
   run(sql: string, params: readonly unknown[]): MaybePromise<number>; // rows changed
-  // Runs the statements in order as one atomic unit and returns the rows each changed. Without it a store on a
-  // two-statement dialect has no putBound.
+  // Runs the statements in order as one transaction, atomic and isolated, and returns the rows each changed. A driver
+  // that cannot promise that must not provide batch; without it a store on a two-statement dialect has no putBound.
   batch?(stmts: readonly { sql: string; params: readonly unknown[] }[]): MaybePromise<number[]>;
   lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
   // `get` reads this many chunk rows per query (through miniflare, 32 MiB in one query fails)
@@ -372,23 +372,28 @@ export function sqlStore(
           const bump = `UPDATE ${objs} SET version = ?, updated_at = ? WHERE ns = ? AND path = ? AND version = ?`;
           return ready(() => {
             if (dialect.boundWrite === "with") {
-              // The bump also checks the verb precondition, so a failed verb check leaves the anchor's version alone.
-              // Every putBound on one anchor queues on its row lock, and the verb write runs only when the bump
-              // returned a row.
-              const pre =
-                ifVersion === null ? `NOT EXISTS (${seen})` : `EXISTS (${seen} AND version = ?)`;
-              const head = `WITH bump AS (${bump} AND ${pre} RETURNING 1) `;
-              const first = [anchorVersion, t, ...at, anchor.version, ...there];
+              // One statement. a locks the anchor row at the decided version, so putBound calls on one anchor
+              // queue. w is the verb write, made only where a returned a row and the verb precondition holds. The
+              // final UPDATE bumps the anchor only where w wrote, and its row count is the result: a verb write
+              // that lost to a concurrent put or delete leaves the anchor's version unchanged.
+              const lock = `WITH a AS (SELECT 1 FROM ${objs} WHERE ns = ? AND path = ? AND version = ? FOR UPDATE), `;
+              const have = "EXISTS (SELECT 1 FROM a)";
+              const tail = ` UPDATE ${objs} SET version = ?, updated_at = ? WHERE ns = ? AND path = ? AND version = ? AND EXISTS (SELECT 1 FROM w)`;
+              const bumpArgs = [anchorVersion, t, ...at, anchor.version];
+              const head = [...at, anchor.version];
               return then(
                 ifVersion === null
-                  ? wrote(`${head}${insert} FROM bump ON CONFLICT DO NOTHING`, [...first, ...row])
-                  : wrote(`${head}${update} AND EXISTS (SELECT 1 FROM bump)`, [
-                      ...first,
-                      ifVersion,
+                  ? wrote(
+                      `${lock}w AS (${insert} WHERE ${have} ON CONFLICT DO NOTHING RETURNING 1)${tail}`,
+                      [...head, ...row, ...bumpArgs],
+                    )
+                  : wrote(`${lock}w AS (${update} AND ${have} RETURNING 1)${tail}`, [
+                      ...head,
                       ...body,
                       t,
                       ...there,
                       ifVersion,
+                      ...bumpArgs,
                     ]),
                 (won) => (won ? version : false),
               );
@@ -444,7 +449,14 @@ export function sqlStore(
     // The patterns P and P/{id}...: a range scan of verbs_pattern, never a LIKE, so _ and % in a path stay literal.
     anchored: (path, cursor, o) => {
       key(path, "path");
+      if (path.startsWith("/")) {
+        throw new TypeError('@restact/store-sql: anchored path must not start with "/"');
+      }
       const pos = cursorPos(cursor);
+      // The stored patterns treat {id} as a wildcard, so a path that spells it literally is anchored by none of them.
+      if (path.split("/").includes("{id}")) {
+        return ready(() => page([], header, () => ""), o?.signal);
+      }
       const idp = path === "" ? "{id}" : `${path}/{id}`;
       return ready(
         () =>

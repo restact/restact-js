@@ -1,4 +1,4 @@
-// #314 W2: the JSPI build runs a verb whose host imports are async. Node needs JSPI (WebAssembly.Suspending):
+// #314: the JSPI build runs a verb whose host imports are async. Node needs JSPI (WebAssembly.Suspending):
 // Node 22 does not have it even behind --experimental-wasm-jspi, Node 24 does, so the cases skip on 22 with the reason.
 // Every rest-act:plugin import and wasi:clocks/monotonic-clock#now are async in this build (ADR 0026 components).
 import assert from "node:assert/strict";

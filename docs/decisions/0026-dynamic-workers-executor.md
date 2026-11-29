@@ -455,7 +455,7 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 - W0: this record and the amendments to ADRs 0023, 0019 and 0015 (docs-keeper only).
 - W1: `Call` behind an import adapter under which an import may suspend; an async `runOn`; the in-process path
   unchanged.
-- W2: `gen-jspi/` built from the pinned bytes by `scripts/transpile.ts`; the async-import list; the integrity entry.
+- W2: `gen/js_runner_jspi/` built from the pinned bytes by `scripts/transpile.ts`; the async-import list; the integrity entry.
 - W3: the child entry, the tick-hook poll, a fresh instance per call, optional retire. After M22a.
 - W4: the executor Durable Object (env check, sessions, T = 1, id leases, queue, `cpuMs`, observed-end freeing).
 - W5: the front half `createWorkerdDriver` (refusals, the probe, `FrameBridge`, timers, the adaptive K rule, outcome
@@ -482,8 +482,9 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 - Hosted Cloudflare gets an untrusted-verb path once W8 is green. Until then it needs `trustedVerbs: true`.
 - Promise 2 is kept in two parts there. The adversarial bound is weak: up to about twice the limit plus 2.3 s, and only a
   Cloudflare change narrows it. The docs state that bound.
-- A host deploys two scripts and binds the executor by `script_name`. The package grows by about 0.6 MB (the JSPI glue);
-  the executor script is about 1.7 MB uncompressed for the JS kind, under the paid plan's 10 MB compressed. No new npm
+- A host deploys two scripts and binds the executor by `script_name`. The package grows by about 1.7 MB (the JSPI glue plus a
+  second, byte-identical copy of the core written by jco; W9 could serve the duplicate from the sync file); the executor
+  script is about 1.7 MB uncompressed for the JS kind, under the paid plan's 10 MB compressed. No new npm
   dependency; jco 1.41.0 is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
   imports every entry (ADR 0023 slice 11).
 - Self-hosted `workerd` has no untrusted path until #319 lands.

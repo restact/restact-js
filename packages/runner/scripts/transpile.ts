@@ -1,5 +1,6 @@
 // Turns the pinned js_runner.wasm and the wasm-runner pair into gen/ (jco output, the pair's halves in
-// gen/wasm_compiler/ and gen/wasm_runner/, the JSPI build in gen/js_runner_jspi/, plus per-core-module and glue hashes). The pin checks run first
+// gen/wasm_compiler/ and gen/wasm_runner/, the JSPI build in gen/js_runner_jspi/, plus per-core-module
+// and glue hashes). The pin checks run first
 // and write nothing on a mismatch: the runners are vendored bytes, never rebuilt or patched here.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

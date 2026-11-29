@@ -1,4 +1,4 @@
-// #314 W2: scripts/ensure-gen.ts treats the JSPI build as part of gen/. A gen/ whose JSPI directory is missing, whose
+// #314: scripts/ensure-gen.ts treats the JSPI build as part of gen/. A gen/ whose JSPI directory is missing, whose
 // core module or glue is not the bytes integrity.js hashes, or that predates the build, is rebuilt (ADR 0002).
 // Runs in a temp copy of the package, like ensure-gen.test.ts: the script locates gen/ from its own path.
 import assert from "node:assert/strict";
@@ -84,10 +84,15 @@ test("a gen/ without the JSPI directory is rebuilt, and the build comes back", (
   assert.ok(!existsSync(join(gen, "sentinel.txt")));
 });
 
-test("one changed byte in every JSPI core module rebuilds gen/", (t) => {
+test("one changed byte in a JSPI core module, or in a conditional-import module, rebuilds gen/", (t) => {
   const { gen, ensure } = fixture(t);
-  const names = readdirSync(join(gen, DIR)).filter((n) => n.endsWith(".wasm"));
-  assert.ok(names.length > 0, "the build emitted no JSPI core module");
+  const all = readdirSync(join(gen, DIR)).filter((n) => n.endsWith(".wasm"));
+  // The rule is per hashed file, so one core and one conditional module pin it without 11 rebuilds.
+  const names = [
+    all.find((n) => /\.core\.wasm$/.test(n)),
+    all.find((n) => n.includes("conditional-host-import")),
+  ].filter((n): n is string => n !== undefined);
+  assert.equal(names.length, 2, "the build lacks a core or a conditional-import module");
   for (const n of names) {
     const f = join(gen, DIR, n);
     const b = readFileSync(f);

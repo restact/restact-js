@@ -49,7 +49,7 @@ const fresh = (() => {
       field("wasmRunnerGlue") === sha256(readFileSync(gen("wasm_runner", "wasm_runner.js"))) &&
       field("jspiRunnerGlue") ===
         sha256(readFileSync(gen("js_runner_jspi", "js_runner_jspi.js"))) &&
-      // Nor a corrupted or missing core module, from any of the three builds.
+      // Nor a corrupted or missing core module, from any of the four builds.
       ["js_runner.core", "wasm_compiler/", "wasm_runner/", "js_runner_jspi/"].every((p) =>
         cores.some((m) => (m[1] as string).startsWith(p)),
       ) &&

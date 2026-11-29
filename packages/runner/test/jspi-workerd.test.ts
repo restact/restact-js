@@ -1,8 +1,16 @@
-// #314 W2: the JSPI build runs a non-looping verb on the pinned local workerd (1.20261029.1), with async
+// #314: the JSPI build runs a non-looping verb on the pinned local workerd (1.20261029.1), with async
 // compose and clock imports. Uses the repo's bare-workerd harness (test/smoke/workerd-serve.ts, port 0, killed by
 // its own child handle). No looping verb here: local workerd does not stop a native loop (ADR 0026, spike M13).
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -15,7 +23,7 @@ test("the JSPI build runs a verb on workerd 1.20261029.1 with async compose and 
   timeout: 150_000,
 }, async (t) => {
   const gen = ensureGen();
-  const cores = existsSync2(join(gen, DIR))
+  const cores = existsSync(join(gen, DIR))
     ? readdirSync(join(gen, DIR))
         .filter((f) => f.endsWith(".wasm"))
         .sort()
@@ -99,12 +107,3 @@ export default {
     assert.ok(body.includes(want), `missing "${want}" in:\n${body}`);
   }
 });
-
-function existsSync2(p: string) {
-  try {
-    readdirSync(p);
-    return true;
-  } catch {
-    return false;
-  }
-}

@@ -1,4 +1,4 @@
-// #314 W2 (ADR 0026 components, ADR 0002): a second generated build of the pinned js_runner.wasm, made with
+// #314 (ADR 0026 components, ADR 0002): a second generated build of the pinned js_runner.wasm, made with
 // jco's JSPI async mode, in gen/js_runner_jspi/ with its own entries in gen/integrity.js:
 //   jspiRunner      { "js_runner_jspi/<core>.wasm": sha256 }, keyed gen-relative like the pair's maps
 //   jspiRunnerGlue  sha256 of gen/js_runner_jspi/js_runner_jspi.js
@@ -63,7 +63,7 @@ test("the transpile emits a JSPI build under gen/js_runner_jspi/, beside the unc
   assert.ok(cores(out).length > 0, "jco emitted no JSPI core modules");
   assert.ok(existsSync(join(out, "js_runner.js")), "the sync build must stay");
   // A copy of the sync glue would pass every check above; the behaviour tests (jspi-run, jspi-workerd) show it is
-  // the JSPI one, but they skip where JSPI is absent, so the bytes must differ here too.
+  // the JSPI one, but jspi-run skips where JSPI is absent, so the bytes must differ here too.
   assert.notEqual(sha(join(out, DIR, "js_runner_jspi.js")), sha(join(out, "js_runner.js")));
 });
 
@@ -90,6 +90,22 @@ test("gen/integrity.js has the JSPI build's own map and glue hash, apart from ev
     Object.keys((m[k] as object | undefined) ?? {}),
   );
   assert.deepEqual(mapped.sort(), emitted);
+});
+
+test("each JSPI core module is byte-identical to the matching pinned sync core", async (t) => {
+  const out = tmp(t, "gen-");
+  assert.equal(transpile(join(PKG, "vendor"), out).status, 0);
+  const m = await integrityOf(out);
+  const jspi = (m.jspiRunner ?? {}) as Record<string, string>;
+  const sync = m.default as Record<string, string>;
+  let compared = 0;
+  for (const [k, h] of Object.entries(jspi)) {
+    const twin = k.replace(`${DIR}/${DIR}.`, "js_runner.");
+    if (!(twin in sync)) continue; // the conditional-import modules have no sync twin
+    assert.equal(h, sync[twin], `${k} differs from ${twin}: the runner must not be rewritten`);
+    compared++;
+  }
+  assert.equal(compared, 3, "expected the three core modules to pair up");
 });
 
 test("regenerating from the pinned bytes gives identical files, integrity.js included", (t) => {

@@ -555,3 +555,22 @@ test("no storage, alarm, waitUntil or timers: a full scenario touches none of th
     for (const t of timers) t.mock.restore();
   }
 });
+
+test("ids: ten children in flight across kinds is the slot-wide cap; the eleventh frame waits whatever its kind", async () => {
+  const { fake, admit } = await make();
+  const s = await admit();
+  const kinds = ["js", "js", "js", "js", "js", "wr", "wr", "wr", "wr", "wr"];
+  const runs = kinds.map((kind, i) => run(s, i + 1, { kind }));
+  const extra = run(s, 11, { kind: "cc" });
+  await tick();
+  assert.equal(fake.children.length, 10, "ten per slot in total, not ten per kind");
+  assert.equal(
+    fake.children.some((c) => c.frame[0] === 11),
+    false,
+  );
+  fake.byFrame(1).done.resolve("x");
+  await tick();
+  assert.equal(fake.byFrame(11).id, "cc:b1:acme:0:0");
+  for (const c of fake.children) c.done.resolve("x");
+  await Promise.all([...runs, extra]);
+});

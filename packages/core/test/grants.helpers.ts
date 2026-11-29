@@ -10,7 +10,7 @@ import {
   type VerbStore,
 } from "../src/index.ts";
 import type { Flags } from "./compose.helpers.ts";
-import { type Rig, rig } from "./dataPlane.helpers.ts";
+import { anchoring, type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy, discovery } from "./deploy.helpers.ts";
 import {
   ANON,
@@ -254,7 +254,8 @@ export function grantRig(o: Over = {}) {
   const m = o.over
     ? { objects: o.over.inner, verbs: o.over.innerVerbs, artifacts: o.over.innerArtifacts }
     : memoryStore();
-  const spy = spyStore(o.objects ? o.objects(m.objects) : m.objects);
+  const objectsInner = o.objects ? o.objects(m.objects) : m.objects;
+  const spy = spyStore(objectsInner);
   const verbs = tiedTo(spyStore(o.verbs ? o.verbs(m.verbs) : m.verbs), spy);
   const artifacts = spyStore(m.artifacts);
   const provider = fakeProvider((req) => {
@@ -280,6 +281,7 @@ export function grantRig(o: Over = {}) {
       ? {}
       : { dataProperties: o.dataProperties }) as Partial<CoreOptions>),
   });
+  const anchorFirst = anchoring(objectsInner, m.objects);
   async function call(
     method: string,
     path: string,
@@ -288,6 +290,7 @@ export function grantRig(o: Over = {}) {
     const target = `${BASE}/v1${path}`;
     const headers: Record<string, string> = { ...init.headers };
     if (init.as !== undefined && init.as !== null) headers["x-as"] = init.as;
+    await anchorFirst(method, path, init.as ?? null);
     const body =
       init.body === undefined
         ? undefined

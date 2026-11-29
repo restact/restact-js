@@ -15,6 +15,7 @@ import {
   put,
   verbProblem,
 } from "./compose.helpers.ts";
+import { aliceOperator } from "./dataPlane.helpers.ts";
 import { clock, DETAIL } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
@@ -51,7 +52,8 @@ describe("a call is admitted only for a declared edge (section 1)", () => {
   });
 
   it("an edge a%2Fb:v runs the definition for the object named a%2Fb, never a/b (l.539-540)", async () => {
-    const r = composeRig();
+    // {id}-first patterns have no anchor, so strict binding refuses them; the subject here is edge resolution
+    const r = composeRig({ operator: aliceOperator, objectBinding: "implicit" });
     await put(r, "{id}:v", { src: prog(["out", "ONE"]) });
     await put(r, "{id}/{id}:v", { src: prog(["out", "TWO"]) });
     await act(r, "p:v", [["call", "a%2Fb:v"]], ["a%2Fb:v"]);
@@ -633,7 +635,12 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
 
   it("an edge route holding a newline reaches the sink percent-encoded", async () => {
     const seen: string[] = [];
-    const r = composeRig({ log: (e, f) => seen.push(`${e.line}@${f.route}`) });
+    // {id}-first patterns have no anchor, so strict binding refuses them; the subject here is the log sink
+    const r = composeRig({
+      log: (e, f) => seen.push(`${e.line}@${f.route}`),
+      operator: aliceOperator,
+      objectBinding: "implicit",
+    });
     await put(r, "{id}:v", { src: prog(["log", "hi"], ["out", "ok"]) });
     await act(r, "p:v", [["call", "a\nb:v"]], ["a\nb:v"]);
     await ok200(await post(r, "p:v"), "ok");

@@ -87,12 +87,13 @@ describe("a store that ignores the signal", () => {
     const c = clock(t);
     const slow = slowStore(t);
     const r = rig({ verbs: slow.verbs, requestTimeoutMs: MS });
-    const h = slow.hold("verbs.put");
+    // the first deploy is a strict create, written through putBound (ADR 0027); the second is a replace, also bound
+    const h = slow.hold("verbs.putBound");
     const p = deploy(r, "n:w", { as: "alice" });
-    await slow.reached("verbs.put");
+    await slow.reached("verbs.putBound");
     await c.advance(MS);
     await timeout(p);
-    const sig = slow.calls.find((x) => x.method === "put")?.signal;
+    const sig = slow.calls.find((x) => x.method === "putBound")?.signal;
     assert.ok(sig instanceof AbortSignal && sig.aborted, "the put's signal was aborted");
     await h.release();
     const v1 = (await r.innerVerbs.get("n", "w"))?.version;

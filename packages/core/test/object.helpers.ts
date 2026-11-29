@@ -10,7 +10,7 @@ import { makeRunner } from "../../runner/test/invoke-helpers.ts";
 import { makePool, type PoolOpts } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore, Principal, Stored, VerbStore } from "../src/index.ts";
 import { type Flags, IN_PROCESS } from "./compose.helpers.ts";
-import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
+import { aliceOperator, type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { outErr, outOk, type StubCall, stubRunner } from "./helpers.ts";
 
 export { IN_PROCESS, seed };
@@ -85,9 +85,11 @@ export function objectRig(
   if (o.http) Object.assign(stub, { httpFrames: true });
   const { http, ...rest } = o;
   // The suites here assert what happens on a path with no object, which a strict deploy would have created.
+  // alice is the operator, since the suites here deploy root verbs (ADR 0027 section 2)
   const r = rig({
     objectBinding: "implicit",
     noAnchors: true,
+    operator: aliceOperator,
     ...rest,
     runner: stub,
     ...(http ? { httpVerbs: {} } : {}),

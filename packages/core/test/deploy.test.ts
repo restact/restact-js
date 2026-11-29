@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ok, seed, snapshot } from "./dataPlane.helpers.ts";
+import { aliceOperator, ok, seed, snapshot } from "./dataPlane.helpers.ts";
 import {
   deploy,
   entryFor,
@@ -53,7 +53,8 @@ describe("POST /v1/modules: creating a verb (draft Verb declaration)", () => {
   });
 
   it("accepts the unbound root verb, a {id} wildcard pattern and a name that merely starts with 'on'", async () => {
-    const r = rig();
+    // root scope is an operator's (ADR 0027 section 2); alice is the operator here
+    const r = rig({ operator: aliceOperator });
     for (const route of [
       ":rootping",
       "pets/{id}:feed",
@@ -81,7 +82,8 @@ describe("POST /v1/modules: creating a verb (draft Verb declaration)", () => {
   });
 
   it("answers 409 conflict, and stores nothing, when every compare-and-swap is lost", async () => {
-    const r = rig({ verbs: (v) => ({ ...v, put: () => false }) });
+    // a strict create is written through putBound, so both writers lose
+    const r = rig({ verbs: (v) => ({ ...v, put: () => false, putBound: () => false }) });
     await assertProblem(await deploy(r, ROUTE, { as: "alice" }), 409, "conflict");
     assert.deepEqual(await stored(r), []);
   });
@@ -93,7 +95,7 @@ describe("POST /v1/modules: creating a verb (draft Verb declaration)", () => {
     const onGet = rig({ verbs: (v) => ({ ...v, get: boom }) });
     await assertProblem(await deploy(onGet, ROUTE, { as: "alice" }), 503, "unavailable");
     assert.deepEqual(await stored(onGet), []);
-    const onPut = rig({ verbs: (v) => ({ ...v, put: boom }) });
+    const onPut = rig({ verbs: (v) => ({ ...v, put: boom, putBound: boom }) });
     await assertProblem(await deploy(onPut, ROUTE, { as: "alice" }), 503, "unavailable");
   });
 });
@@ -108,7 +110,10 @@ describe("POST /v1/modules: who may deploy", () => {
     assert.deepEqual(await stored(r), []);
     // the spy works: an authorized deploy reaches the registry
     assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
-    assert.ok(r.verbs.calls.includes("put"));
+    assert.ok(
+      r.verbs.calls.includes("put") || r.verbs.calls.includes("putBound"),
+      "a strict create is written through putBound",
+    );
   });
 
   it("lets the anonymous principal deploy, and replace, on a server with no authentication (draft l.1375)", async () => {
@@ -179,7 +184,9 @@ describe("POST /v1/modules: replacement (draft Replacement, Ownership is fixed)"
   });
 
   it("by a write-grantee asking exec is 400 on exec, and the code and policy are unchanged (draft l.979, l.1067-1068)", async () => {
-    const r = rig();
+    // a grantee who does not own the anchor is refused by strict binding (ADR 0027 choice 6); this test is about the
+    // verb's own replacement authority, which implicit binding leaves to the policy alone
+    const r = rig({ objectBinding: "implicit" });
     await deploy(r, ROUTE, { as: "alice" });
     await r.call("PUT", `${VERB}/policy`, {
       as: "alice",
@@ -198,7 +205,9 @@ describe("POST /v1/modules: replacement (draft Replacement, Ownership is fixed)"
   });
 
   it("by a write-grantee without exec replaces the code and keeps the owner and policy", async () => {
-    const r = rig();
+    // a grantee who does not own the anchor is refused by strict binding (ADR 0027 choice 6); this test is about the
+    // verb's own replacement authority, which implicit binding leaves to the policy alone
+    const r = rig({ objectBinding: "implicit" });
     await deploy(r, ROUTE, { as: "alice" });
     await r.call("PUT", `${VERB}/policy`, { as: "alice", body: { write: ["sub:bob"] } });
     const before = await policyOf(r, VERB);

@@ -995,7 +995,12 @@ describe("component deploy: the record", () => {
 
   it("does not put an artifact when the write itself fails", async () => {
     const r = wasmRig({
-      verbs: (inner) => ({ ...inner, put: () => Promise.reject(new Error("db down")) }),
+      // a strict create is written through putBound (ADR 0027), so both writers fail
+      verbs: (inner) => ({
+        ...inner,
+        put: () => Promise.reject(new Error("db down")),
+        putBound: () => Promise.reject(new Error("db down")),
+      }),
     });
     assert.equal((await deployWasm(r, ROUTE)).status, 503);
     assert.equal(calls(r.artifacts, "put"), 0);

@@ -56,7 +56,8 @@ const assertStatus = async (res: Response, status: number) =>
 
 describe("resolution depth, stored produces, the wall ceiling and failure paths", () => {
   it("resolution depth beats a literal earlier in the path (l.784-787)", async () => {
-    const r = rig({ operator: aliceOperator });
+    // {id}-first patterns have no anchor, so strict binding refuses them; the subject here is resolution depth
+    const r = rig({ operator: aliceOperator, objectBinding: "implicit" });
     await putFn(r, "x:v", { src: "SHALLOW" });
     await putFn(r, "{id}/y:v", { src: "DEEP" });
     assert.equal((await r.call("GET", "/x/y:v")).status, 200);
@@ -207,7 +208,7 @@ describe("restact_verb names the property on a verb property path (draft l.1658-
 
 describe("answers that never throw on stored or host-supplied values", () => {
   it("an inherited root definition's Content-Location keeps the slash before the colon", async () => {
-    const r = rig();
+    const r = rig({ operator: aliceOperator });
     await putFn(r, ":v", { src: "ROOT" });
     const res = await r.call("GET", "/a:v/meta", { as: "alice" });
     assert.equal(res.status, 200);

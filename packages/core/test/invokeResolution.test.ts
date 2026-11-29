@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { VerbStore } from "../src/index.ts";
+import { aliceOperator } from "./dataPlane.helpers.ts";
 import { deploy, putPolicy, rig, stored } from "./deploy.helpers.ts";
 import { keepStrict } from "./helpers.ts";
 import { put, putFn, verbProblem } from "./invoke.helpers.ts";
@@ -51,7 +52,7 @@ describe("the walk up (l.758-760, l.769-770)", () => {
   });
 
   it("a root definition runs for /a/b:v, and a nearer one beats it", async () => {
-    const r = rig();
+    const r = rig({ operator: aliceOperator });
     await putFn(r, ":v", { src: "ROOT" });
     assert.equal((await r.call("GET", "/a/b:v")).status, 200);
     await putFn(r, "a:v", { src: "A" });
@@ -60,7 +61,7 @@ describe("the walk up (l.758-760, l.769-770)", () => {
   });
 
   it("/:v runs only the root definition, with no walk", async () => {
-    const r = rig();
+    const r = rig({ operator: aliceOperator });
     await putFn(r, "a:v", { src: "A" });
     await verbProblem(await r.call("GET", "/:v"), 404, "not-found");
     await putFn(r, ":v", { src: "ROOT" });

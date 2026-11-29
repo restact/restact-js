@@ -199,7 +199,9 @@ describe("PUT /v1/<verb>/code", () => {
   });
 
   it("is allowed to a write-grantee, who does not become the owner", async () => {
-    const r = await deployed();
+    // a deployer who does not own the anchor is refused by strict binding (ADR 0027 choice 6); this test is about the verb's
+    // own authority, which implicit binding leaves to the policy alone
+    const r = await deployed(IMPLICIT);
     await putPolicy(r, VERB, { write: ["sub:bob"] });
     assert.ok(ok(await putCode(r, VERB, { as: "bob", src: SRC2 })));
     assert.equal((await policyOf(r, VERB)).owner, "alice");
@@ -218,7 +220,9 @@ describe("PUT /v1/<verb>/code", () => {
 
 describe("DELETE /v1/<verb>/code", () => {
   it("removes the verb for its owner, and the next create is a new resource with a new owner and default policy", async () => {
-    const r = await deployed();
+    // bob creating over alice's anchor is refused by strict binding (ADR 0027 choice 6); the subject here is the
+    // verb's ownership, so binding is implicit
+    const r = await deployed(IMPLICIT);
     await putPolicy(r, VERB, { read: ["sub:bob"], execute: ["owner"] });
     assert.ok(ok(await r.call("DELETE", `${VERB}/code`, { as: "alice" })));
     assert.deepEqual(await stored(r), []);
@@ -445,7 +449,12 @@ describe("verb-property authority is read from the current policy, not a cache",
 // same with or without an object there, and so learns nothing about the object.
 describe("a refused verb act is answered the same whatever the object at its path (draft l.322-327, l.1944)", () => {
   const OBJ = "/animals/dogs/fido";
-  const opts = { identityFields: ["cookie"] };
+  // implicit: the draft's l.1944 answer is the one of a server that does not tie a verb to its object
+  const opts: Parameters<typeof rig>[0] = {
+    identityFields: ["cookie"],
+    objectBinding: "implicit",
+    noAnchors: true,
+  };
 
   type Act = [string, (r: Rig, who: string) => Promise<Response>];
   const acts: Act[] = [
@@ -629,6 +638,7 @@ describe("verb routes fail closed on a failing store or an unparseable policy", 
   it("verb writes never read the object store (draft l.322-327, l.1944)", async () => {
     let down = false;
     const r = rig({
+      ...IMPLICIT,
       objects: (o: ObjectStore) => ({
         ...o,
         getObject: (p: string) => (down ? boom() : o.getObject(p)),

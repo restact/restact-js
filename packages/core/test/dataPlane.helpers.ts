@@ -79,6 +79,33 @@ function deployRoute(method: string, path: string): string | null {
   return null;
 }
 
+// Under strict binding (ADR 0027) a deploy needs its anchor, owned by the deployer. This creates it as the same
+// principal would, straight in the store so a spy and the request counts stay untouched. `read` is the store the core
+// sits on; `fallback` takes the write when that store is read-only (its reads see the memory store anyway).
+export function anchoring(read: ObjectStore, fallback: ObjectStore) {
+  return async (method: string, path: string, who: string | null) => {
+    if (who === null) return;
+    const route = deployRoute(method, path);
+    const anchor = route === null ? null : anchorOfRoute(route);
+    if (anchor === null) return;
+    const sub = principalFor(who).sub;
+    if (sub === null) return;
+    // a store the test makes fail answers nothing here; the memory store underneath takes the anchor then
+    let target = read;
+    try {
+      if ((await read.getObject(anchor)) !== undefined) return;
+    } catch {
+      target = fallback;
+      if ((await fallback.getObject(anchor)) !== undefined) return;
+    }
+    await (target.putObject ? target : fallback).putObject?.(
+      anchor,
+      { owner: sub, members: {} } as Omit<Stored, "version">,
+      null,
+    );
+  };
+}
+
 export type Rig = ReturnType<typeof rig>;
 
 export function rig(
@@ -158,21 +185,7 @@ export function rig(
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),
   });
-  // Under strict binding (ADR 0027) a deploy needs its anchor, owned by the deployer. The rig creates it as
-  // the same principal would, straight in the store so the spy and the request counts stay untouched.
-  async function anchorFirst(method: string, path: string, who: string | null) {
-    if (who === null) return;
-    const route = deployRoute(method, path);
-    const anchor = route === null ? null : anchorOfRoute(route);
-    if (anchor === null) return;
-    const sub = principalFor(who).sub;
-    if (sub === null || (await m.objects.getObject(anchor)) !== undefined) return;
-    await m.objects.putObject?.(
-      anchor,
-      { owner: sub, members: {} } as Omit<Stored, "version">,
-      null,
-    );
-  }
+  const anchorFirst = anchoring(objects, m.objects);
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
     const target = `${BASE}/v1${path}`;
     const headers: Record<string, string> = { ...init.headers };

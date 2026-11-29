@@ -98,6 +98,27 @@ export function storedPolicyCap(label: string, make: () => Env) {
       assert.deepEqual(await e.objects.getObject(PATH), before);
     });
 
+    it("a policy-only write over the cap is 413 object-too-large and the object is unchanged", async () => {
+      const e = make();
+      await seed(e.objects, PATH, { members: { n: 1 }, policy: { read: ["public"] } });
+      const before = await e.objects.getObject(PATH);
+      const body = `{"$policy":${policyRaw(CAP + 1)}}`;
+      assert.ok(Buffer.byteLength(body) < CAP, "fixture: the request is under the cap");
+      await assertProblem(await put(e, body), 413, "object-too-large");
+      assert.deepEqual(await e.objects.getObject(PATH), before);
+    });
+
+    it("a non-reader without write who sends an over-size policy gets 404, not 413: no size oracle", async () => {
+      const e = make();
+      await seed(e.objects, PATH, {
+        members: { n: 1 },
+        policy: { read: ["owner"], write: ["owner"] },
+      });
+      const before = await e.objects.getObject(PATH);
+      await assertProblem(await put(e, putBody(policyRaw(CAP + 1)), "bob"), 404, "not-found");
+      assert.deepEqual(await e.objects.getObject(PATH), before);
+    });
+
     // A policy kept from an earlier write is not measured again, and a removal is never refused for size.
     it("a members-only write keeps a stored policy over the cap and is not refused for it", async () => {
       const e = make();
@@ -119,7 +140,7 @@ export function storedPolicyCap(label: string, make: () => Env) {
         policy: { inherit: "y".repeat(CAP + 500) },
       });
       const res = await put(e, '{"$policy":null}');
-      assert.ok(res.status >= 200 && res.status < 300, `removal answered ${res.status}`);
+      assert.equal(res.status, 204); // a policy-only write has no body
       assert.equal((await e.objects.getObject(PATH))?.policy, undefined);
     });
   });
@@ -130,7 +151,7 @@ export function storedPolicyCap(label: string, make: () => Env) {
       assert.equal((await deploy(e.rig, ROUTE, { as: "alice" })).status, 201);
       assert.equal(await put2(e, { read: [tok(1500)] }), 200);
       assert.equal(await put2(e, { execute: [tok(1500, "b")] }), 200);
-      const afterTwo = (await verbRec(e)).policy;
+      const afterTwo = await verbRec(e); // the whole record, so an unchanged version is shown too
       const res = await putPolicy(e.rig, VERB, { write: [t3] });
       return { res, afterTwo };
     };
@@ -141,20 +162,20 @@ export function storedPolicyCap(label: string, make: () => Env) {
       const e = make();
       const { res, afterTwo } = await three(e, tok(1500, "c"));
       await assertProblem(res, 413, "payload-too-large");
-      assert.deepEqual((await verbRec(e)).policy, afterTwo);
+      assert.deepEqual(await verbRec(e), afterTwo);
     });
 
     it("a merge of exactly maxObjectBytes succeeds and one byte more is refused", async () => {
       const e = make();
       // merged("sub:") already counts the 4 bytes of the prefix, so the padding is the rest
-      const ok = await three(e, "sub:" + "c".repeat(CAP - merged("sub:")));
+      const ok = await three(e, `sub:${"c".repeat(CAP - merged("sub:"))}`);
       assert.equal(ok.res.status, 200);
       assert.equal(bytes((await verbRec(e)).policy), CAP);
 
       const f = make();
-      const over = await three(f, "sub:" + "c".repeat(CAP + 1 - merged("sub:")));
+      const over = await three(f, `sub:${"c".repeat(CAP + 1 - merged("sub:"))}`);
       await assertProblem(over.res, 413, "payload-too-large");
-      assert.deepEqual((await verbRec(f)).policy, over.afterTwo);
+      assert.deepEqual(await verbRec(f), over.afterTwo);
     });
 
     it("bytes are counted, not characters, in the merge", async () => {
@@ -164,19 +185,19 @@ export function storedPolicyCap(label: string, make: () => Env) {
       assert.equal(merged(t3), CAP + 1, "fixture: cap+1 bytes");
       const { res, afterTwo } = await three(e, t3);
       await assertProblem(res, 413, "payload-too-large");
-      assert.deepEqual((await verbRec(e)).policy, afterTwo);
+      assert.deepEqual(await verbRec(e), afterTwo);
     });
 
     it("a stranger's policy PUT is 403, not 413", async () => {
       const e = make();
       await three(e, tok(10));
-      const before = (await verbRec(e)).policy;
+      const before = await verbRec(e);
       await assertProblem(
         await putPolicy(e.rig, VERB, { write: [tok(CAP - 100)] }, "bob"),
         403,
         "forbidden",
       );
-      assert.deepEqual((await verbRec(e)).policy, before);
+      assert.deepEqual(await verbRec(e), before);
     });
   });
 
@@ -188,7 +209,7 @@ export function storedPolicyCap(label: string, make: () => Env) {
       assert.equal(await put2(e, { read: [tok(1500)] }), 200);
       // "owner" stays in write so alice can still deploy over it
       const base = bytes({ read: [tok(1500)], write: ["owner", "sub:"] });
-      assert.equal(await put2(e, { write: ["owner", "sub:" + "w".repeat(size - base)] }), 200);
+      assert.equal(await put2(e, { write: ["owner", `sub:${"w".repeat(size - base)}`] }), 200);
       assert.equal(
         bytes((await verbRec(e)).policy),
         size,
@@ -217,12 +238,18 @@ export function storedPolicyCap(label: string, make: () => Env) {
 
     it("a deploy without exec keeps the policy and is not refused for its size", async () => {
       const e = make();
-      await withPolicy(e, CAP - EXEC + 1);
+      assert.equal((await deploy(e.rig, ROUTE, { as: "alice" })).status, 201);
+      // Written straight to the store: no route can make a policy this large, and a deploy must keep it as it is.
+      const rec = await verbRec(e);
+      const big = { read: [tok(CAP)], write: ["owner"] };
+      assert.ok(await e.verbs.put?.({ ...rec, policy: big } as never, rec.version as string));
       const before = await verbRec(e);
+      assert.ok(bytes(before.policy) > CAP, "fixture: the stored policy is over the cap");
       const res = await deploy(e.rig, ROUTE, { as: "alice", src: SRC2 });
       assert.equal(res.status, 200);
-      assert.deepEqual((await verbRec(e)).policy, before.policy);
-      assert.notDeepEqual((await verbRec(e)).code, before.code);
+      const after = await verbRec(e);
+      assert.deepEqual(after.policy, big);
+      assert.notDeepEqual(after.code, before.code);
     });
   });
 }

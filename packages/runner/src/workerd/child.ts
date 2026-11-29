@@ -1,6 +1,6 @@
 // The Dynamic Workers JS child (ADR 0026 sections 1, 2, 5, 6 and 7): runs one verb on a fresh instance of the JSPI build
 // of the pinned runner, forwards its imports and logs to the executor, and polls the front for the deadline.
-// Runtime-neutral: no node: import and no top-level cloudflare: import. The Runner entrypoint that wraps this is W3b.
+// Runtime-neutral: no node: import and no top-level cloudflare: import. Shipping the child as source strings is a later slice (#334).
 import { jspiRunner } from "../../gen/integrity.js";
 import { FRAME_HEAP_CAP, FRAME_VALIDATE, heapCapToSend } from "../frame.ts";
 import { pluginFunctions } from "../load.ts";
@@ -11,9 +11,10 @@ import {
   isU8,
   type Outcome,
   runOnAsync,
+  type Slot,
   TICK_CAP_ENV,
 } from "../runner.ts";
-import { createWasiStubs, type LogEntry } from "../stubs.ts";
+import { createWasiStubs } from "../stubs.ts";
 
 export type ChildFwd = {
   call(iface: string, fn: string, args: unknown): Promise<unknown>;
@@ -49,13 +50,14 @@ function nextK(answer: unknown): number | undefined {
 // The frame as the front sent it, with the heap cap encoded when one applies; undefined when the frame is unusable.
 function withHeap(frame: unknown, heapBytes: unknown): Uint8Array<ArrayBuffer> | undefined {
   if (!isU8(frame)) return undefined;
-  const cap = heapCapToSend(heapBytes);
-  if (cap === undefined) return new Uint8Array(frame);
+  const cap = heapCapToSend(heapBytes); // validated first so a bad heapBytes throws whatever the frame is
   const mode = frame[2];
+  // The front sends a plain frame; one that already carries a cap is refused so heapBytes is the only source of it.
+  if (mode !== undefined && mode !== FRAME_VALIDATE && mode & FRAME_HEAP_CAP) return undefined;
+  if (cap === undefined) return new Uint8Array(frame);
   if (frame.length < 7 || frame[0] !== 0x52 || frame[1] !== 0x41 || mode === undefined)
     return undefined;
   if (mode === FRAME_VALIDATE) return new Uint8Array(frame);
-  if (mode & FRAME_HEAP_CAP) return undefined; // the front sends a plain frame
   const out = new Uint8Array(frame.length + 4);
   out.set(frame.subarray(0, 2));
   out[2] = mode | FRAME_HEAP_CAP;
@@ -97,12 +99,7 @@ export function createChild({ instantiate, modules }: ChildDeps) {
       if (!bytes) return failed("host-error", "the frame could not be used");
 
       // The call is attached by runOnAsync; every import and the log sink reach it through the slot.
-      type Attached = {
-        dispatchAsync(iface: string, fn: string, args: unknown[]): Promise<unknown>;
-        log(e: LogEntry): void;
-        fail(code: string, message: string): never;
-      };
-      const slot: { call?: Attached } = {};
+      const slot: Slot = {};
       let ticks = 0;
       let next = K0;
       let polls = 0;
@@ -173,9 +170,7 @@ export function createChild({ instantiate, modules }: ChildDeps) {
         return failed("host-error", "the runner could not be instantiated");
       }
       return await runOnAsync(
-        { inst: { invoke: (f: Uint8Array) => root.invoke(f), end }, slot } as unknown as Parameters<
-          typeof runOnAsync
-        >[0], // slot: see Attached
+        { inst: { invoke: (f: Uint8Array) => root.invoke(f), end }, slot },
         bytes,
         forward,
         Number.POSITIVE_INFINITY,

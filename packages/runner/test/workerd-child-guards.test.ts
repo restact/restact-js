@@ -205,7 +205,7 @@ test("an invalid heapBytes is a failure before the runner is handed anything", a
 test("a frame that already carries a heap cap is refused with nothing run, with or without heapBytes", async () => {
   const src = enc("function invoke(i) { return 'x' }");
   const capped = encodeFrame(FRAME_RUN, src, enc("in"), 2 * MiB);
-  for (const heapBytes of [undefined, 2 * MiB, 4 * MiB]) {
+  for (const heapBytes of [undefined, 2 * MiB, 4 * MiB, 24 * MiB]) {
     const g = fakeGlue();
     const child = await createChild({ instantiate: g.instantiate, modules: {} });
     const out = await child.run(capped, fakeFwd(newSeen()).fwd, { kind: "js", heapBytes });

@@ -4,16 +4,27 @@
 // break `pnpm typecheck`. The fakes tell the checks' guests apart by their source text and use timers only.
 // Substrings every guest of ts-engineer's checks must contain (the note's table fixes each): "for (;;)" (loops),
 // "compose(" (import calls), "console.log(" (log guest), "(a+)+" (builtin guest), "return 'b'" (isolation guest B),
-// "return 1" (warm calls), "return +;" (the syntax-error source). Whitespace inside "for (;;)" may vary. Counts are fixed and small: at most 9 warm calls, one pool per pool test.
+// "return 1" (warm calls), "return +;" (the syntax-error source), and for p4's guest A "console.log('a')" before its
+// "for (;;)" (the start line counted through onLog). Whitespace inside "for (;;)" may vary. Counts are fixed and small: at most 9 warm calls, one pool per pool test.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import type { LogEntry, Outcome } from "./contract.ts";
-import { PKG } from "./helpers.ts";
-import { makeRunner } from "./invoke-helpers.ts";
-import { makePool } from "./pool-helpers.ts";
+import type {
+  ContractCall as Call,
+  ContractCheck as Check,
+  CheckResult,
+  ContractDriver,
+  ContractOptions,
+  MakeDriver,
+  ContractReport as Report,
+  ContractWasmCall as WasmCall,
+} from "../src/contract/index.ts";
+import { createRunner } from "../src/index.ts";
+import { createPool } from "../src/node/index.ts";
+import type { Outcome } from "./contract.ts";
+import { ensureGen, PKG } from "./helpers.ts";
 import { fixture } from "./wasm-contract.ts";
 
 const MiB = 1024 * 1024;
@@ -52,50 +63,9 @@ const NEEDS_IMPORTS = [
 // The script checks that finish in a few seconds: what a driver without wasmVerbs or slow checks still runs.
 const FAST_SCRIPT = IDS.filter((id) => !SLOW.includes(id) && !WASM.includes(id));
 
-type Call = {
-  deadlineMs: number;
-  imports?: {
-    compose?: { invoke?(v: string, i: Uint8Array, c: { remainingMs: number }): unknown };
-  };
-  onLog?: (e: LogEntry) => void;
-  signal?: AbortSignal;
-};
-type WasmCall = Call & { expectedSha256: string; fuel: number; memoryBytes: number };
-type Envelope = {
-  artifactSha256: string;
-  imports: string[];
-  functions: string[];
-  artifact: Uint8Array;
-};
-type ContractDriver = {
-  readonly preempts?: boolean;
-  readonly asyncImports?: boolean;
-  validate(source: string, opts?: { signal?: AbortSignal }): Promise<Outcome<void>>;
-  invoke(source: string, input: Uint8Array, opts: Call): Promise<Outcome<Uint8Array>>;
-  readonly wasmVerbs?: {
-    readonly maxMemoryBytes: number;
-    compile(
-      c: Uint8Array,
-      o: { recompile: boolean; signal?: AbortSignal },
-    ): Promise<Outcome<Envelope>>;
-    invoke(a: Uint8Array, i: Uint8Array, o: WasmCall): Promise<Outcome<Uint8Array>>;
-  };
-  close(): Promise<void>;
-};
-type MakeDriver = () => ContractDriver | Promise<ContractDriver>;
-type Status = "pass" | "fail" | "not-applicable" | "skipped";
-type CheckResult = { id: string; status: Status; message: string; ms: number };
-type Check = {
-  id: string;
-  promises: number[];
-  rule: string;
-  title: string;
-  run(make: MakeDriver, opts?: { concurrency?: number; slow?: boolean }): Promise<CheckResult>;
-};
-type Report = { ok: boolean; results: CheckResult[]; lines: string[] };
 type Suite = {
   contractChecks: Check[];
-  runContract(make: MakeDriver, opts?: { concurrency?: number; slow?: boolean }): Promise<Report>;
+  runContract(make: MakeDriver, opts?: ContractOptions): Promise<Report>;
 };
 
 let loaded: Suite | undefined;
@@ -120,7 +90,7 @@ async function check(id: string): Promise<Check> {
   assert.ok(c, `no check has the id ${id}`);
   return c;
 }
-const run = async (id: string, make: MakeDriver, opts?: { concurrency?: number; slow?: boolean }) =>
+const run = async (id: string, make: MakeDriver, opts?: ContractOptions) =>
   (await check(id)).run(make, opts);
 
 const esc = (s: string) => s.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
@@ -161,7 +131,9 @@ type Flaw =
   | "validate-hang"
   | "compile-reject"
   | "wasm-loop-ok"
-  | "wasm-hung-hang";
+  | "wasm-hung-hang"
+  | "queued-instant" // validate and compile answer ok at once, while every executor is busy
+  | "queued-clock-late"; // validate and compile wait for a free executor, then answer ok: the 10 s clock starts there
 type FakeOpts = {
   flaw?: Flaw;
   wasm?: boolean;
@@ -170,11 +142,17 @@ type FakeOpts = {
   preempts?: boolean;
   asyncImports?: boolean;
   close?: "hang" | "reject";
+  serial?: boolean; // one executor: a call queues behind the one running, and its deadline runs while it waits
 };
 type Rec = {
   made: number;
   closed: number;
   fired: number; // times a flawed branch ran: proves the check drove the fake the way the test expects
+  dropped: number; // late replies the good fake's channel discarded
+  queuedOut: number; // serial fake: calls that reached their deadline while still queued, so never ran
+  aLogged: number; // times p4's guest A emitted its start line through onLog
+  replies: { text: string; at: number }[]; // when each compose import answered
+  timeoutAt: number[]; // when a compose guest ended at its deadline
   calls: {
     kind: "invoke" | "validate" | "compile" | "wasm";
     source?: string;
@@ -201,21 +179,46 @@ const text = (v: unknown) =>
   typeof v === "string" ? v : new TextDecoder().decode(v as Uint8Array);
 const LOOP = /for\s*\(\s*;\s*;\s*\)/;
 const COMPOSE = /compose\s*\(/;
+const A_START = /console\.log\(\s*['"]a['"]\s*\)/; // p4's guest A logs one line before it loops
 const SHA = "ab".repeat(32);
 const ARTIFACT = Uint8Array.of(1, 2, 3, 4);
 
+// One executor's channel to its guest. Replies from the host's import travel through it first in, first out.
+type Msg = { text: string } | { failed: true };
+type Channel = {
+  busy: boolean;
+  owner: number; // the call running on this executor, 0 when idle
+  queue: Msg[];
+  wake?: () => void;
+};
+const EXECUTORS = 9;
+
 function makeFake(o: FakeOpts = {}) {
-  const rec: Rec = { made: 0, closed: 0, fired: 0, calls: [] };
+  const rec: Rec = {
+    made: 0,
+    closed: 0,
+    fired: 0,
+    dropped: 0,
+    queuedOut: 0,
+    aLogged: 0,
+    replies: [],
+    timeoutAt: [],
+    calls: [],
+  };
   const make = (): ContractDriver => {
     rec.made++;
     const timers = new Set<ReturnType<typeof setTimeout>>();
-    const later = (ms: number) =>
+    const later = (ms: number, signal?: AbortSignal) =>
       new Promise<void>((res) => {
-        const t = setTimeout(() => {
+        const done = () => {
+          clearTimeout(t);
           timers.delete(t);
           res();
-        }, ms);
+        };
+        const t = setTimeout(done, ms);
         timers.add(t);
+        if (signal?.aborted) done();
+        else signal?.addEventListener("abort", done, { once: true });
       });
     const every = (fn: () => void, ms: number) => {
       const t = setInterval(fn, ms);
@@ -226,9 +229,34 @@ function makeFake(o: FakeOpts = {}) {
       };
     };
     let inFlight = 0;
+    let tail: Promise<unknown> = Promise.resolve(); // serial fake: the call that holds the one executor
     const running = new Set<(x: Outcome<Uint8Array>) => void>();
-    let mailbox: string | undefined; // the broken fake's one reply slot, shared by every call
+    const channels: Channel[] = Array.from({ length: EXECUTORS }, () => ({
+      busy: false,
+      owner: 0,
+      queue: [],
+    }));
+    let seq = 0;
     const fire = () => void rec.fired++;
+    // The good driver tags a reply with its call and drops one whose call has ended. The broken driver queues every
+    // reply on the channel, so a late reply is the first thing the next call on that executor reads.
+    const deliver = (ch: Channel, id: number, m: Msg) => {
+      if (o.flaw !== "late-reply" && ch.owner !== id) {
+        rec.dropped++;
+        return;
+      }
+      ch.queue.push(m);
+      ch.wake?.();
+    };
+    const take = (ch: Channel) =>
+      new Promise<Msg>((res) => {
+        const read = () => {
+          const m = ch.queue.shift();
+          if (m) res(m);
+        };
+        ch.wake = read;
+        read();
+      });
     const importOnce = (opts: Call, ms: number) => {
       try {
         void Promise.resolve(
@@ -259,9 +287,30 @@ function makeFake(o: FakeOpts = {}) {
       Number.isInteger(opts.memoryBytes) &&
       opts.memoryBytes >= 65_536 &&
       opts.memoryBytes <= max;
+    // The queued checks' subject calls: instant, or only once no script call is left running.
+    const queuedAnswer = async () => {
+      if (o.flaw === "queued-instant") {
+        if (inFlight > 0) fire();
+      } else if (o.flaw === "queued-clock-late") {
+        fire();
+        while (inFlight > 0) await later(20);
+      }
+    };
 
     const guest = async (source: string, opts: Call): Promise<Outcome<Uint8Array>> => {
       const d = opts.deadlineMs;
+      if (A_START.test(source) && LOOP.test(source)) {
+        if (opts.onLog) {
+          rec.aLogged++;
+          opts.onLog({ stream: "log", level: "info", line: '"a"', truncated: false });
+        }
+        await later(d);
+        if (o.flaw === "end-other") {
+          fire();
+          for (const other of running) other(timeout());
+        }
+        return timeout();
+      }
       if (/console\.log\(/.test(source)) {
         const stop = every(
           () => opts.onLog?.({ stream: "log", level: "info", line: '"x"', truncated: false }),
@@ -284,26 +333,33 @@ function makeFake(o: FakeOpts = {}) {
           fire();
           throw new Error("driver bug");
         }
-        const { pending, first } = await composeRace(opts);
-        if (first === "deadline") {
-          // The good driver ignores this reply; the broken one keeps it for whichever call runs next.
-          if (o.flaw === "late-reply")
-            void pending.then(
+        const ch = channels.find((c) => !c.busy) ?? (channels[0] as Channel);
+        const id = ++seq;
+        ch.busy = true;
+        ch.owner = id;
+        try {
+          void Promise.resolve()
+            .then(() => opts.imports?.compose?.invoke?.("v", new Uint8Array(), { remainingMs: d }))
+            .then(
               (v) => {
-                mailbox = text(v);
+                rec.replies.push({ text: text(v), at: performance.now() });
+                deliver(ch, id, { text: text(v) });
               },
-              () => {},
+              () => deliver(ch, id, { failed: true }),
             );
-          return timeout();
+          const first = await Promise.race([take(ch), later(d).then(() => "deadline" as const)]);
+          if (first === "deadline") {
+            rec.timeoutAt.push(performance.now());
+            return timeout();
+          }
+          if ("failed" in first) return hostErr("import failed");
+          if (o.flaw === "late-reply" && first.text === "late") fire();
+          return okOut(first.text);
+        } finally {
+          ch.busy = false;
+          ch.owner = 0;
+          ch.wake = undefined;
         }
-        if ("failed" in first) return hostErr("import failed");
-        if (o.flaw === "late-reply") {
-          const end = performance.now() + 1_200;
-          while (mailbox === undefined && performance.now() < end) await later(20);
-          if (mailbox !== undefined) fire();
-          return okOut(mailbox ?? text(first.v));
-        }
-        return okOut(text(first.v));
       }
       if (/\(a\+\)\+/.test(source)) {
         if (o.flaw === "builtin-ok") {
@@ -326,11 +382,7 @@ function makeFake(o: FakeOpts = {}) {
           await later(1_800);
           return timeout();
         }
-        await later(d);
-        if (o.flaw === "end-other") {
-          fire();
-          for (const other of running) other(timeout());
-        }
+        await later(d, opts.signal);
         return timeout();
       }
       if (/return\s*['"]b['"]/.test(source)) {
@@ -359,6 +411,7 @@ function makeFake(o: FakeOpts = {}) {
             error: { code: "invalid-script", message: "syntax error", minted: true },
           };
         }
+        await queuedAnswer();
         return { ok: true, value: undefined };
       },
       async invoke(source, input, opts) {
@@ -376,6 +429,26 @@ function makeFake(o: FakeOpts = {}) {
             opts.deadlineMs < 0
           ) {
             return hostErr();
+          }
+          if (o.serial) {
+            const prev = tail;
+            let release: () => void = () => {};
+            const mine = new Promise<void>((r) => (release = r));
+            tail = prev.then(() => mine);
+            const gate = await Promise.race([
+              prev.then(() => "turn" as const),
+              later(opts.deadlineMs).then(() => "deadline" as const),
+            ]);
+            if (gate === "deadline") {
+              rec.queuedOut++;
+              release();
+              return timeout();
+            }
+            try {
+              return await guest(source, opts);
+            } finally {
+              release();
+            }
           }
           return await guest(source, opts);
         } finally {
@@ -400,6 +473,7 @@ function makeFake(o: FakeOpts = {}) {
             fire();
             throw new Error("driver bug");
           }
+          await queuedAnswer();
           return {
             ok: true,
             value: { artifactSha256: SHA, imports: [], functions: [], artifact: ARTIFACT },
@@ -435,6 +509,16 @@ function makeFake(o: FakeOpts = {}) {
   return { make, rec };
 }
 
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const optsOf = (c: { opts?: unknown } | undefined) => (c?.opts ?? {}) as Call;
+
+/** The part of a failure line after "observed ": what the check saw. */
+const observed = (r: CheckResult) => {
+  const m = /; observed (.*) after \d+ ms$/s.exec(r.message);
+  assert.ok(m, r.message);
+  return m[1] as string;
+};
+
 // ---------------------------------------------------------------------------------------------------- shape
 
 describe("the exported shape", () => {
@@ -456,6 +540,12 @@ describe("the exported shape", () => {
       IDS.length,
       "titles are distinct",
     );
+  });
+
+  test("the entry's runtime exports are contractChecks and runContract and nothing else", async () => {
+    // A third export would be public surface the note does not list.
+    const ns = (await import("../src/contract/index.ts")) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(ns).sort(), ["contractChecks", "runContract"]);
   });
 
   test("slow: false reports the two slow ids skipped and runs none of their driver calls", async () => {
@@ -483,121 +573,144 @@ describe("the exported shape", () => {
 
 // ------------------------------------------------------------------ a driver that breaks one promise fails it
 
-const BROKEN: [string, Flaw, boolean][] = [
-  ["p1-invoke-loop", "loop-late", false],
-  ["p1-invoke-builtin", "builtin-ok", false],
-  ["p1-invoke-hung-import", "hung-import-reject", false],
-  ["p1-invoke-never-rejects", "no-opts-reject", false],
-  ["p3-no-import-after-settle", "import-after", false],
-  ["p3-no-log-after-settle", "log-after", false],
-  ["p3-late-reply-dropped", "late-reply", false],
-  ["p4-end-one-not-other", "end-other", false],
-  ["p1-validate-settles", "validate-hang", false], // never settles: the 17 s backstop turns it into a fail
-  ["p1-compile-settles", "compile-reject", true],
-  ["p1-wasm-invoke-loop", "wasm-loop-ok", true],
-  ["p1-wasm-invoke-hung-import", "wasm-hung-hang", true], // never settles: the 6.5 s backstop
+type Broken = {
+  id: string;
+  flaw: Flaw;
+  wasm: boolean;
+  // What the failure line must show of the observed value: the flaw, not only that something failed.
+  seen: (obs: string) => void;
+  // Wall-clock bounds in ms for the check, when the flaw is a time.
+  wall?: [min: number, max: number];
+};
+const match = (re: RegExp) => (obs: string) => assert.match(obs, re);
+const BROKEN: Broken[] = [
+  {
+    id: "p1-invoke-loop",
+    flaw: "loop-late",
+    wasm: false,
+    seen: match(/"code":"timeout"/),
+    wall: [1_700, 6_500],
+  },
+  {
+    id: "p1-invoke-builtin",
+    flaw: "builtin-ok",
+    wasm: false,
+    seen: match(/"ok":true.*"text":"false"/),
+  },
+  {
+    id: "p1-invoke-hung-import",
+    flaw: "hung-import-reject",
+    wasm: false,
+    seen: match(/"rejected":"driver bug"/),
+  },
+  {
+    id: "p1-invoke-never-rejects",
+    flaw: "no-opts-reject",
+    wasm: false,
+    seen: match(/"call":"no opts".*"rejected":/),
+  },
+  {
+    id: "p3-no-import-after-settle",
+    flaw: "import-after",
+    wasm: false,
+    seen: (obs) => afterGrew(obs, "imports"),
+  },
+  {
+    id: "p3-no-log-after-settle",
+    flaw: "log-after",
+    wasm: false,
+    seen: (obs) => afterGrew(obs, "log lines"),
+  },
+  { id: "p3-late-reply-dropped", flaw: "late-reply", wasm: false, seen: match(/"text":"late"/) },
+  {
+    id: "p4-end-one-not-other",
+    flaw: "end-other",
+    wasm: false,
+    seen: match(/"B":\{"ok":false,"error":\{"code":"timeout"/),
+  },
+  // Never settles: the 16 s backstop (10 s limit + 1 s grace + 5 s) turns it into a fail.
+  {
+    id: "p1-validate-settles",
+    flaw: "validate-hang",
+    wasm: false,
+    seen: match(/"hung":"no settle within 16000 ms"/),
+    wall: [15_500, 16_800],
+  },
+  {
+    id: "p1-compile-settles",
+    flaw: "compile-reject",
+    wasm: true,
+    seen: match(/"rejected":"driver bug"/),
+  },
+  { id: "p1-wasm-invoke-loop", flaw: "wasm-loop-ok", wasm: true, seen: match(/"ok":true/) },
+  // Never settles: the 6.5 s backstop (500 ms limit + 1 s grace + 5 s).
+  {
+    id: "p1-wasm-invoke-hung-import",
+    flaw: "wasm-hung-hang",
+    wasm: true,
+    seen: match(/"hung":"no settle within 6500 ms"/),
+    wall: [6_000, 8_000],
+  },
+  // The queued checks need a negative each: a validate or compile that answers ok at once does not queue.
+  {
+    id: "p1-validate-queued",
+    flaw: "queued-instant",
+    wasm: false,
+    seen: match(/"ok":true/),
+    wall: [0, 4_000],
+  },
+  {
+    id: "p1-compile-queued",
+    flaw: "queued-instant",
+    wasm: true,
+    seen: match(/"ok":true/),
+    wall: [0, 4_000],
+  },
+  // The executors free up at 13 s, the fillers' deadline: a clock that starts there answers ok about 13 s in.
+  {
+    id: "p1-validate-queued",
+    flaw: "queued-clock-late",
+    wasm: false,
+    seen: match(/"ok":true/),
+    wall: [12_500, 15_500],
+  },
+  {
+    id: "p1-compile-queued",
+    flaw: "queued-clock-late",
+    wasm: true,
+    seen: match(/"ok":true/),
+    wall: [12_500, 15_500],
+  },
 ];
 
-// The sleeps are in parallel; the longest is the 17 s validate backstop.
-describe("a driver that breaks a promise fails that check", { concurrency: 12 }, () => {
-  for (const [id, flaw, wasm] of BROKEN) {
-    test(`${id} fails when the driver does: ${flaw}`, { timeout: 60_000 }, async () => {
-      const f = makeFake({ flaw, wasm });
-      const t0 = performance.now();
-      const r = await run(id, f.make);
-      const wall = performance.now() - t0;
-      await assertFailLine(r, id);
-      assert.ok(
-        f.rec.fired > 0,
-        "the flawed branch of the fake never ran: the check did not drive it",
-      );
-      assert.equal(f.rec.made, 1, "one driver per check");
-      assert.equal(f.rec.closed, 1, "the driver is closed even when the check fails");
-      if (flaw === "loop-late")
-        assert.ok(r.ms >= 1_700, `ms is the measured elapsed time: ${r.ms}`);
-      if (flaw === "builtin-ok") assert.match(r.message, /"ok":\s*true/);
-      // The backstop is limit + 1 s + 5 s: 6.5 s for an invoke, 17 s for a validate.
-      if (flaw === "wasm-hung-hang") assert.ok(wall < 8_000, `backstop took ${wall}`);
-      if (flaw === "validate-hang") assert.ok(wall < 19_000, `backstop took ${wall}`);
-    });
-  }
-
-  test("a failure line shows the observed outcome, cut at 512 characters", async () => {
-    const f = makeFake({ flaw: "builtin-huge" });
-    const r = await run("p1-invoke-builtin", f.make);
-    await assertFailLine(r, "p1-invoke-builtin");
-    assert.ok(f.rec.fired > 0);
-    const m = /; observed (.*) after \d+ ms$/s.exec(r.message);
-    assert.ok(m, r.message);
-    assert.match(m[1] as string, /"internal"/);
-    assert.ok((m[1] as string).length <= 520, `observed is ${(m[1] as string).length} characters`);
-  });
-
-  test("a make that throws or rejects is a fail, never a rejection", async () => {
-    for (const make of [
-      () => {
-        throw new Error("no driver");
-      },
-      () => Promise.reject(new Error("no driver")),
-    ] as MakeDriver[]) {
-      const r = await run("p1-invoke-never-rejects", make);
-      assert.equal(r.status, "fail", r.message);
-      assert.ok(r.message.includes("p1-invoke-never-rejects"), r.message);
-    }
-    const report = await (await suite()).runContract(() => {
-      throw new Error("no driver");
-    });
-    assert.equal(report.results.length, IDS.length);
-    assert.equal(report.ok, false);
-  });
-
-  test("a close that never settles fails the check instead of hanging the host", {
-    timeout: 40_000,
-  }, async () => {
-    const f = makeFake({ close: "hang" });
-    const r = await run("p1-invoke-never-rejects", f.make);
-    assert.equal(r.status, "fail", r.message);
-    assert.equal(f.rec.closed, 1);
-  });
-
-  test("a close that rejects does not reject the check", async () => {
-    const f = makeFake({ close: "reject" });
-    const r = await run("p1-invoke-never-rejects", f.make);
-    assert.equal(r.id, "p1-invoke-never-rejects");
-    assert.ok(["pass", "fail"].includes(r.status), r.status);
-    assert.equal(f.rec.closed, 1, "close ran");
-  });
-});
+/** The silence checks' observed object: the count heard after the settle must exceed the count at the settle. */
+function afterGrew(obs: string, what: string) {
+  const m = new RegExp('"' + what + '":\\{"atSettle":(\\d+),"afterWait":(\\d+)\\}').exec(obs);
+  assert.ok(m, obs);
+  assert.ok(Number(m[2]) > Number(m[1]), obs);
+}
 
 // -------------------------------------------- a driver that keeps the promises with timers alone passes (black box)
 
-describe("a hand-written driver that keeps the promises passes the script checks", () => {
-  test("every fast script id passes, with no pool and no wasm", { timeout: 60_000 }, async () => {
-    const results = await Promise.all(
-      FAST_SCRIPT.map((id) => {
-        const f = makeFake();
-        return run(id, f.make).then((r) => ({ r, f }));
-      }),
-    );
-    for (const { r, f } of results) {
-      assert.equal(r.status, "pass", `${r.id}: ${r.message}`);
-      assert.equal(f.rec.fired, 0);
-      assert.equal(f.rec.made, 1);
-      assert.equal(f.rec.closed, 1);
-    }
-  });
-
+// The two runs overlap: they are timers only, and one run each is the proof of its own claim.
+describe("a hand-written driver that keeps the promises passes the script checks", {
+  concurrency: true,
+}, () => {
   test("runContract with slow: false reports pass, not-applicable and skipped, and is not ok", {
     timeout: 90_000,
   }, async () => {
     const { runContract } = await suite();
-    const report = await runContract(makeFake().make, { slow: false });
+    const f = makeFake();
+    const report = await runContract(f.make, { slow: false });
     const by = new Map(report.results.map((r) => [r.id, r.status]));
     assert.deepEqual(
       report.results.map((r) => r.id),
       IDS,
       "list order",
     );
+    for (const r of report.results) {
+      if (r.status === "pass") assert.ok(r.message.startsWith("PASS " + r.id), r.message);
+    }
     for (const id of FAST_SCRIPT) assert.equal(by.get(id), "pass", id);
     assert.equal(by.get("p1-validate-queued"), "skipped");
     // p1-compile-queued is slow and needs wasmVerbs; the note does not say which wins (skipped or not-applicable).
@@ -608,8 +721,12 @@ describe("a hand-written driver that keeps the promises passes the script checks
     assert.equal(report.ok, false, "a skipped check means the driver is not shown to pass");
     assert.equal(report.lines.length, report.results.length);
     for (const [i, line] of report.lines.entries()) {
-      assert.ok(line.includes((report.results[i] as CheckResult).id), line);
+      assert.equal(line, (report.results[i] as CheckResult).message);
     }
+    // One driver per check that ran, each closed: the two slow ids are skipped before make.
+    assert.equal(f.rec.fired, 0);
+    assert.equal(f.rec.made, IDS.length - SLOW.length);
+    assert.equal(f.rec.closed, f.rec.made);
   });
 
   test("the failing driver's report line is the check's failure message", {
@@ -643,7 +760,7 @@ describe("what the suite asks of a driver", () => {
       }
       const timed = calls[concurrency];
       assert.match(timed?.source as string, /for\s*\(\s*;\s*;\s*\)/);
-      assert.equal((timed?.opts as Call | undefined)?.deadlineMs, 500);
+      assert.equal(optsOf(timed).deadlineMs, 500);
       assert.equal(timed?.inFlight, 0, "the timed call starts after the warm calls settle");
     }
   });
@@ -655,6 +772,94 @@ describe("what the suite asks of a driver", () => {
     assert.match(calls[1]?.source as string, /return 1\b/);
     assert.equal(calls[1]?.inFlight, 1);
     assert.match(calls[2]?.source as string, /for\s*\(\s*;\s*;\s*\)/);
+  });
+
+  test("p3-late-reply-dropped: A at 500 ms, then one B per concurrency at 30,000 ms, started together; the late reply lands before any B's own", async () => {
+    for (const concurrency of [1, 3]) {
+      const f = makeFake();
+      const r = await run("p3-late-reply-dropped", f.make, { concurrency });
+      assert.equal(r.status, "pass", r.message);
+      const guests = f.rec.calls.filter(
+        (c) => c.kind === "invoke" && COMPOSE.test(c.source as string),
+      );
+      assert.equal(guests.length, 1 + concurrency, "A and one B per executor");
+      assert.equal(optsOf(guests[0]).deadlineMs, 500);
+      for (const [i, b] of guests.slice(1).entries()) {
+        assert.equal((b.opts as Call).deadlineMs, 30_000);
+        assert.equal(b.inFlight, i, "the Bs start together, before any of them ends");
+      }
+      // A late reply must arrive while a B waits, and the Bs' own replies only after it.
+      const late = f.rec.replies.find((x) => x.text === "late");
+      const own = f.rec.replies.filter((x) => x.text === "own");
+      const aEnd = f.rec.timeoutAt[0];
+      assert.ok(late && aEnd !== undefined, "the late reply was delivered after A ended");
+      assert.ok(late.at - aEnd >= 250 && late.at - aEnd < 1_500, "late at +" + (late.at - aEnd));
+      assert.equal(own.length, concurrency);
+      for (const x of own) {
+        assert.ok(
+          x.at - late.at >= 250,
+          "own reply " + (x.at - late.at) + " ms after the late one",
+        );
+      }
+      assert.ok(f.rec.dropped >= 1, "the good driver's channel dropped the late reply");
+    }
+  });
+
+  test("p4-end-one-not-other: B first at 30,000 ms, then A at 500 ms with a start line counted through onLog", async () => {
+    const f = makeFake();
+    const r = await run("p4-end-one-not-other", f.make);
+    assert.equal(r.status, "pass", r.message);
+    assert.match(r.message, /B ran beside A/);
+    const [b, a] = f.rec.calls.filter((c) => c.kind === "invoke").slice(2);
+    assert.match(b?.source as string, /return\s*['"]b['"]/);
+    assert.equal(optsOf(b).deadlineMs, 30_000);
+    const src = a?.source as string;
+    assert.ok(A_START.test(src) && LOOP.test(src), "A logs 'a' and loops: " + src);
+    assert.ok(src.search(A_START) < src.search(LOOP), "the line comes before the loop");
+    assert.equal(optsOf(a).deadlineMs, 500);
+    assert.equal(
+      typeof (a?.opts as Call | undefined)?.onLog,
+      "function",
+      "A's start is counted through onLog",
+    );
+    assert.equal(f.rec.aLogged, 1);
+  });
+
+  test("p4-end-one-not-other says A did not start when one executor queued it behind B", async () => {
+    const f = makeFake({ serial: true });
+    const r = await run("p4-end-one-not-other", f.make);
+    // Pass is unchanged: A ends as a timeout within 1,500 ms and B answers b. The message says what was shown.
+    assert.equal(r.status, "pass", r.message);
+    assert.equal(f.rec.queuedOut, 1, "A reached its deadline in the queue and never ran");
+    assert.equal(f.rec.aLogged, 0);
+    assert.match(r.message, /A did not start beside B/);
+    assert.doesNotMatch(r.message, /B ran beside A/);
+  });
+
+  test("the queued checks warm first, then fill every executor with a loop that outlasts the limit, then ask", async () => {
+    for (const [id, wasm] of [
+      ["p1-validate-queued", false],
+      ["p1-compile-queued", true],
+    ] as const) {
+      const f = makeFake({ wasm, flaw: "queued-instant" }); // fails at once, so the order is what is read
+      const r = await run(id, f.make, { concurrency: 3 });
+      assert.equal(r.status, "fail", r.message);
+      const calls = f.rec.calls.filter((c) => c.kind === "invoke");
+      assert.equal(calls.length, 6, id + ": three warm calls and three fillers");
+      for (const [i, c] of calls.slice(0, 3).entries()) {
+        assert.match(c.source as string, /return 1\b/, id + " warm " + i);
+        assert.equal((c.opts as Call).deadlineMs, 30_000);
+        assert.equal(c.inFlight, i);
+      }
+      for (const [i, c] of calls.slice(3).entries()) {
+        assert.ok(LOOP.test(c.source as string), id + " filler " + i);
+        assert.ok((c.opts as Call).deadlineMs > 11_000, "the filler outlasts the 10 s limit");
+        assert.ok((c.opts as Call).signal instanceof AbortSignal, "the fillers are abortable");
+        assert.equal(c.inFlight, i, "the fillers start together");
+      }
+      const subject = f.rec.calls.filter((c) => c.kind === (wasm ? "compile" : "validate")).at(-1);
+      assert.equal(subject?.inFlight, 3, id + ": the subject call meets three busy executors");
+    }
   });
 
   test("p1-invoke-never-rejects calls with no opts, a NaN deadline and an ArrayBuffer input", async () => {
@@ -731,7 +936,7 @@ describe("drivers the promises do not cover", () => {
 
   test("the in-process runner gets every check not-applicable and the suite is not ok", async () => {
     const { runContract } = await suite();
-    const report = await runContract(async () => (await makeRunner()) as unknown as ContractDriver);
+    const report = await runContract(runnerDriver);
     assert.deepEqual(
       report.results.map((r) => [r.id, r.status]),
       IDS.map((id) => [id, "not-applicable"]),
@@ -767,51 +972,239 @@ describe("drivers the promises do not cover", () => {
 
 // ------------------------------------------------------------------------------------------ the real pool
 
-type PoolMake = () => Promise<ContractDriver>;
-const pool: PoolMake = async () =>
-  (await makePool({ size: 2, maxWorkers: 4 })) as unknown as ContractDriver;
+// Typed against the exported ContractDriver with no cast: a change in the pool's or the runner's shape that the
+// suite's structural types miss fails pnpm typecheck here.
+const wasmLoader = () => ({
+  bytes: async (n: string) => new Uint8Array(readFileSync(join(ensureGen(), n))),
+});
+// Two to four workers, closed by the suite after each check.
+const pool: MakeDriver = () => createPool({ wasm: wasmLoader(), size: 2, maxWorkers: 4 });
+const runnerDriver: MakeDriver = () => createRunner({ wasm: wasmLoader() });
 
-describe("the Node pool", () => {
-  // A pool with wasmVerbs hidden: what a driver without wasm looks like to the suite.
-  const hidden: PoolMake = async () => {
-    const p = await pool();
-    return {
-      preempts: p.preempts,
-      asyncImports: p.asyncImports,
-      validate: (s, o) => p.validate(s, o),
-      invoke: (s, i, o) => p.invoke(s, i, o),
-      close: () => p.close(),
-    };
-  };
+// The two long runs overlap: the broken-driver cases are timers only, so their 13 s and 31 s waits hide behind the
+// pool's own 47 s run. Each case still has its own driver.
+describe("the long runs", { concurrency: true }, () => {
+  // The sleeps run in parallel; the longest is the 31 s a late make takes to deliver its driver.
+  describe("a driver that breaks a promise fails that check", { concurrency: 24 }, () => {
+    for (const { id, flaw, wasm, seen, wall: bound } of BROKEN) {
+      test(id + " fails when the driver does: " + flaw, { timeout: 60_000 }, async () => {
+        const f = makeFake({ flaw, wasm });
+        const t0 = performance.now();
+        const r = await run(id, f.make);
+        const wall = performance.now() - t0;
+        await assertFailLine(r, id);
+        assert.ok(
+          f.rec.fired > 0,
+          "the flawed branch of the fake never ran: the check did not drive it",
+        );
+        assert.equal(f.rec.made, 1, "one driver per check");
+        assert.equal(f.rec.closed, 1, "the driver is closed even when the check fails");
+        seen(observed(r));
+        if (bound)
+          assert.ok(wall >= bound[0] && wall < bound[1], "wall " + wall + " outside " + bound);
+        if (flaw === "loop-late")
+          assert.ok(r.ms >= 1_700, "ms is the measured elapsed time: " + r.ms);
+      });
+    }
 
-  test("without wasmVerbs the wasm ids are not-applicable and the script checks it ran pass", {
-    timeout: 90_000,
-  }, async () => {
-    for (const id of WASM) {
-      const r = await run(id, hidden);
-      assert.equal(r.status, "not-applicable", `${id}: ${r.message}`);
-    }
-    // Three of the nine: the full set runs against the pool in the next test.
-    for (const id of ["p1-invoke-loop", "p1-invoke-never-rejects", "p1-validate-settles"]) {
-      const r = await run(id, hidden);
-      assert.equal(r.status, "pass", `${id}: ${r.message}`);
-    }
+    test("a failure line shows the observed outcome, cut at 512 characters", async () => {
+      const f = makeFake({ flaw: "builtin-huge" });
+      const r = await run("p1-invoke-builtin", f.make);
+      await assertFailLine(r, "p1-invoke-builtin");
+      assert.ok(f.rec.fired > 0);
+      const m = /; observed (.*) after \d+ ms$/s.exec(r.message);
+      assert.ok(m, r.message);
+      assert.match(m[1] as string, /"internal"/);
+      assert.ok(
+        (m[1] as string).length <= 520,
+        `observed is ${(m[1] as string).length} characters`,
+      );
+    });
+
+    test("a make that throws or rejects is a fail, never a rejection", async () => {
+      for (const make of [
+        () => {
+          throw new Error("no driver");
+        },
+        () => Promise.reject(new Error("no driver")),
+      ] as MakeDriver[]) {
+        const r = await run("p1-invoke-never-rejects", make);
+        assert.equal(r.status, "fail", r.message);
+        assert.ok(r.message.includes("p1-invoke-never-rejects"), r.message);
+      }
+      const report = await (await suite()).runContract(() => {
+        throw new Error("no driver");
+      });
+      assert.equal(report.results.length, IDS.length);
+      assert.equal(report.ok, false);
+    });
+
+    // A make that returns something other than a driver, or a driver that throws when read, is the host's bug.
+    // The suite reports it as a fail and does not reject, so one bad make cannot take the host's test run down.
+    test("a make result that is not a driver is a fail naming make, never a rejection", async () => {
+      const part = { invoke: () => {}, validate: () => {}, close: () => {} };
+      const cases: [string, unknown][] = [
+        ["undefined", undefined],
+        ["null", null],
+        ["a number", 42],
+        ["a string", "driver"],
+        ["an empty object", {}],
+        ["no invoke", { validate: part.validate, close: part.close }],
+        ["no validate", { invoke: part.invoke, close: part.close }],
+        ["no close", { invoke: part.invoke, validate: part.validate }],
+      ];
+      for (const [name, made] of cases) {
+        for (const id of ["p1-invoke-never-rejects", "p1-compile-settles"]) {
+          const r = await run(id, (() => made) as unknown as MakeDriver);
+          assert.equal(r.status, "fail", name + " " + id + ": " + r.message);
+          assert.match(observed(r), /\bmake\b/, name + " " + id);
+        }
+      }
+      const report = await (await suite()).runContract((() => undefined) as unknown as MakeDriver);
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.results.every((r) => r.status === "fail"),
+        "every check fails for a make that returns undefined",
+      );
+    });
+
+    test("a driver whose preempts getter throws is a fail, and the driver is still closed", async () => {
+      let closed = 0;
+      const driver = {
+        get preempts(): boolean {
+          throw new Error("boom");
+        },
+        validate: async () => ({ ok: true as const, value: undefined }),
+        invoke: async () => okOut("1"),
+        close: async () => void closed++,
+      };
+      const r = await run("p1-invoke-never-rejects", () => driver as unknown as ContractDriver);
+      assert.equal(r.status, "fail", r.message);
+      assert.match(r.message, /boom/);
+      assert.equal(closed, 1, "close ran");
+    });
+
+    // Object.create(null) has no toString: String() of it throws, so an unguarded message() escapes.
+    test("a make that throws an object with no prototype is a fail, promptly", async () => {
+      const t0 = performance.now();
+      const r = await run("p1-invoke-never-rejects", () => {
+        throw Object.create(null);
+      });
+      assert.equal(r.status, "fail", r.message);
+      assert.match(r.message, /^FAIL p1-invoke-never-rejects:/);
+      assert.ok(performance.now() - t0 < 5_000, "the 30 s make backstop must not be waited out");
+    });
+
+    test("a make or a driver call that rejects with a prototype-less object is a fail, not a hang or an unhandled rejection", {
+      timeout: 20_000,
+    }, async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (e: unknown) => void unhandled.push(e);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const rejecting = {
+          preempts: true,
+          asyncImports: true,
+          validate: async () => ({ ok: true as const, value: undefined }),
+          invoke: () => Promise.reject(Object.create(null)),
+          close: async () => {},
+        };
+        const makes: [string, MakeDriver][] = [
+          ["invoke rejects", () => rejecting as unknown as ContractDriver],
+          ["make rejects", () => Promise.reject(Object.create(null))],
+        ];
+        for (const [name, make] of makes) {
+          const t0 = performance.now();
+          const r = await run("p1-invoke-never-rejects", make);
+          assert.equal(r.status, "fail", name + ": " + r.message);
+          assert.doesNotMatch(
+            r.message,
+            /no settle/,
+            name + ": the call rejected, it did not hang",
+          );
+          assert.ok(performance.now() - t0 < 5_000, name + ": the backstop must not be waited out");
+        }
+        await sleep(100); // an unhandled rejection is reported after the current turn
+        assert.deepEqual(unhandled, []);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
+
+    test("a driver that make delivers after the 30 s backstop is closed when it arrives", {
+      timeout: 50_000,
+    }, async () => {
+      const f = makeFake();
+      const t0 = performance.now();
+      const r = await run(
+        "p1-invoke-never-rejects",
+        () => new Promise<ContractDriver>((res) => setTimeout(() => res(f.make()), 31_000)),
+      );
+      const wall = performance.now() - t0;
+      assert.equal(r.status, "fail", r.message);
+      assert.match(observed(r), /"make":\{"hung":"no settle within 30000 ms"\}/);
+      assert.ok(wall >= 29_500 && wall < 31_000, "the make backstop is 30 s: " + wall);
+      // At most 40 polls of 100 ms: the driver is made at 31 s and should be closed at once.
+      for (let i = 0; i < 40 && f.rec.closed === 0; i++) await sleep(100);
+      assert.equal(f.rec.made, 1, "the late make ran");
+      assert.equal(f.rec.closed, 1, "a driver that arrives after the backstop must be closed");
+    });
+
+    test("a close that never settles fails the check instead of hanging the host", {
+      timeout: 40_000,
+    }, async () => {
+      const f = makeFake({ close: "hang" });
+      const r = await run("p1-invoke-never-rejects", f.make);
+      assert.equal(r.status, "fail", r.message);
+      assert.equal(f.rec.closed, 1);
+      assert.match(observed(r), /"close":\{"hung":"no settle within 5000 ms"\}/);
+    });
+
+    test("a close that rejects does not reject the check, and the check's own result stands", async () => {
+      const f = makeFake({ close: "reject" });
+      const r = await run("p1-invoke-never-rejects", f.make);
+      assert.equal(r.id, "p1-invoke-never-rejects");
+      assert.equal(r.status, "pass", r.message);
+      assert.equal(f.rec.closed, 1, "close ran");
+    });
   });
 
-  // About 63 s by the note's estimate: both slow checks wait out the 10 s validate limit.
-  test("createPool passes all fourteen checks, and the suite is ok", {
-    timeout: 150_000,
-  }, async () => {
-    const { runContract } = await suite();
-    const report = await runContract(pool);
-    const detail = report.lines.join("\n");
-    assert.deepEqual(
-      report.results.map((r) => [r.id, r.status]),
-      IDS.map((id) => [id, "pass"]),
-      detail,
-    );
-    assert.equal(report.ok, true, detail);
-    assert.equal(report.lines.length, IDS.length);
+  describe("the Node pool", () => {
+    // A pool with wasmVerbs hidden: what a driver without wasm looks like to the suite.
+    const hidden: MakeDriver = async () => {
+      const p = await pool();
+      return {
+        preempts: p.preempts,
+        asyncImports: p.asyncImports,
+        validate: (s, o) => p.validate(s, o),
+        invoke: (s, i, o) => p.invoke(s, i, o),
+        close: () => p.close(),
+      };
+    };
+
+    // The script checks on a pool are proved by the full run below; wasmVerbs does not change them.
+    test("without wasmVerbs the wasm ids are not-applicable", { timeout: 60_000 }, async () => {
+      for (const id of WASM) {
+        const r = await run(id, hidden);
+        assert.equal(r.status, "not-applicable", id + ": " + r.message);
+      }
+    });
+
+    // About 63 s by the note's estimate: both slow checks wait out the 10 s validate limit.
+    test("createPool passes all fourteen checks, and the suite is ok", {
+      timeout: 150_000,
+    }, async () => {
+      const { runContract } = await suite();
+      const report = await runContract(pool);
+      const detail = report.lines.join("\n");
+      assert.deepEqual(
+        report.results.map((r) => [r.id, r.status]),
+        IDS.map((id) => [id, "pass"]),
+        detail,
+      );
+      assert.equal(report.ok, true, detail);
+      assert.equal(report.lines.length, IDS.length);
+    });
   });
 });
 

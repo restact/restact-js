@@ -1,0 +1,572 @@
+// The fourteen checks of ADR 0023 section 2. Each one drives a fresh driver through its public members only: no
+// pool internals and no test seam, so what passes here is what a host gets. Every await on the driver races a
+// backstop, so a driver that never settles fails the check and cannot hang the host. The suite never uses a
+// Node API: it runs wherever the driver does.
+import {
+  type CheckResult,
+  type ContractCall,
+  type ContractCheck,
+  type ContractDriver,
+  type ContractEnvelope,
+  type ContractOptions,
+  type ContractOutcome,
+  concurrencyOf,
+  type MakeDriver,
+} from "./index.ts";
+import { probeBytes } from "./probe.ts";
+
+const R1 = "§limits wall clock; §composition rule 3, termination at the tree deadline";
+const R4 = "§security, isolation between tenants";
+
+const LIMIT_MS = 500; // the deadline every timed call gets
+const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
+const INVOKE_BACKSTOP_MS = LIMIT_MS + GRACE_MS + 5_000;
+const WARM_MS = 30_000; // generous: a warm-up call is not under test
+const WARM_BACKSTOP_MS = WARM_MS + GRACE_MS + 5_000;
+const VALIDATE_BOUND_MS = 11_000; // the driver's 10 s validate limit plus the grace
+const VALIDATE_BACKSTOP_MS = VALIDATE_BOUND_MS + GRACE_MS + 5_000;
+const FILLER_MS = 13_000; // outlasts the validate limit, so the queue stays full while the limit runs
+const CLOSE_BACKSTOP_MS = 5_000;
+const MAKE_BACKSTOP_MS = 30_000;
+const SILENCE_MS = 1_500; // how long a settled call is watched for stray activity
+const FUEL = 100_000_000_000;
+const MiB = 1024 * 1024;
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const EMPTY = new Uint8Array();
+
+// Each guest holds the substrings the fakes in test/contract-suite.test.ts look for.
+const WARM = "function invoke(input) { return 1; }";
+const LOOP = "function invoke(input) { for (;;) {} }";
+const BUILTIN = "function invoke(input) { return String(/(a+)+$/.test('a'.repeat(34) + 'b')); }";
+const COMPOSE = "function invoke(input) { return compose('v', ''); }";
+const BUSY = "var t = Date.now(); while (Date.now() - t < 20) {} ";
+const LOOP_COMPOSE = `function invoke(input) { for (;;) { compose('v', ''); ${BUSY}} }`;
+const LOOP_LOG = `function invoke(input) { for (;;) { console.log('x'); ${BUSY}} }`;
+const SLOW_B =
+  "function invoke(input) { var t = Date.now(); while (Date.now() - t < 1500) {} return 'b'; }";
+const SYNTAX_ERROR = "function invoke(i){ return +; }";
+
+type Seen<T> =
+  | { kind: "value"; value: T; ms: number }
+  | { kind: "rejected"; error: string; ms: number }
+  | { kind: "hung"; after: number; ms: number };
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Awaits one driver call; settles with how it ended, never rejects, and gives up after backstopMs. */
+function observe<T>(call: () => T | Promise<T>, backstopMs: number): Promise<Seen<T>> {
+  const t0 = performance.now();
+  return new Promise((resolve) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (s: Partial<Seen<T>> & { kind: Seen<T>["kind"] }) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ ...s, ms: performance.now() - t0 } as Seen<T>);
+    };
+    timer = setTimeout(() => finish({ kind: "hung", after: backstopMs }), backstopMs);
+    try {
+      Promise.resolve(call()).then(
+        (value) => finish({ kind: "value", value }),
+        (e) => finish({ kind: "rejected", error: message(e) }),
+      );
+    } catch (e) {
+      finish({ kind: "rejected", error: message(e) });
+    }
+  });
+}
+
+type Out = ContractOutcome<Uint8Array>;
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+const isTimeout = (o: unknown) =>
+  isObj(o) &&
+  o.ok === false &&
+  isObj(o.error) &&
+  o.error.code === "timeout" &&
+  o.error.minted === true;
+const isHostError = (o: unknown) =>
+  isObj(o) && o.ok === false && isObj(o.error) && o.error.code === "host-error";
+const isOk = (o: unknown) => isObj(o) && o.ok === true;
+const outText = (o: unknown) =>
+  isObj(o) && o.ok === true && o.value instanceof Uint8Array ? dec.decode(o.value) : undefined;
+
+/** What the failure line shows of a call. */
+function view(s: Seen<unknown>): unknown {
+  if (s.kind === "value") return s.value;
+  if (s.kind === "rejected") return { rejected: s.error };
+  return { hung: `no settle within ${s.after} ms` };
+}
+function show(v: unknown): string {
+  let s: string;
+  try {
+    s = JSON.stringify(v, (_k, x) =>
+      x instanceof Uint8Array ? { bytes: x.length, text: dec.decode(x.subarray(0, 64)) } : x,
+    );
+  } catch {
+    s = String(v);
+  }
+  s ??= String(v);
+  return s.length > 512 ? `${s.slice(0, 512)}…` : s;
+}
+
+type Verdict =
+  | { ok: true; note: string; ms?: number }
+  | { ok: false; observed: unknown; ms?: number };
+const pass = (note: string, ms?: number): Verdict => ({ ok: true, note, ms });
+const fail = (observed: unknown, ms?: number): Verdict => ({ ok: false, observed, ms });
+
+type Ctx = { driver: ContractDriver; concurrency: number };
+type Spec = {
+  id: string;
+  promises: readonly (1 | 2 | 3 | 4 | 5)[];
+  rule: string;
+  title: string;
+  slow?: boolean;
+  needs?: readonly ("wasm" | "imports" | "parallel")[];
+  body(c: Ctx): Promise<Verdict>;
+};
+
+/** A call that must end as a minted timeout within the limit plus the grace. */
+function timedOut(s: Seen<unknown>, bound = LIMIT_MS + GRACE_MS): Verdict {
+  if (s.kind === "value" && isTimeout(s.value) && s.ms <= bound) {
+    return pass(`timeout after ${Math.round(s.ms)} ms`, s.ms);
+  }
+  return fail(view(s), s.ms);
+}
+
+/** Starts the executors with concurrency parallel calls, so the timed call meets a started one. */
+async function warm(c: Ctx): Promise<Verdict | undefined> {
+  const seen = await Promise.all(
+    Array.from({ length: c.concurrency }, () =>
+      observe(() => c.driver.invoke(WARM, EMPTY, { deadlineMs: WARM_MS }), WARM_BACKSTOP_MS),
+    ),
+  );
+  for (const s of seen) {
+    if (!(s.kind === "value" && isOk(s.value))) return fail({ warmUp: view(s) }, s.ms);
+  }
+  return undefined;
+}
+
+type Probe = { envelope: ContractEnvelope; memoryBytes: number };
+
+/** Compiles the probe and runs one echo, the wasm checks' warm-up; a Verdict means setup failed. */
+async function warmWasm(c: Ctx): Promise<Probe | Verdict> {
+  const w = c.driver.wasmVerbs;
+  if (!w) return fail({ setup: "the driver has no wasmVerbs" });
+  const compiled = await observe(
+    () => w.compile(probeBytes(), { recompile: false }),
+    VALIDATE_BACKSTOP_MS,
+  );
+  if (compiled.kind !== "value" || !compiled.value.ok) {
+    return fail({ warmUp: view(compiled) }, compiled.ms);
+  }
+  const envelope = compiled.value.value;
+  const memoryBytes = Math.min(4 * MiB, w.maxMemoryBytes);
+  const echo = await observe(
+    () =>
+      w.invoke(envelope.artifact, Uint8Array.of(0, 104, 105), {
+        deadlineMs: WARM_MS,
+        expectedSha256: envelope.artifactSha256,
+        fuel: FUEL,
+        memoryBytes,
+      }),
+    WARM_BACKSTOP_MS,
+  );
+  if (!(echo.kind === "value" && isOk(echo.value))) return fail({ warmUp: view(echo) }, echo.ms);
+  return { envelope, memoryBytes };
+}
+const isVerdict = (p: Probe | Verdict): p is Verdict => "ok" in p;
+
+const runCall = (c: Ctx, source: string, opts: ContractCall) =>
+  observe(() => c.driver.invoke(source, EMPTY, opts), INVOKE_BACKSTOP_MS);
+
+const neverSettles = () => new Promise<Uint8Array>(() => {});
+
+async function invokeTimeout(c: Ctx, source: string, imports?: ContractCall["imports"]) {
+  const bad = await warm(c);
+  if (bad) return bad;
+  return timedOut(await runCall(c, source, { deadlineMs: LIMIT_MS, imports }));
+}
+
+async function neverRejects(c: Ctx): Promise<Verdict> {
+  const bad = await warm(c);
+  if (bad) return bad;
+  const calls: [string, () => Promise<Out>][] = [
+    ["no opts", () => c.driver.invoke(WARM, EMPTY, undefined as unknown as ContractCall)],
+    ["NaN deadline", () => c.driver.invoke(WARM, EMPTY, { deadlineMs: Number.NaN })],
+    [
+      "ArrayBuffer input",
+      () => c.driver.invoke(WARM, new ArrayBuffer(0) as unknown as Uint8Array, { deadlineMs: 500 }),
+    ],
+  ];
+  for (const [name, call] of calls) {
+    const s = await observe(call, GRACE_MS + 5_000);
+    if (!(s.kind === "value" && isHostError(s.value) && s.ms <= GRACE_MS)) {
+      return fail({ call: name, seen: view(s) }, s.ms);
+    }
+  }
+  return pass("three malformed calls each resolved host-error");
+}
+
+/** One call under a fixed 500 ms deadline whose host-side hooks count how often a settled call is still heard. */
+async function silentAfterSettle(
+  c: Ctx,
+  source: string,
+  wire: (tick: () => void) => Partial<ContractCall>,
+  what: string,
+): Promise<Verdict> {
+  const bad = await warm(c);
+  if (bad) return bad;
+  let count = 0;
+  const s = await runCall(c, source, { deadlineMs: LIMIT_MS, ...wire(() => count++) });
+  const t = timedOut(s);
+  if (!t.ok) return t;
+  const atSettle = count;
+  await sleep(SILENCE_MS);
+  if (atSettle === 0 || count !== atSettle) {
+    return fail({ [what]: { atSettle, afterWait: count }, waitedMs: SILENCE_MS }, s.ms);
+  }
+  return pass(`${atSettle} ${what} before the settle, none after`, s.ms);
+}
+
+async function lateReply(c: Ctx): Promise<Verdict> {
+  const bad = await warm(c);
+  if (bad) return bad;
+  let release: () => void = () => {};
+  const late = new Promise<Uint8Array>((res) => {
+    release = () => void setTimeout(() => res(enc.encode("late")), 300);
+  });
+  const a = await runCall(c, COMPOSE, {
+    deadlineMs: LIMIT_MS,
+    imports: { compose: { invoke: () => late } },
+  });
+  release();
+  const t = timedOut(a);
+  if (!t.ok) return t;
+  const b = await observe(
+    () =>
+      c.driver.invoke(COMPOSE, EMPTY, {
+        deadlineMs: WARM_MS,
+        imports: { compose: { invoke: () => enc.encode("own") } },
+      }),
+    WARM_BACKSTOP_MS,
+  );
+  if (b.kind === "value" && outText(b.value) === "own") {
+    return pass("the call after the timeout got its own reply", a.ms);
+  }
+  return fail({ secondCall: view(b) }, b.ms);
+}
+
+async function endOneNotOther(c: Ctx): Promise<Verdict> {
+  const bad = await warm(c);
+  if (bad) return bad;
+  const t0 = performance.now();
+  const b = observe(
+    () => c.driver.invoke(SLOW_B, EMPTY, { deadlineMs: WARM_MS }),
+    WARM_BACKSTOP_MS,
+  );
+  await sleep(100);
+  const a = await runCall(c, LOOP, { deadlineMs: LIMIT_MS });
+  const aEnd = performance.now() - t0;
+  const bs = await b;
+  const beside = aEnd < bs.ms ? "B ran beside A" : "B finished before A ended";
+  const t = timedOut(a);
+  if (!t.ok) return fail({ A: view(a), B: view(bs), note: beside }, a.ms);
+  if (bs.kind === "value" && outText(bs.value) === "b") return pass(beside, a.ms);
+  return fail({ B: view(bs), note: beside }, bs.ms);
+}
+
+async function validateSettles(c: Ctx): Promise<Verdict> {
+  const bad = await warm(c);
+  if (bad) return bad;
+  const cases: [string, unknown, (o: unknown) => boolean][] = [
+    ["a valid source", WARM, isOk],
+    ["a syntax error", SYNTAX_ERROR, (o) => isObj(o) && o.ok === false],
+    ["the number 42", 42, isHostError],
+  ];
+  for (const [name, source, good] of cases) {
+    const s = await observe(() => c.driver.validate(source as string), VALIDATE_BACKSTOP_MS);
+    if (!(s.kind === "value" && good(s.value) && s.ms <= VALIDATE_BOUND_MS)) {
+      return fail({ validate: name, seen: view(s) }, s.ms);
+    }
+  }
+  return pass("three validates settled as they should");
+}
+
+/**
+ * The 10 s limit is reached only by queueing: concurrency busy loops hold every executor, then the subject
+ * call waits behind them. The fillers are aborted at the end.
+ */
+async function queued(c: Ctx, subject: () => Promise<unknown>): Promise<Verdict> {
+  const stop = new AbortController();
+  const fillers = Array.from({ length: c.concurrency }, () =>
+    observe(
+      () => c.driver.invoke(LOOP, EMPTY, { deadlineMs: FILLER_MS, signal: stop.signal }),
+      FILLER_MS + GRACE_MS + 5_000,
+    ),
+  );
+  try {
+    await sleep(300); // lets the fillers reach their executors
+    return timedOut(await observe(subject, VALIDATE_BACKSTOP_MS), VALIDATE_BOUND_MS);
+  } finally {
+    stop.abort();
+    await Promise.all(fillers);
+  }
+}
+
+async function compileSettles(c: Ctx): Promise<Verdict> {
+  const bad = await warm(c);
+  if (bad) return bad;
+  const w = c.driver.wasmVerbs as NonNullable<ContractDriver["wasmVerbs"]>;
+  const s = await observe(
+    () => w.compile(probeBytes(), { recompile: false }),
+    VALIDATE_BACKSTOP_MS,
+  );
+  const v = s.kind === "value" ? s.value : undefined;
+  if (
+    v?.ok === true &&
+    /^[0-9a-f]{64}$/.test(v.value.artifactSha256) &&
+    v.value.artifact instanceof Uint8Array &&
+    v.value.artifact.length > 0 &&
+    s.ms <= VALIDATE_BOUND_MS
+  ) {
+    return pass(`compiled in ${Math.round(s.ms)} ms`, s.ms);
+  }
+  return fail(view(s), s.ms);
+}
+
+async function wasmTimeout(
+  c: Ctx,
+  input: Uint8Array,
+  imports?: ContractCall["imports"],
+): Promise<Verdict> {
+  const bad = await warm(c);
+  if (bad) return bad;
+  const p = await warmWasm(c);
+  if (isVerdict(p)) return p;
+  const w = c.driver.wasmVerbs as NonNullable<ContractDriver["wasmVerbs"]>;
+  const s = await observe(
+    () =>
+      w.invoke(p.envelope.artifact, input, {
+        deadlineMs: LIMIT_MS,
+        imports,
+        expectedSha256: p.envelope.artifactSha256,
+        fuel: FUEL,
+        memoryBytes: p.memoryBytes,
+      }),
+    INVOKE_BACKSTOP_MS,
+  );
+  return timedOut(s);
+}
+
+async function compileQueued(c: Ctx): Promise<Verdict> {
+  const bad = await warm(c);
+  if (bad) return bad;
+  const p = await warmWasm(c);
+  if (isVerdict(p)) return p;
+  const w = c.driver.wasmVerbs as NonNullable<ContractDriver["wasmVerbs"]>;
+  return queued(c, () => w.compile(probeBytes(), { recompile: false }));
+}
+
+const SPECS: readonly Spec[] = [
+  {
+    id: "p1-invoke-loop",
+    promises: [1, 2],
+    rule: R1,
+    title: "a script that loops forever ends as a timeout at its deadline",
+    body: (c) => invokeTimeout(c, LOOP),
+  },
+  {
+    id: "p1-invoke-builtin",
+    promises: [1, 2],
+    rule: R1,
+    title: "a script stuck in a native builtin ends as a timeout at its deadline",
+    body: (c) => invokeTimeout(c, BUILTIN),
+  },
+  {
+    id: "p1-invoke-hung-import",
+    promises: [1, 2],
+    rule: R1,
+    title: "a script waiting on an import that never answers ends as a timeout at its deadline",
+    needs: ["imports"],
+    body: (c) => invokeTimeout(c, COMPOSE, { compose: { invoke: neverSettles } }),
+  },
+  {
+    id: "p1-invoke-never-rejects",
+    promises: [1],
+    rule: R1,
+    title: "a malformed call resolves host-error and never rejects",
+    body: neverRejects,
+  },
+  {
+    id: "p3-no-import-after-settle",
+    promises: [3],
+    rule: R1,
+    title: "no import is served after the call has settled",
+    body: (c) =>
+      silentAfterSettle(
+        c,
+        LOOP_COMPOSE,
+        (tick) => ({
+          imports: {
+            compose: {
+              invoke: () => {
+                tick();
+                return EMPTY;
+              },
+            },
+          },
+        }),
+        "imports",
+      ),
+  },
+  {
+    id: "p3-no-log-after-settle",
+    promises: [3],
+    rule: R1,
+    title: "no log line reaches onLog after the call has settled",
+    body: (c) => silentAfterSettle(c, LOOP_LOG, (tick) => ({ onLog: () => tick() }), "log lines"),
+  },
+  {
+    id: "p3-late-reply-dropped",
+    promises: [3],
+    rule: R1,
+    title: "an import's late reply to a settled call is dropped, not given to the next call",
+    needs: ["imports"],
+    body: lateReply,
+  },
+  {
+    id: "p4-end-one-not-other",
+    promises: [4],
+    rule: R4,
+    title: "ending one call at its deadline leaves a concurrent call running",
+    needs: ["parallel"],
+    body: endOneNotOther,
+  },
+  {
+    id: "p1-validate-settles",
+    promises: [1],
+    rule: R1,
+    title:
+      "validate settles for a valid source, a syntax error and a non-string, and never rejects",
+    body: validateSettles,
+  },
+  {
+    id: "p1-validate-queued",
+    promises: [1],
+    rule: R1,
+    title: "a validate that queues behind busy executors ends as a timeout at the validate limit",
+    slow: true,
+    body: (c) => queued(c, () => c.driver.validate(WARM)),
+  },
+  {
+    id: "p1-compile-settles",
+    promises: [1],
+    rule: R1,
+    title: "a wasm compile settles with an artifact hash and never rejects",
+    needs: ["wasm"],
+    body: compileSettles,
+  },
+  {
+    id: "p1-wasm-invoke-loop",
+    promises: [1, 2],
+    rule: R1,
+    title: "a wasm verb that spins ends as a timeout at its deadline",
+    needs: ["wasm"],
+    body: (c) => wasmTimeout(c, Uint8Array.of(1)),
+  },
+  {
+    id: "p1-wasm-invoke-hung-import",
+    promises: [1, 2],
+    rule: R1,
+    title: "a wasm verb waiting on an import that never answers ends as a timeout at its deadline",
+    needs: ["wasm", "imports"],
+    body: (c) => wasmTimeout(c, Uint8Array.of(5, 1, 118), { compose: { invoke: neverSettles } }),
+  },
+  {
+    id: "p1-compile-queued",
+    promises: [1],
+    rule: R1,
+    title: "a compile that queues behind busy executors ends as a timeout at the validate limit",
+    slow: true,
+    needs: ["wasm"],
+    body: compileQueued,
+  },
+];
+
+function skipReason(spec: Spec, d: ContractDriver, concurrency: number): string | undefined {
+  if (d.preempts !== true) return "the promises apply to a driver with preempts: true";
+  if (spec.needs?.includes("wasm") && !d.wasmVerbs) return "the driver has no wasmVerbs";
+  if (spec.needs?.includes("imports") && d.asyncImports !== true) {
+    return "the driver's asyncImports is not true, so an import that never answers cannot be expressed";
+  }
+  if (spec.needs?.includes("parallel") && concurrency < 2) {
+    return "the check needs two calls at once: concurrency is 1";
+  }
+  return undefined;
+}
+
+function toCheck(spec: Spec): ContractCheck {
+  const failure = (observed: unknown, ms: number): CheckResult => ({
+    id: spec.id,
+    status: "fail",
+    message: `FAIL ${spec.id}: promise ${spec.promises.join(" and ")} (${spec.rule}): ${spec.title}; observed ${show(observed)} after ${Math.round(ms)} ms`,
+    ms,
+  });
+  return {
+    id: spec.id,
+    promises: spec.promises,
+    rule: spec.rule,
+    title: spec.title,
+    async run(make: MakeDriver, opts?: ContractOptions): Promise<CheckResult> {
+      const t0 = performance.now();
+      const elapsed = () => performance.now() - t0;
+      const other = (status: "not-applicable" | "skipped", why: string): CheckResult => ({
+        id: spec.id,
+        status,
+        message: `${status === "skipped" ? "SKIP" : "N/A"} ${spec.id}: ${why}`,
+        ms: elapsed(),
+      });
+      const concurrency = concurrencyOf(opts?.concurrency);
+      if (typeof concurrency === "string") return failure({ options: concurrency }, 0);
+      if (spec.slow && opts?.slow === false) {
+        return other(
+          "skipped",
+          "slow: false leaves out the checks that wait out the validate limit",
+        );
+      }
+      const made = await observe(make, MAKE_BACKSTOP_MS);
+      if (made.kind !== "value") return failure({ make: view(made) }, elapsed());
+      const driver = made.value;
+      let result: CheckResult;
+      try {
+        const why = skipReason(spec, driver, concurrency);
+        if (why) result = other("not-applicable", why);
+        else {
+          const v = await spec
+            .body({ driver, concurrency })
+            .catch((e: unknown): Verdict => fail({ threw: message(e) }));
+          const ms = v.ms ?? elapsed();
+          result = v.ok
+            ? { id: spec.id, status: "pass", message: `PASS ${spec.id}: ${v.note}`, ms }
+            : failure(v.observed, ms);
+        }
+      } finally {
+        // Closed even when the check failed. A close that rejects is the driver's own business; one that
+        // never settles is reported below.
+        const closed = await observe(() => driver.close(), CLOSE_BACKSTOP_MS);
+        if (closed.kind === "hung") {
+          result = failure({ close: view(closed) }, elapsed());
+        }
+      }
+      return result;
+    },
+  };
+}
+
+export const contractChecks: readonly ContractCheck[] = SPECS.map(toCheck);
+export type { MakeDriver };

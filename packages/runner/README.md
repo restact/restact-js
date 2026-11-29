@@ -254,6 +254,58 @@ U+2028/U+2029 and the Unicode format characters (category Cf, such as bidi overr
 pinned to Unicode 17.0) are escaped too, so a line carries no raw control or invisible formatting character. An
 `onLog` that throws ends that call `host-error` and no other.
 
+## Driver contract suite
+
+`@restact/runner/contract` is the suite a driver with `preempts: true` must pass ([ADR 0023](../../docs/decisions/0023-executor-family.md)
+sections 1 and 2). It runs on Node, Deno, Bun and workerd and needs no test framework.
+
+```ts
+import { createPool } from "@restact/runner/node";
+import { runContract } from "@restact/runner/contract";
+
+const report = await runContract(() => createPool({ size: 2, maxWorkers: 4 }));
+for (const line of report.lines) console.log(line);
+if (!report.ok) throw new Error("the driver does not keep the promises");
+```
+
+The argument is a function that returns a fresh driver. Each of the 14 checks calls it once and closes the driver
+afterwards, so a check never sees another's state. One check alone runs as
+`contractChecks.find((c) => c.id === "p1-invoke-loop")?.run(make)`. A check never rejects: a driver that throws, hangs
+or rejects fails its check, with the call it was making and what came back.
+
+The promises of a `preempts: true` driver, each shown through what the host can see:
+
+1. A call settles once and never rejects, within 1 s of its limit: a minted `timeout` however the guest stalls (a loop, a
+   native builtin, an import that never answers), `host-error` for a malformed call.
+2. The guest stops within 1 s of the limit. The suite shows its host-visible consequence: promise 1's bound, then
+   promise 3's silence.
+3. Once settled, no import of that call is dispatched, no log line reaches a sink and a late reply is dropped.
+4. Ending one call ends no other.
+5. A slot is free once its executor's end is observed. The suite does not check this promise yet.
+
+`validate` and a wasm `compile` settle within the driver's 10 s limit too. Two slow checks fill the executors with busy
+loops and show that a queued `validate` or `compile` ends as a `timeout` at that limit; they take about 11 s each, and
+`slow: false` skips them. `concurrency` (an integer from 1 to 9, default 2) is how many calls the driver runs at once;
+set it to the driver's size.
+
+Each result has a `status`:
+
+| Status           | Meaning                                                                                                              |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `pass`           | The promise held.                                                                                                    |
+| `fail`           | It did not. The line reads `FAIL <id>: promise <n> (<rule>): <title>; observed <JSON> after <ms> ms`.                |
+| `not-applicable` | The driver does not claim what the check needs: no `wasmVerbs`, `asyncImports` not `true`, or `preempts` not `true`. |
+| `skipped`        | `slow: false` left the check out.                                                                                    |
+
+`report.ok` is true when no check failed or was skipped and at least one passed. A driver whose `preempts` is not
+`true`, the in-process runner for one, gets every check `not-applicable` and `ok` false: nothing was shown, so it
+cannot claim the suite. A driver without `wasmVerbs` still passes with its four wasm checks `not-applicable`.
+
+The suite is part of the public driver interface. A new check or a changed pass condition is a minor change named in
+the changelog, because it can fail a custom driver that passed before. The core cannot check a custom driver's claim
+that it keeps the promises (ADR 0023 section 2); the suite is how an author shows it, and the host that runs the driver
+is the one that decides to trust it.
+
 ## Error codes
 
 | Code                  | When                                                                                   |

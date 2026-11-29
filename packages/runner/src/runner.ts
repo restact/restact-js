@@ -220,7 +220,8 @@ class Call {
     return new PluginAbort(code, message);
   }
 
-  dispatch(iface: string, fn: string, args: unknown[]): unknown {
+  // The checks every dispatch makes before the embedder's function runs, sync or async.
+  private enter(iface: string, fn: string, args: unknown[]) {
     // After a recorded failure nothing may reach the embedder, whatever the verb does next.
     if (this.failure) throw new HostAbort(this.failure.message);
     this.check();
@@ -228,20 +229,40 @@ class Call {
     const f = target?.[fn];
     if (typeof f !== "function")
       throw this.hand("unsupported-feature", `${iface}.${fn} is not supplied`);
+    if (iface === "compose") {
+      const remainingMs = this.deadlineAt - performance.now();
+      if (remainingMs <= 0) this.fail("timeout", "deadline exceeded");
+      args = [...args, { remainingMs }];
+    }
+    return { target, f: f as (...a: unknown[]) => unknown, args };
+  }
+
+  // What a throw from the embedder's function means to the guest; always throws.
+  private rejected(e: unknown, iface: string, fn: string): never {
+    if (e instanceof PluginAbort || e instanceof HostAbort) throw e;
+    // A guest that recursed until a callback ran out of stack is the guest's overflow, not the host's bug.
+    if (isOverflow(e)) return this.fail("memory-limit", "call stack exhausted");
+    if (isRefusal(e)) throw this.hand(e.code, e.message);
+    return this.fail("host-error", `${iface}.${fn} failed in the host`);
+  }
+
+  // The same mapping and wrapping for a result however it arrived.
+  private settle(iface: string, fn: string, result: unknown): unknown {
+    if (iface === "compose") {
+      if (!isU8(result)) this.fail("host-error", "compose.invoke did not return a Uint8Array");
+      result = new Uint8Array(result); // a local copy: the embedder's buffer may be foreign or reused
+    }
+    this.check();
+    return RESULT_TYPED.has(`${iface}.${fn}`) ? { tag: "ok", val: result } : result;
+  }
+
+  dispatch(iface: string, fn: string, args: unknown[]): unknown {
+    const { target, f, args: a } = this.enter(iface, fn, args);
     let result: unknown;
     try {
-      if (iface === "compose") {
-        const remainingMs = this.deadlineAt - performance.now();
-        if (remainingMs <= 0) this.fail("timeout", "deadline exceeded");
-        args = [...args, { remainingMs }];
-      }
-      result = f.apply(target, args);
+      result = f.apply(target, a);
     } catch (e) {
-      if (e instanceof PluginAbort || e instanceof HostAbort) throw e;
-      // A guest that recursed until a callback ran out of stack is the guest's overflow, not the host's bug.
-      if (isOverflow(e)) return this.fail("memory-limit", "call stack exhausted");
-      if (isRefusal(e)) throw this.hand(e.code, e.message);
-      return this.fail("host-error", `${iface}.${fn} failed in the host`);
+      return this.rejected(e, iface, fn);
     }
     if (typeof (result as { then?: unknown } | null)?.then === "function") {
       Promise.resolve(result).catch(() => {}); // no unhandled rejection from a result we refuse
@@ -250,12 +271,46 @@ class Call {
         `${iface}.${fn} returned a promise; in-process imports are synchronous`,
       );
     }
-    if (iface === "compose") {
-      if (!isU8(result)) this.fail("host-error", "compose.invoke did not return a Uint8Array");
-      result = new Uint8Array(result); // a local copy: the embedder's buffer may be foreign or reused
+    return this.settle(iface, fn, result);
+  }
+
+  // What an import stub awaits when the adapter lets an import suspend. Same checks as dispatch(); the
+  // embedder's function may return a promise. A failure recorded while it was pending wins over its result.
+  dispatchAsync(iface: string, fn: string, args: unknown[]): Promise<unknown> {
+    const p = this.runAsync(iface, fn, args);
+    // The failure is on the call already; a stop nobody awaits (the guest unwound first) is not an unhandled rejection.
+    p.catch(() => {});
+    return p;
+  }
+
+  private async runAsync(iface: string, fn: string, args: unknown[]): Promise<unknown> {
+    const { target, f, args: a } = this.enter(iface, fn, args);
+    let result: unknown;
+    try {
+      result = await f.apply(target, a);
+    } catch (e) {
+      if (this.failure) throw new HostAbort(this.failure.message);
+      return this.rejected(e, iface, fn);
     }
-    this.check();
-    return RESULT_TYPED.has(`${iface}.${fn}`) ? { tag: "ok", val: result } : result;
+    if (this.failure) throw new HostAbort(this.failure.message);
+    return this.settle(iface, fn, result);
+  }
+
+  // One log line to this call's sink, else `fallback`. Refused once the call has failed, on both paths.
+  log(e: LogEntry, fallback?: (e: LogEntry) => void) {
+    if (this.failure) return;
+    const sink = this.sink ?? fallback;
+    if (!sink) return;
+    // An embedder's sink bug is a recorded host failure, not an error to classify by its class.
+    try {
+      // An async sink's rejection must not go unhandled (Node exits on one by default).
+      const r: unknown = sink(e);
+      if (r && typeof (r as PromiseLike<unknown>).then === "function")
+        (r as PromiseLike<unknown>).then(undefined, () => {});
+    } catch (err) {
+      if (isOverflow(err)) this.fail("memory-limit", "call stack exhausted");
+      else this.fail("host-error", "onLog failed in the host");
+    }
   }
 
   // Maps whatever the instance threw to the structured error.
@@ -328,6 +383,79 @@ export function checkMaxTicks(v: unknown): void {
     throw new RangeError("maxTicks must be an integer of at least 1");
 }
 
+type InstanceLike<R> = { invoke(bytes: Uint8Array<ArrayBuffer>): R; end(): void };
+
+// Runs one framed call on an instance; shared by the async path (the spare) and invokeSync (a fresh one).
+export const runOn = (
+  { inst, slot }: Spare,
+  bytes: Uint8Array<ArrayBuffer>,
+  imports: Imports | undefined,
+  deadlineAt: number,
+  sink: ((e: LogEntry) => void) | undefined,
+  attested?: ReadonlySet<string>,
+  signal?: AbortSignal,
+): Outcome<Uint8Array> => {
+  const call = new Call(imports ?? {}, deadlineAt, attested);
+  call.sink = sink;
+  call.signal = signal;
+  slot.call = call;
+  try {
+    let result: Outcome<Uint8Array>;
+    try {
+      const value = inst.invoke(bytes);
+      if (!call.failure) call.check();
+      result = { ok: true, value };
+    } catch (e) {
+      result = { ok: false, error: call.outcome(e) };
+    }
+    return endRun(call, inst, result);
+  } finally {
+    slot.call = undefined;
+  }
+};
+
+// The async twin of runOn, for an instance whose imports may suspend (the JSPI glue awaits invoke). It attaches
+// the same Call, whose dispatchAsync the import stubs await; the sync path above is unchanged.
+export const runOnAsync = async (
+  { inst, slot }: { inst: InstanceLike<Uint8Array | Promise<Uint8Array>>; slot: Slot },
+  bytes: Uint8Array<ArrayBuffer>,
+  imports: Imports | undefined,
+  deadlineAt: number,
+  sink: ((e: LogEntry) => void) | undefined,
+  attested?: ReadonlySet<string>,
+  signal?: AbortSignal,
+): Promise<Outcome<Uint8Array>> => {
+  const call = new Call(imports ?? {}, deadlineAt, attested);
+  call.sink = sink;
+  call.signal = signal;
+  slot.call = call;
+  try {
+    let result: Outcome<Uint8Array>;
+    try {
+      const value = await inst.invoke(bytes);
+      if (!call.failure) call.check();
+      result = { ok: true, value };
+    } catch (e) {
+      result = { ok: false, error: call.outcome(e) };
+    }
+    return endRun(call, inst, result);
+  } finally {
+    slot.call = undefined;
+  }
+};
+
+const endRun = (
+  call: Call,
+  inst: { end(): void },
+  result: Outcome<Uint8Array>,
+): Outcome<Uint8Array> => {
+  try {
+    inst.end(); // flushes a trailing partial stderr line; a throwing onLog is recorded on the call
+  } catch {}
+  // A recorded failure wins, even one the verb swallowed or one end() just recorded.
+  return call.failure ? { ok: false, error: call.outcome(undefined) } : result;
+};
+
 export function createRunner(opts: RunnerOptions = {}): Runner {
   // Read once: a getter must not change between the check and the use.
   const maxTicks = opts.maxTicks;
@@ -361,18 +489,14 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       );
     }
     const onLog = (e: LogEntry) => {
-      const sink = slot.call?.sink ?? opts.onLog;
-      if (!sink) return;
-      // An embedder's sink bug is a recorded host failure, not an error to classify by its class.
+      const call = slot.call;
+      if (call) return call.log(e, opts.onLog);
+      // No call attached: the runner-level sink only, and nothing to record a failure on.
       try {
-        // An async sink's rejection must not go unhandled (Node exits on one by default).
-        const r: unknown = sink(e);
+        const r: unknown = opts.onLog?.(e);
         if (r && typeof (r as PromiseLike<unknown>).then === "function")
           (r as PromiseLike<unknown>).then(undefined, () => {});
-      } catch (err) {
-        if (isOverflow(err)) slot.call?.fail("memory-limit", "call stack exhausted");
-        else slot.call?.fail("host-error", "onLog failed in the host");
-      }
+      } catch {}
     };
     return {
       slot,
@@ -411,39 +535,6 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     spare = make();
     spare.catch(() => {}); // surfaces when taken, not as an unhandled rejection
     return s;
-  };
-
-  // Runs one framed call on an instance; shared by the async path (the spare) and invokeSync (a fresh one).
-  const runOn = (
-    { inst, slot }: Spare,
-    bytes: Uint8Array<ArrayBuffer>,
-    imports: Imports | undefined,
-    deadlineAt: number,
-    sink: ((e: LogEntry) => void) | undefined,
-    attested?: ReadonlySet<string>,
-    signal?: AbortSignal,
-  ): Outcome<Uint8Array> => {
-    const call = new Call(imports ?? {}, deadlineAt, attested);
-    call.sink = sink;
-    call.signal = signal;
-    slot.call = call;
-    try {
-      let result: Outcome<Uint8Array>;
-      try {
-        const value = inst.invoke(bytes);
-        if (!call.failure) call.check();
-        result = { ok: true, value };
-      } catch (e) {
-        result = { ok: false, error: call.outcome(e) };
-      }
-      try {
-        inst.end(); // flushes a trailing partial stderr line; a throwing onLog is recorded on the call
-      } catch {}
-      // A recorded failure wins, even one the verb swallowed or one end() just recorded.
-      return call.failure ? { ok: false, error: call.outcome(undefined) } : result;
-    } finally {
-      slot.call = undefined;
-    }
   };
 
   const tryFrame = (frame: () => Uint8Array<ArrayBuffer>) => {

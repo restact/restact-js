@@ -8,6 +8,8 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Added
 
+- `@restact/runner` has an internal async run entry, `runOnAsync`, and `Call.dispatchAsync`, for an instance whose imports may suspend (ADR 0026, #314). Same checks, mapping, wrapping and `minted` rules as the sync path; not exported from the package entries. The in-process sync path is unchanged except for the next item.
+- A log line that arrives after a call has failed is now dropped on the in-process and pool paths too; before, only a failed sink was recorded. Behaviour changes only after a failure.
 - `@restact/runner` runs REST:ACT JavaScript and WebAssembly verbs through jco.
 - `@restact/core` is the core profile as a function from a Fetch `Request` to a `Response`, with the MCP facet.
 - `@restact/hono` and `@restact/express` mount a core in a Hono or Express app.

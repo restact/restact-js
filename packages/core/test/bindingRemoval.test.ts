@@ -43,11 +43,15 @@ describe("ruling 1: a code delete at a {id}-first pattern is not stopped by the 
   it("strict: a define, replace and policy write at a {id}-first pattern keep the 409", async () => {
     const r = strictRig();
     await putRaw(r, "{id}:v", { owner: "bob" });
-    await problem(
-      await putPolicy(r, "/%7Bid%7D:v", { execute: ["public"] }, "bob"),
-      409,
-      "object-binding",
-    );
+    const acts: [string, Promise<Response>][] = [
+      // The operator passes the root-scope 403, which comes first, and reaches the {id}-first 409.
+      ...ENTRIES.map(([name, f]) => [name, f(r, "{id}:v", "alice")] as [string, Promise<Response>]),
+      ["PUT policy", putPolicy(r, "/%7Bid%7D:v", { execute: ["public"] }, "bob")],
+    ];
+    for (const [name, res] of acts) {
+      const b = await problem(await res, 409, "object-binding");
+      assert.ok(b, name);
+    }
   });
 });
 
@@ -83,6 +87,36 @@ describe("ruling 2: a direct code delete needs the verb's owner and the anchor's
     const got = await snapshot(await del(r, "carol"));
     assert.equal(got.status, 409);
     assert.deepEqual(got, await snapshot(await del(absent, "carol")));
+    assert.equal((await stored(r)).length, 1);
+  });
+
+  // Existence of an object the caller may not read is not revealed: a write-only grant gets the absent-anchor answer.
+  it("bob, admitted by the write rule but not the reader and not the verb's owner, gets the absent-anchor answer", async () => {
+    const r = strictRig();
+    await putRaw(r, "pets:feed", { owner: "carol" });
+    await anchor(r, "/pets", "alice", { read: ["owner"], write: ["sub:bob"] });
+    const absent = strictRig();
+    await putRaw(absent, "pets:feed", { owner: "carol" });
+    const got = await snapshot(await del(r, "bob"));
+    assert.equal(got.status, 409);
+    assert.deepEqual(got, await snapshot(await del(absent, "bob")));
+    assert.equal((await stored(r)).length, 1);
+  });
+
+  it("bob, write-only on /pets and the verb's owner, still deletes it with 204", async () => {
+    const r = strictRig();
+    await putRaw(r, "pets:feed", { owner: "bob" });
+    await anchor(r, "/pets", "alice", { read: ["owner"], write: ["sub:bob"] });
+    const res = await del(r, "bob");
+    assert.equal(res.status, 204, await res.clone().text());
+    assert.deepEqual(await stored(r), []);
+  });
+
+  it("bob, who reads and writes /pets but does not own the verb, is 403 forbidden", async () => {
+    const r = strictRig();
+    await putRaw(r, "pets:feed", { owner: "carol" });
+    await anchor(r, "/pets", "alice", { read: ["public"], write: ["sub:bob"] });
+    await problem(await del(r, "bob"), 403, "forbidden");
     assert.equal((await stored(r)).length, 1);
   });
 

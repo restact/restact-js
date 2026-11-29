@@ -20,19 +20,29 @@ export type Malformed = {
   // object are a malformed record (500 internal).
   status: 503 | 500;
   code: "unavailable" | "internal";
-  // Whether a deploy whose calls= names the record must be refused with the same answer.
+  // Whether a deploy whose calls= names the record must be refused with the same answer. Every row is held to it.
   deploy: boolean;
+  // "record" rows break the declarations as a whole; "member" rows break one member of an otherwise readable object.
+  level: "record" | "member";
 };
 
 // The ways a stored record is malformed or unreadable.
 export const MALFORMED: Malformed[] = [
-  { what: "a null declarations", edit: () => null, status: 500, code: "internal", deploy: true },
+  {
+    what: "a null declarations",
+    edit: () => null,
+    status: 500,
+    code: "internal",
+    deploy: true,
+    level: "record",
+  },
   {
     what: "a declarations that is not an object",
     edit: () => "kind=action" as unknown as Decl,
     status: 500,
     code: "internal",
     deploy: true,
+    level: "record",
   },
   {
     what: "a declarations getter that throws",
@@ -41,20 +51,23 @@ export const MALFORMED: Malformed[] = [
     status: 503,
     code: "unavailable",
     deploy: true,
+    level: "record",
   },
   {
     what: "a declarations member (kind) whose getter throws",
     edit: (d) => Object.defineProperty({ ...d }, "kind", { get: THROWS, enumerable: true }),
     status: 503,
     code: "unavailable",
-    deploy: false,
+    deploy: true,
+    level: "member",
   },
   {
     what: "an imports getter that throws",
     edit: (d) => Object.defineProperty({ ...d }, "imports", { get: THROWS, enumerable: true }),
     status: 503,
     code: "unavailable",
-    deploy: false,
+    deploy: true,
+    level: "member",
   },
 ];
 

@@ -80,8 +80,8 @@ for (const { what, edit, status, code } of MALFORMED) {
   });
 }
 
-// A member getter that throws (imports, kind) does not stop a deploy from resolving the edge's kind, so only the
-// records whose declarations cannot be read at all are held to this.
+// Every row is held to this, including a member getter (imports, kind) that throws: the call-graph step reads the
+// record's kind and a failed read must not be taken as "function".
 describe("a deploy whose calls names a record with unreadable declarations (#293)", () => {
   for (const { what, edit, status, code } of MALFORMED.filter((m) => m.deploy)) {
     it(`${what}: a problem answer, no rejected core.fetch, and nothing is written`, async () => {

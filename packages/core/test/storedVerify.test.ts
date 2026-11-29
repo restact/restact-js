@@ -9,13 +9,13 @@ import { anchor, ENTRIES, MODES, putRaw } from "./binding.helpers.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { member } from "./deploy.helpers.ts";
 import { httpRig } from "./http.helpers.ts";
-import { THROWS } from "./storedRecords.helpers.ts";
+import { assertFired, MALFORMED, malformedThrough, THROWS } from "./storedRecords.helpers.ts";
 
 const ROUTE = "a/b:v";
 const PLAIN = { requestHeaders: [], produces: [], redirects: "none" };
 const VERIFY = { scheme: "standard-webhooks", secret: "ref" };
 // What each kind of stored `verify` is: a member, an empty one, a null one (the gate is the member's presence), and an
-// httpVerb whose reads throw (a trap must not hide the gate).
+// httpVerb whose reads throw (a record that cannot be read cannot be judged: 503, nothing written).
 const GATED: [string, Record<string, unknown>][] = [
   ["a verify member", { kind: "action", httpVerb: { ...PLAIN, verify: VERIFY } }],
   ["an empty verify member", { kind: "action", httpVerb: { ...PLAIN, verify: {} } }],
@@ -59,7 +59,7 @@ for (const [mode, mk] of MODES) {
       }
     }
 
-    it("a record whose httpVerb getter throws is held as gated, so a trap cannot hide verify", async () => {
+    it("a record whose httpVerb getter throws is 503 unavailable and unchanged, so a trap cannot hide verify", async () => {
       const hits = { n: 0 };
       const trap = (v: VerbStore): VerbStore => {
         const fix = <T extends { name: string; declarations: unknown }>(h: T): T => {
@@ -89,11 +89,83 @@ for (const [mode, mk] of MODES) {
       const r = mk({ verbs: trap });
       await anchor(r, "/a/b", "alice");
       await putRaw(r, ROUTE, { declarations: { kind: "action" } });
+      const before = await snapshot(r);
       for (const [, send] of ENTRIES) {
-        await refusedForVerify(await send(r, ROUTE, "alice", "export default () => 'new'"));
+        const res = await send(r, ROUTE, "alice", "export default () => 'new'");
+        assert.equal(res.status, 503, await res.clone().text());
+        assert.equal(((await res.json()) as Record<string, unknown>).restact_code, "unavailable");
       }
+      assert.deepEqual(await snapshot(r), before, "nothing was written");
       assert.ok(hits.n > 0, "the record was handed back through the interception");
     });
+
+    // A record the store cannot read (a declarations getter that throws) cannot be judged, so the write is refused
+    // with 503 and writes nothing. A record whose declarations are not an object cannot carry verify, so the write is
+    // the repair path and succeeds. `names` is emptied after the write to show the stored record is then well formed.
+    for (const m of MALFORMED.filter((x) => x.level === "record")) {
+      for (const [entry, send] of ENTRIES) {
+        if (m.status === 503) {
+          it(`${entry} of a record with ${m.what} is 503 unavailable and writes nothing`, async () => {
+            const hits = { n: 0 };
+            const names = ["v"];
+            const r = mk({ verbs: (v) => malformedThrough(names, m.edit, hits)(v) });
+            await anchor(r, "/a/b", "alice");
+            await seedGated(r, { kind: "action" });
+            const before = await snapshot(r);
+            const res = await send(r, ROUTE, "alice", "export default () => 'new'");
+            assertFired(hits);
+            assert.equal(res.status, 503, await res.clone().text());
+            assert.equal(
+              ((await res.json()) as Record<string, unknown>).restact_code,
+              "unavailable",
+            );
+            assert.deepEqual(
+              await snapshot(r),
+              before,
+              "code, declarations, owner and version are unchanged",
+            );
+          });
+          it(`${entry} of a record with ${m.what} by a caller who may not write is refused as for a readable record`, async () => {
+            const answer = async (broken: boolean) => {
+              const hits = { n: 0 };
+              const r = mk({
+                verbs: (v) => malformedThrough(broken ? ["v"] : [], m.edit, hits)(v),
+              });
+              await anchor(r, "/a/b", "alice");
+              await seedGated(
+                r,
+                { kind: "action" },
+                { read: ["public"], execute: ["public"], write: ["owner"] },
+              );
+              const res = await send(r, ROUTE, "bob", "export default () => 'new'");
+              if (broken) assertFired(hits);
+              return { status: res.status, body: await res.text() };
+            };
+            const control = await answer(false);
+            assert.equal(control.status, 403, control.body);
+            assert.deepEqual(await answer(true), control, "the record's state is not revealed");
+          });
+        } else {
+          it(`${entry} of a record with ${m.what} succeeds and leaves a well-formed record`, async () => {
+            const hits = { n: 0 };
+            const names = ["v"];
+            const r = mk({ verbs: (v) => malformedThrough(names, m.edit, hits)(v) });
+            await anchor(r, "/a/b", "alice");
+            await seedGated(r, { kind: "action" });
+            const before = await snapshot(r);
+            const res = await send(r, ROUTE, "alice", "export default () => 'new'");
+            assertFired(hits);
+            assert.equal(res.status, 200, await res.clone().text());
+            names.length = 0;
+            const after = await snapshot(r);
+            assert.notDeepEqual(after, before, "the write changed the record");
+            assert.equal(typeof after?.declarations, "object");
+            assert.notEqual(after?.declarations, null);
+            assert.equal((await r.call("GET", "/a/b:v/meta", { as: "alice" })).status, 200);
+          });
+        }
+      }
+    }
 
     for (const [entry, send] of ENTRIES) {
       it(`${entry} by a caller who may not write answers as it does for a record without verify`, async () => {

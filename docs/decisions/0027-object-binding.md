@@ -1,8 +1,9 @@
 # 0027. Object binding
 
-Status: Accepted by Nathan, 2026-11-29, for #244 (settles #185); implemented in #313. Proposed 2026-11-28. It
-encodes Nathan's rulings of 2026-11-24 on #244 and #185, Nathan's rulings of 2026-11-28 on each choice below, and
-two rulings of 2026-11-29 on removal (choices 6 and 11).
+Status: Accepted by Nathan, 2026-11-29, for #244 (settles #185); implemented in #313. Proposed 2026-11-28. Amended
+2026-11-29 for #291 and #293: sections 5 and 14 describe the seams as current state. It encodes Nathan's rulings of
+2026-11-24 on #244 and #185, Nathan's rulings of 2026-11-28 on each choice below, and two rulings of 2026-11-29 on
+removal (choices 6 and 11).
 
 References: #185, #244, #304 (a prefix index for the memory store's guard), #305 (an audit helper for a store switched
 to `strict`), stackumi/restact#205, #206 and #207 (spec questions 1 to 3), stackumi/restactd#1834 (its binding gate).
@@ -67,7 +68,7 @@ The rulings (Nathan, 2026-11-24, #244 and #185):
 - Every authenticated quickstart, example and test that deploys creates its object first; the conformance
   expectations move. Nothing is published, so this is a plain change with no shims.
 
-#291 and #293 change the same deploy path after this record, in one PR; section 14 names where they attach.
+#291 and #293 change the same deploy path, in one PR; section 14 names where they attach.
 
 ## Choices for review
 
@@ -253,9 +254,10 @@ In answer order, under choice 4A. "New" marks a step this record adds; the rest 
    1. New: the binding decision (section 4).
    2. The replacement authority: the existing verb's `write` policy (`403`), and `exec` from a caller who is not
       the owner (`400`).
-   3. Checks on the stored verb record: none today; #291 attaches here.
+   3. Checks on the stored verb record (#291): a record that carries `verify` is `501` `unsupported-feature` naming
+      `webhook-verification`; one whose declarations cannot be read is `503`.
    4. Moved (choice 12): the call-graph resolution, which reads the stored headers (`503`, `400`
-      `invalid-call-graph`); #293 attaches here.
+      `invalid-call-graph`); a named record that is unreadable (`503`) or malformed (`500`) refuses the deploy (#293).
    5. `413` for source over the cap.
    6. The write: `putBound` under `strict` for an anchored pattern, `put` otherwise. A lost race starts the next
       attempt; the third loss answers `409` `conflict`.
@@ -441,13 +443,14 @@ listing plus one `delete` per anchored verb; a create under `strict` with authen
 
 ### 14. Seams for #291 and #293
 
-- #291 refuses a redeploy or code replacement of a record that carries `verify` on a host without
-  `webhook-verification`. It reads the stored verb record, so it attaches at section 5 step 9.3, after every authority
-  decision: a caller who may not write learns nothing of the record's declarations.
-- #293 refuses a deploy whose `calls` names a record whose `declarations` getter throws. It attaches to the call-graph
-  resolution, which this record makes its own step after authority (step 9.4); a throw there becomes a refusal
-  instead of a rejection of `core.fetch`. Its malformed records in discovery, `meta` and the MCP listing do not touch
-  this record.
+- #291: a redeploy or code replacement of a record that carries `verify` is refused `501` on this host, which does not
+  advertise `webhook-verification`. The check reads the stored verb record, so it sits at section 5 step 9.3, after
+  every authority decision: a caller who may not write learns nothing of the record's declarations. A getter that
+  throws is `503`; a null or non-object `declarations` proceeds.
+- #293: a deploy whose `calls` names a record whose header getter throws (`503`) or whose `declarations` is null or not
+  an object (`500`) is refused with that answer and writes nothing. It sits in the call-graph resolution, step 9.4,
+  after authority; a throw there is a refusal, never a rejection of `core.fetch`. Such records are also left out of
+  discovery and the MCP listing, and `meta` answers for them as above (ADR 0025 section 7).
 - A record from a shared store this core did not write reaches the binding decision as an `Access` (section 9) and
   the cascade as a header checked by `checkedHeaders`.
 

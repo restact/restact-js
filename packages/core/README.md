@@ -116,7 +116,10 @@ and frame buffers come on top); the [runner README](../runner/README.md#the-memo
 and ADR 0015 section 5 the reasoning.
 
 The Node pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
-control. The rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
+control. A Dynamic Workers driver that preempts on hosted Cloudflare is planned
+([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
+[#314](https://github.com/stackumi/restact-js/issues/314)); until it ships, a Worker needs `trustedVerbs: true`. The
+rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
 another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
 `trustedVerbs: true` also says that everyone policy lets deploy is trusted. `trustedVerbs` must be a boolean when
 present (any other value is a `TypeError`), and it is accepted and ignored with a preempting runner. It changes nothing
@@ -226,9 +229,19 @@ A stored record can come from another host, so every rule fails closed. A `grant
 compose and object. An own `compose` member withholds compose and an own `object` member withholds object, whatever its
 value; the other kind is not affected. A stored `httpVerb` with a `verify` member is `501` naming
 `webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs` is `501` too.
-A record whose `declarations` is not an object is `500` `internal` for a caller with authority, before the two `501`
-holds; one whose `lang` and `imports` disagree is `500` after them. Discovery of a null-`declarations` record throws
-([#293](https://github.com/stackumi/restact-js/issues/293)), so the `500` is an invocation's.
+A record whose `declarations` is null or not an object is malformed: `500` `internal` for a caller with authority, before
+the two `501` holds; one whose `lang` and `imports` disagree is `500` after them. A record whose header getter throws is
+a failed store read, `503` `unavailable`. Both are left out of discovery and the MCP tool listing, `meta` on them
+answers `500` or `503`, and a deploy whose `calls` names one is refused with the same answer and writes nothing. `core.fetch`
+does not reject on either. Invocation and a write-policy change on a record with a throwing getter answer `503`.
+
+A redeploy (`POST /v1/modules` over an existing record) or a code replacement (`PUT …:verb/code`) of a stored record that
+carries `verify` is `501` `unsupported-feature` naming `webhook-verification`, and writes nothing. The check comes after
+every authority decision (write policy, strict binding), so a caller refused earlier learns nothing of the record. A
+record whose declarations cannot be read answers `503` `unavailable`. A redeploy or code replacement over a record whose
+`declarations` is null or not an object proceeds, since it cannot carry `verify`. The redeploy writes the new
+declarations, and a code replacement writes a plain action's declarations (`{ kind: "action" }`, plus the component's
+`imports` for a component).
 
 The design and the rows of the parity table are in [ADR 0025](../../docs/decisions/0025-effective-grants.md).
 
@@ -979,10 +992,10 @@ curl -H 'X-GitHub-Event: push' "$BASE/v1/a:event"   # 200, body "push"
 
 Without the option the core advertises neither `verb-http-handler` nor `service.httpVerbs`, the four deploy parameters
 below are `400` unrecognized parameters, and a stored HTTP verb is `501` on invocation and left out of discovery. So is
-a stored one whose `httpVerb` has a
-`verify` member, which needs `webhook-verification`; the core never advertises it. `httpVerb` in discovery and `meta` is
-what the frame enforces: a
-stored redirect grant that is not one of the three shows `none`.
+a stored one whose `httpVerb` has a `verify` member, which needs `webhook-verification`; the core never advertises it, and
+a redeploy or code replacement of such a record is `501` too. `httpVerb` in discovery and `meta` is what the frame
+enforces: a stored redirect grant that is not one of the three shows `none`. On a host without `httpVerbs`, `meta` omits
+`httpVerb`.
 `createCore` throws a `TypeError` when the option is set and `runner.httpFrames` is not `true`; both drivers of
 [`@restact/runner`](../runner) at the current pin set it.
 

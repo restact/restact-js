@@ -15,8 +15,12 @@ export const MAX_MEMORY = 512 * 1024 * 1024;
 // build flight may be and still be joined.
 export const MAX_WALL_MS = 30000;
 
+// Declarations that are not an object (a record this core did not write) are replaced by a plain action's, so the
+// rewrite by an authorised owner leaves a well-formed record.
 export const withoutImports = (d: Rec["declarations"]) =>
-  Object.fromEntries(Object.entries(d).filter(([k]) => k !== "imports"));
+  typeof d !== "object" || d === null || Array.isArray(d)
+    ? { kind: "action" }
+    : Object.fromEntries(Object.entries(d).filter(([k]) => k !== "imports"));
 
 // Script code over a component: its imports go, and a memory limit it held is clamped to the heap.
 function asScript(d: Rec["declarations"]): Rec["declarations"] {

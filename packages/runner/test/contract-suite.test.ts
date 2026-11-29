@@ -142,6 +142,7 @@ type FakeOpts = {
   preempts?: boolean;
   asyncImports?: boolean;
   close?: "hang" | "reject";
+  bMs?: number; // p4's guest B answers after this many ms instead of 1,500
   serial?: boolean; // one executor: a call queues behind the one running, and its deadline runs while it waits
 };
 type Rec = {
@@ -388,7 +389,7 @@ function makeFake(o: FakeOpts = {}) {
       if (/return\s*['"]b['"]/.test(source)) {
         return new Promise((res) => {
           running.add(res);
-          void later(1_500).then(() => res(okOut("b")));
+          void later(o.bMs ?? 1_500).then(() => res(okOut("b")));
         });
       }
       await later(o.warmMs ?? 0);
@@ -836,6 +837,16 @@ describe("what the suite asks of a driver", () => {
     assert.doesNotMatch(r.message, /B ran beside A/);
   });
 
+  test("p4-end-one-not-other does not claim isolation when A starts only after B settled", async () => {
+    // B settles at 20 ms; A starts after that, logs and ends. A's line arrived too late to show isolation.
+    const f = makeFake({ bMs: 20 });
+    const r = await run("p4-end-one-not-other", f.make);
+    assert.equal(r.status, "pass", r.message);
+    assert.equal(f.rec.aLogged, 1, "A ran and logged, after B had settled");
+    assert.match(r.message, /A did not start beside B/);
+    assert.doesNotMatch(r.message, /B ran beside A/);
+  });
+
   test("the queued checks warm first, then fill every executor with a loop that outlasts the limit, then ask", async () => {
     for (const [id, wasm] of [
       ["p1-validate-queued", false],
@@ -1095,23 +1106,44 @@ describe("the long runs", { concurrency: true }, () => {
       assert.ok(performance.now() - t0 < 5_000, "the 30 s make backstop must not be waited out");
     });
 
+    // The getter throws while the suite checks the driver's shape; close is a plain property and still gets called.
+    test("a driver whose invoke getter throws is a fail and is still closed", async () => {
+      let closed = 0;
+      const driver = {
+        preempts: true,
+        asyncImports: true,
+        get invoke(): never {
+          throw new Error("getter boom");
+        },
+        validate: async () => ({ ok: true as const, value: undefined }),
+        close: async () => void closed++,
+      };
+      const r = await run("p1-invoke-never-rejects", () => driver as unknown as ContractDriver);
+      assert.equal(r.status, "fail", r.message);
+      assert.equal(closed, 1, "close was attempted once");
+    });
+
     test("a make or a driver call that rejects with a prototype-less object is a fail, not a hang or an unhandled rejection", {
       timeout: 20_000,
     }, async () => {
+      // Only this case's own reasons are judged, so a stray rejection from a concurrent test cannot fail it.
+      const own = Object.create(null);
       const unhandled: unknown[] = [];
-      const onUnhandled = (e: unknown) => void unhandled.push(e);
+      const onUnhandled = (e: unknown) => {
+        if (e === own) unhandled.push(e);
+      };
       process.on("unhandledRejection", onUnhandled);
       try {
         const rejecting = {
           preempts: true,
           asyncImports: true,
           validate: async () => ({ ok: true as const, value: undefined }),
-          invoke: () => Promise.reject(Object.create(null)),
+          invoke: () => Promise.reject(own),
           close: async () => {},
         };
         const makes: [string, MakeDriver][] = [
           ["invoke rejects", () => rejecting as unknown as ContractDriver],
-          ["make rejects", () => Promise.reject(Object.create(null))],
+          ["make rejects", () => Promise.reject(own)],
         ];
         for (const [name, make] of makes) {
           const t0 = performance.now();

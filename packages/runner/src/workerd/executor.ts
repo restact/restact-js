@@ -46,8 +46,8 @@ export type ExecutorOptions = {
   reuse?: "L2" | "L1";
   /**
    * The injected abortIsolate hook. Under "L1" its promise settles when the old isolate's end is observed. The hook
-   * must settle in bounded time: the slot stays busy until it does, and the executor has no timer of its own. W5
-   * bounds it (#336).
+   * must settle in bounded time: the slot stays busy until it does, and the executor has no timer of its own. The
+   * driver bounds it (#336).
    */
   retire?(id: string, stub: unknown): Promise<void>;
 };

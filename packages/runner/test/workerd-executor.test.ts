@@ -17,7 +17,7 @@
 //                                                 | { kind: "error", code: "unavailable" | "host-error", message }
 //           never rejects. opts.token is a string the front chooses, unique among the session's live frames; a
 //           missing or live-duplicate token is unavailable. cpuMs is a safe integer of at least 1. The rest of opts goes
-//           is the child's: the token is stripped from opts before the child sees them. A token is free again once its
+//           to the child; the token is stripped from opts before the child sees them. A token is free again once its
 //           frame has ended or been cancelled.
 //   session.cancel(token)            a queued frame never starts and its run() answers unavailable
 //   session.release()                the front is done with the tree; queued frames answer unavailable and never
@@ -34,7 +34,7 @@
 // Under "L1" an id stays leased until retire settles, and the slot stays busy until then. A retire that throws,
 // rejects with anything other than "abortIsolate() was called.", or returns a non-thenable quarantines the id for the
 // life of the executor instance, across trees. After 10 quarantines the instance refuses every run with "nothing ran".
-// biome-ignore-all lint/suspicious/noExplicitAny: the fake child's forwarder and the forged host are loose on purpose
+// biome-ignore-all lint/suspicious/noExplicitAny: the fake child's forwarder and the forged host are loose on purpose; the rest is typed
 import assert from "node:assert/strict";
 import { mock, test as nodeTest } from "node:test";
 import {
@@ -203,11 +203,12 @@ const run = (
     ...extra.opts,
   });
 // A refusal must come back at once; a frame that would start or wait fails here instead of hanging the file.
-const prompt = async (p: Promise<unknown>): Promise<any> => {
+type Answer = { kind?: string; status?: string; code?: string; message?: string };
+const prompt = async <T>(p: Promise<T>): Promise<T & Answer> => {
   const pending = Symbol("pending");
   const r = await Promise.race([p, tick().then(() => pending)]);
   assert.notEqual(r, pending, "the call was not answered");
-  return r;
+  return r as T & Answer;
 };
 const finishAll = async (fake: ReturnType<typeof fakeLoader>) => {
   for (let i = 0; i < 40; i++) {
@@ -278,11 +279,11 @@ test("admission: admit queues in order and each waiter gets the slot only after 
   const { executor, admit } = await make();
   const s1 = await admit();
   const order: string[] = [];
-  const a = executor.admit().then((r: any) => {
+  const a = executor.admit().then((r) => {
     order.push("a");
     return r;
   });
-  const b = executor.admit().then((r: any) => {
+  const b = executor.admit().then((r) => {
     order.push("b");
     return r;
   });
@@ -306,7 +307,7 @@ test("admission: an admit whose caller gave up never takes the slot", async () =
   ac.abort();
   const r = await waiting;
   assert.equal(r.status, "unavailable");
-  assert.match(r.message, /nothing ran/);
+  assert.match(String(r.message), /nothing ran/);
   await s1.release();
   // If the abandoned waiter still held its place, the slot would be gone.
   assert.equal((await executor.tryAdmit()).status, "admitted");
@@ -316,7 +317,7 @@ test("admission: an admit whose signal is already aborted never takes the slot",
   const { executor } = await make();
   const r = await executor.admit({ signal: AbortSignal.abort() });
   assert.equal(r.status, "unavailable");
-  assert.match(r.message, /nothing ran/);
+  assert.match(String(r.message), /nothing ran/);
   // A session opened for the aborted call would hold the slot and answer busy here.
   assert.equal((await executor.tryAdmit()).status, "admitted");
 });
@@ -449,7 +450,7 @@ test("queue: sixteen frames wait for an id, the seventeenth is unavailable with 
   const over = await run(s, 200);
   assert.equal(over.kind, "error");
   assert.equal(over.code, "unavailable");
-  assert.match(over.message, /nothing ran/);
+  assert.match(String(over.message), /nothing ran/);
   assert.equal(fake.gets.length, loads, "the refused frame never reached the loader");
   // The queue drains: a freed id starts the oldest waiting frame.
   fake.byFrame(1).done.resolve("x");
@@ -483,7 +484,7 @@ test("queue: cancel of a queued frame means it never starts, and its slot in the
   );
   // The cancelled frame's place is free: a new frame waits instead of being refused.
   let answered = false;
-  const next = run(s, 200).then((r: any) => {
+  const next = run(s, 200).then((r) => {
     answered = true;
     return r;
   });
@@ -516,7 +517,7 @@ test("tokens: a missing or non-string token starts nothing, and a live duplicate
     const r = await prompt(run(s, 1, { opts: { token } }));
     assert.equal(r.kind, "error", String(token));
     assert.equal(r.code, "unavailable", String(token));
-    assert.match(r.message, /nothing ran/, String(token));
+    assert.match(String(r.message), /nothing ran/, String(token));
   }
   assert.deepEqual(fake.gets, [], "a refused frame never reached the loader");
   const first = run(s, 1, { opts: { token: "dup" } });
@@ -611,7 +612,7 @@ test("errors: a throw before the child runs, from get, getEntrypoint or the run 
     const r = await run(s, 1);
     assert.equal(r.kind, "error", point);
     assert.equal(r.code, "unavailable", point);
-    assert.match(r.message, /nothing ran/, point);
+    assert.match(String(r.message), /nothing ran/, point);
     assert.doesNotMatch(
       JSON.stringify(r),
       /SECRET-loader-text/,
@@ -841,11 +842,11 @@ test("admission: waiting is capped at sixteen in total across frames and trees; 
   await tick();
   const treeOver = await prompt(executor.admit());
   assert.equal(treeOver.status, "unavailable");
-  assert.match(treeOver.message, /nothing ran/);
+  assert.match(String(treeOver.message), /nothing ran/);
   const loads = fake.gets.length;
   const frameOver = await prompt(run(s, 200));
   assert.equal(frameOver.code, "unavailable");
-  assert.match(frameOver.message, /nothing ran/);
+  assert.match(String(frameOver.message), /nothing ran/);
   assert.equal(fake.gets.length, loads, "the refused frame never reached the loader");
   // The cap counts live waiters: an abandoned admit gives its place back.
   const first = trees[0];
@@ -853,7 +854,7 @@ test("admission: waiting is capped at sixteen in total across frames and trees; 
   aborts[0]?.abort();
   refusal(await first);
   let answered = false;
-  const again = run(s, 201).then((r: any) => {
+  const again = run(s, 201).then((r) => {
     answered = true;
     return r;
   });
@@ -873,7 +874,7 @@ test("admission: sixteen waiting trees fill the cap, and a frame that would wait
   await tick();
   const over = await prompt(run(s, 11));
   assert.equal(over.code, "unavailable");
-  assert.match(over.message, /nothing ran/);
+  assert.match(String(over.message), /nothing ran/);
   assert.equal(
     fake.children.some((c) => c.frame[0] === 11),
     false,
@@ -893,7 +894,7 @@ test("release: queued frames answer unavailable and never start, even after ids 
   const r = await prompt(queued);
   assert.equal(r.kind, "error");
   assert.equal(r.code, "unavailable");
-  assert.match(r.message, /nothing ran/);
+  assert.match(String(r.message), /nothing ran/);
   await finishAll(fake);
   await Promise.all(inflight);
   assert.equal(fake.children.length, 10, "the released frame never reached a child");
@@ -1125,18 +1126,95 @@ test("quarantine cap: after ten quarantines the executor starts nothing, in this
   const refused = await prompt(run(s, 11));
   assert.equal(refused.kind, "error");
   assert.equal(refused.code, "unavailable");
-  assert.match(refused.message, /nothing ran/);
+  assert.match(String(refused.message), /nothing ran/);
   // A new tree on the same executor is refused as well: the quarantine belongs to the instance.
   s.release();
-  const next = await executor.tryAdmit();
-  if (next.status === "admitted") {
-    const again = await prompt(run(next.session, 12));
-    assert.equal(again.code, "unavailable");
-    assert.match(again.message, /nothing ran/);
-    next.session.release();
-  }
+  const next = admittedSession(await executor.tryAdmit());
+  const again = await prompt(run(next, 12));
+  assert.equal(again.code, "unavailable");
+  assert.match(String(again.message), /nothing ran/);
+  next.release();
   assert.equal(fake.gets.length, loads, "no loader call after the cap");
   assert.equal(fake.children.length, 10, "no child after the cap");
+});
+
+test("reuse: under L1 a failed retire quarantines its id before a frame queued behind ten in flight is leased", async () => {
+  const { pending, ids, retire } = controlledRetire();
+  const { fake, admit } = await make({ reuse: "L1", retire });
+  const s = await admit();
+  const runs = Array.from({ length: 11 }, (_, i) => run(s, i + 1)); // the eleventh waits: all ten ids are leased
+  await tick();
+  assert.equal(fake.children.length, 10);
+  fake.byFrame(1).done.resolve("x");
+  await tick();
+  assert.deepEqual(ids, ["js:b1:acme:0:0"], "the ended child was retired");
+  // The id is only freed once the failure is known, and it must be marked bad first, or the queued frame takes it.
+  pending[0]?.reject(new Error("not the abort"));
+  await tick();
+  assert.equal(
+    fake.byFrame(11).id,
+    "js:b1:acme:0:10",
+    "the queued frame skips the id whose retire failed",
+  );
+  for (let i = 0; i < 40; i++) {
+    for (const c of fake.children) c.done.resolve("x");
+    for (const d of pending) d.resolve();
+    await tick();
+  }
+  await Promise.all(runs);
+});
+
+test("quarantine cap: ten quarantines spread across js, wr and cc stop every kind", async () => {
+  const retire = () => Promise.reject(new Error("not the abort"));
+  const { fake, admit } = await make({ reuse: "L1", retire });
+  const s = await admit();
+  const kinds = ["js", "js", "js", "js", "wr", "wr", "wr", "cc", "cc", "cc"];
+  for (const [i, kind] of kinds.entries()) {
+    const p = run(s, i + 1, { kind });
+    await tick();
+    // The ninth is the control: nine across kinds is still below the cap, so the tenth starts too.
+    assert.equal(fake.children.length, i + 1, `frame ${i + 1} started`);
+    await endFrame(fake, p, i + 1);
+  }
+  const loads = fake.gets.length;
+  for (const kind of ["js", "wr", "cc"]) {
+    const refused = await prompt(run(s, 100, { kind }));
+    assert.equal(refused.code, "unavailable", kind);
+    assert.match(String(refused.message), /nothing ran/, kind);
+  }
+  assert.equal(fake.gets.length, loads, "no loader call after the cap");
+});
+
+test("quarantine cap: frames queued when the cap is reached answer nothing ran, and the slot still frees", async () => {
+  const retire = () => Promise.reject(new Error("not the abort"));
+  const { executor, fake, admit } = await make({ reuse: "L1", retire });
+  const s = await admit();
+  for (let n = 1; n <= 9; n++) {
+    const p = run(s, n);
+    await tick();
+    await endFrame(fake, p, n);
+  }
+  // Ten in flight fill every id; six more wait. None of the six is refused yet: the cap is not reached.
+  const inflight = Array.from({ length: 10 }, (_, i) => run(s, 20 + i));
+  const queued = Array.from({ length: 6 }, (_, i) => run(s, 30 + i));
+  await tick();
+  assert.equal(fake.children.length, 19);
+  const loads = fake.gets.length;
+  // This retire fails and is the tenth quarantine; the queue must not start on the ids it frees.
+  fake.byFrame(20).done.resolve("x");
+  await tick();
+  for (const q of queued) {
+    const r = await prompt(q);
+    assert.equal(r.code, "unavailable");
+    assert.match(String(r.message), /nothing ran/);
+  }
+  assert.equal(fake.gets.length, loads, "no loader call once the cap was reached");
+  assert.equal(fake.children.length, 19, "no queued frame started");
+  for (let i = 1; i < 10; i++) fake.byFrame(20 + i).done.resolve("x");
+  await Promise.all(inflight);
+  s.release();
+  await tick();
+  assert.equal((await executor.tryAdmit()).status, "admitted", "the slot is free after release");
 });
 
 test("tokens: a token is free again after its queued frame was cancelled", async () => {

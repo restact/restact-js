@@ -345,7 +345,9 @@ consistent with the paragraph above. Both are left out of discovery and the MCP 
 `500`; a deploy whose `calls` names one is refused the same way and writes nothing; `core.fetch` never rejects. A
 redeploy or code replacement of a record that carries `verify` is `501` `unsupported-feature` naming
 `webhook-verification`, decided after every authority decision; an unreadable `declarations` getter is `503`, and a null or
-non-object `declarations` proceeds, since it cannot carry `verify`. `meta` omits `httpVerb` on a host without
+non-object `declarations` proceeds, since it cannot carry `verify` (a code replacement there writes a plain action's
+declarations, `{ kind: "action" }`). A throwing getter inside readable declarations, `httpVerb` among them, is `503`
+on every entry. `meta` omits `httpVerb` on a host without
 `verb-http-handler`.
 
 ### 8. Parity

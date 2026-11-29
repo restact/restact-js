@@ -48,7 +48,16 @@ export function memoryStore(): {
       if (objs.get(path)?.version !== ifVersion) return false;
       return objs.delete(path);
     },
-    // A scan of every key; fine for the in-memory store.
+    // A scan of every key (#304 tracks a prefix index); fine for the in-memory store.
+    foreignBelow: (path, owner, limit) => {
+      let read = 0;
+      for (const [k, o] of objs) {
+        if (!k.startsWith(`${path}/`)) continue;
+        if (o.owner !== owner) return "found";
+        if (++read > limit) return "bound";
+      }
+      return "none";
+    },
     children: (path) => ({
       items: [...objs.keys()]
         .filter((k) => k.startsWith(`${path}/`) && !k.includes("/", path.length + 1))
@@ -138,9 +147,56 @@ export function memoryStore(): {
     }
     return true;
   };
+  // The headers anchored at `path`: the patterns `path` and `path/{id}...` (ADR 0027 section 3), found through the
+  // anchor node's own records and the whole subtree of its {id} child.
+  const anchoredAt = (path: string): VerbHeader[] => {
+    const out: VerbHeader[] = [];
+    const segs = segsOf(path);
+    let n: Node | undefined = root;
+    for (const s of segs.slice(0, TRIE_DEPTH)) {
+      n = n.kids.get(s);
+      if (!n) return out;
+    }
+    const prefix = `${path}/{id}`;
+    const mine = (p: string) => p === path || p.startsWith(prefix);
+    const sub = (m: Node) => {
+      for (const r of m.recs.values()) out.push(headerOf(r));
+      for (const byPattern of m.deep?.values() ?? [])
+        for (const r of byPattern.values()) out.push(headerOf(r));
+      for (const c of m.kids.values()) sub(c);
+    };
+    if (segs.length <= TRIE_DEPTH) {
+      for (const r of n.recs.values()) out.push(headerOf(r));
+      const wild = n.kids.get("{id}");
+      if (wild) sub(wild);
+    }
+    // Patterns deeper than the trie sit in `deep` at the depth-TRIE_DEPTH node, which is `n` when the path reaches it.
+    if (segs.length >= TRIE_DEPTH) {
+      for (const byPattern of n.deep?.values() ?? [])
+        for (const r of byPattern.values()) if (mine(r.pattern)) out.push(headerOf(r));
+    }
+    return out;
+  };
   const verbs: VerbStore = {
     sync: true,
     atomicConditional: true,
+    anchors: objects,
+    putBound: (rec, ifVersion, anchor) => {
+      const o = objs.get(anchor.path);
+      const k = key(rec.pattern, rec.name);
+      if (!o || o.version !== anchor.version) return false;
+      if ((recs.get(k)?.version ?? null) !== ifVersion) return false;
+      const version = verbs.put?.(rec, ifVersion);
+      if (typeof version !== "string") return false;
+      o.version = nextVersion();
+      return version;
+    },
+    anchored: (path) => {
+      const items = anchoredAt(path).sort((a, b) =>
+        key(a.pattern, a.name) < key(b.pattern, b.name) ? -1 : 1,
+      );
+      return { items };
+    },
     list: (verb) => ({
       items: [...recs.values()].filter((r) => verb === undefined || r.name === verb).map(headerOf),
     }),

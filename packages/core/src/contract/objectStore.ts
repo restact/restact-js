@@ -7,16 +7,7 @@ const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
 
 // Runs against any ObjectStore so a host's store (#6) is held to the same contract. `children` is optional on the
 // interface, so its cases return early on a store without it.
-type CallOpts = { signal?: AbortSignal };
-// ADR 0027 section 8's optional member, declared here until src/types.ts carries it.
-type GuardedObjectStore = ObjectStore & {
-  foreignBelow?(
-    path: string,
-    owner: string,
-    limit: number,
-    opts?: CallOpts,
-  ): "none" | "found" | "bound" | Promise<"none" | "found" | "bound">;
-};
+type GuardedObjectStore = ObjectStore;
 
 // `opts.guard` opts in to foreignBelow: TestApi has no skip, so a store that omits it does not register those cases,
 // and one that sets it without the member fails them by name.

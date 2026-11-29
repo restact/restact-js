@@ -1,33 +1,10 @@
 // Shared pieces for the strict-binding suites on the coupled delete, the ancestor guard and store failures
 // (ADR 0027 sections 7 to 10).
-import type { Access, ObjectStore, VerbHeader, VerbRecord, VerbStore } from "../src/index.ts";
+import type { Access, ObjectStore, VerbStore } from "../src/index.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 
-// The optional store members of ADR 0027 sections 6 to 8, declared here until src/types.ts carries them.
-type Opts = { signal?: AbortSignal };
-type Maybe<T> = T | Promise<T>;
-export type BoundVerbs = VerbStore & {
-  readonly anchors?: ObjectStore;
-  putBound?(
-    rec: Omit<VerbRecord, "version">,
-    ifVersion: string | null,
-    anchor: { path: string; version: string },
-    opts?: Opts,
-  ): Maybe<string | false>;
-  anchored?(
-    path: string,
-    cursor?: string,
-    opts?: Opts,
-  ): Maybe<{ items: VerbHeader[]; next?: string }>;
-};
-export type GuardObjects = ObjectStore & {
-  foreignBelow?(
-    path: string,
-    owner: string,
-    limit: number,
-    opts?: Opts,
-  ): Maybe<"none" | "found" | "bound">;
-};
+export type BoundVerbs = VerbStore;
+export type GuardObjects = ObjectStore;
 
 // A store with some members replaced. Each replacement gets the real store first (so it can call through), then
 // the call's own arguments. `undefined` removes a member. The sync marker is hidden: a replacement may answer with

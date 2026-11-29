@@ -1,3 +1,4 @@
+import type { BindingConfig } from "./binding.ts";
 import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
 import { type etagMaker, parseObject } from "./json.ts";
 import { admits, parseStored, parseWritten, type Rules } from "./policy.ts";
@@ -24,6 +25,7 @@ export type ObjectsCtx = {
   writable: boolean;
   vary: string;
   etag: ReturnType<typeof etagMaker>;
+  binding: BindingConfig;
   // The request's deadline (#240); every store call goes through its gate.
   dl: Deadline;
 };

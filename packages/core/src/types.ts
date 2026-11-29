@@ -26,6 +26,16 @@ export interface ObjectStore {
   // is never empty while it is. Optional: only a store with it can serve `shape`, and a writable store without it gets
   // the read tier of the object import alone (ADR 0025).
   children?(path: string, cursor?: string, opts?: CallOpts): MaybePromise<Page<string>>;
+  // Whether an object strictly below `path` has an owner other than `owner` (null counts as other), reading at most
+  // `limit` + 1 records: "bound" when the read stopped there with none found. Required for the ancestor-creation guard
+  // under strict object binding with authentication (ADR 0027 section 8). A path that merely shares a prefix (`/ab`
+  // for `/a`) is not below it.
+  foreignBelow?(
+    path: string,
+    owner: string,
+    limit: number,
+    opts?: CallOpts,
+  ): MaybePromise<"none" | "found" | "bound">;
 }
 
 export type VerbHeader = {
@@ -67,6 +77,22 @@ export interface VerbStore {
     opts?: CallOpts,
   ): MaybePromise<string | false>;
   delete?(pattern: string, verb: string, ifVersion: string, opts?: CallOpts): MaybePromise<boolean>;
+  // The ObjectStore whose records `putBound` reads and versions; strict object binding needs it to be the very
+  // store the core is given (ADR 0027 section 6), so a pair from two backends cannot pass.
+  readonly anchors?: ObjectStore;
+  // In one atomic step: writes `rec` when the stored verb has `ifVersion` (null: none stored) and the object at
+  // `anchor.path` has `anchor.version`, and gives that object a new version, changing nothing else about it.
+  // false when either check fails or the object is absent. Required under strict object binding.
+  putBound?(
+    rec: Omit<VerbRecord, "version">,
+    ifVersion: string | null,
+    anchor: { path: string; version: string },
+    opts?: CallOpts,
+  ): MaybePromise<string | false>;
+  // The headers whose pattern's deepest concrete ancestor is `path` (pattern form, no leading slash): the patterns
+  // `path` and `path/{id}...`. Paged and headers-only like `list`. Required for a writable ObjectStore under strict
+  // object binding (the cascading delete, ADR 0027 section 7).
+  anchored?(path: string, cursor?: string, opts?: CallOpts): MaybePromise<Page<VerbHeader>>;
 }
 export interface ArtifactStore {
   readonly sync?: true;
@@ -231,6 +257,14 @@ export type CoreOptions<H = unknown> = {
   // ADR 0025: the operator's ceiling over what a verb may be granted. A member is "allow", the default, or "deny", which
   // withholds the kind from every verb. It only withholds: the runner and the stores still decide what exists.
   grants?: { compose?: "allow" | "deny"; object?: "allow" | "deny" };
+  // ADR 0027: whether a verb definition needs an existing object it is bound to. Absent: "strict" when the provider is
+  // configured, "implicit" otherwise. "strict" needs a store pair with putBound, anchors, anchored and (with
+  // authentication) foreignBelow; "implicit" with authentication lets any deployer bind a verb above another
+  // principal's objects.
+  objectBinding?: "implicit" | "strict";
+  // ADR 0027 section 2: who may define or replace a verb at root scope under authentication. It receives a copy of the
+  // principal with its subject alone, and only `true` counts. Absent: nobody may.
+  operator?: (principal: Principal) => boolean;
 };
 export interface Core<H = unknown> {
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a

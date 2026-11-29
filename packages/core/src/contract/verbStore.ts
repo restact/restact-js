@@ -183,23 +183,9 @@ type PairFactory = () =>
   | { verbs: VerbStore; objects: ObjectStore }
   | Promise<{ verbs: VerbStore; objects: ObjectStore }>;
 
-// The optional members of ADR 0027 sections 6 and 7, declared here until src/types.ts carries them. Intersecting
-// keeps this file compiling once types.ts declares the same members.
 type CallOpts = { signal?: AbortSignal };
-type BoundVerbStore = VerbStore & {
-  readonly anchors?: ObjectStore;
-  putBound?(
-    rec: Omit<VerbRecord, "version">,
-    ifVersion: string | null,
-    anchor: { path: string; version: string },
-    opts?: CallOpts,
-  ): string | false | Promise<string | false>;
-  anchored?(
-    path: string,
-    cursor?: string,
-    opts?: CallOpts,
-  ): { items: VerbHeader[]; next?: string } | Promise<{ items: VerbHeader[]; next?: string }>;
-};
+// Kept as a name for the cases that read the optional members of ADR 0027 sections 6 and 7.
+type BoundVerbStore = VerbStore;
 
 // Runs against any VerbStore so a host's registry is held to the same contract. `pair` opts in to the optional
 // members putBound, anchors and anchored: TestApi has no skip, so a store that omits `pair` does not register those

@@ -2,7 +2,7 @@
 // its module graph is less brittle than a loader hook: it needs no register() timing and sees files
 // that are imported but not executed. shortcut: a computed dynamic import() is invisible to the scan.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
@@ -130,4 +130,42 @@ test("src/index.ts reaches the runner and no node: module", () => {
     3,
     "expected one allowlisted JCO_DEBUG read per jco glue; if one is gone, drop it from the allowlist",
   );
+});
+
+// The contract suite ships to authors on Node, Deno, Bun and workerd (ADR 0001, ADR 0023 section 2).
+const CONTRACT = join(PKG, "src", "contract");
+const sourceFiles = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory()
+      ? sourceFiles(join(dir, e.name))
+      : e.name.endsWith(".ts") && !e.name.endsWith(".d.ts")
+        ? [join(dir, e.name)]
+        : [],
+  );
+
+test("every file under src/contract imports no node: module and reads no Node global", () => {
+  // Red until the module exists: an empty directory must not pass vacuously.
+  assert.ok(existsSync(join(CONTRACT, "index.ts")), "src/contract/index.ts is missing");
+  const g = graph(join(CONTRACT, "index.ts"));
+  const files = new Set([...sourceFiles(CONTRACT), ...g.keys()]);
+  const builtins = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
+  const bad: string[] = [];
+  for (const f of files) {
+    const { specs, code } = scan(readFileSync(f, "utf8"));
+    for (const s of specs)
+      if (s.startsWith("node:") || builtins.has(s)) bad.push(`${relative(PKG, f)} imports ${s}`);
+    for (const r of globalReads(code)) bad.push(`${relative(PKG, f)} reads ${r}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+test("neither src/index.ts nor src/node/index.ts reaches src/contract", () => {
+  assert.ok(existsSync(join(CONTRACT, "index.ts")), "src/contract/index.ts is missing");
+  ensureGen();
+  for (const entry of [join(PKG, "src", "index.ts"), join(PKG, "src", "node", "index.ts")]) {
+    const reached = [...graph(entry).keys()]
+      .map((f) => relative(PKG, f))
+      .filter((f) => f.startsWith("src/contract/"));
+    assert.deepEqual(reached, [], `${relative(PKG, entry)} must not load the contract suite`);
+  }
 });

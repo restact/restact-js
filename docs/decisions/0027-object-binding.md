@@ -1,7 +1,8 @@
 # 0027. Object binding
 
-Status: Proposed, 2026-11-28, for #244 (settles #185). It encodes Nathan's rulings of 2026-11-24 on #244 and #185,
-Nathan's rulings of 2026-11-28 on each choice below, and two rulings of 2026-11-29 on removal (choices 6 and 11).
+Status: Accepted by Nathan, 2026-11-29, for #244 (settles #185); implemented in #313. Proposed 2026-11-28. It
+encodes Nathan's rulings of 2026-11-24 on #244 and #185, Nathan's rulings of 2026-11-28 on each choice below, and
+two rulings of 2026-11-29 on removal (choices 6 and 11).
 
 References: #185, #244, #304 (a prefix index for the memory store's guard), #305 (an audit helper for a store switched
 to `strict`), stackumi/restact#205, #206 and #207 (spec questions 1 to 3), stackumi/restactd#1834 (its binding gate).

@@ -73,7 +73,8 @@ test("getCoreModule returns a held module and throws on a missing or unknown nam
   const [known, other] = await jspiNames();
   assert.ok(known && other);
   const held = emptyModule();
-  const outcomes: Record<string, unknown> = {};
+  // No prototype, so the "__proto__" key is a plain property here and the assertion reads what was recorded.
+  const outcomes: Record<string, unknown> = Object.create(null);
   const g = fakeGlue((get) => {
     outcomes.held = get(known);
     for (const name of [

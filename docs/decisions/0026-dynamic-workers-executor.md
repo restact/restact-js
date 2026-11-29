@@ -136,6 +136,8 @@ underestimated, which is within 1 s unless its tick cost rises more than about s
 first poll the bound is 1 s / 256, about 4 ms per tick. A guest that raises its tick cost after a poll stretches the next
 interval up to K times its new tick cost, which only `cpuMs` bounds.
 
+**Reading an answer.** A poll answer the child cannot read as `{ stop: false, k }` with `k` an integer of at least 1, including a missing, null or malformed one, counts as `stop`, because the front is untrusted at this edge (section 12).
+
 **What stop does.** The child's hook calls the child `Call`'s `fail("timeout", ...)`, which throws `HostAbort` from the
 resumed import. QuickJS cannot catch a host exception, so it unwinds the runner's wasm frames; jco records the trap and
 refuses to resume guest code on a trapped instance. `root.invoke` rejects and the child returns its outcome. A failed

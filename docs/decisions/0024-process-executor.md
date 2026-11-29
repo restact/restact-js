@@ -1,8 +1,8 @@
 # 0024. Process executor
 
-Status: Proposed, 2026-11-24, for #247, under [ADR 0023](0023-executor-family.md). Written against main cda5e6a. Amended
-2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended). Questions 6 to 12 ruled by Nathan,
-2026-11-28 (rulings 16 to 24).
+Status: Accepted by Nathan, 2026-11-28, for #247, under [ADR 0023](0023-executor-family.md). Proposed 2026-11-24 against
+main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended), and questions 6 to 12
+ruled by Nathan, 2026-11-28 (rulings 16 to 24).
 
 ## Context
 

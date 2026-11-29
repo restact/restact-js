@@ -2,6 +2,8 @@
 
 Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17). Amended 2026-11-21,
 for #196: section 6's artifact size reason. Amended 2026-11-24, for #242: section 3's `extra` fields.
+Amended 2026-11-28, for #285 and #302: the Runtimes "Tested" bullet and Consequences' D1 limits bullet record a run
+against real D1.
 Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
 `<prefix>verbs_pattern`.
 
@@ -359,7 +361,9 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - Deno and Bun: the package loads, `postgresStore` takes any query function, and `bun:sqlite` fits `sqliteStore` by
   shape. Neither is tested.
 - Tested: `node:sqlite` and `pg` on Node, and D1 through miniflare's D1, which runs inside workerd. The store code
-  under test runs on Node, not inside a Worker, and no test runs against real D1.
+  under test runs on Node, not inside a Worker, and the automated tests do not run against real D1. One manual run on
+  2026-11-28 (#285) passed 184 of 184 in the three D1 test files against real D1 through a remote binding, and `d1Store`
+  in a deployed Worker answered every `verbs.candidates` call as expected, with at most 4 queries per request.
 
 ## Alternatives considered
 
@@ -406,7 +410,12 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - D1's limits, from Cloudflare's D1 limits page read on 2026-11-17: a row holds at most 2,000,000 bytes, a result at
   most 50 MB, a Worker invocation makes at most 50 queries on the Free plan and 1,000 on the Paid plan, and a database
   holds at most 500 MB on Free and 10 GB on Paid. Artifacts cost one query per MiB to write and to read, so they count
-  against the query limit.
+  against the query limit. A run on 2026-11-28 on the Free plan (#285, #302): real D1 accepted single BLOBs of 2,001,000
+  and 2,100,000 bytes and a store object of about 2.1 MB, and nothing larger was tried. Requests of 51 and 55 plain
+  queries and a 51-query artifact read succeeded. Inside a Worker, artifact reads of 1, 5 and 20 MiB were byte-exact on
+  3 of 3 reads; at 44 and 48 MiB 1 of 2 reads each, and at 60 MiB 3 of 3, ended with Cloudflare's "Worker exceeded
+  resource limits" page (503), with no partial bytes. The cause is not established, and artifact reads were not measured
+  on the Paid plan. The documented limits above stay the bound; what the store does about the row limit is #187.
 - On D1 the row limit bounds an object and a verb's code. At the default `maxObjectBytes` of 1 MiB both fit; a host
   that raises it toward 2 MB gets `503` for the larger ones. A wasm component is a verb's `code`, so #27's size
   options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR 0015.

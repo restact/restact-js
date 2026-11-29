@@ -1,0 +1,569 @@
+# 0024. Process executor
+
+Status: Proposed, 2026-11-24, for #247, under [ADR 0023](0023-executor-family.md). Written against main cda5e6a. Amended
+2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended). Questions 6 to 12 ruled by Nathan,
+2026-11-28 (rulings 16 to 24).
+
+## Context
+
+Ruled (ruling B, Nathan, 2026-11-24): an in-repo child process with memory and time limits, an empty environment, a
+launcher hook, one reference wrapper documented and tested, and a missing memory limit refused at startup. Section 4 has
+the containment and preset rulings, which amend it. ADR 0023 lists the rulings cited here by number under Rulings.
+
+ADR 0023 has what every executor shares; this record has what is true of a process alone, and continues its slice and
+question numbers. Proposals are gathered under Proposals.
+
+## Decision
+
+### 1. The pool
+
+`createProcessPool`, from `@restact/runner/process`, returns a promise, since it proves its limits first, and rejects
+off Linux. On macOS it refuses at startup, and the thread pool serves local testing (ruling 4). Options:
+`memoryLimitBytes` (512 MiB), `taskLimit` (32), `size` (2), `maxProcesses` (9), `maxQueue` (64), `maxQueuedBytes` (256
+MiB), `maxTicks`, `wasmMaxMemoryBytes`, `onLog` and `onEvent` as on `createPool`, `launcher`, `uidBase`,
+`trustedLauncher` (ruling 22; was `unverifiedLauncher`), `uncontained`. A wrong type, or an option without its preset,
+is a `TypeError`, and a number out of range a `RangeError`, as for `maxTicks`; the runner README has one table of the
+options, with the worst case and the wasm ceilings. A started pool has a read-only `containment` report, never in
+discovery, `/openapi.json` or a response: the preset and its version, whether the reach test ran, the limits, the wasm
+ceiling, the uid range (the last id the helper's), `uncontained`, and `notContained`, the threat model's residuals for
+that preset. The examples print it at boot (ruling 20).
+
+### 2. The child
+
+One child runs one job, with no reuse option (ruling 1). `size` warm spares that have never run a guest wait; at most
+`size` start at once. A child has cwd `/`, its own process group, and stderr, of which the host keeps the first 4 KiB
+and scans the rest for section 9's line. A limit shell, `/bin/sh` inside the launcher, runs `cd /` first, since after a
+`chroot` the working directory can lie outside the root. It makes the reach test (section 4), sets `ulimit -d`, `-t`
+300, `-c` 0, in a preset the task limit (section 5) and, if slice 8 passes it, `-f` 0 after the reach test's writes,
+raises `oom_score_adj` where it can, and execs Node through `/usr/bin/env -i`, so no variable of the host or a wrapper
+reaches it, under `--permission`, `--no-addons`, `--disallow-code-generation-from-strings`, `--max-old-space-size=128`
+and `--openssl-config=/dev/null`, which do not hold native code. Without the last, Node reads `/etc/ssl/openssl.cnf`,
+and where `/etc/ssl` stays writable a library one child planted ran in the next (measured). A core file would hold a
+caller's input; a piped `core_pattern` ignores a limit of 0, and its handler decides (source; systemd-coredump 257
+stores none). A shell without these limits (POSIX 2017 requires only `ulimit -f`) fails the start. The first message
+carries the pid, runner pin, `gen/integrity.js` digest and protocol version; one of the last three that differs from the
+host's fails the start, so the core never records one compiler's hash under another's pin (ADR 0015 section 6). The
+child reads and hash-checks `gen/` itself.
+
+A child holds any host descriptor that is not close-on-exec, inside bubblewrap too (measured). The limit shell lists
+those above 2, leaving out the close-on-exec ones, its own among them, and the child closes them before it reads its
+job. Node cannot list them itself: at start it sets the flag on the low ones.
+
+### 3. The channel
+
+The child's stdin and stdout carry frames, and a child's bytes are hostile. A frame is a length, a type, an id and typed
+fields, read without JSON or the V8 deserializer, with UTF-8 decoded fatally. A decoded value is built only from the WIT
+type table: a record gets the table's keys and a null prototype. Bytes are buffered as they arrive, one frame a child,
+so a declared length allocates and reserves nothing. Over 64 MiB it ends the call `memory-limit`, components included
+(ruling 3). Discovery advertises the cap as a component verb's `maxOutputBytes`, a member the draft has, from a driver
+property beside `maxMemoryBytes`. By estimate a 24 MiB heap cannot produce that much UTF-8. The child cuts a `compose`
+input over 12 MiB to one byte past it, which the core answers `413` as on the pool (ADR 0010). An import result over the
+cap is not sent and ends the call `host-error`.
+
+### 4. Reach
+
+The pool starts only if its children cannot read the host's `environ`, signal the host or write the package files
+(ruling 6), and only in a wrapper that it builds from a tested preset, with the test in every child still (ruling 9).
+bubblewrap is the first preset and a uid per child slot the second (rulings 9 and 12). Ruling 9 amends ruling 6, under
+which behaviour alone decided: four of five new ways tried in one review got past this test before they were closed. The
+rest is the design's.
+
+`launcher` is `"bubblewrap"` by default; `"uid"` is chosen by name, and neither preset stands in for the other.
+`uncontained: true`, for internal systems, trusted code and development, skips the reach test. Trusted code excludes a
+verb chosen or deployed, without a person's review, by an agent that can read untrusted content, or with any credential
+such an agent holds. `trustedLauncher: true` lets `launcher` be the operator's own `{ argv, ... }` (section 7), tested
+as a preset is (ruling 9), or under `uncontained` held to the privilege floor below (ruling 16). Both booleans are
+`false` by default; any other value but `undefined` is a `TypeError` (ADR 0019), which here rejects the promise.
+
+| `launcher`                    | `trustedLauncher` | `uncontained` | Wrapper           | Reach test                | `taskLimit` | `uidBase`   |
+| ----------------------------- | ----------------- | ------------- | ----------------- | ------------------------- | ----------- | ----------- |
+| absent                        | `false`           | `false`       | bubblewrap preset | yes                       | valid       | `TypeError` |
+| absent                        | `false`           | `true`        | none              | skipped                   | `TypeError` | `TypeError` |
+| `"bubblewrap"`                | `false`           | either        | bubblewrap preset | yes, unless `uncontained` | valid       | `TypeError` |
+| `"uid"`                       | `false`           | either        | uid preset        | yes, unless `uncontained` | valid       | required    |
+| an operator's `{ argv, ... }` | `true`            | `false`       | the operator's    | yes                       | `TypeError` | `TypeError` |
+| an operator's `{ argv, ... }` | `true`            | `true`        | the operator's    | the privilege floor       | `TypeError` | `TypeError` |
+| any other combination         |                   |               | `TypeError`       |                           |             |             |
+
+Any other combination includes an argv without `trustedLauncher`, `trustedLauncher` without one, and a `launcher` that
+is `null`, an array, or a missing or empty argv. "Valid" and "required" are as sections 5 and 7 have them. Under
+`uncontained` an operator's argv is not reach-tested, but a child may hold nothing the host lacks: its `CapPrm` within
+the host's, its `NoNewPrivs` not lower than the host's, uid 0 only if the host's is, and a root-host attempt failing
+wherever it fails for the host (ruling 16). Uid and capabilities are read as the host's user namespace sees them: uid 0
+when the child's `uid_map` maps it to uid 0 of the host's namespace, and capabilities held in a namespace below the
+host's counted only where that namespace maps uid 0 of the host's. So `sudo systemd-run` without `--uid` is refused
+there, and a user scope alone starts.
+
+A refusal names, in order, the cause with the values read, the fix that keeps containment where one is known, each
+opt-out that would clear the cause with its cost (none where none does), and a docs anchor; a raw shell or bubblewrap
+line comes last, escaped, never as the fix. Each has a stable `code`, the runner README's catalogue lists every refusal
+this record names with its fix, "unmeasured" until slice 8 runs it, and golden tests pin the code and values. There is
+no warning (ruling 6). The spike on more presets and a fuller test, after the release, is #275.
+
+The limit shell makes every attempt, in every child, just before it becomes Node: with the child's uid, capabilities,
+namespaces and mounts, and without Node's permission flags, which hide reach. With no wrapper the child's JavaScript got
+`ERR_ACCESS_DENIED` for the host's `environ` and for a package file, and the shell opened both (measured). JavaScript
+reports its own state alone: versions, descriptors, limits, environment. The attempts keep four rules:
+
+1. Controls have to succeed, among them signal 0 to itself and reading `mountinfo` and each package file, so a blocked
+   call or a wrong `/proc` or path fails the start.
+2. Privileges: `CapPrm` is zero and `NoNewPrivs` 1; opening `core_pattern` to append fails, and the child does not own
+   `/dev/null`, which the kernel uid that owns the machine's device nodes does (a root host, section 7).
+3. The host: in the host's pid namespace, signal 0 to its pid and opening its `environ` fail, and the same for the uid
+   preset's helper (section 8).
+4. The package and Node: no package file opens to append and nothing above them is writable, by any name the child can
+   reach.
+
+The attempts themselves are a test-owned spec beside the limit shell (slice 6a). Removing or weakening an attempt amends
+this record; adding one may land in the test-owned spec and is folded in at the next revision. One more: opening any
+regular file under `/run/secrets` or `/var/run/secrets`, to a depth of 4, has to fail, and a success refuses, naming the
+path and its fixes (ruling 18). bubblewrap, which binds no `/run`, meets it trivially; it catches an operator's argv or
+a uid-preset pod that exposes the commonest credentials, and is a tripwire, not a boundary, as the docs say.
+
+What the shell cannot tell apart it refuses: a capability that gives no reach, a layer the wrapper discards, an
+unrelated writable mount of the package's file system, a `chroot` into a plain directory, a sticky directory above the
+package, a symbolic link, the machine's root in a container with nodes of its own. An attempt that works, or a control
+that does not, ends the shell before Node runs, with a line on stderr: the pool rejects at startup, and later that start
+has failed. #247 has each way by which an escape got past an earlier form of the test, every one refused, and what
+started.
+
+Not shown: the network, loopback services included; sibling children; survivors; a cgroup file system the child can
+write; another process that the child can see and that has another root, by whose `/proc/<pid>/root` a child wrote the
+package (measured); the host's other files, processes, sockets and credentials, its `/proc` mounted elsewhere included;
+what else uid 0 of the initial user namespace owns (section 7); `/bin/sh`, `env`, `readlink`, the loader, shared
+libraries and what those read; another name of a tested path under another device number (an overlay's layers, FUSE, a
+network mount), or of one that the child does not own but whose mode lets it write; kernel bugs.
+
+### 5. Memory
+
+`RLIMIT_DATA`, always set, counts one process's private writable mappings. A refused growth leaves the child alive, but
+a refusal of V8's own memory ends it, as 896 MiB of `SharedArrayBuffer` under 512 MiB did (exit 134, measured). That
+bounds a verb in its engine. An escape's processes each have a limit of their own, and shared mappings, SysV shared
+memory and files in `/dev/shm` and `/tmp` are not counted: under 512 MiB, three forks held 400 MiB each, and a child 896
+MiB in `/dev/shm` (measured). In the uid preset what is left in those outlives the kill. Only a cgroup bounds the rest,
+as an option of a preset, which is not designed here (question 4), or in an operator's own argv. `-f` 0, if slice 8
+adopts it, stops files in `/tmp` and `/dev/shm` and memfds growing (`EFBIG`, since Node ignores `SIGXFSZ`), not SysV or
+anonymous shared memory (by reading).
+
+`taskLimit` is `RLIMIT_NPROC`, the threads and processes a uid may have in its user namespace: 32 a child by default, in
+both presets (ruling 13). Its name stays (ruling 22), and the docs say of it "processes and threads, not jobs". It is
+set nowhere else: with no wrapper, or in an operator's argv, the uid can be the host's, whose every thread Linux counts
+(under 64 Node failed there, beside 839 threads, measured). It is a whole number from 16 to 1024, else a `RangeError`,
+and without a preset a `TypeError` (section 4). Node 22.23.4 started in bubblewrap under 12, its 11 threads and pid 1,
+and not under 11 (measured; not the real runner, the uid preset or other CPU counts). The limit shell uses `ulimit -u`,
+or `-p` where there is no `-u` (dash, by its manual). The start fails if neither works, and the proof if Node cannot
+start under it, naming the value, what to raise and, without user namespaces, that another container on this kernel may
+use the same uids.
+
+It counts zombies until they are reaped, and a nested user namespace does not lift it. Up to Linux 5.13 it counts the
+uid in every namespace, so under a busy user bubblewrap's children do not start and startup refuses. Equal uids in
+containers without user namespaces share one count (source). It bounds neither CPU, since a fork renews that limit, nor
+memory beyond `taskLimit` times what `RLIMIT_DATA` counts, 16 GiB by default, and it does not stop the kill race
+(section 8), for which two processes suffice.
+
+`memoryLimitBytes` is from 384 to 2176 MiB: at 320 MiB 7 of 16 valid compiles failed and from 384 MiB none of 48, a 2
+MiB component unmeasured. `wasmVerbs.maxMemoryBytes` is (limit − 128 MiB) / 4, at most 512 MiB, since a runner holds
+just under four times a verb's memory: 64 MiB at the minimum, 96 MiB by default, and growth to both held with a 12 MiB
+input. A lower `wasmMaxMemoryBytes` (#280) lowers it; a higher one is a `RangeError` that names the `memoryLimitBytes`
+it needs. The 128 MiB is an estimate from before #279; slice 7 measures it. The clamp has to bind first: a verb that
+meets `RLIMIT_DATA` can end `trap`, where §limits asks for `507`.
+
+### 6. The proof
+
+A limit is shown by behaviour, never read from configuration. Canaries run the argv of real children, but for the
+control's limit argument, `unlimited`. They learn their mode over the channel, and grow in touched 16 MiB buffers off
+the JavaScript heap.
+
+1. The control, without `-d`, reaches 1.25 times the limit, so no refusal for another cause passes for ours.
+2. Two canaries at once each grow until refused, between 0.5 and 1 times the limit, and both answer while both hold it.
+   A death fails, so neither a heap abort nor one cgroup around all children passes.
+3. One is sent into a loop and ended as in section 8, and the other still answers. Then `maxProcesses` canaries are up,
+   `size` of them looping, and all are ended at once. Before an end the host finds the child itself in its own `/proc`:
+   one process whose command line begins with the child's own, Node first and the random id in it (a launcher's client
+   has its own before that), and whose `NSpid` ends in the pid the child reported. This puts the child in the host's pid
+   namespace or one below it, since the host's `/proc` is its own namespace's (below). Within 1 s, and without the
+   fallback, the spawned process has exited, `end`, if there is one, counts (section 8), and the process found is gone,
+   by its start time in the host's `/proc`, and in the bubblewrap preset the namespace's init is gone too.
+4. Each was given one descriptor too many and reports it closed, by `fstat`. Each reports an empty environment and, once
+   it has used Node's thread pool, so that all its threads are up, CPU and core limits of 300 s and 0 and the task
+   limit, from `/proc/self/limits`, which its permission flags name.
+5. In the uid preset the helper (section 8) first reports its uids and capability sets, and makes each end. A shell run
+   as a slot leaves a background process and exits, and the helper's kill has to leave no process of that uid, zombies
+   included, within 1 s. Where pid 1 does not reap, startup refuses (ruling 14), so a default container whose host is
+   pid 1 is refused without an init. The error names, by reading, tini as the entrypoint, `--init` or ECS's
+   `initProcessEnabled`, and `shareProcessNamespace: true` only with its cost, that the slots see every container's
+   processes. There the orphan stayed a zombie, and under podman's `--init` it was gone (measured). The refusal applies
+   in every preset (ruling 17): where bubblewrap's outer process dies before section 8's kill, a Node that is pid 1
+   never reaps the init, and the slot is lost for the host's life. The bubblewrap preset's check kills one canary's
+   outer and needs its init gone within 1 s.
+
+Any failure rejects. So do, before any canary, `MemAvailable` below 2.5 times the limit and an `NSpid` of the host, in
+its `/proc`, that is not its own pid alone. Such a `/proc` is a parent namespace's: there the host found a child beside
+it, which could signal it and, in one user namespace, read its `environ` (measured). Steps 1 and 2 failed in one 700 MiB
+cgroup.
+
+Startup also rejects where `maxProcesses` times (`taskLimit` + 1), the one being bubblewrap's outer process, does not
+fit in each `pids.max` of cgroup v2 from the host's up, less `pids.current`. Where a cgroup v2 that holds both the host
+and a child, by the `/proc/<pid>/cgroup` of each, has `memory.oom.group` 1, the kernel ends the host with the child
+(measured). There the threat model's worst case has to fit in `MemAvailable` and in each `memory.max`, less
+`memory.current` without `inactive_file`, the page cache the kernel drops first. A file that is there and cannot be read
+rejects. Not seen: cgroup v1, ancestors that a cgroup namespace hides, and any change after startup. A child can make
+one where the host's uid owns the cgroup and a nested user namespace lets it mount cgroup2: `memory.oom.group` is
+writable there under `nsdelegate` too, and `cgroup.kill` without it (source). `--disable-userns` is against that.
+
+Every static precondition (options, platform, the preset's binary, `CapEff`, the uid range, `pids.max`, the cgroup
+files, `MemAvailable`, and pid 1's reaping where it shows before a canary) is evaluated, and one rejection lists each
+failure; the behavioural steps stop at the first. These refusals print their arithmetic and the options that change it,
+pod-level fixes first, the `memory.oom.group` one the largest `maxProcesses` and `memoryLimitBytes` that fit; the docs
+give a sizing table from pod memory to `maxProcesses` to composition depth.
+
+### 7. The launcher
+
+The limit shell and the child's argv are appended to a preset's argv or the operator's, so limits are set inside.
+
+The package owns the bubblewrap preset's argv, and spawns it with an empty environment:
+
+```text
+/usr/bin/bwrap --unshare-user --disable-userns --unshare-all --unshare-cgroup --die-with-parent --new-session
+  --cap-drop ALL --info-fd <fd>
+  <system directories>
+  --ro-bind <Node> /opt/restact/node --ro-bind <package> /opt/restact/runner
+  --proc /proc --dev /dev --remount-ro / --chdir / --
+```
+
+- Node and the package are the host's own: the real paths of `process.execPath` and of the running `@restact/runner`,
+  which has no runtime dependency, so nothing else of `node_modules` is bound.
+- The system directories are `/usr/bin`, `/usr/lib` and `/usr/lib64`, each bound read-only or made the symbolic link it
+  is on the host, and the links `/bin`, `/lib` and `/lib64`. An absent one is left out. One of the last three that is
+  there but is no link into `/usr` is a refusal, and a Node that needs a library from elsewhere does not start.
+- `--unshare-all` only tries the user and cgroup namespaces (bubblewrap's manual), hence both by name.
+  `--disable-userns` is against the mount of section 6 and fails closed: a version before 0.8.0 (release notes) refuses
+  the option, and bubblewrap exits unless a nested user namespace is refused, or where the host's `/proc/sys` is
+  read-only (source). The path is fixed, so no `PATH` picks the binary.
+
+Support is found by starting it: no version is compared, since one, 0.13.1, has been run, on one host. `bwrap --version`
+goes into the error, and the README lists the versions CI ran. An absent file, an unknown option and no user namespace
+left, all measured, reject at startup with their own line, the first with how to install it. No user namespace because
+of AppArmor has its own line, chosen by `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` and the failure at the
+user-namespace step, never by bwrap's text. It tells Ubuntu 24.04 from 26.04, where by reading a shipped profile makes
+the sysctl moot, and names the per-binary `bwrap-userns-restrict` profile only if slice 8 shows the preset starts under
+it, never an unconfined profile or the machine-wide sysctl. Where by reading the preset cannot start, with a bubblewrap
+before 0.8.0 (Ubuntu 22.04, Debian 11, RHEL 9) or in default Docker, the line names the uid preset (with `--init`) or a
+newer distribution, never an `unconfined` security option.
+
+A host that is uid 0 of the initial user namespace, such as a system service without `User=`, is refused by section 4's
+two attempts. The kernel grants `core_pattern` by uid alone, and bubblewrap keeps that uid and leaves `/proc/sys`
+uncovered: the child could set a pipe that runs as root outside every namespace, whatever the core limit. Where a
+security module blocks that file, or the kernel lacks it, the child still owns the host's device nodes in its `/dev`,
+bound writable, and could `chmod` `/dev/null` and `/dev/urandom` closed to the machine; where it is lacking, the child
+could also write `kernel/modprobe`, whose program the kernel runs as root (source). Such a host takes a uid of its own,
+the uid preset (not measured there) or an opt-out.
+
+What was measured in the preset, without `--unshare-cgroup` and `--disable-userns`, which are not run, and in its
+reference form is in #247.
+
+In the uid preset a child runs as the uid of its slot, on the host's own paths, with an empty environment:
+
+```text
+/usr/bin/setpriv --reuid=<uid> --regid=<uid> --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all
+```
+
+It needs a host that is root in its user namespace with `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP`,
+util-linux's `setpriv`, and a range of unused ids. Startup refuses and names what is missing. The rest of this paragraph
+is proposed. `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's
+(section 8); without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`.
+Missing is a capability not in `CapEff`, `/usr/bin/setpriv`, an option it does not know, an id outside `uid_map` or
+`gid_map`, one that `/etc/passwd`, `/etc/group` or a range in `/etc/subuid` or `/etc/subgid` names, or one that a
+process has, a zombie included; the last is looked for before each start too, and its refusal names the pids and says
+that the container, not the host process, must restart. The helper starts before the scan, and startup also refuses
+where any process but this pool's own helper has the spare uid, so of two pools on one range at least one is refused.
+The docs say that ranges are identical or disjoint and own no files, which is not detected, and give a `uidBase` per
+platform, one range per container on a kernel without user namespaces (section 5). A slot's id is used again once its
+child's end is known (section 8).
+
+It starts where bubblewrap's reference form does not, a default rootless podman container (#247 has its error, and the
+flags under which it does). #247 has what was measured there with the host as the container's root, one run each, by a
+script's attempts and not section 4's.
+
+Its limits: a child has no namespace of its own. It keeps the container's network, the database, the cluster API and the
+cloud metadata address included (there was none in the runs); every file, directory and socket that others may read,
+write or connect to (not tested), such as the host's 0644 configuration and secret and token mounts, 0644 in Kubernetes
+and 0444 in swarm by default (by reading); every container process's command line; SysV and POSIX IPC, whose shared
+memory outlives the kill (source); the disk; and `/tmp` and `/dev/shm`, writable and shared with the host and siblings
+(measured). A nested user namespace is open to it where the runtime allows one, by reading under rootless podman and
+Kubernetes without `seccompDefault`, not Docker's default. A host that loads code from such a place, a compile cache in
+`/tmp` say, runs an escape's code as the container's root, so the docs say that it loads nothing from `/tmp`, and
+startup refuses where Node's compile cache (`module.getCompileCacheDir()`, `NODE_COMPILE_CACHE`) or `os.tmpdir()` is
+slot-writable: it or an ancestor owned by neither the host's uid nor root, or writable by group or others, sticky
+included (ruling 18). The refusal names `TMPDIR` and `NODE_COMPILE_CACHE`; a cache enabled after startup is not seen, as
+the docs say.
+
+The host is root in its user namespace with four capabilities, which a host compromise gains; in a container without a
+user namespace that root is kernel uid 0, in default Docker with 14 capabilities (by reading). The deployment docs name
+its best target, user-namespaced containers such as baseline pods with `hostUsers: false`, Kubernetes' Restricted level
+as unsupported by either preset (by reading), rootful Docker only once slice 8 has run it, and its operating conditions:
+secrets that no other uid can read (`defaultMode: 0400`, one `runAsUser`, no automounted token), none in the host's
+argv, and egress to the metadata address restricted. Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that
+is root in the initial user namespace, a non-root host (by its needs refused).
+
+An operator's `launcher` is copied once and frozen: `{ argv, end?, env?, node?, root? }`. `end` is a command that ends
+one child, and exits 0 only when nothing of that child is left or will start, also when it finds none. `{id}`, random
+per child, is replaced in both and is an argument of each child; the argv is otherwise the proven one. `env` is the
+wrapper's own and holds no secret: in bubblewrap the child reads it in `/proc/1/environ` (measured). `node` and `root`
+name Node and the package inside it, by default the host's real paths, absolute, normalised (no empty segment, `.` or
+`..`, no final `/`) and without white space or a backslash, since `mountinfo` is matched as text.
+
+It passes descriptors 0 to 2 byte for byte, provides `/bin/sh`, `/usr/bin/env`, `readlink`, a `/proc` of its own, Node
+and the host's version of the package, read-only, and has everything inside gone within 1 s of a group `SIGKILL`, or of
+`end`. With `end`, the spawned process exits only once the command inside has ended, unless it is killed itself. The
+deployment docs hold a container recipe (#247 has its flags and `end`), and say that it needs `trustedLauncher`.
+
+### 8. The end
+
+A child never exits by itself. After every outcome, as at a limit, the host ends it and closes the channel. Without
+`end`, as with no wrapper, it sends `SIGKILL` to the group, and the executor's end is the spawned process's exit. With
+`end`, which an operator's launcher can have and whose place the init's kill takes in the bubblewrap preset and the
+helper's in the uid preset, that runs alone first, and a `SIGKILL` to the child's group is only a fallback after 1 s
+without an exit (ruling 7). `end` has a process group of its own. The executor's end is then the exit and an `end` that
+has exited 0, both (for the init's and the helper's kill, the `/proc` checks below): an exit alone says nothing about
+what a client started, and a daemon's restart ends clients and fails `end` together. After the group `SIGKILL` only an
+`end` started after the exit counts, not a first one that exits 0 late.
+
+The bubblewrap preset passes `--info-fd` and reads `child-pid`, the namespace's init, cross-checked as the outer
+process's child (`PPid`, `NSpid` ending in 1), never by command line; the host records its start time from its own
+`/proc` before the job is sent. At the end the host re-checks the start time and sends that init `SIGKILL` first, while
+the outer process is alive and unreaped; the group `SIGKILL` is the fallback after 1 s. By reading of the kernel source,
+not run, that ends every process in the namespace, traced or not, and the outer reaps the init. The slot is free once
+the outer process has exited and the init is gone from the host's `/proc`; if the outer exits before the kill, none is
+sent blind, the slot waits on the init's pid by start time, and after 1 s the child is lost, as below. A bubblewrap
+without `--info-fd` refuses it at startup. Residual: a pid reused between the re-check and the kill.
+
+The uid preset ends a child by a helper under the range's spare uid (ruling 15; its details are proposed): one Node
+process a pool, started before any canary and the range scan of section 7 and kept until every end is known, by section
+7's argv with `,+setuid` after each `-all` and `--ambient-caps=-all,+setuid`.
+
+The host writes a slot's number to its stdin. The helper checks it and adds `uidBase` itself, so no message names uid 0;
+then, one slot at a time, it sets its effective uid to the slot's, calls `kill(-1, SIGKILL)`, sets it back and answers.
+The answer does not count: the host's `/proc` has to show no process of that uid, zombies included. Until it does the
+kill is made again, as an `end` that fails is, and the slot waits. The helper already runs, under the spare's real uid,
+so neither limit on processes stops a kill.
+
+By the source, a change between two effective uids that are not 0 leaves every capability set as it was; the kill
+reaches the slot's uid and the spare's alone, as the helper has no `CAP_KILL`; no fork outruns one call; and a survivor,
+with neither its real nor its saved uid and no capability, cannot signal it, trace it or change its scheduling. #247 has
+the helper's measured runs.
+
+The helper can become uid 0, so it is trusted as the host is. Its environment is empty, it has its three standard
+streams, whose other ends the host alone has, and it runs no verb. If it does not start, startup refuses. If it dies,
+which an escape can cause by using up memory and not by a signal, the host starts another as after a failed start (ADR
+0023 section 5). Until then no child starts, the fallback is sent at once, and a child whose end is not shown is lost
+with its slot. At end of file, as when the host dies, it ends every slot once and exits.
+
+One `end` of a child runs at a time. A child that exits unasked gets one at once; one that fails, or that still runs at
+10 s and is sent `SIGKILL` as a group, is run again, at once and then after 1 s doubling to 30 s, until one counts.
+Reruns go on after `close()`, and neither they nor a running `end` keep the host process alive. End of file does not
+count, since a survivor can hold the channel open, and no group is signalled after the exit, since the number may be
+another process's, so a leader that exits first can leave group members behind.
+
+A child whose end is unknown 1 s after its group `SIGKILL`, or after an exit that does not show it, is lost: an
+`onEvent` event names the pid that holds its slot, and the slot waits for the end. The check runs after a poll turn, so
+a host that stalled first reads the exits it has. While every slot is lost, calls are `unavailable`. `close()` ends new
+and queued calls `unavailable`, lets running ones reach their limits, and resolves when every child has ended or is
+lost. If the host dies, a waiting child reads end of file and exits, and `RLIMIT_CPU` ends a looping one. It also caps a
+direct caller's longer `deadlineMs` (`host-error`).
+
+### 9. Loss
+
+| Event                                                       | Code                                                       | Core's answer           |
+| ----------------------------------------------------------- | ---------------------------------------------------------- | ----------------------- |
+| An `invoke` child dies with an out-of-memory line on stderr | `memory-limit`                                             | 507                     |
+| That line in a compile                                      | `invalid-component` on a deploy, `internal` on a recompile | 400, 500, as H14 has it |
+| That line in a `validate`, or any other death               | as a lost executor (ADR 0023 section 5)                    | as there                |
+
+Memory is read from V8's line, one that starts `FATAL ERROR:` or `# Fatal` and says `out of memory`, wherever it falls
+in stderr, never from the exit status, which a wrapper changes. A `SIGKILL` the driver did not send is memory pressure,
+a cgroup or an operator: `host-error` for one call where `oom_score_adj` was raised and `memory.oom.group` is 0. Only an
+escaped verb can write the line, and it gains a wrong code for its own call.
+
+### 10. Approaches
+
+| Point         | Chosen, and its cost                                                                                                                                | Lost                                                                                                                                                                                                                                                                |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Channel       | stdin and stdout, a blocking read; stray output kills a call                                                                                        | descriptor 3: containers and sudo drop it. Node IPC: no synchronous read, and the V8 deserializer. Threads in the child: still need this channel                                                                                                                    |
+| Reuse         | one job per child; about 200 ms of CPU a frame                                                                                                      | shared children: an escape stays for later callers. Per tenant: idle tenants hold memory                                                                                                                                                                            |
+| Memory        | `RLIMIT_DATA` a process and `taskLimit` processes; more is not bounded                                                                              | cgroup: often not delegated in containers. `RLIMIT_AS`: stops Node before it bounds. Polling RSS: no limit. `--v8-pool-size=1`: slower compiles                                                                                                                     |
+| Reach test    | the limit shell, in every child; about 5 ms, and an unrelated writable mount is refused                                                             | JavaScript: its flags fail the attempts. A second Node: another start. Canaries alone: a wrapper can change later. `chmod` or error text: changes what is tested, or varies by libc                                                                                 |
+| Identity      | the host's pid namespace, the child's command line and `NSpid`; a host that cannot see its children is refused                                      | start times: a time namespace shifts them. The id alone: the launcher's client has it too                                                                                                                                                                           |
+| Launcher      | presets, whose argv the package owns, and the operator's own behind an opt-out; distributions' faults are the package's                             | the test alone: nothing shows its list complete. The attempts alone: an escape writes what later children run. A function per spawn: unproven answers. A group kill only: no containers. A supervisor in the wrapper: an escape kills it                            |
+| Preset        | by name, `"bubblewrap"` unless named                                                                                                                | falling back from bubblewrap to the uid: a host loses containment with no change of its own                                                                                                                                                                         |
+| Uid end       | `kill(-1)` by a helper under a spare uid; one more trusted Node process, and startup refuses without it                                             | a reaper as the slot's uid: a survivor ended it (measured). `seteuid` in the host: real uid 0 matches every root process. The host's `SIGKILL` per pid: forks outrun it. The group kill alone: a grandchild survived (measured)                                     |
+| Kernel filter | none at release: seccomp for both presets and Landlock for the uid preset's files are deferred to a follow-up issue beside #275, not a release gate | a filter now: one denying forks, `ptrace`, sockets and `unshare` closes the kill race, process exhaustion, the scope-0 survivor and the uid preset's network, but the limit shell must not fork, and a syscall table per architecture is new security-critical code |
+
+The Lost column in full is in #247. A preset is an internal unit: its argv, its needs check, its end and its proof
+steps; the driver core has one path, and #275 adds a preset without touching it. The follow-up issue on kernel filters
+records how each preset would take one and which versions carry it.
+
+## Threat model
+
+- With `uncontained: true`, an engine escape owns a process of the host's uid, and no more with an operator's argv
+  (section 4). Measured: it read the host's `environ`, could signal the host and siblings and write the package files,
+  and left a survivor. At Yama scope 0 it opens their memory too, with credentials and other callers' inputs. It has
+  that user's files and network. That exceeds the caller's authority, and one job per child does not keep it from other
+  callers. The README says what the option gives up.
+- In the bubblewrap preset an escape reaches what sections 4 and 7 leave it, of the host's files the system directories,
+  Node and the package, read-only; a workspace checkout's `.env` in the package is readable. It keeps its own call,
+  `/dev` and `/dev/shm` of its own, any value and any code ADR 0023 section 3 lets it mint for that call. It can exhaust
+  the host's memory and load the machine with `taskLimit` processes (section 5). With the init killed first (section 8),
+  by reading no survivor is left at Yama scope 0, which is revised once slice 8 has measured it. A kernel bug is open to
+  it, with no seccomp filter (section 10). A root host is refused (section 7).
+- In the uid preset it could not signal the host, its helper or another uid's child, read their `environ` or memory, or
+  write the package (sections 7 and 8). It exceeds the caller's authority by section 7's limits, where what it leaves
+  stays, and by the container's root if the host loads code from `/tmp`. Its processes end with its call. While no
+  helper runs they keep the network, CPU and slot past the deadline: nine such frames, which one tree can have, leave
+  every call `unavailable`, and a restarted host refuses the range until the container restarts. No uid is reused, so
+  calls stay apart. A slot reaches the helper, the host's equal, by a kernel bug alone. The docs point mutually hostile
+  tenants to bubblewrap first (ruling 12).
+- With `trustedLauncher: true` the operator answers for what section 4 does not show. Where the argv leaves one open, an
+  escape exceeds the caller's authority.
+- For verbs that stay in the engine, worst-case memory is `maxProcesses` times the limit and a 64 MiB frame, 5.1 GiB by
+  default, plus `maxQueuedBytes`, against 18.6 GiB on the thread pool at its default `wasmMaxMemoryBytes`.
+
+## Evidence
+
+Throwaway probes on one Linux x64 machine, 2026-11-24, as uid 1000 at Yama scope 1: Node 22.23.4, bash as `/bin/sh`,
+bubblewrap 0.13.1 (not set-uid), rootless podman 6.1.4, systemd 262, and a stand-in package. The uid preset and its
+helper ran as a Debian container's root there, the helper on 2026-11-25. "Source" is bubblewrap 0.13.1 and Linux 6.12,
+or the version named, read and not run. Not shown: other distributions, bubblewrap versions and `/usr` layouts, a
+distribution's Node in the preset, AppArmor's limit on user namespaces, dash and busybox as the limit shell, Docker,
+Kubernetes, sudo, `memory.oom.group` with children in their own cgroup, and whether the preset starts unmodified on the
+CI runner's image or stock Ubuntu.
+
+## What slice 8 checks
+
+| Assumption                                                                                                                                                                              | If it fails                                                                              |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| The whole bubblewrap argv, `--disable-userns` and `--unshare-cgroup` included, starts on `ubuntu-24.04` with `bwrap-userns-restrict` loaded and on stock `ubuntu-26.04`                 | drop the option, say that section 6's cgroup risk returns, and go back to Nathan         |
+| On stock `ubuntu-24.04` the preset refuses with the AppArmor line                                                                                                                       | the line is keyed on the failure seen there                                              |
+| `--info-fd` works on bubblewrap 0.8.0 without reaching the command; one child tracing the init at Yama scope 0, no fork loop, leaves nothing of the namespace 1 s after the init's kill | the threat model keeps the survivor; a bubblewrap without `--info-fd` refuses at startup |
+| The bubblewrap preset's pid-1 check (section 6) works under a reaping pid 1                                                                                                             | ruling 17 goes back to Nathan                                                            |
+| A root host is refused by section 4's privilege attempts                                                                                                                                | refuse uid 0 of the initial user namespace by `uid_map` at startup                       |
+| The real runner starts at a `taskLimit` of 16 and 32, and forks with zombies stop at it                                                                                                 | raise the floor                                                                          |
+| dash's `ulimit -p` works                                                                                                                                                                | refuse dash                                                                              |
+| `-f` 0, set after the reach test's writes, leaves Node and the compile working, and writes fail with `EFBIG`                                                                            | leave it out                                                                             |
+| The helper holds against fork chains, killers at the task and pid limits, several slots at once, its death and start at the pid limit, and a host that dies                             | the uid preset is not exported; back to Nathan                                           |
+| The uid preset runs in rootful Docker as in rootless podman                                                                                                                             | the docs do not name Docker                                                              |
+| `unshare -U true` as a slot uid fails (the exit alone recorded)                                                                                                                         | section 7's limits name a nested user namespace                                          |
+
+Each probe is bounded, writes nothing, and runs only on an ephemeral VM, inside process and memory limits that it
+verifies first. Five are approved in principle (ruling 24), on a throwaway VM only and never on the development machine:
+the init kill with pid 1 traced at Yama scope 0 (one child, no fork loop), the bubblewrap argv once on Ubuntu 26.04, one
+orphan under bubblewrap reaped within 1 s, `unshare -U true` as a slot uid, and `ulimit -f 0` under Node and the runner.
+Their exact commands are shown to Nathan when slice 8 is written, and any other probe still needs his approval. Nothing
+is exported before slice 8 has run the whole argv.
+
+## Slices
+
+Nothing is exported before slice 9; slices 6 and 7 stay internal. Slices 5 to 9 together are larger than ADR 0022's
+implementation.
+
+5. The frame codec, the argument table and the re-checks of ADR 0023 section 3: pure, with fuzz tests, keys a child
+   names among them.
+6. With canaries only, each part from its own failing tests: 6a the limit shell (pure parse functions tested against
+   `/proc` text recorded where CI runs, live attempts tested by built launchers, `shellcheck` in POSIX mode pinned in
+   `mise.toml`), the reach test and its spec, `taskLimit`, `uncontained`, the proof and their refusals, with no preset;
+   6b the bubblewrap preset; 6c the uid preset and the helper; 6d an operator's launcher, `end` and `trustedLauncher`.
+7. The process driver over slices 2, 5 and 6: one job, versions, end, loss, attribution, the suite; measure the 128 MiB,
+   a 2 MiB compile, and time to ready and CPU for each kind of job (JS run, wasm run, compile), the `gen/` hash check
+   included, and choose between spares per kind and lazy module compiles.
+8. The presets' own tests and the deployment docs (`docs/process-executor.md`, linked from the runner README,
+   `SECURITY.md` and the catalogue): the container and uid recipes, a testing section, and where each preset starts,
+   each cell "by reading" until CI measures it. Its gating set fails, not skips, without bubblewrap: each preset's
+   start, the reach refusals that need no root, the proof and the contract suite, on `ubuntu-24.04` and `ubuntu-26.04`,
+   never `ubuntu-latest`, with the distribution's bubblewrap, and the uid preset as root in a rootless container with an
+   init, each image's host change named for the docs. Its destructive set, the table's rows that need it and a few
+   minutes' soak at `size` + 1 with composition (no descriptor, zombie or slot leak), is opt-in: `slow.yml` or its own
+   workflow, an ephemeral GitHub-hosted VM, `sudo systemd-run --scope -p TasksMax=… -p MemoryMax=…`, a refusal to run
+   without its own `pids.max` and `memory.max`, and skipped by `pnpm test` unless `RESTACT_DESTRUCTIVE=1`.
+9. The `./process` export: core error text, Hono and Express black-box runs, a second tenant, READMEs with the tables of
+   drivers and options, CHANGELOG. ADR 0008's conformance job gains a leg on the bubblewrap preset at default options,
+   sharing the expected-red list; an outcome that differs from the pool leg fails the job, and its `size`, image and
+   host change are stated. For `OPT/COMP-05`, at risk from start cost, it runs at `size` 8 or more or sizes the deadline
+   from a measured start, and the README's sizing says which. The tarball smoke calls `createProcessPool()` with no
+   opt-out from the installed package and passes only if the pool proves containment or rejects with the preset's error,
+   and, on an image that slice 8 records as starting the preset, only if it proves containment; `uncontained: true`
+   stays an added case in test code, and no shipped example sets it.
+
+Process-executor test files run one proof at a time at a `memoryLimitBytes` of 384 MiB, and the depth-8 composition
+check at `size` 8 or more or a deadline scaled from a measured start.
+
+## Test matrix
+
+Beyond the process column of ADR 0023's:
+
+- bubblewrap: each address, id and path #247 lists, two children at once, a survivor, a host layout it refuses, its
+  three startup failures and the AppArmor line; the init killed first, and an outer that exits before the kill.
+- Reach: each case #247 lists, package files unchanged; each row of section 4's table, and both options' values; under
+  `uncontained` an argv that holds more than the host, refused, and a user scope alone, started; a readable file under a
+  secret mount (ruling 18); a planted `openssl.cnf`, a host whose `/proc` is a parent namespace's with an engine in that
+  one.
+- uid: each need missing, named in the refusal, an id in a file or a process too, the pids named; two pools on one range
+  that start at once, at least one refused and no uid ever shared; a compile cache or `os.tmpdir()` that a slot can
+  write, built with `chmod` as a non-root user; section 7's runs, siblings of one uid and of two; `/tmp`, `/dev/shm`,
+  IPC; a survivor looping in `kill(-1)`; a helper that does not start, and one that dies; a pid 1 that does not reap.
+- `taskLimit`: its range (`RangeError`), none without a preset (`TypeError`), a shell without either letter, a
+  `pids.max` too small.
+- End: an `end` that fails and then works, one that hangs, one that exits 0 after the fallback, an engine the host
+  cannot see, a stalled host.
+- An empty environment, descriptors, a version mismatch, each startup refusal's code, cause and fix, the static ones in
+  one rejection, V8's line past 4 KiB of stderr, survivors, host death.
+
+## Consequences
+
+- It runs about five frames a second per core; slice 7 states the figure for each kind of job. By estimate a depth-8
+  tree that finds two spares spends 1.2 s on starts, 60% of the 2 s default wall limit (`invoke.ts:66`). A container's
+  `end` adds a start per frame. A host sizes `maxProcesses` at about 8 per concurrent tree.
+- A component's output and import arguments gain a 64 MiB cap off the pool, and one whose compile needs more than the
+  limit deploys on the pool and is 400 here. A component's `maxMemoryBytes` in discovery is clamped to
+  `wasmVerbs.maxMemoryBytes` (ADR 0015 section 5), 96 MiB by default against up to 512 MiB on the pool, and a record
+  deployed through another executor runs clamped here (ADR 0015 section 2); `memoryLimitBytes` raises it. The docs tell
+  verb authors these differences, and that a composed call spends about 120 to 215 ms of the tree's wall starting its
+  child, with the `createPool` settings that reproduce its guest caps.
+- By reading, not run: the default preset refuses on stock Ubuntu 22.04 and 24.04, Debian 11, RHEL 9 and default Docker,
+  where the uid preset with `--init` is the path, and neither starts at Kubernetes' Restricted level. Where neither
+  starts, the only path is `uncontained`. #275 ranks Kubernetes first.
+- Until #248's tenant limits bound executor slots (ADR 0023 section 8), one caller can hold the process pool:
+  availability, not confidentiality.
+
+## Open questions
+
+Questions 6 to 12, the expert board's (2026-11-28), are ruled: rulings 16 to 22, listed in ADR 0023.
+
+### Question 2: a host in a container
+
+Keep the refusal under `memory.oom.group` 1, or only document it? Without it deployers within their limits can end the
+host. The kubelet sets it on cgroup v2 from 1.28 unless `singleProcessOOMKill`, a node setting from 1.32 by reading, is
+on (documented, not run), and the default pool then needs 5.3 GiB, so a small pod would lower `maxProcesses`.
+Recommended: keep it.
+
+### Question 4: memory after an escape
+
+Is memory after an escape bounded at release, beyond `taskLimit`? Recommended, if so: a systemd user scope as an option
+of the bubblewrap preset, off by default. It needs a user manager that delegates memory and `XDG_RUNTIME_DIR`, and costs
+a manager call per child (a start of 7.2 ms against 2.9) and a user session in CI. Rootless podman, the other candidate,
+needs an image and an `end`, and starts in 200 to 236 ms. #275 has the rest.
+
+Revisit when Node can set resource limits or a parent-death signal, or a host needs reuse enough to accept section 10's
+cost.
+
+## Proposals
+
+Proposed here and not ruled. Questions 2 and 4 carry this record's own recommendations.
+
+| Proposal                                                     | Where            |
+| ------------------------------------------------------------ | ---------------- |
+| `uidBase`, `containment`: names; `taskLimit` from 16 to 1024 | sections 1, 4, 5 |
+| `"uid"` by name, no fallback between presets                 | section 4        |
+| refusal `code`s and catalogue                                | section 4        |
+| `-f` 0 in the limit shell, if slice 8 passes it              | sections 2, 5    |
+| the uid range and the helper's details (ruling 15)           | sections 7, 8    |
+| `docs/process-executor.md`, `RESTACT_DESTRUCTIVE`: names     | slice 8          |

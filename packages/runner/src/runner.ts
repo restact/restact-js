@@ -48,6 +48,14 @@ export type Imports = {
   response?: Plugin<"response">;
 };
 
+// Imports for an adapter that lets an import suspend: each function may return a promise of what it would return.
+type MaySuspend<T> = {
+  [K in keyof T]?: NonNullable<T[K]> extends (...a: infer A) => infer R
+    ? (...a: A) => R | Promise<R>
+    : T[K];
+};
+export type AsyncImports = { [K in keyof Required<Imports>]?: MaySuspend<NonNullable<Imports[K]>> };
+
 // `onLog` replaces the runner-level sink for this call only.
 // `http` runs the verb in HTTP mode (frame 0x03), where it may read the request and shape the response.
 export type CallOptions = {
@@ -188,8 +196,9 @@ class Call {
   handed = new Set<string>(); // each (code, message) pair handed to the guest this call
   private imports: Record<string, Record<string, unknown> | undefined>;
   private deadlineAt: number;
-  // #240: in process the run is synchronous and its imports return at once, so a timer abort cannot land mid-run;
-  // `deadlineMs` ends a running call. This catches an abort raised during the run itself (an import that aborts).
+  // #240: in process the run is synchronous, so a timer abort cannot land mid-run and `deadlineMs` ends a running
+  // call; this catches an abort raised during the run itself (an import that aborts). On the async path an abort
+  // can land while an import is pending; dispatchAsync checks it when the import settles.
   signal?: AbortSignal;
   private attested: ReadonlySet<string>; // codes the runner build mints itself; a verb's forgery of one is not
   constructor(
@@ -290,6 +299,9 @@ class Call {
       result = await f.apply(target, a);
     } catch (e) {
       if (this.failure) throw new HostAbort(this.failure.message);
+      // An abort or deadline that landed while the import was pending ends the call as a timeout, not as the
+      // import's own refusal or failure.
+      this.check();
       return this.rejected(e, iface, fn);
     }
     if (this.failure) throw new HostAbort(this.failure.message);
@@ -386,7 +398,7 @@ export function checkMaxTicks(v: unknown): void {
 type InstanceLike<R> = { invoke(bytes: Uint8Array<ArrayBuffer>): R; end(): void };
 
 // Runs one framed call on an instance; shared by the async path (the spare) and invokeSync (a fresh one).
-export const runOn = (
+const runOn = (
   { inst, slot }: Spare,
   bytes: Uint8Array<ArrayBuffer>,
   imports: Imports | undefined,
@@ -415,16 +427,18 @@ export const runOn = (
 };
 
 // The async twin of runOn, for an instance whose imports may suspend (the JSPI glue awaits invoke). It attaches
-// the same Call, whose dispatchAsync the import stubs await; the sync path above is unchanged.
+// a Call whose dispatchAsync the import stubs await.
 export const runOnAsync = async (
   { inst, slot }: { inst: InstanceLike<Uint8Array | Promise<Uint8Array>>; slot: Slot },
   bytes: Uint8Array<ArrayBuffer>,
-  imports: Imports | undefined,
+  imports: AsyncImports | undefined,
   deadlineAt: number,
   sink: ((e: LogEntry) => void) | undefined,
   attested?: ReadonlySet<string>,
   signal?: AbortSignal,
 ): Promise<Outcome<Uint8Array>> => {
+  // Another call on this slot would send this guest's later imports through that call's authority.
+  if (slot.call) return failed("host-error", "the instance already has a call attached");
   const call = new Call(imports ?? {}, deadlineAt, attested);
   call.sink = sink;
   call.signal = signal;
@@ -440,7 +454,7 @@ export const runOnAsync = async (
     }
     return endRun(call, inst, result);
   } finally {
-    slot.call = undefined;
+    if (slot.call === call) slot.call = undefined;
   }
 };
 

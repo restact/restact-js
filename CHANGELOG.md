@@ -8,8 +8,7 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Added
 
-- `@restact/runner` has an internal async run entry, `runOnAsync`, and `Call.dispatchAsync`, for an instance whose imports may suspend (ADR 0026, #314). Same checks, mapping, wrapping and `minted` rules as the sync path; not exported from the package entries. The in-process sync path is unchanged except for the next item.
-- A log line that arrives after a call has failed is now dropped on the in-process and pool paths too; before, only a failed sink was recorded. Behaviour changes only after a failure.
+- `@restact/runner` has an internal async run entry, `runOnAsync`, and `Call.dispatchAsync`, for an instance whose imports may suspend (ADR 0026, #314). Same checks, mapping, wrapping and `minted` rules as the sync path; not exported from the package entries. It fails closed with `host-error` if its slot already has a call attached.
 - `@restact/runner` runs REST:ACT JavaScript and WebAssembly verbs through jco.
 - `@restact/core` is the core profile as a function from a Fetch `Request` to a `Response`, with the MCP facet.
 - `@restact/hono` and `@restact/express` mount a core in a Hono or Express app.
@@ -22,6 +21,7 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Changed
 
+- `@restact/runner` drops a log line that arrives after the call has failed, through `wire()`, which the in-process JavaScript path, the pool and wasm verbs all use. Before, a line after a failure still reached the sink. A real verb cannot reach this today, because an import that fails with `host-error` traps the guest before it can log, so the change is defensive.
 - `@restact/core` decides discovery, verb metadata and the imports a run is given from one `effectiveGrants()` per invocation, and per verb in discovery and metadata ([#245](https://github.com/stackumi/restact-js/issues/245), [ADR 0025](docs/decisions/0025-effective-grants.md)). Discovery lists `composition` only where a verb can compose and the five `object-*` tokens by tier, so `object-data-read` is new and `object-data-access`, `object-cas` and `object-remove` need the full tier.
 - A verb's object import follows the host's tier. A read-only store, a writable store without `children`, and in process a `sync` store beside an async VerbStore give a verb the read tier: `path`, `get` and `getAt` work and every write is `forbidden` (`403`). Writes therefore stop on a writable store without `children`, and in process beside an async VerbStore, where they worked before. In process over an async ObjectStore a verb has no object function. Which tokens a read-only data plane advertises is [#290](https://github.com/stackumi/restact-js/issues/290).
 - A script's compose call in process is the runner's `501`. A component in process gets the compose stub instead: `403` where compose is withheld or the target is not a declared edge, and `501` for a declared one, unless the ceiling denies compose, where its binding is `none` and the stand-in answers `501`.

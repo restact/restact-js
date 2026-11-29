@@ -5,6 +5,7 @@
 // Scenarios that have a real-runner twin are pinned against the in-process wasm runner with the same table.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { AsyncImports } from "../src/runner.ts";
 import type { Imports, Outcome, RunnerError } from "./contract.ts";
 import { bytes, fail, forge, makeRunner, ok, refuse, verb, warm } from "./invoke-helpers.ts";
 
@@ -20,7 +21,7 @@ type FakeInst = { invoke(b: Uint8Array): Uint8Array | Promise<Uint8Array>; end()
 type RunOnAsync = (
   spare: { inst: FakeInst; slot: Slot },
   bytes: Uint8Array,
-  imports: Record<string, Record<string, unknown>> | undefined,
+  imports: AsyncImports | undefined,
   deadlineAt: number,
   sink: ((e: unknown) => void) | undefined,
   attested?: ReadonlySet<string>,
@@ -49,7 +50,7 @@ const assertAbort = (e: unknown) => {
 // Runs `body` as the guest: it gets the attached call, as the async import stubs do through the slot.
 async function drive(
   body: (call: AsyncCall) => Promise<Uint8Array> | Uint8Array,
-  imports: Imports,
+  imports: AsyncImports,
   o: { ms?: number; sink?: (e: unknown) => void; signal?: AbortSignal } = {},
 ) {
   const runOnAsync = await loadSeam();
@@ -65,7 +66,7 @@ async function drive(
   const out = await runOnAsync(
     { inst, slot },
     bytes(""),
-    imports as never,
+    imports,
     performance.now() + (o.ms ?? D),
     o.sink,
     undefined,
@@ -83,7 +84,7 @@ const publish = (c: AsyncCall) => c.dispatchAsync("event", "publish", ["t", "n",
 type Row = {
   name: string;
   imports: () => Imports;
-  asyncImports: () => Imports;
+  asyncImports: () => AsyncImports;
   guest: (c: AsyncCall) => Promise<Uint8Array>;
   source: string;
   want: (o: Outcome<Uint8Array>) => void;
@@ -210,7 +211,7 @@ test("a Uint8Array from an awaited compose.invoke is copied and wrapped as ok", 
       got = await c.dispatchAsync("compose", "invoke", ["child", bytes("{}")]);
       return OK;
     },
-    { compose: { invoke: (async () => theirs) as never } },
+    { compose: { invoke: async () => theirs } },
   );
   ok(out);
   const r = got as { tag: string; val: Uint8Array };
@@ -238,7 +239,11 @@ test("an embedder value shaped like a result is data, not a forged err", async (
         got = await c.dispatchAsync("event", "publish", ["t", "n", "d"]);
         return OK;
       },
-      { event: { publish: async () => ({ tag: "err", val: { code: "x", message: "y" } }) } },
+      {
+        event: {
+          publish: (async () => ({ tag: "err", val: { code: "x", message: "y" } })) as never,
+        },
+      },
     ),
   );
   assert.deepEqual(got, {
@@ -279,7 +284,7 @@ test("after a rejected import no later import of the call runs", async () => {
         },
       },
       object: { get: async () => void ran++ },
-    } as never,
+    },
   );
   assert.equal(ran, 1, "only the first import reached the embedder");
   assert.equal(fail(out).code, "host-error", "the recorded failure wins over a returned ok");
@@ -349,7 +354,7 @@ test("a refusal is not a failure: imports after it still run", async () => {
           },
         },
         object: { get: async () => void ran++ },
-      } as never,
+      },
     ),
   );
   assert.equal(ran, 1);
@@ -473,7 +478,7 @@ test("a failure recorded while an import is pending turns its resolved result in
       );
       return OK;
     },
-    { event: { publish: async () => tick() } },
+    { event: { publish: async () => void (await tick()) } },
   );
   assertAbort(seen);
   assert.equal(fail(out).code, "timeout");
@@ -678,7 +683,32 @@ test("sync path: dispatch() on an async-mode import list still refuses a promise
       c.dispatch("event", "publish", ["t", "n", "d"]);
       return OK;
     },
-    { event: { publish: (async () => undefined) as never } },
+    { event: { publish: async () => undefined } },
   );
   assert.equal(fail(out).code, "host-error");
+});
+
+test("a second run on a slot that already has a call fails closed and dispatches nothing", async () => {
+  const runOnAsync = await loadSeam();
+  const first: AsyncCall = {} as AsyncCall;
+  const slot: Slot = { call: first };
+  let ran = 0;
+  let ended = 0;
+  const inst: FakeInst = {
+    invoke: () => {
+      ran++;
+      return OK;
+    },
+    end: () => void ended++,
+  };
+  const out = await runOnAsync(
+    { inst, slot },
+    bytes(""),
+    { event: { publish: async () => void ran++ } },
+    performance.now() + D,
+    undefined,
+  );
+  assert.equal(fail(out).code, "host-error");
+  assert.equal(ran, 0, "neither the guest nor an import ran");
+  assert.equal(slot.call, first, "the call already attached is left in place");
 });

@@ -302,7 +302,9 @@ export const startServer = async (
     objects,
     verbs,
     artifacts,
-    // Strict binding is the default with a provider; only the operator subject may deploy at root scope.
+    // Implicit: restactd's runner creates no anchor objects before its deploying checks (restactd#1837); a strict run
+    // is #312. The root-scope gate applies in both modes, so only the operator subject may deploy at root scope.
+    objectBinding: "implicit",
     operator: (p) => p.sub === OPERATOR_SUBJECT,
     principal: bearerProvider({
       issuer: ISSUER,
@@ -337,29 +339,13 @@ export const anchorOfPort = (q: string): string => {
   return literal.length ? `/${literal.join("/")}` : "";
 };
 
-// Strict binding needs each anchor to exist before a verb deploys under it, so create them first, shallowest first.
-const createAnchors = async (baseUrl: string, token: string): Promise<void> => {
-  const anchors = [...new Set(PORTS.map((p) => anchorOfPort(p.q)).filter(Boolean))];
-  anchors.sort((a, b) => a.split("/").length - b.split("/").length);
-  for (const path of anchors) {
-    const res = await fetch(`${baseUrl}/v1${path}`, {
-      method: "PUT",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: "{}",
-    });
-    if (res.status !== 201 && res.status !== 200)
-      throw new Error(`anchor ${path} answered ${res.status}: ${await res.text()}`);
-  }
-};
-
-// Creates the anchors and deploys PORTS under `token`, the root-scope ports under `operatorToken`; rejects on any answer
+// Deploys PORTS under `token`, the root-scope ports under `operatorToken`; rejects on any answer
 // but 201.
 export const deployPorts = async (
   baseUrl: string,
   token: string,
   operatorToken: string,
 ): Promise<void> => {
-  await createAnchors(baseUrl, token);
   for (const { q, source } of PORTS) {
     const by = anchorOfPort(q) === "" ? operatorToken : token;
     const res = await fetch(`${baseUrl}/v1/modules?verb=${q}`, {

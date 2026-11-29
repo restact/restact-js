@@ -127,6 +127,8 @@ count other than `EXPECTED_PASSES` or `HTTPV_PASSES`, a skip count other than `E
 harness fault each fail it. Design:
 [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
+The harness runs the core with `objectBinding: "implicit"`: restactd's runner does not create anchor objects before its deploying checks (restactd#1837), so a strict run would fail on setup. The root-scope gate applies in both modes. A strict run is tracked by [#312](https://github.com/stackumi/restact-js/issues/312).
+
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
 uses the pinned restactd nightly asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and
 `RESTACT_CONFORMANCE_SHA256` in `.github/workflows/ci.yml`), a Linux x86_64 binary with the real fixtures. Extract it as

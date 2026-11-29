@@ -51,7 +51,6 @@ const ok = { code: 1, signal: null } as const;
 const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
-  "ancestor-creation-guard",
   "atomic-conditional",
   "code-management",
   "composition",
@@ -59,7 +58,6 @@ const FEATURES = [
   "data-plane",
   "data-properties",
   "mcp-facet",
-  "object-binding",
   "object-cas",
   "object-data-access",
   "object-data-read",
@@ -122,19 +120,20 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
     assert.equal(by.get("CORE/LIM-01")?.outcome, "PASS");
-    // A WARN since strict binding: the runner deploys it without the anchor object (NO_ANCHOR in expected.ts).
-    assert.equal(by.get("CORE/LIM-05")?.outcome, "WARN");
+    // Passes under implicit binding; strict binding made the runner's deploy answer 409.
+    assert.equal(by.get("CORE/LIM-05")?.outcome, "PASS");
+    assert.equal(by.get("CORE/LIM-02")?.outcome, "WARN");
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-DEFINE-403")?.outcome, "PASS");
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-REPLACE-403")?.outcome, "PASS");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 76, failed: 17, warned: 2, skipped: 67 });
+    assert.deepEqual(p.summary, { passed: 95, failed: 0, warned: 1, skipped: 66 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
   test("1: the listed reds are exactly the pinned run's FAIL and WARN lines", () => {
-    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
+    assert.deepEqual(judge(parseOutput(pinned), pass, EXPECTED), []);
   });
 
   test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
@@ -191,7 +190,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
-      /75 checks passed, expected 76/,
+      /94 checks passed, expected 95/,
     );
   });
 
@@ -211,7 +210,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), pass, EXPECTED).join("\n"),
-      /66 checks skipped, expected 67/,
+      /65 checks skipped, expected 66/,
     );
   });
 
@@ -316,23 +315,19 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  // The unfiled marker is a stand-in until the restactd issue exists; the ROOT-SCOPE checks must never be listed.
-  test("8: expected.ts holds 17 FAIL and 2 WARN entries, each naming an issue or the unfiled marker", () => {
-    assert.equal(EXPECTED.length, 19);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 17);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 19);
+  // The ROOT-SCOPE checks must never be listed: the gate holds under implicit binding.
+  test("8: expected.ts holds 0 FAIL and 1 WARN entry, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 1);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 1);
     for (const e of EXPECTED) {
-      assert.match(
-        e.issue,
-        /^(#\d+|[\w.-]+\/[\w.-]+#\d+|restactd: deploying checks create no anchor)$/,
-        e.id,
-      );
+      assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
     }
   });
 
-  test("8: the required features are the nineteen the core advertises (ADR 0025 adds object-data-read)", () => {
+  test("8: the required features are the nineteen the core advertises under implicit binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });
@@ -351,17 +346,17 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     const by = new Map(p.results.map((r) => [r.id, r.outcome]));
     assert.equal(by.get("OPT/HTTPV-DISCOVERY-SERVICE"), "PASS");
     assert.equal(by.get("OPT/HTTPV-ABSENT"), "SKIP");
-    // The MCP facet's checks are inside the prefix; they deploy a verb, so they fail without an anchor.
-    assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "FAIL");
-    assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "FAIL");
+    // The MCP facet's checks are inside the prefix and deploy a verb; they pass under implicit binding.
+    assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "PASS");
+    assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "PASS");
   });
 
-  test("the second list is exactly the pinned second run's FAIL lines, with its own counts", () => {
+  test("the second list is exactly the pinned second run's FAIL lines (none), with its own counts", () => {
     assert.deepEqual(
-      judge(parseOutput(pinnedHttp), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
+      judge(parseOutput(pinnedHttp), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
       [],
     );
-    assert.equal(HTTPV_PASSES, 2);
+    assert.equal(HTTPV_PASSES, 21);
     assert.equal(HTTPV_SKIPS, 1);
   });
 
@@ -379,21 +374,17 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
       "\n",
     );
     assert.match(out, /OPT\/HTTPV-DISCOVERY-SERVICE is expected FAIL but came out PASS/);
-    assert.match(out, /2 checks passed, expected 1/);
+    assert.match(out, /21 checks passed, expected 20/);
   });
 
-  test("every entry names the check's prefix and an issue, once", () => {
+  test("the second list is empty, and any entry would name the check's prefix and an issue, once", () => {
     assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, HTTPV_EXPECTED.length);
     for (const e of HTTPV_EXPECTED) {
       assert.ok(e.id.startsWith("OPT/HTTPV-"), e.id);
-      assert.match(
-        e.issue,
-        /^([\w.-]+\/[\w.-]+#\d+|restactd: deploying checks create no anchor)$/,
-        e.id,
-      );
+      assert.match(e.issue, /^[\w.-]+\/[\w.-]+#\d+$/, e.id);
     }
-    // 19 of the pass's 22 lines deploy a verb without its anchor.
-    assert.equal(HTTPV_EXPECTED.length, 19);
+    // All 22 lines of the pass hold under implicit binding; a strict run is #312.
+    assert.equal(HTTPV_EXPECTED.length, 0);
     assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-"]);
   });
 

@@ -57,10 +57,11 @@ the front isolate.
    `tryAdmit`. If all are busy it calls a blocking `admit` at the start slot, which queues under the deadline (ADR 0023
    section 8: executors are not a ceiling). `admit` returns a session RpcTarget; calls on it are not new Durable Object
    requests (by reading; M12 measured 8 calls on one session stub).
-4. On `session.run(frame, bridge, cpuMs, kind)` the executor leases the lowest free id
-   `${kind}:${build}:${slot}:${k}` (k < 10), calls `env.LOADER.get(id, code)`, then
-   `getEntrypoint("Runner", { limits: { cpuMs } })`, then `run(frame, fwd, opts)`. `fwd` is the executor's forwarder
-   around the front's bridge; it is revoked at the child's end.
+4. On `session.run(frame, bridge, cpuMs, kind, opts)`, where `opts.token` names the frame, the executor leases the
+   lowest free id `${kind}:${build}:${slot}:${k}` (k < 10, more under quarantine, section 7), calls
+   `env.LOADER.get(id, code)`, then `getEntrypoint("Runner", { limits: { cpuMs } })`, then `run(frame, fwd, opts)`
+   with the token stripped from the opts. `fwd` is the executor's forwarder around the front's bridge; it is revoked at
+   the child's end.
 5. The child instantiates a fresh component and runs `runner.ts`'s `Call` behind an import adapter under which an import
    may suspend. Each `rest-act:plugin` import becomes an awaited `fwd.call(iface, fn, args)`; JSPI suspends the wasm
    stack while it waits. Log lines go to `fwd.log`, cut just past 4 KiB. The tick hook polls (section 5).
@@ -69,7 +70,7 @@ the front isolate.
    every poll `stop`.
 7. If the child returns first, the front re-derives `minted` (the pair was handed in this job, or the code is
    build-attested) and settles. If the timer or the signal comes first, the front settles `timeout` and pushes
-   `cancel(frame)` to the session, so a queued frame never starts. A late child result is dropped; its arrival at the
+   `cancel(token)` to the session, so a queued frame never starts. A late child result is dropped; its arrival at the
    executor frees the id (promise 5).
 
 ### 3. A composed tree
@@ -192,14 +193,22 @@ whose old child is still burning, and a CPU kill of the old child could fail the
 accept the corner, since resets with work in flight are rare (deploys), or to add an instance generation to ids, which
 costs creations on every wake. Whether a reset cancels the executor's children goes to Cloudflare. Tracked in #320.
 
+**Quarantine.** Under L1 a retire that throws, rejects with anything but `abortIsolate() was called.`, or returns a
+non-thenable may leave a live isolate, so its id is quarantined and never leased again. With k < 10 ids and a quarantine
+that can grow, k can pass 9. A quarantine lasts for the executor instance and resets with it, which is the #320
+corner. Once 10 ids are quarantined, across kinds, nothing more starts on that instance: every run answers
+`unavailable`, "nothing ran", until it resets. Retires already pending may still quarantine their ids, so ids in
+flight plus quarantined stay under 20 and k stays below 19. L1's end signal is the settled retire hook, which must
+settle in bounded time; the driver bounds it and must not trust the child's own rejection as the abort signal (#336).
+
 ### 8. Slots: names, caps, queue, placement
 
 - A slot is `${tenantKey}:${i}` with i < S. The anonymous bucket is one tenant. Names come only from the authenticated
   root principal.
 - Caps: T = 1 tree per slot, held until all the tree's children have ended; 10 ids per slot; a per-slot queue of 16
-  frames waiting under their own deadline, beyond which the call is `unavailable` (503, "nothing ran",
-  `Retry-After: 1`); byte admission per slot (#248), which keeps the executor's own isolate, which carries frames up to
-  the 32 MiB RPC cap, under its memory limit.
+  waiters, counting both frames waiting for an id and trees waiting in admit, each under its own deadline, beyond
+  which the call is `unavailable` (503, "nothing ran", `Retry-After: 1`); byte admission per slot (#248), which keeps
+  the executor's own isolate, which carries frames up to the 32 MiB RPC cap, under its memory limit.
 - The caps live in the executor because the core's counters for #248 and #301 live in each front isolate's memory, so on
   Workers they are not a global bound. A Durable Object name is a global singleton, so S x T per tenant holds across all
   front isolates and locations. That bound limits an attacker's spend. Defaults: S = 2 for an identified tenant, 4 for
@@ -229,6 +238,8 @@ Per call:
 - `cpuMs` on every child call; `requestTimeoutMs` stays the host's ceiling.
 - S x T trees per tenant, enforced structurally in the executors (section 8).
 - The per-slot queue cap and byte admission.
+- The quarantine cap: once 10 ids are quarantined on an executor instance nothing more starts there, so a failing
+  retire hook cannot keep growing the number of isolates the slot pays for (fewer than 20 ids in all, section 7).
 - Kill-rate backoff: a slot with more than N CPU ends a minute backs off (1 s, doubling to 30 s), using ADR 0023
   section 5's backoff semantics. A hostile tenant loses only its own capacity.
 - A daily budget breaker (#317). The driver refuses to start without `budget: { childSecondsPerDay }` or the named
@@ -455,7 +466,7 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 - W0: this record and the amendments to ADRs 0023, 0019 and 0015 (docs-keeper only).
 - W1: `Call` behind an import adapter under which an import may suspend; an async `runOn`; the in-process path
   unchanged.
-- W2: `gen-jspi/` built from the pinned bytes by `scripts/transpile.ts`; the async-import list; the integrity entry.
+- W2: `gen/js_runner_jspi/` built from the pinned bytes by `scripts/transpile.ts`; the async-import list; the integrity entry.
 - W3: the child entry, the tick-hook poll, a fresh instance per call, optional retire. After M22a.
 - W4: the executor Durable Object (env check, sessions, T = 1, id leases, queue, `cpuMs`, observed-end freeing).
 - W5: the front half `createWorkerdDriver` (refusals, the probe, `FrameBridge`, timers, the adaptive K rule, outcome
@@ -482,8 +493,9 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 - Hosted Cloudflare gets an untrusted-verb path once W8 is green. Until then it needs `trustedVerbs: true`.
 - Promise 2 is kept in two parts there. The adversarial bound is weak: up to about twice the limit plus 2.3 s, and only a
   Cloudflare change narrows it. The docs state that bound.
-- A host deploys two scripts and binds the executor by `script_name`. The package grows by about 0.6 MB (the JSPI glue);
-  the executor script is about 1.7 MB uncompressed for the JS kind, under the paid plan's 10 MB compressed. No new npm
+- A host deploys two scripts and binds the executor by `script_name`. The package grows by about 1.7 MB (the JSPI glue plus a
+  second, byte-identical copy of the core written by jco; W9 could serve the duplicate from the sync file); the executor
+  script is about 1.7 MB uncompressed for the JS kind, under the paid plan's 10 MB compressed. No new npm
   dependency; jco 1.41.0 is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
   imports every entry (ADR 0023 slice 11).
 - Self-hosted `workerd` has no untrusted path until #319 lands.

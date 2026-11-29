@@ -1,5 +1,6 @@
 // Turns the pinned js_runner.wasm and the wasm-runner pair into gen/ (jco output, the pair's halves in
-// gen/wasm_compiler/ and gen/wasm_runner/, plus per-core-module and glue hashes). The pin checks run first
+// gen/wasm_compiler/ and gen/wasm_runner/, the JSPI build in gen/js_runner_jspi/, plus per-core-module
+// and glue hashes). The pin checks run first
 // and write nothing on a mismatch: the runners are vendored bytes, never rebuilt or patched here.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -55,7 +56,7 @@ rmSync(out, { recursive: true, force: true });
 const jco = resolve(values.jco ?? join(pkg, "node_modules", ".bin", "jco"));
 // Each pair half gets its own subdirectory: jco writes ./interfaces/ relative to -o, and a shared one would
 // let the last build's typings overwrite the earlier ones'.
-const transpile = (wasm: string, name: string, dir = out) => {
+const transpile = (wasm: string, name: string, dir = out, extra: string[] = []) => {
   const r = spawnSync(
     jco,
     [
@@ -68,6 +69,7 @@ const transpile = (wasm: string, name: string, dir = out) => {
       "--no-nodejs-compat",
       "--name",
       name,
+      ...extra,
     ],
     { stdio: ["ignore", "inherit", "inherit"] },
   );
@@ -79,6 +81,34 @@ const transpile = (wasm: string, name: string, dir = out) => {
   if (r.status !== 0) process.exit(r.status ?? 1);
 };
 transpile(wasmPath, "js_runner");
+// The JSPI build is a second transpile of the same pinned bytes. Its async imports are every rest-act:plugin
+// function the component imports (read from the sync glue just built, so a new import cannot be missed) and the
+// monotonic clock's now; invoke is async so a suspended import has a promising export to return through.
+const syncGlue = readFileSync(join(out, "js_runner.js"), "utf8");
+const asyncImports = [
+  ...new Set(
+    [...syncGlue.matchAll(/fnName = '([^']+)'/g)]
+      .map((m) => m[1] as string)
+      .filter(
+        (n) => n.startsWith("rest-act:plugin/") || n === "wasi:clocks/monotonic-clock@0.2.12#now",
+      ),
+  ),
+].sort();
+if (
+  !asyncImports.some((n) => n.startsWith("rest-act:plugin/")) ||
+  !asyncImports.some((n) => n.includes("#now"))
+) {
+  console.error("found no rest-act:plugin or monotonic-clock imports in the transpiled glue");
+  process.exit(1);
+}
+transpile(wasmPath, "js_runner_jspi", join(out, "js_runner_jspi"), [
+  "--async-mode",
+  "jspi",
+  "--async-imports",
+  ...asyncImports,
+  "--async-exports",
+  "invoke",
+]);
 for (const name of ["wasm_compiler", "wasm_runner"]) {
   transpile(join(pairDir, `${name}.wasm`), name, join(out, name));
 }
@@ -100,9 +130,9 @@ const jcoVersion = (
 ).version;
 writeFileSync(
   join(out, "integrity.js"),
-  `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(cores(".", "js_runner"), null, 2)};\nexport const wasmCompiler = ${JSON.stringify(cores("wasm_compiler", "wasm_compiler"), null, 2)};\nexport const wasmRunner = ${JSON.stringify(cores("wasm_runner", "wasm_runner"), null, 2)};\nexport const wasmCompilerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_compiler", "wasm_compiler.js"))))};\nexport const wasmRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner", "wasm_runner.js"))))};\nexport const pin = ${JSON.stringify(pair.pin)};\n`,
+  `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(cores(".", "js_runner"), null, 2)};\nexport const wasmCompiler = ${JSON.stringify(cores("wasm_compiler", "wasm_compiler"), null, 2)};\nexport const wasmRunner = ${JSON.stringify(cores("wasm_runner", "wasm_runner"), null, 2)};\nexport const wasmCompilerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_compiler", "wasm_compiler.js"))))};\nexport const wasmRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner", "wasm_runner.js"))))};\nexport const jspiRunner = ${JSON.stringify(cores("js_runner_jspi", "js_runner_jspi"), null, 2)};\nexport const jspiRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner_jspi", "js_runner_jspi.js"))))};\nexport const pin = ${JSON.stringify(pair.pin)};\n`,
 );
 writeFileSync(
   join(out, "integrity.d.ts"),
-  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const pin: string;\n",
+  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const jspiRunner: Record<string, string>;\nexport const jspiRunnerGlue: string;\nexport const pin: string;\n",
 );

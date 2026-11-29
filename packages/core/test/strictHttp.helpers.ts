@@ -20,13 +20,14 @@ const who = (sub: string | null): Principal => ({
   claims: new Map(),
 });
 
-async function start(t: TestContext, mount: Mount) {
+async function start(t: TestContext, mount: Mount, operator = false) {
   const m = memoryStore();
   let authenticated = 0;
   const core = createCore({
     basePath: BASE,
     runner: echoRunner,
     etagKey: "k".repeat(32),
+    ...(operator ? { operator: (p: Principal) => p.sub === "alice" } : {}),
     objects: m.objects,
     verbs: m.verbs,
     artifacts: m.artifacts,
@@ -48,18 +49,20 @@ async function start(t: TestContext, mount: Mount) {
       method,
       headers: { "x-as": as, ...(init.headers as Record<string, string>) },
     });
-  const deployAs = async (as: string, route: string) => {
-    const res = await send(
+  const rawDeploy = (as: string, route: string) =>
+    send(
       as,
       "POST",
       `/modules?verb=${encodeURIComponent(route)}&kind=action&produces=application%2Foctet-stream`,
       { headers: { "content-type": "text/javascript" }, body: "export default () => 1" },
     );
+  const deployAs = async (as: string, route: string) => {
+    const res = await rawDeploy(as, route);
     assert.equal(res.status, 201, await res.clone().text());
   };
   const putData = (as: string, path: string) =>
     send(as, "PUT", path, { headers: { "content-type": "application/json" }, body: '{"n":1}' });
-  return { m, send, deployAs, putData, authenticated: () => authenticated };
+  return { m, send, deployAs, rawDeploy, putData, authenticated: () => authenticated };
 }
 
 export function strictHttpSuite(label: string, mount: Mount) {
@@ -113,6 +116,26 @@ export function strictHttpSuite(label: string, mount: Mount) {
         "the verb stays",
       );
       assert.equal((await s.send("alice", "GET", "/pets/fido")).status, 200, "the object stays");
+    });
+
+    it("a root-scope deploy by a caller who is not the operator is 403, the operator's is 201", async (t) => {
+      const s = await start(t, mount, true);
+      for (const route of [":v", "{id}:v", "{id}/x:v"]) {
+        const res = await s.rawDeploy("bob", route);
+        assert.equal(res.status, 403, await res.clone().text());
+        assert.equal(((await res.json()) as { restact_code: string }).restact_code, "forbidden");
+      }
+      assert.equal((await s.send("alice", "GET", "/:v/code")).status, 404, "nothing was written");
+      const ok = await s.rawDeploy("alice", ":v");
+      assert.equal(ok.status, 201, "the operator predicate was live");
+    });
+
+    it("a deploy whose anchor is missing is 409 object-binding, and nothing is written", async (t) => {
+      const s = await start(t, mount, true);
+      const res = await s.rawDeploy("alice", "pets/fido:noise");
+      assert.equal(res.status, 409, await res.clone().text());
+      assert.equal(((await res.json()) as { restact_code: string }).restact_code, "object-binding");
+      assert.equal((await s.send("alice", "GET", "/pets/fido:noise/code")).status, 404);
     });
 
     it("creating an object above another principal's is 409 ancestor-claim", async (t) => {

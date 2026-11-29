@@ -53,7 +53,7 @@ function escapeChar(ch: string): string {
   if (RAW_CONTROL.test(ch) || isFormatChar(cp)) return u4(cp);
   return JSON.stringify(ch).slice(1, -1);
 }
-function escapeAndCut(text: string): { line: string; truncated: boolean } {
+export function escapeAndCut(text: string): { line: string; truncated: boolean } {
   let line = '"';
   let bytes = 2;
   for (const ch of text) {

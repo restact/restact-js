@@ -487,7 +487,10 @@ test("scheduler: blocked executors do not count against size, and do count again
   f.execs[1]?.done();
   await flush();
   assert.equal(code(j2.value), "ok");
-  f.execs[1]?.done();
+  // j1 still runs on the first executor and fills size 1: j3 takes a place only when j1 ends.
+  f.execs[0]?.done();
+  await flush();
+  f.busy()?.done();
   await flush();
   assert.equal(code(j3.value), "ok");
   await finish(t, clock);

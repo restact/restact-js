@@ -235,7 +235,66 @@ of its own limit and `remainingMs`.
 `createPool` options: `size` (default 2) caps how many workers run a verb at once. A worker waiting on an import
 is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can be in flight. A call over that
 limit queues, and with `maxQueue` (default 64) already waiting it resolves `unavailable`. `onLog` and `wasm` are
-the other options. Workers start on the first call. `validate` on the pool is limited to 10 s.
+the other options, with `onEvent` below. Workers start on the first call. `validate` on the pool is limited to 10 s.
+
+### Pool events and counts
+
+```ts
+import { createPool } from "@restact/runner/node";
+
+const pool = createPool({
+  size: 2,
+  onEvent: (e) => console.log(e.kind, e.slot, e.correlationId, e.classification),
+});
+await pool.invoke(source, input, { deadlineMs: 5000, correlationId: "req-7f3a" });
+console.log(pool.executors); // { live: 1, spare: 1, lost: 0, backingOff: 0 }
+```
+
+`onEvent(e)` is called when a worker fails to start, is lost, or does not end after a kill. A throw or a rejection from
+it touches no call. It must be a function, else `createPool` throws a `TypeError`. An event is
+`{ kind, slot, correlationId, classification, security, dropped, fix?, untrustedHead? }`: `slot` is the 0-based
+worker slot, or `null` for the whole pool; `correlationId` is the id of the call it concerns, or `null`;
+`classification` is a fixed word and never a worker's own text; `security` is `true` for a `protocol-breach`, a kind the pool does not emit yet;
+`dropped` counts events of this kind held back (below). `untrustedHead` is the escaped first 4 KiB of the message of
+a worker lost by `error`. It reaches `onEvent` only and is never printed.
+
+| `kind`            | `classification`                                            | When                                                                                        |
+| ----------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `start-failed`    | `constructor-threw`, `exited-before-ready`, `ready-timeout` | A worker did not come up: `new Worker` threw, it exited first, or it was not ready in 10 s. |
+| `backoff-entered` | `failed-start`                                              | A failed start began a backoff.                                                             |
+| `backoff-left`    | `period-ended`                                              | The backoff ended; nothing starts until a call needs a worker.                              |
+| `executor-lost`   | `exit`, `error`, `messageerror`                             | A worker that was up ended without the pool asking.                                         |
+| `slot-lost`       | `end-not-observed`                                          | A worker the pool killed has not exited 1 s later.                                          |
+| `slot-recovered`  | `end-observed`                                              | That worker exited after all.                                                               |
+| `all-slots-lost`  | `end-not-observed`                                          | Every one of `maxWorkers` slots is lost. `fix` says to restart the host process.            |
+
+`start-failed`, `executor-lost` and `protocol-breach` go out at most once a second per kind. The first goes at once;
+later ones in the window are held, the newest replaces older ones, and it goes out when the window ends with `dropped`
+set to the number held less one. The other kinds go out once per change.
+
+With no `onEvent`, each event is one `console.warn` line, and a security event is printed even with one:
+
+```
+restact: executor-lost slot=3 correlation=0f8c2d6e-1c4b-4a8e-9d2f-6b3a7c1e5f90 classification=exit
+```
+
+A line has `slot=-` and `correlation=-` where the event has none, then ` dropped=<n>` when `n` is above 0, then `: <fix>`
+for `all-slots-lost`.
+
+`correlationId` is a call option on `validate`, `invoke`, `wasmVerbs.compile` and `wasmVerbs.invoke`: 1 to 128
+printable ASCII characters (`/^[\x21-\x7e]{1,128}$/`), else the call is `host-error` before a worker starts.
+
+`pool.executors` is a fresh frozen `{ live, spare, lost, backingOff }`. `live` counts workers that are started and not
+ended, `spare` those of them that are ready and have no call, `lost` the slots whose end was not observed 1 s after the
+kill, and `backingOff` is `size` less `live` during a failed-start backoff and 0 otherwise. A worker in its first second
+of ending is in none.
+
+A worker that cannot start answers `unavailable` and nothing ran, so the call can be retried. The pool then starts no
+worker for 1 s, and for 2, 4, 8, 16 and 30 s after each further failed start, and starts none while idle. A call that
+needs a new worker during the backoff answers `unavailable` at once; a call that finds a spare worker, or waits behind
+busy ones, is not affected. A worker that comes up resets the period to 1 s. A slot is free again when its worker's exit is
+observed: a killed worker counts toward `maxWorkers` until then, and with every slot lost calls answer
+`unavailable` with `operator: every executor slot is lost; restart the host process`.
 
 `createRunner` takes `wasm`, `onLog`, `maxTicks` and `wasmMaxMemoryBytes` ("The memory ceiling option" above).
 `maxTicks` lowers the runner's per-call
@@ -318,21 +377,21 @@ is the one that decides to trust it.
 
 ## Error codes
 
-| Code                  | When                                                                                   |
-| --------------------- | -------------------------------------------------------------------------------------- |
-| `timeout`             | The deadline passed.                                                                   |
-| `trap`                | The wasm instance trapped.                                                             |
-| `memory-limit`        | The heap ran out, or a stack overflow in the verb or in a callback it recursed into.   |
-| `cpu-budget`          | The runner's tick cap ran out (see `maxTicks`).                                        |
-| `syntax-error`        | `validate` found a parse error. `invoke` reports unparseable source as `script-error`. |
-| `script-error`        | The verb threw or failed to parse.                                                     |
-| `internal`            | The runner's own fault.                                                                |
-| `invalid-input`       | The verb returned a forged reserved code, or the script has no `invoke` function.      |
-| `unsupported-feature` | The verb called an import you did not supply.                                          |
-| `unavailable`         | Closed, the pool is at capacity, or the runner could not be built.                     |
-| `host-error`          | An import, `onLog` or a worker failed; bad arguments; a failed integrity check.        |
-| `payload-too-large`   | Source over 256 KiB or input over 12 MiB, refused before anything runs.                |
-| any other             | The verb's own, or an import's refusal; check `minted`.                                |
+| Code                  | When                                                                                         |
+| --------------------- | -------------------------------------------------------------------------------------------- |
+| `timeout`             | The deadline passed.                                                                         |
+| `trap`                | The wasm instance trapped.                                                                   |
+| `memory-limit`        | The heap ran out, or a stack overflow in the verb or in a callback it recursed into.         |
+| `cpu-budget`          | The runner's tick cap ran out (see `maxTicks`).                                              |
+| `syntax-error`        | `validate` found a parse error. `invoke` reports unparseable source as `script-error`.       |
+| `script-error`        | The verb threw or failed to parse.                                                           |
+| `internal`            | The runner's own fault.                                                                      |
+| `invalid-input`       | The verb returned a forged reserved code, or the script has no `invoke` function.            |
+| `unsupported-feature` | The verb called an import you did not supply.                                                |
+| `unavailable`         | Closed, the pool is at capacity, a worker could not start, or the runner could not be built. |
+| `host-error`          | An import, `onLog` or a worker failed; bad arguments; a failed integrity check.              |
+| `payload-too-large`   | Source over 256 KiB or input over 12 MiB, refused before anything runs.                      |
+| any other             | The verb's own, or an import's refusal; check `minted`.                                      |
 
 `payload-too-large` is in the draft's error table (413, "the request content exceeds a server size cap").
 Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.

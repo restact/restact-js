@@ -9,8 +9,8 @@ import {
 import { pluginFunctions } from "../load.ts";
 import type { Imports } from "../runner.ts";
 import { createRunner, failed, poolCap } from "../runner.ts";
+import type { WasmJob } from "../scheduler.ts";
 import type { LogEntry } from "../stubs.ts";
-import type { WasmJob } from "./pool.ts";
 
 const { modules, memoryCeiling, sab, port, crash, late, maxTicks } = workerData as {
   modules: Record<string, WebAssembly.Module>;
@@ -122,4 +122,15 @@ port0.on(
     const stray = receiveMessageOnPort(port) !== undefined;
     port0.postMessage({ t: "done", outcome, stray });
   },
+);
+
+// Ready means the runner's instance is built, so a worker whose own setup fails is a failed start, not a failed call.
+// Not a top-level await: terminating a worker inside an async module's evaluation aborts the process. A failure here
+// ends the worker before it says ready.
+void runner.validate("function invoke(input) { return input }").then(
+  (r) => {
+    if (!r.ok) process.exit(9);
+    port0.postMessage({ t: "ready" });
+  },
+  () => process.exit(9),
 );

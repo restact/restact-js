@@ -290,10 +290,11 @@ The promises of a `preempts: true` driver, each shown through what the host can 
 
 `validate` and a wasm `compile` settle within the driver's 10 s limit too. Two slow checks fill the executors with busy
 loops and show that a queued `validate` or `compile` ends as a `timeout` at that limit; they take about 11 s each, and
-`slow: false` skips them. `concurrency` (an integer from 1 to 9, default 2) is how many calls the driver runs at once;
-set it to the number of calls the driver runs at once. The check for promise 3 sends one call per
-executor after a timeout to see that none receives the late reply, so a value below the driver's executor count
-leaves some executors unchecked. A value outside that is a `RangeError` from `runContract` and a `fail` result from one
+`slow: false` skips them. `concurrency` (an integer from 1 to 9, default 2) is how many calls the suite sends at once;
+set it to the number of calls the driver runs at once, a pool's `size`. The check for promise 3 sends one call per
+executor after a timeout to see that none receives the late reply, so a lower value leaves some executors unchecked.
+The two slow checks fill only `concurrency` executors, so with a lower value the queued call finds a free executor and
+both fail on a correct driver. A value outside 1 to 9 is a `RangeError` from `runContract` and a `fail` result from one
 check's `run`. At `concurrency: 1` the check for promise 4 needs two calls at once and is `not-applicable`, so `ok` can
 be true with promise 4 never shown; run at least 2 to show it.
 

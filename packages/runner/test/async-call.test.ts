@@ -1,19 +1,12 @@
-// W1 of #314 (ADR 0026 section 2 step 5): runner.ts's Call behind an import adapter under which an import may
-// suspend. The JSPI glue does not exist yet, so the seam is driven with a fake instance. Names below are the seam
-// this file asks for; the implementer may rename them and change only the two accessors at the top:
-//   runOnAsync(spare, bytes, imports, deadlineAt, sink, attested?, signal?): Promise<Outcome<Uint8Array>>
-//     the async twin of the in-process runOn. It attaches a Call to spare.slot before spare.inst.invoke(bytes) and
-//     awaits that invoke's result (which may be a promise).
-//   call.dispatchAsync(iface, fn, args): Promise<unknown>
-//     what an async import stub awaits; same checks, mapping and result wrapping as dispatch(), but the embedder's
-//     function may return a promise. Failures reject (HostAbort or a handed PluginAbort).
-//   call.log(entry): void
-//     the sink path of one log line; refused once the call has failed.
-// The in-process sync path is pinned against the real wasm runner with the same scenario table.
+// Call behind an import adapter under which an import may suspend (ADR 0026 section 2 step 5). The JSPI glue
+// does not exist yet, so runOnAsync is driven with a fake instance whose invoke is the guest. The accessors below
+// are the only coupling to the seam: runOnAsync (the async twin of the in-process runOn), call.dispatchAsync
+// (what an async import stub awaits) and call.log (one line to the call's sink, refused once the call has failed).
+// Scenarios that have a real-runner twin are pinned against the in-process wasm runner with the same table.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Imports, Outcome, RunnerError } from "./contract.ts";
-import { bytes, fail, forge, makeRunner, ok, refuse, text, verb } from "./invoke-helpers.ts";
+import { bytes, fail, forge, makeRunner, ok, refuse, verb, warm } from "./invoke-helpers.ts";
 
 type Slot = { call?: AsyncCall };
 type AsyncCall = {
@@ -42,6 +35,16 @@ const loadSeam = async () => {
 
 const D = 30_000;
 const tick = () => new Promise((res) => setTimeout(res, 5));
+
+// What a guest sees when its pending import is cut off by a host failure: an abort, not a catchable refusal.
+const assertAbort = (e: unknown) => {
+  assert.ok(e instanceof Error, `expected an abort, got ${JSON.stringify(e)}`);
+  assert.equal(
+    (e as { payload?: unknown }).payload,
+    undefined,
+    "no payload: jco cannot lower it to err",
+  );
+};
 
 // Runs `body` as the guest: it gets the attached call, as the async import stubs do through the slot.
 async function drive(
@@ -184,6 +187,8 @@ for (const row of rows) {
     const ms = row.name.startsWith("a timeout") ? 40 : D;
     const r = await makeRunner();
     try {
+      // A cold runner spends the 40 ms deadline on its build and times out without calling the import.
+      if (ms !== D) await warm(r);
       const viaSync = await r.invoke(row.source, bytes(""), {
         deadlineMs: ms,
         imports: row.imports(),
@@ -351,7 +356,7 @@ test("a refusal is not a failure: imports after it still run", async () => {
 });
 
 // HostAbort from a resumed import: the poll's stop.
-test("a call failed by the poll's stop (fail('timeout')) after a resume ends as timeout and blocks later imports", async () => {
+test("a call failed by the poll's stop (fail('timeout')) after a resume ends as timeout", async () => {
   let ran = 0;
   const out = await drive(
     async (c) => {
@@ -428,23 +433,184 @@ test("an abort signal raised while an import is pending ends the call as timeout
 });
 
 test("the first failure wins: a later rejection does not replace a recorded timeout", async () => {
+  let ran = 0;
   const out = await drive(
     async (c) => {
       const p = publish(c);
-      c.fail("timeout", "deadline exceeded");
+      try {
+        c.fail("timeout", "deadline exceeded"); // recorded while the import is pending
+      } catch {}
       await p.catch(() => {});
       return OK;
     },
     {
       event: {
         publish: async () => {
+          ran++;
           await tick();
           throw new Error("late");
         },
       },
     },
   );
+  assert.equal(ran, 1, "the import was pending when the failure was recorded");
+  assert.deepEqual(fail(out), { code: "timeout", message: "deadline exceeded", minted: true });
+});
+
+// Each of the next three tests kills one after-await guard: the guest swallowed no result before the import
+// settled, so enter()'s own check cannot be what refuses it.
+test("a failure recorded while an import is pending turns its resolved result into an abort", async () => {
+  let seen: unknown = "unset";
+  const out = await drive(
+    async (c) => {
+      const p = publish(c);
+      try {
+        c.fail("timeout", "deadline exceeded");
+      } catch {}
+      seen = await p.then(
+        () => "resolved",
+        (x: unknown) => x,
+      );
+      return OK;
+    },
+    { event: { publish: async () => tick() } },
+  );
+  assertAbort(seen);
   assert.equal(fail(out).code, "timeout");
+});
+
+test("a failure recorded while an import is pending turns its refusal into an abort, not a catchable err", async () => {
+  let seen: unknown = "unset";
+  const out = await drive(
+    async (c) => {
+      const p = publish(c);
+      try {
+        c.fail("timeout", "deadline exceeded");
+      } catch {}
+      seen = await p.then(
+        () => "resolved",
+        (x: unknown) => x,
+      );
+      return OK;
+    },
+    {
+      event: {
+        publish: async () => {
+          await tick();
+          throw { code: "quota", message: "over" };
+        },
+      },
+    },
+  );
+  assertAbort(seen);
+  assert.equal(fail(out).code, "timeout");
+});
+
+test("the deadline passing while an import is pending turns its resolved result into an abort", async () => {
+  let seen: unknown = "unset";
+  const out = await drive(
+    async (c) => {
+      seen = await publish(c).then(
+        () => "resolved",
+        (x: unknown) => x,
+      );
+      return OK;
+    },
+    {
+      event: {
+        publish: async () => {
+          await new Promise((r) => setTimeout(r, 80));
+        },
+      },
+    },
+    { ms: 30 },
+  );
+  assertAbort(seen);
+  assert.equal(fail(out).code, "timeout");
+});
+
+// ADR 0026 section 4: the signal stays in the front. If one is ever passed, an import that honours it rejects
+// after the abort, and the caller is owed the timeout, not a minted host-error or a refusal code.
+test("an abort raised while an import is pending, then the import rejects: timeout, not host-error", async () => {
+  const ac = new AbortController();
+  let ran = 0;
+  const out = await drive(
+    async (c) => {
+      await publish(c).catch(() => {});
+      return OK;
+    },
+    {
+      event: {
+        publish: async () => {
+          ran++;
+          ac.abort();
+          await tick();
+          throw Object.assign(new Error("aborted"), { name: "AbortError" });
+        },
+      },
+    },
+    { signal: ac.signal },
+  );
+  assert.equal(ran, 1);
+  assert.equal(fail(out).code, "timeout");
+});
+
+test("an abort raised while an import is pending, then the import refuses: timeout, not the refusal code", async () => {
+  const ac = new AbortController();
+  const out = await drive(
+    async (c) => {
+      try {
+        await publish(c);
+      } catch (e) {
+        throw Object.assign(new Error("over"), { payload: (e as { payload: object }).payload });
+      }
+      return OK;
+    },
+    {
+      event: {
+        publish: async () => {
+          ac.abort();
+          await tick();
+          throw { code: "quota", message: "over" };
+        },
+      },
+    },
+    { signal: ac.signal },
+  );
+  assert.equal(fail(out).code, "timeout");
+});
+
+// The guest returns while its import is pending; the import then rejects. dispatchAsync's promise has no
+// awaiter, and Node exits on an unhandled rejection by default, so the call must absorb it.
+test("an import that rejects after the guest has returned leaves no unhandled rejection", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  let rejected = 0;
+  try {
+    ok(
+      await drive(
+        async (c) => {
+          publish(c); // not awaited
+          return OK;
+        },
+        {
+          event: {
+            publish: async () => {
+              await tick();
+              rejected++;
+              throw new Error("late");
+            },
+          },
+        },
+      ),
+    );
+    await new Promise((res) => setTimeout(res, 40));
+    assert.equal(rejected, 1, "the late rejection happened inside this test");
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });
 
 test("an import that returns a stack overflow error is the guest's memory-limit", async () => {
@@ -507,8 +673,6 @@ test("sync path: an import that returns a promise is a host error and its reject
 
 test("sync path: dispatch() on an async-mode import list still refuses a promise", async () => {
   // The same Call serves both modes; the sync entry must not start accepting promises.
-  const runOnAsync = await loadSeam();
-  void runOnAsync;
   const out = await drive(
     async (c) => {
       c.dispatch("event", "publish", ["t", "n", "d"]);
@@ -518,5 +682,3 @@ test("sync path: dispatch() on an async-mode import list still refuses a promise
   );
   assert.equal(fail(out).code, "host-error");
 });
-
-void text;

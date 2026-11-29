@@ -148,6 +148,14 @@ export async function bindingDecision(
   const named = principal.sub !== null || !ctx.provider.configured;
   if (named && principal.sub === owner && d.canWrite)
     return { ok: true, anchor: { path, version } };
-  if (d.canRead) return { ok: false, response: problem(403, "forbidden", PRIVATE(ctx)) };
+  if (d.canRead) {
+    // This caller may read the object, so naming it tells them nothing new.
+    return {
+      ok: false,
+      response: problem(403, "forbidden", PRIVATE(ctx), {
+        detail: `only the owner of ${path} may bind a verb to it`,
+      }),
+    };
+  }
   return { ok: false, response: unbound(ctx, path) };
 }

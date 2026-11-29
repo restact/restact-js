@@ -1,0 +1,480 @@
+# 0023. Executor family
+
+Status: Proposed, 2026-11-24, for #262, with [ADR 0024](0024-process-executor.md). Written against main cda5e6a. Amended
+2026-11-28 by the expert board (summary on #262; consensus, 6-0 as amended). Questions 6 to 12 ruled by Nathan,
+2026-11-28 (rulings 16 to 24).
+
+## Context
+
+Every supported runtime runs untrusted verbs at release (Nathan, 2026-11-24); `trustedVerbs` (ADR 0019) stays an
+opt-out. Only the Node pool reports `preempts: true` today, and its threads share the host process: a compiler can
+hold 1024 MiB there and a runner 2112 MiB at the default `wasmMaxMemoryBytes` (ADR 0015). §limits asks for a wall-clock
+and a memory limit per invocation, §composition rule 3 for termination at the tree deadline, §security for isolation
+between tenants.
+
+Ruled (Nathan, 2026-11-24): a child process in this repository (#247, ADR 0024); a Dynamic Workers spike first (#16);
+the request deadline (#240) and admission (#248) in the core. Untrusted is the default, and trusted-only is a named
+exception (ruling 6).
+
+This record holds what every executor shares, and Dynamic Workers, Deno and Bun. ADR 0024 holds the process executor.
+Slices and open questions are numbered across both. "Ruling N" alone is one listed under Rulings; ADR 0022's are cited
+as "ADR 0022 ruling N". Proposals are gathered under Proposals.
+
+## Decision
+
+### 1. The contract
+
+A driver has the pool's shape (`node/pool.ts:40-60`), with `signal?: AbortSignal` on all four calls, plus a read-only
+`memoryLimitBytes?: number`. `preempts: true` promises, for `validate`, `invoke`, `compile` and the wasm `invoke`, by
+the host's clock:
+
+1. The call settles once and never rejects, within 1 s of its limit while the host's event loop runs; queueing, the cold
+   load and a start count. The limit is `deadlineMs` for an `invoke` and the driver's 10 s (`VALIDATE_MS`,
+   `node/pool.ts:110`) for `validate` and `compile`, which take no deadline, or an abort of `signal` if that comes first
+   (ADR 0022 ruling 10). A shared build's `compile` gets no signal (ADR 0022 ruling 7), since it outlives its first
+   caller (ADR 0015 section 6), and 10 s bounds it. Today `compile` rejects on a detached component and on undefined
+   options.
+2. The guest stops within 1 s of the limit: a loop, a native builtin, an import that never answers, a runaway parse or
+   compile.
+3. Once settled, no import of that call is dispatched, no log line reaches a sink and a late reply is dropped.
+4. Ending one call ends no other.
+5. A slot is free once its executor's end is observed. The pool frees it at the kill today (`pool.ts:156-160`).
+
+Memory, rollback and an end to an import already running in the host are not promised. The guest's own caps are the
+§limits memory limit on every driver: a script's heap, 24 MiB or its lower `mem_mb`, which the core sends as `heapBytes`
+to a driver with `heapCap` (#289), and a component's clamp to the driver's `maxMemoryBytes` (`wasmMaxMemoryBytes`,
+#280). `memoryLimitBytes` is what the kernel or platform lets one executor hold, compiler, outer runner and engine
+included, shown at startup and absent otherwise.
+
+### 2. What the core reads
+
+`core.ts:179`, `core.ts:288` (with `asyncImports`) and `invoke.ts:82` keep their conditions; only the error text of the
+first changes, to name every preempting driver with its import path for the runtime. A host that requires
+`memoryLimitBytes` checks it itself.
+
+Every driver of this family reports `asyncImports: true`, and `preempts: true` once it keeps section 1's promises
+(workerd per question 1). The core derives `composition`, the object features and each verb's `capabilities.interfaces`
+from those two flags (`core.ts:280-300`, ADR 0010 section 7). Since section 4 serves every import in the host, the
+process executor withholds no feature, and `service.features` is the same as on the pool.
+
+Any driver of this repository that keeps the promises and passes the contract suite may advertise composition, with no
+warning (ruling 8: Nathan, 2026-11-24, extending Chris's 2026-11-10 ruling, which named only the Node pool). The suite
+ships, as `@restact/runner/contract`, for authors of other drivers. The core cannot check a custom driver's claim; the
+docs say so and state the promises.
+
+The exported suite holds black-box checks only: a loop, a builtin, a hung import, settling once, nothing dispatched
+after settling, and an abort at each stage. The fault-injection checks stay internal until slice 7 defines the hook that
+a third-party driver implements. Each check is named for its promise and the draft rule it discharges (promises 1 and 2:
+§limits' wall clock and §composition rule 3's termination at the tree deadline; the check on an outstanding request:
+rule 3's one call at a time; the `minted` re-derivation: §errors' attestation), and a failure prints the promise and the
+observed value. The suite is part of the public driver interface: a new check is a minor change, named in CHANGELOG,
+since it can fail a custom driver that passed before.
+
+### 3. The import bridge
+
+A thread blocks in `Atomics.wait` (`worker.ts:51`), a process in `readSync` on stdin, and a Dynamic Worker would
+suspend by JSPI on one RPC method. ADR 0003's rules hold on each, from one dispatch module without `node:` imports
+(today `pool.ts:328-369`):
+
+- Ids count up by one for the executor's life and the reply echoes them. A wrong id, any message while a request is
+  outstanding, the outcome included (unchecked today; a caller makes no progress while its callee runs, §composition
+  rule 3), a message from an idle executor, or a reply left unread when a job ends destroys the executor. A call in
+  progress ends `host-error`; a finished one keeps its outcome.
+- Only WIT names are looked up, then only the call's own imports object, with arguments checked against a table of WIT
+  types that a test compares with jco's typings. Nothing is dispatched past the limit or after a log failure.
+  `compose` gets `remainingMs` from the host's clock.
+- Blocked executors count against the maximum and not against `size` (`pool.ts:217-223`), so the default of 9 fits one
+  deepest tree.
+
+What a child process or a loaded Worker sends is hostile, and the host re-checks what that executor's own code would
+have. The dispatch module applies every re-check of this section to each transport, the thread pool included (slice 2).
+An executor's stubs send a log line as raw text cut just past 4 KiB; the host takes 64 a call, a 65th being a violation,
+checks `stream` and the WIT `level` against their lists, and runs `escapeAndCut` once, which sets `truncated`. In
+process, the stubs run in the host and keep escaping. A decoded value is built only from the WIT type table: a record
+gets the table's keys and a null prototype (ADR 0024 section 3). An outcome's shape is checked, and a minted `trap`'s or
+`invalid-verb-response`'s detail is child text, cut just past 4 KiB and escaped as a log line is. `minted` holds only
+when the executor claims it and the host derives it: the pair is one the host handed over in this job (the
+`unsupported-feature` pair among them), or the code is `trap`, `memory-limit`, `host-error` or one the build attests
+(`RUNNER_CODES`, `WASM_CODES`). Any other claim becomes `false`. So a `timeout` a verb makes up is `422` `invalid-input`
+(§errors, "Codes only the server attests"), and a composed child's own timeout that its parent passes up stays `504`
+(ADR 0010 section 5). An escaped executor can still answer its own call, and a tree that passes it up, with one of the
+codes it may mint, which §errors reserves to the server: nothing outside its call changes, no header is attached on its
+claim, and the host cannot observe the in-engine limit that would refute it. A truthful executor never reaches its limit
+first, since its clock starts later. `compile` codes pass, and the core maps them (`verbs.ts:452-461`).
+
+### 4. What crosses
+
+To the executor: the source, component or artifact, the input, the time left, the HTTP flag, whether a log sink exists,
+the wasm header, and the caps of #17 (`heapBytes`, `maxTicks`) and #280 (the wasm memory ceiling). From it: import
+requests, log lines and one outcome. The principal, credentials, stores, policy, records, the host's environment and
+every other call's imports stay: the executor sends a name, and the host calls the closure the core built for that
+frame.
+
+### 5. Loss, codes and side effects
+
+| Event                                       | Code                                        | Core's answer                                                                                                                    |
+| ------------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| The limit, or an abort                      | `timeout`                                   | 504; with request time left a `validate`, a deploy's compile and a build 503 (`verbs.ts:275`, `verbs.ts:459`, `artifact.ts:160`) |
+| An executor is lost, or breaks the protocol | `host-error`                                | 500 `internal`; a `validate` 503                                                                                                 |
+| `gen/` fails its hash check                 | `host-error`, permanent (`load.ts:139-147`) | 500                                                                                                                              |
+| An executor cannot start                    | `unavailable`                               | 503; the pool's `host-error` (`pool.ts:228`) becomes this                                                                        |
+| Closed, or over a queue or byte ceiling     | `unavailable`                               | 503                                                                                                                              |
+
+At or past the request deadline (ADR 0022) a `validate` or a deploy's compile is `504` whatever its code
+(`verbs.ts:275`, `:450`, `:458`), and so is a build where the table has 503 (`artifact.ts:110-114`). A store call that
+the deadline overtakes is `504` too, its result dropped, and one not made yet is not made.
+
+ADR 0024 section 9 says when a child's death is `memory-limit` instead. After a failed start the driver starts nothing
+for 1 s, doubling to 30 s, and a call that needs an executor then is `unavailable`. That code is only for a job that
+has not run. A parent that passes up a child's refusal answers `503` after its own writes, as ADR 0010 section 4 has
+it: §errors lets a refused composed call raise its code in the tree.
+
+A client can tell two kinds of answer apart by the problem `detail`. "Nothing ran" is a `503` that the core raised
+before the root frame's job was handed to an executor, which it knows because the pair is not in the root frame's record
+(ADR 0010 section 5). "May have written" is every other `503`, a parent's included, a `500` from a lost executor and
+every `504`, with no new driver field. `Retry-After` goes only on a "nothing ran" `unavailable`, with the backoff's
+remaining whole seconds where one is known and 1 s otherwise, and never on a code an executor claimed. A `503` that
+needs the operator, because every slot is lost or no helper can start, says so and carries none. A lost executor and a
+protocol breach share one client text, and only the permanent `gen/` failure has another. The docs say that restact-js
+ignores `Idempotency-Key`, so a client checks state before it retries the second kind, and a harness's automatic tool
+retries stay off against it.
+
+An operator learns what happens to executors from a named sink, `onEvent`, on `createPool` and `createProcessPool`, on
+the scheduler seam they share (section 9). Its events are typed: start failed, backoff entered and left, executor lost,
+slot lost and recovered, `end` rerun, helper died and restarted, protocol breach, reach failure in a later child, and
+every slot lost, which names its fix. A state change is emitted once; a per-call kind is coalesced to at most one a
+second, with a count of those dropped, so a tenant cannot flood the sink, and security events are always printed,
+coalesced the same way. An event carries the job's correlation id, from which the core attaches the route, the verb
+owner and the caller, a fixed classification, and `security: true` for a protocol breach and a later child's reach
+failure. No event is emitted for `uncontained: true` itself. The escaped stderr head, cut at 4 KiB by `escapeAndCut`,
+goes only to a subscriber, in a field named as untrusted (`untrustedHead`). By default the sink prints kind, slot,
+correlation id and classification through `console.warn` with the `restact:` prefix (ruling 20). Each pool has read-only
+counts of live, spare, lost and backing-off executors.
+
+Nothing is retried, because an import may already have written. Object writes held for the commit (ADR 0013 section 7)
+are dropped with the frame; a write that commits at its call, and a composed child's commit, stay. An import running in
+the host runs to its end, and its write can land after the `timeout`; none starts at or past the request deadline, and
+one already issued is not rolled back (ADR 0022 section 5). A composed child whose parent is lost runs to its own
+deadline and may commit. These rules hold at the levels the core can advertise, `eventual` and `conditional`
+(`types.ts:13`); `atomic-invocation`, whose discard on a limit failure a write that commits at its call would break
+(§consistency), is never claimed (ADR 0013 section 7). A host import that calls out, a model call or a fetch, should
+take the request's signal (ADR 0022), so that the host stops waiting and makes no further call past the deadline;
+whether a provider stops billing on an abort is the provider's behaviour, which this record does not claim.
+
+### 6. Dynamic Workers (workerd)
+
+Everything here is an assumption until the spike. One `load()` per call with `globalOutbound: null`, an empty `env`, and
+`cpuMs` from the call's limit, over module bytes the parent has hashed (today workerd checks names only). The parent
+races the RPC against a timer, passes one per-call target whose only method is the bridge, and checks every value as
+hostile. JSPI glue is a second `gen/` build over the same core modules, shipped as source strings, with its own entry in
+`gen/integrity.js`, checked like the first (ADR 0002). The driver runs `runner.ts`'s `Call`, outcome and `minted` logic
+behind an import adapter under which an import may suspend; a fork of that logic goes back to the maintainers.
+
+| Assumption                                                               | If it fails                                                                                                                           |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| The loader runs under local `wrangler dev` and enforces `cpuMs` there    | production-only enforcement goes back to Nathan (ruled)                                                                               |
+| JSPI works in a loaded Worker with jco's async glue and the pinned wasm  | no import can be served; back to Nathan                                                                                               |
+| The parent can end a running loaded Worker at a wall-clock instant       | `cpuMs` alone does not meet §limits, composed or not: a 2 s verb that waits 1.9 s and then loops runs to about 3.9 s. Open question 1 |
+| The parent's timer fires while the loaded Worker loops                   | only `cpuMs` ends a loop, and promise 1 rests on it                                                                                   |
+| A loaded Worker over its memory ends alone, and the parent sees an error | `memoryLimitBytes` stays absent; if the parent dies with it, back to Nathan                                                           |
+| `load()` gives a fresh isolate, affordable per call                      | `get()` with a per-call id; a shared isolate is refused, as a shared child is                                                         |
+| Bridge RPC does not exhaust `subRequests`, and RPC carries 12 MiB        | a documented cap on import calls or on input                                                                                          |
+
+The pinned `workerd` 1.20261029.1 has `WebAssembly.Suspending`, and its binary names a `NullIsolateLimitEnforcer`, so
+the first row may fail locally. Until the spike shows that the parent can end a loaded Worker at a wall-clock instant,
+or question 1 is ruled, the driver reports `preempts: false`, and slice 11 sets `true` only once that is recorded here
+(ruling 19).
+
+The presets of ADR 0024 are the process executor's alone: this driver has no launcher, and the platform contains it. On
+hosted Cloudflare it keeps an escape off the machine and other customers by the platform's claim, not tested here, and
+not off the loader Worker or other callers' frames: Cloudflare's launch post says that a one-off Dynamic Worker usually
+runs on the same machine, the same thread even, as the Worker that loads it (by reading, not run). The repository README
+of `workerd`, at the tag of the pinned build, says that it "on its own does not contain suitable defense-in-depth
+against the possibility of implementation bugs", and that possibly-malicious code must run "inside an appropriate secure
+sandbox, such as a virtual machine". So self-hosted workerd is at the uncontained level of the Runtimes table. An
+operator's sandbox keeps an escape off the rest of the machine, and even then it reaches the parent Worker and other
+callers' frames in the same process.
+
+The driver refuses to start unless the host sets `externallyContained: true` (ruling 22; was ruling 10's `contained`),
+its statement that the platform or an operator's sandbox contains this process, or `uncontained: true` (trusted code,
+development) (ruling 10). Hosts on Cloudflare set one too: containment follows from where the code is deployed, which
+the driver cannot see, and no signal is known that tells the two apart. By the design both are booleans, `false` by
+default; any other value, or both, is a `TypeError` (ADR 0019), and the error for both names which to drop.
+`externallyContained` cannot be checked, and speaks of the machine, never of other callers in the process. The refusal
+and the README say: on Cloudflare's hosted platform, set `externallyContained: true`; on self-hosted workerd it asserts
+only that your sandbox keeps an escape off the machine, and never keeps callers in this process apart; untrusted verbs
+belong on the Node process executor, and trusted code sets `uncontained: true`. The Cloudflare quickstart's line carries
+that comment.
+
+### 7. Deno and Bun
+
+The pool is the driver, exported and tested as it is: `createPool` ran unchanged on Deno 2.9.7 and Bun 1.4.4 and ended a
+loop, a builtin and a hung import, with no thread or CPU use left. It needs no opt-out there or on Node, being the only
+planned driver on Deno and Bun (ruling 6). It reports `preempts` there already; the docs list those runtimes, and
+composition on them, once slice 12 passes. If load shows a `terminate()` that does not stop the thread, the fallback is
+a Web Worker driver on the same scheduler.
+
+### 8. Where ADR 0022 and #248 attach
+
+- ADR 0022 (Chris, 2026-11-25) fixes one deadline per request, at `fetch` or `core.invoke` entry, and one signal, which
+  aborts once, at that instant, with a `TimeoutError`. An `invoke`'s `deadlineMs` is at most the time left, and the
+  signal goes to both `invoke`s, `validate` and a deploy's `compile` (ADR 0022 ruling 10), not to a shared build's (ADR
+  0022 ruling 7). A driver treats an abort as its limit. One that ignores it stays correct: `deadlineMs` bounds an
+  `invoke`, and the core stops waiting for the other two at the deadline.
+- #248's core reservation is taken before the body is read and released when every frame of the tree has settled, or at
+  #248's expiry. A frame on a store that never answers settles too, since each of its store calls is raced against the
+  request deadline (ADR 0022 section 4) and promise 1 bounds its driver calls; the expiry is left for a driver that
+  breaks that promise. Bytes still held after the release are uncounted: those of a store or driver call the core no
+  longer waits for, and of a shared build, whose compile and bookkeeping writes no request ends (ADR 0022 ruling 7). A
+  parent that dies, or forges an outcome, while its callee runs frees nothing early. A composed call is charged to its
+  root, a build to the caller that leads the flight. #248's tenant limits also bound the executor slots and starts that
+  one root principal's trees, and anonymous callers together, may hold at once, counted in the core's admission over
+  each root's slot-holding frames; the runner's ceiling stays blind to tenants. A depth-8 tree holds every slot of the
+  default process pool, and a start costs about 200 ms of CPU, so until those limits land one caller can hold the
+  process pool: availability, not confidentiality. A follow-up issue under #248 carries this.
+- On the pool and the process executor, `maxQueue` counts queued jobs and jobs waiting on a cold load, and
+  `maxQueuedBytes` (a choice) counts their source, component, artifact and input. Both are reserved before any copy and
+  released at hand-over, where the driver drops its own references, as the in-process one has since #279
+  (`wasm.ts:215`). Today the pool copies the input (`pool.ts:413`), a component (`:506`) and an artifact (`:546`), keeps
+  them until the call settles, and a job waits on the load (`:455`) before the queue check (`:465`). Over either, a call
+  is `unavailable` before it starts, a composed child included, as ADR 0010 section 4 has it for `maxQueue`.
+- Executors are not such a ceiling: a call that finds none free queues under its deadline, a composed child too (ADR
+  0003, ADR 0010 section 4). Nor does what an executor sends draw on one, so no running call ends `unavailable`.
+
+### 9. Approaches
+
+| Point               | Chosen, and its cost                                                | Lost                                                                                                                                                                |
+| ------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Contract            | strict `preempts`, memory a second property; a host reads two facts | a `bounds` object or isolation label: changes every gate and host runner. One `untrusted` boolean: hides memory and rule 3's termination                            |
+| workerd imports     | JSPI                                                                | replay until each import is known: quadratic. None: no object access                                                                                                |
+| Self-hosted workerd | a statement by the host, which cannot be checked                    | document only, as for the pool, whose level is one on every host: here it changes with the deployment and nothing refuses. Detecting Cloudflare: no signal is known |
+
+One scheduler serves the pool and the process executor, so a fault in it affects both. It drives an internal executor
+seam: start, send one job, messages, and an end that is proven or lost, reusable for a thread and one-shot for a child.
+The scheduler and the dispatch module live outside `src/node/`, without `node:` imports, so section 7's Web Worker
+fallback reuses them; the seam is not exported.
+
+## Threat model
+
+- A verb in its sandbox uses its limits and calls its frame's imports. One that escapes QuickJS or Pulley controls one
+  wasm instance and calls the same closures, as the caller, under the core's checks (ADR 0015). One that escapes the
+  engine on a thread owns the host process, as today; ADR 0024 has what it gains in a child. One that escapes a loaded
+  Worker's isolate owns the process that runs it: on self-hosted workerd that holds the parent Worker, its bindings and
+  credentials and every other caller's frames, which exceeds the caller's authority, as on the pool. On hosted
+  Cloudflare the platform claims the machine and other customers, not the loader Worker or other callers' frames
+  (section 6).
+- An escaped compile can forge an artifact for its own component only, which runs where the deployer's verb runs. A
+  caller or an object value reaches the executor as capped bytes, and a caller spends starts, at most `size` at once. An
+  escaped executor can answer its own call with a code the server attests (section 3).
+
+## Runtimes
+
+| Driver                                                   | Runtimes        | Stops runaway code | Limits process memory | Contains an engine escape                                                                                                                                                |
+| -------------------------------------------------------- | --------------- | ------------------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| In process                                               | all             | no                 | no                    | no; trusted verbs only                                                                                                                                                   |
+| Pool                                                     | Node, Deno, Bun | yes                | no                    | no                                                                                                                                                                       |
+| Process executor, bubblewrap preset                      | Node on Linux   | yes                | yes, each process     | yes                                                                                                                                                                      |
+| Process executor, uid preset                             | Node on Linux   | yes                | yes, each process     | partly: not the network, IPC, the disk, `/tmp`, `/dev/shm`, or files and sockets open to others                                                                          |
+| Process executor, an operator's argv (`trustedLauncher`) | Node on Linux   | yes                | yes, each process     | as far as the reach test shows                                                                                                                                           |
+| Process executor, `uncontained`                          | Node on Linux   | yes                | yes, each process     | no                                                                                                                                                                       |
+| Dynamic Workers, hosted Cloudflare                       | workerd         | per the spike      | per the spike         | the machine and other customers, by the platform's claim; not the loader Worker or other callers' frames (section 6); starts with `externallyContained` or `uncontained` |
+| Dynamic Workers, self-hosted                             | workerd         | per the spike      | per the spike         | no, nor in an operator's sandbox (section 6); starts with `externallyContained` or `uncontained`                                                                         |
+
+The runner README has this one table of drivers, with the same rows, and the docs point mutually hostile tenants to the
+contained process executor (ruling 6), meaning its bubblewrap preset first and neither opt-out (ruling 12). Discovery's
+`networkAccess: "none"` is the grant to a verb in its engine; the last column is what an escape reaches. All but the
+first compose, workerd per the spike. The in-process driver stays as it is, for trusted verbs and for runtimes without
+worker threads. Browsers are not a shipped host (#155).
+
+## Evidence
+
+Throwaway probes on one Linux x64 machine, 2026-11-24: Node 22.23.4, Deno 2.9.7, Bun 1.4.4. Not shown: wasm verbs and
+sustained load on the Deno and Bun pools, macOS, other Linux hosts, and all of workerd.
+
+## Amendments
+
+Each takes effect with the slice named, the one that makes it true.
+
+- 0001 (slice 8): CI runners: the job of ADR 0024 slice 8 needs a VM with user namespaces, sudo and a container engine,
+  so the arc-light move keeps it on a VM.
+- 0002: the second `gen/` build's entry (slice 11) and the child's own hash check (slice 7).
+- 0003 (slices 2, 3, 5, 9 and 12): Drivers (table, order of worker replacement), Composition and deadlines (`maxQueue`,
+  "only on the pool"), Failure and shutdown (failed start, replacement, `close()`), Node entry, Minted codes,
+  Alternatives ("untested on Deno and Bun"), Consequences.
+- 0004 (slices 9, 11 and 12): the package table ("the pool on Node only").
+- 0005 "What runs where" and the paragraph after it. 0007 Composed children. 0011 Context and Runtimes. 0013 section 2
+  and Runtimes. 0014 Runtimes. 0018 Runtimes. Each with slices 9 and 12.
+- 0008 The harness: a leg on the process executor (slice 9) and on Deno and Bun hosts (slice 12).
+- 0009 (slices 7 and 9): section 4 (wall clock, memory, output), section 5 (`memory-limit` and `unavailable` rows),
+  section 6, Runtimes.
+- 0010 (slices 9 and 12): "Rulings in force", section 3 (its last bullet), sections 4 and 7, Runtimes.
+- 0015 (slices 7 and 9): sections 2, 5 and 6, H14's message (it names 1024 MiB), Threat model, Runtimes, Consequences,
+  Amendment 2026-11-23.
+- 0016 (slices 11 and 12): Runtimes (the `postgresStore` and workerd lines) and Consequences (the first bullet).
+- 0019 (slices 9 and 12): Context, item 3, Consequences. Its docs' definition of trusted code excludes a verb chosen or
+  deployed, without a person's review, by an agent that can read untrusted content, or with any credential such an agent
+  holds (ruling 21; ADR 0019 is accepted).
+- 0020 (slice 9): stage 4, and one new stage for ADR 0024 slice 9's smoke.
+- "Pool only" wording (slices 9 and 12): `SECURITY.md` (wasm verb path), `docs/getting-started.md` (lines 206 to 226,
+  235 and 252, which have Deno and Bun hosts set `trustedVerbs`, and Calling each one), and the root, core, runner, hono
+  and store-sql READMEs.
+
+## Slices
+
+Each starts with test-engineer's failing tests, keeps `node:` imports under `src/node/` (ADR 0001) and adds no
+dependency. No internal seam disables or weakens the reach test, the proof, a startup refusal or a 1 s window; a test
+that needs a weaker host builds one. Slices 1 to 5 and 12 depend on no unmeasured item of ADR 0024; slice 11 comes after
+slices 2 and 5, and slice 12 after slices 1 and 4, independent of slices 5 to 11. The build order stays the
+maintainers'.
+
+1. The contract suite, named async checks with no framework, holding what the pool already passes, and its `./contract`
+   export, black-box until slice 7 (section 2). CHANGELOG, which says the suite is part of the public driver interface.
+2. Extract the scheduler and bridge dispatch from `pool.ts`, move the pool onto section 3's re-checks, and add `onEvent`
+   and the executor counts (section 5). New checks first: promise 5, a `compile` that never rejects, a message over an
+   outstanding request, `unavailable` for a failed start, each event, and section 5's client texts in the core.
+   CHANGELOG.
+3. `maxQueue` over cold loads and `maxQueuedBytes` on `createPool` (#248's runner half). CHANGELOG.
+4. The suite's `signal` checks, over slice 2's scheduler, which keeps what #281 built into the pool: on each of the four
+   calls an abort at entry, in the queue, on a cold load and during the run ends `timeout` within promise 1's second.
+
+Slices 5 to 9 are in ADR 0024.
+
+10. The Dynamic Workers spike, throwaway, reported on #16. It depends on nothing above. A signal that tells hosted
+    Cloudflare from self-hosted workerd, if it finds one, goes back to Nathan; the refusal of section 6 does not wait
+    for it. It also asks whether `Call` serves a suspending import unchanged, and whether Cloudflare documents a
+    separation between a loaded Worker and its loader, which no spike can show from inside.
+11. The Dynamic Workers driver over `runner.ts`'s `Call`, reporting `preempts: false` until question 1 is decided
+    (ruling 19), its refusal without `externallyContained` or `uncontained`, the second `gen/` build's integrity entry,
+    and the `./workerd` export, with no module-level `cloudflare:` import, since the smoke imports every entry on Node.
+    CHANGELOG.
+12. Deno and Bun: the suite in each smoke, composition included, the least Deno permissions, `createCore` without
+    `trustedVerbs`, and ADR 0008's conformance job against a Deno host and a Bun host (Hono on each runtime's own
+    server) before the docs list composition there, or this record says that composition is advertised there without a
+    conformance run, and why. CHANGELOG.
+
+## Test matrix
+
+ADR 0024 adds the checks that only a process has.
+
+| Check                                                                                                                                                                                                                                 | Threads                          | Process           | Dynamic Workers |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ----------------- | --------------- |
+| The contract suite                                                                                                                                                                                                                    | yes; wasm on Deno and Bun is new | yes               | per the spike   |
+| `service.features` and every verb's `capabilities.interfaces` identical to the pool's                                                                                                                                                 | reference                        | yes               | yes             |
+| Heap, component and compile growth: host and a second tenant unharmed                                                                                                                                                                 | guest caps only                  | yes, at the limit | per the spike   |
+| Crash mid-call and mid-import, failed start and backoff, slot recovery after 20 losses                                                                                                                                                | yes                              | yes               | load failure    |
+| Each `onEvent` event once, with attribution and no input bytes; per-call kinds coalesced                                                                                                                                              | yes                              | yes               | per the spike   |
+| Wrong id, a message over an outstanding request, oversize, malformed, idle message, log flood, hostile `level`, raw controls                                                                                                          | all                              | all               | values          |
+| A verb's own `trap`, `host-error` and `timeout` are 422, a handed `timeout` 504 (ADR 0010 Tests)                                                                                                                                      | yes                              | yes               | yes             |
+| An executor's forged claim: of `timeout` or of a pair neither handed over nor build-attested, 422; of `trap`, `memory-limit`, `host-error` or a `RUNNER_CODES` or `WASM_CODES` code, it holds (500, 507, 429), for its own call alone | yes                              | yes               | yes             |
+| "Nothing ran" and "may have written": the problem body, `Retry-After` and texts, over HTTP and `/mcp`                                                                                                                                 | yes                              | yes               | yes             |
+| An abort at entry, in the queue, on a cold load and during the run of each of the four calls ends `timeout` within promise 1's second                                                                                                 | yes                              | yes               | per the spike   |
+| Composition to depth 8, a full driver, two composes in a row, a parent lost while its child runs                                                                                                                                      | yes                              | yes               | if it composes  |
+| Byte and load ceilings under a cold start; `close` with a hung call and a queue                                                                                                                                                       | yes                              | yes               | yes             |
+
+## Consequences
+
+- The pool stays the default; the process executor, in its bubblewrap preset first, is for hostile tenants.
+- Each additive `rest-act:plugin@0.1.0` function adds a row to the argument table (section 3) before a child can call
+  it, and fails closed until then.
+
+## Rulings
+
+Nathan's rulings on these records, numbered as the text cites them; rulings 1 to 8 answered the open questions of the
+draft when it was numbered 0022, and rulings 16 to 22 the expert board's questions 6 to 12. Each line is a summary;
+"amends" names the ruling it changes.
+
+1. One job per child, no reuse option (2026-11-24).
+2. What the workerd driver reports if the parent cannot end a loaded Worker at a wall-clock instant is decided after the
+   #16 spike; no value is proposed, and #16's `true` is conditional on the spike (2026-11-24).
+3. The 64 MiB frame cap, and `memory-limit` past it, for components too (2026-11-24).
+4. On macOS `createProcessPool` refuses at startup, and the thread pool serves local testing (2026-11-24).
+5. Slice 3, #248's runner half, comes before #240 (2026-11-24).
+6. `createProcessPool` refuses to start unless its canary cannot reach the host (read its `environ`, signal it, write
+   the package files). The exception is a named opt-out, `uncontained: true` (a proposed name), a boolean, `false` by
+   default, any other value a `TypeError` as in ADR 0019, for internal systems, trusted code and development.
+   Containment stays optional; its absence has to be deliberate. Reach is tested by behaviour, not by whether `launcher`
+   is set, and what the test does not show is stated. No warning: a refusal, as ADR 0019 chose. The thread pool stays
+   accepted with no opt-out, as the only planned driver on Deno and Bun, its boundary in one README table of drivers
+   (stops runaway code, limits process memory, contains an engine escape), and the docs point mutually hostile tenants
+   to the contained process executor. Untrusted is the default, trusted-only a named exception. Amends ruling B's "not
+   required" in that one respect (2026-11-24).
+7. `launcher` with `end`: when `end` is set it runs alone first, the group kill only as a fallback after 1 s, and the
+   proof shows that order works (2026-11-24).
+8. Composition may be advertised by any driver of this repository that keeps the `preempts` promises and passes the
+   contract suite, with no warning; the docs state the promises, the suite ships for authors of custom drivers, and the
+   docs say that the core cannot check a custom driver's claim. Extends Chris's 2026-11-10 ruling (2026-11-24).
+9. The driver builds the wrapper from tested presets, bubblewrap first; the startup test stays in every child; a custom
+   launcher argv starts only with a named opt-out separate from `uncontained`, and is still tested. More presets and a
+   fuller test are #275, and the preset list beyond bubblewrap is not ruled here. Amends ruling 6's "tested by
+   behaviour, not by whether `launcher` is set" (2026-11-24).
+10. The Dynamic Workers driver refuses to start unless the host sets `contained: true` or `uncontained: true` (the names
+    are proposals); hosted Cloudflare users set it too (2026-11-24).
+11. "We want a default container host to have a contained option if possible?", and the separate-user preset is to be
+    measured, bounded, with no exhaustion test; which presets ship is not ruled by it (2026-11-24).
+12. A uid per child slot, by `setpriv`, ships as the second release preset, with its measured limits stated; the docs
+    still point hostile tenants to bubblewrap first; further presets stay with #275. A process limit on a child is not
+    ruled by it (2026-11-24).
+13. A process limit of 32 per child by default, in both presets, configurable; its name and range are proposals
+    (2026-11-25).
+14. The uid preset refuses to start in a container whose pid 1 does not reap orphans, and the error names `--init`
+    (2026-11-25).
+15. The spare-uid helper is in the release design; its details stay proposals until measured, and its bounded probe is
+    approved (2026-11-25).
+16. Under `uncontained` an operator's own launcher argv is not reach-tested, but a child may hold nothing the host lacks
+    (capabilities, uid 0, `NoNewPrivs`; a root-host attempt fails wherever it fails for the host); outside `uncontained`
+    the argv is still tested, as ruling 9 has it. Amends ruling 9 (2026-11-28).
+17. The refusal of a container pid 1 that does not reap orphans applies in every preset, and the error names `--init`.
+    Extends ruling 14 (2026-11-28).
+18. A readable file under `/run/secrets` or `/var/run/secrets`, a slot-writable `os.tmpdir()` and a slot-writable Node
+    compile cache each refuse the start, each naming its fix; none is downgraded to a line in the containment report.
+    Under ruling 11 (2026-11-28).
+19. Until the #16 spike shows a wall-clock end or question 1 is ruled, the Dynamic Workers driver reports
+    `preempts: false`. An interim only, under ruling 2: question 1 stays open and no final value is ruled (2026-11-28).
+20. The operator event sink prints through `console.warn` by default, rate-limited, with no event for `uncontained`
+    itself, and the example apps print the containment report at boot. Under ruling 6, whose "No warning" for the
+    opt-out itself stands (2026-11-28).
+21. Accepted ADR 0019's `trustedVerbs` docs take the definition of trusted code: code chosen or deployed without a
+    person's review, by an agent that reads untrusted content, is not trusted code. Its full text, with its clause on
+    such an agent's credentials, is the 0019 line under Amendments. Amends ADR 0019's docs (2026-11-28).
+22. Names: `trustedLauncher` (was `unverifiedLauncher`) and `externallyContained` (was workerd's `contained`), and
+    `taskLimit` stays; the docs say of `taskLimit` "processes and threads, not jobs". `uncontained` (still ruling 6's
+    proposed name) and `uidBase` (still a proposal) were not asked and stay as they are (2026-11-28).
+23. ADR 0024's length, 8,475 words, is accepted for the board PR, with no trim now (2026-11-28).
+24. Slice 8's five bounded checks are approved in principle: the init kill with pid 1 traced at Yama scope 0 (one child,
+    no fork loop), the bubblewrap argv once on Ubuntu 26.04, one orphan under bubblewrap reaped within 1 s,
+    `unshare -U true` as a slot uid, and `ulimit -f 0` under Node and the runner. Bounded, on a throwaway VM only and
+    never on the development machine; the exact commands are still shown to Nathan when slice 8 is written (2026-11-28).
+
+Ruling B (Nathan, 2026-11-24; its public location is to be confirmed): the process executor's threat model, option B. A
+separate process with memory and time limits and a launcher hook; the child gets an empty environment, and the operator
+can wrap it in bubblewrap, a container or another uid. Containment is documented and tested with one reference wrapper,
+but not required. A missing memory limit is refused at startup.
+
+Chris, 2026-11-10 (ADR 0010, "Rulings in force"): composition is advertised only on the Node pool.
+
+Ruling 6 amends ruling B, and ruling 9 amends ruling 6. Rulings 12 to 15 add to ruling 11. Ruling 8 extends Chris's
+2026-11-10 ruling. Ruling 16 amends ruling 9, ruling 17 extends ruling 14, ruling 18 is under ruling 11, ruling 19 is an
+interim under ruling 2, and ruling 20 is under ruling 6. Ruling 21 amends accepted ADR 0019's docs, and ruling 22
+settles three names.
+
+## Open questions
+
+1. What does the workerd driver report if the parent cannot end a loaded Worker at a wall-clock instant? Decided after
+   the #16 spike (ruling 2); #16's `true` is conditional on it. No final value is proposed; until then the driver
+   reports `preempts: false`, an interim (ruling 19).
+
+Open questions 2 and 4 are in ADR 0024; 3 and 5 are ruled (rulings 9 and 10). Revisit when the spike reports. #17's
+numbers are in ADR 0003.
+
+Questions 6 to 12, the expert board's (2026-11-28), are ruled (rulings 16 to 22).
+
+## Proposals
+
+Proposed in this record and not ruled.
+
+| Proposal                                      | Where                         | Status                       |
+| --------------------------------------------- | ----------------------------- | ---------------------------- |
+| `uncontained`: name                           | section 6; ADR 0024 section 4 | proposed; the board keeps it |
+| `onEvent`, `untrustedHead`: names             | section 5                     | proposed                     |
+| both workerd booleans `true` is a `TypeError` | section 6                     | proposed                     |
+| `maxQueuedBytes`                              | section 8                     | a choice                     |

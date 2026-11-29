@@ -125,6 +125,13 @@ if (!URL) {
       { describe, it },
       `postgresStore, ${label}`,
       async () => (await make(opts)).verbs,
+      async () => make(opts),
+    );
+    objectStoreContract(
+      { describe, it },
+      `postgresStore, ${label}, guard`,
+      async () => (await make(opts)).objects,
+      { guard: true },
     );
   }
 

@@ -7,7 +7,26 @@ const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
 
 // Runs against any ObjectStore so a host's store (#6) is held to the same contract. `children` is optional on the
 // interface, so its cases return early on a store without it.
-export function objectStoreContract(t: TestApi, name: string, make: Factory) {
+type CallOpts = { signal?: AbortSignal };
+// ADR 0027 section 8's optional member, declared here until src/types.ts carries it.
+type GuardedObjectStore = ObjectStore & {
+  foreignBelow?(
+    path: string,
+    owner: string,
+    limit: number,
+    opts?: CallOpts,
+  ): "none" | "found" | "bound" | Promise<"none" | "found" | "bound">;
+};
+
+// `opts.guard` opts in to foreignBelow: TestApi has no skip, so a store that omits it does not register those cases,
+// and one that sets it without the member fails them by name.
+export function objectStoreContract(
+  t: TestApi,
+  name: string,
+  make: Factory,
+  opts: { guard?: boolean } = {},
+) {
+  if (opts.guard) foreignBelowCases(t, name, make);
   t.describe(`ObjectStore contract: ${name}`, () => {
     t.it("declares what it guarantees", async () => {
       const s = await make();
@@ -382,5 +401,112 @@ export function objectStoreContract(t: TestApi, name: string, make: Factory) {
         assert.equal(await s.getObject("/a", o), undefined);
       },
     );
+  });
+}
+
+// ADR 0027 section 8. The cases avoid any claim about which record a bounded read reaches first, since a store may
+// scan in any order; they use sets where every record below is foreign, or every record is the owner's.
+function foreignBelowCases(t: TestApi, name: string, make: Factory) {
+  t.describe(`ObjectStore foreignBelow contract: ${name}`, () => {
+    async function setup(owners: Record<string, string | null>) {
+      const s = (await make()) as GuardedObjectStore;
+      assert.equal(
+        typeof s.foreignBelow,
+        "function",
+        "ObjectStore.foreignBelow is required for the guard",
+      );
+      assert.ok(s.putObject, "a writable store has putObject");
+      for (const [path, owner] of Object.entries(owners)) {
+        assert.equal(typeof (await s.putObject(path, body(owner), null)), "string");
+      }
+      const ask = async (path: string, owner: string, limit = 1000) => {
+        assert.ok(s.foreignBelow);
+        return s.foreignBelow(path, owner, limit);
+      };
+      return { s, ask };
+    }
+
+    t.it("answers none when nothing is stored below the path", async () => {
+      const { ask } = await setup({});
+      assert.equal(await ask("/a", "alice"), "none");
+    });
+
+    t.it("answers none for objects below that the owner owns", async () => {
+      const { ask } = await setup({ "/a/b": "alice", "/a/b/c": "alice" });
+      assert.equal(await ask("/a", "alice"), "none");
+    });
+
+    t.it("answers found for a child owned by someone else", async () => {
+      const { ask } = await setup({ "/a/b": "bob" });
+      assert.equal(await ask("/a", "alice"), "found");
+    });
+
+    t.it("answers found for a deeper descendant owned by someone else", async () => {
+      const { ask } = await setup({ "/a/b/c/d": "bob" });
+      assert.equal(await ask("/a", "alice"), "found");
+    });
+
+    t.it("counts an owner of null as someone else", async () => {
+      const { ask } = await setup({ "/a/b": null });
+      assert.equal(await ask("/a", "alice"), "found");
+    });
+
+    t.it("finds a foreign object among the owner's own", async () => {
+      const { ask } = await setup({ "/a/1": "alice", "/a/2": "bob", "/a/3": "alice" });
+      assert.equal(await ask("/a", "alice"), "found");
+    });
+
+    t.it("looks strictly below: the object at the path itself never counts", async () => {
+      const { ask } = await setup({ "/a": "bob" });
+      assert.equal(await ask("/a", "alice"), "none");
+    });
+
+    t.it("never counts an object at a sibling prefix such as /ab, /a-x or /a0", async () => {
+      const { ask } = await setup({
+        "/ab": "bob",
+        "/ab/c": "bob",
+        "/a-x": "bob",
+        "/a0": "bob",
+        "/a0/b": "bob",
+      });
+      assert.equal(await ask("/a", "alice"), "none");
+    });
+
+    // A LIKE pattern would read the underscore and percent sign as wildcards.
+    t.it("treats _ and % in the path as plain characters", async () => {
+      const { ask } = await setup({ "/ab/x": "bob", "/a%/x": "bob" });
+      assert.equal(await ask("/a_", "alice"), "none");
+      assert.equal(await ask("/a%", "alice"), "found", "the real child of /a% is foreign");
+    });
+
+    t.it("does not see below a different parent", async () => {
+      const { ask } = await setup({ "/b/c": "bob" });
+      assert.equal(await ask("/a", "alice"), "none");
+    });
+
+    t.it("answers bound when limit + 1 records below all belong to the owner", async () => {
+      const { ask } = await setup({ "/a/1": "alice", "/a/2": "alice", "/a/3": "alice" });
+      assert.equal(await ask("/a", "alice", 2), "bound");
+    });
+
+    t.it(
+      "answers none when exactly limit records are below and all belong to the owner",
+      async () => {
+        const { ask } = await setup({ "/a/1": "alice", "/a/2": "alice" });
+        assert.equal(await ask("/a", "alice", 2), "none");
+      },
+    );
+
+    t.it("answers found, not bound, when every record read is foreign", async () => {
+      const { ask } = await setup({ "/a/1": "bob", "/a/2": "bob", "/a/3": "bob" });
+      assert.equal(await ask("/a", "alice", 2), "found");
+    });
+
+    t.it("accepts a trailing unaborted { signal } and answers as without one", async () => {
+      const { s } = await setup({ "/a/b": "bob" });
+      assert.ok(s.foreignBelow);
+      const o = { signal: new AbortController().signal };
+      assert.equal(await s.foreignBelow("/a", "alice", 1000, o), "found");
+    });
   });
 }

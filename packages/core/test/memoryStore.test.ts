@@ -9,6 +9,9 @@ import { memoryStore, type ObjectStore } from "../src/index.ts";
 import { syncVerbs } from "./candidates.helpers.ts";
 
 objectStoreContract({ describe, it }, "memoryStore().objects", () => memoryStore().objects);
+objectStoreContract({ describe, it }, "memoryStore().objects, guard", () => memoryStore().objects, {
+  guard: true,
+});
 // memoryStore answers one page; this re-pages children one key at a time, as a database store does, so the paging
 // cases really send cursors. `offset` makes a probe store that pages by position instead of by key.
 function pagedObjects(inner: ObjectStore, offset = false): ObjectStore {
@@ -44,7 +47,12 @@ describe("the object suite rejects a store that pages children by offset", () =>
     await assert.rejects(async () => c[1]());
   });
 });
-verbStoreContract({ describe, it }, "memoryStore().verbs", () => memoryStore().verbs);
+verbStoreContract(
+  { describe, it },
+  "memoryStore().verbs",
+  () => memoryStore().verbs,
+  () => memoryStore(),
+);
 artifactStoreContract({ describe, it }, "memoryStore().artifacts", () => memoryStore().artifacts);
 
 describe("memoryStore()", () => {

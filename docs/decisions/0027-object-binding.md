@@ -1,7 +1,10 @@
 # 0027. Object binding
 
 Status: Proposed, 2026-11-28, for #244 (settles #185). It encodes Nathan's rulings of 2026-11-24 on #244 and #185,
-and Nathan's rulings of 2026-11-28 on each choice below.
+Nathan's rulings of 2026-11-28 on each choice below, and two rulings of 2026-11-29 on removal (choices 6 and 11).
+
+References: #185, #244, #304 (a prefix index for the memory store's guard), #305 (an audit helper for a store switched
+to `strict`), stackumi/restact#205, #206 and #207 (spec questions 1 to 3), stackumi/restactd#1834 (its binding gate).
 
 Draft citations: "l." is draft-byrd-restact-protocol-00.md and "O l." is draft-byrd-restact-objects-00.md, both at
 stackumi/restact 9dffc3a. Code references are to main at 32d93d6.
@@ -72,6 +75,14 @@ full-authority rule of section 2. Choice 4 is A; stackumi/restact#205 asks the s
 stackumi/restact#206. Choice 13: the conformance pin moves to the newest nightly that passes, and every check it adds
 is recorded, `OBJ/READ-TIER-*` included, with any new failure reported on its own.
 
+Rulings (Nathan, 2026-11-29):
+
+1. A code delete at a `{id}`-first pattern under `strict` skips the `{id}`-first `409` and goes to operator removal
+   or the verb's owner check. Define, replace and `policy` write keep the `409`.
+2. Removal, directly or by the cascade, needs the verb's own owner check and the anchor object's `write` rule, not
+   ownership of the anchor (O l.262-264, O l.308-311). Define, replace and `policy` write keep ownership plus
+   `write`. This narrows choice 6 for removal.
+
 Each item can be accepted or cut. Items 7, 8 and 10 are MUSTs of the draft for a server that advertises `strict`
 with authentication configured: cutting one means a spec change in stackumi/restact or not shipping `strict`, and the
 strict default (l.360) binds a server that supports it.
@@ -95,8 +106,9 @@ strict default (l.360) binds a server that supports it.
    `createCore` refuses `strict` on a store pair without them and names `objectBinding: "implicit"` as the opt-out
    (section 6). Recommend: accept. Cost: a host with its own stores must implement an atomic two-record write to get
    the default. The alternative (ordered compare-and-set with a compensating delete) is in "Alternatives".
-6. Binding authority is ownership of the anchor and the object's `write` decision together (O l.262-268, section 4).
-   Recommend: accept. restactd tests ownership alone.
+6. Binding authority for a define, a replace and a `policy` write is ownership of the anchor and the object's `write`
+   decision together (O l.262-268, section 4). Removal needs the verb's owner check and the object's `write` decision,
+   not ownership of the anchor (ruling 2 of 2026-11-29). Recommend: accept. restactd tests ownership alone.
 7. The cascading object `DELETE` under `strict`, with a new `anchored` store member (section 7). Recommend: keep.
 8. The ancestor-creation guard under `strict` with authentication, with a new `foreignBelow` store member, a bound of
    1000 records, no operator exemption, and core-owned `/@shared` records outside it (section 8). Recommend: keep.
@@ -104,10 +116,12 @@ strict default (l.360) binds a server that supports it.
    non-reader answer and never a pass (section 9). Recommend: keep; it is the core's existing rule.
 10. The absent-object answer for a caller who may not read the anchor (section 10). Recommend: keep.
 11. `DELETE …:verb/code` at an absent anchor under `strict` answers `409` `object-binding`, as restactd does
-    (section 4). Recommend: accept, pending spec question 2.
+    (section 4). A code delete at a `{id}`-first pattern has no anchor and skips the binding step (ruling 1 of
+    2026-11-29). Recommend: accept, pending spec question 2.
 12. Call-graph resolution moves after every authority decision, in both modes (section 5). Recommend: accept. Under
     `implicit`, a redeploy by a caller without the verb's `write` that also names an action from a function now gets
-    `403` instead of `400`.
+    `403` instead of `400`. A parse failure (`422`, `503`) also comes before the call-graph `400` or `503`, in
+    `implicit` mode too.
 13. Tests, quickstarts and examples create the anchor first; root-scope deploys in tests use an operator; the
     conformance harness gets `RESTACT_TOKEN_OPERATOR` and an `operator`, and `RESTACT_CONFORMANCE_TAG` moves to a
     nightly that carries the root-scope checks (section 11). Recommend: accept, as ruled.
@@ -143,11 +157,12 @@ present, and `operator` returns exactly `true` for a frozen copy of the principa
 predicate is synchronous and is called at most once per request.
 
 An operator request also carries its principal's full authority (l.1749-1752). The predicate sees the subject alone
-and cannot tell, so the core excludes a delegated request before `operator` is called: `validPrincipal` marks a
-principal whose claims carry no `act` (full authority) in a module-private set, only a marked principal is ever
-passed to `operator`, and a copy, spread or hand-built principal is unmarked and fails closed. Nothing the provider
-returns sets or clears the mark. A host provider that accepts a reduced credential signals it with `act`. A reduced credential the core itself
-later accepts is marked the same way.
+and cannot tell, so the mark is inverted: `markFullAuthority` (binding.ts) puts the principal object the core builds
+from a provider's output into a module-private `WeakSet` when its claims carry no `act` claim. `isOperator`
+requires the mark before it calls `operator`, so a copy, a spread, a hand-built principal or any reduced credential is
+unmarked and is never an operator. Nothing the provider returns sets or clears the mark. A host provider that accepts
+a reduced credential signals it with `act`. A reduced credential the core itself later accepts is marked the same
+way.
 
 On a configured provider, in both modes:
 
@@ -158,21 +173,22 @@ On a configured provider, in both modes:
   neither rollback nor a `props` property; `dataProperties` is host configuration, which the rule does not govern
   (l.1804-1805).
 - Choice 3: an operator's `DELETE …:verb/code` at root scope skips the binding step and the verb's owner check, and
-  still answers `404` where no verb is defined on the exact pattern.
+  still answers `404` where no verb is defined on the exact pattern. A non-operator's code delete at root scope is
+  decided by the verb's owner check alone, because a `{id}`-first pattern has no anchor and `""` is exempt.
 
 ### 3. The anchor
 
 The anchor of a definition pattern is its deepest concrete ancestor (O l.245-251): the literal segments before the
 first `{id}`, as an object path with a leading `/`.
 
-| Pattern             | Anchor                                                      |
-| ------------------- | ----------------------------------------------------------- |
-| `a/b`               | `/a/b`                                                      |
-| `counters/{id}`     | `/counters`                                                 |
-| `counters/{id}/x`   | `/counters`                                                 |
-| `ws/1/{id}/{id}`    | `/ws/1`                                                     |
-| `""` (unbound root) | none; exempt from binding, still under section 2            |
-| `{id}`, `{id}/x`    | none; refused `409` under `strict`, after section 2's `403` |
+| Pattern             | Anchor                                                                                                                                              |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `a/b`               | `/a/b`                                                                                                                                              |
+| `counters/{id}`     | `/counters`                                                                                                                                         |
+| `counters/{id}/x`   | `/counters`                                                                                                                                         |
+| `ws/1/{id}/{id}`    | `/ws/1`                                                                                                                                             |
+| `""` (unbound root) | none; exempt from binding, still under section 2                                                                                                    |
+| `{id}`, `{id}/x`    | none; refused `409` under `strict` for a define, a replace and a `policy` write, after section 2's `403`; not refused for a code delete (section 4) |
 
 - Binding belongs to the definition's pattern, never to the path a request invokes. A definition on `a` resolves for
   `/a/b/c` and is anchored at `/a`. `PUT /a/b/c:verb/code` writes the definition on the exact pattern `a/b/c`
@@ -183,18 +199,32 @@ first `{id}`, as an object path with a leading `/`.
 
 ### 4. The binding decision
 
-A new module, `packages/core/src/binding.ts`, holds `isRootScope`, `isOperator`, `anchorOf` and `bindingDecision`, so
-the HTTP path and the cascade share one answer. Under `strict`, for a define, a replace, a `policy` write or a code
-delete on a pattern that is not `""`:
+A new module, `packages/core/src/binding.ts`, holds what the HTTP path and the cascade share, so one answer holds
+everywhere. Its exports are:
 
-1. A pattern whose first segment is `{id}` is refused `409` `object-binding`.
+- `BindingConfig` and `Binding`, types: the resolved mode, `operator`, guard flag and verb store; the answer of a
+  decision.
+- `isRootScope`, `anchorOf` and `anchoredForm`: the root-scope test, the anchor of a pattern (`"/a/b"`) and its
+  pattern form without the slash (`"a/b"`). A pattern with a leading slash is a bug in the caller and throws.
+- `markFullAuthority` and `isOperator` (section 2).
+- `refuseRootScope` and `refuseUnanchorable`: a refusal `Response` or `null`, called before the body is read.
+- `bindingDecision(ctx, principal, pattern, act)`, where `act` is `"bind"` (the default: a define, a replace, a
+  `policy` write) or `"remove"` (a code delete).
+
+Under `strict`, for a pattern that is not `""`, `bindingDecision` runs these steps:
+
+1. A pattern whose first segment is `{id}`: for `"bind"` it is refused `409` `object-binding`. For `"remove"` it
+   passes with no anchor, and the verb's own owner check decides (ruling 1 of 2026-11-29).
 2. The anchor's `getAccess` is read through the request deadline's gate. A throw or rejection answers `503`.
 3. No record: `409` `object-binding`, with a detail that names the anchor path, which the request itself carries, and
    says to create the object first.
 4. A stored policy that does not parse answers `503`.
-5. The caller is the owner (`principal.sub === owner`) and the object's `write` decision admits the caller: proceed,
-   carrying the anchor's path and the version this read returned.
-6. The caller may read the object: `403` `forbidden`.
+5. For `"bind"`: the caller is the owner (`principal.sub === owner`) and the object's `write` decision admits the
+   caller. For `"remove"`: the object's `write` decision admits the caller, owner or not (ruling 2). Either way the
+   request proceeds, carrying the anchor's path and the version this read returned.
+6. The caller may read the object: `403` `forbidden`. The detail for `"bind"` says only the owner of the anchor, with
+   write access to it, may bind or change a verb there; for `"remove"` it says removing a verb there needs write
+   access to the anchor.
 7. Otherwise: step 3's answer, with the same status, body and header fields.
 
 Choice 11: a code delete at an absent anchor gets step 3's `409`, as restactd answers. A verb on an absent anchor
@@ -239,7 +269,9 @@ the exact pattern, decides the binding (new, including the `{id}`-first `409`), 
 (`403`) and `413`, and writes with `put`.
 
 `DELETE …:verb/code`: `405`; `401`; then each attempt answers `404` where no verb is defined on the exact pattern,
-applies choice 3, decides the binding (new), then the owner check (`403`), and deletes with the record's version.
+applies choice 3 (an operator at root scope goes straight to the delete), decides the binding as a removal (new: no
+`{id}`-first `409`; the anchor's `write` rule, not ownership; an absent anchor is `409`), then the stored policy
+(`503` when it does not parse) and the verb's owner check (`403`), and deletes with the record's version.
 
 Why this order:
 
@@ -291,9 +323,10 @@ Each attempt of an object `DELETE`:
    a non-reader.
 2. Lists every page of `anchored`. Each entry is checked like a `candidates` answer (`checkedHeaders`); a failure or
    a malformed entry answers `503`.
-3. Requires the caller to be the owner of every listed verb, the authority `DELETE …:verb/code` requires. Otherwise
-   `403` to a reader and `404` to a non-reader, with nothing removed. A `VerbStore` without `delete` refuses the same
-   way when the list is not empty.
+3. Requires the caller to own every listed verb and the object's `write` rule to admit the caller: the authority
+   `DELETE …:verb/code` requires (the verb's owner check plus the anchor's `write` rule, not ownership of the anchor).
+   Otherwise `403` to a reader and `404` to a non-reader, with nothing removed. A `VerbStore` without `delete`
+   refuses the same way when the list is not empty.
 4. Evaluates a precondition, after authority, as today.
 5. Deletes each listed verb with the version it listed. A lost race starts the next attempt.
 6. Deletes the object with the version step 1 read. A lost race starts the next attempt; the third loss answers
@@ -318,10 +351,11 @@ Under `strict` with a configured provider, a writable `ObjectStore` needs `forei
   immediately before `putObject` with `ifVersion: null` (O l.284-286). `"found"` and `"bound"` both answer `409`
   `ancestor-claim` with one fixed detail that names no object or owner and says that resubmitting will not succeed
   (O l.282-283, O l.286-288). A failure answers `503`.
-- It covers the data-plane `PUT` at a free path and every create the object import makes: an unbuffered `setAt` to
-  another path reports `ancestor-claim` to the verb as that write's error, and a held or bound write that commits at
-  return answers the frame `409` `ancestor-claim` and is handled as the commit handles any refusal today (ADR 0013,
-  #225), so earlier commits stay (O l.291-293).
+- It covers the data-plane `PUT` at a free path and every create the object import makes. An unbuffered `setAt` to
+  another path gets `ancestor-claim` at the write, and the verb sees it as that write's error. A held write (one the
+  frame buffers until it returns) gets it at commit, the point this record chooses: the frame answers `409`
+  `ancestor-claim` and is handled as the commit handles any refusal today (ADR 0013, #225), so earlier commits stay
+  (O l.291-293).
 - No operator exemption: the draft allows one (O l.293-298), and restact-js has no operator act on the data plane.
 - Core-owned `/@shared/…` records (ADR 0018 Q3) are storage, not objects: no request names a path with an `@` segment.
   They are outside the guard, and the cascade never touches them.
@@ -342,7 +376,9 @@ policies the cascade parses, and `foreignBelow`. A stored `owner` that is neithe
   anchor's `409` `object-binding` (section 4 step 7, O l.975-976), with an identical body and header fields.
 - A cascade refused under section 7 step 3 gets `404` `not-found` (l.993), as does a refused `DELETE` today.
 - Both answers come from one access read whatever is stored, so the response falls in one timing class apart from the
-  authorization decision itself (l.1011-1013).
+  authorization decision itself (l.1011-1013). One exception: a caller who holds `delete` on the object but may not
+  read it gets the absent body after the anchored listing reads, so that caller's answer takes longer than a plain
+  absent one.
 - A reader gets `403` `forbidden`.
 
 ### 11. Discovery, features and conformance
@@ -358,35 +394,42 @@ policies the cascade parses, and `foreignBelow`. A stored `owner` that is neithe
 
 ### 12. Refusals
 
-| Refusal                    | Status and code                                        | When                                               | Place                                                                                                                                       |
-| -------------------------- | ------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Anonymous                  | `401` `unauthorized`                                   | configured provider                                | before every refusal below                                                                                                                  |
-| Root scope                 | `403` `forbidden`                                      | configured provider, both modes, define or replace | after the route's `400`, before every other parameter check                                                                                 |
-| `{id}`-first pattern       | `409` `object-binding`                                 | `strict`                                           | after the root-scope `403`; before the other parameter checks on a deploy or code write, after the `404` on a `policy` write or code delete |
-| Absent anchor              | `409` `object-binding`                                 | `strict`                                           | first check on stored state                                                                                                                 |
-| Foreign anchor, readable   | `403` `forbidden`                                      | `strict`                                           | same place                                                                                                                                  |
-| Foreign anchor, unreadable | `409` `object-binding`, identical to the absent answer | `strict`                                           | same place                                                                                                                                  |
-| Store failure              | `503` `unavailable`, `504` past the deadline           | any read this record adds                          | where the read is                                                                                                                           |
-| Cascade not authorized     | `403` to a reader, `404` `not-found` to a non-reader   | `strict` object `DELETE`                           | after the object's `delete` policy, before a precondition                                                                                   |
-| Ancestor claim             | `409` `ancestor-claim`                                 | `strict`, configured provider, a create            | after every other refusal of that write                                                                                                     |
-| Lost race, three times     | `409` `conflict`                                       | any attempt loop                                   | after the third attempt                                                                                                                     |
+| Refusal                    | Status and code                                        | When                                                                                                       | Place                                                                                                                                       |
+| -------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Anonymous                  | `401` `unauthorized`                                   | configured provider                                                                                        | before every refusal below                                                                                                                  |
+| Root scope                 | `403` `forbidden`                                      | configured provider, both modes, define or replace                                                         | after the route's `400`, before every other parameter check                                                                                 |
+| `{id}`-first pattern       | `409` `object-binding`                                 | `strict`, not a code delete                                                                                | after the root-scope `403`; before the other parameter checks on a deploy or code write, after the `404` on a `policy` write or code delete |
+| Absent anchor              | `409` `object-binding`                                 | `strict`                                                                                                   | first check on stored state                                                                                                                 |
+| Foreign anchor, readable   | `403` `forbidden`                                      | `strict`                                                                                                   | same place                                                                                                                                  |
+| Foreign anchor, unreadable | `409` `object-binding`, identical to the absent answer | `strict`                                                                                                   | same place                                                                                                                                  |
+| Store failure              | `503` `unavailable`, `504` past the deadline           | any read this record adds                                                                                  | where the read is                                                                                                                           |
+| Cascade not authorized     | `403` to a reader, `404` `not-found` to a non-reader   | `strict` object `DELETE`: the caller does not own every anchored verb or the object's `write` rule refuses | after the object's `delete` policy, before a precondition                                                                                   |
+| Ancestor claim             | `409` `ancestor-claim`                                 | `strict`, configured provider, a create                                                                    | after every other refusal of that write                                                                                                     |
+| Lost race, three times     | `409` `conflict`                                       | any attempt loop                                                                                           | after the third attempt                                                                                                                     |
+
+The two `403` details for a foreign anchor the caller may read: a define, a replace or a `policy` write says only the
+owner of the anchor, with write access to it, may bind or change a verb there; a code delete says removing a verb there
+needs write access to the anchor. Both name the anchor path, which the request carries. The ancestor-claim `409`
+carries one fixed detail that names no object or owner (section 8).
 
 The order of refusals for a path with a `:verb` segment (l.668-683) is unchanged: grammar, `501` for a second verb,
 then `401`; the steps above follow it.
 
 ### 13. Store costs
 
-| Store                                                             | Reads per deploy attempt               | The tied write                                                                                                                                                               | Cascade listing                                                                                                                           | Guard                                                                 |
-| ----------------------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `memoryStore`                                                     | `getAccess` and `get`, two map lookups | one synchronous step: compare both versions, write the record, set the object's version                                                                                      | the existing segment trie (ADR 0021): the anchor node's records and the subtree of its `{id}` child, so the cost follows the anchored set | a scan of every object key                                            |
-| store-sql, Postgres                                               | two primary-key reads                  | one statement: a data-modifying `WITH` that updates the anchor row's version, holding its row lock, and inserts or updates the verb row only when that update returned a row | one range scan of `verbs_pattern` over the pattern `P` and the patterns that begin with `P/{id}`                                          | one range scan of the primary key from `P/` to `P0` with `LIMIT 1001` |
-| store-sql, SQLite (`node:sqlite`, `better-sqlite3`, `bun:sqlite`) | two primary-key reads                  | two statements in one `BEGIN IMMEDIATE` transaction on the sync connection, through a new optional `Driver.batch`                                                            | as Postgres                                                                                                                               | as Postgres                                                           |
-| store-sql, D1                                                     | two primary-key reads                  | the same two statements in one `D1Like.batch`, which D1 runs atomically                                                                                                      | as Postgres                                                                                                                               | as Postgres                                                           |
-| A host's own stores                                               | as implemented                         | an atomic two-record write with its `ObjectStore`, or `objectBinding: "implicit"`                                                                                            | `anchored`                                                                                                                                | `foreignBelow`                                                        |
+| Store                                                             | Reads per deploy attempt               | The tied write                                                                                                                                                                                                                      | Cascade listing                                                                                                                           | Guard                                                                 |
+| ----------------------------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `memoryStore`                                                     | `getAccess` and `get`, two map lookups | one synchronous step: compare both versions, write the record, set the object's version                                                                                                                                             | the existing segment trie (ADR 0021): the anchor node's records and the subtree of its `{id}` child, so the cost follows the anchored set | a scan of every object key                                            |
+| store-sql, Postgres                                               | two primary-key reads                  | one statement: a data-modifying `WITH` that locks the anchor row at the decided version, writes the verb row (insert or update) where the lock returned a row, and bumps the anchor's version only if the verb write returned a row | one range scan of `verbs_pattern` over the pattern `P` and the patterns that begin with `P/{id}`                                          | one range scan of the primary key from `P/` to `P0` with `LIMIT 1001` |
+| store-sql, SQLite (`node:sqlite`, `better-sqlite3`, `bun:sqlite`) | two primary-key reads                  | two statements in one `BEGIN IMMEDIATE` transaction on the sync connection, through a new optional `Driver.batch`                                                                                                                   | as Postgres                                                                                                                               | as Postgres                                                           |
+| store-sql, D1                                                     | two primary-key reads                  | the same two statements in one `D1Like.batch`, which D1 runs atomically                                                                                                                                                             | as Postgres                                                                                                                               | as Postgres                                                           |
+| A host's own stores                                               | as implemented                         | an atomic two-record write with its `ObjectStore`, or `objectBinding: "implicit"`                                                                                                                                                   | `anchored`                                                                                                                                | `foreignBelow`                                                        |
 
 The two-statement form (illustrative): the first statement writes the verb row only where the anchor row still has the
 decided version; the second sets the anchor's new version only where it still has the decided version and the verb
 row now has the new verb version. When the first changes no row, the second changes none and the call returns false.
+`Driver.batch` and `D1Like.batch` must run their statements atomically and isolated from other statements; a driver
+or binding that cannot promise that omits `batch`, and its store then has no `putBound`.
 No index or column is added, and store-sql's schema stays at 1. A Postgres pool needs no pinned client, since the tied
 write is one statement.
 
@@ -421,8 +464,9 @@ write), or the anonymous caller.
   answers exactly as a found one.
 - Racing a delete and re-creation of an object to land a binding on the new owner's object. `putBound` fails when the
   anchor's version changed, and a cascade's last step fails when a deploy landed after it read the object.
-- Deleting another principal's object to clear its path. The cascade needs the caller to own every anchored verb, and
-  only the anchor's owner can bind there, so it is refused with nothing removed.
+- Deleting another principal's object to clear its path. The cascade needs the caller to own every anchored verb and
+  the object's `write` rule to admit the caller, and only the anchor's owner can bind there, so a caller with no
+  right to the object's verbs is refused with nothing removed.
 - Probing existence. A non-reader gets the absent answer from one access read; content refusals precede the binding
   answer (choice 4A) and the root-scope and `{id}`-first refusals read nothing stored.
 - A verb's author. A verb runs with the invoking caller's authority (l.1705-1712), so a definition reaches only what

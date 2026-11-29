@@ -25,3 +25,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0021](0021-indexed-route-lookup.md) Indexed route lookup (accepted)
 - [0022](0022-request-deadline.md) Request deadline (accepted)
 - [0025](0025-effective-grants.md) Effective grants (accepted)
+- [0027](0027-object-binding.md) Object binding (proposed)

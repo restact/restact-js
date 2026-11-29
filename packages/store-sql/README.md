@@ -3,7 +3,8 @@
 An `ObjectStore`, a `VerbStore` and an `ArtifactStore` for `@restact/core` that keep their data in a SQL database.
 The package has the shared store, the SQLite backend, the Postgres backend and the Cloudflare D1 backend. Every
 object and verb operation is one autocommit statement, and a conditional write wins or loses by the number of rows
-it changed.
+it changed. The one exception is `verbs.putBound` on SQLite and D1, which runs two statements as one atomic batch (see
+[Object binding](#object-binding)).
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
@@ -178,8 +179,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 
 ## Your own backend
 
-`sqlStore(driver, dialect, options)` is the shared store. A driver is two functions, and it is synchronous when it
-sets `sync: true`. It may add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
+`sqlStore(driver, dialect, options)` is the shared store. A driver is `all` and `run`, and it is synchronous when it
+sets `sync: true`. It may add `batch` (see [Object binding](#object-binding)); it may also add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
 makes that write count as 0 rows changed (a lost race), and any other answer lets the error propagate. Other
 statements never consult it. It may also set `chunksPerRead`, the number of artifact chunk rows `get` reads per query.
 It must be a positive integer, or `sqlStore` throws a `TypeError`. Each group is converted to bytes as it arrives, so
@@ -193,6 +194,8 @@ const driver: Driver = {
   sync: true, // leave out when the functions return promises
   all: (sql, params) => rowsOf(sql, params), // rows as objects
   run: (sql, params) => rowsChangedBy(sql, params), // the count of rows the statement changed
+  // Optional: runs the statements in order as one transaction, atomic and isolated, and returns each one's row count.
+  batch: (stmts) => runInTransaction(stmts),
 };
 const { objects, verbs, artifacts } = sqlStore(driver, sqliteDialect);
 ```
@@ -208,6 +211,29 @@ without letting the planner choose a sequential scan from the statistics: SQLite
 writes `col = v AND col >= v AND col <= v`. A custom dialect must supply all four.
 `sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count,
 or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
+
+## Object binding
+
+Under strict [object binding](../core/README.md#object-binding) the core needs four members that both stores provide
+(`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change: the schema stays
+at 1 and no index or column is added.
+
+- `putBound` writes a verb and gives its anchor object a new version in one atomic step. On Postgres it is one
+  statement, a data-modifying `WITH` that locks the anchor row at the decided version, writes the verb row, and bumps
+  the anchor's version only if the verb write returned a row, so a pool needs no pinned client. On SQLite and D1 it is
+  two statements sent through `Driver.batch` or `D1Like.batch`: the verb row is written only where the anchor still has
+  the decided version, and the anchor is bumped only where the verb row now has the new version.
+- `Driver.batch` and `D1Like.batch` must run their statements atomically and isolated from other statements, or be
+  omitted. A driver or binding that omits `batch` on a two-statement dialect gets a store with no `putBound`, and
+  `createCore` then refuses `strict` and names the opt-out `objectBinding: "implicit"`. `sqliteStore` supplies a
+  `batch` that runs `BEGIN IMMEDIATE` on its connection, so it needs a synchronous connection; `d1Store` passes
+  `D1Like.batch` through when the binding has one (D1 runs a batch atomically).
+- `anchored` pages the verbs anchored at an object with one range scan of `verbs_pattern` over the pattern and the
+  patterns that begin with `<pattern>/{id}`. An object `DELETE` under `strict` costs that listing plus one delete per
+  anchored verb.
+- `foreignBelow` is one range scan of the object table's primary key from `<path>/` to `<path>0` with `LIMIT` of the
+  bound plus one, so it reads at most 1001 rows and a sibling such as `/ab` beside `/a` is outside it.
+- A deploy under `strict` costs two primary-key reads (the verb and its anchor) before the write.
 
 ## Running the schema
 
@@ -268,7 +294,7 @@ stays 1. The index adds one entry to every verb write. See [ADR 0021](../../docs
 
 The object and verb stores declare `atomicConditional: true`, and the object store declares
 `consistency: "conditional"`. All three declare `sync: true` over a synchronous driver. One statement per write
-rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-store.md).
+(two for `putBound` on SQLite and D1) rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-store.md).
 
 ## Key lengths
 

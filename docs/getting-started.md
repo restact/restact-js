@@ -1,6 +1,6 @@
 # Getting started
 
-This guide takes you from a checkout to a running REST:ACT endpoint: mount the core, deploy a function, call it,
+This guide takes you from a checkout to a running REST:ACT endpoint: mount the core, create an object, deploy a function, call it,
 write an object and restrict who can read it. Every command below was run against the example server, and the output
 shown is what it printed. Response headers such as `Date` are left out, and a token or an `ETag` differs on every
 run.
@@ -55,6 +55,20 @@ Content-Length: 88
 {"type":"about:blank","title":"Unauthorized","status":401,"restact_code":"unauthorized"}
 ```
 
+## Create the object
+
+A verb binds to an object, so the object has to exist before the verb is deployed. A core with a principal provider
+enforces this by default (see [Object binding](../packages/core/README.md#object-binding)). Create `demo`, an empty object you own:
+
+```sh
+curl -sS -o /dev/null -w '%{http_code}\n' -X PUT -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data '{}' "$BASE/v1/demo"
+```
+
+```text
+201
+```
+
 ## Deploy a function
 
 A route is `<object>:<verb>`. Here the object is `demo` and the verb is `greet`. A `function` is safe and cacheable
@@ -71,6 +85,7 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javasc
 ```
 
 `201` created it; deploying the same route again replaces it with `200`. You own the verb, because you deployed it.
+Without the `demo` object the deploy is `409` `object-binding`.
 The deploy parameters are listed in the core README under
 [Deploy parameters](../packages/core/README.md#deploy-parameters).
 
@@ -332,6 +347,8 @@ call the same function as above:
 
 ```sh
 BASE=http://127.0.0.1:8789/restact   # Deno; the others differ only in the port
+curl -sS -o /dev/null -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data '{}' "$BASE/v1/demo"
 curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function invoke(input) { return "hello, " + input; }' \
   "$BASE/v1/modules?verb=demo:greet&kind=function"

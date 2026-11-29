@@ -144,8 +144,9 @@ predicate is synchronous and is called at most once per request.
 
 An operator request also carries its principal's full authority (l.1749-1752). The predicate sees the subject alone
 and cannot tell, so the core excludes a delegated request before `operator` is called: `validPrincipal` marks a
-principal whose claims carry `act` in a module-private set, and nothing else the provider returns sets or clears the
-mark. A host provider that accepts a reduced credential signals it with `act`. A reduced credential the core itself
+principal whose claims carry no `act` (full authority) in a module-private set, only a marked principal is ever
+passed to `operator`, and a copy, spread or hand-built principal is unmarked and fails closed. Nothing the provider
+returns sets or clears the mark. A host provider that accepts a reduced credential signals it with `act`. A reduced credential the core itself
 later accepts is marked the same way.
 
 On a configured provider, in both modes:

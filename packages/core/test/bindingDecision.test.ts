@@ -2,7 +2,7 @@
 // write. Two principals: alice and bob, with carol as a third party.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { bindingDecision, isOperator } from "../src/binding.ts";
+import { bindingDecision, isOperator, markFullAuthority } from "../src/binding.ts";
 import {
   anchor,
   ENTRIES,
@@ -271,6 +271,12 @@ const stubCtx = (acc: unknown, operator?: (p: never) => boolean, configured = tr
   }) as never;
 const principal = (sub: string | null) =>
   ({ sub, roles: [], groups: [], scopes: [], claims: new Map() }) as never;
+// The principal the core produces for a full-authority request carries the mark.
+const marked = (sub: string | null) => {
+  const p = principal(sub);
+  markFullAuthority(p);
+  return p;
+};
 
 describe("bindingDecision: an anonymous caller never owns a null-owned anchor (M3)", () => {
   it("is refused on an object whose owner is null and whose write is public", async () => {
@@ -290,7 +296,7 @@ describe("bindingDecision: an anonymous caller never owns a null-owned anchor (M
 
 describe("isOperator: the answer belongs to one core (M4)", () => {
   it("one principal object is an operator for one core and not for another", () => {
-    const p = principal("alice");
+    const p = marked("alice");
     const yes = mock.fn(() => true);
     const no = mock.fn(() => false);
     assert.equal(isOperator(stubCtx(undefined, yes), p), true);
@@ -303,7 +309,7 @@ describe("isOperator: the answer belongs to one core (M4)", () => {
     );
   });
   it("asks the predicate once per principal within one core", () => {
-    const p = principal("alice");
+    const p = marked("alice");
     const op = mock.fn(() => true);
     const ctx = stubCtx(undefined, op);
     isOperator(ctx, p);

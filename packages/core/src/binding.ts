@@ -27,7 +27,13 @@ export type BindingConfig = {
 export const isRootScope = (pattern: string): boolean =>
   pattern === "" || pattern === "{id}" || pattern.startsWith("{id}/");
 
+// A pattern never begins with "/": a caller that passes one has a bug, and a silent mismatch here would skip a check.
+const refuseSlash = (pattern: string): void => {
+  if (pattern.startsWith("/")) throw new TypeError("a verb pattern has no leading slash");
+};
+
 export function anchorOf(pattern: string): string | undefined {
+  refuseSlash(pattern);
   const lit: string[] = [];
   for (const seg of pattern === "" ? [] : pattern.split("/")) {
     if (seg === "{id}") break;
@@ -38,12 +44,12 @@ export function anchorOf(pattern: string): string | undefined {
 
 export const anchoredForm = (path: string): string => (path.startsWith("/") ? path.slice(1) : path);
 
-// Principals whose provider output carried an `act` claim (a delegated request). They hold less than their subject's
-// authority, and `operator` sees the subject alone, so the core never asks it about them. Module-private: a host
-// cannot add or remove an entry.
-const delegated = new WeakSet<Principal>();
-export const markDelegated = (principal: Principal): void => {
-  delegated.add(principal);
+// Principals the core built for a request whose provider output carried no `act` claim: full authority. `operator`
+// sees the subject alone and cannot tell a reduced credential, so only a marked object is ever asked. A copy, spread
+// or hand-built principal is unmarked and fails closed. Module-private set; binding.ts is not a package entry point.
+const fullAuthority = new WeakSet<Principal>();
+export const markFullAuthority = (principal: Principal): void => {
+  fullAuthority.add(principal);
 };
 
 // Keyed by core as well as principal: one principal object can meet two cores with different predicates.
@@ -62,7 +68,7 @@ export function isOperator(
   if (seen !== undefined) return seen;
   let yes = false;
   const { operator } = ctx.binding;
-  if (ctx.provider.configured && principal.sub !== null && operator && !delegated.has(principal)) {
+  if (ctx.provider.configured && principal.sub !== null && operator && fullAuthority.has(principal)) {
     try {
       // A frozen subject-only copy: the host cannot admit by role or claim, and cannot edit the real principal.
       const copy: Principal = Object.freeze({
@@ -85,6 +91,7 @@ export function refuseRootScope(
   principal: Principal,
   pattern: string,
 ): Response | null {
+  refuseSlash(pattern);
   if (!ctx.provider.configured || !isRootScope(pattern) || isOperator(ctx, principal)) return null;
   return problem(403, "forbidden", PRIVATE(ctx), {
     detail: "a verb at root scope reaches every object; only an operator may define or replace one",

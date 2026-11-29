@@ -1,4 +1,4 @@
-import { type BindingConfig, markDelegated } from "./binding.ts";
+import { type BindingConfig, markFullAuthority } from "./binding.ts";
 import {
   checkRequestTimeout,
   type Deadline,
@@ -118,8 +118,8 @@ function validPrincipal(p: unknown): Principal | undefined {
   let acting = false;
   for (const [k, v] of claims) {
     if (typeof k !== "string") return undefined;
-    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy. It marks a
-    // delegated request, which is never an operator.
+    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy. It means a
+    // delegated request, which is never marked full-authority and so never an operator.
     if (k === "act") {
       acting = true;
       continue;
@@ -134,7 +134,7 @@ function validPrincipal(p: unknown): Principal | undefined {
     scopes: Object.freeze(sc),
     claims: copy,
   });
-  if (acting) markDelegated(out);
+  if (!acting) markFullAuthority(out);
   return out;
 }
 

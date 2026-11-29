@@ -164,14 +164,14 @@ On a configured provider, in both modes:
 The anchor of a definition pattern is its deepest concrete ancestor (O l.245-251): the literal segments before the
 first `{id}`, as an object path with a leading `/`.
 
-| Pattern | Anchor |
-|---|---|
-| `a/b` | `/a/b` |
-| `counters/{id}` | `/counters` |
-| `counters/{id}/x` | `/counters` |
-| `ws/1/{id}/{id}` | `/ws/1` |
-| `""` (unbound root) | none; exempt from binding, still under section 2 |
-| `{id}`, `{id}/x` | none; refused `409` under `strict`, after section 2's `403` |
+| Pattern             | Anchor                                                      |
+| ------------------- | ----------------------------------------------------------- |
+| `a/b`               | `/a/b`                                                      |
+| `counters/{id}`     | `/counters`                                                 |
+| `counters/{id}/x`   | `/counters`                                                 |
+| `ws/1/{id}/{id}`    | `/ws/1`                                                     |
+| `""` (unbound root) | none; exempt from binding, still under section 2            |
+| `{id}`, `{id}/x`    | none; refused `409` under `strict`, after section 2's `403` |
 
 - Binding belongs to the definition's pattern, never to the path a request invokes. A definition on `a` resolves for
   `/a/b/c` and is anchored at `/a`. `PUT /a/b/c:verb/code` writes the definition on the exact pattern `a/b/c`
@@ -357,31 +357,31 @@ policies the cascade parses, and `foreignBelow`. A stored `owner` that is neithe
 
 ### 12. Refusals
 
-| Refusal | Status and code | When | Place |
-|---|---|---|---|
-| Anonymous | `401` `unauthorized` | configured provider | before every refusal below |
-| Root scope | `403` `forbidden` | configured provider, both modes, define or replace | after the route's `400`, before every other parameter check |
-| `{id}`-first pattern | `409` `object-binding` | `strict` | after the root-scope `403`; before the other parameter checks on a deploy or code write, after the `404` on a `policy` write or code delete |
-| Absent anchor | `409` `object-binding` | `strict` | first check on stored state |
-| Foreign anchor, readable | `403` `forbidden` | `strict` | same place |
-| Foreign anchor, unreadable | `409` `object-binding`, identical to the absent answer | `strict` | same place |
-| Store failure | `503` `unavailable`, `504` past the deadline | any read this record adds | where the read is |
-| Cascade not authorized | `403` to a reader, `404` `not-found` to a non-reader | `strict` object `DELETE` | after the object's `delete` policy, before a precondition |
-| Ancestor claim | `409` `ancestor-claim` | `strict`, configured provider, a create | after every other refusal of that write |
-| Lost race, three times | `409` `conflict` | any attempt loop | after the third attempt |
+| Refusal                    | Status and code                                        | When                                               | Place                                                                                                                                       |
+| -------------------------- | ------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Anonymous                  | `401` `unauthorized`                                   | configured provider                                | before every refusal below                                                                                                                  |
+| Root scope                 | `403` `forbidden`                                      | configured provider, both modes, define or replace | after the route's `400`, before every other parameter check                                                                                 |
+| `{id}`-first pattern       | `409` `object-binding`                                 | `strict`                                           | after the root-scope `403`; before the other parameter checks on a deploy or code write, after the `404` on a `policy` write or code delete |
+| Absent anchor              | `409` `object-binding`                                 | `strict`                                           | first check on stored state                                                                                                                 |
+| Foreign anchor, readable   | `403` `forbidden`                                      | `strict`                                           | same place                                                                                                                                  |
+| Foreign anchor, unreadable | `409` `object-binding`, identical to the absent answer | `strict`                                           | same place                                                                                                                                  |
+| Store failure              | `503` `unavailable`, `504` past the deadline           | any read this record adds                          | where the read is                                                                                                                           |
+| Cascade not authorized     | `403` to a reader, `404` `not-found` to a non-reader   | `strict` object `DELETE`                           | after the object's `delete` policy, before a precondition                                                                                   |
+| Ancestor claim             | `409` `ancestor-claim`                                 | `strict`, configured provider, a create            | after every other refusal of that write                                                                                                     |
+| Lost race, three times     | `409` `conflict`                                       | any attempt loop                                   | after the third attempt                                                                                                                     |
 
 The order of refusals for a path with a `:verb` segment (l.668-683) is unchanged: grammar, `501` for a second verb,
 then `401`; the steps above follow it.
 
 ### 13. Store costs
 
-| Store | Reads per deploy attempt | The tied write | Cascade listing | Guard |
-|---|---|---|---|---|
-| `memoryStore` | `getAccess` and `get`, two map lookups | one synchronous step: compare both versions, write the record, set the object's version | the existing segment trie (ADR 0021): the anchor node's records and the subtree of its `{id}` child, so the cost follows the anchored set | a scan of every object key |
-| store-sql, Postgres | two primary-key reads | one statement: a data-modifying `WITH` that updates the anchor row's version, holding its row lock, and inserts or updates the verb row only when that update returned a row | one range scan of `verbs_pattern` over the pattern `P` and the patterns that begin with `P/{id}` | one range scan of the primary key from `P/` to `P0` with `LIMIT 1001` |
-| store-sql, SQLite (`node:sqlite`, `better-sqlite3`, `bun:sqlite`) | two primary-key reads | two statements in one `BEGIN IMMEDIATE` transaction on the sync connection, through a new optional `Driver.batch` | as Postgres | as Postgres |
-| store-sql, D1 | two primary-key reads | the same two statements in one `D1Like.batch`, which D1 runs atomically | as Postgres | as Postgres |
-| A host's own stores | as implemented | an atomic two-record write with its `ObjectStore`, or `objectBinding: "implicit"` | `anchored` | `foreignBelow` |
+| Store                                                             | Reads per deploy attempt               | The tied write                                                                                                                                                               | Cascade listing                                                                                                                           | Guard                                                                 |
+| ----------------------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `memoryStore`                                                     | `getAccess` and `get`, two map lookups | one synchronous step: compare both versions, write the record, set the object's version                                                                                      | the existing segment trie (ADR 0021): the anchor node's records and the subtree of its `{id}` child, so the cost follows the anchored set | a scan of every object key                                            |
+| store-sql, Postgres                                               | two primary-key reads                  | one statement: a data-modifying `WITH` that updates the anchor row's version, holding its row lock, and inserts or updates the verb row only when that update returned a row | one range scan of `verbs_pattern` over the pattern `P` and the patterns that begin with `P/{id}`                                          | one range scan of the primary key from `P/` to `P0` with `LIMIT 1001` |
+| store-sql, SQLite (`node:sqlite`, `better-sqlite3`, `bun:sqlite`) | two primary-key reads                  | two statements in one `BEGIN IMMEDIATE` transaction on the sync connection, through a new optional `Driver.batch`                                                            | as Postgres                                                                                                                               | as Postgres                                                           |
+| store-sql, D1                                                     | two primary-key reads                  | the same two statements in one `D1Like.batch`, which D1 runs atomically                                                                                                      | as Postgres                                                                                                                               | as Postgres                                                           |
+| A host's own stores                                               | as implemented                         | an atomic two-record write with its `ObjectStore`, or `objectBinding: "implicit"`                                                                                            | `anchored`                                                                                                                                | `foreignBelow`                                                        |
 
 The two-statement form (illustrative): the first statement writes the verb row only where the anchor row still has the
 decided version; the second sets the anchor's new version only where it still has the decided version and the verb

@@ -301,8 +301,8 @@ async function runVerb(
     return refuseAnon(ctx, p) ?? problem(403, "forbidden", PRIVATE(ctx));
   }
   // A record whose declarations are not an object was not written by this core, so nothing of it runs (ADR 0025 section 7).
-  // Every read of the record sits in the try: a getter that throws, httpVerb included, is a failed store read and is
-  // classified before the HTTP and verify holds, which would otherwise read a throw as gated.
+  // The first reads of the declarations, httpVerb included, sit in the try: a getter that throws is a failed store read
+  // and is classified before the HTTP and verify holds, which would otherwise read a throw as gated.
   let decls: Record<string, unknown>;
   try {
     const d: unknown = rec.declarations;

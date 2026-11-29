@@ -33,13 +33,17 @@ async function answer(f: () => Promise<Response>): Promise<Response> {
   return res as Response;
 }
 
-// GET invoke reads `kind` before anything else and is held to the rows that break it; a GET of a record with null or
-// non-object declarations is refused by the method check first and is not pinned. POST invoke reads `kind` and
-// `imports`, so every row applies.
+// GET invoke reads `kind` before anything else and is held to the rows that break it. A GET of a record with null or
+// non-object declarations, or of an action whose imports or httpVerb getter throws, is refused by the method check
+// first and is not pinned. POST invoke reads every member, so every row applies.
 for (const { what, edit, status, code } of MALFORMED) {
   describe(`a stored record with ${what}, reached by an anonymous caller (#293)`, () => {
     for (const method of ["GET", "POST"] as const) {
-      if (method === "GET" && (status === 500 || what.includes("imports"))) continue;
+      if (
+        method === "GET" &&
+        (status === 500 || what.includes("imports") || what.includes("httpVerb"))
+      )
+        continue;
       it(`${method} invoke answers ${status} ${code}, does not reject, and never runs the verb`, async () => {
         const { r, hits } = await scenario(edit);
         const res = await answer(() =>

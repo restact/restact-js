@@ -62,6 +62,14 @@ export const MALFORMED: Malformed[] = [
     level: "member",
   },
   {
+    what: "an httpVerb getter that throws",
+    edit: (d) => Object.defineProperty({ ...d }, "httpVerb", { get: THROWS, enumerable: true }),
+    status: 503,
+    code: "unavailable",
+    deploy: true,
+    level: "member",
+  },
+  {
     what: "an imports getter that throws",
     edit: (d) => Object.defineProperty({ ...d }, "imports", { get: THROWS, enumerable: true }),
     status: 503,

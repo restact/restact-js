@@ -352,7 +352,7 @@ describe("component deploy: H16, request and response imports", () => {
   });
 
   // A stored record whose declarations are null or undefined is not an HTTP verb, so the same 400 answers and nothing
-  // is written (#293). `names` is emptied afterwards to read the stored record as it is.
+  // is written (#293). `names` starts empty so the deploy writes a well-formed record, and is filled to arm the interception.
   for (const [what, made] of [
     ["null", () => null],
     ["undefined", () => undefined],

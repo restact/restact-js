@@ -346,9 +346,9 @@ consistent with the paragraph above. Both are left out of discovery and the MCP 
 redeploy or code replacement of a record that carries `verify` is `501` `unsupported-feature` naming
 `webhook-verification`, decided after every authority decision; an unreadable `declarations` getter is `503`, and a null or
 non-object `declarations` proceeds, since it cannot carry `verify` (a code replacement there writes a plain action's
-declarations, `{ kind: "action" }`). A throwing getter inside readable declarations, `httpVerb` among them, is `503`
-on every entry. `meta` omits `httpVerb` on a host without
-`verb-http-handler`.
+declarations, `{ kind: "action" }`, plus the component's `imports` for a component). A throwing `httpVerb`, `kind`,
+`imports`, `capabilities` or `requiresFeatures` getter is `503` on every entry; a throwing `grants` fails closed by
+withholding compose and object. `meta` omits `httpVerb` on a host without `verb-http-handler`.
 
 ### 8. Parity
 

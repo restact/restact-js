@@ -688,6 +688,9 @@ describe("a stored record whose httpVerb getter throws is unavailable, never a c
     const got = problemSeen((await res.json()) as Decl, res.status);
     assert.ok(hits.n > 0, "the record was handed back through the interception");
     assert.deepEqual([got.status, got.code], [503, "unavailable"]);
+    const bob = await r.call("POST", "/p:hostilehttp", { as: "bob", body: "x" });
+    const seen = problemSeen((await bob.json()) as Decl, bob.status);
+    assert.deepEqual([seen.status, seen.code], [403, "forbidden"], "authority comes first");
     assert.equal(ranCount(r), 0);
   });
   for (const [name, entry] of ENTRIES.filter(([n]) => n !== "a composed call")) {

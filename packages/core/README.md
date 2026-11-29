@@ -237,7 +237,8 @@ carries `verify` is `501` `unsupported-feature` naming `webhook-verification`, a
 every authority decision (write policy, strict binding), so a caller refused earlier learns nothing of the record. A
 record whose declarations cannot be read answers `503` `unavailable`. A redeploy or code replacement over a record whose
 `declarations` is null or not an object proceeds, since it cannot carry `verify`. The redeploy writes the new
-declarations, and a code replacement writes a plain action's declarations (`{ kind: "action" }`).
+declarations, and a code replacement writes a plain action's declarations (`{ kind: "action" }`, plus the component's
+`imports` for a component).
 
 The design and the rows of the parity table are in [ADR 0025](../../docs/decisions/0025-effective-grants.md).
 

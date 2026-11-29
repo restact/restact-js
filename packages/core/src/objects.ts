@@ -143,8 +143,7 @@ export const readAccess = (ctx: ObjectsCtx, path: string) =>
   );
 
 // The ancestor-creation guard (ADR 0027 section 8): one fixed detail, so the answer names no object and no owner.
-export const CLAIM_DETAIL =
-  "an object below this path is not yours, so this path cannot be created; resubmitting will not succeed";
+export const CLAIM_DETAIL = "this path cannot be created here; resubmitting will not succeed";
 const FOREIGN_LIMIT = 1000;
 
 // Right before a create, after every other refusal. "claimed" for a foreign object below and for a tree past the
@@ -659,7 +658,13 @@ async function del(
   if (ctx.binding.mode === "strict") {
     const heads = await anchoredVerbs(ctx, path);
     if (!heads) return unavailable(ctx.dl);
-    if (heads.length > 0 && (!ctx.binding.verbs.delete || heads.some((h) => h.owner !== p.sub)))
+    // Removing a verb on an existing object needs write authority on it, besides owning the verb.
+    if (
+      heads.length > 0 &&
+      (!ctx.binding.verbs.delete ||
+        !admits(rules.write, p, acc.owner) ||
+        heads.some((h) => h.owner !== p.sub))
+    )
       return canRead ? problem(403, "forbidden") : notFound(ctx);
     listed = heads;
   }

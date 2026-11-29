@@ -1,6 +1,7 @@
 // The Dynamic Workers JS child (ADR 0026 sections 1, 2, 5, 6 and 7): runs one verb on a fresh instance of the JSPI build
 // of the pinned runner, forwards its imports and logs to the executor, and polls the front for the deadline.
-// Runtime-neutral: no node: import and no top-level cloudflare: import. Shipping the child as source strings is a later slice (#334).
+// Runtime-neutral: no node: import and no top-level cloudflare: import. Shipping the child as source strings is a
+// later slice (#334).
 import { jspiRunner } from "../../gen/integrity.js";
 import { FRAME_HEAP_CAP, FRAME_VALIDATE, heapCapToSend } from "../frame.ts";
 import { pluginFunctions } from "../load.ts";

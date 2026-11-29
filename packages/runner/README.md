@@ -366,7 +366,10 @@ tick cap (restactd#1675), so only the deadline ends it. On workerd `performance.
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request
 with no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
 pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
-requires `trustedVerbs: true` for an in-process runner. Across a composition tree in process the overrun is a native
+requires `trustedVerbs: true` for an in-process runner. A Dynamic Workers driver for hosted Cloudflare, which would keep
+promise 2 in two parts, is planned ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
+[#314](https://github.com/stackumi/restact-js/issues/314)); it is not in this package yet, and the workerd row above is
+the in-process runner. Across a composition tree in process the overrun is a native
 builtin call per frame (ADR 0003).
 
 Deno needs two permissions:

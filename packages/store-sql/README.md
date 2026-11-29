@@ -139,8 +139,9 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   deployers can reach. `trustedVerbs: true` asserts that, and the operator must control who writes the table, from
   another host too. A Worker never preempts: its clock does not advance during a run, so `wall_ms` does not end a script
   there, and the platform's CPU limit ends a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel,
-  which bounds a run; only the platform's CPU limit ends a compile or an escaped verb. See
-  [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
+  which bounds a run; only the platform's CPU limit ends a compile or an escaped verb. A hosted Cloudflare driver that
+  preempts is planned ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), #314); it is not available
+  yet. See [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 - Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
   `consistency: "conditional"`.
 - Before this Worker moves to a `@restact/runner` with a new pin, list the pin from the writable deployment; see the

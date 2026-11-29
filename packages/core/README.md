@@ -116,7 +116,10 @@ and frame buffers come on top); the [runner README](../runner/README.md#the-memo
 and ADR 0015 section 5 the reasoning.
 
 The Node pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
-control. The rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
+control. A Dynamic Workers driver that preempts on hosted Cloudflare is planned
+([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
+[#314](https://github.com/stackumi/restact-js/issues/314)); until it ships, a Worker needs `trustedVerbs: true`. The
+rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
 another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
 `trustedVerbs: true` also says that everyone policy lets deploy is trusted. `trustedVerbs` must be a boolean when
 present (any other value is a `TypeError`), and it is accepted and ignored with a preempting runner. It changes nothing

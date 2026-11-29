@@ -6,6 +6,8 @@ Amended 2026-11-28, for #285 and #302: the Runtimes "Tested" bullet and Conseque
 against real D1.
 Amended 2026-11-28, for #187: section 6's chunk size reason and Consequences' D1 limits and row limit bullets record
 the measured row limit and the `maxObjectBytes` guidance; the core adds no check.
+Amended 2026-11-28, for #308: Consequences' row limit bullet counts an object's policy as stored and a verb's code and
+policy as capped, and says declarations have no total cap.
 Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
 `<prefix>verbs_pattern`.
 
@@ -423,14 +425,13 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   partial bytes. The cause is not established, and artifact reads were not measured on the Paid plan. The documented
   limits above stay the bound; the 8,000,000-byte figure is one measurement and not a limit to rely on.
 - On D1 the row limit bounds an object's members and policy and a verb's code, policy and declarations together. An
-  object's members are capped by `maxObjectBytes` as stored and its policy as written, so at the default 1 MiB a row can
-  pass 2,000,000 bytes (a large policy kept from an earlier write); a host sets `maxObjectBytes` at or below 960 KiB
-  (983,040 bytes), where the two fields and the keys fit at the default `maxPathBytes`. Two kinds of row can still pass
-  it: an object whose policy's `inherit` holds numbers stored longer than written, and a verb, whose policy can reach
-  about three times `maxObjectBytes` through merged `PUT`s and whose declarations have no total cap (#308). A write past
-  the limit gets the driver's error, `503`, as with the Postgres key limit. The core adds no per-backend check; restactd
-  likewise holds object data to one host-wide cap, 1 MiB and 1,024 keys. A wasm component is a verb's `code`, so #27's
-  size options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR 0015.
+  object's members and its policy are each capped by `maxObjectBytes` as stored, so a host sets `maxObjectBytes` at or
+  below 960 KiB (983,040 bytes), where the two fields and the keys fit at the default `maxPathBytes`. A verb's code and
+  policy are each capped and its declarations have no total cap, so a verb row can still pass the limit (#308). A write
+  past the limit gets the driver's error, `503`, as with the Postgres key limit. The core adds no per-backend check;
+  restactd likewise holds object data to one host-wide cap, 1 MiB and 1,024 keys. A wasm component is a verb's `code`,
+  so #27's size options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR
+  0015.
 - A `get` costs two queries, the head and then all its chunks in one `SELECT`; a concurrent put that forces the re-read
   repeats both, up to four head reads in all. A `put` costs one query per MiB plus three. On D1 a `get` costs the head
   plus one query per chunk (section 6).

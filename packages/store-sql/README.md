@@ -145,18 +145,12 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
 - Before this Worker moves to a `@restact/runner` with a new pin, list the pin from the writable deployment; see the
   core README's [Upgrading the runner](../core/README.md#upgrading-the-runner).
 - On D1, keep `maxObjectBytes` at or below 960 KiB (983,040 bytes). D1 documents a 2,000,000-byte limit on a value or
-  row, and a record's fields share one row. An object's members are capped by `maxObjectBytes` as stored, and its policy
-  as written; a policy kept from an earlier write sits beside members of the full cap. Two capped fields of 983,040
-  bytes come to 1,966,080 bytes and leave 33,920 for the keys and metadata, which take about 2.4 KB at the default
-  `maxPathBytes`, plus the owner. A stored policy can be longer than the request that wrote it: numbers in its `inherit`
-  member are stored as JavaScript prints them, so `9e15` is stored as 16 digits, and a policy written at the cap can be
-  stored at about 3.4 times it ([#308](https://github.com/stackumi/restact-js/issues/308)). A verb's code is capped (the
-  smaller of `maxObjectBytes` and 256 KiB for JavaScript, the driver's `maxComponentBytes` for wasm). Its policy can
-  reach about three times `maxObjectBytes`, because a `PUT` of the policy merges into the stored one and each of its
-  three rules can be written by its own request ([#308](https://github.com/stackumi/restact-js/issues/308)), and its
-  declarations have no total cap. The 960 KiB figure therefore covers an object row whose policy holds no such numbers,
-  and not a verb row. A write past the limit gets the driver's error, which the core answers `503`. Artifacts are stored
-  in 1 MiB chunks, which fit. A run of plain SQL against real D1 on the free plan on 2026-11-28
+  row, and a record's fields share one row. An object's members and its policy are each capped by `maxObjectBytes` as
+  stored. Two capped fields of 983,040 bytes come to 1,966,080 bytes and leave 33,920 for the keys and metadata, which
+  take about 2.4 KB at the default `maxPathBytes`, plus the owner, so the figure covers an object row. A verb's code and
+  its policy are each capped, and its declarations have no total cap, so the figure does not cover the whole verb row. A
+  write past the limit gets the driver's error, which the core answers `503`. Artifacts are stored in 1 MiB chunks,
+  which fit. A run of plain SQL against real D1 on the free plan on 2026-11-28
   ([#187](https://github.com/stackumi/restact-js/issues/187)) stored and read back single BLOBs of 4,000,000 and
   8,000,000 bytes and refused 8,500,000 bytes and every larger size tried (`SQLITE_TOOBIG`); two 6,000,000-byte BLOBs in
   one row were refused, so the limit is on the row. That is about four times the documented figure, on one plan and one

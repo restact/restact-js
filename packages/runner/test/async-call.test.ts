@@ -711,4 +711,5 @@ test("a second run on a slot that already has a call fails closed and dispatches
   assert.equal(fail(out).code, "host-error");
   assert.equal(ran, 0, "neither the guest nor an import ran");
   assert.equal(slot.call, first, "the call already attached is left in place");
+  assert.equal(ended, 0, "the attached call's instance is not ended");
 });

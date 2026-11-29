@@ -8,7 +8,7 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Added
 
-- `@restact/runner` has an internal async run entry, `runOnAsync`, and `Call.dispatchAsync`, for an instance whose imports may suspend (ADR 0026, #314). Same checks, mapping, wrapping and `minted` rules as the sync path; not exported from the package entries. It fails closed with `host-error` if its slot already has a call attached.
+- `@restact/runner` has an internal async run entry, `runOnAsync`, and `Call.dispatchAsync`, for an instance whose imports may suspend (ADR 0026, #314). The same mapping, wrapping and `minted` rules as the sync path, and it also re-checks the deadline and signal after an import settles; not exported from the package entries. It fails closed with `host-error` if its slot already has a call attached.
 - `@restact/runner` runs REST:ACT JavaScript and WebAssembly verbs through jco.
 - `@restact/core` is the core profile as a function from a Fetch `Request` to a `Response`, with the MCP facet.
 - `@restact/hono` and `@restact/express` mount a core in a Hono or Express app.

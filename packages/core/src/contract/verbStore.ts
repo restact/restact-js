@@ -1094,6 +1094,30 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
       );
     }
 
+    // The memory store indexes eight segments and keeps deeper patterns apart; a database store may split its keys
+    // by length too, so the boundary and a few depths past it are checked.
+    for (const depth of [7, 8, 9, 12]) {
+      t.it(
+        `anchored at depth ${depth} lists the anchor's own patterns and nothing near them`,
+        async () => {
+          const { verbs } = await pair();
+          const s = verbs as BoundVerbStore;
+          assert.ok(s.anchored, "VerbStore.anchored is required for the coupled delete");
+          const segs = Array.from({ length: depth }, (_, i) => `s${i}`);
+          const at = segs.join("/");
+          const mine = [at, `${at}/{id}`, `${at}/{id}/x`, `${at}/{id}/b/{id}`];
+          // A parent, a sibling sharing the last segment's prefix, and a child that is its own anchor.
+          const near = [segs.slice(0, -1).join("/"), `${at}c`, `${at}/c`, `${at}/c/{id}`];
+          await seedAll(
+            s,
+            [...mine, ...near].map((p) => [p, "v"] as const),
+          );
+          const got = (await walkAnchored(s, at)).map(route).sort();
+          assert.deepEqual(got, mine.map((p) => `${p}:v`).sort());
+        },
+      );
+    }
+
     t.it(
       "anchored never lists a parent's exact verb, the root verb or an unanchored {id} verb",
       async () => {

@@ -268,3 +268,50 @@ describe("root scope: an operator removes any root-scope verb (choice 3)", () =>
     });
   }
 });
+
+// Draft "Operator Subjects": a delegated request (its credential carries `act`) never carries the full authority an
+// operator needs, whatever its subject is. The rig's header provider builds the claims map from the x-as spec.
+describe("root scope: a delegated request is never an operator (I1)", () => {
+  const DELEGATED = { sub: "alice", claims: { act: '{"sub":"svc"}' } };
+  for (const [mode, make] of MODES) {
+    for (const [kind] of ENTRIES) {
+      it(`${mode} ${kind}: alice with an act claim is 403 and the predicate is not called`, async () => {
+        const operator = mock.fn((p: Principal) => p.sub === "alice");
+        const r = make({ operator });
+        const res = await enter(
+          kind,
+          r,
+          kind === "POST /modules" ? ":v" : "/:v",
+          DELEGATED as never,
+        );
+        await problem(res, 403, "forbidden");
+        assert.equal(
+          operator.mock.callCount(),
+          0,
+          "a delegated principal never reaches the predicate",
+        );
+        assert.deepEqual(await stored(r), []);
+      });
+      it(`${mode} ${kind}: the same subject without act is admitted`, async () => {
+        const operator = mock.fn((p: Principal) => p.sub === "alice");
+        const r = make({ operator });
+        const res = await enter(kind, r, kind === "POST /modules" ? ":v" : "/:v", "alice");
+        assert.equal(res.status, 201, await res.clone().text());
+        assert.ok(operator.mock.callCount() >= 1, "the predicate decided (the guard is live)");
+      });
+    }
+  }
+});
+
+describe("root scope: the rule needs an authenticating host (M2)", () => {
+  it("a host with no configured provider is not refused by the root-scope rule", async () => {
+    const r = implicitRig({ configured: false });
+    const res = await deploy(r, ":v");
+    assert.notEqual(res.status, 403, await res.clone().text());
+    assert.equal(res.status, 201);
+  });
+  it("a configured provider with no operator option refuses every caller at root scope", async () => {
+    const r = strictRig({ operator: undefined });
+    await problem(await deploy(r, ":v", { as: "alice" }), 403, "forbidden");
+  });
+});

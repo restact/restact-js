@@ -1,7 +1,8 @@
 // ADR 0027 sections 3, 4, 10 and 12: under strict binding a definition needs an anchor object the caller owns and may
 // write. Two principals: alice and bob, with carol as a third party.
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
+import { bindingDecision, isOperator } from "../src/binding.ts";
 import {
   anchor,
   ENTRIES,
@@ -255,6 +256,100 @@ describe("implicit: the same acts need no anchor (the contrast)", () => {
       assert.equal((await enter(r, "pets:feed", "bob")).status, 201);
       await anchor(r, "/cats", "alice", { read: ["public"] });
       assert.equal((await enter(r, "cats:feed", "bob")).status, 201);
+    });
+  }
+});
+
+// A context with only what the decision reads: the access answer, the provider flag and a pass-through deadline.
+const stubCtx = (acc: unknown, operator?: (p: never) => boolean, configured = true) =>
+  ({
+    store: { getAccess: () => acc },
+    provider: { configured, challenge: "Bearer" },
+    vary: "authorization",
+    dl: { gate: (f: (o: object) => unknown) => f({}), expired: () => false },
+    binding: { mode: "strict", operator, guard: true, verbs: {} },
+  }) as never;
+const principal = (sub: string | null) =>
+  ({ sub, roles: [], groups: [], scopes: [], claims: new Map() }) as never;
+
+describe("bindingDecision: an anonymous caller never owns a null-owned anchor (M3)", () => {
+  it("is refused on an object whose owner is null and whose write is public", async () => {
+    const ctx = stubCtx({
+      owner: null,
+      version: "v1",
+      policy: { read: ["public"], write: ["public"] },
+    });
+    const d = await bindingDecision(ctx, principal(null), "pets/fido");
+    assert.equal(d.ok, false);
+  });
+  it("still admits the named owner, so the refusal above is the anonymous case", async () => {
+    const ctx = stubCtx({ owner: "bob", version: "v1", policy: { write: ["public"] } });
+    assert.equal((await bindingDecision(ctx, principal("bob"), "pets/fido")).ok, true);
+  });
+});
+
+describe("isOperator: the answer belongs to one core (M4)", () => {
+  it("one principal object is an operator for one core and not for another", () => {
+    const p = principal("alice");
+    const yes = mock.fn(() => true);
+    const no = mock.fn(() => false);
+    assert.equal(isOperator(stubCtx(undefined, yes), p), true);
+    assert.equal(isOperator(stubCtx(undefined, no), p), false);
+    assert.equal(yes.mock.callCount(), 1);
+    assert.equal(
+      no.mock.callCount(),
+      1,
+      "the second core's predicate was asked, not a cached answer",
+    );
+  });
+  it("asks the predicate once per principal within one core", () => {
+    const p = principal("alice");
+    const op = mock.fn(() => true);
+    const ctx = stubCtx(undefined, op);
+    isOperator(ctx, p);
+    isOperator(ctx, p);
+    assert.equal(op.mock.callCount(), 1);
+  });
+});
+
+// Unit level: verbs.ts does not call the decision yet, so the HTTP cases in strictStoreFailures cannot say whether a
+// getter that throws is handled by the decision itself.
+describe("bindingDecision: an access answer whose member throws on read is 503 (M8)", () => {
+  const getters: [string, () => unknown][] = [
+    [
+      "owner",
+      () => ({
+        get owner(): string {
+          throw new Error("owner");
+        },
+        version: "v1",
+      }),
+    ],
+    [
+      "version",
+      () => ({
+        owner: "bob",
+        get version(): string {
+          throw new Error("version");
+        },
+      }),
+    ],
+    [
+      "policy",
+      () => ({
+        owner: "bob",
+        version: "v1",
+        get policy(): never {
+          throw new Error("policy");
+        },
+      }),
+    ],
+  ];
+  for (const [member, make] of getters) {
+    it(`a throwing ${member} getter resolves to a 503 refusal, not a rejection`, async () => {
+      const d = await bindingDecision(stubCtx(make()), principal("bob"), "pets/fido");
+      assert.equal(d.ok, false);
+      assert.equal(d.ok === false && d.response.status, 503);
     });
   }
 });

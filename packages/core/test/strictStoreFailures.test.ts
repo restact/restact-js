@@ -34,6 +34,35 @@ const badAccess: Fault[] = [
   ["a number owner", () => ({ owner: 5, version: "v1" })],
   ["an object owner", () => ({ owner: {}, version: "v1" })],
   ["no owner member", () => ({ version: "v1" })],
+  // A store answer is data; a getter that throws must not escape as a crash or a 500.
+  [
+    "an owner getter that throws",
+    () => ({
+      get owner(): string {
+        throw new Error("owner");
+      },
+      version: "v1",
+    }),
+  ],
+  [
+    "a version getter that throws",
+    () => ({
+      owner: "alice",
+      get version(): string {
+        throw new Error("version");
+      },
+    }),
+  ],
+  [
+    "a policy getter that throws",
+    () => ({
+      owner: "alice",
+      version: "v1",
+      get policy(): never {
+        throw new Error("policy");
+      },
+    }),
+  ],
 ];
 const failures: Fault[] = [["a throw", FAILS.throws], ["a rejection", FAILS.rejects], ...badAccess];
 

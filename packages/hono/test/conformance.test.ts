@@ -27,6 +27,7 @@ import {
 } from "./conformance/expected.ts";
 import {
   AUDIENCE,
+  anchorOfPort,
   binaryEnv,
   checkInputs,
   deployPorts,
@@ -50,6 +51,7 @@ const ok = { code: 1, signal: null } as const;
 const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
+  "ancestor-creation-guard",
   "atomic-conditional",
   "code-management",
   "composition",
@@ -57,6 +59,7 @@ const FEATURES = [
   "data-plane",
   "data-properties",
   "mcp-facet",
+  "object-binding",
   "object-cas",
   "object-data-access",
   "object-data-read",
@@ -113,22 +116,25 @@ async function sign(claims: Record<string, unknown>, secret: Uint8Array) {
 describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   test("1: the pinned binary's output parses to every result line, ids of any length", () => {
     const p = parseOutput(pinned);
-    assert.equal(p.results.length, 160);
-    assert.equal(new Set(p.results.map((r) => r.id)).size, 160);
+    assert.equal(p.results.length, 162);
+    assert.equal(new Set(p.results.map((r) => r.id)).size, 162);
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
     assert.equal(by.get("CORE/LIM-01")?.outcome, "PASS");
-    assert.equal(by.get("CORE/LIM-05")?.outcome, "PASS");
+    // A WARN since strict binding: the runner deploys it without the anchor object (NO_ANCHOR in expected.ts).
+    assert.equal(by.get("CORE/LIM-05")?.outcome, "WARN");
+    assert.equal(by.get("AUTHZ/ROOT-SCOPE-DEFINE-403")?.outcome, "PASS");
+    assert.equal(by.get("AUTHZ/ROOT-SCOPE-REPLACE-403")?.outcome, "PASS");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 91, failed: 0, warned: 1, skipped: 68 });
+    assert.deepEqual(p.summary, { passed: 76, failed: 17, warned: 2, skipped: 67 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
 
-  test("1: the 2 listed reds are exactly the pinned run's WARN lines", () => {
-    assert.deepEqual(judge(parseOutput(pinned), pass, EXPECTED), []);
+  test("1: the listed reds are exactly the pinned run's FAIL and WARN lines", () => {
+    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
   });
 
   test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
@@ -185,7 +191,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
-      /90 checks passed, expected 91/,
+      /75 checks passed, expected 76/,
     );
   });
 
@@ -205,7 +211,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), pass, EXPECTED).join("\n"),
-      /67 checks skipped, expected 68/,
+      /66 checks skipped, expected 67/,
     );
   });
 
@@ -310,13 +316,19 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: expected.ts holds the 1 entry, a WARN naming an issue", () => {
-    assert.equal(EXPECTED.length, 1);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 1);
+  // The unfiled marker is a stand-in until the restactd issue exists; the ROOT-SCOPE checks must never be listed.
+  test("8: expected.ts holds 17 FAIL and 2 WARN entries, each naming an issue or the unfiled marker", () => {
+    assert.equal(EXPECTED.length, 19);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 17);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 2);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 19);
     for (const e of EXPECTED) {
-      assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
+      assert.match(
+        e.issue,
+        /^(#\d+|[\w.-]+\/[\w.-]+#\d+|restactd: deploying checks create no anchor)$/,
+        e.id,
+      );
+      assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
     }
   });
 
@@ -339,17 +351,17 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     const by = new Map(p.results.map((r) => [r.id, r.outcome]));
     assert.equal(by.get("OPT/HTTPV-DISCOVERY-SERVICE"), "PASS");
     assert.equal(by.get("OPT/HTTPV-ABSENT"), "SKIP");
-    // The MCP facet's checks are inside the prefix.
-    assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "PASS");
-    assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "PASS");
+    // The MCP facet's checks are inside the prefix; they deploy a verb, so they fail without an anchor.
+    assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "FAIL");
+    assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "FAIL");
   });
 
   test("the second list is exactly the pinned second run's FAIL lines, with its own counts", () => {
     assert.deepEqual(
-      judge(parseOutput(pinnedHttp), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
+      judge(parseOutput(pinnedHttp), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
       [],
     );
-    assert.equal(HTTPV_PASSES, 21);
+    assert.equal(HTTPV_PASSES, 2);
     assert.equal(HTTPV_SKIPS, 1);
   });
 
@@ -359,25 +371,29 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
   });
 
   test("an unexpected pass of a listed check is a problem, and the counts move with it", () => {
-    // The second list is empty, so a synthetic entry stands in for a listed check that starts to pass.
+    // A synthetic entry stands in for a listed check that starts to pass.
     const listed: Expected[] = [
-      { id: "OPT/HTTPV-COMMIT", outcome: "FAIL", issue: "stackumi/restact-js#1" },
+      { id: "OPT/HTTPV-DISCOVERY-SERVICE", outcome: "FAIL", issue: "stackumi/restact-js#1" },
     ];
     const out = judge(parseOutput(pinnedHttp), pass, listed, HTTPV_PASSES - 1, HTTPV_SKIPS).join(
       "\n",
     );
-    assert.match(out, /OPT\/HTTPV-COMMIT is expected FAIL but came out PASS/);
-    assert.match(out, /21 checks passed, expected 20/);
+    assert.match(out, /OPT\/HTTPV-DISCOVERY-SERVICE is expected FAIL but came out PASS/);
+    assert.match(out, /2 checks passed, expected 1/);
   });
 
   test("every entry names the check's prefix and an issue, once", () => {
     assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, HTTPV_EXPECTED.length);
     for (const e of HTTPV_EXPECTED) {
       assert.ok(e.id.startsWith("OPT/HTTPV-"), e.id);
-      assert.match(e.issue, /^[\w.-]+\/[\w.-]+#\d+$/, e.id);
+      assert.match(
+        e.issue,
+        /^([\w.-]+\/[\w.-]+#\d+|restactd: deploying checks create no anchor)$/,
+        e.id,
+      );
     }
-    // Every check of the pass passes today.
-    assert.deepEqual(HTTPV_EXPECTED, []);
+    // 19 of the pass's 22 lines deploy a verb without its anchor.
+    assert.equal(HTTPV_EXPECTED.length, 19);
     assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-"]);
   });
 
@@ -502,7 +518,9 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       "RESTACT_TOKEN_BOB",
       "RESTACT_TOKEN_DELEGATED_AUD",
       "RESTACT_TOKEN_GROUPS",
+      "RESTACT_TOKEN_OPERATOR",
     ]);
+    assert.equal(env.RESTACT_TOKEN_OPERATOR, tokens.RESTACT_TOKEN_OPERATOR);
     assert.equal(env.PATH, "/usr/bin");
     assert.equal(env.RESTACT_BASE_URL, "http://127.0.0.1:1/restact");
     assert.equal(env.RESTACT_CONFORMANCE_NO_SETUP, "1");
@@ -770,14 +788,14 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   test("13b: main.ts exits non-zero when only the second pass is off, and still runs both", () => {
-    const off = pinnedHttp.replace(/PASS (OPT\/HTTPV-HEADERS) /, "FAIL $1 ");
+    const off = pinnedHttp.replace(/PASS (OPT\/HTTPV-DISCOVERY-SERVICE) /, "FAIL $1 ");
     const file = join(fakeCheckout(false), "off.txt");
     writeFileSync(file, off);
     const r = runMain(bothPasses(pinnedFile, file));
     assert.notEqual(r.status, 0);
     assert.match(r.stdout, /conformance: core: as expected/);
     assert.match(r.stdout, /conformance: http-verbs: \d+ problem/);
-    assert.match(r.stderr, /OPT\/HTTPV-HEADERS/);
+    assert.match(r.stderr, /OPT\/HTTPV-DISCOVERY-SERVICE/);
   });
 
   test("13c: main.ts exits non-zero when only the first pass is off", () => {
@@ -875,6 +893,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         "RESTACT_TOKEN_BOB",
         "RESTACT_TOKEN_DELEGATED_AUD",
         "RESTACT_TOKEN_GROUPS",
+        "RESTACT_TOKEN_OPERATOR",
         "RESTACT_CONFORMANCE_TOKEN",
       ].sort(),
     );
@@ -932,7 +951,11 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
   test("16: every route deploys 201 under the conformance token on a fresh core", async () => {
     const s = await startServer();
     try {
-      await deployPorts(s.baseUrl, s.tokens.RESTACT_CONFORMANCE_TOKEN);
+      await deployPorts(
+        s.baseUrl,
+        s.tokens.RESTACT_CONFORMANCE_TOKEN,
+        s.tokens.RESTACT_TOKEN_OPERATOR,
+      );
       const res = await fetch(`${s.baseUrl}/v1/conf:run`, {
         method: "POST",
         headers: { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` },
@@ -944,11 +967,46 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     }
   });
 
+  // Negative: the operator gate admits the operator subject alone, so no other harness token may define a root verb.
+  test("16b: only the operator token may define a verb at root scope", async () => {
+    const s = await startServer();
+    try {
+      const define = (token: string) =>
+        fetch(`${s.baseUrl}/v1/modules?verb=:rootprobe`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "text/javascript" },
+          body: "function invoke() { return 'x'; }",
+        });
+      for (const name of [
+        "RESTACT_CONFORMANCE_TOKEN",
+        "RESTACT_TOKEN_ALICE",
+        "RESTACT_TOKEN_BOB",
+        "RESTACT_TOKEN_GROUPS",
+      ] as const) {
+        assert.equal((await define(s.tokens[name])).status, 403, name);
+      }
+      assert.equal((await define(s.tokens.RESTACT_TOKEN_OPERATOR)).status, 201);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("16c: the anchor of each port is its literal prefix, and the root port has none", () => {
+    assert.equal(anchorOfPort("conf:run&calls=conf:other"), "/conf");
+    assert.equal(anchorOfPort("conf/%7Bid%7D/p:crossa&kind=function"), "/conf");
+    assert.equal(anchorOfPort("conf/1/%7Bid%7D:crossa&kind=function"), "/conf/1");
+    assert.equal(anchorOfPort("conf/7:item&kind=function"), "/conf/7");
+    assert.equal(anchorOfPort("dp-default:carry&kind=function"), "/dp-default");
+    assert.equal(anchorOfPort(":rootping"), "");
+  });
+
   test("16: a deploy answered other than 201 stops the harness", async () => {
     const s = await startServer();
     try {
       const forged = await mintTokens(newSecret());
-      await assert.rejects(deployPorts(s.baseUrl, forged.RESTACT_CONFORMANCE_TOKEN));
+      await assert.rejects(
+        deployPorts(s.baseUrl, forged.RESTACT_CONFORMANCE_TOKEN, forged.RESTACT_TOKEN_OPERATOR),
+      );
     } finally {
       await s.close();
     }
@@ -958,7 +1016,11 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     const s = await startServer();
     try {
       const auth = { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` };
-      await deployPorts(s.baseUrl, s.tokens.RESTACT_CONFORMANCE_TOKEN);
+      await deployPorts(
+        s.baseUrl,
+        s.tokens.RESTACT_CONFORMANCE_TOKEN,
+        s.tokens.RESTACT_TOKEN_OPERATOR,
+      );
       const post = (verb: string, body: string) =>
         fetch(`${s.baseUrl}/v1/${verb}`, { method: "POST", headers: auth, body });
 

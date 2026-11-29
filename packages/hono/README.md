@@ -144,9 +144,9 @@ asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256`
 Linux x86_64 and only its fixtures are used:
 
 ```sh
-RESTACT_CONFORMANCE_TAG=nightly-20261122
-RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261122-x86_64-unknown-linux-gnu.tar.gz
-RESTACT_CONFORMANCE_SHA256=6f16f8f9722dcbc2d2436104719e6976d6989d1a30ddebeaefb53f8045eb54bb
+RESTACT_CONFORMANCE_TAG=nightly-20261125
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261125-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=cac848cad3a8b3fadf8c8aed503e92c7ebb560b3e9fb8076e90c98310a8d165a
 fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \

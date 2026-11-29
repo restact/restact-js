@@ -1,4 +1,4 @@
-// #314 W3 (ADR 0026 sections 2, 5, 6 and 7): the child entry runs the real JSPI build of the pinned runner. A fake forwarder
+// #314 (ADR 0026 sections 2, 5, 6 and 7): the child entry runs the real JSPI build of the pinned runner. A fake forwarder
 // stands in for the executor and the front. Node 24 only (WebAssembly.Suspending); every case skips on Node 22 with the reason.
 // Every looping verb carries maxTicks of at most 10,000, so a missing stop ends in cpu-budget and never spins.
 import assert from "node:assert/strict";
@@ -12,6 +12,7 @@ import {
   newSeen,
   type Outcome,
   observe,
+  type Seen,
   skipNoJspi as skip,
 } from "./workerd-child-helpers.ts";
 
@@ -27,6 +28,15 @@ const errorOf = (o: Outcome) => {
   assert.ok(!o.ok, "expected an error outcome");
   return o.error;
 };
+
+// The guest must not read the clock after the poll that answered stop. Without this a stop that records the timeout but
+// lets the guest spin on would still end as timeout, when the tick cap ends it.
+const noReadAfterStop = (seen: Seen) =>
+  assert.equal(
+    seen.clockReads,
+    seen.pollReads.at(-1),
+    "the guest read the clock after the stopping poll",
+  );
 
 async function setup() {
   const { instantiate, modules } = await loadJspi();
@@ -66,6 +76,7 @@ test(
     );
     assert.equal(f.calls.length, 1);
     assert.equal(f.logs.length, 1);
+    noReadAfterStop(seen);
   },
 );
 
@@ -115,6 +126,7 @@ test(
     assert.equal(e.code, "timeout");
     assert.doesNotMatch(JSON.stringify(e), /SECRET-RPC-DETAIL/);
     assert.deepEqual(f.polls, [1], "the child polled again after a rejected poll");
+    noReadAfterStop(seen);
   },
 );
 
@@ -128,6 +140,9 @@ for (const [name, answer] of [
   ["a negative k", { stop: false, k: -5 }],
   ["a NaN k", { stop: false, k: Number.NaN }],
   ["a fractional k", { stop: false, k: 1.5 }],
+  // A k alone is not go-on: only an explicit stop:false with a k is.
+  ["a k with no stop", { k: 100 }],
+  ["a k with a string stop of false", { stop: "false", k: 100 }],
 ] as const) {
   test(`a poll answer of ${name} fails closed as timeout`, T, async () => {
     const { child, seen } = await setup();
@@ -135,6 +150,7 @@ for (const [name, answer] of [
     const out = await child.run(frameOf(loop), f.fwd, { kind: "js", maxTicks: MAX });
     assert.equal(errorOf(out).code, "timeout");
     assert.deepEqual(f.polls, [1], "the child kept polling after an answer it could not read");
+    noReadAfterStop(seen);
   });
 }
 
@@ -203,6 +219,7 @@ test("a stop that falls due inside Error.prepareStackTrace still ends the call",
   assert.equal(errorOf(out).code, "timeout");
   assert.deepEqual(f.polls, [1]);
   assert.deepEqual(f.events, ["poll:1", "answered-stop"], "the guest ran on after the stop");
+  noReadAfterStop(seen);
 });
 
 test(
@@ -241,6 +258,8 @@ test("an import forwarded through fwd.call returns its value to the guest", T, a
     Array.isArray(args) && args[0] === "child",
     "compose.invoke arguments start with the verb name",
   );
+  // The guest's trailing {remainingMs} is dropped: the child has no deadline, so the front computes it (ADR 0026 section 7).
+  assert.equal(args.length, 2, "compose.invoke was forwarded more than the name and the input");
 });
 
 test(

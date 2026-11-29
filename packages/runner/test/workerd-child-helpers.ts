@@ -1,7 +1,7 @@
-// Shared by the workerd child tests (#314 W3, ADR 0026 sections 2, 5 and 7). Not a test file: the test glob is *.test.ts.
+// Shared by the workerd child tests (#314, ADR 0026 sections 2, 5 and 7). Not a test file: the test glob is *.test.ts.
 //
 // The child entry under test is packages/runner/src/workerd/child.ts. It is loaded by a variable specifier so that the
-// type check does not depend on a file that W3's implementation adds, and so each test fails on its own assertion.
+// type check does not depend on a file the implementation adds, and so each test fails on its own assertion.
 //
 // Contract the tests pin (the implementer may name internals freely, but not this):
 //   createChild({ instantiate, modules }) -> { run(frame, fwd, opts) }

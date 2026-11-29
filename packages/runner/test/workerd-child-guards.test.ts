@@ -1,11 +1,11 @@
-// #314 W3 (ADR 0026 sections 1, 6, 7 and 12; issue #334): what the child entry refuses and what it hands the runner, with a fake
+// #314 (ADR 0026 sections 1, 6, 7 and 12; issue #334): what the child entry refuses and what it hands the runner, with a fake
 // instantiate so none of it needs JSPI and it runs on Node 22 as well. The real-runner cases are in workerd-child.test.ts.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { encodeFrame, FRAME_RUN } from "../src/frame.ts";
+import { encodeFrame, FRAME_RUN, FRAME_VALIDATE } from "../src/frame.ts";
 import { enc } from "./helpers.ts";
 import {
   createChild,
@@ -135,6 +135,45 @@ test("an instantiate that fails (a missing module) ends the call as a failure ou
   assert.deepEqual(f.events, []);
 });
 
+test("a failed instantiate after the module lookups succeeded leaks no text from the glue", async () => {
+  const [known] = await jspiNames();
+  assert.ok(known);
+  let got: unknown;
+  const failing: Instantiate = async (get) => {
+    got = get(known); // succeeds, so the throw below is the one the outcome sees
+    throw new Error("glue failed: SECRET-GLUE-DETAIL");
+  };
+  const child = await createChild({ instantiate: failing, modules: { [known]: emptyModule() } });
+  const f = fakeFwd(newSeen());
+  const e = errorOf(await child.run(frame(), f.fwd, { kind: "js" }));
+  assert.ok(
+    got instanceof WebAssembly.Module,
+    "the lookup did not succeed, so the case proves nothing",
+  );
+  assert.match(e.code, /^(host-error|unavailable)$/);
+  assert.doesNotMatch(JSON.stringify(e), /SECRET-GLUE-DETAIL/);
+  assert.deepEqual(f.events, []);
+});
+
+// An inherited entry is not a module the host supplied.
+test("getCoreModule refuses a known name that modules only inherits", async () => {
+  const [known] = await jspiNames();
+  assert.ok(known);
+  let threw = false;
+  const g = fakeGlue((get) => {
+    try {
+      get(known);
+    } catch {
+      threw = true;
+    }
+  });
+  const modules = Object.create({ [known]: emptyModule() }) as Record<string, WebAssembly.Module>;
+  const child = await createChild({ instantiate: g.instantiate, modules });
+  await child.run(frame(), fakeFwd(newSeen()).fwd, { kind: "js" });
+  assert.equal(g.rec.instantiated, 1, "the child never instantiated, so the lookup never ran");
+  assert.ok(threw, "an inherited module was returned");
+});
+
 test("heapBytes from opts lowers the heap in the frame the runner receives; omitted or at 24 MiB it leaves the frame alone", async () => {
   const plain = frame();
   const cases: [number | undefined, Uint8Array][] = [
@@ -159,6 +198,36 @@ test("an invalid heapBytes is a failure before the runner is handed anything", a
     const out = await child.run(frame(), fakeFwd(newSeen()).fwd, { kind: "js", heapBytes });
     assert.equal(errorOf(out).code, "host-error", `heapBytes ${String(heapBytes)}`);
     assert.deepEqual(g.rec.frames, [], `heapBytes ${String(heapBytes)} still ran`);
+  }
+});
+
+// Decision: the front sends a plain frame, so one that already carries a cap is refused, with or without heapBytes.
+test("a frame that already carries a heap cap is refused with nothing run, with or without heapBytes", async () => {
+  const src = enc("function invoke(i) { return 'x' }");
+  const capped = encodeFrame(FRAME_RUN, src, enc("in"), 2 * MiB);
+  for (const heapBytes of [undefined, 2 * MiB, 4 * MiB]) {
+    const g = fakeGlue();
+    const child = await createChild({ instantiate: g.instantiate, modules: {} });
+    const out = await child.run(capped, fakeFwd(newSeen()).fwd, { kind: "js", heapBytes });
+    assert.equal(
+      errorOf(out).code,
+      "host-error",
+      `heapBytes ${String(heapBytes)} ran a capped frame`,
+    );
+    assert.deepEqual(g.rec.frames, [], `heapBytes ${String(heapBytes)} still ran`);
+  }
+});
+
+// A validate frame never carries a cap (encodeFrame drops it), and the child passes one through unchanged: the runner
+// validates without running, so a heap cap has nothing to bound. Pinned so a change to that is deliberate.
+test("a validate frame is handed to the runner unchanged even when heapBytes is given", async () => {
+  const validate = encodeFrame(FRAME_VALIDATE, enc("function invoke(i) { return 'x' }"));
+  for (const heapBytes of [undefined, 2 * MiB]) {
+    const g = fakeGlue();
+    const child = await createChild({ instantiate: g.instantiate, modules: {} });
+    const out = await child.run(validate, fakeFwd(newSeen()).fwd, { kind: "js", heapBytes });
+    assert.ok(out.ok, `heapBytes ${String(heapBytes)} failed a validate frame`);
+    assert.deepEqual(g.rec.frames, [validate], `heapBytes ${String(heapBytes)} changed the frame`);
   }
 });
 

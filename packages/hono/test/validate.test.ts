@@ -7,7 +7,7 @@ import { createCore, memoryStore } from "../../core/src/index.ts";
 import { makeRunner } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import { restact } from "../src/index.ts";
-import { BASE, listen, problemCode } from "./harness.ts";
+import { anchored, BASE, listen, problemCode } from "./harness.ts";
 
 const ALICE: Principal = { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map() };
 type Closable = { close(): Promise<void> };
@@ -49,12 +49,17 @@ for (const d of drivers) {
       await runner.close();
     });
 
-    const post = (route: string, src: string) =>
-      fetch(`${srv.origin}${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=action`, {
-        method: "POST",
-        headers: { "content-type": "text/javascript" },
-        body: src,
-      });
+    const post = async (route: string, src: string) => {
+      await anchored(srv.origin, route);
+      return fetch(
+        `${srv.origin}${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=action`,
+        {
+          method: "POST",
+          headers: { "content-type": "text/javascript" },
+          body: src,
+        },
+      );
+    };
 
     it("is 422 invalid-source with a position in the detail, and the verb is not stored", async () => {
       const res = await post("a:bad", "export default (");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { calls, composeRig } from "./compose.helpers.ts";
-import { isPrivate, varyHas } from "./dataPlane.helpers.ts";
+import { aliceOperator, isPrivate, varyHas } from "./dataPlane.helpers.ts";
 import {
   deploy,
   discovery,
@@ -166,7 +166,7 @@ describe("discovery: the service object (draft Discovery)", () => {
 
 describe("discovery: the verbs array", () => {
   it("lists a deployed verb with its route, name, kind and declared capabilities, and no prefix", async () => {
-    const r = rig();
+    const r = rig({ operator: aliceOperator });
     await deploy(r, "animals/dogs/fido:noise", { as: "alice", kind: "function" });
     await deploy(r, ":rootping", { as: "alice" });
     const { verbs } = await doc(r, "alice");

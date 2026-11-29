@@ -713,7 +713,8 @@ describe("POST /v1/modules: an oversize code upload is 413 after authority", () 
   });
   it("a stranger's oversize replacement is answered alike with or without an object at the path (draft l.322-327, l.1944)", async () => {
     const mk = async (withObject: boolean) => {
-      const r = rig({ maxObjectBytes: 64 });
+      // The point is a path with no object, which a strict deploy would have created.
+      const r = rig({ maxObjectBytes: 64, objectBinding: "implicit", noAnchors: true });
       await deploy(r, ROUTE, { as: "alice" }); // the verb exists first
       if (withObject)
         await seed(r.inner, "/animals/dogs/fido", { owner: "bob", policy: { read: ["owner"] } });

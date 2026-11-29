@@ -7,7 +7,6 @@ import { after, before, describe, it } from "node:test";
 import { makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore, Stored } from "../src/index.ts";
-import { rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
@@ -20,6 +19,7 @@ import {
   type Obj,
   objectRig,
   refusal,
+  implicitRig as rig,
   run,
   seed,
   text,

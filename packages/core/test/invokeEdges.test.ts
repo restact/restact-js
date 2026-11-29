@@ -2,6 +2,7 @@
 // draft-byrd-restact-protocol-00.md.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { aliceOperator } from "./dataPlane.helpers.ts";
 import { putCode, rig, stored } from "./deploy.helpers.ts";
 import { outOk } from "./helpers.ts";
 import { MAX_SOURCE, put, putFn, putRaw, text, verbProblem, who } from "./invoke.helpers.ts";
@@ -55,7 +56,7 @@ const assertStatus = async (res: Response, status: number) =>
 
 describe("resolution depth, stored produces, the wall ceiling and failure paths", () => {
   it("resolution depth beats a literal earlier in the path (l.784-787)", async () => {
-    const r = rig();
+    const r = rig({ operator: aliceOperator });
     await putFn(r, "x:v", { src: "SHALLOW" });
     await putFn(r, "{id}/y:v", { src: "DEEP" });
     assert.equal((await r.call("GET", "/x/y:v")).status, 200);

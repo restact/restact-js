@@ -34,6 +34,42 @@ export function fakeProvider(
   return p;
 }
 
+// The anchor of a pattern is its deepest concrete ancestor: the literal segments before the first {id}.
+// null for the unbound root and for a pattern that starts with {id}.
+export function anchorOfRoute(route: string): string | null {
+  const at = route.lastIndexOf(":");
+  if (at < 0) return null;
+  const segs = route.slice(0, at).replace(/^\//, "").replace(/\/$/, "").split("/");
+  const literal: string[] = [];
+  for (const s of segs) {
+    if (s === "{id}" || s === "") break;
+    literal.push(s);
+  }
+  return literal.length === 0 ? null : `/${literal.join("/")}`;
+}
+
+// Creates the anchor object of a deploy over HTTP, as the deployer's own data-plane PUT, when it is absent.
+// `send` takes a path under /v1 and the request init, and carries the deployer's credentials. Under strict
+// binding (ADR 0027) a deploy needs this first; the call fails loudly if the PUT is refused.
+export async function ensureAnchor(
+  send: (path: string, init?: RequestInit) => Promise<Response>,
+  route: string,
+): Promise<void> {
+  const anchor = anchorOfRoute(route);
+  if (anchor === null) return;
+  const probe = await send(`/v1${anchor}`);
+  if (probe.status !== 404) return;
+  const res = await send(`/v1${anchor}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.ok(
+    res.status === 200 || res.status === 201,
+    `creating the anchor ${anchor}: ${res.status}`,
+  );
+}
+
 export function makeCore(over: Partial<CoreOptions> = {}): Core {
   const m = memoryStore();
   return createCore({

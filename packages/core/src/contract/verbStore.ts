@@ -1140,7 +1140,8 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
       assert.ok(s.anchored, "VerbStore.anchored is required for the coupled delete");
       await seedAll(s, [["a", "v"]]);
       const anchored = s.anchored.bind(s);
-      await assert.rejects(async () => anchored("/a"));
+      // a TypeError, as binding.ts throws for a leading slash, not any rejection
+      await assert.rejects(async () => anchored("/a"), TypeError);
     });
 
     t.it(

@@ -189,6 +189,53 @@ if (!URL) {
     }
   });
 
+  // A create (ifVersion null) of 'feed' races a plain write that renames feed2 to feed and has not committed. The
+  // create must wait on that row, then lose, and the anchor must not move: the guard of ADR 0027 section 6 for a
+  // create, where the rows above cover a replace.
+  describe("postgresStore putBound on a create racing a plain write of the same verb row", () => {
+    it("is false after the plain write commits, and the anchor keeps its version", async () => {
+      const { prefix, objects, verbs } = await make();
+      await objects.putObject("/pets", { owner: "alice", members: {} } as never, null);
+      const anchor = {
+        path: "/pets",
+        version: (await objects.getAccess("/pets"))?.version as string,
+      };
+      won(await verbs.put(verb({ pattern: "pets", name: "feed2" }), null));
+      const table = `${prefix}verbs`;
+      const holder = await pool.connect();
+      let pending: unknown;
+      try {
+        await holder.query("BEGIN");
+        await holder.query(`UPDATE ${table} SET name = 'feed' WHERE name = 'feed2'`);
+        pending = verbs.putBound?.(verb({ pattern: "pets", name: "feed" }), null, anchor);
+        // Proof the create is blocked on the held row, so the plain write really lands first.
+        let waiting = 0;
+        for (let i = 0; i < 100 && waiting === 0; i++) {
+          const { rows } = await pool.query(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1",
+            [`%${table}%`],
+          );
+          waiting = Number(rows[0]?.n);
+          if (waiting === 0) await new Promise((r) => setTimeout(r, 50));
+        }
+        assert.ok(waiting >= 1, "putBound waited on the held verb row (the intercept fired)");
+        await holder.query("COMMIT");
+      } catch (e) {
+        await holder.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        holder.release();
+      }
+      assert.equal(await pending, false);
+      assert.equal(
+        (await objects.getAccess("/pets"))?.version,
+        anchor.version,
+        "the anchor did not move",
+      );
+      assert.equal((await verbs.get("pets", "feed"))?.name, "feed", "the plain write's row stands");
+    });
+  });
+
   describe("postgresStore declarations", () => {
     it("is async, conditional and atomic", async () => {
       const { objects, verbs, artifacts } = await make();

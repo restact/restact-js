@@ -1,4 +1,4 @@
-import type { BindingConfig } from "./binding.ts";
+import { type BindingConfig, markDelegated } from "./binding.ts";
 import {
   checkRequestTimeout,
   type Deadline,
@@ -115,20 +115,27 @@ function validPrincipal(p: unknown): Principal | undefined {
   if (!r || !g || !sc) return undefined;
   if (!(claims instanceof Map)) return undefined;
   const copy = new Map<string, string>();
+  let acting = false;
   for (const [k, v] of claims) {
     if (typeof k !== "string") return undefined;
-    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy.
-    if (k === "act") continue;
+    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy. It marks a
+    // delegated request, which is never an operator.
+    if (k === "act") {
+      acting = true;
+      continue;
+    }
     if (typeof v !== "string") return undefined;
     copy.set(k, v);
   }
-  return Object.freeze({
+  const out: Principal = Object.freeze({
     sub,
     roles: Object.freeze(r),
     groups: Object.freeze(g),
     scopes: Object.freeze(sc),
     claims: copy,
   });
+  if (acting) markDelegated(out);
+  return out;
 }
 
 const hasWrites = (s: object, ...methods: string[]) =>

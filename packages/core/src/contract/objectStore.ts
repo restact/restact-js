@@ -7,7 +7,6 @@ const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
 
 // Runs against any ObjectStore so a host's store (#6) is held to the same contract. `children` is optional on the
 // interface, so its cases return early on a store without it.
-type GuardedObjectStore = ObjectStore;
 
 // `opts.guard` opts in to foreignBelow: TestApi has no skip, so a store that omits it does not register those cases,
 // and one that sets it without the member fails them by name.
@@ -400,7 +399,7 @@ export function objectStoreContract(
 function foreignBelowCases(t: TestApi, name: string, make: Factory) {
   t.describe(`ObjectStore foreignBelow contract: ${name}`, () => {
     async function setup(owners: Record<string, string | null>) {
-      const s = (await make()) as GuardedObjectStore;
+      const s = (await make()) as ObjectStore;
       assert.equal(
         typeof s.foreignBelow,
         "function",

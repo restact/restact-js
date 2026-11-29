@@ -3,8 +3,14 @@
 //
 //   isRootScope(pattern)               "" or a first segment of {id}
 //   anchorOf(pattern)                  "/a/b" for a/b, a/b/{id}/x ...; undefined for "" and {id}-first
-//   isOperator(ctx, principal)         root-scope authority; called at most once per principal object
+//   isOperator(ctx, principal)         root-scope authority; asked once per principal object and core
 //   bindingDecision(ctx, p, pattern)   { ok, anchor? } to carry into putBound, or { ok: false, response }
+//   refuseRootScope / refuseUnanchorable   a refusal Response or null; call before reading the body
+//   anchoredForm(path)                 "/a/b" to "a/b"
+//
+// One path form per call: the object store (getAccess, putObject) and putBound's `anchor.path` take the object path
+// with a leading slash ("/a/b", what anchorOf returns); `anchored` takes the pattern form with none ("a/b", what
+// anchoredForm returns). A store's `anchored` throws on a leading slash.
 import { decide, FAIL, type ObjectsCtx, PRIVATE, readAccess, unavailable } from "./objects.ts";
 import { problem } from "./problem.ts";
 import type { Principal, VerbStore } from "./types.ts";
@@ -30,22 +36,33 @@ export function anchorOf(pattern: string): string | undefined {
   return lit.length === 0 ? undefined : `/${lit.join("/")}`;
 }
 
-// Today every credential the core accepts carries its principal's full authority: bearerProvider refuses delegated
-// tokens and no attenuated principal exists. A change that accepts a reduced credential (delegated, path-scoped) must
-// make this return false for it, since `operator` sees the subject alone and cannot tell (ADR 0027 section 2).
-const fullAuthority = (_principal: Principal): boolean => true;
+export const anchoredForm = (path: string): string => (path.startsWith("/") ? path.slice(1) : path);
 
-const decided = new WeakMap<Principal, boolean>();
+// Principals whose provider output carried an `act` claim (a delegated request). They hold less than their subject's
+// authority, and `operator` sees the subject alone, so the core never asks it about them. Module-private: a host
+// cannot add or remove an entry.
+const delegated = new WeakSet<Principal>();
+export const markDelegated = (principal: Principal): void => {
+  delegated.add(principal);
+};
+
+// Keyed by core as well as principal: one principal object can meet two cores with different predicates.
+const decided = new WeakMap<object, WeakMap<Principal, boolean>>();
 
 export function isOperator(
   ctx: Pick<ObjectsCtx, "provider" | "binding">,
   principal: Principal,
 ): boolean {
-  const seen = decided.get(principal);
+  let byPrincipal = decided.get(ctx.binding);
+  if (!byPrincipal) {
+    byPrincipal = new WeakMap();
+    decided.set(ctx.binding, byPrincipal);
+  }
+  const seen = byPrincipal.get(principal);
   if (seen !== undefined) return seen;
   let yes = false;
   const { operator } = ctx.binding;
-  if (ctx.provider.configured && principal.sub !== null && operator && fullAuthority(principal)) {
+  if (ctx.provider.configured && principal.sub !== null && operator && !delegated.has(principal)) {
     try {
       // A frozen subject-only copy: the host cannot admit by role or claim, and cannot edit the real principal.
       const copy: Principal = Object.freeze({
@@ -58,8 +75,32 @@ export function isOperator(
       yes = operator(copy) === true;
     } catch {}
   }
-  decided.set(principal, yes);
+  byPrincipal.set(principal, yes);
   return yes;
+}
+
+// On a configured provider, a define or replace at root scope by anyone but an operator (ADR 0027 section 2).
+export function refuseRootScope(
+  ctx: Pick<ObjectsCtx, "provider" | "binding" | "vary">,
+  principal: Principal,
+  pattern: string,
+): Response | null {
+  if (!ctx.provider.configured || !isRootScope(pattern) || isOperator(ctx, principal)) return null;
+  return problem(403, "forbidden", PRIVATE(ctx), {
+    detail: "a verb at root scope reaches every object; only an operator may define or replace one",
+  });
+}
+
+// Under strict, a pattern that begins with {id} has no object to bind to.
+export function refuseUnanchorable(
+  ctx: Pick<ObjectsCtx, "binding" | "vary">,
+  pattern: string,
+): Response | null {
+  if (ctx.binding.mode !== "strict" || pattern === "" || anchorOf(pattern) !== undefined)
+    return null;
+  return problem(409, "object-binding", PRIVATE(ctx), {
+    detail: "a pattern that begins with {id} has no object to bind to",
+  });
 }
 
 export type Binding =
@@ -81,28 +122,32 @@ export async function bindingDecision(
   pattern: string,
 ): Promise<Binding> {
   if (ctx.binding.mode !== "strict" || pattern === "") return { ok: true };
-  const path = anchorOf(pattern);
-  if (path === undefined) {
-    return {
-      ok: false,
-      response: problem(409, "object-binding", PRIVATE(ctx), {
-        detail: "a pattern that begins with {id} has no object to bind to",
-      }),
-    };
-  }
+  const refused = refuseUnanchorable(ctx, pattern);
+  if (refused) return { ok: false, response: refused };
+  const path = anchorOf(pattern) as string;
   const acc = await readAccess(ctx, path);
   if (acc === FAIL) return { ok: false, response: unavailable(ctx.dl) };
   if (acc === undefined) return { ok: false, response: unbound(ctx, path) };
-  const malformed =
-    typeof acc !== "object" ||
-    acc === null ||
-    typeof acc.version !== "string" ||
-    (acc.owner !== null && typeof acc.owner !== "string");
-  const d = malformed ? undefined : decide(acc, principal);
+  // Each member is read once, inside try: a getter that throws or answers differently later cannot split the checks.
+  let owner: string | null;
+  let version: string;
+  let d: ReturnType<typeof decide>;
+  try {
+    if (typeof acc !== "object" || acc === null) throw new TypeError("access");
+    const copy = { owner: acc.owner, policy: acc.policy, version: acc.version };
+    if (typeof copy.version !== "string" || (copy.owner !== null && typeof copy.owner !== "string"))
+      throw new TypeError("access");
+    ({ owner, version } = copy);
+    d = decide(copy, principal);
+  } catch {
+    return { ok: false, response: unavailable(ctx.dl) };
+  }
   if (!d) return { ok: false, response: unavailable(ctx.dl) };
-  // A null owner matches no authenticated caller; the object's own write decision must also admit the caller.
-  if (principal.sub === acc.owner && d.canWrite)
-    return { ok: true, anchor: { path, version: acc.version } };
+  // A null owner matches no authenticated caller, and with a provider an anonymous caller owns nothing; the object's
+  // own write decision must also admit the caller.
+  const named = principal.sub !== null || !ctx.provider.configured;
+  if (named && principal.sub === owner && d.canWrite)
+    return { ok: true, anchor: { path, version } };
   if (d.canRead) return { ok: false, response: problem(403, "forbidden", PRIVATE(ctx)) };
   return { ok: false, response: unbound(ctx, path) };
 }

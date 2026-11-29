@@ -158,7 +158,7 @@ export function memoryStore(): {
       if (!n) return out;
     }
     const prefix = `${path}/{id}`;
-    const mine = (p: string) => p === path || p.startsWith(prefix);
+    const mine = (p: string) => p === path || p === prefix || p.startsWith(`${prefix}/`);
     const sub = (m: Node) => {
       for (const r of m.recs.values()) out.push(headerOf(r));
       for (const byPattern of m.deep?.values() ?? [])
@@ -177,6 +177,20 @@ export function memoryStore(): {
     }
     return out;
   };
+  // The one write path: putBound goes through it, never through the public member a host could replace.
+  const putRec = (rec: Omit<VerbRecord, "version">, ifVersion: string | null): string | false => {
+    const k = key(rec.pattern, rec.name);
+    if ((recs.get(k)?.version ?? null) !== ifVersion) return false;
+    const version = nextVersion();
+    const stored: VerbRecord = {
+      ...structuredClone({ ...rec, code: undefined }),
+      code: new Uint8Array(rec.code),
+      version,
+    };
+    recs.set(k, stored);
+    insert(stored);
+    return version;
+  };
   const verbs: VerbStore = {
     sync: true,
     atomicConditional: true,
@@ -186,12 +200,16 @@ export function memoryStore(): {
       const k = key(rec.pattern, rec.name);
       if (!o || o.version !== anchor.version) return false;
       if ((recs.get(k)?.version ?? null) !== ifVersion) return false;
-      const version = verbs.put?.(rec, ifVersion);
-      if (typeof version !== "string") return false;
+      const version = putRec(rec, ifVersion);
+      if (version === false) return false;
       o.version = nextVersion();
       return version;
     },
     anchored: (path) => {
+      // Pattern form: a leading slash is a caller bug. A literal {id} segment names no object, so nothing anchors there.
+      if (path.startsWith("/"))
+        throw new TypeError("anchored: path takes the pattern form, no leading slash");
+      if (segsOf(path).includes("{id}")) return { items: [] };
       const items = anchoredAt(path).sort((a, b) =>
         key(a.pattern, a.name) < key(b.pattern, b.name) ? -1 : 1,
       );
@@ -239,19 +257,7 @@ export function memoryStore(): {
       // A fresh array: structuredClone would carry a pooled Buffer's whole backing store.
       return r && { ...structuredClone({ ...r, code: undefined }), code: new Uint8Array(r.code) };
     },
-    put: (rec, ifVersion) => {
-      const k = key(rec.pattern, rec.name);
-      if ((recs.get(k)?.version ?? null) !== ifVersion) return false;
-      const version = nextVersion();
-      const stored: VerbRecord = {
-        ...structuredClone({ ...rec, code: undefined }),
-        code: new Uint8Array(rec.code),
-        version,
-      };
-      recs.set(k, stored);
-      insert(stored);
-      return version;
-    },
+    put: putRec,
     delete: (pattern, name, ifVersion) => {
       const k = key(pattern, name);
       if (recs.get(k)?.version !== ifVersion) return false;

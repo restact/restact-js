@@ -3,9 +3,6 @@
 import type { Access, ObjectStore, VerbStore } from "../src/index.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 
-export type BoundVerbs = VerbStore;
-export type GuardObjects = ObjectStore;
-
 // A store with some members replaced. Each replacement gets the real store first (so it can call through), then
 // the call's own arguments. `undefined` removes a member. The sync marker is hidden: a replacement may answer with
 // a promise, and a store that answers with promises is not sync.
@@ -59,7 +56,7 @@ export const objectExists = async (r: Rig, path: string) =>
 // A verb landing at the store the way a concurrent deploy does: bound to the anchor at the version it has now.
 export async function lateDeploy(r: Rig, anchor: string, name: string) {
   const acc = (await r.inner.getAccess?.(anchor)) as Access;
-  const v = await (r.innerVerbs as BoundVerbs).putBound?.(
+  const v = await (r.innerVerbs as VerbStore).putBound?.(
     {
       pattern: anchor.slice(1),
       name,

@@ -3,14 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
-import {
-  FAILS,
-  type GuardObjects,
-  objectExists,
-  over,
-  policyBlind,
-  verbIds,
-} from "./cascade.helpers.ts";
+import { FAILS, objectExists, over, policyBlind, verbIds } from "./cascade.helpers.ts";
 import { PATH, type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, putCode, putPolicy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
@@ -178,7 +171,7 @@ describe("guard: a failing foreignBelow is 503, never a pass", () => {
               hit++;
               return fault();
             },
-          }) as GuardObjects,
+          }) as ObjectStore,
       });
       await seed(r.inner, "/zoo/rex", { owner: "alice" });
       await unavailable(await r.call("PUT", "/zoo", { as: "alice", body: { n: 1 } }));

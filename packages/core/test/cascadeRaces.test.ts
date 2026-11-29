@@ -2,8 +2,8 @@
 // loss is 409 conflict.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ObjectStore } from "../src/index.ts";
-import { type BoundVerbs, lateDeploy, objectExists, over, verbIds } from "./cascade.helpers.ts";
+import type { ObjectStore, VerbStore } from "../src/index.ts";
+import { lateDeploy, objectExists, over, verbIds } from "./cascade.helpers.ts";
 import { ok, PATH, type Rig, rig } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
@@ -17,7 +17,7 @@ describe("verbs are removed before the object", () => {
     const r = rig({
       verbs: (i) =>
         over(i, {
-          delete: (real: BoundVerbs, ...a: never[]) => {
+          delete: (real: VerbStore, ...a: never[]) => {
             deletes++;
             if (deletes === 2) throw new Error("store down");
             return (real.delete as (...x: unknown[]) => unknown)(...a);
@@ -41,7 +41,7 @@ describe("verbs are removed before the object", () => {
     const r = rig({
       verbs: (i) =>
         over(i, {
-          delete: (real: BoundVerbs, ...a: never[]) => {
+          delete: (real: VerbStore, ...a: never[]) => {
             order.push("verb");
             return (real.delete as (...x: unknown[]) => unknown)(...a);
           },
@@ -68,7 +68,7 @@ describe("a lost race starts the next attempt", () => {
     const r = rig({
       verbs: (i) =>
         over(i, {
-          delete: (real: BoundVerbs, ...a: never[]) => {
+          delete: (real: VerbStore, ...a: never[]) => {
             if (lost++ === 0) return false;
             return (real.delete as (...x: unknown[]) => unknown)(...a);
           },
@@ -89,7 +89,7 @@ describe("a lost race starts the next attempt", () => {
     const r = rig({
       verbs: (i) =>
         over(i, {
-          anchored: async (real: BoundVerbs, ...a: never[]) => {
+          anchored: async (real: VerbStore, ...a: never[]) => {
             const page = await (real.anchored as (...x: unknown[]) => unknown)(...a);
             if (landed === 0) {
               landed++;
@@ -116,7 +116,7 @@ describe("a lost race starts the next attempt", () => {
     const r = rig({
       verbs: (i) =>
         over(i, {
-          anchored: async (real: BoundVerbs, ...a: never[]) => {
+          anchored: async (real: VerbStore, ...a: never[]) => {
             const page = await (real.anchored as (...x: unknown[]) => unknown)(...a);
             await lateDeploy(ref.r as Rig, PATH, `late${++landed}`);
             return page;

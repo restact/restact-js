@@ -142,11 +142,10 @@ present, and `operator` returns exactly `true` for a frozen copy of the principa
 `scopes` are empty and whose `claims` map is empty (l.1744-1748). A throw or any other return counts as false. The
 predicate is synchronous and is called at most once per request.
 
-An operator request also carries its principal's full authority (l.1749-1752). Every credential restact-js accepts
-does today: `bearerProvider` refuses delegated tokens (`bearer.ts`) and no attenuated principal exists. A reduced
-credential that a later change accepts, such as a delegated or path-scoped token, is excluded by the core before
-`operator` is called, since the predicate sees the subject alone and cannot tell. The test for that case comes with
-the change that adds such a credential.
+An operator request also carries its principal's full authority (l.1749-1752). A principal from any provider whose
+claims carry `act` (a delegated request), and any future reduced credential, is excluded by the core before
+`operator` is called, since the predicate sees the subject alone and cannot tell. `validPrincipal` records such a
+principal in a module-private set; no field a host supplies can add or clear the mark.
 
 On a configured provider, in both modes:
 

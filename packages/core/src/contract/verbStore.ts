@@ -184,8 +184,6 @@ type PairFactory = () =>
   | Promise<{ verbs: VerbStore; objects: ObjectStore }>;
 
 type CallOpts = { signal?: AbortSignal };
-// Kept as a name for the cases that read the optional members of ADR 0027 sections 6 and 7.
-type BoundVerbStore = VerbStore;
 
 // Runs against any VerbStore so a host's registry is held to the same contract. `pair` opts in to the optional
 // members putBound, anchors and anchored: TestApi has no skip, so a store that omits `pair` does not register those
@@ -771,7 +769,7 @@ const BOUND_PATTERN = "counters/{id}";
 
 async function boundPair(pair: PairFactory) {
   const { verbs, objects } = await pair();
-  const s = verbs as BoundVerbStore;
+  const s = verbs as VerbStore;
   assert.equal(typeof s.putBound, "function", "VerbStore.putBound is required for strict binding");
   assert.ok(objects.putObject, "the contract needs a writable object store");
   const policy = { read: ["public"] };
@@ -789,11 +787,8 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
   t.describe(`VerbStore bound contract: ${name}`, () => {
     t.it("anchors is the ObjectStore the store pair was built with", async () => {
       const { verbs, objects } = await pair();
-      assert.ok(
-        (verbs as BoundVerbStore).anchors,
-        "VerbStore.anchors is required for strict binding",
-      );
-      assert.equal((verbs as BoundVerbStore).anchors, objects);
+      assert.ok((verbs as VerbStore).anchors, "VerbStore.anchors is required for strict binding");
+      assert.equal((verbs as VerbStore).anchors, objects);
     });
 
     t.it("putBound creates a verb when none is stored and the anchor version matches", async () => {
@@ -1052,9 +1047,9 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
 
     const wantA = want["a"] as string[];
 
-    async function seeded(): Promise<BoundVerbStore> {
+    async function seeded(): Promise<VerbStore> {
       const { verbs } = await pair();
-      const s = verbs as BoundVerbStore;
+      const s = verbs as VerbStore;
       assert.equal(
         typeof s.anchored,
         "function",
@@ -1063,7 +1058,7 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
       await seedAll(s, SEED);
       return s;
     }
-    async function walkAnchored(s: BoundVerbStore, path: string, opts?: CallOpts) {
+    async function walkAnchored(s: VerbStore, path: string, opts?: CallOpts) {
       assert.ok(s.anchored);
       const items: VerbHeader[] = [];
       const sent = new Set<string>();
@@ -1101,7 +1096,7 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
         `anchored at depth ${depth} lists the anchor's own patterns and nothing near them`,
         async () => {
           const { verbs } = await pair();
-          const s = verbs as BoundVerbStore;
+          const s = verbs as VerbStore;
           assert.ok(s.anchored, "VerbStore.anchored is required for the coupled delete");
           const segs = Array.from({ length: depth }, (_, i) => `s${i}`);
           const at = segs.join("/");
@@ -1124,7 +1119,7 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
       "anchored answers an empty page when a segment of the path is a literal {id}",
       async () => {
         const { verbs } = await pair();
-        const s = verbs as BoundVerbStore;
+        const s = verbs as VerbStore;
         assert.ok(s.anchored, "VerbStore.anchored is required for the coupled delete");
         await seedAll(s, [
           ["a", "v"],
@@ -1141,7 +1136,7 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
 
     t.it("anchored refuses a path with a leading slash", async () => {
       const { verbs } = await pair();
-      const s = verbs as BoundVerbStore;
+      const s = verbs as VerbStore;
       assert.ok(s.anchored, "VerbStore.anchored is required for the coupled delete");
       await seedAll(s, [["a", "v"]]);
       const anchored = s.anchored.bind(s);

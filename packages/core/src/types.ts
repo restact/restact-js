@@ -82,7 +82,8 @@ export interface VerbStore {
   readonly anchors?: ObjectStore;
   // In one atomic step: writes `rec` when the stored verb has `ifVersion` (null: none stored) and the object at
   // `anchor.path` has `anchor.version`, and gives that object a new version, changing nothing else about it.
-  // false when either check fails or the object is absent. Required under strict object binding.
+  // false when either check fails or the object is absent: it writes nothing and changes no version, in either
+  // record. Required under strict object binding.
   putBound?(
     rec: Omit<VerbRecord, "version">,
     ifVersion: string | null,

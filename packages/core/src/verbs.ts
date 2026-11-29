@@ -218,26 +218,31 @@ const metaOf = (h: Head, ctx: VerbsCtx) => ({
   ...entryOf(h, ctx),
   ...(h.owner === null ? {} : { owner: h.owner }),
 });
-// A stored record this core did not write may hold null declarations or members that throw on read. One read of
-// each header getter decides, so the callers below never branch on a half-read record.
-function descriptor(h: Head, ctx: VerbsCtx): ReturnType<typeof metaOf> | undefined {
+// A stored record this core did not write may hold declarations that are not an object (500, malformed) or getters
+// that throw on read (503, a failed store read; ADR 0025 section 7). One read of each header getter decides, so the
+// callers below never branch on a half-read record.
+type Unread = 500 | 503;
+const unread = (s: Unread, ctx: VerbsCtx) =>
+  s === 503 ? unavailable(ctx.dl) : problem(500, "internal");
+
+function descriptor(h: Head, ctx: VerbsCtx): ReturnType<typeof metaOf> | Unread {
   try {
     const d: unknown = h.declarations;
-    if (typeof d !== "object" || d === null || Array.isArray(d)) return undefined;
+    if (typeof d !== "object" || d === null || Array.isArray(d)) return 500;
     return metaOf(h, ctx);
   } catch {
-    return undefined;
+    return 503;
   }
 }
 
-// The kind of a stored callee, or undefined when its declarations cannot be read as an object.
-function calleeKind(h: Head): { kind: unknown } | undefined {
+// The kind of a stored callee, or why its declarations cannot be read.
+function calleeKind(h: Head): { kind: unknown } | Unread {
   try {
     const d: unknown = h.declarations;
-    if (typeof d !== "object" || d === null || Array.isArray(d)) return undefined;
+    if (typeof d !== "object" || d === null || Array.isArray(d)) return 500;
     return { kind: (d as { kind?: unknown }).kind };
   } catch {
-    return undefined;
+    return 503;
   }
 }
 
@@ -274,7 +279,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
       return [];
     }
     const e = descriptor(h, ctx);
-    return e ? [{ route: e.route, verb: e.verb }] : [];
+    return typeof e === "number" ? [] : [{ route: e.route, verb: e.verb }];
   });
 }
 
@@ -800,8 +805,8 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       const head = bestHead(heads, t.pattern, t.name);
       const read = head && calleeKind(head);
-      // The store's record is malformed, so the deploy is refused as meta is, not answered by guessing its kind.
-      if (head && !read) return problem(500, "internal");
+      // An unreadable record refuses the deploy as meta answers it, not by guessing its kind.
+      if (typeof read === "number") return unread(read, ctx);
       const callee = read?.kind;
       // Only a deployed action refuses a function's edge; a route that resolves to nothing is a function call.
       if ((kind === "function" || http) && callee !== undefined && callee !== "function") {
@@ -1042,8 +1047,7 @@ async function read(
   prop: keyof typeof PROPS,
 ): Promise<Response> {
   // The effective definition, which may sit on an ancestor of the request's path (draft l.795-796).
-  // `meta` answers a record with unreadable declarations as malformed (500) instead of a store failure.
-  const cur = await resolve(ctx, r.pattern, r.name, prop === "meta");
+  const cur = await resolve(ctx, r.pattern, r.name);
   if (cur instanceof Response) return cur;
   if (!cur) return notFound(ctx);
   const rules = parseVerbStored(cur.policy);
@@ -1067,7 +1071,7 @@ async function read(
   }
   if (prop === "meta") {
     const d = descriptor(cur, ctx);
-    return d ? json(d, 200, h) : problem(500, "internal");
+    return typeof d === "number" ? unread(d, ctx) : json(d, 200, h);
   }
   return json(policyOf(cur), 200, h);
 }

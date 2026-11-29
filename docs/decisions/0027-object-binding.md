@@ -142,10 +142,11 @@ present, and `operator` returns exactly `true` for a frozen copy of the principa
 `scopes` are empty and whose `claims` map is empty (l.1744-1748). A throw or any other return counts as false. The
 predicate is synchronous and is called at most once per request.
 
-An operator request also carries its principal's full authority (l.1749-1752). A principal from any provider whose
-claims carry `act` (a delegated request), and any future reduced credential, is excluded by the core before
-`operator` is called, since the predicate sees the subject alone and cannot tell. `validPrincipal` records such a
-principal in a module-private set; no field a host supplies can add or clear the mark.
+An operator request also carries its principal's full authority (l.1749-1752). The predicate sees the subject alone
+and cannot tell, so the core excludes a delegated request before `operator` is called: `validPrincipal` marks a
+principal whose claims carry `act` in a module-private set, and nothing else the provider returns sets or clears the
+mark. A host provider that accepts a reduced credential signals it with `act`. A reduced credential the core itself
+later accepts is marked the same way.
 
 On a configured provider, in both modes:
 

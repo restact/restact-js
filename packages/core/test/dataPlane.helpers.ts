@@ -117,7 +117,13 @@ export function rig(
   const m = memoryStore();
   const objects = over.objects ? over.objects(m.objects) : m.objects;
   const spy = spyStore(objects);
-  const verbs = spyStore(over.verbs ? over.verbs(m.verbs) : m.verbs);
+  const verbsSpied = spyStore(over.verbs ? over.verbs(m.verbs) : m.verbs);
+  // Under strict binding (ADR 0027 section 6) the verb store's `anchors` must be the very ObjectStore the core
+  // gets, which here is the spy; a store without the member keeps lacking it.
+  const verbs = new Proxy(verbsSpied, {
+    get: (t, k, r) =>
+      k === "anchors" && Reflect.get(t, k, r) !== undefined ? spy : Reflect.get(t, k, r),
+  });
   const artifacts =
     over.artifacts === null ? undefined : spyStore(over.artifacts?.(m.artifacts) ?? m.artifacts);
   const provider = fakeProvider((req) => ({ principal: principalFor(req.headers.get("x-as")) }), {

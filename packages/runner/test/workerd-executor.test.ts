@@ -16,8 +16,9 @@
 //   session.run(frame, bridge, cpuMs, kind, opts) -> { kind: "result", value }
 //                                                 | { kind: "error", code: "unavailable" | "host-error", message }
 //           never rejects. opts.token is a string the front chooses, unique among the session's live frames; a
-//           missing or duplicate token is unavailable. cpuMs is a safe integer of at least 1. The rest of opts goes
-//           to the child.
+//           missing or live-duplicate token is unavailable. cpuMs is a safe integer of at least 1. The rest of opts goes
+//           is the child's: the token is stripped from opts before the child sees them. A token is free again once its
+//           frame has ended or been cancelled.
 //   session.cancel(token)            a queued frame never starts and its run() answers unavailable
 //   session.release()                the front is done with the tree; queued frames answer unavailable and never
 //                                    start; the slot frees once every child has ended
@@ -30,14 +31,19 @@
 // is unavailable with "nothing ran" and the id is freed. host-error is only for a rejection after the call was sent.
 // Neither message carries the child's or the loader's error text.
 //
-// Under "L1" an id stays leased until retire settles. A retire that throws or rejects with anything other than
-// "abortIsolate() was called." quarantines the id for the life of the executor.
-// biome-ignore-all lint/suspicious/noExplicitAny: fakes and the sessions under test are untyped on purpose
+// Under "L1" an id stays leased until retire settles, and the slot stays busy until then. A retire that throws,
+// rejects with anything other than "abortIsolate() was called.", or returns a non-thenable quarantines the id for the
+// life of the executor instance, across trees. After 10 quarantines the instance refuses every run with "nothing ran".
+// biome-ignore-all lint/suspicious/noExplicitAny: the fake child's forwarder and the forged host are loose on purpose
 import assert from "node:assert/strict";
 import { mock, test as nodeTest } from "node:test";
-import * as mod from "../src/workerd/executor.ts";
+import {
+  Executor,
+  type ExecutorOptions,
+  ExecutorSession,
+  type FrontBridge,
+} from "../src/workerd/executor.ts";
 
-const { Executor } = mod;
 // A frame that never answers must fail its own test, not cancel the rest of the file.
 // The timer is the original setTimeout, captured before the no-timer test spies on the global one.
 const realSetTimeout = globalThis.setTimeout;
@@ -56,9 +62,19 @@ const test = (name: string, fn: () => Promise<void>) =>
       clearTimeout(timer);
     }
   });
-// The executor is held as any so each test names the API shape under change without a type error hiding the red.
-const construct = (env: unknown, opts: unknown): any =>
-  new Executor(spyCtx().ctx as any, env as any, opts as any);
+// env and opts are cast because several tests pass bad values on purpose; the rest of the API is typed, so tsc checks it.
+const construct = (env: unknown, opts: unknown): Executor =>
+  new Executor(spyCtx().ctx, env as Record<string, unknown>, opts as ExecutorOptions);
+// The two answers a test must narrow before it reads a session or a message.
+const admittedSession = (r: { status: string; session?: ExecutorSession }): ExecutorSession => {
+  assert.equal(r.status, "admitted");
+  assert.ok(r.session);
+  return r.session;
+};
+const refusal = (r: { status: string; message?: string }): string => {
+  assert.equal(r.status, "unavailable");
+  return String(r.message);
+};
 
 type Deferred<T = unknown> = { promise: Promise<T>; resolve(v: T): void; reject(e: unknown): void };
 function deferred<T = unknown>(): Deferred<T> {
@@ -150,25 +166,17 @@ const CODE = {
 
 async function make(extra: Record<string, unknown> = {}, fake = fakeLoader()) {
   const spy = spyCtx();
-  const executor: any = new Executor(
-    spy.ctx as any,
-    { LOADER: fake.loader } as any,
-    {
-      build: "b1",
-      slot: "acme:0",
-      code: (kind: string) => CODE[kind],
-      ...extra,
-    } as any,
-  );
-  const admit = async () => {
-    const r = await executor.tryAdmit();
-    assert.equal(r.status, "admitted");
-    return r.session;
-  };
+  const executor = new Executor(spy.ctx, { LOADER: fake.loader }, {
+    build: "b1",
+    slot: "acme:0",
+    code: (kind: string) => CODE[kind],
+    ...extra,
+  } as ExecutorOptions);
+  const admit = async (): Promise<ExecutorSession> => admittedSession(await executor.tryAdmit());
   return { executor, fake, spy, admit };
 }
 
-const bridge = () => ({
+const bridge = (): FrontBridge & { calls: unknown[][]; logs: unknown[]; polls: unknown[] } => ({
   calls: [] as unknown[][],
   logs: [] as unknown[],
   polls: [] as unknown[],
@@ -186,7 +194,7 @@ const bridge = () => ({
 });
 // The token defaults to one per frame number; a test that needs none, or a bad one, overrides it through opts.
 const run = (
-  s: any,
+  s: ExecutorSession,
   n: number,
   extra: { cpuMs?: unknown; kind?: string; opts?: Record<string, unknown> } = {},
 ) =>
@@ -534,7 +542,8 @@ test("tokens: a duplicate of a queued frame's token is refused as well", async (
   const dup = await prompt(run(s, 51, { opts: { token: "q" } }));
   assert.equal(dup.code, "unavailable");
   await s.cancel("q"); // names the first, queued frame only
-  assert.equal((await queued).code, "unavailable");
+  const answer = await queued;
+  assert.equal(answer.kind === "error" && answer.code, "unavailable");
   await finishAll(fake);
   await Promise.all(inflight);
   assert.equal(
@@ -642,16 +651,15 @@ test("errors: a rejection after the call was sent is host-error, never claims no
   }
 });
 
-test("results: the child's value comes back as the result, and run opts reach the child verbatim", async () => {
+test("results: the child's value comes back as the result, and run opts reach the child without the token", async () => {
   const { fake, admit } = await make();
   const s = await admit();
   const opts = { heapBytes: 1234, maxTicks: 99 };
   const p = run(s, 7, { opts });
   await tick();
   const c = fake.byFrame(7);
-  // The front's token is for the executor; everything else in opts is the child's.
-  assert.equal((c.opts as any).heapBytes, 1234);
-  assert.equal((c.opts as any).maxTicks, 99);
+  // The token is the executor's: the child sees the rest, and never the token.
+  assert.deepEqual(c.opts, { heapBytes: 1234, maxTicks: 99 });
   c.done.resolve({ outcome: "ok" });
   assert.deepEqual(await p, { kind: "result", value: { outcome: "ok" } });
 });
@@ -840,8 +848,10 @@ test("admission: waiting is capped at sixteen in total across frames and trees; 
   assert.match(frameOver.message, /nothing ran/);
   assert.equal(fake.gets.length, loads, "the refused frame never reached the loader");
   // The cap counts live waiters: an abandoned admit gives its place back.
+  const first = trees[0];
+  assert.ok(first);
   aborts[0]?.abort();
-  assert.equal((await trees[0]).status, "unavailable");
+  refusal(await first);
   let answered = false;
   const again = run(s, 201).then((r: any) => {
     answered = true;
@@ -893,8 +903,8 @@ test("release: queued frames answer unavailable and never start, even after ids 
   );
 });
 
-test("internals: the executor exposes no slot-free, loader or options member, and a forged session frees nothing", async () => {
-  const { executor, admit } = await make();
+test("internals: the executor exposes no slot-free, loader or options member", async () => {
+  const { executor } = await make();
   const names = new Set<string>();
   for (let o: object | null = executor; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
     for (const k of Reflect.ownKeys(o)) names.add(String(k));
@@ -905,22 +915,34 @@ test("internals: the executor exposes no slot-free, loader or options member, an
     [],
     "a member that frees the slot or hands out LOADER is reachable from the object",
   );
+});
+
+test("internals: a session cannot be built outside admit, so a forged one cannot free the real tree's slot", async () => {
+  const { executor, admit } = await make();
   const held = await admit();
-  // A session built outside admit must not be able to free the slot the real tree holds.
-  const Forged = (mod as any).ExecutorSession;
-  if (typeof Forged === "function") {
-    try {
-      await new Forged(executor).release();
-    } catch {
-      // Refusing to construct is fine; what matters is the slot below.
-    }
+  // The export must exist, so a rename fails here instead of skipping the check.
+  assert.equal(typeof ExecutorSession, "function");
+  // A host that works, so only the mint check can refuse: with a missing check the constructor would succeed.
+  const freed: unknown[] = [];
+  const host = {
+    loader: () => ({}),
+    options: {},
+    quarantine: { js: new Set(), wr: new Set(), cc: new Set() },
+    waiting: () => 0,
+    bindQueued: () => {},
+    free: (s: unknown) => freed.push(s),
+  };
+  const Forged = ExecutorSession as any;
+  for (const mint of [Symbol("session"), "session", undefined, executor]) {
+    assert.throws(() => new Forged(mint, host), /./, String(typeof mint));
   }
+  assert.deepEqual(freed, [], "no forged session reached the host");
   assert.deepEqual(
     await executor.tryAdmit(),
     { status: "busy" },
     "two trees never run in one slot",
   );
-  await held.release();
+  held.release();
   assert.equal((await executor.tryAdmit()).status, "admitted");
 });
 
@@ -971,4 +993,188 @@ test("ids: ten children in flight across kinds is the slot-wide cap; the elevent
   assert.equal(fake.byFrame(11).id, "cc:b1:acme:0:0");
   for (const c of fake.children) c.done.resolve("x");
   await Promise.all([...runs, extra]);
+});
+
+// Retire hooks whose settling the test controls; each call adds one entry.
+function controlledRetire() {
+  const pending: Deferred<void>[] = [];
+  const ids: string[] = [];
+  const retire = (id: string) => {
+    ids.push(id);
+    const d = deferred<void>();
+    pending.push(d);
+    return d.promise;
+  };
+  return { pending, ids, retire };
+}
+const endFrame = async (fake: ReturnType<typeof fakeLoader>, p: Promise<unknown>, n: number) => {
+  fake.byFrame(n).done.resolve("x");
+  await p;
+  await tick();
+};
+
+test("reuse: under L1 the slot stays busy while a retire is pending, and the next tree skips an id whose retire failed", async () => {
+  const { pending, retire } = controlledRetire();
+  const { executor, fake, admit } = await make({ reuse: "L1", retire });
+  const a = await admit();
+  const p1 = run(a, 1);
+  await tick();
+  fake.byFrame(1).done.resolve("x");
+  await p1;
+  await tick();
+  assert.equal(pending.length, 1, "the ended child's isolate was retired");
+  a.release();
+  // The old isolate may still be aborting, so a second tree must not start beside it.
+  assert.deepEqual(await executor.tryAdmit(), { status: "busy" });
+  pending[0]?.reject(new Error("not the abort"));
+  await tick();
+  const b = await admit();
+  const p2 = run(b, 2);
+  await tick();
+  assert.equal(
+    fake.byFrame(2).id,
+    "js:b1:acme:0:1",
+    "the quarantined id outlives the tree that quarantined it",
+  );
+  await endFrame(fake, p2, 2);
+});
+
+test("reuse: under L1 a child that rejects is retired too, with its id and stub, and its id waits for the retire", async () => {
+  const { pending, ids, retire } = controlledRetire();
+  const stubs: unknown[] = [];
+  const retired: unknown[] = [];
+  const fake = fakeLoader();
+  const get = fake.loader.get;
+  // Records each stub the loader hands out, so the retire call can be compared with the real one.
+  fake.loader.get = (id, code) => {
+    const stub = get(id, code);
+    stubs.push(stub);
+    return stub;
+  };
+  const { admit } = await make(
+    {
+      reuse: "L1",
+      retire: (id: string, stub: unknown) => {
+        retired.push(stub);
+        return retire(id);
+      },
+    },
+    fake,
+  );
+  const s = await admit();
+  const p1 = run(s, 1);
+  await tick();
+  fake.byFrame(1).done.reject(new Error("boom"));
+  const r1 = await p1;
+  assert.equal(r1.kind === "error" && r1.code, "host-error");
+  await tick();
+  assert.equal(stubs.length, 1, "the fake loader's get was intercepted");
+  assert.deepEqual(ids, ["js:b1:acme:0:0"], "a rejection ends the isolate, so it is retired");
+  assert.equal(retired[0], stubs[0], "retire receives the stub of the isolate that ended");
+  const p2 = run(s, 2);
+  await tick();
+  assert.equal(
+    fake.byFrame(2).id,
+    "js:b1:acme:0:1",
+    "id 0 is not leased while its retire is pending",
+  );
+  pending[0]?.resolve();
+  await tick();
+  const p3 = run(s, 3);
+  await tick();
+  assert.equal(fake.byFrame(3).id, "js:b1:acme:0:0", "id 0 is leased again once retire settled");
+  fake.byFrame(2).done.resolve("x");
+  fake.byFrame(3).done.resolve("x");
+  await Promise.all([p2, p3]);
+});
+
+test("reuse: a retire that returns a non-thenable quarantines the id", async () => {
+  // An async hook that forgets to await the abort still returns a promise; only a plain return is detectable.
+  for (const value of [undefined, null, true, {}]) {
+    const { fake, admit } = await make({ reuse: "L1", retire: () => value });
+    const s = await admit();
+    for (const n of [1, 2]) {
+      const p = run(s, n);
+      await tick();
+      await endFrame(fake, p, n);
+    }
+    assert.deepEqual(
+      fake.children.map((c) => c.id),
+      ["js:b1:acme:0:0", "js:b1:acme:0:1"],
+      String(value),
+    );
+  }
+});
+
+test("quarantine cap: after ten quarantines the executor starts nothing, in this tree or a new one", async () => {
+  const retire = () => Promise.reject(new Error("not the abort"));
+  const { executor, fake, admit } = await make({ reuse: "L1", retire });
+  const s = await admit();
+  // Nine quarantines still leave the instance usable: the control for the refusal below.
+  for (let n = 1; n <= 9; n++) {
+    const p = run(s, n);
+    await tick();
+    await endFrame(fake, p, n);
+  }
+  const tenth = run(s, 10);
+  await tick();
+  assert.equal(fake.byFrame(10).id, "js:b1:acme:0:9");
+  await endFrame(fake, tenth, 10);
+  assert.equal(fake.children.length, 10);
+  const loads = fake.gets.length;
+  const refused = await prompt(run(s, 11));
+  assert.equal(refused.kind, "error");
+  assert.equal(refused.code, "unavailable");
+  assert.match(refused.message, /nothing ran/);
+  // A new tree on the same executor is refused as well: the quarantine belongs to the instance.
+  s.release();
+  const next = await executor.tryAdmit();
+  if (next.status === "admitted") {
+    const again = await prompt(run(next.session, 12));
+    assert.equal(again.code, "unavailable");
+    assert.match(again.message, /nothing ran/);
+    next.session.release();
+  }
+  assert.equal(fake.gets.length, loads, "no loader call after the cap");
+  assert.equal(fake.children.length, 10, "no child after the cap");
+});
+
+test("tokens: a token is free again after its queued frame was cancelled", async () => {
+  const { fake, admit } = await make();
+  const s = await admit();
+  const inflight = Array.from({ length: 10 }, (_, i) => run(s, i + 1));
+  const first = run(s, 50, { opts: { token: "reuse" } });
+  await tick();
+  s.cancel("reuse");
+  assert.equal((await prompt(first)).code, "unavailable");
+  const again = run(s, 51, { opts: { token: "reuse" } });
+  await tick();
+  fake.byFrame(1).done.resolve("x");
+  await tick();
+  assert.equal(
+    fake.byFrame(51).id,
+    "js:b1:acme:0:0",
+    "the reused token's frame was queued and started",
+  );
+  await finishAll(fake);
+  await Promise.all([...inflight, again]);
+});
+
+test("tokens: a token is free again once its frame has ended, on a result and on a rejection", async () => {
+  const { fake, admit } = await make();
+  const s = await admit();
+  for (const [n, end] of [
+    [1, (c: ChildCall) => c.done.resolve("x")],
+    [2, (c: ChildCall) => c.done.reject(new Error("boom"))],
+  ] as const) {
+    const p = run(s, n, { opts: { token: "same" } });
+    await tick();
+    end(fake.byFrame(n));
+    await p;
+  }
+  const third = run(s, 3, { opts: { token: "same" } });
+  await tick();
+  assert.equal(fake.byFrame(3).frame[0], 3, "the third frame with the same token started");
+  fake.byFrame(3).done.resolve("x");
+  assert.equal((await third).kind, "result");
 });

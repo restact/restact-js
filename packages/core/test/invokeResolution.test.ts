@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { VerbStore } from "../src/index.ts";
 import { deploy, putPolicy, rig, stored } from "./deploy.helpers.ts";
+import { keepStrict } from "./helpers.ts";
 import { put, putFn, verbProblem } from "./invoke.helpers.ts";
 
 const ran = (r: ReturnType<typeof rig>) => r.stub.calls.map((c) => c.source);
@@ -102,21 +103,25 @@ describe("resolution ignores policy (l.763-769)", () => {
 
 describe("an unresolved route and a failing store", () => {
   const flaky = { candidates: false, get: false, ghost: false };
-  const verbs = (v: VerbStore): VerbStore => ({
-    atomicConditional: v.atomicConditional,
-    list: v.list.bind(v),
-    candidates: (...a) => {
-      if (flaky.candidates) throw new Error("store down");
-      return v.candidates(...a);
-    },
-    get: (...a) => {
-      if (flaky.get) throw new Error("store down");
-      // a delete that raced the call: named by candidates, then gone
-      return flaky.ghost ? undefined : v.get(...a);
-    },
-    put: v.put?.bind(v) as VerbStore["put"],
-    delete: v.delete?.bind(v) as VerbStore["delete"],
-  });
+  const verbs = (v: VerbStore): VerbStore =>
+    keepStrict(
+      {
+        atomicConditional: v.atomicConditional,
+        list: v.list.bind(v),
+        candidates: (...a) => {
+          if (flaky.candidates) throw new Error("store down");
+          return v.candidates(...a);
+        },
+        get: (...a) => {
+          if (flaky.get) throw new Error("store down");
+          // a delete that raced the call: named by candidates, then gone
+          return flaky.ghost ? undefined : v.get(...a);
+        },
+        put: v.put?.bind(v) as VerbStore["put"],
+        delete: v.delete?.bind(v) as VerbStore["delete"],
+      },
+      v,
+    );
 
   it("is 404 not-found, and the core does not advertise verb-not-deployed", async () => {
     const r = rig();

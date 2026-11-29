@@ -18,6 +18,7 @@ import {
   type Stub,
   spyStore,
   stubRunner,
+  tiedTo,
 } from "./helpers.ts";
 
 export type Who = string | null;
@@ -120,10 +121,7 @@ export function rig(
   const verbsSpied = spyStore(over.verbs ? over.verbs(m.verbs) : m.verbs);
   // Under strict binding (ADR 0027 section 6) the verb store's `anchors` must be the very ObjectStore the core
   // gets, which here is the spy; a store without the member keeps lacking it.
-  const verbs = new Proxy(verbsSpied, {
-    get: (t, k, r) =>
-      k === "anchors" && Reflect.get(t, k, r) !== undefined ? spy : Reflect.get(t, k, r),
-  });
+  const verbs = tiedTo(verbsSpied, spy);
   const artifacts =
     over.artifacts === null ? undefined : spyStore(over.artifacts?.(m.artifacts) ?? m.artifacts);
   const provider = fakeProvider((req) => ({ principal: principalFor(req.headers.get("x-as")) }), {

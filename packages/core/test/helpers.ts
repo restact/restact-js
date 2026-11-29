@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Core, CoreOptions, Principal, PrincipalProvider } from "../src/index.ts";
+import type { Core, CoreOptions, Principal, PrincipalProvider, VerbStore } from "../src/index.ts";
 import { createCore, memoryStore } from "../src/index.ts";
 
 export const BASE = "/restact";
@@ -72,15 +72,17 @@ export async function ensureAnchor(
 
 export function makeCore(over: Partial<CoreOptions> = {}): Core {
   const m = memoryStore();
+  const objects = over.objects ?? m.objects;
   return createCore({
     basePath: BASE,
     runner: Object.assign(stubRunner(), { preempts: true }),
     etagKey: "helpers-key-padded-to-32-bytes-or-more",
-    objects: m.objects,
-    verbs: m.verbs,
     artifacts: m.artifacts,
     principal: fakeProvider(),
     ...over,
+    objects,
+    // a replaced or spied store of either kind keeps the pair tied under strict binding
+    verbs: tiedTo(over.verbs ?? m.verbs, objects),
   });
 }
 
@@ -102,6 +104,27 @@ export function spyStore<T extends object>(store: T): T & { calls: string[] } {
       };
     },
   }) as T & { calls: string[] };
+}
+
+// Under strict binding the verb store's `anchors` must be the very ObjectStore the core is given (ADR 0027
+// section 6). A spy or other wrapper of the object store breaks that tie; this re-ties it. A verb store without
+// the member keeps lacking it, so a test of that case still sees it.
+export function tiedTo<V extends object>(verbs: V, objects: object): V {
+  return new Proxy(verbs, {
+    get: (t, k, r) =>
+      k === "anchors" && Reflect.get(t, k, r) !== undefined ? objects : Reflect.get(t, k, r),
+  });
+}
+
+// A hand-built verb store wrapper has only the members it lists, so it loses the strict-binding ones (ADR 0027
+// section 6). This copies putBound, anchored and anchors from the store it wraps, each only when that store has it.
+// The copied members act on the inner store, so a wrapper's own interception of put does not see a bound write.
+export function keepStrict<W extends object>(wrapper: W, inner: VerbStore): W {
+  const extra: Record<string, unknown> = {};
+  if (inner.putBound) extra.putBound = inner.putBound.bind(inner);
+  if (inner.anchored) extra.anchored = inner.anchored.bind(inner);
+  if (inner.anchors !== undefined) extra.anchors = inner.anchors;
+  return Object.assign(wrapper, extra);
 }
 
 export async function assertProblem(res: Response, status: number, code: string) {

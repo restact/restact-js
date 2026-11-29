@@ -29,7 +29,7 @@ import {
   TOKENS,
   VERBS_KINDS,
 } from "./grants.helpers.ts";
-import { DISCOVERY, get, makeCore } from "./helpers.ts";
+import { DISCOVERY, get, keepStrict, makeCore } from "./helpers.ts";
 import { put, putRaw, verbProblem } from "./invoke.helpers.ts";
 
 type Doc = {
@@ -67,13 +67,14 @@ describe("discovery: caching (draft Per-caller listing)", () => {
 });
 
 describe("discovery: the service object (draft Discovery)", () => {
-  it("carries version, features, consistency and defaultCapabilities, and objectBinding only if not implicit", async () => {
+  it("carries version, features, consistency and defaultCapabilities, and objectBinding strict", async () => {
     const { service } = await doc(rig(), "alice");
     assert.equal(typeof service.version, "string");
     assert.ok(Array.isArray(service.features));
     assert.equal(service.consistency, "conditional", "the memory ObjectStore's level, never more");
     assert.equal(typeof service.defaultCapabilities, "object");
-    assert.ok(service.objectBinding === undefined || service.objectBinding === "implicit");
+    // ADR 0027 section 11: the configured default rig is strict
+    assert.equal(service.objectBinding, "strict");
   });
 
   it('version is "0.1.0", the companion extension version restactd sends (draft l.1796)', async () => {
@@ -115,12 +116,16 @@ describe("discovery: the service object (draft Discovery)", () => {
       assert.ok(writable.includes(t), t);
     }
     const ro = rig({
-      verbs: (v) => ({
-        atomicConditional: true,
-        list: v.list.bind(v),
-        candidates: (...a) => v.candidates(...a),
-        get: v.get.bind(v),
-      }),
+      verbs: (v) =>
+        keepStrict(
+          {
+            atomicConditional: true,
+            list: v.list.bind(v),
+            candidates: (...a) => v.candidates(...a),
+            get: v.get.bind(v),
+          },
+          v,
+        ),
     });
     const features = (await doc(ro)).service.features as string[];
     assert.ok(!features.includes("code-management"));

@@ -29,7 +29,8 @@ function pairWithout(hide: { objects?: string; verbs?: string }) {
   const objects = hide.objects ? without(m.objects, hide.objects) : m.objects;
   const verbs = new Proxy(hide.verbs ? without(m.verbs, hide.verbs) : m.verbs, {
     get(t, k) {
-      if (k === "anchors") return objects;
+      // hiding `anchors` must really hide it; otherwise it names the objects the core receives
+      if (k === "anchors") return hide.verbs === "anchors" ? undefined : objects;
       const v = Reflect.get(t, k);
       return typeof v === "function" ? v.bind(t) : v;
     },

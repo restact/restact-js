@@ -296,8 +296,14 @@ describe("a class-based VerbStore (methods keep their receiver)", () => {
     atomicConditional = true;
     puts = 0;
     inner: VerbStore;
+    readonly anchors: VerbStore["anchors"];
+    readonly putBound: VerbStore["putBound"];
+    readonly anchored: VerbStore["anchored"];
     constructor(inner: VerbStore) {
       this.inner = inner;
+      this.anchors = inner.anchors;
+      this.putBound = inner.putBound?.bind(inner);
+      this.anchored = inner.anchored?.bind(inner);
     }
     list(v?: string) {
       return this.inner.list(v);
@@ -308,6 +314,7 @@ describe("a class-based VerbStore (methods keep their receiver)", () => {
     get(p: string, n: string) {
       return this.inner.get(p, n);
     }
+    // the strict-binding members (ADR 0027), so the class store passes createCore's pair check
     put(rec: Parameters<NonNullable<VerbStore["put"]>>[0], ifV: string | null) {
       this.puts++;
       return (this.inner.put as NonNullable<VerbStore["put"]>)(rec, ifV);

@@ -66,11 +66,23 @@ describe("strict: a caller who may read a foreign anchor gets 403 (section 4 ste
   }
 });
 
+// An object with no stored policy gets the default object policy, whose read is public (policy.ts DEFAULTS), so
+// the caller may read it and step 6 answers 403; it is not a hidden anchor.
+describe("strict: a foreign anchor with no stored policy is readable by default, so 403 (section 4 step 6)", () => {
+  for (const [kind, enter] of ENTRIES) {
+    it(`${kind}: bob is refused 403, not the absent 409`, async () => {
+      const r = strictRig();
+      await anchor(r, "/pets", "alice", undefined);
+      await problem(await enter(r, "pets:feed", "bob"), 403, "forbidden");
+      assert.deepEqual(await stored(r), []);
+    });
+  }
+});
+
 describe("strict: a foreign anchor the caller may not read answers as an absent one (section 10)", () => {
-  const hidden: [string, Record<string, unknown> | undefined][] = [
+  const hidden: [string, Record<string, unknown>][] = [
     ["read limited to the owner", { read: ["owner"] }],
     ["read granted to carol alone", { read: ["sub:carol"] }],
-    ["no policy at all", undefined],
   ];
   for (const [kind, enter] of ENTRIES) {
     for (const [why, policy] of hidden) {

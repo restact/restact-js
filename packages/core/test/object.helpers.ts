@@ -115,6 +115,8 @@ export const asyncStore = (i: ObjectStore): ObjectStore => {
   if (w) o.putObject = (p, n, v) => Promise.resolve(w(p, n, v));
   const d = i.deleteObject?.bind(i);
   if (d) o.deleteObject = (p, v) => Promise.resolve(d(p, v));
+  const f = i.foreignBelow?.bind(i);
+  if (f) o.foreignBelow = (p, w, l) => Promise.resolve(f(p, w, l));
   return o;
 };
 

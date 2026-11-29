@@ -15,7 +15,7 @@ import {
   stored,
   VERB,
 } from "./deploy.helpers.ts";
-import { assertProblem, BASE, stubRunner } from "./helpers.ts";
+import { assertProblem, BASE, keepStrict, stubRunner } from "./helpers.ts";
 
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 
@@ -609,12 +609,16 @@ describe("source languages and application/wasm (draft Verb code)", () => {
 });
 
 describe("a read-only VerbStore (ADR 0005)", () => {
-  const readOnly = (v: import("../src/index.ts").VerbStore) => ({
-    atomicConditional: true,
-    list: v.list.bind(v),
-    candidates: (...a: Parameters<typeof v.candidates>) => v.candidates(...a),
-    get: v.get.bind(v),
-  });
+  const readOnly = (v: import("../src/index.ts").VerbStore) =>
+    keepStrict(
+      {
+        atomicConditional: true,
+        list: v.list.bind(v),
+        candidates: (...a: Parameters<typeof v.candidates>) => v.candidates(...a),
+        get: v.get.bind(v),
+      },
+      v,
+    );
 
   it("answers deploy and property writes 405 with Allow, without calling the registry", async () => {
     const r = rig({ verbs: readOnly });

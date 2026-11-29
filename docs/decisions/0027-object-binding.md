@@ -208,8 +208,8 @@ everywhere. Its exports are:
   pattern form without the slash (`"a/b"`). A pattern with a leading slash is a bug in the caller and throws.
 - `markFullAuthority` and `isOperator` (section 2).
 - `refuseRootScope` and `refuseUnanchorable`: a refusal `Response` or `null`, called before the body is read.
-- `bindingDecision(ctx, principal, pattern, act)`, where `act` is `"bind"` (the default: a define, a replace, a
-  `policy` write) or `"remove"` (a code delete).
+- `bindingDecision(ctx, principal, pattern, op, verbOwner)`, where `op` is `"bind"` (the default: a define, a
+  replace, a `policy` write) or `"remove"` (a code delete), and `verbOwner` is the stored verb's owner for a removal.
 
 Under `strict`, for a pattern that is not `""`, `bindingDecision` runs these steps:
 
@@ -220,8 +220,8 @@ Under `strict`, for a pattern that is not `""`, `bindingDecision` runs these ste
    says to create the object first.
 4. A stored policy that does not parse answers `503`.
 5. For `"bind"`: the caller is the owner (`principal.sub === owner`) and the object's `write` decision admits the
-   caller. For `"remove"`: the object's `write` decision admits the caller, owner or not (ruling 2). Either way the
-   request proceeds, carrying the anchor's path and the version this read returned.
+   caller. For `"remove"`: the object's `write` decision admits the caller, and the caller may read the object or owns the
+   verb (ruling 2); the verb's owner check follows. Either way the request proceeds, carrying the anchor's path and the version this read returned.
 6. The caller may read the object: `403` `forbidden`. The detail for `"bind"` says only the owner of the anchor, with
    write access to it, may bind or change a verb there; for `"remove"` it says removing a verb there needs write
    access to the anchor.

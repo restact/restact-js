@@ -4,7 +4,8 @@
 //   isRootScope(pattern)               "" or a first segment of {id}
 //   anchorOf(pattern)                  "/a/b" for a/b, a/b/{id}/x ...; undefined for "" and {id}-first
 //   isOperator(ctx, principal)         root-scope authority; asked once per principal object and core
-//   bindingDecision(ctx, p, pattern, op?, verbOwner?)   { ok, anchor? } to carry into putBound, or { ok: false, response }
+//   bindingDecision(ctx, p, pattern, op?, verbOwner?)
+//                                      { ok, anchor? } to carry into putBound, or { ok: false, response }
 //   refuseRootScope / refuseUnanchorable   a refusal Response or null; call before reading the body
 //   anchoredForm(path)                 "/a/b" to "a/b"
 //

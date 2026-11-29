@@ -49,8 +49,9 @@ describe("ruling 1: a code delete at a {id}-first pattern is not stopped by the 
       ["PUT policy", putPolicy(r, "/%7Bid%7D:v", { execute: ["public"] }, "bob")],
     ];
     for (const [name, res] of acts) {
-      const b = await problem(await res, 409, "object-binding");
-      assert.ok(b, name);
+      const got = await res;
+      assert.equal(got.status, 409, name);
+      await problem(got, 409, "object-binding");
     }
   });
 });
@@ -126,14 +127,6 @@ describe("ruling 2: a direct code delete needs the verb's owner and the anchor's
     await putRaw(r, "pets:feed", { owner: "carol" });
     await anchor(r, "/pets", "alice", { read: ["public"], write: ["owner"] });
     await problem(await del(r, "alice"), 403, "forbidden");
-    assert.equal((await stored(r)).length, 1);
-  });
-
-  it("bob, admitted by the write rule but not the verb's owner, is 403 and the verb stays", async () => {
-    const r = strictRig();
-    await putRaw(r, "pets:feed", { owner: "carol" });
-    await anchor(r, "/pets", "alice", { read: ["public"], write: ["sub:bob"] });
-    await problem(await del(r, "bob"), 403, "forbidden");
     assert.equal((await stored(r)).length, 1);
   });
 

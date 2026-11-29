@@ -1,7 +1,7 @@
 # 0025. Effective grants
 
 Status: Accepted, 2026-11-25, for #245. Rulings 1 to 7 and the two on the open questions: Nathan, 2026-11-24 (#245). Accepted
-by Nathan, 2026-11-25.
+by Nathan, 2026-11-25. Amended 2026-11-29 for #291 and #293: see the note at the end of section 7.
 
 ## Context
 
@@ -337,6 +337,16 @@ A record may come from another host or from a write around the deploy. Every rul
 - A stored top-level `world` member and a stored `capabilities.interfaces` are dropped, as on main: discovery and `meta`
   show the `interfaces` this host computes. A stored top-level `declarations.interfaces` is not handled on main and
   passes through like any other stored member; this record does not change that.
+
+Amended 2026-11-29 (#291, #293; Nathan's rulings of 2026-11-28). The two classes of unreadable record are now one rule
+across discovery, `meta`, invocation, policy writes and deploys. A record whose header getter throws is a failed store
+read, `503` `unavailable`; a record whose `declarations` is null or not an object is malformed, `500` `internal`,
+consistent with the paragraph above. Both are left out of discovery and the MCP tool listing; `meta` answers `503` or
+`500`; a deploy whose `calls` names one is refused the same way and writes nothing; `core.fetch` never rejects. A
+redeploy or code replacement of a record that carries `verify` is `501` `unsupported-feature` naming
+`webhook-verification`, decided after every authority decision; an unreadable `declarations` getter is `503`, and a null or
+non-object `declarations` proceeds, since it cannot carry `verify`. `meta` omits `httpVerb` on a host without
+`verb-http-handler`.
 
 ### 8. Parity
 

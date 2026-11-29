@@ -135,6 +135,60 @@ if (!URL) {
     );
   }
 
+  // The plain write below commits while putBound waits on the verb row. putBound must then answer false and leave
+  // the anchor's version alone: the verb write and the anchor bump are both-or-neither (ADR 0027 section 6).
+  describe("postgresStore putBound is both-or-neither under a concurrent plain write", () => {
+    const plain: [string, (t: string) => string][] = [
+      ["delete", (t) => `DELETE FROM ${t} WHERE name = $1`],
+      ["put", (t) => `UPDATE ${t} SET version = 'rival', code = $2 WHERE name = $1`],
+    ];
+    for (const [label, sql] of plain) {
+      it(`a plain ${label} that commits first: false, and the anchor keeps its version`, async () => {
+        const { prefix, objects, verbs } = await make();
+        await objects.putObject("/pets", { owner: "alice", members: {} } as never, null);
+        const anchor = {
+          path: "/pets",
+          version: (await objects.getAccess("/pets"))?.version as string,
+        };
+        const v1 = won(await verbs.put(verb({ pattern: "pets", name: "feed" }), null));
+        const table = `${prefix}verbs`;
+        const holder = await pool.connect();
+        let pending: unknown;
+        try {
+          await holder.query("BEGIN");
+          await holder.query(
+            sql(table),
+            ["feed", Buffer.from("rival")].slice(0, label === "put" ? 2 : 1),
+          );
+          pending = verbs.putBound?.(verb({ pattern: "pets", name: "feed" }), v1, anchor);
+          // Proof the write is blocked on the held row, so the plain write really lands first.
+          let waiting = 0;
+          for (let i = 0; i < 100 && waiting === 0; i++) {
+            const { rows } = await pool.query(
+              "SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1",
+              [`%${table}%`],
+            );
+            waiting = Number(rows[0]?.n);
+            if (waiting === 0) await new Promise((r) => setTimeout(r, 50));
+          }
+          assert.ok(waiting >= 1, "putBound waited on the held verb row (the intercept fired)");
+          await holder.query("COMMIT");
+        } catch (e) {
+          await holder.query("ROLLBACK").catch(() => {});
+          throw e;
+        } finally {
+          holder.release();
+        }
+        assert.equal(await pending, false);
+        assert.equal(
+          (await objects.getAccess("/pets"))?.version,
+          anchor.version,
+          "the anchor did not move",
+        );
+      });
+    }
+  });
+
   describe("postgresStore declarations", () => {
     it("is async, conditional and atomic", async () => {
       const { objects, verbs, artifacts } = await make();

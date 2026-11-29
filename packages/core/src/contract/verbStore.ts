@@ -1118,6 +1118,36 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
       );
     }
 
+    // An object path may contain a segment spelled {id} (core/src/path.ts allows it); the patterns below are
+    // wildcards, so a literal {id} in the asked path matches none of them.
+    t.it(
+      "anchored answers an empty page when a segment of the path is a literal {id}",
+      async () => {
+        const { verbs } = await pair();
+        const s = verbs as BoundVerbStore;
+        assert.ok(s.anchored, "VerbStore.anchored is required for the coupled delete");
+        await seedAll(s, [
+          ["a", "v"],
+          ["a/{id}", "v"],
+          ["a/{id}/{id}", "v"],
+          ["a/{id}/x", "v"],
+        ]);
+        for (const path of ["a/{id}", "a/{id}/{id}", "{id}", "{id}/a"]) {
+          assert.deepEqual(await s.anchored(path), { items: [] }, `anchored(${path})`);
+        }
+        assert.equal((await walkAnchored(s, "a")).length, 4, "the real anchor still lists its own");
+      },
+    );
+
+    t.it("anchored refuses a path with a leading slash", async () => {
+      const { verbs } = await pair();
+      const s = verbs as BoundVerbStore;
+      assert.ok(s.anchored, "VerbStore.anchored is required for the coupled delete");
+      await seedAll(s, [["a", "v"]]);
+      const anchored = s.anchored.bind(s);
+      await assert.rejects(async () => anchored("/a"));
+    });
+
     t.it(
       "anchored never lists a parent's exact verb, the root verb or an unanchored {id} verb",
       async () => {

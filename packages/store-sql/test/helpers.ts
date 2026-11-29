@@ -28,7 +28,11 @@ export function driverFor(db: DatabaseSync, kind: Kind = "sync", log?: Call[]): 
       db.exec("COMMIT");
       return out;
     } catch (e) {
-      db.exec("ROLLBACK");
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // The statement's error is the one a test must see.
+      }
       throw e;
     }
   };

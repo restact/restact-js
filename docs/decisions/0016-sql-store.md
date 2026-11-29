@@ -4,6 +4,8 @@ Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11
 for #196: section 6's artifact size reason. Amended 2026-11-24, for #242: section 3's `extra` fields.
 Amended 2026-11-28, for #285 and #302: the Runtimes "Tested" bullet and Consequences' D1 limits bullet record a run
 against real D1.
+Amended 2026-11-28, for #187: section 6's chunk size reason and Consequences' D1 limits and row limit bullets record
+the measured row limit and the `maxObjectBytes` guidance; the core adds no check.
 Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
 `<prefix>verbs_pattern`.
 
@@ -214,7 +216,8 @@ d1Store(db, opts?); d1Schema(opts?);
   its calibration measured at 10 MiB (about 1.7 times the component) that component's artifact is about 3.4 MiB. Even
   the 1 MiB in-process cap gives an artifact close to the limit. One row per artifact cannot work there, and one code
   path for all three is simpler than a D1 special case. 1 MiB is under D1's documented 2,000,000-byte limit on a
-  value or row, which miniflare does not enforce, so the limit is stated as documented and not measured.
+  value or row, which miniflare does not enforce. Real D1 refused rows from a size between 8,000,000 and 8,500,000
+  bytes on 2026-11-28 (see Consequences), so the chunk size fits under both figures.
 - D1 returns a BLOB as a plain array of numbers. The D1 driver passes rows through, and the store converts each array to
   a `Uint8Array` and checks every element is a byte (a verb's `code` and each chunk). Through miniflare, one `SELECT` of
   32 chunks of 1 MiB kills the local runtime, and reading costs about 0.3 s per MiB whatever the group size. The D1
@@ -411,14 +414,23 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   most 50 MB, a Worker invocation makes at most 50 queries on the Free plan and 1,000 on the Paid plan, and a database
   holds at most 500 MB on Free and 10 GB on Paid. Artifacts cost one query per MiB to write and to read, so they count
   against the query limit. A run on 2026-11-28 on the Free plan (#285, #302): real D1 accepted single BLOBs of 2,001,000
-  and 2,100,000 bytes and a store object of about 2.1 MB, and nothing larger was tried. Requests of 51 and 55 plain
-  queries and a 51-query artifact read succeeded. Inside a Worker, artifact reads of 1, 5 and 20 MiB were byte-exact on
-  3 of 3 reads; at 44 and 48 MiB 1 of 2 reads each, and at 60 MiB 3 of 3, ended with Cloudflare's "Worker exceeded
-  resource limits" page (503), with no partial bytes. The cause is not established, and artifact reads were not measured
-  on the Paid plan. The documented limits above stay the bound; what the store does about the row limit is #187.
-- On D1 the row limit bounds an object and a verb's code. At the default `maxObjectBytes` of 1 MiB both fit; a host
-  that raises it toward 2 MB gets `503` for the larger ones. A wasm component is a verb's `code`, so #27's size
-  options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR 0015.
+  and 2,100,000 bytes and a store object of about 2.1 MB. A further run on 2026-11-28 on the Free plan (#187), of plain
+  SQL through D1's REST query endpoint, stored and read back single BLOBs of 4,000,000 and 8,000,000 bytes and refused
+  8,500,000 bytes and more with `SQLITE_TOOBIG`; two 6,000,000-byte BLOBs in one row were refused, so the limit is on
+  the row, between 8,000,000 and 8,500,000 bytes. Requests of 51 and 55 plain queries and a 51-query artifact read
+  succeeded. Inside a Worker, artifact reads of 1, 5 and 20 MiB were byte-exact on 3 of 3 reads; at 44 and 48 MiB 1 of 2
+  reads each, and at 60 MiB 3 of 3, ended with Cloudflare's "Worker exceeded resource limits" page (503), with no
+  partial bytes. The cause is not established, and artifact reads were not measured on the Paid plan. The documented
+  limits above stay the bound; the 8,000,000-byte figure is one measurement and not a limit to rely on.
+- On D1 the row limit bounds an object's members and policy and a verb's code, policy and declarations together. An
+  object's members are capped by `maxObjectBytes` as stored and its policy as written, so at the default 1 MiB a row can
+  pass 2,000,000 bytes (a large policy kept from an earlier write); a host sets `maxObjectBytes` at or below 960 KiB
+  (983,040 bytes), where the two fields and the keys fit at the default `maxPathBytes`. Two kinds of row can still pass
+  it: an object whose policy's `inherit` holds numbers stored longer than written, and a verb, whose policy can reach
+  about three times `maxObjectBytes` through merged `PUT`s and whose declarations have no total cap (#308). A write past
+  the limit gets the driver's error, `503`, as with the Postgres key limit. The core adds no per-backend check; restactd
+  likewise holds object data to one host-wide cap, 1 MiB and 1,024 keys. A wasm component is a verb's `code`, so #27's
+  size options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR 0015.
 - A `get` costs two queries, the head and then all its chunks in one `SELECT`; a concurrent put that forces the re-read
   repeats both, up to four head reads in all. A `put` costs one query per MiB plus three. On D1 a `get` costs the head
   plus one query per chunk (section 6).

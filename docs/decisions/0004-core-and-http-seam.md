@@ -212,8 +212,7 @@ change an authorization decision. A caller gains nothing beyond its own authorit
   its origin"). The Content-Security-Policy on every response whose body is a verb's output is then a MUST,
   and so are the same rules on every response that carries client-supplied content, `GET …:verb/code` among
   them. The core sets both on every such response.
-- Behind a proxy that removes the prefix, the request path no longer carries the base the core writes into
-  links. One `basePath` option cannot describe both, so that deployment is not served; #37 tracks it.
+- Behind a proxy that removes the prefix, `publicBasePath` carries the prefix clients use (see the amendment below).
 - Host middleware can replace the headers the core sets on verb output (§security "Verb output on the server's origin").
   Express runs earlier middleware first, and the adapter replaces a same-named field it set; middleware that hooks
   `writeHead` (`on-headers`) runs after the adapter and is not covered. Hono runs a middleware's code after
@@ -226,6 +225,20 @@ change an authorization decision. A caller gains nothing beyond its own authorit
 
 Revisit when:
 
-- A deployment needs a proxy that removes the prefix (#37).
 - A host can give the adapter only a parsed body, as a Medusa route may (#6).
 - Deno refuses an HTTP/1.1 request without `Host`, or tells a handler the HTTP version (#56).
+
+## Amendment, 2026-11-30 (#37)
+
+A second option, `publicBasePath`, covers a proxy that removes the prefix before the request reaches the core
+(Nathan, D13).
+
+- `basePath` keeps routing: it strips the request path, places discovery and `/mcp`, and is the base of the
+  requests the MCP facet builds for itself.
+- `publicBasePath` is written into every URI reference the core emits. Today that is the `Content-Location` of a
+  verb property read through an ancestor's definition. A future reference must use it too.
+- `createCore` checks it with the `basePath` grammar and throws a `TypeError` naming `publicBasePath`. It defaults
+  to `basePath`, and an explicit `""` is a value, not a default.
+- Like `basePath`, it comes from configuration only, never from a request header field, so a caller cannot choose
+  the prefix and a cached response carries no caller's prefix.
+- An HTTP verb's own `Location` is the verb's and is not rewritten.

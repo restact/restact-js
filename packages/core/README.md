@@ -260,6 +260,14 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 (`not-found`) before any principal or store is consulted, and discovery is not answered at the origin's
 `/.well-known/restact` under a prefix.
 
+`publicBasePath` is the prefix clients use, for every URI reference the core writes. Today that is the `Content-Location`
+of a verb property read through an ancestor's definition. It takes the same grammar as `basePath` (`createCore` throws
+on anything else) and defaults to `basePath`. Set it when a proxy removes the prefix before the request arrives:
+with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/v1/a:v/code` reaches the core as
+`/v1/a:v/code` and is told `/restact/v1/a:v/code`. `basePath` still decides routing, discovery and `/mcp`. Like
+`basePath`, it is configuration only and is never read from a request header field. An HTTP verb's own `Location` is
+the verb's and does not change.
+
 ## Dot segments
 
 URL parsing removes `.` and `..` segments, `%2e` forms included, so a parsed `Request` cannot show them. The third

@@ -81,6 +81,8 @@ export type VerbsCtx = ObjectsCtx & {
   // What this host can grant any verb (ADR 0025); the tokens above and every verb's bindings read it.
   grants: HostGrants;
   base: string;
+  // The prefix clients see, for URI references the core writes; `base` is for routing.
+  publicBase: string;
   runner: VerbRunner;
   // Present when components can be deployed: a driver and an artifact store.
   // `builds` holds the compiles in flight, one per component and pin (ADR 0015 section 6).
@@ -1099,7 +1101,7 @@ async function read(
     ...PRIVATE(ctx),
     ...(cur.pattern === r.pattern
       ? {}
-      : { "content-location": `${ctx.base}/v1${at}:${cur.name}/${prop}` }),
+      : { "content-location": `${ctx.publicBase}/v1${at}:${cur.name}/${prop}` }),
   };
   if (prop === "code") {
     // Source is client-supplied content, so it gets the output rules too (l.2022-2023).

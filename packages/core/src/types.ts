@@ -1,3 +1,6 @@
+import type { ExecutorContext } from "./executors.ts";
+
+export type { ExecutorContext };
 // Seam types from ADRs 0004-0006.
 export type Json = unknown;
 export type MaybePromise<T> = T | Promise<T>;
@@ -130,9 +133,10 @@ export type InvokeResult =
   | { ok: true; output: Uint8Array; contentType: string; status?: number }
   | { ok: false; status: number; code: string; detail?: string };
 
-export type WasmOutcome<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: { code: string; message: string; minted: boolean } };
+// What a driver reports for a failed call. `retryAfterMs` is the driver's own remaining backoff on a refusal it minted;
+// the core reads it only from a minted `unavailable`.
+export type DriverError = { code: string; message: string; minted: boolean; retryAfterMs?: number };
+export type WasmOutcome<T> = { ok: true; value: T } | { ok: false; error: DriverError };
 // The wasm verb driver the core deploys through (ADR 0015); the package runner satisfies it structurally, so the
 // core takes no runtime dependency on it.
 export type WasmVerbDriver = {
@@ -141,7 +145,7 @@ export type WasmVerbDriver = {
   readonly maxMemoryBytes: number;
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean; signal?: AbortSignal },
+    opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
   ): Promise<
     WasmOutcome<{
       artifactSha256: string;
@@ -164,6 +168,8 @@ export type WasmVerbDriver = {
       http?: boolean; // run as an HTTP verb (RUN mode 0x03), decided by the record
       // The request deadline's signal (#240); the call resolves `timeout` when it aborts.
       signal?: AbortSignal;
+      // Names this call in a driver's operator events; `Core.executorContext` maps it back.
+      correlationId?: string;
     },
   ): Promise<WasmOutcome<Uint8Array>>;
 };
@@ -183,10 +189,8 @@ export type VerbRunner = {
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
     source: string,
-    opts?: { signal?: AbortSignal },
-  ): Promise<
-    { ok: true } | { ok: false; error: { code: string; message: string; minted: boolean } }
-  >;
+    opts?: { signal?: AbortSignal; correlationId?: string },
+  ): Promise<{ ok: true } | { ok: false; error: DriverError }>;
   invoke(
     source: string,
     input: Uint8Array,
@@ -201,11 +205,10 @@ export type VerbRunner = {
       // The request deadline's signal (#240): resolve `timeout` when it aborts. A rejection after the deadline is
       // still answered 504.
       signal?: AbortSignal;
+      // Names this call in a driver's operator events; `Core.executorContext` maps it back.
+      correlationId?: string;
     },
-  ): Promise<
-    | { ok: true; value: Uint8Array }
-    | { ok: false; error: { code: string; message: string; minted: boolean } }
-  >;
+  ): Promise<{ ok: true; value: Uint8Array } | { ok: false; error: DriverError }>;
 };
 
 // ADR 0018 section 1: a host-configured declaration of a data property under a verb pattern.
@@ -279,4 +282,8 @@ export interface Core<H = unknown> {
     input: Uint8Array,
     opts: { principal: Principal; onLog?: VerbLog },
   ): Promise<InvokeResult>;
+  // What a driver call's `correlationId` stands for: the frame's route, its depth in the composition tree, the verb's
+  // owner and the caller's subject. Live frames and the last 256 settled ones are known; any other id is undefined.
+  // It carries no credential and no request body.
+  executorContext(id: string): ExecutorContext | undefined;
 }

@@ -1,4 +1,4 @@
-// The fourteen checks of ADR 0023 section 2. Each one drives a fresh driver through its public members only: no
+// The checks of ADR 0023 section 2 and slice 4. Each one drives a fresh driver through its public members only: no
 // pool internals and no test seam, so what passes here is what a host gets. Every await on the driver races a
 // backstop, so a driver that never settles fails the check and cannot hang the host. The suite imports
 // nothing from node:, so it loads on any runtime that runs the driver.
@@ -53,9 +53,9 @@ const SLOW_B =
 const SYNTAX_ERROR = "function invoke(i){ return +; }";
 
 type Seen<T> =
-  | { kind: "value"; value: T; ms: number }
-  | { kind: "rejected"; error: string; ms: number }
-  | { kind: "hung"; after: number; ms: number };
+  | { kind: "value"; value: T; ms: number; end: number }
+  | { kind: "rejected"; error: string; ms: number; end: number }
+  | { kind: "hung"; after: number; ms: number; end: number };
 
 // Total: String() throws for an object with no prototype, and a thrown value is the driver's, not ours.
 const message = (e: unknown): string => {
@@ -81,7 +81,8 @@ function observe<T>(
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolve({ ...s, ms: performance.now() - t0 } as Seen<T>);
+      const end = performance.now();
+      resolve({ ...s, ms: end - t0, end } as Seen<T>);
     };
     timer = setTimeout(() => finish({ kind: "hung", after: backstopMs }), backstopMs);
     try {
@@ -134,7 +135,7 @@ type Verdict =
 const pass = (note: string, ms?: number): Verdict => ({ ok: true, note, ms });
 const fail = (observed: unknown, ms?: number): Verdict => ({ ok: false, observed, ms });
 
-type Ctx = { driver: ContractDriver; concurrency: number };
+type Ctx = { driver: ContractDriver; concurrency: number; opts?: ContractOptions };
 type Spec = {
   id: string;
   promises: readonly (1 | 2 | 3 | 4 | 5)[];
@@ -142,6 +143,7 @@ type Spec = {
   title: string;
   slow?: boolean;
   needs?: readonly ("wasm" | "imports" | "parallel")[];
+  cold?: boolean; // holds a load open, so it needs the host's makeGated
   body(c: Ctx): Promise<Verdict>;
 };
 
@@ -339,6 +341,16 @@ async function validateSettles(c: Ctx): Promise<Verdict> {
  * call waits behind them. The fillers are aborted at the end.
  */
 async function queued(c: Ctx, subject: () => Promise<unknown>): Promise<Verdict> {
+  const fill = await fillExecutors(c);
+  try {
+    return timedOut(await observe(subject, VALIDATE_BACKSTOP_MS), VALIDATE_BOUND_MS);
+  } finally {
+    await fill.release();
+  }
+}
+
+/** Starts concurrency busy loops and waits for them to reach their executors; release() aborts and awaits them. */
+async function fillExecutors(c: Ctx): Promise<{ release(): Promise<void> }> {
   const stop = new AbortController();
   const fillers = Array.from({ length: c.concurrency }, () =>
     observe(
@@ -346,13 +358,13 @@ async function queued(c: Ctx, subject: () => Promise<unknown>): Promise<Verdict>
       FILLER_MS + GRACE_MS + 5_000,
     ),
   );
-  try {
-    await sleep(300); // lets the fillers reach their executors
-    return timedOut(await observe(subject, VALIDATE_BACKSTOP_MS), VALIDATE_BOUND_MS);
-  } finally {
-    stop.abort();
-    await Promise.all(fillers);
-  }
+  await sleep(300);
+  return {
+    async release() {
+      stop.abort();
+      await Promise.all(fillers);
+    },
+  };
 }
 
 async function compileSettles(c: Ctx): Promise<Verdict> {
@@ -408,6 +420,266 @@ async function compileQueued(c: Ctx): Promise<Verdict> {
   const w = c.driver.wasmVerbs as NonNullable<ContractDriver["wasmVerbs"]>;
   return queued(c, () => w.compile(probeBytes(), { recompile: false }));
 }
+
+// Signal checks (ADR 0023 slice 4): an abort ends the call as a minted timeout within 1 s, wherever the call is.
+const RS = "§limits wall clock; ADR 0022 ruling 10";
+const SIGNAL_MS = 1_000; // the window an abort has to end the call
+const SUBJECT_MS = 3_000; // the subject's own deadline: past abort + window, so an ignored abort shows
+const ABORT_AFTER_MS = 100; // queue and cold: the call has started waiting before the abort
+// run: the parked import must be reached early enough that an ignored abort outlasts the window, else the call's own
+// deadline ends it inside the window and passes for an honoured abort.
+const REACH_MS = SUBJECT_MS - SIGNAL_MS - 500;
+const SUBJECT_BACKSTOP_MS = SUBJECT_MS + BACKSTOP_SLACK_MS;
+
+type SignalCall = "invoke" | "validate" | "compile" | "wasm-invoke";
+type SignalStage = "entry" | "queue" | "cold" | "run";
+type Subject = (signal: AbortSignal, imports?: ContractCall["imports"]) => Promise<unknown>;
+
+/**
+ * Passes a minted timeout that arrived within the window after the abort. `abortedAt` is the clock reading taken
+ * where the abort fired, so a call that settled before it (a driver that answered a queued or cold call at once)
+ * fails, and an honest driver is measured from the real abort.
+ */
+function abortVerdict(s: Seen<unknown>, abortedAt: number | undefined): Verdict {
+  if (abortedAt === undefined || s.end < abortedAt) {
+    return fail({ settled: "the call settled before the abort", call: view(s) }, s.ms);
+  }
+  const sinceAbortMs = s.end - abortedAt;
+  if (s.kind === "value" && isTimeout(s.value) && sinceAbortMs <= SIGNAL_MS) {
+    return pass(`timeout ${Math.round(sinceAbortMs)} ms after the abort`, s.ms);
+  }
+  return fail(view(s), s.ms);
+}
+
+/** The call under test; the wasm one needs the probe's artifact, built on a driver that is not held. */
+function subjectOf(driver: ContractDriver, call: SignalCall, probe?: Probe): Subject {
+  const w = driver.wasmVerbs as NonNullable<ContractDriver["wasmVerbs"]>;
+  switch (call) {
+    case "invoke":
+      return (signal, imports) =>
+        driver.invoke(COMPOSE, EMPTY, { deadlineMs: SUBJECT_MS, signal, imports });
+    case "validate":
+      return (signal) => driver.validate(WARM, { signal });
+    case "compile":
+      return (signal) => w.compile(probeBytes(), { recompile: false, signal });
+    case "wasm-invoke": {
+      const p = probe as Probe;
+      return (signal, imports) =>
+        w.invoke(p.envelope.artifact, Uint8Array.of(5, 1, 118), {
+          deadlineMs: SUBJECT_MS,
+          signal,
+          imports,
+          expectedSha256: p.envelope.artifactSha256,
+          fuel: FUEL,
+          memoryBytes: p.memoryBytes,
+        });
+    }
+  }
+}
+
+/** Warms the executors, and for the wasm call builds the artifact; a Verdict means setup failed. */
+async function prepare(
+  c: Ctx,
+  call: SignalCall,
+  stage: SignalStage,
+): Promise<Probe | Verdict | undefined> {
+  // A cold check holds a load open, so the executors it meets must not have been warmed.
+  if (stage !== "cold") {
+    const bad = await warm(c);
+    if (bad) return bad;
+  }
+  return call === "wasm-invoke" ? warmWasm(c) : undefined;
+}
+
+async function signalEntry(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdict> {
+  let composeCalls = 0;
+  const imports = {
+    compose: {
+      invoke: () => {
+        composeCalls++;
+        return EMPTY;
+      },
+    },
+  };
+  const s = await observe(
+    () => subjectOf(c.driver, call, probe)(AbortSignal.abort(), imports),
+    SUBJECT_BACKSTOP_MS,
+  );
+  // The signal was aborted before the call, so the abort is the call's own start.
+  const v = abortVerdict(s, s.end - s.ms);
+  // A verb that ran before noticing the abort reached the import.
+  if (v.ok && composeCalls !== 0) return fail({ composeCalls, call: view(s) }, s.ms);
+  return v;
+}
+
+async function signalQueue(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdict> {
+  const fill = await fillExecutors(c);
+  try {
+    const ctl = new AbortController();
+    let abortedAt: number | undefined;
+    const timer = setTimeout(() => {
+      abortedAt = performance.now();
+      ctl.abort();
+    }, ABORT_AFTER_MS);
+    const s = await observe(
+      () => subjectOf(c.driver, call, probe)(ctl.signal),
+      SUBJECT_BACKSTOP_MS,
+    );
+    clearTimeout(timer);
+    return abortVerdict(s, abortedAt);
+  } finally {
+    await fill.release();
+  }
+}
+
+async function signalCold(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdict> {
+  const makeGated = c.opts?.makeGated as NonNullable<ContractOptions["makeGated"]>;
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  let gated: ContractDriver | undefined;
+  try {
+    const made = await observe(() => makeGated(gate), MAKE_BACKSTOP_MS, closeQuietly);
+    if (made.kind !== "value") return fail({ makeGated: view(made) }, made.ms);
+    if (!isDriver(made.value)) {
+      closeQuietly(made.value);
+      return fail({
+        makeGated: "returned something that is not a driver with invoke, validate and close",
+      });
+    }
+    const driver = made.value;
+    gated = driver;
+    const ctl = new AbortController();
+    let abortedAt: number | undefined;
+    const timer = setTimeout(() => {
+      abortedAt = performance.now();
+      ctl.abort();
+    }, ABORT_AFTER_MS);
+    const s = await observe(() => subjectOf(driver, call, probe)(ctl.signal), SUBJECT_BACKSTOP_MS);
+    clearTimeout(timer);
+    const v = abortVerdict(s, abortedAt);
+    open();
+    if (!v.ok) return v;
+    // The abort must not leave the driver unusable: the load it held finishes and the next call answers.
+    const next = await observe(
+      () => driver.invoke(WARM, EMPTY, { deadlineMs: WARM_MS }),
+      WARM_BACKSTOP_MS,
+    );
+    if (!(next.kind === "value" && isOk(next.value)))
+      return fail({ afterOpen: view(next) }, next.ms);
+    return v;
+  } finally {
+    open(); // a failed check must not leave a load held
+    if (gated) await observe(() => gated?.close(), CLOSE_BACKSTOP_MS);
+  }
+}
+
+async function signalRun(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdict> {
+  let reached = () => {};
+  const inImport = new Promise<"in">((resolve) => {
+    reached = () => resolve("in");
+  });
+  const imports = {
+    compose: {
+      invoke: () => {
+        reached();
+        return neverSettles();
+      },
+    },
+  };
+  const ctl = new AbortController();
+  const running = observe(
+    () => subjectOf(c.driver, call, probe)(ctl.signal, imports),
+    SUBJECT_BACKSTOP_MS,
+  );
+  const first = await Promise.race([
+    inImport,
+    running.then(() => "ended" as const),
+    sleep(REACH_MS).then(() => "late" as const),
+  ]);
+  if (first !== "in") {
+    ctl.abort();
+    const s = await running;
+    return fail(
+      {
+        importReached: false,
+        note: `the import was not reached within ${REACH_MS} ms`,
+        call: view(s),
+      },
+      s.ms,
+    );
+  }
+  const abortedAt = performance.now();
+  ctl.abort();
+  const s = await running;
+  return abortVerdict(s, abortedAt);
+}
+
+/** compile never rejects: a call with no options, and one with a detached component, each resolve host-error. */
+async function compileNeverRejects(c: Ctx): Promise<Verdict> {
+  // Promise 1 allows a compile its limit, so one well-formed compile comes first. The two calls held to 1 s do no
+  // compile work.
+  const warmed = await warmWasm(c);
+  if (isVerdict(warmed)) return warmed;
+  const w = c.driver.wasmVerbs as NonNullable<ContractDriver["wasmVerbs"]>;
+  // A copy of the probe, so the shared embedded bytes are never detached.
+  const detached = probeBytes();
+  structuredClone(detached.buffer, { transfer: [detached.buffer] });
+  const calls: [string, () => Promise<unknown>][] = [
+    ["no options", () => w.compile(probeBytes(), undefined as unknown as { recompile: boolean })],
+    ["detached component", () => w.compile(detached, { recompile: false })],
+  ];
+  for (const [name, call] of calls) {
+    const s = await observe(call, SIGNAL_MS + 5_000);
+    if (!(s.kind === "value" && isHostError(s.value) && s.ms <= SIGNAL_MS)) {
+      return fail({ call: name, seen: view(s) }, s.ms);
+    }
+  }
+  return pass("a call with no options and one with a detached component each resolved host-error");
+}
+
+const STAGE_TITLE: Record<SignalStage, string> = {
+  entry: "at entry",
+  queue: "in the queue",
+  cold: "on a cold load",
+  run: "during the run",
+};
+const STAGE_BODY = {
+  entry: signalEntry,
+  queue: signalQueue,
+  cold: signalCold,
+  run: signalRun,
+} as const;
+// validate and compile have no stage for the run: it is not reachable through the driver's public members.
+const SIGNAL_CALLS: readonly [SignalCall, readonly SignalStage[]][] = [
+  ["invoke", ["entry", "queue", "cold", "run"]],
+  ["validate", ["entry", "queue", "cold"]],
+  ["compile", ["entry", "queue", "cold"]],
+  ["wasm-invoke", ["entry", "queue", "cold", "run"]],
+];
+
+const SIGNAL_SPECS: Spec[] = SIGNAL_CALLS.flatMap(([call, stages]) =>
+  stages.map((stage): Spec => {
+    const wasm = call === "compile" || call === "wasm-invoke";
+    return {
+      id: `p1-signal-${call}-${stage}`,
+      promises: [1],
+      rule: RS,
+      title: `an abort ${STAGE_TITLE[stage]} of ${call} ends as a timeout within 1 s`,
+      cold: stage === "cold",
+      needs: [
+        ...(wasm ? (["wasm"] as const) : []),
+        ...(stage === "run" ? (["imports"] as const) : []),
+      ],
+      async body(c) {
+        const p = await prepare(c, call, stage);
+        if (p && isVerdict(p)) return p;
+        return STAGE_BODY[stage](c, call, p);
+      },
+    };
+  }),
+);
 
 const SPECS: readonly Spec[] = [
   {
@@ -533,6 +805,16 @@ const SPECS: readonly Spec[] = [
     needs: ["wasm"],
     body: compileQueued,
   },
+  {
+    id: "p1-compile-never-rejects",
+    promises: [1],
+    rule: R1,
+    title:
+      "a compile with no options or a detached component resolves host-error and never rejects",
+    needs: ["wasm"],
+    body: compileNeverRejects,
+  },
+  ...SIGNAL_SPECS,
 ];
 
 function skipReason(spec: Spec, d: ContractDriver, concurrency: number): string | undefined {
@@ -597,6 +879,12 @@ function toCheck(spec: Spec): ContractCheck {
       try {
         const concurrency = concurrencyOf(opts?.concurrency);
         if (typeof concurrency === "string") return failure({ options: concurrency }, 0);
+        if (spec.cold && !opts?.makeGated) {
+          return other(
+            "skipped",
+            "makeGated is not given, so a cold load cannot be held; pass makeGated to run it",
+          );
+        }
         if (spec.slow && opts?.slow === false) {
           return other(
             "skipped",
@@ -620,7 +908,7 @@ function toCheck(spec: Spec): ContractCheck {
           if (why) result = other("not-applicable", why);
           else {
             const v = await spec
-              .body({ driver, concurrency })
+              .body({ driver, concurrency, opts })
               .catch((e: unknown): Verdict => fail({ threw: message(e) }));
             const ms = v.ms ?? elapsed();
             result = v.ok

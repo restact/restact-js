@@ -1152,6 +1152,43 @@ outcome is settled by the table in ADR 0009: a code only the server attests is n
 problem the core builds on a verb path carries `restact_verb`: `:v` on the bare path, `:v/code`, `:v/meta` or
 `:v/policy` on a property path. A verb's own `application/problem+json` output is its result and is passed on unchanged.
 
+### When a 5xx says the verb ran
+
+A client tells two kinds of 5xx apart by the problem `detail`, which is a cause, then `; `, then a clause.
+
+Nothing ran, so the request can be retried: the core refused the call before the runner was handed the verb, or the
+runner refused it for want of an executor.
+
+```http
+HTTP/1.1 503 Service Unavailable
+Retry-After: 2
+Content-Type: application/problem+json
+
+{"type":"about:blank","title":"Service unavailable","status":503,"restact_code":"unavailable",
+ "detail":"the verb runner is unavailable; nothing ran, so the request can be retried"}
+```
+
+The verb may have written, so check state before retrying: every other 503 (a parent that passes up a child's refusal
+included), a 500 from a lost executor, and every 504.
+
+```http
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/problem+json
+
+{"type":"about:blank","title":"Internal error","status":500,"restact_code":"internal",
+ "detail":"the verb runner failed during the call; the verb may have written, so check state before retrying"}
+```
+
+`Retry-After` is sent only on a "nothing ran" 503, as whole seconds from 1 to 30. A runner that gives `retryAfterMs`
+on an `unavailable` it minted (the pool does during a failed-start backoff) sets it, rounded up; otherwise it is 1.
+A 503 that needs the operator (`the verb runner needs its operator; nothing ran`) carries none, and neither does a code
+an executor claimed. A runner whose integrity check fails answers `500` with `the verb runner failed its integrity
+check; the operator must reinstall it`. Over `/mcp` and `core.invoke` the `detail` is the only signal; there is no
+`Retry-After` member. The request deadline's `504` keeps its own sentence, which says writes may have landed.
+
+No text of a runner's message reaches a client in the `503`, the `500` `host-error` and the `504` answers. restact-js ignores `Idempotency-Key`, so a client checks state before it
+retries the second kind, and an agent harness's automatic tool retries stay off against it.
+
 ### Invoking from host code
 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
@@ -1163,6 +1200,26 @@ runner gets the `compose`, `object`, `request` and `response` imports and nothin
 verb gets the same bound and the same write rule as HTTP. A call that runs out of time returns
 `{ ok: false, status: 504, code: "timeout", detail }`, with the detail sentence of
 [Creating a core](#creating-a-core).
+
+### Executor context
+
+The core gives each runner call a `correlationId` (a UUID from `crypto.randomUUID()`) in the call options of
+`invoke`, `validate`, `compile` and the component driver's `invoke`. The runner's `onEvent` events carry it, and
+`core.executorContext(id)` maps it back to `{ route, depth, owner, caller }`: the verb's route (`a/b:v`), its depth in
+the composition tree (0 for the root), the verb's owner and the caller's subject, or `undefined` for an id the core does
+not know. During a deploy's own validate or compile the owner is `null`, because the stored record is read after validation; once it is read, the id maps to the stored owner (the deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential or a request body. A
+component's rebuild is shared by every caller waiting on it, so its id names the verb and has `caller: null`.
+
+```ts
+const pool = createPool({
+  onEvent: (e) =>
+    console.warn(
+      e.kind,
+      e.classification,
+      e.correlationId && core.executorContext(e.correlationId),
+    ),
+});
+```
 
 ### Verb logs
 

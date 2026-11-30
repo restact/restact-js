@@ -25,7 +25,9 @@ import type { LogEntry } from "./stubs.ts";
 import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
 import { checkMemoryOption } from "./wasmFrame.ts";
 
-export type RunnerError = { code: string; message: string; minted: boolean };
+// retryAfterMs: set only on an `unavailable` the driver itself minted for a call it refused during a failed-start
+// backoff: the time until the backoff ends. The core turns it into a Retry-After header; an executor's claim never carries it.
+export type RunnerError = { code: string; message: string; minted: boolean; retryAfterMs?: number };
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: RunnerError };
 export type PropertyValue = { tag: "text"; val: string } | { tag: "json"; val: string };
 
@@ -65,6 +67,8 @@ export type CallOptions = {
   http?: boolean;
   // #240: the request deadline's signal. An aborted call is `timeout`.
   signal?: AbortSignal;
+  // Names the call in a pool's events; accepted and ignored in process.
+  correlationId?: string;
   // Lowers this call's QuickJS heap below the runner's 24 MiB (restactd ADR-0171): an integer of at least 1 MiB, else
   // the call is host-error. Omitted, or at or above 24 MiB, the call gets the 24 MiB heap.
   heapBytes?: number;
@@ -82,7 +86,10 @@ export class RunnerNotReadyError extends Error {
 }
 
 export type Runner = {
-  validate(source: string, opts?: { signal?: AbortSignal }): Promise<Outcome<void>>;
+  validate(
+    source: string,
+    opts?: { signal?: AbortSignal; correlationId?: string },
+  ): Promise<Outcome<void>>;
   invoke(source: string, input: Uint8Array, opts: CallOptions): Promise<Outcome<Uint8Array>>;
   // In process only, for composition where the import must return bytes. Blocks the thread and cannot be
   // preempted; the deadline is checked at imports. Instantiates synchronously from the compiled modules.
@@ -375,6 +382,8 @@ const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error
 // Not exported from the package entries: only the pool's worker can raise the in-process component cap, which a
 // caller's thread cannot preempt. A string key in the options would be reachable by any embedder.
 export const poolCap = Symbol("poolCap");
+// Internal, like poolCap: the pool worker's warm-up. It loads the modules and builds the one spare instance, with no parse.
+export const warmUp = Symbol("warmUp");
 
 // The tick cap is the runner's own interrupt budget (restactd#899): the one variable the guest's environment
 // holds. Unset leaves the environment empty and the runner at its default.
@@ -476,7 +485,10 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   const maxTicks = opts.maxTicks;
   checkMaxTicks(maxTicks);
   const memoryOption = checkMemoryOption(opts.wasmMaxMemoryBytes);
-  const seam = (opts as { [poolCap]?: { component?: unknown; memory?: unknown } })[poolCap];
+  const seam = (
+    opts as { [poolCap]?: { component?: unknown; memory?: unknown; rawLog?: unknown } }
+  )[poolCap];
+  const raw = seam?.rawLog === true; // a pool worker's log lines go to the host as raw text
   // The memory ceiling is its own field, never inferred from the component cap.
   const field = (v: unknown) =>
     typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
@@ -518,6 +530,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       plugin,
       env: maxTicks === undefined ? undefined : ([[TICK_CAP_ENV, String(maxTicks)]] as const),
       onLog,
+      raw,
       wanted: () => !!(slot.call?.sink ?? opts.onLog),
       deadline: () => slot.call?.check(),
     };
@@ -635,7 +648,8 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       deadlineAt: performance.now() + (deadlineMs as number),
     };
   };
-  return {
+  // The warm-up is the pool worker's hook; it stays off the public Runner type.
+  const runner: Runner & { [warmUp]: () => Promise<void> } = {
     validate,
     invoke: async (source, input, o) => {
       try {
@@ -680,6 +694,11 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
         return failed("host-error", "the host failed during the call");
       }
     },
+    [warmUp]: async () => {
+      if (closed) throw new Error("the runner is closed");
+      spare ??= make();
+      await spare;
+    },
     wasmVerbs: createWasmVerbs(opts.wasm, () => closed, undefined, { wire, runOn }, cap, ceiling),
     httpFrames: true,
     heapCap: true,
@@ -690,4 +709,5 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       spare = undefined;
     },
   };
+  return runner;
 }

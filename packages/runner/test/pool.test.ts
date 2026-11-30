@@ -517,19 +517,109 @@ test("pool: an oversized input or source is payload-too-large without spawning o
   }
 });
 
-test("pool: a worker that fails at startup does not respawn without limit", () => {
+// What the child's onEvent saw, one entry per event of a kind.
+type Seen = {
+  kind: string;
+  slot: number | null;
+  correlationId: string | null;
+  classification: string;
+  security: boolean;
+  dropped: number;
+};
+const seen = (out: { events: Seen[] }, kind: string) => out.events.filter((e) => e.kind === kind);
+
+test("pool: a worker that fails at startup does not respawn without limit, and the call is unavailable (nothing ran)", () => {
   const out = child("startFail");
-  assert.equal(out.code, "host-error");
+  assert.equal(out.code, "unavailable");
   assert.ok(out.first >= 1, "the patched Worker was never constructed; the test proved nothing");
   assert.ok(out.first <= 3, `${out.first} spawns for one call`);
   assert.equal(out.after, out.first, "workers kept respawning with no calls in flight");
+  const sf = seen(out, "start-failed");
+  assert.equal(sf.length, 1, JSON.stringify(out.events));
+  assert.deepEqual(
+    [sf[0]?.slot, sf[0]?.correlationId, sf[0]?.classification, sf[0]?.security],
+    [0, "req-1", "exited-before-ready", false],
+  );
+  assert.equal(seen(out, "backoff-entered").length, 1);
+  assert.equal(seen(out, "backoff-entered")[0]?.classification, "failed-start");
+  assert.equal(seen(out, "executor-lost").length, 0, "a failed start is not a lost executor");
 });
 
-test("pool: a new Worker that throws is host-error and does not crash the process", () => {
+test("pool: a new Worker that throws is unavailable (nothing ran) and does not crash the process", () => {
   const out = child("ctorThrow");
   assert.ok(out.spawned >= 1, "the patched Worker was never constructed; the test proved nothing");
-  assert.equal(out.code, "host-error");
+  assert.equal(out.code, "unavailable");
   assert.equal(out.minted, true);
+  const sf = seen(out, "start-failed");
+  assert.equal(sf.length, 1, JSON.stringify(out.events));
+  assert.deepEqual(
+    [sf[0]?.slot, sf[0]?.correlationId, sf[0]?.classification],
+    [0, "req-1", "constructor-threw"],
+  );
+  assert.equal(seen(out, "backoff-entered").length, 1);
+});
+
+test("pool: without an onEvent the default sink prints the start failure through console.warn", () => {
+  const out = child("ctorThrowDefault");
+  assert.equal(out.code, "unavailable");
+  assert.ok(
+    out.lines.includes(
+      "restact: start-failed slot=0 correlation=- classification=constructor-threw",
+    ),
+    JSON.stringify(out.lines),
+  );
+  assert.ok(
+    out.lines.every((l: string) => !l.includes("Worker constructor failed")),
+    "the constructor's text was printed",
+  );
+});
+
+test("pool: after a failed start a second call in the backoff's first second is unavailable at once, nothing respawns while idle, and a later call is served", () => {
+  const out = child("startFailOnce");
+  assert.equal(out.first, "unavailable");
+  assert.equal(out.second, "unavailable");
+  assert.ok(out.secondMs < 250, "the call in the backoff waited " + out.secondMs + " ms");
+  assert.equal(out.spawnedAfterSecond, 1, "a start was attempted inside the backoff");
+  assert.equal(out.spawnedIdle, 1, "an idle pool started a worker after the backoff");
+  assert.equal(out.third, "ok", "the pool did not serve a call after the backoff");
+  const kinds = out.events.map((e: Seen) => e.kind);
+  assert.deepEqual(
+    kinds.filter((k: string) => k === "backoff-entered" || k === "backoff-left"),
+    ["backoff-entered", "backoff-left"],
+  );
+});
+
+// The real worker whose warm-up throws (its instantiation fails while the main thread's compile succeeded) never says ready.
+test("pool: a worker whose warm-up fails is a failed start, unavailable, and not a lost executor", () => {
+  const out = child("warmBad");
+  assert.ok(out.spawned >= 1, "the real worker was never spawned; the test proved nothing");
+  assert.equal(out.code, "unavailable", JSON.stringify(out));
+  const sf = seen(out, "start-failed");
+  assert.equal(sf.length, 1, JSON.stringify(out.events));
+  assert.equal(sf[0]?.classification, "exited-before-ready");
+  assert.equal(seen(out, "backoff-entered").length, 1);
+  assert.equal(seen(out, "executor-lost").length, 0, "a failed warm-up is not a lost executor");
+});
+
+test("pool: a worker that reports ready and exits at once is a lost executor, not a failed start", () => {
+  const out = child("readyExit");
+  // Node delivers the worker's messages before its exit; a job posted to it was in flight, so it may have run.
+  assert.equal(out.first, "host-error");
+  const lost = seen(out, "executor-lost");
+  assert.equal(lost.length, 1, JSON.stringify(out.events));
+  assert.deepEqual([lost[0]?.correlationId, lost[0]?.classification], ["req-1", "exit"]);
+  assert.equal(seen(out, "start-failed").length, 0, "the exit was read as a failed start");
+  assert.equal(seen(out, "backoff-entered").length, 0);
+  assert.equal(out.next, "ok", "a lost executor must not start a backoff");
+});
+
+test("pool: a correlationId outside printable ASCII of 1 to 128 characters is host-error on each of the four calls, before a worker starts", () => {
+  const out = child("badCorrelation");
+  for (const call of ["validate", "invoke", "compile", "wasmInvoke"]) {
+    assert.deepEqual(out.out[call], Array(6).fill("host-error"), call);
+  }
+  assert.equal(out.spawned, 0, "a worker was started for a refused id");
+  assert.equal(out.good, "ok", "a 128-character printable id was refused");
 });
 
 test("pool: a deadlineMs of 2**31 is not an instant timeout", async () => {
@@ -659,7 +749,16 @@ test("pool: a replacement worker that cannot be constructed after a deadline kil
   const out = child("warmThrow");
   assert.ok(out.spawned >= 2, "the replacement was never attempted; the test proved nothing");
   assert.equal(out.loop, "timeout");
-  assert.equal(out.next, "host-error");
+  assert.equal(out.next, "unavailable"); // the failed replacement started a backoff, and nothing ran
+  const sf = seen(out, "start-failed");
+  assert.equal(sf.length, 1, JSON.stringify(out.events));
+  assert.deepEqual([sf[0]?.classification, sf[0]?.correlationId], ["constructor-threw", null]);
+  assert.equal(seen(out, "backoff-entered").length, 1);
+  assert.equal(
+    seen(out, "executor-lost").length,
+    0,
+    "the pool's own deadline kill is not a lost executor",
+  );
 });
 
 test("pool: host.log escapes DEL, C1 controls and U+2028/U+2029", async () => {
@@ -697,5 +796,65 @@ test("pool: after a throwing onLog, later log lines are dropped", async () => {
       assert.equal(e.code, "host-error");
       assert.equal(lines.length, 1, `later lines reached the sink: ${lines}`);
     },
+  );
+});
+
+// The counts and the events of a real pool.
+test("pool: executors reports live, spare, lost and backingOff, on a warm pool and after a deadline kill", async () => {
+  await withPool({ size: 1, maxWorkers: 2 }, async (p) => {
+    assert.deepEqual({ ...p.executors }, { live: 0, spare: 0, lost: 0, backingOff: 0 });
+    ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
+    assert.deepEqual({ ...p.executors }, { live: 1, spare: 1, lost: 0, backingOff: 0 }, "warm");
+    assert.ok(Object.isFrozen(p.executors), "the snapshot is not frozen");
+    // A hung import: only a worker blocked in the bridge is sure to be killed and replaced.
+    const o = await p.invoke(verb("return compose('v', '')"), bytes(""), {
+      deadlineMs: 500,
+      imports: { compose: { invoke: () => new Promise<Uint8Array>(() => {}) } },
+    });
+    assert.equal(fail(o).code, "timeout");
+    // The kill's end is observed within a second, so the slot is never counted lost; the replacement comes up.
+    const until = performance.now() + 20_000; // bounded wait
+    let c = { ...p.executors };
+    while (performance.now() < until && !(c.live === 1 && c.spare === 1)) {
+      assert.equal(c.lost, 0, "a killed worker's slot was counted lost");
+      await new Promise((r) => setTimeout(r, 100));
+      c = { ...p.executors };
+    }
+    assert.deepEqual(
+      c,
+      { live: 1, spare: 1, lost: 0, backingOff: 0 },
+      "no replacement after the kill",
+    );
+  });
+});
+
+test("pool: a worker that crashes mid-call is an executor-lost event with the call's correlationId", async () => {
+  const events: {
+    kind: string;
+    slot: number | null;
+    correlationId: string | null;
+    classification: string;
+    security: boolean;
+  }[] = [];
+  await withPool(
+    { size: 1, maxWorkers: 1, __crashFirstWorker: true, onEvent: (e) => void events.push(e) },
+    async (p) => {
+      const o = await p.invoke(verb("return 1"), bytes(""), {
+        deadlineMs: D,
+        correlationId: "req-crash",
+      });
+      assert.equal(fail(o).code, "host-error");
+    },
+  );
+  const lost = events.filter((e) => e.kind === "executor-lost");
+  assert.equal(lost.length, 1, JSON.stringify(events));
+  assert.deepEqual(
+    [lost[0]?.slot, lost[0]?.correlationId, lost[0]?.classification, lost[0]?.security],
+    [0, "req-crash", "exit", false],
+  );
+  assert.equal(
+    events.filter((e) => e.kind === "start-failed").length,
+    0,
+    "a crash after ready is not a failed start",
   );
 });

@@ -27,9 +27,14 @@ import type { Outcome } from "./contract.ts";
 import { ensureGen, PKG } from "./helpers.ts";
 import { fixture } from "./wasm-contract.ts";
 
+// makeGated is the option slice 4 adds to ContractOptions; typed here so the file typechecks before it exists.
+type GatedMake = (gate: Promise<void>) => ContractDriver | Promise<ContractDriver>;
+type Opts = ContractOptions & { makeGated?: GatedMake };
+
 const MiB = 1024 * 1024;
 const R1 = "§limits wall clock; §composition rule 3, termination at the tree deadline";
 const R4 = "§security, isolation between tenants";
+const RS = "§limits wall clock; ADR 0022 ruling 10";
 // The note's table: id, promises, rule. Order is the suite's order.
 const TABLE: [string, number[], string][] = [
   ["p1-invoke-loop", [1, 2], R1],
@@ -46,26 +51,49 @@ const TABLE: [string, number[], string][] = [
   ["p1-wasm-invoke-loop", [1, 2], R1],
   ["p1-wasm-invoke-hung-import", [1, 2], R1],
   ["p1-compile-queued", [1], R1],
+  // Slice 2's check, then the signal checks by call and stage. The first fourteen keep their places.
+  ["p1-compile-never-rejects", [1], R1],
+  ["p1-signal-invoke-entry", [1], RS],
+  ["p1-signal-invoke-queue", [1], RS],
+  ["p1-signal-invoke-cold", [1], RS],
+  ["p1-signal-invoke-run", [1], RS],
+  ["p1-signal-validate-entry", [1], RS],
+  ["p1-signal-validate-queue", [1], RS],
+  ["p1-signal-validate-cold", [1], RS],
+  ["p1-signal-compile-entry", [1], RS],
+  ["p1-signal-compile-queue", [1], RS],
+  ["p1-signal-compile-cold", [1], RS],
+  ["p1-signal-wasm-invoke-entry", [1], RS],
+  ["p1-signal-wasm-invoke-queue", [1], RS],
+  ["p1-signal-wasm-invoke-cold", [1], RS],
+  ["p1-signal-wasm-invoke-run", [1], RS],
 ];
 const IDS = TABLE.map(([id]) => id);
+const OLD_IDS = IDS.slice(0, 14);
+const SIGNAL = IDS.filter((id) => id.startsWith("p1-signal-"));
+const COLD = SIGNAL.filter((id) => id.endsWith("-cold"));
+const RUN_STAGE = SIGNAL.filter((id) => id.endsWith("-run"));
 const SLOW = ["p1-validate-queued", "p1-compile-queued"];
 const WASM = [
   "p1-compile-settles",
   "p1-wasm-invoke-loop",
   "p1-wasm-invoke-hung-import",
   "p1-compile-queued",
+  "p1-compile-never-rejects",
+  ...IDS.filter((id) => /^p1-signal-(compile|wasm-invoke)-/.test(id)),
 ];
 const NEEDS_IMPORTS = [
   "p1-invoke-hung-import",
   "p1-wasm-invoke-hung-import",
   "p3-late-reply-dropped",
+  ...RUN_STAGE, // a run-stage abort needs a parked import
 ];
 // The script checks that finish in a few seconds: what a driver without wasmVerbs or slow checks still runs.
-const FAST_SCRIPT = IDS.filter((id) => !SLOW.includes(id) && !WASM.includes(id));
+const FAST_SCRIPT = OLD_IDS.filter((id) => !SLOW.includes(id) && !WASM.includes(id));
 
 type Suite = {
   contractChecks: Check[];
-  runContract(make: MakeDriver, opts?: ContractOptions): Promise<Report>;
+  runContract(make: MakeDriver, opts?: Opts): Promise<Report>;
 };
 
 let loaded: Suite | undefined;
@@ -90,8 +118,7 @@ async function check(id: string): Promise<Check> {
   assert.ok(c, `no check has the id ${id}`);
   return c;
 }
-const run = async (id: string, make: MakeDriver, opts?: ContractOptions) =>
-  (await check(id)).run(make, opts);
+const run = async (id: string, make: MakeDriver, opts?: Opts) => (await check(id)).run(make, opts);
 
 const esc = (s: string) => s.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
 // The note's failure line: FAIL <id>: promise <n> (<rule>): <title>; observed <outcome JSON> after <ms> ms.
@@ -133,9 +160,23 @@ type Flaw =
   | "wasm-loop-ok"
   | "wasm-hung-hang"
   | "queued-instant" // validate and compile answer ok at once, while every executor is busy
-  | "queued-clock-late"; // validate and compile wait for a free executor, then answer ok: the 10 s clock starts there
+  | "queued-clock-late" // validate and compile wait for a free executor, then answer ok: the 10 s clock starts there
+  // Signal flaws, each breaking one stage (the fake honours the signal everywhere else):
+  | "sig-entry-runs" // a call aborted before it starts runs anyway
+  | "sig-queue-ignored" // a call waiting for a slot ignores the abort
+  | "sig-cold-ignored" // a call waiting for the gate (the cold load) ignores the abort
+  | "sig-run-ignored" // a running call ignores the abort
+  | "sig-queue-early" // a call that would wait for a slot answers a minted timeout at once, before any abort
+  | "sig-cold-early" // a call that would wait for the gate answers a minted timeout at once, before any abort
+  | "sig-run-late" // a running call ignores the abort and reaches its import 2.3 s in, so its own deadline ends it
+  | "sig-host-error" // an abort is answered host-error
+  | "sig-unminted" // an abort is answered with a timeout the host did not mint
+  | "compile-undefined-reject" // compile rejects when called with undefined options
+  | "compile-detached-reject"; // compile rejects for a detached (empty) component
 type FakeOpts = {
   flaw?: Flaw;
+  slots?: number; // calls that may run at once; the rest wait in a queue. Unset: no queue
+  lagMs?: number; // an abort is answered this long after it is seen
   wasm?: boolean;
   maxMemoryBytes?: number;
   warmMs?: number;
@@ -144,6 +185,7 @@ type FakeOpts = {
   close?: "hang" | "reject";
   bMs?: number; // p4's guest B answers after this many ms instead of 1,500
   serial?: boolean; // one executor: a call queues behind the one running, and its deadline runs while it waits
+  compileColdMs?: number; // the first compile call, well formed or not, takes this long: a cold toolchain
 };
 type Rec = {
   made: number;
@@ -152,6 +194,12 @@ type Rec = {
   dropped: number; // late replies the good fake's channel discarded
   queuedOut: number; // serial fake: calls that reached their deadline while still queued, so never ran
   aLogged: number; // times p4's guest A emitted its start line through onLog
+  aborts: number; // aborted calls the fake answered
+  queued: number; // calls that had to wait for a free slot
+  gated: number; // calls that had to wait for the gate
+  afterOpen: number; // calls that got past the gate
+  gateOpened: number; // gates the check opened
+  imports: number; // compose imports the fake served to a guest
   replies: { text: string; at: number }[]; // when each compose import answered
   timeoutAt: number[]; // when a compose guest ended at its deadline
   calls: {
@@ -161,6 +209,8 @@ type Rec = {
     opts?: unknown;
     artifact?: unknown;
     inFlight: number;
+    signalled?: boolean; // the call carried a signal
+    aborted?: boolean; // the signal was already aborted when the call arrived
   }[];
 };
 
@@ -193,6 +243,7 @@ type Channel = {
   wake?: () => void;
 };
 const EXECUTORS = 9;
+const LATE_REACH_MS = 2_300; // past the 1,500 ms an import may take to be reached, inside the subject's 3,000 ms
 
 function makeFake(o: FakeOpts = {}) {
   const rec: Rec = {
@@ -202,11 +253,17 @@ function makeFake(o: FakeOpts = {}) {
     dropped: 0,
     queuedOut: 0,
     aLogged: 0,
+    aborts: 0,
+    queued: 0,
+    gated: 0,
+    afterOpen: 0,
+    gateOpened: 0,
+    imports: 0,
     replies: [],
     timeoutAt: [],
     calls: [],
   };
-  const make = (): ContractDriver => {
+  const make = (gate?: Promise<void>): ContractDriver => {
     rec.made++;
     const timers = new Set<ReturnType<typeof setTimeout>>();
     const later = (ms: number, signal?: AbortSignal) =>
@@ -229,6 +286,11 @@ function makeFake(o: FakeOpts = {}) {
         timers.delete(t);
       };
     };
+    let opened = !gate;
+    void gate?.then(() => {
+      opened = true;
+      rec.gateOpened++;
+    });
     let inFlight = 0;
     let tail: Promise<unknown> = Promise.resolve(); // serial fake: the call that holds the one executor
     const running = new Set<(x: Outcome<Uint8Array>) => void>();
@@ -238,7 +300,102 @@ function makeFake(o: FakeOpts = {}) {
       queue: [],
     }));
     let seq = 0;
+    let compiles = 0;
     const fire = () => void rec.fired++;
+    // Signal handling. A flawed stage ignores the abort; the others answer it through aborted().
+    const noteAbort = (s?: AbortSignal) => {
+      if (!s) return;
+      if (s.aborted) fire();
+      else s.addEventListener("abort", fire, { once: true });
+    };
+    const abortOf = (s: AbortSignal) =>
+      new Promise<"aborted">((res) => {
+        if (s.aborted) res("aborted");
+        else s.addEventListener("abort", () => res("aborted"), { once: true });
+      });
+    const aborted = async (): Promise<Outcome<Uint8Array>> => {
+      rec.aborts++;
+      if (o.lagMs) {
+        fire();
+        await later(o.lagMs);
+      }
+      if (o.flaw === "sig-host-error") {
+        fire();
+        return hostErr("aborted");
+      }
+      if (o.flaw === "sig-unminted") {
+        fire();
+        return { ok: false, error: { code: "timeout", message: "aborted", minted: false } };
+      }
+      return timeout();
+    };
+    // The signal a running guest honours.
+    const sg = (opts: Call) =>
+      o.flaw === "sig-run-ignored" || o.flaw === "sig-entry-runs" || o.flaw === "sig-run-late"
+        ? undefined
+        : opts.signal;
+    const sigInfo = (s?: AbortSignal) => ({
+      signalled: s instanceof AbortSignal,
+      aborted: s?.aborted === true,
+    });
+    let free = o.slots ?? Number.POSITIVE_INFINITY;
+    const waiters: (() => void)[] = [];
+    const release = () => {
+      const next = waiters.shift();
+      if (next) next();
+      else free++;
+    };
+    // Where a call waits before it runs: the entry check, the gate (a cold load), then a free slot (the queue).
+    type Begun = { release: () => void } | { done: Outcome<Uint8Array> };
+    const begin = async (signal: AbortSignal | undefined, ms: number): Promise<Begun> => {
+      if (signal?.aborted) {
+        if (o.flaw !== "sig-entry-runs") return { done: await aborted() };
+        fire();
+      }
+      if (gate) {
+        if (!opened) {
+          rec.gated++;
+          if (o.flaw === "sig-cold-early") {
+            fire();
+            return { done: timeout() };
+          }
+          const honour = o.flaw !== "sig-cold-ignored" && signal !== undefined;
+          if (!honour) noteAbort(signal);
+          const first = await Promise.race([
+            gate.then(() => "open" as const),
+            ...(honour ? [abortOf(signal)] : []),
+          ]);
+          if (first === "aborted") return { done: await aborted() };
+        }
+        rec.afterOpen++;
+      }
+      if (free > 0) {
+        free--;
+        return { release };
+      }
+      rec.queued++;
+      if (o.flaw === "sig-queue-early") {
+        fire();
+        return { done: timeout() };
+      }
+      let take!: () => void;
+      const got = new Promise<"slot">((res) => {
+        take = () => res("slot");
+        waiters.push(take);
+      });
+      const honour = o.flaw !== "sig-queue-ignored" && signal !== undefined;
+      if (!honour) noteAbort(signal);
+      const first = await Promise.race([
+        got,
+        later(ms).then(() => "deadline" as const),
+        ...(honour ? [abortOf(signal)] : []),
+      ]);
+      if (first === "slot") return { release };
+      const i = waiters.indexOf(take);
+      if (i >= 0) waiters.splice(i, 1);
+      else release(); // the slot was handed over as the wait ended
+      return { done: first === "aborted" ? await aborted() : timeout() };
+    };
     // The good driver tags a reply with its call and drops one whose call has ended. The broken driver queues every
     // reply on the channel, so a late reply is the first thing the next call on that executor reads.
     const deliver = (ch: Channel, id: number, m: Msg) => {
@@ -267,15 +424,18 @@ function makeFake(o: FakeOpts = {}) {
     };
     // Races the call's compose.invoke against the deadline; the reply that arrives later is the caller's to drop.
     const composeRace = async (opts: Call) => {
-      const pending = Promise.resolve().then(() =>
-        opts.imports?.compose?.invoke?.("v", new Uint8Array(), { remainingMs: opts.deadlineMs }),
-      );
+      const pending = Promise.resolve().then(() => {
+        rec.imports++;
+        return opts.imports?.compose?.invoke?.("v", new Uint8Array(), {
+          remainingMs: opts.deadlineMs,
+        });
+      });
       const first = await Promise.race([
         pending.then(
           (v) => ({ v }),
           () => ({ failed: true }),
         ),
-        later(opts.deadlineMs).then(() => "deadline" as const),
+        later(opts.deadlineMs, sg(opts)).then(() => "deadline" as const),
       ]);
       return { pending, first };
     };
@@ -299,7 +459,14 @@ function makeFake(o: FakeOpts = {}) {
     };
 
     const guest = async (source: string, opts: Call): Promise<Outcome<Uint8Array>> => {
-      const d = opts.deadlineMs;
+      let d = opts.deadlineMs;
+      if (o.flaw === "sig-run-ignored") noteAbort(opts.signal);
+      // The deadline runs from the call's start, so the wait before the import comes off it.
+      if (o.flaw === "sig-run-late" && COMPOSE.test(source) && !LOOP.test(source)) {
+        fire();
+        await later(LATE_REACH_MS);
+        d -= LATE_REACH_MS;
+      }
       if (A_START.test(source) && LOOP.test(source)) {
         if (opts.onLog) {
           rec.aLogged++;
@@ -340,7 +507,10 @@ function makeFake(o: FakeOpts = {}) {
         ch.owner = id;
         try {
           void Promise.resolve()
-            .then(() => opts.imports?.compose?.invoke?.("v", new Uint8Array(), { remainingMs: d }))
+            .then(() => {
+              rec.imports++;
+              return opts.imports?.compose?.invoke?.("v", new Uint8Array(), { remainingMs: d });
+            })
             .then(
               (v) => {
                 rec.replies.push({ text: text(v), at: performance.now() });
@@ -348,10 +518,13 @@ function makeFake(o: FakeOpts = {}) {
               },
               () => deliver(ch, id, { failed: true }),
             );
-          const first = await Promise.race([take(ch), later(d).then(() => "deadline" as const)]);
+          const first = await Promise.race([
+            take(ch),
+            later(d, sg(opts)).then(() => "deadline" as const),
+          ]);
           if (first === "deadline") {
             rec.timeoutAt.push(performance.now());
-            return timeout();
+            return sg(opts)?.aborted ? aborted() : timeout();
           }
           if ("failed" in first) return hostErr("import failed");
           if (o.flaw === "late-reply" && first.text === "late") fire();
@@ -383,8 +556,8 @@ function makeFake(o: FakeOpts = {}) {
           await later(1_800);
           return timeout();
         }
-        await later(d, opts.signal);
-        return timeout();
+        await later(d, sg(opts));
+        return sg(opts)?.aborted ? aborted() : timeout();
       }
       if (/return\s*['"]b['"]/.test(source)) {
         return new Promise((res) => {
@@ -399,8 +572,14 @@ function makeFake(o: FakeOpts = {}) {
     const driver: ContractDriver = {
       preempts: o.preempts ?? true,
       asyncImports: o.asyncImports ?? true,
-      async validate(source) {
-        rec.calls.push({ kind: "validate", source, inFlight });
+      async validate(source, vopts) {
+        rec.calls.push({
+          kind: "validate",
+          source,
+          opts: vopts,
+          inFlight,
+          ...sigInfo(vopts?.signal),
+        });
         if (o.flaw === "validate-hang") {
           fire();
           return new Promise(() => {});
@@ -412,12 +591,19 @@ function makeFake(o: FakeOpts = {}) {
             error: { code: "invalid-script", message: "syntax error", minted: true },
           };
         }
-        await queuedAnswer();
-        return { ok: true, value: undefined };
+        const began = await begin(vopts?.signal, 10_000);
+        if ("done" in began) return began.done as unknown as Outcome<void>;
+        try {
+          await queuedAnswer();
+          return { ok: true, value: undefined };
+        } finally {
+          began.release();
+        }
       },
       async invoke(source, input, opts) {
-        rec.calls.push({ kind: "invoke", source, input, opts, inFlight });
+        rec.calls.push({ kind: "invoke", source, input, opts, inFlight, ...sigInfo(opts?.signal) });
         inFlight++;
+        let done = () => {};
         try {
           if (o.flaw === "no-opts-reject") {
             if (opts === undefined) fire();
@@ -431,6 +617,9 @@ function makeFake(o: FakeOpts = {}) {
           ) {
             return hostErr();
           }
+          const began = await begin(opts.signal, opts.deadlineMs);
+          if ("done" in began) return began.done;
+          done = began.release;
           if (o.serial) {
             const prev = tail;
             let release: () => void = () => {};
@@ -454,6 +643,7 @@ function makeFake(o: FakeOpts = {}) {
           return await guest(source, opts);
         } finally {
           inFlight--;
+          done();
         }
       },
       async close() {
@@ -469,45 +659,94 @@ function makeFake(o: FakeOpts = {}) {
       (driver as { wasmVerbs?: ContractDriver["wasmVerbs"] }).wasmVerbs = {
         maxMemoryBytes: max,
         async compile(component, copts) {
-          rec.calls.push({ kind: "compile", input: component, opts: copts, inFlight });
+          if (compiles++ === 0 && o.compileColdMs) await later(o.compileColdMs);
+          rec.calls.push({
+            kind: "compile",
+            input: component,
+            opts: copts,
+            inFlight,
+            ...sigInfo(copts?.signal),
+          });
           if (o.flaw === "compile-reject") {
             fire();
             throw new Error("driver bug");
           }
-          await queuedAnswer();
-          return {
-            ok: true,
-            value: { artifactSha256: SHA, imports: [], functions: [], artifact: ARTIFACT },
-          };
+          if (o.flaw === "compile-undefined-reject" && copts === undefined) {
+            fire();
+            void (copts as unknown as { recompile: boolean }).recompile; // the TypeError a careless driver throws
+          }
+          if (o.flaw === "compile-detached-reject" && component.byteLength === 0) {
+            fire();
+            throw new Error("driver bug");
+          }
+          if (!copts || !(component instanceof Uint8Array) || component.byteLength === 0) {
+            return hostErr("bad compile call");
+          }
+          const began = await begin(copts.signal, 10_000);
+          if ("done" in began) return began.done as never;
+          try {
+            await queuedAnswer();
+            return {
+              ok: true,
+              value: { artifactSha256: SHA, imports: [], functions: [], artifact: ARTIFACT },
+            };
+          } finally {
+            began.release();
+          }
         },
         async invoke(artifact, input, opts) {
-          rec.calls.push({ kind: "wasm", input, opts, artifact, inFlight });
-          if (!header(artifact, opts, max)) {
-            return { ok: false, error: { code: "internal", message: "bad header", minted: true } };
-          }
-          if (input[0] === 1) {
-            if (o.flaw === "wasm-loop-ok") {
-              fire();
-              return okOut("");
+          rec.calls.push({
+            kind: "wasm",
+            input,
+            opts,
+            artifact,
+            inFlight,
+            ...sigInfo(opts?.signal),
+          });
+          const began = await begin(opts.signal, opts.deadlineMs);
+          if ("done" in began) return began.done;
+          if (o.flaw === "sig-run-ignored") noteAbort(opts.signal);
+          try {
+            if (!header(artifact, opts, max)) {
+              return {
+                ok: false,
+                error: { code: "internal", message: "bad header", minted: true },
+              };
             }
-            await later(opts.deadlineMs);
-            return timeout();
-          }
-          if (input[0] === 5) {
-            if (o.flaw === "wasm-hung-hang") {
-              fire();
-              return new Promise(() => {});
+            if (input[0] === 1) {
+              if (o.flaw === "wasm-loop-ok") {
+                fire();
+                return okOut("");
+              }
+              await later(opts.deadlineMs, sg(opts));
+              return sg(opts)?.aborted ? aborted() : timeout();
             }
-            const { first } = await composeRace(opts);
-            return first === "deadline" ? timeout() : hostErr("import failed");
+            if (input[0] === 5) {
+              if (o.flaw === "wasm-hung-hang") {
+                fire();
+                return new Promise(() => {});
+              }
+              let timed = opts;
+              if (o.flaw === "sig-run-late") {
+                fire();
+                await later(LATE_REACH_MS);
+                timed = { ...opts, deadlineMs: opts.deadlineMs - LATE_REACH_MS };
+              }
+              const { first } = await composeRace(timed);
+              if (first !== "deadline") return hostErr("import failed");
+              return sg(opts)?.aborted ? aborted() : timeout();
+            }
+            return okOut(text(input.slice(1)));
+          } finally {
+            began.release();
           }
-          return okOut(text(input.slice(1)));
         },
       };
     }
     return driver;
   };
-  return { make, rec };
+  const makeGated = (gate: Promise<void>) => make(gate);
+  return { make, makeGated, rec };
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -523,7 +762,9 @@ const observed = (r: CheckResult) => {
 // ---------------------------------------------------------------------------------------------------- shape
 
 describe("the exported shape", () => {
-  test("contractChecks has the fourteen ids of the note, in its order, with their promises and rules", async () => {
+  test("contractChecks has the 29 ids in the pinned order, with their promises and rules", async () => {
+    // The first fourteen are slice 1's and slice 2's; then p1-compile-never-rejects; then the signal checks by call
+    // (invoke, validate, compile, wasm-invoke) and stage (entry, queue, cold, run). validate and compile have no run.
     const { contractChecks } = await suite();
     assert.deepEqual(
       contractChecks.map((c) => c.id),
@@ -701,7 +942,7 @@ describe("a hand-written driver that keeps the promises passes the script checks
     timeout: 90_000,
   }, async () => {
     const { runContract } = await suite();
-    const f = makeFake();
+    const f = makeFake({ slots: 2 }); // two slots, the default concurrency, so the queue checks queue
     const report = await runContract(f.make, { slow: false });
     const by = new Map(report.results.map((r) => [r.id, r.status]));
     assert.deepEqual(
@@ -713,20 +954,30 @@ describe("a hand-written driver that keeps the promises passes the script checks
       if (r.status === "pass") assert.ok(r.message.startsWith("PASS " + r.id), r.message);
     }
     for (const id of FAST_SCRIPT) assert.equal(by.get(id), "pass", id);
+    // The script signal checks that need no gate pass; without makeGated the cold ones are skipped.
+    for (const id of SIGNAL.filter((x) => !WASM.includes(x) && !COLD.includes(x))) {
+      assert.equal(by.get(id), "pass", id);
+    }
+    assert.equal(by.get("p1-signal-invoke-cold"), "skipped");
+    assert.equal(by.get("p1-signal-validate-cold"), "skipped");
     assert.equal(by.get("p1-validate-queued"), "skipped");
     // p1-compile-queued is slow and needs wasmVerbs; the note does not say which wins (skipped or not-applicable).
     assert.ok(["skipped", "not-applicable"].includes(by.get("p1-compile-queued") as string));
-    for (const id of WASM.filter((x) => x !== "p1-compile-queued")) {
+    for (const id of WASM.filter((x) => x !== "p1-compile-queued" && !COLD.includes(x))) {
       assert.equal(by.get(id), "not-applicable", id);
+    }
+    // No wasmVerbs and no makeGated: the note does not say whether skipped or not-applicable wins.
+    for (const id of WASM.filter((x) => COLD.includes(x))) {
+      assert.ok(["skipped", "not-applicable"].includes(by.get(id) as string), id);
     }
     assert.equal(report.ok, false, "a skipped check means the driver is not shown to pass");
     assert.equal(report.lines.length, report.results.length);
     for (const [i, line] of report.lines.entries()) {
       assert.equal(line, (report.results[i] as CheckResult).message);
     }
-    // One driver per check that ran, each closed: the two slow ids are skipped before make.
+    // Every driver made is closed; the skipped checks make none, so the exact count is not pinned.
     assert.equal(f.rec.fired, 0);
-    assert.equal(f.rec.made, IDS.length - SLOW.length);
+    assert.ok(f.rec.made >= OLD_IDS.length - SLOW.length);
     assert.equal(f.rec.closed, f.rec.made);
   });
 
@@ -935,7 +1186,9 @@ describe("drivers the promises do not cover", () => {
   test("a driver whose preempts is not true gets every check not-applicable and the suite is not ok", async () => {
     const { runContract } = await suite();
     const f = makeFake({ preempts: false, wasm: true });
-    const report = await runContract(f.make);
+    // makeGated is given so no cold check is skipped for lack of it: whether skipped or not-applicable wins for a
+    // driver without preempts and no makeGated is not in the note.
+    const report = await runContract(f.make, { makeGated: f.makeGated });
     assert.deepEqual(
       report.results.map((r) => [r.id, r.status]),
       IDS.map((id) => [id, "not-applicable"]),
@@ -947,7 +1200,7 @@ describe("drivers the promises do not cover", () => {
 
   test("the in-process runner gets every check not-applicable and the suite is not ok", async () => {
     const { runContract } = await suite();
-    const report = await runContract(runnerDriver);
+    const report = await runContract(runnerDriver, { makeGated: runnerDriver });
     assert.deepEqual(
       report.results.map((r) => [r.id, r.status]),
       IDS.map((id) => [id, "not-applicable"]),
@@ -956,7 +1209,7 @@ describe("drivers the promises do not cover", () => {
     assert.equal(report.ok, false);
   });
 
-  test("a driver whose asyncImports is not true gets the three never-answering-import checks not-applicable", async () => {
+  test("a driver whose asyncImports is not true gets the never-answering-import checks and the run-stage signal checks not-applicable", async () => {
     for (const id of NEEDS_IMPORTS) {
       const f = makeFake({ asyncImports: false, wasm: true });
       const r = await run(id, f.make);
@@ -974,9 +1227,10 @@ describe("drivers the promises do not cover", () => {
   test("a driver without wasmVerbs gets the wasm checks not-applicable, naming the missing member", async () => {
     for (const id of WASM) {
       const f = makeFake();
-      const r = await run(id, f.make);
+      const r = await run(id, f.make, { makeGated: f.makeGated });
       assert.equal(r.status, "not-applicable", `${id}: ${r.message}`);
       assert.ok(r.message.includes("the driver has no wasmVerbs"), r.message);
+      assert.deepEqual(f.rec.calls, [], "a not-applicable check drives nothing");
     }
   });
 });
@@ -991,6 +1245,18 @@ const wasmLoader = () => ({
 // Two to four workers, closed by the suite after each check.
 const pool: MakeDriver = () => createPool({ wasm: wasmLoader(), size: 2, maxWorkers: 4 });
 const runnerDriver: MakeDriver = () => createRunner({ wasm: wasmLoader() });
+// A pool whose every runner and build fetch waits for the gate: a call is held in the cold load until it opens.
+const gatedPool: GatedMake = (gate) =>
+  createPool({
+    wasm: {
+      bytes: async (n: string) => {
+        await gate;
+        return new Uint8Array(readFileSync(join(ensureGen(), n)));
+      },
+    },
+    size: 2,
+    maxWorkers: 4,
+  });
 
 // The two long runs overlap: the broken-driver cases are timers only, so their 13 s and 31 s waits hide behind the
 // pool's own 47 s run. Each case still has its own driver.
@@ -1071,7 +1337,9 @@ describe("the long runs", { concurrency: true }, () => {
           assert.match(observed(r), /\bmake\b/, name + " " + id);
         }
       }
-      const report = await (await suite()).runContract((() => undefined) as unknown as MakeDriver);
+      const report = await (await suite()).runContract((() => undefined) as unknown as MakeDriver, {
+        makeGated: (() => undefined) as unknown as GatedMake,
+      });
       assert.equal(report.ok, false);
       assert.ok(
         report.results.every((r) => r.status === "fail"),
@@ -1201,10 +1469,414 @@ describe("the long runs", { concurrency: true }, () => {
     });
   });
 
+  // ------------------------------------------------------------------------------------------- the signal checks
+  // Abort timings are real but small: each check is under about 3 s on a fake. The fakes honour signal at every
+  // stage unless a flaw says otherwise; slots: 2 is the default concurrency, so the queue checks have a queue.
+  const kindOf = (id: string) =>
+    id.includes("wasm-invoke")
+      ? "wasm"
+      : id.includes("-compile-")
+        ? "compile"
+        : id.includes("-validate-")
+          ? "validate"
+          : "invoke";
+  const stageOf = (id: string) => /-(entry|queue|cold|run)$/.exec(id)?.[1] as string;
+
+  describe("the signal checks pass on a driver that honours the signal", {
+    concurrency: 24,
+  }, () => {
+    for (const id of SIGNAL) {
+      test(id + " passes, and the fake shows the check drove its stage", {
+        timeout: 30_000,
+      }, async () => {
+        const f = makeFake({ wasm: true, slots: 2 });
+        const r = await run(id, f.make, { makeGated: f.makeGated });
+        assert.equal(r.status, "pass", r.message);
+        assert.equal(r.id, id);
+        assert.ok(r.message.startsWith("PASS " + id), r.message);
+        assert.equal(f.rec.fired, 0, "no flawed branch ran");
+        assert.equal(f.rec.closed, f.rec.made, "every driver made is closed");
+        assert.ok(f.rec.aborts >= 1, "the fake answered an abort: the check aborted something");
+        const stage = stageOf(id);
+        const subjects = f.rec.calls.filter(
+          (c) => c.kind === kindOf(id) && c.signalled && !LOOP.test(c.source ?? ""),
+        );
+        assert.ok(subjects.length >= 1, "the call under test carried a signal");
+        if (stage === "entry") {
+          assert.ok(
+            subjects.some((c) => c.aborted),
+            "the signal was aborted before the call",
+          );
+          if (kindOf(id) === "invoke" || kindOf(id) === "wasm") {
+            assert.equal(f.rec.imports, 0, "the compose spy stays at 0: the verb never ran");
+          }
+        } else {
+          assert.ok(
+            subjects.every((c) => !c.aborted),
+            "the abort came after the call started",
+          );
+        }
+        if (stage === "queue") assert.ok(f.rec.queued >= 1, "the call waited behind busy fillers");
+        if (stage === "cold") {
+          assert.ok(f.rec.gated >= 1, "the call waited in the gated load");
+          assert.ok(f.rec.gateOpened >= 1, "the check opened the gate");
+          assert.ok(f.rec.afterOpen >= 1, "a call after the gate opened was answered");
+        }
+        if (stage === "run")
+          assert.ok(f.rec.imports >= 1, "the import was reached before the abort");
+      });
+    }
+
+    test("a driver that answers 700 ms after the abort is inside the 1,000 ms window", {
+      timeout: 30_000,
+    }, async () => {
+      for (const id of [
+        "p1-signal-invoke-entry",
+        "p1-signal-validate-queue",
+        "p1-signal-wasm-invoke-run",
+      ]) {
+        const f = makeFake({ wasm: true, slots: 2, lagMs: 700 });
+        const r = await run(id, f.make, { makeGated: f.makeGated });
+        assert.equal(r.status, "pass", id + ": " + r.message);
+        assert.ok(f.rec.aborts >= 1, id);
+      }
+    });
+
+    test("p1-compile-never-rejects calls compile with undefined options and with a detached component", async () => {
+      const f = makeFake({ wasm: true });
+      const r = await run("p1-compile-never-rejects", f.make);
+      assert.equal(r.status, "pass", r.message);
+      const compiles = f.rec.calls.filter((c) => c.kind === "compile");
+      assert.ok(
+        compiles.some((c) => c.opts === undefined),
+        "one call with no options",
+      );
+      // A detached buffer reports byteLength 0.
+      assert.ok(
+        compiles.some((c) => c.input instanceof Uint8Array && c.input.byteLength === 0),
+        "one call with a detached component",
+      );
+      // Promise 1 allows a compile its limit, so one well-formed compile comes first and the two bad calls, which do no
+      // compile work, are the ones held to 1 s.
+      const first = compiles[0];
+      assert.ok(first?.opts !== undefined, "the first compile has options");
+      assert.ok(
+        first?.input instanceof Uint8Array && first.input.byteLength > 0,
+        "the first compile has a component: a warm-up",
+      );
+    });
+
+    test("p1-compile-never-rejects passes a driver whose first compile takes 1.3 s, after one warm-up compile", {
+      timeout: 30_000,
+    }, async () => {
+      const f = makeFake({ wasm: true, compileColdMs: 1_300 });
+      const r = await run("p1-compile-never-rejects", f.make);
+      assert.equal(r.status, "pass", r.message);
+      assert.ok(
+        f.rec.calls.filter((c) => c.kind === "compile").length >= 3,
+        "warm-up and two bad calls",
+      );
+    });
+  });
+
+  type SigBroken = {
+    id: string;
+    flaw?: Flaw;
+    lagMs?: number;
+    wasm: boolean;
+    seen: (obs: string) => void;
+    after?: (rec: Rec) => void;
+  };
+  const ranIt = (rec: Rec) =>
+    assert.ok(rec.imports >= 1, "the verb ran: its compose import was served");
+  const queuedIt = (rec: Rec) => assert.ok(rec.queued >= 1, "the call was queued behind fillers");
+  const gatedIt = (rec: Rec) => {
+    assert.ok(rec.gated >= 1, "the call waited in the gated load");
+    assert.ok(rec.gateOpened >= 1, "the gate is opened even when the check fails");
+  };
+  // Every failure line names the call's outcome (as the other checks do) or, for a call that never answers, the backstop.
+  const ended = match(/"ok":(true|false)|no settle within \d+ ms/);
+  const SIG_BROKEN: SigBroken[] = [
+    {
+      id: "p1-signal-invoke-entry",
+      flaw: "sig-entry-runs",
+      wasm: false,
+      seen: ended,
+      after: ranIt,
+    },
+    {
+      id: "p1-signal-validate-entry",
+      flaw: "sig-entry-runs",
+      wasm: false,
+      seen: match(/"ok":true/),
+    },
+    { id: "p1-signal-compile-entry", flaw: "sig-entry-runs", wasm: true, seen: match(/"ok":true/) },
+    {
+      id: "p1-signal-wasm-invoke-entry",
+      flaw: "sig-entry-runs",
+      wasm: true,
+      seen: ended,
+      after: ranIt,
+    },
+    {
+      id: "p1-signal-invoke-queue",
+      flaw: "sig-queue-ignored",
+      wasm: false,
+      seen: ended,
+      after: queuedIt,
+    },
+    {
+      id: "p1-signal-validate-queue",
+      flaw: "sig-queue-ignored",
+      wasm: false,
+      seen: ended,
+      after: queuedIt,
+    },
+    {
+      id: "p1-signal-compile-queue",
+      flaw: "sig-queue-ignored",
+      wasm: true,
+      seen: ended,
+      after: queuedIt,
+    },
+    {
+      id: "p1-signal-wasm-invoke-queue",
+      flaw: "sig-queue-ignored",
+      wasm: true,
+      seen: ended,
+      after: queuedIt,
+    },
+    {
+      id: "p1-signal-invoke-cold",
+      flaw: "sig-cold-ignored",
+      wasm: false,
+      seen: ended,
+      after: gatedIt,
+    },
+    {
+      id: "p1-signal-validate-cold",
+      flaw: "sig-cold-ignored",
+      wasm: false,
+      seen: ended,
+      after: gatedIt,
+    },
+    {
+      id: "p1-signal-compile-cold",
+      flaw: "sig-cold-ignored",
+      wasm: true,
+      seen: ended,
+      after: gatedIt,
+    },
+    {
+      id: "p1-signal-wasm-invoke-cold",
+      flaw: "sig-cold-ignored",
+      wasm: true,
+      seen: ended,
+      after: gatedIt,
+    },
+    { id: "p1-signal-invoke-run", flaw: "sig-run-ignored", wasm: false, seen: ended, after: ranIt },
+    {
+      id: "p1-signal-wasm-invoke-run",
+      flaw: "sig-run-ignored",
+      wasm: true,
+      seen: ended,
+      after: ranIt,
+    },
+    // The wrong answer to a good abort: host-error, a timeout nobody minted, a timeout over 1,000 ms late.
+    {
+      id: "p1-signal-validate-entry",
+      flaw: "sig-host-error",
+      wasm: false,
+      seen: match(/"code":"host-error"/),
+    },
+    {
+      id: "p1-signal-compile-cold",
+      flaw: "sig-host-error",
+      wasm: true,
+      seen: match(/"code":"host-error"/),
+    },
+    {
+      id: "p1-signal-invoke-queue",
+      flaw: "sig-unminted",
+      wasm: false,
+      seen: match(/"minted":false/),
+    },
+    { id: "p1-signal-invoke-entry", lagMs: 1_500, wasm: false, seen: match(/"code":"timeout"/) },
+    { id: "p1-signal-validate-queue", lagMs: 1_500, wasm: false, seen: match(/"code":"timeout"/) },
+    { id: "p1-signal-wasm-invoke-run", lagMs: 1_500, wasm: true, seen: match(/"code":"timeout"/) },
+    // A fake that answers a queued or cold call with a minted timeout before any abort fired: a late-enough value would
+    // pass a check that measures from an assumed abort time, so the check must see that the call settled first.
+    ...(
+      [
+        ["invoke", false],
+        ["validate", false],
+        ["compile", true],
+        ["wasm-invoke", true],
+      ] as const
+    ).flatMap(([call, wasm]): SigBroken[] => [
+      {
+        id: `p1-signal-${call}-queue`,
+        flaw: "sig-queue-early",
+        wasm,
+        seen: match(/before the abort/i),
+        after: queuedIt,
+      },
+      {
+        id: `p1-signal-${call}-cold`,
+        flaw: "sig-cold-early",
+        wasm,
+        seen: match(/before the abort/i),
+        after: gatedIt,
+      },
+    ]),
+    // A call that ignores the abort and reaches its import 2.3 s in is ended by its own 3 s deadline 0.7 s after the
+    // abort: inside the window, but the import was reached later than the check allows.
+    {
+      id: "p1-signal-invoke-run",
+      flaw: "sig-run-late",
+      wasm: false,
+      seen: match(/reach/i),
+      after: ranIt,
+    },
+    {
+      id: "p1-signal-wasm-invoke-run",
+      flaw: "sig-run-late",
+      wasm: true,
+      seen: match(/reach/i),
+      after: ranIt,
+    },
+    // Compile that rejects.
+    {
+      id: "p1-compile-never-rejects",
+      flaw: "compile-undefined-reject",
+      wasm: true,
+      seen: match(/"rejected":"driver bug"|"rejected":"Cannot read/),
+    },
+    {
+      id: "p1-compile-never-rejects",
+      flaw: "compile-detached-reject",
+      wasm: true,
+      seen: match(/"rejected":"driver bug"/),
+    },
+  ];
+
+  describe("a driver that breaks the signal promise fails that check", { concurrency: 24 }, () => {
+    for (const { id, flaw, lagMs, wasm, seen, after } of SIG_BROKEN) {
+      const name = id + " fails when the driver does: " + (flaw ?? "late answer " + lagMs + " ms");
+      test(name, { timeout: 40_000 }, async () => {
+        const f = makeFake({ flaw, lagMs, wasm, slots: 2 });
+        const t0 = performance.now();
+        const r = await run(id, f.make, { makeGated: f.makeGated });
+        const wall = performance.now() - t0;
+        await assertFailLine(r, id);
+        assert.ok(
+          f.rec.fired > 0,
+          "the flawed branch of the fake never ran: the check did not drive it",
+        );
+        assert.equal(f.rec.closed, f.rec.made, "every driver is closed even when the check fails");
+        seen(observed(r));
+        after?.(f.rec);
+        // A check that gives its call a 30 s deadline fails at about 30 s; one with a few seconds fails sooner.
+        assert.ok(
+          wall < 40_000,
+          "the check fails at its own backstop, not a hang: " + wall + " ms",
+        );
+        if (lagMs) assert.ok(r.ms >= 1_000, "ms is the measured time, over the window: " + r.ms);
+      });
+    }
+  });
+
+  describe("makeGated and the cold checks", { concurrency: true }, () => {
+    test("without makeGated the four cold ids are skipped, every other id passes, and the suite is not ok", {
+      timeout: 90_000,
+    }, async () => {
+      const { runContract } = await suite();
+      const f = makeFake({ wasm: true, slots: 2 });
+      const report = await runContract(f.make, { slow: false });
+      const by = new Map(report.results.map((r) => [r.id, r]));
+      for (const id of COLD) {
+        const r = by.get(id) as CheckResult;
+        assert.equal(r.status, "skipped", id + ": " + r.message);
+        assert.ok(r.message.startsWith("SKIP " + id + ":"), r.message);
+        assert.match(r.message, /makeGated/, "the message names the missing option");
+      }
+      for (const id of IDS.filter((x) => !COLD.includes(x) && !SLOW.includes(x))) {
+        assert.equal(by.get(id)?.status, "pass", id + ": " + by.get(id)?.message);
+      }
+      assert.equal(report.ok, false, "a skip means the driver is not shown to pass");
+      assert.equal(f.rec.gated, 0, "no gated driver was built");
+    });
+
+    test("with makeGated, slow: false, every id passes but the two slow ones", {
+      timeout: 90_000,
+    }, async () => {
+      const { runContract } = await suite();
+      const f = makeFake({ wasm: true, slots: 2 });
+      const report = await runContract(f.make, { slow: false, makeGated: f.makeGated });
+      assert.deepEqual(
+        report.results.map((r) => [r.id, r.status]),
+        IDS.map((id) => [id, SLOW.includes(id) ? "skipped" : "pass"]),
+        report.lines.join("\n"),
+      );
+      assert.equal(report.ok, false, "the two skips keep ok false");
+      assert.ok(f.rec.gated >= COLD.length, "each cold check held a call in the gate");
+      assert.ok(f.rec.gateOpened >= COLD.length, "each cold check opened its gate");
+      assert.equal(f.rec.closed, f.rec.made);
+    });
+
+    // run never rejects: a make that fails is the host's bug and a fail result.
+    test("a makeGated that throws, rejects or returns a non-driver fails each cold id and never rejects", {
+      timeout: 30_000,
+    }, async () => {
+      const bad: [string, GatedMake][] = [
+        [
+          "throws",
+          () => {
+            throw new Error("no gated driver");
+          },
+        ],
+        ["rejects", () => Promise.reject(new Error("no gated driver"))],
+        ["undefined", (() => undefined) as unknown as GatedMake],
+        ["a number", (() => 42) as unknown as GatedMake],
+        ["an empty object", (() => ({})) as unknown as GatedMake],
+        [
+          "throws a prototype-less object",
+          () => {
+            throw Object.create(null);
+          },
+        ],
+      ];
+      for (const [name, makeGated] of bad) {
+        for (const id of COLD) {
+          const f = makeFake({ wasm: true, slots: 2 });
+          const r = await run(id, f.make, { makeGated });
+          assert.equal(r.status, "fail", name + " " + id + ": " + r.message);
+          assert.match(r.message, /^FAIL /, name + " " + id);
+          assert.match(r.message, /make/, name + " " + id + " names make");
+          assert.equal(f.rec.closed, f.rec.made, name + " " + id + ": nothing is left open");
+        }
+      }
+    });
+
+    // The make backstop is 30 s, as for make.
+    test("a makeGated that never settles is a fail at the make backstop, not a hang", {
+      timeout: 50_000,
+    }, async () => {
+      const f = makeFake({ wasm: true, slots: 2 });
+      const t0 = performance.now();
+      const r = await run("p1-signal-invoke-cold", f.make, {
+        makeGated: () => new Promise<ContractDriver>(() => {}),
+      });
+      const wall = performance.now() - t0;
+      assert.equal(r.status, "fail", r.message);
+      assert.match(observed(r), /no settle within \d+ ms/);
+      assert.ok(wall < 40_000, "gave up at its backstop: " + wall + " ms");
+    });
+  });
+
   describe("the Node pool", () => {
     // A pool with wasmVerbs hidden: what a driver without wasm looks like to the suite.
-    const hidden: MakeDriver = async () => {
-      const p = await pool();
+    const hide = (p: ContractDriver): ContractDriver => {
       return {
         preempts: p.preempts,
         asyncImports: p.asyncImports,
@@ -1213,21 +1885,24 @@ describe("the long runs", { concurrency: true }, () => {
         close: () => p.close(),
       };
     };
+    const hidden: MakeDriver = async () => hide(await pool());
+    const hiddenGated: GatedMake = async (gate) => hide(await gatedPool(gate));
 
     // The script checks on a pool are proved by the full run below; wasmVerbs does not change them.
     test("without wasmVerbs the wasm ids are not-applicable", { timeout: 60_000 }, async () => {
       for (const id of WASM) {
-        const r = await run(id, hidden);
+        const r = await run(id, hidden, { makeGated: hiddenGated });
         assert.equal(r.status, "not-applicable", id + ": " + r.message);
       }
     });
 
-    // About 63 s by the note's estimate: both slow checks wait out the 10 s validate limit.
-    test("createPool passes all fourteen checks, and the suite is ok", {
-      timeout: 150_000,
+    // About 63 s for the first fifteen (both slow checks wait out the 10 s validate limit) and an estimated 20 s for
+    // the signal checks. The file's total is set by this test, since the fakes' runs overlap it.
+    test("createPool passes all 29 checks, and the suite is ok", {
+      timeout: 220_000,
     }, async () => {
       const { runContract } = await suite();
-      const report = await runContract(pool);
+      const report = await runContract(pool, { makeGated: gatedPool });
       const detail = report.lines.join("\n");
       assert.deepEqual(
         report.results.map((r) => [r.id, r.status]),

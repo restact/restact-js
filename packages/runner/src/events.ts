@@ -1,0 +1,117 @@
+// Operator events of an executor pool (ADR 0023 section 5). Every field is a fixed word, a slot number or a validated
+// correlation id; an executor's own text appears only in `untrustedHead`, which reaches a subscriber and is never printed.
+export type PoolEventKind =
+  | "start-failed"
+  | "backoff-entered"
+  | "backoff-left"
+  | "executor-lost"
+  | "slot-lost"
+  | "slot-recovered"
+  | "protocol-breach"
+  | "all-slots-lost";
+
+export type ExecutorEvent = {
+  readonly kind: PoolEventKind;
+  // 0-based; null for an event about the whole pool.
+  readonly slot: number | null;
+  readonly correlationId: string | null;
+  readonly classification: string;
+  readonly security: boolean;
+  // Events of this kind held back inside the last second and replaced by this one.
+  readonly dropped: number;
+  readonly fix?: string;
+  // The executor's own text, escaped and cut to 4 KiB. For a subscriber only.
+  readonly untrustedHead?: string;
+};
+
+export type ExecutorCounts = Readonly<{
+  live: number; // started and not ended: starting, busy, blocked or idle
+  spare: number; // live, ready and without a job
+  lost: number; // ended, with the end not observed 1 s after the kill
+  backingOff: number; // size minus live during a failed-start backoff, else 0
+}>;
+
+// What a caller of emit() supplies; the coalescer sets `dropped`.
+export type PendingEvent = Omit<ExecutorEvent, "dropped">;
+
+const WINDOW_MS = 1000;
+// One event of these kinds a second: a call-driven storm must not become a log storm.
+const PER_CALL: ReadonlySet<string> = new Set(["start-failed", "executor-lost", "protocol-breach"]);
+
+// The default sink's one line (ruling 20).
+export function formatEvent(e: ExecutorEvent): string {
+  let line = `restact: ${e.kind} slot=${e.slot ?? "-"} correlation=${e.correlationId ?? "-"} classification=${e.classification}`;
+  if (e.dropped > 0) line += ` dropped=${e.dropped}`;
+  if (e.fix !== undefined) line += `: ${e.fix}`;
+  return line;
+}
+
+export type EmitterOptions = {
+  onEvent?: (e: ExecutorEvent) => unknown;
+  now: () => number;
+  setTimeout: (fn: () => void, ms: number) => unknown;
+  clearTimeout: (t: unknown) => void;
+};
+
+type Window = { start: number; held?: PendingEvent; count: number; timer?: unknown };
+
+export function createEmitter(o: EmitterOptions) {
+  const windows = new Map<string, Window>();
+
+  const deliver = (p: PendingEvent, dropped: number) => {
+    const e: ExecutorEvent = Object.freeze({ ...p, dropped });
+    // The default sink speaks when nobody subscribed, and always for a security event.
+    if (o.onEvent === undefined || e.security) {
+      try {
+        console.warn(formatEvent(e));
+      } catch {
+        // a console that throws must not touch a call
+      }
+    }
+    if (o.onEvent === undefined) return;
+    try {
+      const r = o.onEvent(e);
+      // An async subscriber's rejection must not become an unhandled rejection.
+      if (r && typeof (r as PromiseLike<unknown>).then === "function")
+        (r as PromiseLike<unknown>).then(undefined, () => {});
+    } catch {
+      // a subscriber that throws touches no call
+    }
+  };
+
+  const release = (kind: string, w: Window) => {
+    w.timer = undefined;
+    const held = w.held;
+    if (!held) return;
+    const dropped = w.count - 1;
+    w.held = undefined;
+    w.count = 0;
+    w.start = o.now();
+    windows.set(kind, w);
+    deliver(held, dropped);
+  };
+
+  return {
+    emit(p: PendingEvent) {
+      if (!PER_CALL.has(p.kind)) return deliver(p, 0);
+      const t = o.now();
+      const w = windows.get(p.kind);
+      if (!w || (w.timer === undefined && t - w.start >= WINDOW_MS)) {
+        windows.set(p.kind, { start: t, count: 0 });
+        return deliver(p, 0);
+      }
+      // Inside the window: the newest replaces the held one, and it goes out when the window ends.
+      w.held = p;
+      w.count++;
+      w.timer ??= o.setTimeout(() => release(p.kind, w), Math.max(0, w.start + WINDOW_MS - t));
+    },
+    // Held events go out, and no timer is left.
+    close() {
+      for (const [kind, w] of windows) {
+        if (w.timer !== undefined) o.clearTimeout(w.timer);
+        release(kind, w);
+      }
+      windows.clear();
+    },
+  };
+}

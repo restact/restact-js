@@ -85,6 +85,6 @@ console.log(JSON.stringify({ contract: { checks: contractChecks.length, compile:
     v: { ok: true },
     text: "HI",
     pool: "HI",
-    contract: { checks: 14, compile: "pass" },
+    contract: { checks: 29, compile: "pass" },
   });
 });

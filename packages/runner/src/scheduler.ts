@@ -1,0 +1,569 @@
+// The executor scheduler (ADR 0023 sections 1, 5 and 9): the queue, the slots, `size` and `maxWorkers`, the per-job timer and
+// abort, the failed-start backoff, lost slots, the counts and the operator events. It talks to an executor through the
+// seam below and owns no thread, so it has no node: import and runs on a fake executor and a fake clock in tests.
+
+import { createDispatch, type Dispatch, type Reply, WORKER_FAILED } from "./dispatch.ts";
+import { createEmitter, type ExecutorCounts, type ExecutorEvent } from "./events.ts";
+import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
+import { isAborted, onAbort as listenAbort } from "./signal.ts";
+import { escapeAndCut, type LogEntry } from "./stubs.ts";
+
+// Imports may be async: they run on the host's main thread.
+export type SchedulerImports = { [K in keyof Imports]?: Record<string, unknown> };
+
+// A wasm job rides a validate or run job: the build's compiled modules (posted to the worker, which cannot fetch
+// them itself), and the call's bytes.
+export type WasmJob = {
+  op: "compile" | "run";
+  mods: Record<string, WebAssembly.Module>;
+  cap: number; // the component cap the worker's verbs apply
+  bytes: Uint8Array; // the component, or the artifact
+  recompile?: boolean;
+  call?: { expectedSha256: string; fuel: number; memoryBytes: number };
+};
+
+export type SchedulerJob = {
+  kind: "run" | "validate";
+  source: string;
+  input?: Uint8Array;
+  imports?: SchedulerImports;
+  correlationId?: string;
+  deadlineMs: number;
+  signal?: AbortSignal;
+  onLog?: (e: LogEntry) => void; // replaces the pool-level sink for this job
+  http?: boolean;
+  heapBytes?: number; // already checked
+  wasm?: WasmJob;
+};
+
+// What an executor is sent for one job.
+export type WorkerJob = {
+  kind: "run" | "validate";
+  source: string;
+  input?: Uint8Array;
+  wasm?: WasmJob;
+  http?: boolean;
+  heapBytes?: number;
+  log: boolean;
+  ms: number;
+};
+
+export type ExecutorExit = { cause: "exit" | "error" | "messageerror"; message?: string };
+
+// The seam. start(slot) returns an executor or throws (a failed start). It is only called for a slot that is free: not
+// live, not ending, not lost.
+export type Executor = {
+  // Resolves when the executor is up; never rejects. An exit before it goes to onExit.
+  readonly ready: Promise<void>;
+  // One job. The scheduler may call it before `ready`: the executor queues it. Throws when it is not cloneable.
+  send(job: WorkerJob): void;
+  // Raw and hostile: whatever the executor posts.
+  onMessage(cb: (m: unknown) => void): void;
+  reply(id: number, r: unknown): void;
+  // The scheduler's kill. It does not settle `ended` by itself.
+  end(): void;
+  // Settles only when the end is observed.
+  readonly ended: Promise<void>;
+  // An end the scheduler did not ask for.
+  onExit(cb: (e: ExecutorExit) => void): void;
+  // True for a thread (it serves many jobs), false for a child that serves one.
+  readonly reusable: boolean;
+};
+export type ExecutorFactory = { start(slot: number): Executor };
+
+export type SchedulerOptions = {
+  factory: ExecutorFactory;
+  size: number;
+  maxWorkers: number;
+  maxQueue?: number;
+  onEvent?: (e: ExecutorEvent) => unknown;
+  onLog?: (e: LogEntry) => void;
+  now?: () => number;
+  setTimeout?: (fn: () => void, ms: number) => unknown;
+  clearTimeout?: (t: unknown) => void;
+};
+
+export type Scheduler = {
+  submit(job: SchedulerJob): Promise<Outcome<Uint8Array>>;
+  readonly executors: ExecutorCounts;
+  close(): Promise<void>;
+};
+
+export const READY_MS = 10_000; // an executor that is not up by then is a failed start
+const END_MS = 1000; // a killed executor whose end is not observed by then is a lost slot
+const BACKOFF_FIRST_MS = 1000;
+const BACKOFF_MAX_MS = 30_000;
+const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
+export const ALL_LOST_MESSAGE = "operator: every executor slot is lost; restart the host process";
+const ALL_LOST_FIX = "every worker this pool ended is still running; restart the host process";
+const START_FAILED = "the pool could not start a worker";
+
+type Job = SchedulerJob & {
+  deadlineAt: number;
+  done: boolean;
+  logFailed: boolean; // onLog threw: nothing more reaches the embedder, the call ends host-error
+  slot?: Slot;
+  settle(o: Outcome<Uint8Array>): void;
+};
+type Slot = {
+  idx: number;
+  exec: Executor;
+  state: "live" | "ending";
+  started: boolean;
+  job?: Job;
+  blocked: boolean; // in the bridge: its child may need an executor, so it does not count against size
+  d: Dispatch; // what the executor may send (ADR 0023 section 3); ids count up for its whole life
+  readyTimer?: unknown;
+  endTimer?: unknown;
+  lost: boolean;
+  correlationId: string | null; // the call this slot last ended, for slot-lost
+};
+
+export function createScheduler(o: SchedulerOptions): Scheduler {
+  const { factory, size, maxWorkers } = o;
+  const maxQueue = o.maxQueue ?? 64;
+  const now = o.now ?? (() => performance.now());
+  const setT = o.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
+  const clearT =
+    o.clearTimeout ?? ((t) => globalThis.clearTimeout(t as ReturnType<typeof setTimeout>));
+  const emitter = createEmitter({
+    onEvent: o.onEvent,
+    now,
+    setTimeout: setT,
+    clearTimeout: clearT,
+  });
+  const slots: (Slot | undefined)[] = Array.from({ length: maxWorkers }, () => undefined);
+  const queue: Job[] = [];
+  const inflight = new Set<Promise<unknown>>();
+  let closed = false;
+  let wantWarm = false; // a kill left fewer than `size` executors: replace them when a place is free
+  let inBackoff = false;
+  let backoffTimer: unknown;
+  let backoffEnds = 0;
+  let ladder = 0; // backoffs entered since the last ready
+  let allLostSignalled = false;
+  let pumping = false;
+  let again = false;
+
+  const occupied = () => slots.filter((s) => s !== undefined);
+  const live = () => occupied().filter((s) => s.state === "live");
+  const lostCount = () => occupied().filter((s) => s.state === "ending" && s.lost).length;
+  const emit = (
+    kind: ExecutorEvent["kind"],
+    slot: number | null,
+    correlationId: string | null,
+    classification: string,
+    extra: { fix?: string; untrustedHead?: string; security?: boolean } = {},
+  ) => emitter.emit({ kind, slot, correlationId, classification, security: false, ...extra });
+
+  // The backoff state is set here, before any event goes out: a subscriber that submits from inside `start-failed`
+  // must meet the backoff. Returns whether this call entered it.
+  const beginBackoff = (): boolean => {
+    if (inBackoff || closed) return false;
+    inBackoff = true;
+    ladder++;
+    const ms = Math.min(BACKOFF_MAX_MS, BACKOFF_FIRST_MS * 2 ** (ladder - 1));
+    backoffEnds = now() + ms;
+    backoffTimer = setT(() => {
+      backoffTimer = undefined;
+      inBackoff = false;
+      emit("backoff-left", null, null, "period-ended");
+      pump();
+    }, ms);
+    return true;
+  };
+
+  // A call refused for the backoff ran nothing; it is told when the period ends (#262).
+  const refusedForBackoff = () => ({
+    ok: false as const,
+    error: {
+      code: "unavailable",
+      message: START_FAILED,
+      minted: true,
+      retryAfterMs: Math.max(0, backoffEnds - now()),
+    },
+  });
+
+  // Nothing ran for a job posted to a start that failed.
+  const startFailed = (idx: number, classification: string, job: Job | undefined) => {
+    wantWarm = false; // a failed replacement is retried on demand only
+    const entered = beginBackoff();
+    emit("start-failed", idx, job?.correlationId ?? null, classification);
+    if (entered) emit("backoff-entered", null, null, "failed-start");
+    job?.settle(inBackoff ? refusedForBackoff() : failed("unavailable", START_FAILED));
+  };
+
+  // The end is asked for (or already happened); the slot is held until it is observed.
+  const retire = (slot: Slot, correlationId: string | null, callEnd: boolean) => {
+    slot.state = "ending";
+    slot.correlationId = correlationId;
+    if (slot.readyTimer !== undefined) clearT(slot.readyTimer);
+    slot.readyTimer = undefined;
+    slot.endTimer = setT(() => {
+      slot.endTimer = undefined;
+      if (slots[slot.idx] !== slot) return;
+      slot.lost = true;
+      emit("slot-lost", slot.idx, slot.correlationId, "end-not-observed");
+      if (!allLostSignalled && lostCount() === maxWorkers) {
+        allLostSignalled = true;
+        emit("all-slots-lost", null, null, "end-not-observed", { fix: ALL_LOST_FIX });
+      }
+    }, END_MS);
+    if (callEnd) {
+      try {
+        slot.exec.end();
+      } catch {
+        // the end is judged by `ended`, not by this call
+      }
+    }
+  };
+
+  const ended = (slot: Slot) => {
+    if (slots[slot.idx] !== slot) return;
+    // Gone without a report: it is reported now, and the slot is freed below like any other observed end.
+    if (slot.state === "live") exited(slot, { cause: "exit" });
+    if (slot.endTimer !== undefined) clearT(slot.endTimer);
+    slot.endTimer = undefined;
+    slots[slot.idx] = undefined;
+    if (slot.lost) {
+      emit("slot-recovered", slot.idx, null, "end-observed");
+      if (lostCount() < maxWorkers) allLostSignalled = false;
+    }
+    pump();
+  };
+
+  const started = (slot: Slot) => {
+    if (slots[slot.idx] !== slot || slot.state !== "live" || slot.started) return;
+    slot.started = true;
+    if (slot.readyTimer !== undefined) clearT(slot.readyTimer);
+    slot.readyTimer = undefined;
+    ladder = 0;
+  };
+
+  // An end nobody asked for, or a start that did not finish.
+  const exited = (slot: Slot, e: { cause: string; message?: string }) => {
+    if (slots[slot.idx] !== slot || slot.state !== "live") return;
+    if (e.cause === "messageerror") started(slot); // it posted something, so it is up
+    const job = slot.job;
+    slot.job = undefined;
+    if (job) job.slot = undefined;
+    const correlationId = job?.correlationId ?? null;
+    // Retired before any event goes out: a subscriber that calls the pool from inside one must not be given this slot.
+    retire(slot, correlationId, e.cause !== "exit");
+    if (!slot.started) {
+      startFailed(slot.idx, e.cause === "ready-timeout" ? e.cause : "exited-before-ready", job);
+    } else {
+      const head =
+        e.cause === "error" && typeof e.message === "string"
+          ? { untrustedHead: escapeAndCut(e.message).line.slice(1, -1) }
+          : {};
+      emit("executor-lost", slot.idx, correlationId, e.cause, head);
+      // Never retried: an action may have written already.
+      job?.settle(failed("host-error", WORKER_FAILED));
+    }
+    pump();
+  };
+
+  const startExecutor = (job: Job | undefined): Slot | undefined => {
+    const idx = slots.indexOf(undefined);
+    let exec: Executor;
+    try {
+      exec = factory.start(idx);
+    } catch {
+      startFailed(idx, "constructor-threw", job);
+      return undefined;
+    }
+    const slot: Slot = {
+      idx,
+      exec,
+      state: "live",
+      started: false,
+      blocked: false,
+      d: createDispatch(),
+      lost: false,
+      correlationId: null,
+    };
+    slots[idx] = slot;
+    slot.readyTimer = setT(() => {
+      slot.readyTimer = undefined;
+      if (slot.state === "live" && !slot.started) exited(slot, { cause: "ready-timeout" });
+    }, READY_MS);
+    exec.onMessage((m) => onMessage(slot, m));
+    exec.onExit((e) => exited(slot, e));
+    exec.ready.then(
+      () => started(slot),
+      () => {},
+    );
+    exec.ended.then(
+      () => ended(slot),
+      () => ended(slot),
+    );
+    return slot;
+  };
+
+  const assign = (slot: Slot, job: Job) => {
+    slot.job = job;
+    job.slot = slot;
+    slot.d.begin(
+      job.wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes",
+    );
+    try {
+      slot.exec.send({
+        kind: job.kind,
+        source: job.source,
+        input: job.input,
+        wasm: job.wasm,
+        http: job.http,
+        heapBytes: job.heapBytes,
+        log: (job.onLog ?? o.onLog) !== undefined,
+        ms: Math.max(0, job.deadlineAt - now()),
+      });
+    } catch {
+      // not cloneable: the caller's input was not data
+      slot.job = undefined;
+      job.slot = undefined;
+      job.settle(failed("host-error", "the request could not be sent to a worker"));
+    }
+  };
+
+  const step = () => {
+    while (queue.length > 0) {
+      const lives = live();
+      // Executors blocked in the bridge do not count: their child needs one to finish.
+      if (lives.filter((s) => s.job && !s.blocked).length >= size) break;
+      let slot = lives.find((s) => !s.job && s.started) ?? lives.find((s) => !s.job);
+      const job = queue.shift() as Job;
+      if (!slot) {
+        if (occupied().length >= maxWorkers) {
+          queue.unshift(job);
+          break;
+        }
+        // A call that needs an executor is refused while the backoff lasts; one that finds a spare runs.
+        if (inBackoff) {
+          job.settle(refusedForBackoff());
+          continue;
+        }
+        slot = startExecutor(job);
+        if (!slot) continue;
+      }
+      assign(slot, job);
+    }
+    if (wantWarm) {
+      while (!closed && !inBackoff && live().length < size && occupied().length < maxWorkers) {
+        if (!startExecutor(undefined)) break;
+      }
+      if (closed || live().length >= size) wantWarm = false;
+    }
+  };
+  const pump = () => {
+    if (pumping) {
+      again = true;
+      return;
+    }
+    pumping = true;
+    try {
+      do {
+        again = false;
+        step();
+      } while (again);
+    } finally {
+      pumping = false;
+    }
+  };
+
+  const kill = (slot: Slot, correlationId: string | null, warm: boolean) => {
+    retire(slot, correlationId, true);
+    if (warm) wantWarm = true;
+  };
+
+  const current = (slot: Slot, job: Job) =>
+    slots[slot.idx] === slot && slot.state === "live" && slot.job === job && !job.done;
+
+  // The executor broke the protocol (ADR 0023 section 3): it is destroyed, a call in progress ends host-error, and one
+  // already finished keeps its outcome. A replacement is made when a place is free.
+  const breach = (slot: Slot, why: string, correlationId: string | null) => {
+    kill(slot, correlationId, true);
+    emit("protocol-breach", slot.idx, correlationId, why, { security: true });
+  };
+
+  const onMessage = (slot: Slot, raw: unknown) => {
+    // An executor we killed (deadline) may still have messages queued; nothing it says reaches the embedder.
+    if (slots[slot.idx] !== slot || slot.state !== "live") return;
+    started(slot); // whatever it says first counts as started
+    const job = slot.job;
+    const v = slot.d.accept(raw, job !== undefined);
+    if (v.k === "ignore") return;
+    if (v.k === "breach") {
+      slot.job = undefined;
+      slot.blocked = false;
+      if (job) job.slot = undefined;
+      breach(slot, v.why, job?.correlationId ?? null);
+      job?.settle(failed("host-error", WORKER_FAILED));
+      pump();
+    } else if (v.k === "log") {
+      if (job?.logFailed) return; // the call has failed; the worker records any other failure itself
+      try {
+        // Routed by the executor's current job, never by arrival order across executors.
+        const r: unknown = (job?.onLog ?? o.onLog)?.(v.entry);
+        if (r && typeof (r as PromiseLike<unknown>).then === "function")
+          (r as PromiseLike<unknown>).then(undefined, () => {}); // an async sink's rejection must not crash the host
+      } catch {
+        if (job) job.logFailed = true; // fail closed, as createRunner does
+      }
+    } else if (v.k === "done") {
+      slot.job = undefined;
+      slot.blocked = false;
+      const correlationId = job?.correlationId ?? null;
+      if (job) job.slot = undefined;
+      job?.settle(job.logFailed ? failed("host-error", "onLog failed in the host") : v.outcome);
+      // A reply nobody read means the executor's bridge is out of step with ours; the next job would read it as its
+      // own. The executor is replaced, never reused, and the outcome it finished with stands.
+      if (v.stray) breach(slot, "unread-reply", correlationId);
+      else if (!slot.exec.reusable) kill(slot, correlationId, false);
+      else if (live().length > size && queue.length === 0) kill(slot, correlationId, false); // surplus from a deep tree
+      pump();
+    } else if (job) {
+      slot.blocked = true;
+      pump(); // the child this import starts may need an executor
+      bridge(slot, job, v).catch(() => {
+        if (!current(slot, job)) return;
+        slot.blocked = false;
+        reply(slot, v.id, { k: "host" }, v.iface, v.fn);
+      });
+    }
+  };
+
+  const reply = (slot: Slot, id: number, r: Reply, iface: string, fn: string) => {
+    slot.d.replied(r, iface, fn);
+    slot.exec.reply(id, r);
+  };
+
+  const bridge = async (
+    slot: Slot,
+    job: Job,
+    m: { id: number; iface: string; fn: string; args: unknown[] },
+  ) => {
+    let r: Reply = { k: "host" };
+    const left = job.deadlineAt - now();
+    // Past the deadline or after a log failure nothing may reach the embedder; the worker records the host failure.
+    if (!job.done && !job.logFailed && left > 0) {
+      try {
+        // m.iface and m.fn are WIT names the dispatch module checked against its own table.
+        const target = job.imports?.[m.iface as keyof SchedulerImports];
+        const f = target?.[m.fn];
+        if (typeof f !== "function") {
+          r = { k: "unsupported" };
+        } else {
+          // compose gets the tree's time left, as in process; the dispatch module allows no extra argument.
+          const args = m.iface === "compose" ? [...m.args, { remainingMs: left }] : m.args;
+          const v: unknown = await f.apply(target, args);
+          // Only the view's own bytes cross, never its parent buffer.
+          r = { k: "ok", v: isU8(v) ? new Uint8Array(v) : v }; // a copy: Buffer.slice() is a view
+        }
+      } catch (e) {
+        try {
+          r = isRefusal(e) ? { k: "refuse", code: e.code, message: e.message } : { k: "host" }; // never the host's own text
+        } catch {
+          r = { k: "host" };
+        }
+      }
+    }
+    // The call ended (deadline) while the import ran: the executor is gone, there is no one to reply to.
+    if (!current(slot, job)) return;
+    slot.blocked = false;
+    reply(slot, m.id, r, m.iface, m.fn);
+  };
+
+  const submit = (spec: SchedulerJob): Promise<Outcome<Uint8Array>> => {
+    if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
+    // #240: an aborted request never takes a queue slot or an executor.
+    if (isAborted(spec.signal)) return Promise.resolve(aborted());
+    // With every slot lost no call can be served until the operator acts.
+    if (lostCount() === maxWorkers) return Promise.resolve(failed("unavailable", ALL_LOST_MESSAGE));
+    const ms = spec.deadlineMs;
+    const p = new Promise<Outcome<Uint8Array>>((resolve) => {
+      const job: Job = {
+        ...spec,
+        deadlineAt: now() + ms,
+        done: false,
+        logFailed: false,
+        settle: (out) => {
+          if (job.done) return;
+          job.done = true;
+          clearT(timer);
+          unlisten();
+          // A result handled after the deadline is a timeout, not a late success.
+          resolve(now() > job.deadlineAt ? failed("timeout", "deadline exceeded") : out);
+        },
+      };
+      // Wall-clock, on the host's main thread: preempts a loop and a hung import alike. The job's own timer and the
+      // request's abort end it the same way.
+      const expire = (outcome: Outcome<never> = failed("timeout", "deadline exceeded")) => {
+        const i = queue.indexOf(job);
+        if (i >= 0) queue.splice(i, 1);
+        job.settle(outcome);
+        const slot = job.slot;
+        if (slot && slot.job === job && slot.state === "live") {
+          slot.job = undefined;
+          job.slot = undefined;
+          kill(slot, job.correlationId ?? null, true);
+          pump();
+        }
+      };
+      // The listener goes first and cannot throw, so no timer is armed before a step that can still fail (#240).
+      const unlisten = listenAbort(spec.signal, () => expire(aborted()));
+      const timer = setT(() => expire(), Math.min(ms, MAX_TIMER_MS));
+      queue.push(job);
+      pump();
+      // Still waiting with the queue over its bound: refuse this one, whatever the executor count.
+      const i = queue.indexOf(job);
+      if (queue.length > maxQueue && i >= 0) {
+        queue.splice(i, 1);
+        job.settle(failed("unavailable", "the pool is at capacity"));
+      }
+    });
+    inflight.add(p);
+    void p.finally(() => inflight.delete(p)).catch(() => {});
+    return p;
+  };
+
+  let closing: Promise<void> | undefined;
+  return {
+    submit,
+    get executors(): ExecutorCounts {
+      const lives = live();
+      return Object.freeze({
+        live: lives.length,
+        spare: lives.filter((s) => s.started && !s.job).length,
+        lost: lostCount(),
+        backingOff: inBackoff ? Math.max(0, size - lives.length) : 0,
+      });
+    },
+    close: () =>
+      (closing ??= (async () => {
+        closed = true;
+        for (const j of queue.splice(0)) j.settle(failed("unavailable", "the pool is closed"));
+        await Promise.allSettled([...inflight]); // each ends at its own deadline
+        const waits: Promise<void>[] = [];
+        for (const s of occupied()) {
+          if (s.state === "live") retire(s, null, true);
+          if (s.lost) continue; // its end may never come
+          // Bounded: an end that is not observed in a second leaves a lost slot, not a hung close.
+          waits.push(
+            new Promise<void>((res) => {
+              const t = setT(res, END_MS);
+              const done = () => {
+                clearT(t);
+                res();
+              };
+              s.exec.ended.then(done, done);
+            }),
+          );
+        }
+        await Promise.all(waits);
+        if (backoffTimer !== undefined) clearT(backoffTimer);
+        backoffTimer = undefined;
+        emitter.close();
+      })()),
+  };
+}

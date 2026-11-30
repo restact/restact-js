@@ -1,8 +1,10 @@
 // The driver contract suite (ADR 0023 sections 1 and 2). A host runs it against its own driver:
 //
-//   const report = await runContract(() => createPool());
+//   const report = await runContract(() => createPool(), { makeGated });
 //   for (const line of report.lines) console.log(line);
 //   if (!report.ok) process.exit(1);
+//
+// `makeGated` is needed for the four cold checks; the package README shows one for `createPool`.
 //
 // Black-box and framework-free, so it imports nothing from node: and loads on any runtime that runs the driver. The
 // types below are structural and import nothing, which keeps this entry from pulling the runner into a host that only
@@ -75,6 +77,11 @@ export type ContractOptions = {
   concurrency?: number;
   /** Run the two checks that wait out the driver's 10 s validate limit. Default true. */
   slow?: boolean;
+  /**
+   * Builds a driver whose every runner and build fetch awaits gate, so a call can be aborted on a cold load. The four
+   * cold signal checks need it and are skipped without it. The suite opens the gate when the check ends.
+   */
+  makeGated?: (gate: Promise<void>) => ContractDriver | Promise<ContractDriver>;
 };
 export type ContractCheck = {
   readonly id: string;

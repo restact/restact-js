@@ -7,6 +7,7 @@ import {
   startDeadline,
   TIMEOUT_DETAIL,
 } from "./deadline.ts";
+import { createExecutors } from "./executors.ts";
 import { checkGrants, hostGrants } from "./grants.ts";
 import { checkHttpVerbs } from "./http.ts";
 import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
@@ -366,8 +367,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(binding.mode === "strict" ? ["object-binding"] : []),
     ...(binding.guard ? ["ancestor-creation-guard"] : []),
   ];
+  const executors = createExecutors();
   const verbsCtx: Omit<VerbsCtx, "dl"> = {
     ...objectsCtx,
+    executors,
     verbs: opts.verbs,
     verbsWritable,
     features,
@@ -425,6 +428,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         done();
       }
     },
+    executorContext: (id) => executors.lookup(id),
     async invoke(route, input, o) {
       let p: Principal | undefined;
       try {

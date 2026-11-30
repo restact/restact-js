@@ -1,6 +1,7 @@
 import { createRunner as createCoreRunner, type Runner, type RunnerOptions } from "../runner.ts";
 import { nodeSource } from "./source.ts";
 
+export type { ExecutorCounts, ExecutorEvent, PoolEventKind } from "../events.ts";
 export type { Pool, PoolImports, PoolOptions } from "./pool.ts";
 export { createPool } from "./pool.ts";
 

@@ -45,31 +45,35 @@ const refuse = (): never => {
 async function verifyBundle(kind: string, source: ChildBundle): Promise<Verified> {
   const want = EXPECTED[kind];
   if (!want) return refuse();
-  // One synchronous snapshot: what is hashed below is what is handed out, whatever the caller does to the bundle later.
-  const modules = { ...source.modules };
-  const encoded = { ...source.cores };
-  const { mainModule, compatibilityDate } = source;
-  const decoded: Record<string, Uint8Array> = {};
-  const hashes: Record<string, string> = {};
   try {
-    for (const [name, b64] of Object.entries(encoded)) {
-      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    // One synchronous snapshot: what is hashed below is what is handed out, whatever the caller does to the bundle later.
+    // Inside the try so a missing bundle or a throwing getter is the same fixed refusal.
+    const modules: Record<string, string> = { ...source.modules };
+    const encoded: Record<string, string> = { ...source.cores };
+    const { mainModule, compatibilityDate } = source;
+    // Own keys, exact, before any decode: an extra core named __proto__ or constructor is refused like any other extra.
+    const names = Object.keys(encoded);
+    const wanted = Object.keys(want.cores);
+    if (names.length !== wanted.length || !wanted.every((k) => Object.hasOwn(encoded, k)))
+      return refuse();
+    // Null-prototype maps: a core's name can never reach Object.prototype.
+    const decoded: Record<string, Uint8Array> = Object.create(null);
+    const hashes: Record<string, string> = Object.create(null);
+    for (const name of names) {
+      const bytes = Uint8Array.from(atob(encoded[name] as string), (c) => c.charCodeAt(0));
       decoded[name] = bytes;
       hashes[name] = await sha256Hex(bytes);
     }
-    const sameCores =
-      Object.keys(hashes).length === Object.keys(want.cores).length &&
-      Object.entries(want.cores).every(([k, h]) => Object.hasOwn(hashes, k) && hashes[k] === h);
-    if (!sameCores) return refuse();
+    if (!wanted.every((k) => hashes[k] === want.cores[k])) return refuse();
     if (typeof modules[GLUE] !== "string" || (await sha256Hex(modules[GLUE])) !== want.glue)
       return refuse();
     if ((await bundleDigest({ mainModule, compatibilityDate, modules }, hashes)) !== want.digest)
       return refuse();
+    return { compatibilityDate, mainModule, modules, cores: decoded };
   } catch (e) {
     if (e instanceof RunnerIntegrityError) throw e;
     return refuse();
   }
-  return { compatibilityDate, mainModule, modules, cores: decoded };
 }
 
 export function childCode(bundles: Readonly<Record<string, ChildBundle>>) {

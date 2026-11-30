@@ -275,6 +275,16 @@ test("an invalid maxTicks is a failure before the runner is instantiated", async
   }
 });
 
+// Matches from-imports, re-exports and side-effect imports of node:.
+const NODE_IMPORT = /^\s*(?:(?:import|export)\b[^;]*\bfrom\s+|import\s+)["']node:/m;
+
+test("the node: import guard catches side-effect imports too", () => {
+  assert.match('import "node:fs";', NODE_IMPORT);
+  assert.match("import 'node:fs';", NODE_IMPORT);
+  assert.match('import { a } from "node:fs";', NODE_IMPORT);
+  assert.doesNotMatch('import { a } from "./x.ts";', NODE_IMPORT);
+});
+
 // ADR 0026 section 1 and the repo rule: the child is runtime-neutral, so it loads on Node, workerd, Deno and Bun alike.
 test("the child entry and the src files it takes have no node: import and no top-level cloudflare: import", () => {
   const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
@@ -293,11 +303,7 @@ test("the child entry and the src files it takes have no node: import and no top
   ]) {
     assert.ok(existsSync(join(src, rel)), `src/${rel} is missing`);
     const code = readFileSync(join(src, rel), "utf8");
-    assert.doesNotMatch(
-      code,
-      /^\s*(import|export)\b[^;]*\bfrom\s+["']node:/m,
-      `${rel} imports node:`,
-    );
+    assert.doesNotMatch(code, NODE_IMPORT, `${rel} imports node:`);
     assert.doesNotMatch(
       code,
       /^\s*import\b[^;]*["']cloudflare:/m,

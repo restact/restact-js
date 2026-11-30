@@ -7,11 +7,11 @@ import { bytes, makeRunner, ok, verb } from "./invoke-helpers.ts";
 
 const D = 30_000;
 
-function strictThenable(seen: { then: number; handled: number }) {
+function strictThenable(seen: { thenCalls: number; handled: number }) {
   return {
     // biome-ignore lint/suspicious/noThenProperty: a thenable that checks its arguments is the thing under test
     then(onFulfilled: unknown, onRejected: unknown) {
-      seen.then++;
+      seen.thenCalls++;
       if (typeof onFulfilled !== "function" || typeof onRejected !== "function")
         throw new TypeError(
           "Failed to execute 'then' on 'JsRpcPromise': parameter 1 is not of type 'Function'.",
@@ -23,7 +23,7 @@ function strictThenable(seen: { then: number; handled: number }) {
 
 test("in process: a sink returning a thenable that rejects non-function arguments does not fail the call", async () => {
   const r = await makeRunner();
-  const seen = { then: 0, handled: 0 };
+  const seen = { thenCalls: 0, handled: 0 };
   const got: LogEntry[] = [];
   const out = await r.invoke(verb("log('x'); return 'done'"), bytes(""), {
     deadlineMs: D,
@@ -34,9 +34,9 @@ test("in process: a sink returning a thenable that rejects non-function argument
   });
   // The intercept fired: the sink ran and its thenable was consumed, so ok below is about how its return is handled.
   assert.ok(got.length >= 1, "the sink never ran");
-  assert.ok(seen.then >= 1, "Call.log never called then() on the sink's return");
+  assert.ok(seen.thenCalls >= 1, "Call.log never called then() on the sink's return");
   ok(out);
-  assert.equal(seen.handled, seen.then, "then() was called without two functions");
+  assert.equal(seen.handled, seen.thenCalls, "then() was called without two functions");
 });
 
 test("in process: a sink whose promise rejects does not fail the call", async () => {

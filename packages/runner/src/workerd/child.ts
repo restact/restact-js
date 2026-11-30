@@ -1,7 +1,7 @@
 // The Dynamic Workers JS child (ADR 0026 sections 1, 2, 5, 6 and 7): runs one verb on a fresh instance of the JSPI build
 // of the pinned runner, forwards its imports and logs to the executor, and polls the front for the deadline.
-// Runtime-neutral: no node: import and no top-level cloudflare: import. Shipping the child as source strings is a
-// later slice (#334).
+// Runtime-neutral: no node: import and no top-level cloudflare: import. The child ships as source strings through
+// gen/workerd/js-child.js.
 import { jspiRunner } from "../../gen/integrity.js";
 import { checkMaxTicks, failed, isU8, runOnAsync, type Slot, TICK_CAP_ENV } from "../call.ts";
 import { FRAME_HEAP_CAP, FRAME_VALIDATE, heapCapToSend } from "../frame.ts";
@@ -186,7 +186,8 @@ export function createChild({ instantiate, modules }: ChildDeps) {
         },
       );
       // A log call that is only sent is not yet received: without this the front can see the result first. The wait is
-      // bounded because the front's own deadline is the only clock, and a log that never settles must not hold the call.
+      // bounded by a timer that only limits how long the child waits for log acks; it decides no outcome, and guest code
+      // cannot reach it. A log that never settles must not hold the call.
       if (logged.length > 0) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([

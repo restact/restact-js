@@ -55,7 +55,7 @@ describe("d1Schema", () => {
       .all();
     assert.deepEqual(results, [
       { key: "compat", value: 1 },
-      { key: "schema", value: 1 },
+      { key: "schema", value: 2 },
     ]);
     const { objects } = await storeOn(db, prefix);
     won(await objects.putObject("/a", obj(), null));

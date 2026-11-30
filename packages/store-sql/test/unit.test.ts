@@ -605,7 +605,7 @@ describe("the shared definition runs over a sync and an async driver", () => {
 });
 
 describe("schema", () => {
-  it("is idempotent, leaves two meta rows (schema 1, compat 1), and keeps data", () => {
+  it("is idempotent, leaves two meta rows (schema 2, compat 1), and keeps data", () => {
     const db = freshDb();
     const first = sqliteStore(db);
     win(first.objects.putObject?.("/keep", obj({ members: { k: 1 } }), null) as never);
@@ -613,13 +613,13 @@ describe("schema", () => {
     install(db);
     assert.deepEqual(metaRows(db), [
       ["compat", 1],
-      ["schema", 1],
+      ["schema", 2],
     ]);
     const again = sqliteStore(db); // runs the schema a third time on a used database
     assert.deepEqual((again.objects.getObject("/keep") as { members: unknown }).members, { k: 1 });
     assert.deepEqual(metaRows(db), [
       ["compat", 1],
-      ["schema", 1],
+      ["schema", 2],
     ]);
   });
 

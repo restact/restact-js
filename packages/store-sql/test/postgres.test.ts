@@ -252,7 +252,7 @@ if (!URL) {
       const { rows } = await pool.query(`SELECT key, value FROM ${prefix}meta ORDER BY key`);
       assert.deepEqual(rows, [
         { key: "compat", value: 1 },
-        { key: "schema", value: 1 },
+        { key: "schema", value: 2 },
       ]);
     });
   });

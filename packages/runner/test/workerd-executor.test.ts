@@ -659,10 +659,22 @@ test("results: the child's value comes back as the result, and run opts reach th
   const p = run(s, 7, { opts });
   await tick();
   const c = fake.byFrame(7);
-  // The token is the executor's: the child sees the rest, and never the token.
-  assert.deepEqual(c.opts, { heapBytes: 1234, maxTicks: 99 });
+  // The token is the executor's: the child sees the rest and the checked kind, never the token.
+  assert.deepEqual(c.opts, { heapBytes: 1234, maxTicks: 99, kind: "js" });
   c.done.resolve({ outcome: "ok" });
   assert.deepEqual(await p, { kind: "result", value: { outcome: "ok" } });
+});
+
+test("results: the child is told the kind the executor checked, whatever kind the caller's opts name", async () => {
+  const { fake, admit } = await make();
+  const s = await admit();
+  const wr = run(s, 8, { kind: "wr", opts: { kind: "js" } });
+  const js = run(s, 9, { kind: "js", opts: { kind: "wr" } });
+  await tick();
+  assert.equal((fake.byFrame(8).opts as { kind: string }).kind, "wr");
+  assert.equal((fake.byFrame(9).opts as { kind: string }).kind, "js");
+  await finishAll(fake);
+  await Promise.all([wr, js]);
 });
 
 test("forwarder: call, log and poll reach the front's bridge while the child runs and are revoked once it ends", async () => {

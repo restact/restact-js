@@ -335,9 +335,10 @@ export class ExecutorSession {
     try {
       stub = this.#host.loader().get(id, o.code(q.kind));
       entry = stub.getEntrypoint("Runner", { limits: { cpuMs: q.cpuMs } });
-      // The token is the executor's own; the child gets a copy without it and the caller's object stays intact.
+      // The token is the executor's own; the child gets a copy without it and the caller's object stays intact. The kind is the
+      // checked one, set last so a caller's own `kind` in opts cannot name a different child.
       const { token: _token, ...childOpts } = q.opts as { token?: unknown };
-      started = Promise.resolve(entry.run(q.frame, fwd, childOpts));
+      started = Promise.resolve(entry.run(q.frame, fwd, { ...childOpts, kind: q.kind }));
     } catch {
       // A synchronous throw means the call never reached a child, so the id is free and the caller may retry.
       revoked = true;

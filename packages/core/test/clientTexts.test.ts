@@ -22,7 +22,7 @@ import { act, composeRig, flakyVerbs, post, prog, put as putC } from "./compose.
 import { rig } from "./dataPlane.helpers.ts";
 import { clock, DETAIL, MS, until } from "./deadline.helpers.ts";
 import { deploy, ROUTE } from "./deploy.helpers.ts";
-import { assertProblem, stubRunner } from "./helpers.ts";
+import { assertProblem, outErr, stubRunner } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
 import {
   artifactKey,
@@ -317,5 +317,64 @@ describe("the recompile of a stored component", () => {
     const res = await rebuildRefused({ code: "unavailable", message: MARK });
     assert.equal(res.status, 503);
     assert.equal(res.headers.get("retry-after"), "1");
+  });
+});
+
+// A refused rebuild is the root's answer to label ("nothing ran") only when the root's own build was refused. A child's
+// refusal passes through its parent, which has run, so the parent and the client must not read "nothing ran".
+describe("a composed wasm child whose rebuild is refused", () => {
+  it("is the plain cause to the parent verb, and the client is told the verb may have written", async () => {
+    const s = steerStore();
+    const w = fakeWasm();
+    // wasmRig keeps its own stub runner out of reach, so the runner is built here to script the parent verb.
+    const stub = stubRunner();
+    const runner = Object.assign(stub, {
+      preempts: true,
+      httpFrames: true,
+      heapCap: true,
+      asyncImports: true,
+      wasmVerbs: w,
+    });
+    const r = rig({ httpVerbs: {}, artifacts: s.wrap, runner });
+    assert.equal((await deployWasm(r, "c:v")).status, 201);
+    const d = await deploy(r, "p:v", { as: "alice", query: "calls=c%3Av" });
+    assert.equal(d.status, 201, await d.clone().text());
+    // The child's artifact is gone, and the driver refuses the rebuild with a minted unavailable in a backoff.
+    s.mode = "miss";
+    w.compiles.length = 0;
+    w.next = () =>
+      ({
+        ok: false,
+        error: { minted: true, code: "unavailable", message: MARK, retryAfterMs: 16_000 },
+      }) as never;
+    let seen: { code: string; message: string } | undefined;
+    stub.handler = async (c) => {
+      const invoke = (c.opts.imports as { compose?: { invoke?: (...a: unknown[]) => unknown } })
+        ?.compose?.invoke;
+      try {
+        await invoke?.("c:v", new Uint8Array(), { remainingMs: c.opts.deadlineMs });
+        return outErr("internal", "the child answered", true);
+      } catch (e) {
+        seen = e as { code: string; message: string };
+        // The verb passes the child's refusal up, as a script does.
+        return outErr(seen.code, seen.message, true);
+      }
+    };
+    const res = await r.call("POST", "/p:v", { as: "alice", body: "x" });
+    // The intercepts fired: the parent ran, and the child's rebuild was tried and refused.
+    assert.equal(stub.calls.length, 1, "the parent ran");
+    assert.equal(w.compiles.length, 1, "the child's rebuild was tried");
+    assert.ok(seen, "the parent's verb saw the child's refusal");
+    assert.equal(seen?.code, "unavailable");
+    assert.ok(!seen?.message.includes(NOTHING_RAN), `the parent saw: ${seen?.message}`);
+    assert.ok(!seen?.message.includes(MARK), "no driver text reaches the verb");
+    const b = await assertProblem(res.clone(), 503, "unavailable");
+    assert.equal(b.detail, detailOf(UNAVAILABLE, MAY_HAVE_WRITTEN));
+    assert.ok(
+      !String(b.detail).includes(NOTHING_RAN),
+      "a client that retries on nothing ran must not here",
+    );
+    assert.equal(res.headers.get("retry-after"), null);
+    assert.ok(!(await res.text()).includes(MARK));
   });
 });

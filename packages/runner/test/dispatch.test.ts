@@ -906,7 +906,7 @@ test("dispatch: a verb's own unminted host-error keeps its text", async () => {
   await r.finish();
 });
 
-// R-b: the field comes from the driver's own minting only.
+// The retry field is set only on an outcome the driver minted; a verb's own error never carries it.
 for (const [c, minted] of [
   ["trap", true],
   ["unavailable", true],

@@ -166,6 +166,9 @@ type Flaw =
   | "sig-queue-ignored" // a call waiting for a slot ignores the abort
   | "sig-cold-ignored" // a call waiting for the gate (the cold load) ignores the abort
   | "sig-run-ignored" // a running call ignores the abort
+  | "sig-queue-early" // a call that would wait for a slot answers a minted timeout at once, before any abort
+  | "sig-cold-early" // a call that would wait for the gate answers a minted timeout at once, before any abort
+  | "sig-run-late" // a running call ignores the abort and reaches its import 2.3 s in, so its own deadline ends it
   | "sig-host-error" // an abort is answered host-error
   | "sig-unminted" // an abort is answered with a timeout the host did not mint
   | "compile-undefined-reject" // compile rejects when called with undefined options
@@ -182,6 +185,7 @@ type FakeOpts = {
   close?: "hang" | "reject";
   bMs?: number; // p4's guest B answers after this many ms instead of 1,500
   serial?: boolean; // one executor: a call queues behind the one running, and its deadline runs while it waits
+  compileColdMs?: number; // the first compile call, well formed or not, takes this long: a cold toolchain
 };
 type Rec = {
   made: number;
@@ -239,6 +243,7 @@ type Channel = {
   wake?: () => void;
 };
 const EXECUTORS = 9;
+const LATE_REACH_MS = 2_300; // past the 1,500 ms an import may take to be reached, inside the subject's 3,000 ms
 
 function makeFake(o: FakeOpts = {}) {
   const rec: Rec = {
@@ -295,6 +300,7 @@ function makeFake(o: FakeOpts = {}) {
       queue: [],
     }));
     let seq = 0;
+    let compiles = 0;
     const fire = () => void rec.fired++;
     // Signal handling. A flawed stage ignores the abort; the others answer it through aborted().
     const noteAbort = (s?: AbortSignal) => {
@@ -325,7 +331,9 @@ function makeFake(o: FakeOpts = {}) {
     };
     // The signal a running guest honours.
     const sg = (opts: Call) =>
-      o.flaw === "sig-run-ignored" || o.flaw === "sig-entry-runs" ? undefined : opts.signal;
+      o.flaw === "sig-run-ignored" || o.flaw === "sig-entry-runs" || o.flaw === "sig-run-late"
+        ? undefined
+        : opts.signal;
     const sigInfo = (s?: AbortSignal) => ({
       signalled: s instanceof AbortSignal,
       aborted: s?.aborted === true,
@@ -347,6 +355,10 @@ function makeFake(o: FakeOpts = {}) {
       if (gate) {
         if (!opened) {
           rec.gated++;
+          if (o.flaw === "sig-cold-early") {
+            fire();
+            return { done: timeout() };
+          }
           const honour = o.flaw !== "sig-cold-ignored" && signal !== undefined;
           if (!honour) noteAbort(signal);
           const first = await Promise.race([
@@ -362,6 +374,10 @@ function makeFake(o: FakeOpts = {}) {
         return { release };
       }
       rec.queued++;
+      if (o.flaw === "sig-queue-early") {
+        fire();
+        return { done: timeout() };
+      }
       let take!: () => void;
       const got = new Promise<"slot">((res) => {
         take = () => res("slot");
@@ -443,8 +459,14 @@ function makeFake(o: FakeOpts = {}) {
     };
 
     const guest = async (source: string, opts: Call): Promise<Outcome<Uint8Array>> => {
-      const d = opts.deadlineMs;
+      let d = opts.deadlineMs;
       if (o.flaw === "sig-run-ignored") noteAbort(opts.signal);
+      // The deadline runs from the call's start, so the wait before the import comes off it.
+      if (o.flaw === "sig-run-late" && COMPOSE.test(source) && !LOOP.test(source)) {
+        fire();
+        await later(LATE_REACH_MS);
+        d -= LATE_REACH_MS;
+      }
       if (A_START.test(source) && LOOP.test(source)) {
         if (opts.onLog) {
           rec.aLogged++;
@@ -637,6 +659,7 @@ function makeFake(o: FakeOpts = {}) {
       (driver as { wasmVerbs?: ContractDriver["wasmVerbs"] }).wasmVerbs = {
         maxMemoryBytes: max,
         async compile(component, copts) {
+          if (compiles++ === 0 && o.compileColdMs) await later(o.compileColdMs);
           rec.calls.push({
             kind: "compile",
             input: component,
@@ -703,7 +726,13 @@ function makeFake(o: FakeOpts = {}) {
                 fire();
                 return new Promise(() => {});
               }
-              const { first } = await composeRace(opts);
+              let timed = opts;
+              if (o.flaw === "sig-run-late") {
+                fire();
+                await later(LATE_REACH_MS);
+                timed = { ...opts, deadlineMs: opts.deadlineMs - LATE_REACH_MS };
+              }
+              const { first } = await composeRace(timed);
               if (first !== "deadline") return hostErr("import failed");
               return sg(opts)?.aborted ? aborted() : timeout();
             }
@@ -1527,6 +1556,26 @@ describe("the long runs", { concurrency: true }, () => {
         compiles.some((c) => c.input instanceof Uint8Array && c.input.byteLength === 0),
         "one call with a detached component",
       );
+      // Promise 1 allows a compile its limit, so one well-formed compile comes first and the two bad calls, which do no
+      // compile work, are the ones held to 1 s.
+      const first = compiles[0];
+      assert.ok(first?.opts !== undefined, "the first compile has options");
+      assert.ok(
+        first?.input instanceof Uint8Array && first.input.byteLength > 0,
+        "the first compile has a component: a warm-up",
+      );
+    });
+
+    test("p1-compile-never-rejects passes a driver whose first compile takes 1.3 s, after one warm-up compile", {
+      timeout: 30_000,
+    }, async () => {
+      const f = makeFake({ wasm: true, compileColdMs: 1_300 });
+      const r = await run("p1-compile-never-rejects", f.make);
+      assert.equal(r.status, "pass", r.message);
+      assert.ok(
+        f.rec.calls.filter((c) => c.kind === "compile").length >= 3,
+        "warm-up and two bad calls",
+      );
     });
   });
 
@@ -1655,6 +1704,47 @@ describe("the long runs", { concurrency: true }, () => {
     { id: "p1-signal-invoke-entry", lagMs: 1_500, wasm: false, seen: match(/"code":"timeout"/) },
     { id: "p1-signal-validate-queue", lagMs: 1_500, wasm: false, seen: match(/"code":"timeout"/) },
     { id: "p1-signal-wasm-invoke-run", lagMs: 1_500, wasm: true, seen: match(/"code":"timeout"/) },
+    // A fake that answers a queued or cold call with a minted timeout before any abort fired: a late-enough value would
+    // pass a check that measures from an assumed abort time, so the check must see that the call settled first.
+    ...(
+      [
+        ["invoke", false],
+        ["validate", false],
+        ["compile", true],
+        ["wasm-invoke", true],
+      ] as const
+    ).flatMap(([call, wasm]): SigBroken[] => [
+      {
+        id: `p1-signal-${call}-queue`,
+        flaw: "sig-queue-early",
+        wasm,
+        seen: match(/before the abort/i),
+        after: queuedIt,
+      },
+      {
+        id: `p1-signal-${call}-cold`,
+        flaw: "sig-cold-early",
+        wasm,
+        seen: match(/before the abort/i),
+        after: gatedIt,
+      },
+    ]),
+    // A call that ignores the abort and reaches its import 2.3 s in is ended by its own 3 s deadline 0.7 s after the
+    // abort: inside the window, but the import was reached later than the check allows.
+    {
+      id: "p1-signal-invoke-run",
+      flaw: "sig-run-late",
+      wasm: false,
+      seen: match(/reach/i),
+      after: ranIt,
+    },
+    {
+      id: "p1-signal-wasm-invoke-run",
+      flaw: "sig-run-late",
+      wasm: true,
+      seen: match(/reach/i),
+      after: ranIt,
+    },
     // Compile that rejects.
     {
       id: "p1-compile-never-rejects",

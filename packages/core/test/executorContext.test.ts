@@ -1,4 +1,4 @@
-// ADR 0023 section 5 and ruling R-d: the core mints a correlation id for each driver call and Core.executorContext
+// ADR 0023 section 5: the core mints a correlation id for each driver call and Core.executorContext
 // maps it back to the frame, so an operator's event can name the route, the owner and the caller.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -218,6 +218,58 @@ describe("Core.executorContext", () => {
     assert.equal(second?.route, ROUTE);
     assert.equal(second?.owner, "alice", "the redeployer is not the owner");
     assert.ok(JSON.stringify(second?.caller).includes("bob"), "the caller is the redeployer");
+  });
+
+  // Validate comes before any store read (ADR 0015 section 3), so the stored owner is not known while the deploy's own
+  // validate or compile runs. The context says owner null until the record is read, then the stored owner, so an
+  // operator's event never names a redeploying grantee as the owner.
+  it("during a redeploy's own validate the owner is null, afterwards the stored owner", async () => {
+    const during: (Ctx | undefined)[] = [];
+    const ids: unknown[] = [];
+    const holder: { core?: unknown } = {};
+    const runner = Object.assign(stubRunner(), {
+      preempts: true,
+      validate(_src: string, o?: unknown) {
+        ids.push(idOf(o));
+        during.push(lookup(holder.core, goodId(idOf(o))));
+        return Promise.resolve({ ok: true as const });
+      },
+    });
+    const r = rig({ runner, objectBinding: "implicit" });
+    holder.core = r.core;
+    assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+    assert.equal((await putPolicy(r, VERB, { write: ["sub:bob"] })).status, 200);
+    assert.equal(
+      (await deploy(r, ROUTE, { as: "bob", src: "export default () => 'meow'" })).status,
+      200,
+    );
+    assert.equal(ids.length, 2, "validate ran for both deploys");
+    assert.equal(during[1]?.owner, null, "the grantee is not named the owner while validating");
+    assert.ok(JSON.stringify(during[1]?.caller).includes("bob"), "the caller is the redeployer");
+    assert.equal(lookup(r.core, goodId(ids[1]))?.owner, "alice", "the stored owner afterwards");
+    // A first deploy has no stored owner to wait for; the deployer becomes the owner once the record is written.
+    assert.equal(during[0]?.owner, null);
+    assert.equal(lookup(r.core, goodId(ids[0]))?.owner, "alice");
+  });
+
+  it("during a redeploy's own compile the owner is null, afterwards the stored owner", async () => {
+    const w = fakeWasm();
+    const during: (Ctx | undefined)[] = [];
+    const holder: { core?: unknown } = {};
+    const inner = w.next;
+    w.next = (c) => {
+      during.push(lookup(holder.core, goodId(w.compileIds.at(-1))));
+      return inner(c);
+    };
+    const r = wasmRig({ wasm: w, objectBinding: "implicit" });
+    holder.core = r.core;
+    assert.equal((await deployWasm(r, "a:w")).status, 201);
+    assert.equal((await putPolicy(r, "/a:w", { write: ["sub:bob"] })).status, 200);
+    assert.equal((await deployWasm(r, "a:w", { as: "bob" })).status, 200);
+    assert.equal(during.length, 2, "compile ran for both deploys");
+    assert.equal(during[1]?.owner, null);
+    assert.ok(JSON.stringify(during[1]?.caller).includes("bob"));
+    assert.equal(lookup(r.core, goodId(w.compileIds[1]))?.owner, "alice");
   });
 
   it("covers a wasm frame's invoke id", async () => {

@@ -1,12 +1,12 @@
 // #314 (ADR 0026 sections 1, 6, 7 and 12; issue #334): what the child entry refuses and what it hands the runner, with a fake
 // instantiate so none of it needs JSPI and it runs on Node 22 as well. The real-runner cases are in workerd-child.test.ts.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { encodeFrame, FRAME_RUN, FRAME_VALIDATE } from "../src/frame.ts";
-import { enc } from "./helpers.ts";
+import { enc, iface } from "./helpers.ts";
 import {
   createChild,
   emptyModule,
@@ -278,7 +278,17 @@ test("an invalid maxTicks is a failure before the runner is instantiated", async
 // ADR 0026 section 1 and the repo rule: the child is runtime-neutral, so it loads on Node, workerd, Deno and Bun alike.
 test("the child entry and the src files it takes have no node: import and no top-level cloudflare: import", () => {
   const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
-  for (const rel of ["workerd/child.ts", "stubs.ts", "frame.ts", "runner.ts"]) {
+  // entry.ts, call.ts and plugin.ts ship in the child bundle (W3b), so they hold to the same rule.
+  for (const rel of [
+    "workerd/child.ts",
+    "workerd/entry.ts",
+    "call.ts",
+    "plugin.ts",
+    "stubs.ts",
+    "frame.ts",
+    "runner.ts",
+  ]) {
+    assert.ok(existsSync(join(src, rel)), `src/${rel} is missing`);
     const code = readFileSync(join(src, rel), "utf8");
     assert.doesNotMatch(
       code,
@@ -291,4 +301,42 @@ test("the child entry and the src files it takes have no node: import and no top
       `${rel} imports cloudflare: at the top level`,
     );
   }
+});
+
+// Found by the local workerd loader test: on workerd the child's fwd.log is an RPC stub call and returns a JsRpcPromise, whose
+// then() throws when its first argument is not a function. The runner must not turn that into a failed call.
+test("a log sink that returns an RPC-style thenable does not fail the call", async () => {
+  let thenCalled = 0;
+  const rpcPromise = {
+    // biome-ignore lint/suspicious/noThenProperty: a thenable that checks its arguments is the thing under test
+    then(onFulfilled: unknown, onRejected: unknown) {
+      thenCalled++;
+      if (typeof onFulfilled !== "function" || typeof onRejected !== "function")
+        throw new TypeError(
+          "Failed to execute 'then' on 'JsRpcPromise': parameter 1 is not of type 'Function'.",
+        );
+    },
+  };
+  const instantiate: Instantiate = async (_get, imports) => ({
+    invoke: async () => {
+      const stderr = iface(imports as Record<string, unknown>, "wasi:cli/stderr");
+      stderr.getStderr().blockingWriteAndFlush(enc("hello-log\n"));
+      return enc("out");
+    },
+  });
+  const child = await createChild({ instantiate, modules: {} });
+  const f = fakeFwd(newSeen());
+  const logged: unknown[] = [];
+  const fwd = {
+    ...f.fwd,
+    log: (line: unknown) => {
+      logged.push(line);
+      return rpcPromise as never;
+    },
+  };
+  const out = await child.run(frame(), fwd, { kind: "js" });
+  // The intercept fired: the line reached the sink, so the outcome below is about how the sink's return value is handled.
+  assert.equal(logged.length, 1, "the log line never reached fwd.log");
+  assert.ok(out.ok, `the call failed: ${JSON.stringify(!out.ok && out.error)}`);
+  assert.ok(thenCalled <= 1);
 });

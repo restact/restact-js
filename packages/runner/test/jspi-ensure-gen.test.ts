@@ -27,6 +27,8 @@ function pristine() {
       const root = mkdtempSync(join(tmpdir(), "jspi-ensure-template-"));
       templateRoot = root;
       cpSync(join(PKG, "scripts"), join(root, "scripts"), { recursive: true });
+      // transpile.ts builds the child bundle from src/, so a temp root needs it.
+      cpSync(join(PKG, "src"), join(root, "src"), { recursive: true });
       symlinkSync(join(PKG, "vendor"), join(root, "vendor"));
       symlinkSync(join(PKG, "node_modules"), join(root, "node_modules"));
       const built = spawnSync(process.execPath, [join(root, "scripts", "transpile.ts")], {
@@ -49,6 +51,7 @@ function fixture(t: TestContext) {
   const pkg = mkdtempSync(join(tmpdir(), "jspi-ensure-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
   symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
   symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
   const gen = join(pkg, "gen");

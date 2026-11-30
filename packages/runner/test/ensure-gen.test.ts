@@ -28,6 +28,8 @@ function pristineGen() {
       const root = mkdtempSync(join(tmpdir(), "ensure-template-"));
       templateRoot = root; // removed by the after hook even when the build below fails
       cpSync(join(PKG, "scripts"), join(root, "scripts"), { recursive: true });
+      // transpile.ts builds the child bundle from src/, so a temp root needs it.
+      cpSync(join(PKG, "src"), join(root, "src"), { recursive: true });
       symlinkSync(join(PKG, "vendor"), join(root, "vendor"));
       symlinkSync(join(PKG, "node_modules"), join(root, "node_modules"));
       const built = spawnSync(process.execPath, [join(root, "scripts", "transpile.ts")], {
@@ -50,6 +52,7 @@ function fixture(t: TestContext, copyVendor = false) {
   const pkg = mkdtempSync(join(tmpdir(), "ensure-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
   // A copy when the test edits a vendored file: the real vendor/ is the trust root and is never touched.
   if (copyVendor) cpSync(join(PKG, "vendor"), join(pkg, "vendor"), { recursive: true });
   else symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));

@@ -6,6 +6,10 @@ main 0c0d6c9, the REST:ACT draft at stackumi/restact 9dffc3a and restactd's pinn
 [ADR 0023](0023-executor-family.md#rulings). The driver is planned and does not exist yet. Until it ships, hosted
 Cloudflare hosts set `trustedVerbs: true` as before (ADR 0019).
 
+Amendment, 2026-11-29 (Nathan Byrd, #314 W3b): sections 1 and 7, Slices and Consequences now describe the child shipped as
+source strings (`gen/workerd/<kind>-child.js`), the `childBuild` id part and the W3 split into W3a, W3b and W3c; section 2
+records the child's bounded wait for its log acks.
+
 ## Context
 
 ADR 0023 section 6 left the Dynamic Workers driver to a spike (#16) and gave question 1: what the driver reports if the
@@ -36,7 +40,14 @@ plan, which has no Dynamic Workers; Node, Deno and Bun, which keep the pool and 
 | Child: a Dynamic Worker                                                     | The runner's JSPI build plus the child entry. One fresh component instance per call.                                                                                                                                                               | `env: {}` and `globalOutbound: null` (blocks `fetch` and sockets, measured)                                                                                      | Everything                            |
 
 Child code is identical for every load of an id. The runner modules, glue, stubs, frame encoder and entry are shipped as
-source strings, with their own entry in `gen/integrity.js` (ADR 0002). What changes per call travels as RPC arguments,
+source strings, with their own entry in `gen/integrity.js` (ADR 0002). Each kind's bundle is a generated module,
+`gen/workerd/<kind>-child.js` (`js-child.js` now), of `.js`-named source strings plus the cores as base64. The executor
+decodes the cores and hands them to the loader as `{ wasm }` modules, after checking them, the glue and the bundle
+digest against `gen/integrity.js` (`jspiRunner`, `jspiRunnerGlue`, `jsChild`). `childCode` in `src/workerd/code.ts`
+supplies `code(kind)`, the `getCode` callback `LOADER.get` takes. The `Runner` class comes from `defineRunner`
+(`src/workerd/entry.ts`), which imports nothing from `cloudflare:`; the only `cloudflare:workers` import is in the
+generated main module. A host may omit a kind's bundle: `code(kind)` then throws and the kind answers `unavailable`,
+nothing ran. What changes per call travels as RPC arguments,
 never through `env` or `WorkerCode`: the frame, `heapBytes`, `maxTicks` (which the runner reads from WASI env and the
 child sets per instantiate), the bridge stub, and `cpuMs` through `getEntrypoint(..., { limits })`.
 
@@ -64,7 +75,11 @@ the front isolate.
    the child's end.
 5. The child instantiates a fresh component and runs `runner.ts`'s `Call` behind an import adapter under which an import
    may suspend. Each `rest-act:plugin` import becomes an awaited `fwd.call(iface, fn, args)`; JSPI suspends the wasm
-   stack while it waits. Log lines go to `fwd.log`, cut just past 4 KiB. The tick hook polls (section 5).
+   stack while it waits. Log lines go to `fwd.log`, cut just past 4 KiB. The child returns only after each `fwd.log`
+   call has settled or after 250 ms (`LOG_FLUSH_MS` in `packages/runner/src/workerd/child.ts`), whichever is first, with
+   at most 64 pending lines. Without the wait, lines are lost when the executor revokes `fwd` at the child's end. The
+   wait decides no outcome. It covers only the hop to the executor; the executor-to-front half of the ack is W5
+   ([#364](https://github.com/stackumi/restact-js/issues/364)). The tick hook polls (section 5).
 6. The front serves each import through ADR 0023 section 3's dispatch module: the WIT type table, the
    outstanding-request rule and `escapeAndCut`. After settle it refuses every import, drops every log line and answers
    every poll `stop`.
@@ -180,7 +195,9 @@ the wall. Today `invoke.ts:74` clamps only when `preempts !== true`, so W6 chang
 
 ### 7. Isolate ids and reuse
 
-Ids come from a fixed, slot-scoped set, `${kind}:${runnerBuild}:${slotName}:${k}` with k < 10, leased lowest free first.
+Ids come from a fixed, slot-scoped set, `${kind}:${childBuild}:${slotName}:${k}` with k < 10, leased lowest free first. `childBuild` is the first 16 hex
+characters of SHA-256 over the child digests in `gen/integrity.js` (`jsChild` now), so changed child code never
+re-enters an old isolate.
 Each id has one call in flight, because workerd#7814 says a CPU kill fails every request in flight in an isolate (M13 did
 not reproduce it). An id is free when the executor observes its child's end. `load()` and per-call ids are never used:
 each is a new Dynamic Worker at $0.002 (by reading), which is $2,000 per million frames. A quiet tenant mostly uses
@@ -471,7 +488,10 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 - W1: `Call` behind an import adapter under which an import may suspend; an async `runOn`; the in-process path
   unchanged.
 - W2: `gen/js_runner_jspi/` built from the pinned bytes by `scripts/transpile.ts`; the async-import list; the integrity entry.
-- W3: the child entry, the tick-hook poll, a fresh instance per call, optional retire. After M22a.
+- W3: the child entry, the tick-hook poll, a fresh instance per call, optional retire. After M22a. Split as W3a (#343,
+  done: the child), W3b (ships the js child as source strings, with the Runner wrapper and `retire`) and W3c (the wr
+  kind on a JSPI transpile of the pinned `wasm_runner`, regenerated from the pinned bytes by the repo's script, and the
+  cc kind on the sync compiler glue).
 - W4: the executor Durable Object (env check, sessions, T = 1, id leases, queue, `cpuMs`, observed-end freeing).
 - W5: the front half `createWorkerdDriver` (refusals, the probe, `FrameBridge`, timers, the adaptive K rule, outcome
   re-derivation, slot choice). After ADR 0023 slice 2, W1 and W4.
@@ -499,7 +519,10 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   Cloudflare change narrows it. The docs state that bound.
 - A host deploys two scripts and binds the executor by `script_name`. The package grows by about 1.7 MB (the JSPI glue plus a
   second, byte-identical copy of the core written by jco; W9 could serve the duplicate from the sync file); the executor
-  script is about 1.7 MB uncompressed for the JS kind, under the paid plan's 10 MB compressed. No new npm
+  script is about 1.7 MB uncompressed for the JS kind, under the paid plan's 10 MB compressed. W3b adds about 2 MB
+  unpacked for the js bundle until W9 drops `gen/js_runner_jspi/` from the package; the wr bundle will be about 2.4 MB
+  and the cc bundle about 9.1 MB as base64 (W3c). All three are estimated near 4 MB compressed, under 10 MB; W8 (#360)
+  measures Dynamic Worker code-size acceptance. No new npm
   dependency; jco 1.41.0 is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
   imports every entry (ADR 0023 slice 11).
 - Self-hosted `workerd` has no untrusted path until #319 lands.

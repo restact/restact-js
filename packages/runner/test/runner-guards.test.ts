@@ -173,6 +173,7 @@ test("a hand-edited gen/js_runner.js is rebuilt by ensure-gen", (t) => {
   const pkg = mkdtempSync(join(tmpdir(), "ensure-glue-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true }); // the child bundle is built from it
   symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
   symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
   const sh = (s: string) =>
@@ -315,6 +316,7 @@ function genFixture(t: import("node:test").TestContext) {
   const pkg = mkdtempSync(join(tmpdir(), "ensure-hash-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true }); // the child bundle is built from it
   // vendor is copied, not linked, so a test can tamper it without touching the real one.
   cpSync(join(PKG, "vendor"), join(pkg, "vendor"), { recursive: true });
   symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));

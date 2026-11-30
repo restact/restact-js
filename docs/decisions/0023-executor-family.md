@@ -393,7 +393,8 @@ this section says what holds now and where the code is.
   (the failed start) describe the code before slice 2: the id and message checks are in `dispatch.ts`, blocked executors
   and `maxWorkers` in `scheduler.ts` (`occupied`), and the failed start in `scheduler.ts` (`start-failed`, then the
   backoff). `Atomics.wait` is at `packages/runner/src/node/worker.ts:58`. The `pool.ts` lines in section 8 (`:413`,
-  `:455`, `:465`, `:506`, `:546`) describe the code before slice 3 changes the copies and the queue check.
+  `:455`, `:465`, `:506`, `:546`) describe the code before slice 3: the reservations are in `scheduler.ts` (`reserve`,
+  `wouldWait`) and the copies follow them in `pool.ts` (`submit`).
 - Section 5, the failed start: a worker reports ready once its spare instance is built, and a worker that is not ready in
   10 s is a failed start. A slot is free once its executor's exit is observed, and lost after 1 s without one.
 - The Test matrix's "contract suite" row now means 29 checks, including the signal checks of slice 4 over `entry`,
@@ -440,8 +441,10 @@ Slices 5 to 9 are in ADR 0024.
   `src/node/`, a thread executor behind the internal seam, `onEvent` and `pool.executors`, section 3's re-checks with
   `protocol-breach`, `compile` that never rejects, the core's client texts, `Retry-After`, `correlationId` and
   `core.executorContext`. The suite has 29 checks: the 14 signal checks, `p1-compile-never-rejects` and `makeGated`.
-- Slice 3, `maxQueue` over cold loads and `maxQueuedBytes` (#248's runner half), is in review on its own branch and
-  adds its own amendment to this record's section 8 text when it merges.
+- Slice 3: [#362](https://github.com/stackumi/restact-js/pull/362), #248's runner half. On `createPool`, `maxQueue`
+  counts queued calls and calls waiting on the cold load, and `maxQueuedBytes` counts their bytes. Both are reserved
+  before any copy, calls sent in one turn included, as section 8 says. One case is narrower: a call whose executor is
+  taken between its reservation and its submit is refused after its copy, within `maxQueuedBytes`.
 
 What stays for later slices. Promise 5 (a slot is free once the executor's end is observed) and fault injection have no
 black-box check until slice 7. An abort during the run of `validate` or `compile` has no check, since neither takes an
@@ -456,7 +459,11 @@ getter throws), [#351](https://github.com/stackumi/restact-js/issues/351) (cap a
 [#355](https://github.com/stackumi/restact-js/issues/355) (vary the abort delay),
 [#356](https://github.com/stackumi/restact-js/issues/356) (`artifactOf`'s root argument),
 [#357](https://github.com/stackumi/restact-js/issues/357) (`executorContext`'s owner after a deploy retry),
-[#358](https://github.com/stackumi/restact-js/issues/358) (four tests fail on a loaded machine).
+[#358](https://github.com/stackumi/restact-js/issues/358) (four tests fail on a loaded machine),
+[#361](https://github.com/stackumi/restact-js/issues/361) (an artifact's size before the reservation),
+[#365](https://github.com/stackumi/restact-js/issues/365) (the operator refusal before the ceilings),
+[#366](https://github.com/stackumi/restact-js/issues/366) (`wouldWait` and the calls holding a place on a cold load),
+[#367](https://github.com/stackumi/restact-js/issues/367) (the `ci` job's time).
 
 ## Test matrix
 
@@ -626,4 +633,4 @@ Proposed in this record and not ruled.
 | the statuses `pass`, `fail`, `not-applicable`, `skipped` | section 2; slice 1            | proposed                     |
 | the eight event kinds                                    | section 5; slice 2            | proposed                     |
 | `executors`: `live`, `spare`, `lost`, `backingOff`       | section 5; slice 2            | proposed                     |
-| `maxQueuedBytes`: default 268,435,456, floor 16,777,216  | section 8; slice 3            | a choice; in review          |
+| `maxQueuedBytes`: default 268,435,456, floor 16,777,216  | section 8; slice 3            | a choice                     |

@@ -1,6 +1,8 @@
 // Scenarios for pool-ceilings.test.ts, each in its own process so a hang fails the parent's timeout.
 //   refuse   the pool is at its byte ceiling with calls waiting on a closed cold load; the next call of each of the
 //            four kinds is refused, and neither copies its bytes nor posts a job to a worker.
+//   burst    a warm idle pool (size 1, maxQueue 1) takes three calls started in one turn; the third is refused
+//            before its input is copied.
 //   dropped  a call is running on its worker; the pool holds no copy of its input. Needs --expose-gc.
 // The Worker class is replaced by a counting subclass before src/node loads, as in fixtures/pool-child.ts.
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -115,6 +117,31 @@ if (scenario === "refuse") {
   hold.release();
   await Promise.all([running, queued, over]);
   await warm.close();
+  console.log(JSON.stringify(out));
+} else if (scenario === "burst") {
+  // Fixed count: one pool, three calls, each with an 8 MiB input, started with no await between them.
+  const pool = await warmPool({ maxQueue: 1 });
+  const calls: Promise<{ ok: boolean; error?: Record<string, unknown> }>[] = [];
+  const copied: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const before = arrayBuffers();
+    calls.push(
+      pool.invoke(srcOf(100), view(8 * MiB), { deadlineMs: 30_000 }) as (typeof calls)[number],
+    );
+    copied.push(arrayBuffers() - before); // read before any await: the copy is made in the synchronous part
+  }
+  const settled = await Promise.all(calls.map((c) => within(c, 20_000)));
+  const out = settled.map((r, i) =>
+    r === PENDING
+      ? { settled: false, copied: copied[i] }
+      : {
+          settled: true,
+          copied: copied[i],
+          ok: (r as { ok: boolean }).ok,
+          ...refusal(r as { error?: Record<string, unknown> }),
+        },
+  );
+  await pool.close();
   console.log(JSON.stringify(out));
 } else if (scenario === "dropped") {
   const pool = await warmPool();

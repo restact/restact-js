@@ -160,6 +160,33 @@ test("pool ceilings: over the byte ceiling each of invoke, validate, compile and
   );
 });
 
+// Both ceilings are reserved before any copy, also for calls started in the same turn: the first two are still between
+// their reservation and the queue when the third asks.
+test("pool ceilings: three calls in one turn on a warm idle pool with maxQueue 1: the first two answer, the third is refused before its input is copied", () => {
+  const o = child("burst") as {
+    settled: boolean;
+    ok?: boolean;
+    code?: string;
+    message?: string;
+    retry?: boolean;
+    copied: number;
+  }[];
+  assert.equal(o.length, 3, "the scenario did not report three calls");
+  for (const i of [0, 1]) {
+    assert.equal(o[i]?.settled, true, `call ${i}: never answered`);
+    assert.equal(o[i]?.ok, true, `call ${i} was refused: ${o[i]?.message}`);
+  }
+  const third = o[2];
+  assert.equal(third?.settled, true, "the third call never answered");
+  assert.equal(third?.code, "unavailable");
+  assert.equal(third?.message, "the pool is at capacity");
+  assert.equal(third?.retry, false);
+  assert.ok(
+    (third?.copied ?? Number.MAX_SAFE_INTEGER) < 256 * 1024,
+    `the third call copied ${third?.copied} bytes of its input before the refusal`,
+  );
+});
+
 // A failed copy (a detached view) gives back what the call reserved: the place in maxQueue is observable.
 test("pool ceilings: a call whose input cannot be copied releases its reservation", async () => {
   await cold({ maxQueue: 1 }, async (g) => {

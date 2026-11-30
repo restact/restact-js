@@ -252,3 +252,141 @@ test("scheduler ceilings: a child admitted beside a parent blocked in an import 
   await flush();
   await finish(t, clock);
 });
+
+// Calls sent in one turn reserve as the pool does: wouldWait() then reserve(bytes, waits), each before any is
+// submitted. A call that has reserved and not yet been submitted is in transit and takes an executor or a place.
+type T = Awaited<ReturnType<typeof makeSched>>;
+const call = (t: T, bytes = 10) => {
+  const waits = t.wouldWait();
+  return { waits, reservation: t.reserve(bytes, waits) };
+};
+
+test("scheduler ceilings: three calls in one turn on a warm idle pool with maxQueue 1: the first runs, the second takes the place, the third is refused", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 1, maxWorkers: 1, maxQueue: 1, factory: f, clock });
+  // Two bursts (a fixed count): the second shows the counters returned to zero.
+  for (const round of [1, 2]) {
+    const a = call(t);
+    const b = call(t);
+    const c = call(t);
+    assert.equal(a.waits, false, `round ${round}: the first call takes the idle executor`);
+    assert.ok(a.reservation, `round ${round}: the first call was refused`);
+    assert.equal(
+      b.waits,
+      true,
+      `round ${round}: the second call, in transit behind the first, must wait`,
+    );
+    assert.ok(b.reservation, `round ${round}: the second call was refused`);
+    assert.equal(
+      c.reservation,
+      undefined,
+      `round ${round}: the third call was admitted before any copy; it is over maxQueue`,
+    );
+    const ja = t.submit({ bytes: 10, reservation: a.reservation, correlationId: `a${round}` });
+    const jb = t.submit({ bytes: 10, reservation: b.reservation, correlationId: `b${round}` });
+    await flush();
+    const ex = f.execs[0];
+    assert.equal(ex?.sent.length, round * 2 - 1, "the first call was not handed over alone");
+    ex?.done();
+    await flush();
+    assert.equal(ex?.sent.length, round * 2, "the queued call did not run after the first");
+    assert.equal(ja.done, true);
+    ex?.done();
+    await flush();
+    assert.equal(jb.done, true);
+  }
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: two calls in one turn with size 2 and maxQueue 0 are admitted and the third is refused", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 2, maxWorkers: 2, maxQueue: 0, factory: f, clock });
+  const a = call(t);
+  const b = call(t);
+  const c = call(t);
+  assert.ok(a.reservation && b.reservation, "maxQueue 0 refused a call that has an executor");
+  assert.equal(b.waits, false, "the second call has the second executor");
+  assert.equal(c.reservation, undefined, "the third call was admitted with both executors taken");
+  a.reservation?.release();
+  b.reservation?.release();
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: two children in one turn beside a blocked parent with size 1, maxWorkers 2 and maxQueue 0: the first is admitted, the second refused", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 1, maxWorkers: 2, maxQueue: 0, factory: f, clock });
+  t.submit({ imports: { compose: { invoke: () => new Promise<Uint8Array>(() => {}) } } as never });
+  await flush();
+  f.execs[0]?.bridge(1);
+  await flush();
+  assert.equal(t.counts().live, 1, "the parent is not live: the test proved nothing");
+  const a = call(t);
+  const b = call(t);
+  assert.ok(a.reservation, "the first child has a startable executor and was refused");
+  assert.equal(b.reservation, undefined, "the second child was admitted with no executor left");
+  a.reservation?.release();
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: a call that reserved and was abandoned leaves transit exactly once, and its executor share goes to the next call", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 1, maxWorkers: 1, maxQueue: 0, factory: f, clock });
+  const a = call(t);
+  assert.ok(a.reservation);
+  const blocked = call(t);
+  assert.equal(blocked.reservation, undefined, "a call in transit did not take the only executor");
+  a.reservation?.release();
+  a.reservation?.release(); // idempotent: a second release must not give a second share back
+  const b = call(t);
+  assert.ok(b.reservation, "the abandoned call kept its executor share");
+  const c = call(t);
+  assert.equal(c.reservation, undefined, "a double release freed a share that was never taken");
+  b.reservation?.release();
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: a call that reserved a queue place and was abandoned frees the place", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 1, maxWorkers: 1, maxQueue: 1, factory: f, clock });
+  const a = call(t);
+  const b = call(t);
+  assert.ok(a.reservation);
+  assert.ok(b.reservation, "the second call should hold the queue place: the test proved nothing");
+  assert.equal(call(t).reservation, undefined, "the place was not taken");
+  b.reservation?.release();
+  const c = call(t);
+  assert.ok(c.reservation, "the abandoned call kept its queue place");
+  assert.equal(c.waits, true);
+  a.reservation?.release();
+  c.reservation?.release();
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: an in-transit call that is submitted already aborted leaves transit once", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 1, maxWorkers: 1, maxQueue: 1, factory: f, clock });
+  const a = call(t);
+  const b = call(t);
+  assert.ok(
+    a.reservation && b.reservation,
+    "both calls should be admitted: the test proved nothing",
+  );
+  const ctl = new AbortController();
+  ctl.abort(new DOMException("deadline", "TimeoutError"));
+  const jb = t.submit({ bytes: 10, reservation: b.reservation, signal: ctl.signal });
+  await flush();
+  assert.equal(code(jb.value), "timeout");
+  const c = call(t);
+  assert.ok(c.reservation, "the aborted call kept its queue place");
+  assert.equal(c.waits, true, "the first call is still in transit, so the third waits");
+  assert.equal(call(t).reservation, undefined, "the place freed by the abort was counted twice");
+  a.reservation?.release();
+  c.reservation?.release();
+  await finish(t, clock);
+});

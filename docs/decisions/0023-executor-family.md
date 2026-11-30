@@ -363,6 +363,42 @@ Nathan Byrd ruled question 1 (rulings 25 to 29; the posted ruling is
 - The Runtimes rows for Dynamic Workers; slice 11; the Test matrix's "per the spike" cells, now "per ADR 0026".
 - Rulings 25 to 29 and open question 1.
 
+## Amendment, 2026-11-29: slices 1 to 4 and rulings 30 to 32
+
+Nathan Byrd ruled the four points the build of slices 1 to 4 raised (rulings 30 to 32, posted on
+[#262](https://github.com/stackumi/restact-js/issues/262#issuecomment-7264448898)). The text above is kept as decided;
+this section says what holds now and where the code is.
+
+- Section 3, "Any other claim becomes `false`" (ruling 30): a `minted` claim of `unavailable` that the host did not hand
+  over is not made `false`; it becomes a minted `host-error` with the fixed text of a lost executor (500 `internal`
+  through the core). An unminted `unavailable` is the verb's own code and stays unminted, so it is 422. An
+  `unavailable` the host handed over, a composed child's refusal that its parent passes up included, stays
+  `unavailable`. A setup failure before the executor is ready is a failed start, which is `unavailable` with nothing
+  run. The check is `checkOutcome` in `packages/runner/src/dispatch.ts`.
+- Section 5, "with no new driver field" (ruling 31): `RunnerError` and the core's `DriverError` gain an optional
+  `retryAfterMs`, set only on a minted `unavailable` that the pool returns for a call refused during a failed-start
+  backoff (`refusedForBackoff` in `packages/runner/src/scheduler.ts`). `retryAfterSeconds` in
+  `packages/core/src/texts.ts` turns it into whole seconds, rounded up, from 1 to 30, and sends 1 where it is absent or
+  not a usable number. The all-slots-lost case and any code an executor claimed never carry it. Every other sentence of
+  section 5 about "nothing ran" and "may have written" holds as written.
+- Section 5, `Retry-After` over `/mcp` and `core.invoke` (ruling 31): there is no `Retry-After` member on either; the
+  problem `detail` is the signal until [stackumi/restact#208](https://github.com/stackumi/restact/issues/208).
+- Section 5, `correlationId` and `executorContext` (ruling 32): the core passes `correlationId` in the options of
+  `invoke`, `validate`, `compile` and the component driver's `invoke`, and `core.executorContext(id)` maps it to
+  `{ route, depth, owner, caller }` for live calls and the last 256 settled ones. The pool takes the option on its four
+  calls (1 to 128 printable ASCII characters, else `host-error`).
+- Section 3 and the pool's current code: the dispatch module is `packages/runner/src/dispatch.ts` and the scheduler is
+  `packages/runner/src/scheduler.ts`, neither with a `node:` import; `packages/runner/src/node/thread.ts` is the thread
+  executor behind the internal seam. "Today `pool.ts:328-369`", `pool.ts:217-223` (blocked executors) and `pool.ts:228`
+  (the failed start) describe the code before slice 2: the id and message checks are in `dispatch.ts`, blocked executors
+  and `maxWorkers` in `scheduler.ts` (`occupied`), and the failed start in `scheduler.ts` (`start-failed`, then the
+  backoff). `Atomics.wait` is at `packages/runner/src/node/worker.ts:58`. The `pool.ts` lines in section 8 (`:413`,
+  `:455`, `:465`, `:506`, `:546`) describe the code before slice 3 changes the copies and the queue check.
+- Section 5, the failed start: a worker reports ready once its spare instance is built, and a worker that is not ready in
+  10 s is a failed start. A slot is free once its executor's exit is observed, and lost after 1 s without one.
+- The Test matrix's "contract suite" row now means 29 checks, including the signal checks of slice 4 over `entry`,
+  `queue`, `cold` and `run`.
+
 ## Slices
 
 Each starts with test-engineer's failing tests, keeps `node:` imports under `src/node/` (ADR 0001) and adds no
@@ -396,6 +432,31 @@ Slices 5 to 9 are in ADR 0024.
     `trustedVerbs`, and ADR 0008's conformance job against a Deno host and a Bun host (Hono on each runtime's own
     server) before the docs list composition there, or this record says that composition is advertised there without a
     conformance run, and why. CHANGELOG.
+
+### As built, slices 1 to 4
+
+- Slice 1: [#328](https://github.com/stackumi/restact-js/pull/328), `@restact/runner/contract`, 14 checks.
+- Slices 2 and 4: [#350](https://github.com/stackumi/restact-js/pull/350). One scheduler and one dispatch module outside
+  `src/node/`, a thread executor behind the internal seam, `onEvent` and `pool.executors`, section 3's re-checks with
+  `protocol-breach`, `compile` that never rejects, the core's client texts, `Retry-After`, `correlationId` and
+  `core.executorContext`. The suite has 29 checks: the 14 signal checks, `p1-compile-never-rejects` and `makeGated`.
+- Slice 3, `maxQueue` over cold loads and `maxQueuedBytes` (#248's runner half), is in review on its own branch and
+  adds its own amendment to this record's section 8 text when it merges.
+
+What stays for later slices. Promise 5 (a slot is free once the executor's end is observed) and fault injection have no
+black-box check until slice 7. An abort during the run of `validate` or `compile` has no check, since neither takes an
+import to park in. The suite's four cold checks need `makeGated`, and without it the suite is not ok.
+
+Follow-ups, each a GitHub issue: [#330](https://github.com/stackumi/restact-js/issues/330) (promise 4 at
+`concurrency: 1`), [#331](https://github.com/stackumi/restact-js/issues/331) (a driver whose `validate` or `close`
+getter throws), [#351](https://github.com/stackumi/restact-js/issues/351) (cap an executor's error message),
+[#352](https://github.com/stackumi/restact-js/issues/352) (a breach before the first ready),
+[#353](https://github.com/stackumi/restact-js/issues/353) (one `unsupported-feature` wording),
+[#354](https://github.com/stackumi/restact-js/issues/354) (the auth-provider 503 has no nothing-ran clause),
+[#355](https://github.com/stackumi/restact-js/issues/355) (vary the abort delay),
+[#356](https://github.com/stackumi/restact-js/issues/356) (`artifactOf`'s root argument),
+[#357](https://github.com/stackumi/restact-js/issues/357) (`executorContext`'s owner after a deploy retry),
+[#358](https://github.com/stackumi/restact-js/issues/358) (four tests fail on a loaded machine).
 
 ## Test matrix
 
@@ -506,6 +567,20 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     construction (Nathan Byrd, 2026-11-29).
 29. Self-hosted workerd has no untrusted path at this ruling; an external executor is designed under
     [#319](https://github.com/stackumi/restact-js/issues/319) as a release item (Nathan Byrd, 2026-11-29).
+30. An executor's own `unavailable` claim after it reported ready, which the host did not hand it, is a minted
+    `host-error` (500, "may have written"), since the call may have run. A setup failure before ready is a failed
+    start, `unavailable` with nothing run. The ruling applies to a claim the executor marks `minted`: an unminted
+    `unavailable` is the verb's own code and stays unminted (422), as §errors requires. Amends section 3's "Any other
+    claim becomes `false`" for this code (Nathan Byrd, 2026-11-29).
+31. `Retry-After` seconds come from a new optional `retryAfterMs` on a minted `unavailable` `RunnerError`. The pool sets
+    it on a call it refuses during a failed-start backoff; the core sends the remaining whole seconds, rounded up, from
+    1 to 30, and 1 where the field is absent; it is never set on the operator case or on a code an executor claimed.
+    Amends section 5's "with no new driver field", for `Retry-After` only. Over `/mcp` and `core.invoke` the problem
+    `detail` is the only signal until [stackumi/restact#208](https://github.com/stackumi/restact/issues/208) (Nathan
+    Byrd, 2026-11-29).
+32. `correlationId`, a call option on the four driver calls that the core mints, and `Core.executorContext(id)` are
+    accepted as the way an event reaches its route, owner and caller (section 5); the names are proposals (Nathan Byrd,
+    2026-11-29).
 
 Ruling B (Nathan, 2026-11-24; recorded in [a comment on
 #247](https://github.com/stackumi/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,
@@ -519,7 +594,9 @@ Ruling 6 amends ruling B, and ruling 9 amends ruling 6. Rulings 12 to 15 add to 
 2026-11-10 ruling. Ruling 16 amends ruling 9, ruling 17 extends ruling 14, ruling 18 is under ruling 11, ruling 19 is an
 interim under ruling 2, and ruling 20 is under ruling 6. Ruling 21 amends accepted ADR 0019's docs, and ruling 22
 settles three names. Ruling 25 answers ruling 2 and replaces ruling 19; ruling 26 amends section 6; ruling 27 amends
-section 8; rulings 28 and 29 are under ruling 25. Their text is in the amendment below and in ADR 0026.
+section 8; rulings 28 and 29 are under ruling 25. Their text is in the amendment below and in ADR 0026. Ruling 30 amends
+section 3, ruling 31 amends section 5 (`Retry-After` only), and ruling 32 adds to section 5 and the Proposals
+table; the second amendment below has their text.
 
 ## Open questions
 
@@ -535,9 +612,18 @@ Questions 6 to 12, the expert board's (2026-11-28), are ruled (rulings 16 to 22)
 
 Proposed in this record and not ruled.
 
-| Proposal                                      | Where                         | Status                       |
-| --------------------------------------------- | ----------------------------- | ---------------------------- |
-| `uncontained`: name                           | section 6; ADR 0024 section 4 | proposed; the board keeps it |
-| `onEvent`, `untrustedHead`: names             | section 5                     | proposed                     |
-| both workerd booleans `true` is a `TypeError` | section 6                     | proposed                     |
-| `maxQueuedBytes`                              | section 8                     | a choice                     |
+| Proposal                                                 | Where                         | Status                       |
+| -------------------------------------------------------- | ----------------------------- | ---------------------------- |
+| `uncontained`: name                                      | section 6; ADR 0024 section 4 | proposed; the board keeps it |
+| `onEvent`, `untrustedHead`: names                        | section 5                     | proposed                     |
+| both workerd booleans `true` is a `TypeError`            | section 6                     | proposed                     |
+| `maxQueuedBytes`                                         | section 8                     | a choice                     |
+| `correlationId`, `Core.executorContext`: names           | section 5; ruling 32          | proposed                     |
+| `retryAfterMs`: name                                     | section 5; ruling 31          | proposed                     |
+| `makeGated`: name and shape                              | section 2; slice 4            | proposed                     |
+| `contractChecks`, `runContract(make, opts)`: names       | section 2; slice 1            | proposed                     |
+| the options `concurrency`, `slow`, `makeGated`           | section 2; slices 1 and 4     | proposed                     |
+| the statuses `pass`, `fail`, `not-applicable`, `skipped` | section 2; slice 1            | proposed                     |
+| the eight event kinds                                    | section 5; slice 2            | proposed                     |
+| `executors`: `live`, `spare`, `lost`, `backingOff`       | section 5; slice 2            | proposed                     |
+| `maxQueuedBytes`: default 268,435,456, floor 16,777,216  | section 8; slice 3            | a choice; in review          |

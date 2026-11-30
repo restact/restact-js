@@ -300,7 +300,7 @@ ended, `spare` those of them that are ready and have no call, `lost` the slots w
 kill, and `backingOff` is `size` less `live` during a failed-start backoff and 0 otherwise. A worker in its first second
 of ending is in none.
 
-A worker that cannot start answers `unavailable` and nothing ran, so the call can be retried. The pool then starts no
+A worker is ready once its spare instance is built. A worker that cannot start answers `unavailable` and nothing ran, so the call can be retried. The pool then starts no
 worker for 1 s, and for 2, 4, 8, 16 and 30 s after each further failed start, and starts none while idle. A call that
 needs a new worker during the backoff answers `unavailable` at once, with `error.retryAfterMs`, the time until the backoff
 ends in milliseconds (the core turns it into a `Retry-After` header); a call that finds a spare worker, or waits behind

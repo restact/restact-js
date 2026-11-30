@@ -137,8 +137,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const compiler = lazyModules(wasmSource, wasmCompiler);
   const runtime = lazyModules(wasmSource, wasmRunner);
 
-  // A call refused for capacity still starts the loads, so a pool that refuses everything while cold warms. The
-  // modules are marked ready here, not in the calls, so a refused call counts as having waited.
+  // A call refused for capacity still starts the loads, so a pool that refuses everything while cold warms. Marking
+  // the modules ready here, not in the calls, means the next call finds them loaded even if this one was refused.
   const builtReady = new WeakSet<object>();
   const load = () => {
     if (modules) return modules;
@@ -227,9 +227,13 @@ export function createPool(opts: PoolOptions = {}): Pool {
     } catch (e) {
       return Promise.resolve(frameFailure(e));
     }
-    // Reserved before any copy, so a call over a ceiling copies nothing. A call that will wait on a cold load also
-    // takes a place in maxQueue; one that finds the modules loaded is judged by the scheduler once it is queued.
-    const waits = modulesReady === undefined || (wasm !== undefined && !builtReady.has(wasm.build));
+    // Reserved before any copy, so a call over a ceiling copies nothing. A call that will wait (on a cold load, or in
+    // the queue because no executor is free) also takes a place in maxQueue; the scheduler re-checks once it is
+    // queued, for a call that raced this one.
+    const waits =
+      modulesReady === undefined ||
+      (wasm !== undefined && !builtReady.has(wasm.build)) ||
+      sched.wouldWait();
     const wasmBytes = wasm?.bytes.byteLength ?? 0; // read once
     const reservation = sched.reserve(
       (n ?? 0) + wasmBytes + (typeof source === "string" ? 2 * source.length : 0),
@@ -239,7 +243,9 @@ export function createPool(opts: PoolOptions = {}): Pool {
       startLoads(wasm?.build);
       return Promise.resolve(failed("unavailable", "the pool is at capacity"));
     }
-    // The only references to the copies are in `held`, which the hand-over empties: nothing else here closes over them.
+    // The only references to the copies are in `held`, which the hand-over empties. The closures below use `wasmJob`,
+    // not `wasm`, so they do not keep the caller's view of the component alive.
+    const wasmJob = wasm && { job: wasm.job, build: wasm.build };
     const held: { input?: Uint8Array; bytes?: Uint8Array } = {};
     try {
       // A copy of the view's own bytes (Buffer.slice() would share the parent buffer). A detached view throws into
@@ -265,10 +271,10 @@ export function createPool(opts: PoolOptions = {}): Pool {
           () => end({ early: failed("timeout", "deadline exceeded") }),
           Math.min(ms, MAX_TIMER_MS),
         );
-        Promise.all([load(), wasm?.build.get()]).then(
+        Promise.all([load(), wasmJob?.build.get()]).then(
           ([mods, wasmMods]) => {
             modulesReady = mods;
-            if (wasm) builtReady.add(wasm.build);
+            if (wasmJob) builtReady.add(wasmJob.build);
             end({ wasmMods });
           },
           (e) => {
@@ -299,8 +305,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
         http,
         heapBytes,
         wasm:
-          wasm && wasmCopy && l.wasmMods
-            ? { ...wasm.job, bytes: wasmCopy, mods: l.wasmMods }
+          wasmJob && wasmCopy && l.wasmMods
+            ? { ...wasmJob.job, bytes: wasmCopy, mods: l.wasmMods }
             : undefined,
       }) as Promise<Outcome<T>>;
     });
@@ -335,7 +341,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         }
         if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
         // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
-        return await submit<Envelope>("validate", "", undefined, undefined, compileMs, {
+        const pending = submit<Envelope>("validate", "", undefined, undefined, compileMs, {
           http: false,
           wasm: {
             build: compiler,
@@ -345,6 +351,9 @@ export function createPool(opts: PoolOptions = {}): Pool {
           signal,
           correlationId,
         });
+        // submit has copied the bytes: this frame must not keep the caller's view alive until the call ends.
+        component = undefined as unknown as Uint8Array;
+        return await pending;
       } catch {
         return failed("host-error", "the host failed during the call");
       }
@@ -377,7 +386,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
           return frameFailure(e);
         }
         if (!runtime.present()) return failed("unavailable", "this host has no wasm runner");
-        return await submit("run", "", input, imports, ms, {
+        const pending = submit("run", "", input, imports, ms, {
           onLog,
           http: http === true,
           wasm: {
@@ -392,6 +401,9 @@ export function createPool(opts: PoolOptions = {}): Pool {
           signal,
           correlationId,
         });
+        // Copied by submit; see compile.
+        artifact = input = undefined as unknown as Uint8Array;
+        return await pending;
       } catch {
         return failed("host-error", "the host failed during the call");
       }
@@ -436,13 +448,16 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const bad = badCorrelation(correlationId);
         if (bad) return bad;
         const heapBytes = o?.heapBytes; // read once; checked in submit, after the size caps, as in process
-        return await submit("run", source, input as Uint8Array, imports, ms, {
+        const pending = submit("run", source, input as Uint8Array, imports, ms, {
           onLog,
           http,
           heapBytes,
           signal,
           correlationId,
         });
+        // Copied by submit; the caller's reference ends with the hand-over, not with the call.
+        input = undefined as unknown as typeof input;
+        return await pending;
       } catch {
         return failed("host-error", "the host failed during the call");
       }

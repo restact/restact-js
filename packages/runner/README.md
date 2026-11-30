@@ -249,13 +249,17 @@ if (!out.ok && out.error.code === "unavailable") {
 is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can be in flight. A call over that
 limit queues under its own deadline; executors are not a ceiling. `maxQueue` (default 64) counts the calls queued
 and the calls waiting on the pool's cold load, so `maxQueue: 0` on a pool that has not loaded refuses every call
-until it has; a refused call still starts the load. A call that is handed to a worker in the turn it arrives never
-counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`) counts the
+until it has; a refused call still starts the load. A call takes its place before its data is copied, when a queue
+exists or no executor is free, and gives it back when it is handed to a worker; a call that finds a free executor on a
+loaded pool never counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`) counts the
 bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
 length. It is reserved before the pool copies anything and released when the call is handed to a worker or ends
-first, so at the default the queue and the cold load together hold at most 256 MiB of caller data (a call is at
-most 12 MiB of input plus a 2 MiB component, so 16 MiB always admits one). A call over either ceiling resolves
-`unavailable` with the message "the pool is at capacity" and no `retryAfterMs`; a composed child over one is
+first, so at the default the queue and the cold load together hold at most 256 MiB of caller data. No call carries both
+an input and a component: an `invoke` is at most 12 MiB of input plus twice its source length (at most 2 × 262,144
+bytes), and a wasm verb call is its input plus its artifact. The pool does not cap an artifact before it reserves
+it, so a 12 MiB input with an artifact over 4 MiB is refused on an empty pool at the 16 MiB minimum, and no retry
+succeeds. A host that serves large artifacts sets `maxQueuedBytes` to at least 12 MiB plus its largest artifact. A
+call over either ceiling resolves `unavailable` with the message "the pool is at capacity" and no `retryAfterMs`; a composed child over one is
 `unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
 start on the first call. `validate` on the pool is limited to 10 s.
 

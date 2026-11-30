@@ -16,7 +16,7 @@ import {
   refuseAnon,
   represent,
 } from "./objects.ts";
-import { bestHead, checkedHeaders, overBytes } from "./path.ts";
+import { bestHead, checkedHeaders, overBytes, storable } from "./path.ts";
 import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
@@ -29,7 +29,7 @@ const readable = (n: unknown): n is string => typeof n === "string" && !/^[$@]/.
 
 // The object half of a route (ADR 0013 section 4): one leading `/` dropped, never percent-decoded.
 function pathOf(raw: unknown, max: number): string | undefined {
-  if (typeof raw !== "string") return undefined;
+  if (typeof raw !== "string" || !storable(raw)) return undefined;
   const s = raw.replace(/^\//, "");
   if (overBytes(s, max)) return undefined;
   return s.split("/").every((g) => g !== "" && g !== "." && g !== ".." && !/^@|[:{}]/.test(g))

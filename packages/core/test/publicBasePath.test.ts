@@ -1,0 +1,318 @@
+// #37: basePath routes, publicBasePath writes every URI reference the core emits (protocol draft, base-url,
+// "Paths in messages"). The prefix comes from configuration only, never from a request header field.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { composeStub, prog } from "./compose.helpers.ts";
+import { rig } from "./dataPlane.helpers.ts";
+import { makeCore, outOk, stubRunner } from "./helpers.ts";
+import { put, putRaw } from "./invoke.helpers.ts";
+
+type McpItem = { resource?: { uri: string } };
+
+type Rig = ReturnType<typeof rig>;
+
+// Each case is [routing base, public base].
+const SPLITS: [string, string][] = [
+  ["", "/restact"],
+  ["/api", "/pub"],
+  ["/api/x", ""],
+];
+
+// Reads the ancestor's code through a descendant path, which makes the core name the ancestor in Content-Location.
+async function inherited(r: Rig, headers: Record<string, string> = {}) {
+  await put(r, "a:v", { src: "ANCESTOR" });
+  const res = await r.call("GET", "/a/b:v/code", { as: "alice", headers });
+  assert.equal(res.status, 200, "the inherited read is routed");
+  assert.equal(await res.text(), "ANCESTOR");
+  return res;
+}
+
+for (const [base, pub] of SPLITS) {
+  describe(`basePath ${JSON.stringify(base)} with publicBasePath ${JSON.stringify(pub)}`, () => {
+    it("writes the verb property's Content-Location with the public base", async () => {
+      const r = rig({ basePath: base, publicBasePath: pub });
+      const res = await inherited(r);
+      assert.equal(res.headers.get("content-location"), `${pub}/v1/a:v/code`);
+    });
+
+    it("routes discovery at the routing base and no further", async () => {
+      const r = rig({ basePath: base, publicBasePath: pub });
+      const at = (p: string) =>
+        r.core.fetch(new Request(`http://localhost${p}`, { headers: { "x-as": "alice" } }), {}, p);
+      assert.equal((await at(`${base}/.well-known/restact`)).status, 200);
+      // The public base is not a route of its own; it is only what references say.
+      if (pub !== "" && pub !== base) {
+        assert.notEqual((await at(`${pub}/.well-known/restact`)).status, 200);
+      }
+    });
+
+    it("a request path with the public base in front of the routing base is not routed", async () => {
+      const r = rig({ basePath: base, publicBasePath: pub });
+      await put(r, "a:v", { src: "ANCESTOR" });
+      if (pub === base || pub === "") return;
+      const p = `${pub}${base}/v1/a/b:v/code`;
+      const res = await r.core.fetch(
+        new Request(`http://localhost${p}`, { headers: { "x-as": "alice" } }),
+        {},
+        p,
+      );
+      assert.notEqual(res.status, 200);
+    });
+  });
+}
+
+describe("publicBasePath defaults to basePath", () => {
+  it("an absent option writes references with the routing base", async () => {
+    const r = rig({ basePath: "/restact" });
+    assert.equal((await inherited(r)).headers.get("content-location"), "/restact/v1/a:v/code");
+  });
+
+  it("an explicit empty string is not the same as absent", async () => {
+    const r = rig({ basePath: "/restact", publicBasePath: "" });
+    assert.equal((await inherited(r)).headers.get("content-location"), "/v1/a:v/code");
+  });
+
+  it("an explicit equal value changes nothing", async () => {
+    const r = rig({ basePath: "/restact", publicBasePath: "/restact" });
+    assert.equal((await inherited(r)).headers.get("content-location"), "/restact/v1/a:v/code");
+  });
+});
+
+describe("publicBasePath is validated at construction with basePath's grammar", () => {
+  const bad: unknown[] = [
+    "restact", // no leading slash
+    "/restact/", // trailing slash
+    "/a//b", // empty segment
+    "/a/./b",
+    "/a/..",
+    "/a/%2e%2e",
+    "/a b",
+    "/a?x=1",
+    "/a#f",
+    "https://evil.example/x",
+    "//evil.example",
+    5,
+    null,
+    {},
+  ];
+  for (const v of bad) {
+    it(`refuses ${JSON.stringify(v)} as createCore refuses an invalid basePath`, () => {
+      assert.throws(
+        () => makeCore({ publicBasePath: v } as never),
+        (e: unknown) => e instanceof TypeError && /publicBasePath/.test(e.message),
+      );
+    });
+  }
+
+  it("accepts the grammar's valid forms", () => {
+    for (const v of ["", "/", "/restact", "/a/b", "/a:b", "/%7Ex"]) {
+      // "/" is not a valid basePath either (a trailing empty segment), so it must be refused alike.
+      if (v === "/") {
+        assert.throws(() => makeCore({ basePath: v } as never), TypeError);
+        assert.throws(() => makeCore({ publicBasePath: v } as never), TypeError);
+      } else {
+        assert.doesNotThrow(() => makeCore({ publicBasePath: v } as never), v);
+      }
+    }
+  });
+});
+
+describe("the prefix is never read from a request header field", () => {
+  const FIELDS: [string, string][] = [
+    ["x-forwarded-prefix", "/evil"],
+    ["x-forwarded-path", "/evil"],
+    ["x-forwarded-uri", "/evil/v1/a/b:v/code"],
+    ["x-original-url", "/evil/v1/a/b:v/code"],
+    ["x-script-name", "/evil"],
+    ["x-forwarded-host", "evil.example"],
+    ["forwarded", 'for=1.2.3.4;host=evil.example;prefix="/evil"'],
+  ];
+  for (const [name, value] of FIELDS) {
+    it(`${name} does not change a reference (split base)`, async () => {
+      const r = rig({ basePath: "", publicBasePath: "/restact" });
+      const res = await inherited(r, { [name]: value });
+      assert.equal(res.headers.get("content-location"), "/restact/v1/a:v/code");
+    });
+
+    it(`${name} does not change a reference (default base)`, async () => {
+      const r = rig({ basePath: "/restact" });
+      const res = await inherited(r, { [name]: value });
+      assert.equal(res.headers.get("content-location"), "/restact/v1/a:v/code");
+    });
+  }
+});
+
+describe("an HTTP verb's own Location is the verb's, whatever the public base", () => {
+  const HTTP = { requestHeaders: [], produces: ["text/plain"], redirects: "same-origin" };
+  it("a 303 keeps Location /x, with no public base added", async () => {
+    let ran = 0;
+    const runner = Object.assign(
+      stubRunner((c) => {
+        ran++;
+        const i = c.opts.imports as {
+          response: { setStatus(n: number): void; setHeader(n: string, v: string): void };
+        };
+        i.response.setStatus(303);
+        i.response.setHeader("Location", "/x");
+        return outOk("");
+      }),
+      { asyncImports: true, preempts: true, httpFrames: true },
+    );
+    const r = rig({ runner, httpVerbs: {}, basePath: "", publicBasePath: "/restact" });
+    await putRaw(r, "a/b:h", { declarations: { kind: "action", httpVerb: HTTP } });
+    const res = await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
+    assert.equal(ran, 1, "the verb ran");
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.get("location"), "/x");
+  });
+});
+
+describe("MCP stays on the routing base", () => {
+  it("tools/call invoke_verb works at <base>/mcp when the public base differs", async () => {
+    const runner = Object.assign(composeStub(), { httpFrames: true });
+    const r = rig({ runner, mcp: true, basePath: "", publicBasePath: "/restact" });
+    await put(r, "a:v", { src: prog(["out", "ok"]) });
+    const call = (p: string) =>
+      r.core.fetch(
+        new Request(`http://localhost${p}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-as": "alice" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "invoke_verb", arguments: { route: "a:v" } },
+          }),
+        }),
+        {},
+        null,
+      );
+    const ok = await call("/mcp");
+    assert.equal(ok.status, 200);
+    const out = (await ok.json()) as { result?: { isError?: boolean }; error?: unknown };
+    assert.equal(out.error, undefined);
+    assert.ok(out.result, "invoke_verb through the internal request reached the verb");
+    assert.notEqual(out.result.isError, true);
+    // The public base is not a route: /restact/mcp is no endpoint here.
+    assert.notEqual((await call("/restact/mcp")).status, 200);
+  });
+});
+
+// Pins what the core emits today, so a new reference added without the public base fails here. A response may carry
+// Content-Location (verb property reads) and, for an HTTP verb, the verb's own Location; an MCP binary result carries
+// a resource uri. Nothing else is a reference.
+// A reference is a body or header string that is a path or an absolute URL; it is wrong when its path is a route
+// (/v1, /.well-known, /mcp) with no public prefix in front. A reference under /restact is the correct form.
+const ROUTE_REF = /^(?:https?:\/\/[^/\s]+)?\/(?:v1|\.well-known|mcp)(?:[/:?#]|$)/;
+const bare = (strings: string[]) => strings.filter((x) => ROUTE_REF.test(x));
+
+async function mcp(r: Rig, name: string, args: Record<string, string>) {
+  const res = await r.core.fetch(
+    new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-as": "alice" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    }),
+    {},
+    null,
+  );
+  assert.equal(res.status, 200);
+  return (await res.json()) as { result?: { content: McpItem[] }; error?: unknown };
+}
+
+describe("the core emits no other URI reference", () => {
+  it("no response header or body string names a route without the public base", async () => {
+    const r = rig({ mcp: true, basePath: "", publicBasePath: "/restact" });
+    // A binary non-image output makes invoke_verb answer an embedded resource, the one MCP reference carrier.
+    await put(r, "a:v", { src: "S", query: "produces=application%2Fx-thing" });
+    r.stub.handler = () => outOk(new Uint8Array([0xff, 0xfe, 0x89, 0x00]));
+    const reads: [string, string][] = [
+      ["GET", "/a/b:v/code"],
+      ["GET", "/a/b:v/meta"],
+      ["GET", "/a/b:v/policy"],
+      ["GET", "/a:v/meta"],
+      ["GET", "/a"],
+      ["GET", "/nope"],
+      ["GET", "/modules"],
+    ];
+    const seen: string[] = [];
+    const walk = (v: unknown) => {
+      if (typeof v === "string") seen.push(v);
+      else if (v && typeof v === "object") Object.values(v).forEach(walk);
+    };
+    for (const [m, p] of reads) {
+      const res = await r.call(m, p, { as: "alice" });
+      for (const f of ["link", "location", "refresh"]) {
+        assert.equal(res.headers.get(f), null, `${m} ${p} sent ${f}`);
+      }
+      const cl = res.headers.get("content-location");
+      if (cl !== null) assert.ok(cl.startsWith("/restact/v1/"), `Content-Location ${cl}`);
+      const text = await res.text();
+      try {
+        walk(JSON.parse(text));
+      } catch {
+        // a code or text body is not a reference carrier
+      }
+    }
+    const disc = await r.core.fetch(
+      new Request("http://localhost/.well-known/restact", { headers: { "x-as": "alice" } }),
+      {},
+      "/.well-known/restact",
+    );
+    assert.equal(disc.status, 200);
+    walk(await disc.json());
+    // The MCP results carry the same references; walk every string of each, resource uris included.
+    for (const [name, args] of [
+      ["list_verbs", {}],
+      ["get_object", { path: "/a" }],
+      ["get_object", { path: "/nope" }],
+      ["invoke_verb", { route: "a:v" }],
+    ] as [string, Record<string, string>][]) {
+      const out = await mcp(r, name, args);
+      assert.ok(out.result, `${name} answered a result`);
+      walk(out.result);
+    }
+    assert.ok(
+      seen.some((x) => x.endsWith("/v1/a:v")),
+      "the MCP resource uri was among the scanned strings",
+    );
+    assert.deepEqual(
+      bare(seen),
+      [],
+      "a body string that is a URI reference must carry the public base",
+    );
+  });
+
+  // The scan above would pass on a core that emits nothing; this pins that its pattern sees a bare reference.
+  it("the scan pattern flags a bare path and a bare absolute URL and accepts a public one", () => {
+    assert.deepEqual(
+      bare(["/v1/a:v", "http://h/v1/a:v", "/restact/v1/a:v", "http://h/restact/v1/a:v"]),
+      ["/v1/a:v", "http://h/v1/a:v"],
+    );
+  });
+});
+
+describe("MCP resource uri is an emitted reference and carries the public base", () => {
+  it("invoke_verb with a binary non-image output names the public base", async () => {
+    const r = rig({ mcp: true, basePath: "", publicBasePath: "/restact" });
+    await put(r, "a:v", { query: "produces=application%2Fx-thing" });
+    let ran = 0;
+    r.stub.handler = () => {
+      ran++;
+      return outOk(new Uint8Array([0xff, 0xfe, 0x89, 0x00]));
+    };
+    const out = await mcp(r, "invoke_verb", { route: "a:v" });
+    assert.equal(ran, 1, "the verb ran");
+    const item = out.result?.content[0];
+    assert.ok(item?.resource, "a binary non-image output is an embedded resource");
+    assert.equal(item.resource.uri, "http://localhost/restact/v1/a:v");
+  });
+
+  // get_object cannot reach a binary body today: an object read is always JSON text (objects.ts does not advertise
+  // binary-values), so there is no resource.uri to pin there.
+});

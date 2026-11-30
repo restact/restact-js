@@ -286,8 +286,8 @@ under `trustedVerbs` (ADR 0019). No dependency is added.
 ## Open questions
 
 These are spec questions of the gap plan (section 6) and one new one. Each is filed in stackumi/restact (SQ4 as #232,
-SQ5 as #233, the `value` type as #234); none is worked around here, and each recommendation can change with the answer. restactd
-aligns in stackumi/restactd#1850.
+SQ5 as #233, the `value` type as #234); none is worked around here, and each recommendation can change with the
+answer. restactd aligns in stackumi/restactd#1850.
 
 1. SQ4. C l.149 and l.161 refuse a client `version` write but give no status or code. Proposed: `400`
    `invalid-input`, the code of the neighbouring `null`-member rule. restactd ADR-0087 R1 refuses it without naming a

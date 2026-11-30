@@ -15,12 +15,22 @@ const bin = req.resolve(
   `@cloudflare/workerd-${process.platform}-${process.arch === "x64" ? "64" : process.arch}/bin/workerd`,
 );
 
+export type WorkerdOptions = {
+  /** Passes --experimental, which the workerLoader binding needs. */
+  experimental?: boolean;
+  /** Capnp text for the worker's `bindings = [...]` list, for example `(name = "LOADER", workerLoader = (id = "x"))`. */
+  bindings?: string;
+  /** One bound for startup and the checks; default 120 s. */
+  timeoutMs?: number;
+};
+
 // `modules` are paths under `root`; the first is the worker entry (workerd treats every export of it as a handler).
 // Returns the exit code: 0 when `use(port)` resolves true.
 export async function withWorkerd(
   root: string,
   modules: [string, "esModule" | "wasm" | "data" | "json"][],
   use: (port: number, signal: AbortSignal) => Promise<boolean>,
+  options: WorkerdOptions = {},
 ): Promise<number> {
   const tmp = mkdtempSync(join(tmpdir(), "restact-workerd-"));
   try {
@@ -39,17 +49,27 @@ const config :Workerd.Config = (
   services = [(name = "main", worker = (
     compatibilityDate = "2026-10-01",
     modules = [${modules.map(([n, t]) => `(name = "${n}", ${t} = embed "${n}")`).join(", ")}],
+    bindings = [${options.bindings ?? ""}],
   ))],
   sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "main")],
 );
 `,
     );
 
-    const signal = AbortSignal.timeout(120_000); // one bound for startup and the checks
-    const child = spawn(bin, ["serve", "--control-fd=3", join(tmp, "config.capnp")], {
-      stdio: ["ignore", "inherit", "inherit", "pipe"],
-      signal,
-    });
+    const signal = AbortSignal.timeout(options.timeoutMs ?? 120_000); // one bound for startup and the checks
+    const child = spawn(
+      bin,
+      [
+        "serve",
+        ...(options.experimental ? ["--experimental"] : []),
+        "--control-fd=3",
+        join(tmp, "config.capnp"),
+      ],
+      {
+        stdio: ["ignore", "inherit", "inherit", "pipe"],
+        signal,
+      },
+    );
     const failed = new Promise<never>((_, rej) => {
       child.once("error", rej);
       child.once("exit", (c, s) => rej(new Error(`workerd exited early (code ${c}, signal ${s})`)));

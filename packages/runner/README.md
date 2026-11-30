@@ -232,10 +232,40 @@ In process the functions must be synchronous; one that returns a promise gives `
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
 of its own limit and `remainingMs`.
 
+### The pool and its queue
+
+```ts
+import { createPool } from "@restact/runner/node";
+
+// At most 8 calls waiting and 32 MiB of their data held; a ninth call, or one that would pass 32 MiB, is refused.
+const pool = createPool({ maxQueue: 8, maxQueuedBytes: 32 * 1024 * 1024 });
+const out = await pool.invoke(source, input, { deadlineMs: 5000 });
+if (!out.ok && out.error.code === "unavailable") {
+  // "the pool is at capacity": nothing ran, and there is no retryAfterMs
+}
+```
+
 `createPool` options: `size` (default 2) caps how many workers run a verb at once. A worker waiting on an import
 is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can be in flight. A call over that
-limit queues, and with `maxQueue` (default 64) already waiting it resolves `unavailable`. `onLog` and `wasm` are
-the other options, with `onEvent` below. Workers start on the first call. `validate` on the pool is limited to 10 s.
+limit queues under its own deadline; executors are not a ceiling. `maxQueue` (default 64) counts the calls queued
+and the calls waiting on the pool's cold load, so `maxQueue: 0` on a pool that has not loaded refuses every call
+until it has; a refused call still starts the load. A call the pool can see will wait, because a
+queue exists or no executor is free or can be started, takes its place before its data is copied, calls sent in the
+same turn included, and gives it back when it is handed to a worker; a call that finds a free executor on a loaded
+pool never counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`)
+counts the bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
+length. The bytes are reserved before the pool copies anything. The queue is checked once more when the
+call is submitted, so a call whose executor was taken between its reservation and its submit (a blocked parent's
+import returned, a worker was killed, a backoff began) is refused after its copy, within `maxQueuedBytes`, and never
+starts. The bytes are released when the call is handed to a worker or ends
+first, so at the default the queue and the cold load together hold at most 256 MiB of caller data. No call carries both
+an input and a component: an `invoke` is at most 12 MiB of input plus twice its source length (at most 2 × 262,144
+bytes), and a wasm verb call is its input plus its artifact. The pool does not cap an artifact before it reserves
+it, so a 12 MiB input with an artifact over 4 MiB is refused on an empty pool at the 16 MiB minimum, and no retry
+succeeds. A host that serves large artifacts sets `maxQueuedBytes` to at least 12 MiB plus its largest artifact. A
+call over either ceiling resolves `unavailable` with the message "the pool is at capacity" and no `retryAfterMs`; a composed child over one is
+`unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
+start on the first call. `validate` on the pool is limited to 10 s.
 
 ### Pool events and counts
 
@@ -300,7 +330,7 @@ ended, `spare` those of them that are ready and have no call, `lost` the slots w
 kill, and `backingOff` is `size` less `live` during a failed-start backoff and 0 otherwise. A worker in its first second
 of ending is in none.
 
-A worker that cannot start answers `unavailable` and nothing ran, so the call can be retried. The pool then starts no
+A worker is ready once its spare instance is built. A worker that cannot start answers `unavailable` and nothing ran, so the call can be retried. The pool then starts no
 worker for 1 s, and for 2, 4, 8, 16 and 30 s after each further failed start, and starts none while idle. A call that
 needs a new worker during the backoff answers `unavailable` at once, with `error.retryAfterMs`, the time until the backoff
 ends in milliseconds (the core turns it into a `Retry-After` header); a call that finds a spare worker, or waits behind

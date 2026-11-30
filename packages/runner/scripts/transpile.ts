@@ -8,11 +8,19 @@ import { readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { writeJsChild } from "./child-bundle.ts";
+import { generatorDigest, jcoPartFresh } from "./fresh.ts";
 import { checkPair } from "./pair.ts";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { values } = parseArgs({
-  options: { vendor: { type: "string" }, out: { type: "string" }, jco: { type: "string" } },
+  options: {
+    vendor: { type: "string" },
+    out: { type: "string" },
+    jco: { type: "string" },
+    // Rewrites only the child bundle and its integrity entries, on a gen/ whose jco part is whole.
+    child: { type: "boolean" },
+  },
 });
 const vendor = resolve(values.vendor ?? join(pkg, "vendor"));
 const out = resolve(values.out ?? join(pkg, "gen"));
@@ -46,6 +54,22 @@ const pair = checkPair(vendor);
 if (pair.error) {
   console.error(pair.error);
   process.exit(1);
+}
+
+if (values.child) {
+  if (!jcoPartFresh(pkg, out)) {
+    console.error(
+      "--child needs a gen/ built from the pinned bytes by this jco; run transpile.ts without it",
+    );
+    process.exit(1);
+  }
+  try {
+    await writeJsChild(pkg, out);
+  } catch (e) {
+    console.error(`child bundle not written: ${e instanceof Error ? e.message : "failed"}`);
+    process.exit(1);
+  }
+  process.exit(0);
 }
 
 // Cleared only after the pin check, so refused bytes leave the out dir alone; stale modules
@@ -130,9 +154,11 @@ const jcoVersion = (
 ).version;
 writeFileSync(
   join(out, "integrity.js"),
-  `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(cores(".", "js_runner"), null, 2)};\nexport const wasmCompiler = ${JSON.stringify(cores("wasm_compiler", "wasm_compiler"), null, 2)};\nexport const wasmRunner = ${JSON.stringify(cores("wasm_runner", "wasm_runner"), null, 2)};\nexport const wasmCompilerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_compiler", "wasm_compiler.js"))))};\nexport const wasmRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner", "wasm_runner.js"))))};\nexport const jspiRunner = ${JSON.stringify(cores("js_runner_jspi", "js_runner_jspi"), null, 2)};\nexport const jspiRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner_jspi", "js_runner_jspi.js"))))};\nexport const pin = ${JSON.stringify(pair.pin)};\n`,
+  `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(cores(".", "js_runner"), null, 2)};\nexport const wasmCompiler = ${JSON.stringify(cores("wasm_compiler", "wasm_compiler"), null, 2)};\nexport const wasmRunner = ${JSON.stringify(cores("wasm_runner", "wasm_runner"), null, 2)};\nexport const wasmCompilerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_compiler", "wasm_compiler.js"))))};\nexport const wasmRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner", "wasm_runner.js"))))};\nexport const jspiRunner = ${JSON.stringify(cores("js_runner_jspi", "js_runner_jspi"), null, 2)};\nexport const jspiRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner_jspi", "js_runner_jspi.js"))))};\nexport const pin = ${JSON.stringify(pair.pin)};\nexport const generator = ${JSON.stringify(generatorDigest(pkg))};\n`,
 );
 writeFileSync(
   join(out, "integrity.d.ts"),
-  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const jspiRunner: Record<string, string>;\nexport const jspiRunnerGlue: string;\nexport const pin: string;\n",
+  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const jspiRunner: Record<string, string>;\nexport const jspiRunnerGlue: string;\nexport const pin: string;\nexport const generator: string;\nexport const jsChild: string;\nexport const childBuild: string;\n",
 );
+// The child bundle reads the integrity map just written, so it follows the jco part and its digests join the file.
+await writeJsChild(pkg, out);

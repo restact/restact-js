@@ -1,20 +1,12 @@
 // The Dynamic Workers JS child (ADR 0026 sections 1, 2, 5, 6 and 7): runs one verb on a fresh instance of the JSPI build
 // of the pinned runner, forwards its imports and logs to the executor, and polls the front for the deadline.
-// Runtime-neutral: no node: import and no top-level cloudflare: import. Shipping the child as source strings is a
-// later slice (#334).
+// Runtime-neutral: no node: import and no top-level cloudflare: import. The child ships as source strings through
+// gen/workerd/js-child.js.
 import { jspiRunner } from "../../gen/integrity.js";
+import { checkMaxTicks, failed, isU8, runOnAsync, type Slot, TICK_CAP_ENV } from "../call.ts";
 import { FRAME_HEAP_CAP, FRAME_VALIDATE, heapCapToSend } from "../frame.ts";
-import { pluginFunctions } from "../load.ts";
-import {
-  type AsyncImports,
-  checkMaxTicks,
-  failed,
-  isU8,
-  type Outcome,
-  runOnAsync,
-  type Slot,
-  TICK_CAP_ENV,
-} from "../runner.ts";
+import { pluginFunctions } from "../plugin.ts";
+import type { AsyncImports, Outcome } from "../runner.ts";
 import { createWasiStubs } from "../stubs.ts";
 
 export type ChildFwd = {
@@ -35,6 +27,8 @@ export type ChildDeps = {
 
 // First poll after this many ticks; later ones after the k the front answers (ADR 0026 section 5).
 const K0 = 256;
+// How long the end of a call waits for its log lines to be received before it returns anyway.
+const LOG_FLUSH_MS = 250;
 const bare = (key: string) => key.slice(key.lastIndexOf("/") + 1);
 // The names the glue may ask for, from the integrity map: a module the child was handed that is not listed is never used.
 const KNOWN = new Set(Object.keys(jspiRunner).map(bare));
@@ -170,13 +164,41 @@ export function createChild({ instantiate, modules }: ChildDeps) {
       } catch {
         return failed("host-error", "the runner could not be instantiated");
       }
-      return await runOnAsync(
+      const logged: Promise<void>[] = [];
+      const outcome = await runOnAsync(
         { inst: { invoke: (f: Uint8Array) => root.invoke(f), end }, slot },
         bytes,
         forward,
         Number.POSITIVE_INFINITY,
-        (e) => fwd.log(e),
+        (e) => {
+          // Not returned: on workerd it is an RPC promise, and the sink's own result is never read. Kept here so the
+          // lines can be waited for below; both handlers, as an RPC promise's then() throws without them.
+          const r: unknown = fwd.log(e);
+          if (r && typeof (r as PromiseLike<unknown>).then === "function")
+            logged.push(
+              new Promise<void>((res) => {
+                (r as PromiseLike<unknown>).then(
+                  () => res(),
+                  () => res(),
+                );
+              }),
+            );
+        },
       );
+      // A log call that is only sent is not yet received: without this the front can see the result first. The wait is
+      // bounded by a timer that only limits how long the child waits for log acks; it decides no outcome, and guest code
+      // cannot reach it. A log that never settles must not hold the call.
+      if (logged.length > 0) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          Promise.all(logged),
+          new Promise<void>((res) => {
+            timer = setTimeout(res, LOG_FLUSH_MS);
+          }),
+        ]);
+        clearTimeout(timer);
+      }
+      return outcome;
     } catch {
       return failed("host-error", "the host failed during the call");
     }

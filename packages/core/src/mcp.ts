@@ -68,8 +68,9 @@ function schemaOk(schema: ReturnType<typeof obj>, args: Record<string, Json>): b
 }
 
 // Percent-encode only what a URL path cannot carry; `:` and `/` stay, so the URL reads as the route does.
+// An emitted reference, so it carries the public base a client uses, not the routing base.
 const pathUri = (ctx: McpCtx, path: string) =>
-  `${ctx.origin}${ctx.verbs.base}/v1/${path
+  `${ctx.origin}${ctx.verbs.publicBase}/v1/${path
     .replace(/^\//, "")
     .replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@/]/gu, encodeURIComponent)}`;
 

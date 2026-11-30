@@ -39,6 +39,10 @@ console.log(
 );
 ```
 
+`basePath` is the prefix the core routes on. Behind a proxy that removes the prefix, set `basePath: ""` and
+`publicBasePath: "/restact"`: the core routes the stripped path and writes the public prefix into the URI references
+it emits. See the [core README](packages/core/README.md#base-path).
+
 A verb binds to an object that exists, so create the object, then deploy and call the verb (`$TOKEN` is the token the
 example signs, and `$BASE` is `http://localhost:8787/restact`):
 
@@ -109,7 +113,6 @@ What is not there yet:
   the full tier: a writable store with `children` and, in process, a `sync` VerbStore. Without it a verb has the read
   tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and
   [ADR 0025](docs/decisions/0025-effective-grants.md).
-- Serving behind a proxy that strips the base path (#37).
 
 Design records are in [docs/decisions](docs/decisions/README.md).
 

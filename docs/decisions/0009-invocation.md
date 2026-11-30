@@ -115,8 +115,8 @@ trusted.
   gains no dependency. The root frame's sink is bound to the invoked route and depth 0, and `VerbLog` becomes
   ADR 0007's `(entry, { route, depth })`. The route comes from the caller's path, so every byte of its UTF-8 form
   outside 0x21-0x7E, and `%`, is percent-encoded before it reaches a sink: a decoded newline or escape cannot forge
-  a log line (restactd pins the same attack). A lone surrogate from `core.invoke` becomes U+FFFD, so this never
-  throws.
+  a log line (restactd pins the same attack). A route with U+0000 or a lone surrogate is refused with `400`
+  `invalid-input` before anything is logged (ADR 0005).
 
 ### 4. Limits
 
@@ -424,7 +424,7 @@ Settlement:
   `core.fetch` resolves.
 - stub: an anonymous caller refused a read of `code`, `meta` or `policy` gets `401` with the challenge
   (l.1298-1299).
-- stub: a newline, escape or lone surrogate in the invoked route reaches the log sink percent-encoded.
+- stub: a newline or escape in the invoked route reaches the log sink percent-encoded; a route with a lone surrogate is `400` `invalid-input` and logs nothing.
 
 Features:
 

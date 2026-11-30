@@ -91,7 +91,7 @@ Every dialect answers `candidates` with one statement.
   parameter that the server describes as `json` a second time, so a plain `?::json` arrives as a JSON string. The
   store's tests run against postgres.js 4.1 and also against an emulation of its typing.
 - A segment a key cannot hold (U+0000 or a lone surrogate, which `key()` refuses) is replaced by `{id}` before binding.
-  It matches only a `{id}` pattern and never reaches the database, so `/a%00b:v` still resolves `{id}:v`.
+  It matches only a `{id}` pattern and never reaches the database. The core refuses such a path before resolution (ADR 0005), so this is a second line.
 - The name is checked with `key()` as before.
 - The join order is pinned, because the planner chose badly without it. On SQLite the final join is a `CROSS JOIN`;
   left alone, the planner scanned every row of the table (49 ms at 2,000 rows in the design spike). On Postgres the

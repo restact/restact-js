@@ -14,7 +14,7 @@ import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
-import { concreteRoute, grammarRefusal, parseObjectPath } from "./path.ts";
+import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
@@ -28,15 +28,15 @@ const HOST =
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
 // The base-path grammar of the draft's base-url section: empty, or segments each preceded by "/".
-function checkBasePath(base: unknown): string {
-  if (typeof base !== "string") throw new TypeError("createCore: basePath must be a string");
+function checkBasePath(base: unknown, name = "basePath"): string {
+  if (typeof base !== "string") throw new TypeError(`createCore: ${name} must be a string`);
   if (base === "") return base;
   if (!base.startsWith("/"))
-    throw new TypeError(`createCore: invalid basePath ${JSON.stringify(base)}`);
+    throw new TypeError(`createCore: invalid ${name} ${JSON.stringify(base)}`);
   for (const seg of base.split("/").slice(1)) {
     const dots = seg.replace(/%2e/gi, ".");
     if (!SEGMENT.test(seg) || dots === "." || dots === "..") {
-      throw new TypeError(`createCore: invalid basePath ${JSON.stringify(base)}`);
+      throw new TypeError(`createCore: invalid ${name} ${JSON.stringify(base)}`);
     }
   }
   return base;
@@ -112,7 +112,7 @@ function validPrincipal(p: unknown): Principal | undefined {
   const r = take(roles);
   const g = take(groups);
   const sc = take(scopes);
-  if (sub !== null && (typeof sub !== "string" || sub === "")) return undefined;
+  if (sub !== null && (typeof sub !== "string" || sub === "" || !storable(sub))) return undefined;
   if (!r || !g || !sc) return undefined;
   if (!(claims instanceof Map)) return undefined;
   const copy = new Map<string, string>();
@@ -197,6 +197,9 @@ function checkStrictPair<H>(
 
 export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const base = checkBasePath(opts.basePath);
+  // Written into URI references only; routing keeps `base`. Never taken from a request header field.
+  const publicBase =
+    opts.publicBasePath === undefined ? base : checkBasePath(opts.publicBasePath, "publicBasePath");
   const ceiling = checkGrants(opts.grants);
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
   const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
@@ -376,6 +379,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features,
     grants,
     base,
+    publicBase,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.
     ...(opts.runner.wasmVerbs && opts.artifacts

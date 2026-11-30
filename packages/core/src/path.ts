@@ -27,6 +27,12 @@ export const MAX_NAME_BYTES = 256;
 export const overBytes = (s: string, max: number) =>
   s.length > max || (s.length * 3 > max && new TextEncoder().encode(s).length > max);
 
+// Text a store can hold as a key: no U+0000 (Postgres text refuses it) and no lone surrogate (drivers replace it,
+// so two keys could share a row). Every path, route and principal subject passes it before any store call.
+// isWellFormed is ES2024; the target lib is ES2023, so the method is typed here.
+export const storable = (s: string) =>
+  !s.includes("\0") && (s as string & { isWellFormed(): boolean }).isWellFormed();
+
 const pathDetail = (max: number) => `path is longer than ${max} bytes`;
 const nameDetail = `verb name is longer than ${MAX_NAME_BYTES} bytes`;
 
@@ -45,6 +51,7 @@ export function parseObjectPath(rest: string, max: number): ObjectRoute {
 // The grammar over a path that is already in its final form: a facet tool names its path undecoded (ADR 0017
 // section 5), so it enters here with no decoding step. `path` starts with `/`.
 export function splitObjectPath(path: string, max: number): ObjectRoute {
+  if (!storable(path)) return { kind: "invalid" };
   const segs = path.split("/").slice(1);
   let at = -1;
   let second = false;
@@ -98,6 +105,7 @@ export function parseRoute(
   raw: string,
   max: number,
 ): { pattern: string; name: string } | { tooLong: string } | undefined {
+  if (!storable(raw)) return undefined;
   const route = raw.replace(/^\//, "");
   const i = route.lastIndexOf(":");
   if (i < 0) return undefined;

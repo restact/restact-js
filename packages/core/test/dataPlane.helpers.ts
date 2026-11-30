@@ -140,6 +140,8 @@ export function rig(
     // The routing base and the base that references carry (#37); both default to the rig's BASE.
     basePath?: string;
     publicBasePath?: unknown;
+    // ADR 0028: the caller-identity option; unknown because CoreOptions does not name it yet.
+    identity?: unknown;
     // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
     noAnchors?: boolean;
   } = {},
@@ -190,6 +192,7 @@ export function rig(
     ...((over.objectBinding === undefined
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),
+    ...((over.identity === undefined ? {} : { identity: over.identity }) as Partial<CoreOptions>),
   });
   const anchorFirst = anchoring(objects, m.objects);
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {

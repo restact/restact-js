@@ -11,6 +11,9 @@ Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the fu
 Amended 2026-11-29 for #15 (accepted by Nathan): section 2 and Runtimes, the object imports in process on any store where the
 engine has JSPI. See the amendment before Tests.
 
+Amended 2026-11-30 by ADR 0028: section 1 supplies `setSubject` and `setSubjectAt` under the `full` grant while the `identity`
+option is configured.
+
 ## Context
 
 A verb reaches object data only through the `rest-act:plugin/object` interface (O l.471-601). The runner bridges every
@@ -34,6 +37,8 @@ is trusted.
 ### 1. Functions, tokens and the grant
 
 - The core supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
+- `setSubject` and `setSubjectAt` are supplied under the `full` grant while the `identity` option is configured (ADR 0028
+  section 8); without it they stay unsupplied and answer as the next bullet says. Both have result types.
 - `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the invocation `501`
   `unsupported-feature`. ADR 0014 supplies `shape` and `shapeAt`.
 - ADR 0014 advertises the object tokens. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they

@@ -11,6 +11,8 @@ Amended by ADR 0022 (2026-11-25): section 3's tree deadline is never later than 
 Amended 2026-11-29 for #15 (accepted by Nathan): sections 6 and 7 where the in-process driver has JSPI; composition stays
 unadvertised in process. See the amendment before Tests.
 
+Amended 2026-11-30 by ADR 0028: section 7 lists `rest-act:plugin/identity` while the `identity` option is configured.
+
 ## Context
 
 ADR 0003 gives the drivers, the tree deadline and the pool's worker bound. ADR 0005 gives the stores and their `sync`
@@ -194,14 +196,15 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
   when it answers, from the stored record and its own features, and it replaces any stored `interfaces`; the stored
   limits stay beside it. It lists, sorted, the unversioned interface ids of `registries/capability-interfaces.md`:
   - `rest-act:plugin/host`, always;
+  - `rest-act:plugin/identity` while the `identity` option is configured (ADR 0028 section 2);
   - `rest-act:plugin/compose` while `composition` is advertised and the grant is not withheld;
   - `rest-act:plugin/request` and `rest-act:plugin/response` for an HTTP verb while `verb-http-handler` is advertised
     (ADR 0011 section 10).
 
   Where `composition` is not advertised no compose call can run a child, so the core grants compose to no verb and
-  lists it for none; the same record served by a pool core lists it. The core supplies nothing else: `identity`,
-  `object`, `event` and `llm` are the runner's stand-ins, which refuse every call, and `types` has no functions, so
-  none is listed, as restactd lists no `types` for a script verb (`verb_descriptor_json_inner` in
+  lists it for none; the same record served by a pool core lists it. The core supplies nothing else: `event` and `llm`,
+  and `identity` without the `identity` option, are the runner's stand-ins, which refuse every call, and `types` has no
+  functions, so none is listed, as restactd lists no `types` for a script verb (`verb_descriptor_json_inner` in
   `host/src/discovery.rs` at 2bfea3d7). No `world` is emitted, and `defaultCapabilities` gains no `interfaces`; every
   member of a `capabilities` object is optional (§discovery).
 

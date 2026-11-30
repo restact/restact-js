@@ -765,7 +765,8 @@ and H19 are rules of restactd's
 [wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
 
 1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request` and
-   `response` is `403` `disallowed-import`, so `identity`, `event`, `llm` and `webhook` are refused. So is an import of
+   `response` is `403` `disallowed-import`, so `event`, `llm` and `webhook` are refused, and `identity` is refused without the
+   [`identity`](#caller-identity) option. So is an import of
    `compose` under a `grants` ceiling that denies it, and of `object` where the host grants none.
 2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, with no
    store read. On a core with it, the import is `400` naming the `http` parameter for a `POST` without `http=true` (no
@@ -775,10 +776,11 @@ and H19 are rules of restactd's
    `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
    `403` `disallowed-import` unless restact-js implements it (H15): `log` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
-   `shape` and `shape-at` on `object`, `method` and `header` on `request`, and `set-status`, `set-header` and
+   `shape` and `shape-at` on `object`, `method` and `header` on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on
+   `identity` while `identity` is configured, and `set-status`, `set-header` and
    `set-content-type` on `response`. A `request` or `response` entry counts only when its interface is imported. `types`
-   has none. `set-subject` and `set-subject-at` on `object` while `object-set-subject` is advertised. `get-bytes`, `set-bytes`
-   and `query` on `object` are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
+   has none. `set-subject` and `set-subject-at` on `object` are implemented while `object-set-subject` is advertised.
+   `get-bytes`, `set-bytes`, `query`, and `invoker` and `actor` on `identity`, are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
    host does not grant or its record withholds.
 
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is

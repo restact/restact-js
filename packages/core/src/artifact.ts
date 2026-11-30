@@ -28,20 +28,23 @@ const built = (b: Build): b is Built => typeof b === "object" && "art" in b;
 // The answers of this module that already say whether the verb ran, so the root does not label them again.
 export const ranOrNot = new WeakSet<Response>();
 
-// The same answer the driver's own invoke refusal gets (ADR 0023 section 5): the operator text with no header, or
-// "nothing ran" with the driver's seconds.
-function refused(r: Refusal["refusal"]): Response {
+// The root's answer is the one the driver's own invoke refusal gets (ADR 0023 section 5): the operator text with no
+// header, or "nothing ran" with the driver's seconds. A child frame's refusal goes to a parent that has run, so it
+// is the plain cause and the root labels it.
+function refused(r: Refusal["refusal"], root: boolean): Response {
+  const cause = r.operator ? OPERATOR : UNAVAILABLE;
+  if (!root) return problem(503, "unavailable", {}, { detail: cause });
   const a = clientAnswer(
-    { status: 503, code: "unavailable", detail: r.operator ? OPERATOR : UNAVAILABLE },
+    { status: 503, code: "unavailable", detail: cause },
     { retryAfterMs: r.retryAfterMs },
   );
   const res = problem(503, "unavailable", a?.headers ?? {}, { detail: a?.detail ?? UNAVAILABLE });
   ranOrNot.add(res);
   return res;
 }
-const answer = (ctx: Pick<WasmCtx, "dl">, b: Build): Response =>
+const answer = (ctx: Pick<WasmCtx, "dl">, b: Build, root: boolean): Response =>
   typeof b === "object" && "refusal" in b && !ctx.dl.expired()
-    ? refused(b.refusal)
+    ? refused(b.refusal, root)
     : unavailable(ctx.dl);
 // `out` never rejects, so a caller that stopped waiting leaves nothing unhandled; `at` is when it started.
 export type Flight = { out: Promise<Build>; at: number };
@@ -74,6 +77,7 @@ export async function artifactOf(
   ctx: WasmCtx,
   rec: VerbRecord,
   until?: number,
+  root = true, // false in a composed child's frame
 ): Promise<{ art: Uint8Array; sha: string } | Response> {
   const { driver, artifacts, builds } = ctx.wasm;
   const listed = trustedHash(rec, driver.pin);
@@ -138,7 +142,7 @@ export async function artifactOf(
       : unavailable(ctx.dl);
   }
   if (out === "unavailable" || (typeof out === "object" && "refusal" in out))
-    return answer(ctx, out);
+    return answer(ctx, out, root);
   if (out === "internal") return problem(500, "internal");
   // Every caller holds the build to its own record, whoever started it.
   if (listed !== undefined && out.sha !== listed) return problem(500, "internal");

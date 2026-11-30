@@ -1207,7 +1207,7 @@ The core gives each runner call a `correlationId` (a UUID from `crypto.randomUUI
 `invoke`, `validate`, `compile` and the component driver's `invoke`. The runner's `onEvent` events carry it, and
 `core.executorContext(id)` maps it back to `{ route, depth, owner, caller }`: the verb's route (`a/b:v`), its depth in
 the composition tree (0 for the root), the verb's owner and the caller's subject, or `undefined` for an id the core does
-not know. Live calls and the last 256 settled ones are known. It never returns a credential or a request body. A
+not know. During a deploy's own validate or compile the owner is `null`, because the stored record is read after validation; once it is read, the id maps to the stored owner (the deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential or a request body. A
 component's rebuild is shared by every caller waiting on it, so its id names the verb and has `caller: null`.
 
 ```ts

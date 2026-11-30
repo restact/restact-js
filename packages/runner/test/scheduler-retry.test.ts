@@ -1,4 +1,4 @@
-// R-b (Nathan, 2026-11-29, #262): a call the pool refuses during a failed-start backoff is a minted unavailable that
+// ADR 0023 section 5 (#262): a call the pool refuses during a failed-start backoff is a minted unavailable that
 // carries retryAfterMs, the backoff's remaining time. The core turns it into a Retry-After header.
 import assert from "node:assert/strict";
 import { test } from "node:test";

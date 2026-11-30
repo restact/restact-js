@@ -1,4 +1,4 @@
-// Shared by the client-text, Retry-After and executorContext tests (ADR 0023 section 5, rulings R-a to R-d).
+// Shared by the client-text, Retry-After and executorContext tests (ADR 0023 section 5).
 import assert from "node:assert/strict";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { BASE } from "./helpers.ts";
@@ -115,7 +115,7 @@ export const SURFACES: readonly [string, Surface][] = [
   ["core.invoke", viaCore],
 ];
 
-// A member that offers a retry time would be a second signal beside the detail (ruling R-c).
+// A member that offers a retry time would be a second signal: the detail is the only signal.
 export const retryMembers = (a: Answer) => a.members.filter((m) => /retry/i.test(m));
 
 // An outcome the stub runner answers, with a field the typed stub does not name.

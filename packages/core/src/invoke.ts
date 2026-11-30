@@ -489,6 +489,7 @@ async function runFrame(
         { ...ctx, wasm },
         rec,
         until,
+        o.at === undefined,
       );
       if (built instanceof Response) {
         if (ranOrNot.has(built)) st.done = true;

@@ -1,6 +1,6 @@
-// ADR 0023 section 5 and ruling R-b: Retry-After on a "nothing ran" unavailable, the remaining whole seconds a driver
+// ADR 0023 section 5: Retry-After on a "nothing ran" unavailable, the remaining whole seconds a driver
 // gives in `retryAfterMs`, rounded up, 1 to 30, and 1 where it gives none. HTTP only: /mcp and core.invoke carry the
-// detail alone (R-c, in clientTexts.test.ts).
+// detail alone (see clientTexts.test.ts).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {

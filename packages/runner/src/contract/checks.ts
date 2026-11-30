@@ -1,4 +1,4 @@
-// The fourteen checks of ADR 0023 section 2. Each one drives a fresh driver through its public members only: no
+// The checks of ADR 0023 sections 2 and 12. Each one drives a fresh driver through its public members only: no
 // pool internals and no test seam, so what passes here is what a host gets. Every await on the driver races a
 // backstop, so a driver that never settles fails the check and cannot hang the host. The suite imports
 // nothing from node:, so it loads on any runtime that runs the driver.
@@ -53,9 +53,9 @@ const SLOW_B =
 const SYNTAX_ERROR = "function invoke(i){ return +; }";
 
 type Seen<T> =
-  | { kind: "value"; value: T; ms: number }
-  | { kind: "rejected"; error: string; ms: number }
-  | { kind: "hung"; after: number; ms: number };
+  | { kind: "value"; value: T; ms: number; end: number }
+  | { kind: "rejected"; error: string; ms: number; end: number }
+  | { kind: "hung"; after: number; ms: number; end: number };
 
 // Total: String() throws for an object with no prototype, and a thrown value is the driver's, not ours.
 const message = (e: unknown): string => {
@@ -81,7 +81,8 @@ function observe<T>(
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolve({ ...s, ms: performance.now() - t0 } as Seen<T>);
+      const end = performance.now();
+      resolve({ ...s, ms: end - t0, end } as Seen<T>);
     };
     timer = setTimeout(() => finish({ kind: "hung", after: backstopMs }), backstopMs);
     try {
@@ -425,15 +426,25 @@ const RS = "§limits wall clock; ADR 0022 ruling 10";
 const SIGNAL_MS = 1_000; // the window an abort has to end the call
 const SUBJECT_MS = 3_000; // the subject's own deadline: past abort + window, so an ignored abort shows
 const ABORT_AFTER_MS = 100; // queue and cold: the call has started waiting before the abort
-const REACH_MS = 5_000; // run: how long the parked import has to be reached
+// run: the parked import must be reached early enough that an ignored abort outlasts the window, else the call's own
+// deadline ends it inside the window and passes for an honoured abort.
+const REACH_MS = SUBJECT_MS - SIGNAL_MS - 500;
 const SUBJECT_BACKSTOP_MS = SUBJECT_MS + BACKSTOP_SLACK_MS;
 
 type SignalCall = "invoke" | "validate" | "compile" | "wasm-invoke";
 type SignalStage = "entry" | "queue" | "cold" | "run";
 type Subject = (signal: AbortSignal, imports?: ContractCall["imports"]) => Promise<unknown>;
 
-/** Passes a minted timeout that arrived within the window after the abort; sinceAbortMs is negative before it. */
-function abortVerdict(s: Seen<unknown>, sinceAbortMs: number): Verdict {
+/**
+ * Passes a minted timeout that arrived within the window after the abort. `abortedAt` is the clock reading taken
+ * where the abort fired, so a call that settled before it (a driver that answered a queued or cold call at once)
+ * fails, and an honest driver is measured from the real abort.
+ */
+function abortVerdict(s: Seen<unknown>, abortedAt: number | undefined): Verdict {
+  if (abortedAt === undefined || s.end < abortedAt) {
+    return fail({ settled: "the call settled before the abort", call: view(s) }, s.ms);
+  }
+  const sinceAbortMs = s.end - abortedAt;
   if (s.kind === "value" && isTimeout(s.value) && sinceAbortMs <= SIGNAL_MS) {
     return pass(`timeout ${Math.round(sinceAbortMs)} ms after the abort`, s.ms);
   }
@@ -494,7 +505,8 @@ async function signalEntry(c: Ctx, call: SignalCall, probe?: Probe): Promise<Ver
     () => subjectOf(c.driver, call, probe)(AbortSignal.abort(), imports),
     SUBJECT_BACKSTOP_MS,
   );
-  const v = abortVerdict(s, s.ms);
+  // The signal was aborted before the call, so the abort is the call's own start.
+  const v = abortVerdict(s, s.end - s.ms);
   // A verb that ran before noticing the abort reached the import.
   if (v.ok && composeCalls !== 0) return fail({ composeCalls, call: view(s) }, s.ms);
   return v;
@@ -504,13 +516,17 @@ async function signalQueue(c: Ctx, call: SignalCall, probe?: Probe): Promise<Ver
   const fill = await fillExecutors(c);
   try {
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), ABORT_AFTER_MS);
+    let abortedAt: number | undefined;
+    const timer = setTimeout(() => {
+      abortedAt = performance.now();
+      ctl.abort();
+    }, ABORT_AFTER_MS);
     const s = await observe(
       () => subjectOf(c.driver, call, probe)(ctl.signal),
       SUBJECT_BACKSTOP_MS,
     );
     clearTimeout(timer);
-    return abortVerdict(s, s.ms - ABORT_AFTER_MS);
+    return abortVerdict(s, abortedAt);
   } finally {
     await fill.release();
   }
@@ -535,10 +551,14 @@ async function signalCold(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verd
     const driver = made.value;
     gated = driver;
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), ABORT_AFTER_MS);
+    let abortedAt: number | undefined;
+    const timer = setTimeout(() => {
+      abortedAt = performance.now();
+      ctl.abort();
+    }, ABORT_AFTER_MS);
     const s = await observe(() => subjectOf(driver, call, probe)(ctl.signal), SUBJECT_BACKSTOP_MS);
     clearTimeout(timer);
-    const v = abortVerdict(s, s.ms - ABORT_AFTER_MS);
+    const v = abortVerdict(s, abortedAt);
     open();
     if (!v.ok) return v;
     // The abort must not leave the driver unusable: the load it held finishes and the next call answers.
@@ -581,16 +601,27 @@ async function signalRun(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdi
   if (first !== "in") {
     ctl.abort();
     const s = await running;
-    return fail({ importReached: false, call: view(s) }, s.ms);
+    return fail(
+      {
+        importReached: false,
+        note: `the import was not reached within ${REACH_MS} ms`,
+        call: view(s),
+      },
+      s.ms,
+    );
   }
   const abortedAt = performance.now();
   ctl.abort();
   const s = await running;
-  return abortVerdict(s, performance.now() - abortedAt);
+  return abortVerdict(s, abortedAt);
 }
 
 /** compile never rejects: a call with no options, and one with a detached component, each resolve host-error. */
 async function compileNeverRejects(c: Ctx): Promise<Verdict> {
+  // Promise 1 allows a compile its limit, so one well-formed compile comes first. The two calls held to 1 s do no
+  // compile work.
+  const warmed = await warmWasm(c);
+  if (isVerdict(warmed)) return warmed;
   const w = c.driver.wasmVerbs as NonNullable<ContractDriver["wasmVerbs"]>;
   // A copy of the probe, so the shared embedded bytes are never detached.
   const detached = probeBytes();

@@ -95,18 +95,25 @@ export type VerbsCtx = ObjectsCtx & {
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
-// What a deploy's validate or compile call stands for in `Core.executorContext`: the deployer as owner until the stored
-// record is read, which is after validation (ADR 0015 section 3). A redeploy keeps the stored owner, so `own` then
-// relabels the calls the frame made. `calls` are those calls' ids.
+// What a deploy's validate or compile call stands for in `Core.executorContext`: owner null until the stored record is
+// read, which is after validation (ADR 0015 section 3), so a redeploying grantee is never named the owner. `own` then
+// relabels the calls the frame made with the owner the write keeps. `calls` are those calls' ids.
 type DeployFrame = Omit<ExecutorContext, "depth"> & { calls: string[] };
 const deployFrame = (r: { pattern: string; name: string }, p: Principal): DeployFrame => ({
   route: routeKey(r),
-  owner: p.sub,
+  owner: null,
   caller: p.sub,
   calls: [],
 });
-function own(ctx: VerbsCtx, frame: DeployFrame, cur: { owner: string | null } | undefined) {
-  if (cur) for (const id of frame.calls) ctx.executors.relabel(id, { owner: cur.owner });
+// Run on every attempt: a retry that finds the record gone relabels to the deployer, who becomes its owner.
+function own(
+  ctx: VerbsCtx,
+  frame: DeployFrame,
+  cur: { owner: string | null } | undefined,
+  p: Principal,
+) {
+  const owner = cur ? cur.owner : p.sub;
+  for (const id of frame.calls) ctx.executors.relabel(id, { owner });
 }
 type Decision =
   | Response
@@ -887,7 +894,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     if (refused) return refused;
   }
   return register(ctx, route.pattern, route.name, async (cur) => {
-    own(ctx, frame, cur);
+    own(ctx, frame, cur, p);
     const bound = await bindingDecision(ctx, p, route.pattern);
     if (!bound.ok) return bound.response;
     let policy: ObjectPolicy | undefined;
@@ -1004,7 +1011,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
       if (refused) return refused;
     }
     return register(ctx, r.pattern, r.name, async (cur) => {
-      own(ctx, frame, cur);
+      own(ctx, frame, cur, p);
       const bound = await bindingDecision(ctx, p, r.pattern);
       if (!bound.ok) return bound.response;
       if (cur) {

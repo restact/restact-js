@@ -228,7 +228,7 @@ Revisit when:
 - A host can give the adapter only a parsed body, as a Medusa route may (#6).
 - Deno refuses an HTTP/1.1 request without `Host`, or tells a handler the HTTP version (#56).
 
-## Amendment, 2026-11-30 (#37)
+## Amendment, 2026-11-29 (#37)
 
 A second option, `publicBasePath`, covers a proxy that removes the prefix before the request reaches the core
 (Nathan, D13).
@@ -236,7 +236,7 @@ A second option, `publicBasePath`, covers a proxy that removes the prefix before
 - `basePath` keeps routing: it strips the request path, places discovery and `/mcp`, and is the base of the
   requests the MCP facet builds for itself.
 - `publicBasePath` is written into every URI reference the core emits. Today that is the `Content-Location` of a
-  verb property read through an ancestor's definition. A future reference must use it too.
+  verb property read through an ancestor's definition and the `uri` of an MCP binary resource. A future reference must use it too.
 - `createCore` checks it with the `basePath` grammar and throws a `TypeError` naming `publicBasePath`. It defaults
   to `basePath`, and an explicit `""` is a value, not a default.
 - Like `basePath`, it comes from configuration only, never from a request header field, so a caller cannot choose

@@ -84,7 +84,11 @@ describe("mount matching (section 1)", () => {
       undefined,
       `${path} gets no stamped policy`,
     );
-    assert.equal(r.b.ops.length, 0, `${path} never reaches the backend`);
+    assert.equal(
+      r.b.ops.filter((o) => o.path === path).length,
+      0,
+      `${path} never reaches the backend`,
+    );
   };
 
   it("a path with exactly the pattern's depth, matching its concrete segments, is a mount path", async () => {

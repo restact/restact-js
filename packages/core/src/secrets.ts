@@ -1,0 +1,98 @@
+import { parseRoute } from "./path.ts";
+import type { ObjectPolicy, SecretsBackend } from "./types.ts";
+
+// The policy every object at a mount path is born with (ADR 0030 section 5).
+export const OWNER_ONLY: ObjectPolicy = { read: ["owner"], write: ["owner"], delete: ["owner"] };
+
+// A policy is no broader than owner-only when no action admits a matcher other than `owner`. The policy was parsed
+// as a written one, so a list is a string or an array of strings.
+export function ownerOnlyOrNarrower(policy: ObjectPolicy): boolean {
+  for (const action of ["read", "write", "delete"]) {
+    const v = policy[action];
+    // An absent action takes its default: public for read, the owner for write and delete.
+    if (v === undefined) {
+      if (action === "read") return false;
+      continue;
+    }
+    const toks = typeof v === "string" ? [v] : Array.isArray(v) ? v : [];
+    if (toks.some((t) => t !== "owner")) return false;
+  }
+  return true;
+}
+
+// 128 random bits as base64url without padding: 22 characters, opaque and unordered.
+export function mintVersion(): string {
+  const raw = crypto.getRandomValues(new Uint8Array(16));
+  return btoa(String.fromCharCode(...raw))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+export type Secrets = {
+  backend: SecretsBackend;
+  // `path` has a leading slash, as an object path does.
+  isMount(path: string): boolean;
+};
+
+const isFn = (v: unknown) => typeof v === "function";
+
+// Validated whole, so the feature is never half on.
+export function checkSecrets(raw: unknown, maxPathBytes: number): Secrets {
+  const bad = (why: string): never => {
+    throw new TypeError(`createCore: secrets ${why}`);
+  };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return bad("must be an object");
+  const { mounts, backend } = raw as { mounts?: unknown; backend?: unknown };
+  if (!Array.isArray(mounts) || mounts.length === 0) return bad("needs a non-empty mounts array");
+  const patterns: string[][] = [];
+  const seen = new Set<string>();
+  for (const m of mounts as unknown[]) {
+    if (
+      typeof m !== "string" ||
+      m === "" ||
+      m.startsWith("/") ||
+      m.endsWith("/") ||
+      !("pattern" in (parseRoute(`${m}:x`, maxPathBytes) ?? {}))
+    ) {
+      return bad("has a mount pattern the object grammar refuses");
+    }
+    if (seen.has(m)) return bad("has two equal mount patterns");
+    seen.add(m);
+    patterns.push(m.split("/"));
+  }
+  const b = backend as Partial<SecretsBackend> | null | undefined;
+  if (!b || !isFn(b.put) || !isFn(b.resolve) || !isFn(b.delete)) {
+    return bad("needs a backend with put, resolve and delete");
+  }
+  return {
+    backend: b as SecretsBackend,
+    isMount(path) {
+      const segs = path.replace(/^\//, "").split("/");
+      return patterns.some(
+        (p) => p.length === segs.length && p.every((s, i) => s === "{id}" || s === segs[i]),
+      );
+    },
+  };
+}
+
+// For development: values live in this process's heap and are lost on restart. A value is cloned on the way in and
+// out so no caller holds the stored object.
+export function memorySecrets(): SecretsBackend {
+  const held = new Map<string, unknown>();
+  // JSON-encoded, so no path or version can collide with another pair's key.
+  const key = (r: { path: string; version: string }) => JSON.stringify([r.path, r.version]);
+  return {
+    async put(ref, value) {
+      held.set(key(ref), structuredClone(value));
+    },
+    async resolve(ref) {
+      const k = key(ref);
+      return (held.has(k) ? structuredClone(held.get(k)) : undefined) as string | undefined;
+    },
+    async delete(ref) {
+      held.delete(key(ref));
+    },
+  };
+}

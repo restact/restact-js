@@ -78,9 +78,9 @@ secrets?: { mounts: string[]; backend: SecretsBackend };
 // Illustrative only; the implementation owns the real signatures.
 type SecretRef = { path: string; version: string };
 interface SecretsBackend {
-  put(ref: SecretRef, value: Json, opts?: { signal?: AbortSignal }): Promise<void>;
+  put(ref: SecretRef, value: string, opts?: { signal?: AbortSignal }): Promise<void>;
   // Core-internal consumers only (#76). No route and no import reaches it.
-  resolve(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<Json | undefined>;
+  resolve(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<string | undefined>;
   // Idempotent: an absent ref counts as deleted.
   delete(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<void>;
 }
@@ -89,9 +89,9 @@ interface SecretsBackend {
 - A value is keyed by the reference's concrete object path and a version together. Each mediated write stores a new
   key, so two writers never overwrite each other's value, and a version planted in metadata can name at most another
   version of the same path, never another reference's value.
-- `value` crosses the seam as the parsed JSON value of the member. The core does not refuse a non-string value at the
-  mount; the draft names no such refusal (question 3). A consumer that needs text, such as a webhook key, refuses a
-  non-string value with its own code under ADR 0032.
+- `value` crosses the seam as a string. The mount refuses any other JSON type with `400` `invalid-input`, as
+  restactd does (Nathan, 2026-11-29, question 3). A consumer that needs text, such as a webhook key, needs no
+  non-string check of its own at the mount.
 - `resolve` has no caller in this record. Its first consumer is #76, which reads the reference's metadata through the
   policy engine first and then resolves `{ path, version }`.
 - Every call receives the request's `AbortSignal` (#240) and runs under the request deadline (ADR 0022).
@@ -114,7 +114,7 @@ version carries no order.
 The mount rules add steps to `readPut` and `put`; every existing step keeps its place.
 
 1. Body refusals that depend on nothing stored, beside the existing ones in `readPut` and before any store read:
-   - a `value` member that is `null`: `400` `invalid-input`;
+   - a `value` member that is `null` or not a string: `400` `invalid-input`;
    - a `value` member together with any `null` member, `$policy` included: `400` `invalid-input`;
    - any `version` member, `null` included: `400` `invalid-input`, pending question 1;
    - `"$policy": null` without `value`: `422` `invalid-input`, where `put-null-removes` would otherwise remove it;
@@ -297,9 +297,9 @@ answer. restactd aligns in stackumi/restactd#1850.
    `value` or a verb's create. Proposed: the server imposes it when the write carries none, refuses a broader one
    with `400` `invalid-input`, and applies the rule to every create at a mount path. Filed as stackumi/restact#233.
 3. New. C l.149 does not say which JSON types `value` may hold, while `secret-not-utf8` (C l.286) implies a stored
-   value can be other than text. Proposed: `value` is a JSON string only, and a mount refuses any other type with `400`
-   `invalid-input`, as restactd does. Filed as stackumi/restact#234. Until answered the core forwards any JSON value
-   (section 2).
+   value can be other than text. Decided by Nathan on 2026-11-29: `value` is a JSON string only, and a mount refuses
+   any other type with `400` `invalid-input`, as restactd does (section 2). Filed as stackumi/restact#234 for the
+   draft to say so.
 4. Version identifiers. restactd writes `version` as a decimal counter from "1"; this record mints random identifiers
    (section 3). Raised in stackumi/restact#232.
 

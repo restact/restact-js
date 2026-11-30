@@ -121,7 +121,7 @@ describe("what a verb reads at a mount path (stub runner)", () => {
     const r = await legacy();
     r.use(async (o) => [await o.get?.("version"), await o.getAt?.(REF, "version")]);
     await put(r, "vault/db:v");
-    assert.deepEqual((await run(r, "vault/db:v")).out, ["v-now", "v-now"]);
+    assert.deepEqual((await run(r, "vault/db:v")).out, [text("v-now"), text("v-now")]);
   });
 
   it("shape and shapeAt never list value", async () => {

@@ -40,6 +40,7 @@ export type PoolOpts = {
   size?: number;
   maxWorkers?: number;
   maxQueue?: number;
+  maxQueuedBytes?: number; // ADR 0023 section 8
   onLog?: (e: LogEntry) => void;
   wasm?: RunnerSource;
   onEvent?: (e: PoolEvent) => void;

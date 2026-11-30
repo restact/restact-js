@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
+import { detailOf, MAY_HAVE_WRITTEN, UNAVAILABLE } from "./clientTexts.helpers.ts";
 import { type CRig, calls, composeRig, prog, type Step } from "./compose.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
 import { put, putFn, verbProblem, who } from "./invoke.helpers.ts";
@@ -148,7 +149,9 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
       const r = pr(pool);
       await put(r, "c:v", { src: verb("return 'ok'") });
       await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
-      await verbProblem(await post(r, "p:v"), 503, "unavailable");
+      const body = await verbProblem(await post(r, "p:v"), 503, "unavailable");
+      // The child's refusal passed up by a parent that ran: the cause plus the may-have-written clause.
+      assert.equal(body.detail, detailOf(UNAVAILABLE, MAY_HAVE_WRITTEN));
     } finally {
       await pool.close();
     }

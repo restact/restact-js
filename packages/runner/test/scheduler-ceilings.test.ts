@@ -156,3 +156,42 @@ test("scheduler ceilings: a job handed over in the turn it is admitted never cou
   capacity(b, "a job that needs the queue under maxQueue 0");
   await finish(t, clock);
 });
+
+// Reservations a job holds when the scheduler refuses it at the door are released: the bytes (ceiling 1000) are
+// observable as room for a new reserve().
+test("scheduler ceilings: a reservation held by a job refused because the scheduler is closed is released", async () => {
+  const { clock, t } = await setup();
+  await finish(t, clock);
+  const held = t.reserve(1000);
+  assert.ok(held, "the ceiling was not free to take 1000 bytes: the test proved nothing");
+  const o = t.submit({ bytes: 1000, reservation: held });
+  await flush();
+  assert.equal(refusal(o).message, "the pool is closed");
+  assert.ok(t.reserve(1000), "the refused job's reservation was never released");
+});
+
+test("scheduler ceilings: a reservation held by a job whose request was already aborted is released", async () => {
+  const { clock, t } = await setup();
+  const held = t.reserve(1000);
+  assert.ok(held, "the ceiling was not free to take 1000 bytes: the test proved nothing");
+  assert.equal(t.reserve(1), undefined, "the reservation did not count: the test proved nothing");
+  const ctl = new AbortController();
+  ctl.abort(new DOMException("deadline", "TimeoutError"));
+  const o = t.submit({ bytes: 1000, reservation: held, signal: ctl.signal });
+  await flush();
+  assert.equal(o.done, true, "an aborted job was not answered at once");
+  assert.equal(code(o.value), "timeout");
+  assert.ok(t.reserve(1000), "the aborted job's reservation was never released");
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: close() refuses a queued job and releases its bytes", async () => {
+  const { clock, t } = await setup();
+  const q = t.submit({ bytes: 1000 });
+  await flush();
+  assert.equal(q.done, false, "the job was not queued: the test proved nothing");
+  assert.equal(t.reserve(1), undefined, "the queued job's bytes did not count");
+  await finish(t, clock);
+  assert.equal(refusal(q).message, "the pool is closed");
+  assert.ok(t.reserve(1000), "a closed scheduler kept the queued job's bytes");
+});

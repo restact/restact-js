@@ -144,6 +144,35 @@ test("pool ceilings: over the byte ceiling each of invoke, validate, compile and
     4,
     "a refused call was posted to a worker; only the four admitted calls may be",
   );
+  // Both ceilings are reserved before any copy: a warm call over maxQueue is refused before its input is copied.
+  const w = o.warmQueue;
+  assert.equal(
+    w.settled,
+    true,
+    "warm maxQueue: still waiting; the call was admitted over maxQueue",
+  );
+  assert.equal(w.code, "unavailable");
+  assert.equal(w.message, "the pool is at capacity");
+  assert.equal(w.retry, false);
+  assert.ok(
+    w.copied < 256 * 1024,
+    `warm maxQueue: ${w.copied} bytes of the caller's input were copied before the refusal`,
+  );
+});
+
+// A failed copy (a detached view) gives back what the call reserved: the place in maxQueue is observable.
+test("pool ceilings: a call whose input cannot be copied releases its reservation", async () => {
+  await cold({ maxQueue: 1 }, async (g) => {
+    const detached = new Uint8Array(8);
+    structuredClone(detached.buffer, { transfer: [detached.buffer] });
+    const o = await within(g.pool.invoke(srcOf(100), detached, { deadlineMs: D }), 2000);
+    assert.notEqual(o, PENDING, "the detached view's call never ended");
+    const r = o as Outcome<Uint8Array>;
+    assert.equal(r.ok, false);
+    assert.equal(fail(r).code, "host-error");
+    // The cold pool admits one waiting call under maxQueue 1: the failed call's place must be free again.
+    await admitted(run(g.pool, { source: srcOf(100), input: view(10) }), "after the failed copy");
+  });
 });
 
 // 3. What is counted. The two fillers cost CEIL - leave; the call under test costs leave (admitted) or leave + 1.

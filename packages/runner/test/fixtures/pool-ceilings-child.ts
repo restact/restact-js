@@ -96,19 +96,44 @@ if (scenario === "refuse") {
   await Promise.all([...warmBuilds, ...filled, ...rest]); // every call ends: nothing here waits on a deadline
   out.jobsPosted = stats.jobsPosted; // the four calls above that were admitted
   await pool.close();
+  // A warm pool with maxQueue 1: one call is parked on the worker and one is queued, so the next is over maxQueue.
+  // Its 8 MiB input must not be copied before the refusal. Fixed count: one pool, three calls.
+  const warm = await warmPool({ maxQueue: 1 });
+  const hold = parked();
+  const running = warm.invoke(PARK, view(0), { deadlineMs: 30_000, imports: hold.imports });
+  await reach(hold.running);
+  const queued = warm.invoke(srcOf(100), view(1000), { deadlineMs: 30_000 });
+  await sleep(200); // the queued call has taken its place
+  const before = arrayBuffers();
+  const over = warm.invoke(srcOf(100), view(8 * MiB), {
+    deadlineMs: 30_000,
+  }) as Promise<{ ok: boolean; error?: Record<string, unknown> }>;
+  const copied = arrayBuffers() - before; // read before any await, as above
+  const w = (await within(over, 1500)) as { error?: Record<string, unknown> } | symbol;
+  out.warmQueue =
+    w === PENDING ? { settled: false, copied } : { settled: true, copied, ...refusal(w as never) };
+  hold.release();
+  await Promise.all([running, queued, over]);
+  await warm.close();
   console.log(JSON.stringify(out));
 } else if (scenario === "dropped") {
   const pool = await warmPool();
-  const input = new Uint8Array(8 * MiB).fill(7); // held by this process throughout: the baseline counts it
   const gc = (globalThis as { gc?: () => void }).gc;
   if (!gc) throw new Error("run with --expose-gc");
   for (let i = 0; i < 3; i++) {
     gc();
     await sleep(20);
   }
+  // The baseline is taken before the input exists, and this process keeps no reference to it after the call starts:
+  // whatever is still reachable is the pool's.
   const base = arrayBuffers();
   const hold = parked();
-  const call = pool.invoke(PARK, input, { deadlineMs: 30_000, imports: hold.imports });
+  const start = () =>
+    pool.invoke(PARK, new Uint8Array(8 * MiB).fill(7), {
+      deadlineMs: 30_000,
+      imports: hold.imports,
+    });
+  const call = start();
   await reach(hold.running); // the call is on its worker: the job has been handed over
   // At most 20 attempts, 50 ms apart: the pool's own copy of the input is garbage once the job is handed over.
   let attempts = 0;

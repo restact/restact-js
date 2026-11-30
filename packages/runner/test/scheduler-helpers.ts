@@ -40,7 +40,9 @@ export type JobSpec = {
   imports?: Record<string, Record<string, unknown>>;
   signal?: AbortSignal;
   bytes?: number; // what the job counts against maxQueuedBytes while it waits (ADR 0023 section 8)
+  reservation?: Reservation; // taken with reserve() before submit, as the pool does before it copies
 };
+export type Reservation = { release(): void; enter(): void };
 export type Sched = {
   submit(job: JobSpec): Promise<Outcome<Uint8Array>>;
   readonly executors: Counts;
@@ -261,12 +263,18 @@ export async function makeSched(o: MakeOpts) {
       deadlineMs: j.deadlineMs ?? 60_000,
       signal: j.signal,
       bytes: j.bytes, // ASSUMED: a job's byte cost, counted by the scheduler while the job is queued
+      reservation: j.reservation,
     } as never);
     return watch(p);
   };
   return {
     s,
     submit,
+    reserve: (n: number, waits = false) =>
+      (s as unknown as { reserve(n: number, w: boolean): Reservation | undefined }).reserve(
+        n,
+        waits,
+      ),
     events,
     counts: () => ({ ...s.executors }) as Counts,
     close: () => s.close(),

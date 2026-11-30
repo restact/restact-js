@@ -7,6 +7,8 @@ import { rig } from "./dataPlane.helpers.ts";
 import { makeCore, outOk, stubRunner } from "./helpers.ts";
 import { put, putRaw } from "./invoke.helpers.ts";
 
+type McpItem = { resource?: { uri: string } };
+
 type Rig = ReturnType<typeof rig>;
 
 // Each case is [routing base, public base].
@@ -198,10 +200,36 @@ describe("MCP stays on the routing base", () => {
 
 // Pins what the core emits today, so a new reference added without the public base fails here. A response may carry
 // Content-Location (verb property reads) and, for an HTTP verb, the verb's own Location; nothing else is a reference.
+// A reference is a body or header string that is a path or an absolute URL; it is wrong when its path is a route
+// (/v1, /.well-known, /mcp) with no public prefix in front. A reference under /restact is the correct form.
+const ROUTE_REF = /^(?:https?:\/\/[^/\s]+)?\/(?:v1|\.well-known|mcp)(?:[/:?#]|$)/;
+const bare = (strings: string[]) => strings.filter((x) => ROUTE_REF.test(x));
+
+async function mcp(r: Rig, name: string, args: Record<string, string>) {
+  const res = await r.core.fetch(
+    new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-as": "alice" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    }),
+    {},
+    null,
+  );
+  assert.equal(res.status, 200);
+  return (await res.json()) as { result?: { content: McpItem[] }; error?: unknown };
+}
+
 describe("the core emits no other URI reference", () => {
   it("no response header or body string names a route without the public base", async () => {
-    const r = rig({ basePath: "", publicBasePath: "/restact" });
-    await put(r, "a:v", { src: "S" });
+    const r = rig({ mcp: true, basePath: "", publicBasePath: "/restact" });
+    // A binary non-image output makes invoke_verb answer an embedded resource, the one MCP reference carrier.
+    await put(r, "a:v", { src: "S", query: "produces=application%2Fx-thing" });
+    r.stub.handler = () => outOk(new Uint8Array([0xff, 0xfe, 0x89, 0x00]));
     const reads: [string, string][] = [
       ["GET", "/a/b:v/code"],
       ["GET", "/a/b:v/meta"],
@@ -237,7 +265,53 @@ describe("the core emits no other URI reference", () => {
     );
     assert.equal(disc.status, 200);
     walk(await disc.json());
-    const refs = seen.filter((s) => /^\/(v1|restact|\.well-known)(\/|$)/.test(s));
-    assert.deepEqual(refs, [], "a body string that is a URI reference must carry the public base");
+    // The MCP results carry the same references; walk every string of each, resource uris included.
+    for (const [name, args] of [
+      ["list_verbs", {}],
+      ["get_object", { path: "/a" }],
+      ["get_object", { path: "/nope" }],
+      ["invoke_verb", { route: "a:v" }],
+    ] as [string, Record<string, string>][]) {
+      const out = await mcp(r, name, args);
+      assert.ok(out.result, `${name} answered a result`);
+      walk(out.result);
+    }
+    assert.ok(
+      seen.some((x) => x.endsWith("/v1/a:v")),
+      "the MCP resource uri was among the scanned strings",
+    );
+    assert.deepEqual(
+      bare(seen),
+      [],
+      "a body string that is a URI reference must carry the public base",
+    );
   });
+
+  // The scan above would pass on a core that emits nothing; this pins that its pattern sees a bare reference.
+  it("the scan pattern flags a bare path and a bare absolute URL and accepts a public one", () => {
+    assert.deepEqual(
+      bare(["/v1/a:v", "http://h/v1/a:v", "/restact/v1/a:v", "http://h/restact/v1/a:v"]),
+      ["/v1/a:v", "http://h/v1/a:v"],
+    );
+  });
+});
+
+describe("MCP resource uri is an emitted reference and carries the public base", () => {
+  it("invoke_verb with a binary non-image output names the public base", async () => {
+    const r = rig({ mcp: true, basePath: "", publicBasePath: "/restact" });
+    await put(r, "a:v", { query: "produces=application%2Fx-thing" });
+    let ran = 0;
+    r.stub.handler = () => {
+      ran++;
+      return outOk(new Uint8Array([0xff, 0xfe, 0x89, 0x00]));
+    };
+    const out = await mcp(r, "invoke_verb", { route: "a:v" });
+    assert.equal(ran, 1, "the verb ran");
+    const item = out.result?.content[0];
+    assert.ok(item?.resource, "a binary non-image output is an embedded resource");
+    assert.equal(item.resource.uri, "http://localhost/restact/v1/a:v");
+  });
+
+  // get_object cannot reach a binary body today: an object read is always JSON text (objects.ts does not advertise
+  // binary-values), so there is no resource.uri to pin there.
 });

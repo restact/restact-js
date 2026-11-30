@@ -249,11 +249,15 @@ if (!out.ok && out.error.code === "unavailable") {
 is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can be in flight. A call over that
 limit queues under its own deadline; executors are not a ceiling. `maxQueue` (default 64) counts the calls queued
 and the calls waiting on the pool's cold load, so `maxQueue: 0` on a pool that has not loaded refuses every call
-until it has; a refused call still starts the load. A call takes its place before its data is copied, when a queue
-exists or no executor is free or can be started, and gives it back when it is handed to a worker; a call that finds a free executor on a
-loaded pool never counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`) counts the
-bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
-length. The bytes are reserved before the pool copies anything, and so is the queue place: both ceilings are reserved before any copy, including for calls sent in the same turn. The bytes are released when the call is handed to a worker or ends
+until it has; a refused call still starts the load. A call the pool can see will wait, because a
+queue exists or no executor is free or can be started, takes its place before its data is copied, calls sent in the
+same turn included, and gives it back when it is handed to a worker; a call that finds a free executor on a loaded
+pool never counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`)
+counts the bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
+length. The bytes are reserved before the pool copies anything. The queue is checked once more when the
+call is submitted, so a call whose executor was taken between its reservation and its submit (a blocked parent's
+import returned, a worker was killed, a backoff began) is refused after its copy, within `maxQueuedBytes`, and never
+starts. The bytes are released when the call is handed to a worker or ends
 first, so at the default the queue and the cold load together hold at most 256 MiB of caller data. No call carries both
 an input and a component: an `invoke` is at most 12 MiB of input plus twice its source length (at most 2 × 262,144
 bytes), and a wasm verb call is its input plus its artifact. The pool does not cap an artifact before it reserves

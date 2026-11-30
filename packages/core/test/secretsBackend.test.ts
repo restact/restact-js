@@ -56,22 +56,6 @@ describe("memorySecrets", () => {
     await b.delete(A);
   });
 
-  it("holds a clone: mutating the value put afterwards does not change what resolves", async () => {
-    const b = make();
-    const v = { k: ["a"] };
-    await b.put(A, v);
-    v.k.push("mutated");
-    assert.deepEqual(await b.resolve(A), { k: ["a"] });
-  });
-
-  it("returns a clone: mutating a resolved value does not change what is stored", async () => {
-    const b = make();
-    await b.put(A, { k: ["a"] });
-    const got = (await b.resolve(A)) as { k: string[] };
-    got.k.push("mutated");
-    assert.deepEqual(await b.resolve(A), { k: ["a"] });
-  });
-
   it("accepts the request's AbortSignal on every call", async () => {
     const b = make();
     const signal = new AbortController().signal;

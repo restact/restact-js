@@ -77,19 +77,18 @@ export function checkSecrets(raw: unknown, maxPathBytes: number): Secrets {
   };
 }
 
-// For development: values live in this process's heap and are lost on restart. A value is cloned on the way in and
-// out so no caller holds the stored object.
+// For development: values live in this process's heap and are lost on restart. Values are strings, so nothing is cloned.
 export function memorySecrets(): SecretsBackend {
-  const held = new Map<string, unknown>();
+  const held = new Map<string, string>();
   // JSON-encoded, so no path or version can collide with another pair's key.
   const key = (r: { path: string; version: string }) => JSON.stringify([r.path, r.version]);
   return {
     async put(ref, value) {
-      held.set(key(ref), structuredClone(value));
+      held.set(key(ref), value);
     },
     async resolve(ref) {
       const k = key(ref);
-      return (held.has(k) ? structuredClone(held.get(k)) : undefined) as string | undefined;
+      return held.get(k);
     },
     async delete(ref) {
       held.delete(key(ref));

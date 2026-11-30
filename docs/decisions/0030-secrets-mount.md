@@ -91,16 +91,16 @@ interface SecretsBackend {
   version of the same path, never another reference's value.
 - `value` crosses the seam as a string. The mount refuses any other JSON type with `400` `invalid-input`, as
   restactd does (Nathan, 2026-11-29, question 3). A consumer that needs text, such as a webhook key, needs no
-  non-string check of its own at the mount.
+  type check of its own.
 - `resolve` has no caller in this record. Its first consumer is #76, which reads the reference's metadata through the
   policy engine first and then resolves `{ path, version }`.
 - Every call receives the request's `AbortSignal` (#240) and runs under the request deadline (ADR 0022).
 - `memorySecrets()` lives in a new `packages/core/src/secrets.ts` and is exported from the core index. It keeps a map
-  in the core's own heap, clones a value on `put` and on `resolve` so no caller holds the stored object, and is
+  of strings in the core's own heap and is
   documented as development only and not persistent.
 - A backend contract suite in `packages/core/src/contract` (beside the store contracts) states the seam: `put` then
   `resolve` returns an equal value, two versions of one path are independent, `delete` of an absent ref succeeds,
-  `resolve` of an absent ref is `undefined`, and a value put is not changed by mutating the argument afterwards. A
+  `resolve` of an absent ref is `undefined`. A
   host runs it against its own backend.
 
 ### 3. Versions
@@ -132,7 +132,9 @@ The mount rules add steps to `readPut` and `put`; every existing step keeps its 
    (written before the mount was configured, or by a store this core did not write) is dropped by every write at a
    mount path.
 6. A lost compare-and-set deletes the minted ref best effort and retries through `retrying`; each attempt mints a new
-   version. A store failure is `503` and also deletes the minted ref best effort.
+   version. A store write that throws, or outlives the deadline, is `503` (`504` past the deadline) and keeps the
+   minted ref and the previous one: the outcome is unknown, so the row may name either. This can leave one
+   unreferenced version in the backend, which the host's sweep removes. Amended 2026-11-30 (Nathan).
 7. After the metadata write lands, the previous version's ref, if any, is deleted best effort. Its failure does not
    change the answer: the rotation has committed.
 8. The response body and the entity tag are built from the metadata only. Both branches of today's echo (the
@@ -308,7 +310,7 @@ answer. restactd aligns in stackumi/restactd#1850.
 Each slice starts with test-engineer writing failing tests, then ts-engineer, then code-reviewer. The work depends on
 #162's change to `objectImport.ts` landing first and blocks #76's PR-9.
 
-1. Backend seam. test-engineer: the backend contract suite of section 2, run on `memorySecrets`; the clone checks.
+1. Backend seam. test-engineer: the backend contract suite of section 2, run on `memorySecrets`.
    ts-engineer: the types, `secrets.ts`, the contract module, the index export.
 2. Option and discovery. test-engineer: each `TypeError` of section 1; mount matching (exact depth, `{id}`, an
    ancestor and a descendant are ordinary); `secrets-management` present with the option and absent without it.

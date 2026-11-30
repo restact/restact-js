@@ -614,6 +614,7 @@ async function put(
     !body.tooLarge &&
     claimsPolicy &&
     names.length === 0 &&
+    body.value === undefined &&
     body.owners.length === 0;
   if (acc && canRead && !canWrite && !policyOnly) return problem(403, "forbidden");
   // A refused non-reader gets what a free path gives; where that is success, not-found.
@@ -671,7 +672,8 @@ async function put(
   ]);
   const previous = mount && typeof kept.version === "string" ? kept.version : undefined;
   // A body that only removes shrinks the object, so it is never refused for size (as an import's removal is not).
-  const sets = Object.keys(body.members).length > 0;
+  // A value write adds `version`, so it is measured too.
+  const sets = Object.keys(body.members).length > 0 || minted !== undefined;
   if (sets && new TextEncoder().encode(JSON.stringify(members)).length > ctx.maxBytes) {
     return problem(413, "object-too-large");
   }
@@ -720,7 +722,7 @@ async function put(
       (await ctx.dl.gate((o) => ctx.store.putObject?.(path, next, acc ? acc.version : null, o))) ??
       false;
   } catch {
-    if (minted !== undefined) await discard(ctx, ref);
+    // The outcome is unknown: the row may name the minted ref, so it stays. A lost compare-and-set below is certain.
     return unavailable(ctx.dl);
   }
   if (v === false) {

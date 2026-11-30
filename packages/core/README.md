@@ -1168,7 +1168,7 @@ A `SecretsBackend` has three methods, each taking the request's `AbortSignal` as
   it is for features inside the core.
 - `delete(ref, opts?)` removes the value. An absent ref counts as deleted.
 
-`memorySecrets()` keeps values in the process heap, clones them on the way in and out, and loses them on restart. Use
+`memorySecrets()` keeps string values in the process heap and loses them on restart. Use
 it for development and tests. `secretsBackendContract(test, name, make)` in `@restact/core/contract` runs the seam's
 rules against a host's own backend.
 
@@ -1181,7 +1181,8 @@ At a mount path:
   `value` beside a `null` member, and `"$policy": null` beside `value` are `400` `invalid-input`. `"$policy": null`
   alone is `422` `invalid-input`. A non-JSON body is `415`. These answer before any store or backend call.
 - A backend failure on `put` is `503` (`504` past the request deadline) with nothing stored. A lost compare-and-set
-  deletes the minted value and retries with a new version.
+  deletes the minted value and retries with a new version. A store write that throws keeps the minted value and
+  the previous one, since the write may have landed.
 - A write that creates the object, with or without `value`, is born with `{ "read": ["owner"], "write": ["owner"],
   "delete": ["owner"] }` in the same store write when it carries no `$policy`. A creating `$policy` that lets any
   matcher other than `owner` read, write or delete is `400` `invalid-input`. A narrower one stands. A `value` write onto
@@ -1197,7 +1198,8 @@ At a mount path:
 A backend's error text reaches no response, log line or problem detail. A `value` stored at a mount path before the
 mount was configured stays in the object store until the next write there, though no read returns it; rewrite or
 delete such objects. A crash between a backend `put` and the end of the request can leave a value no reference names,
-which the host's backend sweeps. The rules are in [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
+which the host's backend sweeps. So can a store throw (one unreferenced version in the backend), and a backend write
+that runs past the deadline: the request answers `504` while the write may still land. The rules are in [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
 
 ## Verbs: resolution and invocation
 

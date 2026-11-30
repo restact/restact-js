@@ -291,6 +291,8 @@ test("pool: compose.invoke nested to depth 8 completes on the default pool; rema
 // 5. Capacity.
 test("pool: a call that finds no free worker with maxQueue already waiting is unavailable at once", async () => {
   await withPool({ size: 1, maxWorkers: 1, maxQueue: 1 }, async (p) => {
+    // Warm first: a call waiting on the cold load counts against maxQueue (ADR 0023 section 8).
+    ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
     const hang = { compose: { invoke: () => new Promise<Uint8Array>(() => {}) } };
     const busy = p.invoke(verb("return compose('v', '')"), bytes(""), {
       deadlineMs: 4000,

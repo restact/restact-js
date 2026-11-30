@@ -137,6 +137,14 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
   it("a child refused unavailable by a full queue, passed up, answers 503", async () => {
     const pool = await makePool({ size: 1, maxWorkers: 1, maxQueue: 0 });
     try {
+      // maxQueue 0 refuses every call on a cold pool (ADR 0023 section 8), which would answer 503 for the parent and
+      // prove nothing about the child. Retry (at most 60 times, 100 ms apart) until the modules are loaded.
+      let warm = false;
+      for (let i = 0; i < 60 && !warm; i++) {
+        warm = (await pool.invoke(verb("return 1"), new Uint8Array(), { deadlineMs: 20_000 })).ok;
+        if (!warm) await new Promise((res) => setTimeout(res, 100));
+      }
+      assert.ok(warm, "the pool never warmed");
       const r = pr(pool);
       await put(r, "c:v", { src: verb("return 'ok'") });
       await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });

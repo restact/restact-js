@@ -4,7 +4,9 @@
 // edit here). The scheduler module exports createScheduler(options) with
 //   options: { factory, size, maxWorkers, maxQueue?, onEvent?, now?, setTimeout?, clearTimeout? }
 //   returns: { submit(job): Promise<Outcome>, executors: ExecutorCounts (a getter), close(): Promise<void> }
-//   job:     { kind: "run", source, input, imports?, correlationId?, deadlineMs, signal? }
+//   job:     { kind: "run", source, input, imports?, correlationId?, deadlineMs, signal?, bytes? }
+// Slice 3 adds options.maxQueuedBytes and job.bytes: a job counts `bytes` from the moment it is admitted until it is
+// handed to an executor or settles; a job that would take the total over maxQueuedBytes is refused unavailable.
 // The factory's start(slot) returns an executor or throws. An executor has
 //   ready: Promise<void>        resolves when the worker is up; never rejects (an exit before it goes to onExit)
 //   send(job)                   one job; the scheduler may call it before ready (the worker queues it)
@@ -37,6 +39,7 @@ export type JobSpec = {
   input?: Uint8Array;
   imports?: Record<string, Record<string, unknown>>;
   signal?: AbortSignal;
+  bytes?: number; // what the job counts against maxQueuedBytes while it waits (ADR 0023 section 8)
 };
 export type Sched = {
   submit(job: JobSpec): Promise<Outcome<Uint8Array>>;
@@ -222,6 +225,7 @@ export type MakeOpts = {
   size?: number;
   maxWorkers?: number;
   maxQueue?: number;
+  maxQueuedBytes?: number; // ASSUMED: a scheduler option; absent means no byte ceiling at the scheduler
   factory: Factory;
   clock: FakeClock;
   onEvent?: ((e: Ev) => void) | null; // null: leave the option out, so the default sink runs
@@ -239,6 +243,7 @@ export async function makeSched(o: MakeOpts) {
     clearTimeout: o.clock.clearTimeout,
   };
   if (o.maxQueue !== undefined) opts.maxQueue = o.maxQueue;
+  if (o.maxQueuedBytes !== undefined) opts.maxQueuedBytes = o.maxQueuedBytes;
   if (o.onEvent !== null) {
     opts.onEvent = (e: Ev) => {
       events.push({ ...e, at: o.clock.now() });
@@ -255,6 +260,7 @@ export async function makeSched(o: MakeOpts) {
       correlationId: j.correlationId,
       deadlineMs: j.deadlineMs ?? 60_000,
       signal: j.signal,
+      bytes: j.bytes, // ASSUMED: a job's byte cost, counted by the scheduler while the job is queued
     } as never);
     return watch(p);
   };

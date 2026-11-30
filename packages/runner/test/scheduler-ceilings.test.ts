@@ -1,0 +1,154 @@
+// ADR 0023 section 8, slice 3, at the scheduler: a job's bytes count while it is queued and are released at hand-over
+// and on every way it settles first; a refusal for capacity carries no retryAfterMs. Fake executor, fake time.
+// ASSUMED SURFACE (see scheduler-helpers.ts): createScheduler({ maxQueuedBytes }) and SchedulerJob.bytes. If the
+// pool reserves outside the scheduler, retarget makeSched in one place; the accounting asserted here stays.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { code, FakeClock, fakeFactory, finish, flush, makeSched } from "./scheduler-helpers.ts";
+
+const CAPACITY = "the pool is at capacity";
+const refusal = (w: { done: boolean; value?: unknown }) => {
+  assert.equal(w.done, true, "the call was not answered at once");
+  const o = w.value as { ok: boolean; error?: { code: string; message: string; minted: boolean } };
+  assert.equal(o.ok, false);
+  return o.error as NonNullable<typeof o.error>;
+};
+const capacity = (w: { done: boolean; value?: unknown }, what: string) => {
+  const e = refusal(w);
+  assert.equal(e.code, "unavailable", what);
+  assert.equal(e.message, CAPACITY, what);
+  assert.equal(e.minted, true, what);
+  assert.equal("retryAfterMs" in e, false, `${what}: capacity carries no retryAfterMs`);
+};
+
+// size 1, ceiling 1000: one job runs (900 bytes, handed over at once), and the queue may hold 1000 more.
+async function setup(extra: { maxQueue?: number } = {}) {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({
+    size: 1,
+    maxWorkers: 1,
+    maxQueuedBytes: 1000,
+    factory: f,
+    clock,
+    ...extra,
+  });
+  const running = t.submit({ bytes: 900, correlationId: "run" });
+  await flush();
+  assert.equal(
+    f.execs[0]?.sent.length,
+    1,
+    "the first job was not handed to the executor: the test proved nothing",
+  );
+  return { clock, f, t, running };
+}
+
+test("scheduler ceilings: queued bytes up to the ceiling are admitted and one byte over is refused at once, with nothing sent", async () => {
+  const { clock, f, t } = await setup();
+  const q1 = t.submit({ bytes: 600, correlationId: "q1" });
+  const over = t.submit({ bytes: 401, correlationId: "over" });
+  await flush();
+  capacity(over, "401 over 600 queued");
+  assert.equal(q1.done, false);
+  const q2 = t.submit({ bytes: 400, correlationId: "q2" });
+  const full = t.submit({ bytes: 1, correlationId: "full" });
+  await flush();
+  assert.equal(q2.done, false, "a job that fits exactly was refused");
+  capacity(full, "one byte over a full queue");
+  assert.equal(f.execs[0]?.sent.length, 1, "a queued or refused job reached the executor early");
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: a job's bytes are released when it is handed to an executor", async () => {
+  const { clock, f, t } = await setup();
+  const q1 = t.submit({ bytes: 600 });
+  const q2 = t.submit({ bytes: 400 });
+  await flush();
+  f.execs[0]?.done(); // the running job ends: q1 is handed over, and its 600 bytes are free
+  await flush();
+  assert.equal(f.execs[0]?.sent.length, 2, "q1 was not handed over");
+  const n = t.submit({ bytes: 600 });
+  const more = t.submit({ bytes: 1 });
+  await flush();
+  assert.equal(n.done, false, "q1's bytes were still counted after hand-over");
+  capacity(more, "one byte over the 400 + 600 queued");
+  assert.equal(q1.done || q2.done, false);
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: a job's bytes are released when its deadline ends it in the queue", async () => {
+  const { clock, t } = await setup();
+  const q = t.submit({ bytes: 1000, deadlineMs: 500 });
+  await flush();
+  capacity(t.submit({ bytes: 1 }), "a full queue");
+  await clock.advance(500);
+  assert.equal(code(q.value), "timeout");
+  const n = t.submit({ bytes: 1000 });
+  await flush();
+  assert.equal(n.done, false, "the timed-out job's bytes were still counted");
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: a job's bytes are released when an abort ends it in the queue", async () => {
+  const { clock, t } = await setup();
+  const ctl = new AbortController();
+  const q = t.submit({ bytes: 1000, signal: ctl.signal });
+  await flush();
+  capacity(t.submit({ bytes: 1 }), "a full queue");
+  ctl.abort(new DOMException("deadline", "TimeoutError"));
+  await flush();
+  assert.equal(code(q.value), "timeout");
+  const n = t.submit({ bytes: 1000 });
+  await flush();
+  assert.equal(n.done, false, "the aborted job's bytes were still counted");
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: a job's bytes are released when its executor fails to start, and the backoff refusal carries retryAfterMs", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  f.throwOn = () => new Error("start failed");
+  const t = await makeSched({ size: 1, maxWorkers: 1, maxQueuedBytes: 1000, factory: f, clock });
+  const a = t.submit({ bytes: 1000, correlationId: "a" }); // its start throws: nothing ran
+  await flush();
+  assert.equal(f.attempts, 1, "the factory was never asked to start: the test proved nothing");
+  assert.equal(code(a.value), "unavailable");
+  // a's 1000 bytes are free: this one is refused for the backoff, not for capacity.
+  const b = t.submit({ bytes: 1000, correlationId: "b" });
+  await flush();
+  const e = refusal(b) as { message: string; retryAfterMs?: number };
+  assert.notEqual(e.message, CAPACITY, "the failed start's bytes were still counted");
+  assert.equal(typeof e.retryAfterMs, "number", "a refusal for the backoff carries retryAfterMs");
+  const c = t.submit({ bytes: 1000, correlationId: "c" });
+  await flush();
+  assert.notEqual(
+    refusal(c).message,
+    CAPACITY,
+    "the backoff-refused job's bytes were still counted",
+  );
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: with every executor busy and room in the queue, a job queues and ends at its own deadline as timeout", async () => {
+  const { clock, t } = await setup();
+  const q = t.submit({ bytes: 10, deadlineMs: 700 });
+  await clock.advance(699);
+  assert.equal(q.done, false, "a job with room was refused while every executor was busy");
+  await clock.advance(1);
+  assert.equal(code(q.value), "timeout");
+  await finish(t, clock);
+});
+
+test("scheduler ceilings: a job handed over in the turn it is admitted never counts toward maxQueue", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 1, maxWorkers: 1, maxQueue: 0, factory: f, clock });
+  const a = t.submit({ bytes: 10 });
+  await flush();
+  assert.equal(f.execs[0]?.sent.length, 1, "maxQueue 0 refused a job that had a free executor");
+  assert.equal(a.done, false);
+  const b = t.submit({ bytes: 10 });
+  await flush();
+  capacity(b, "a job that needs the queue under maxQueue 0");
+  await finish(t, clock);
+});

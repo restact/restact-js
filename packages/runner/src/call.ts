@@ -58,6 +58,7 @@ try {
 } catch (e) {
   overflow = e;
 }
+const noop = () => {};
 export const isOverflow = (e: unknown) =>
   e instanceof Error &&
   overflow instanceof Error &&
@@ -208,8 +209,9 @@ export class Call {
     try {
       // An async sink's rejection must not go unhandled (Node exits on one by default).
       const r: unknown = sink(e);
+      // Both handlers: an RPC promise (workerd's fwd.log) throws from then() when either is not a function.
       if (r && typeof (r as PromiseLike<unknown>).then === "function")
-        (r as PromiseLike<unknown>).then(undefined, () => {});
+        (r as PromiseLike<unknown>).then(noop, noop);
     } catch (err) {
       if (isOverflow(err)) this.fail("memory-limit", "call stack exhausted");
       else this.fail("host-error", "onLog failed in the host");

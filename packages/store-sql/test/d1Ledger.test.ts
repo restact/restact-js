@@ -12,6 +12,7 @@ sqlLedgerSuite({
     await (await dbP).prepare(sql).bind().run();
   },
   rows: async (sql) => (await (await dbP).prepare(sql).bind().all()).results,
+  openInstalled: async (p) => (await load()).d1Store(await dbP, { prefix: p }),
   open: async (p, opts) => {
     await install(p);
     return (await load()).d1Store(await dbP, { prefix: p, ...opts });

@@ -453,11 +453,11 @@ if (!URL) {
       assert.ok(await objects.getObject("/x"));
     });
 
-    it("compat 2 rejects with the upgrade message, and a failure is not memoized", async () => {
+    it("compat 3 rejects with the upgrade message, and a failure is not memoized", async () => {
       const { prefix, objects, verbs } = await make();
-      await pool.query(`UPDATE ${prefix}meta SET value = 2`);
-      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(2, prefix) });
-      await assert.rejects(async () => verbs.list(), { message: NEWER(2, prefix) });
+      await pool.query(`UPDATE ${prefix}meta SET value = 3`);
+      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(3, prefix) });
+      await assert.rejects(async () => verbs.list(), { message: NEWER(3, prefix) });
       await pool.query(`UPDATE ${prefix}meta SET value = 1 WHERE key = 'compat'`);
       assert.equal(await objects.getObject("/x"), undefined);
     });

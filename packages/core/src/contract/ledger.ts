@@ -100,7 +100,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         const l = await make();
         assert.equal(await state(l, { holder: "first" }), "claimed");
         const [rel, ...claims] = await Promise.all([
-          Promise.resolve(l.release("idempotency", sc(1), "first")),
+          Promise.resolve(l.release("idempotency", sc(1), "first", N)),
           ...Array.from({ length: 8 }, (_, i) =>
             Promise.resolve(l.claim(claimOf({ holder: "r" + i }))),
           ),
@@ -115,7 +115,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       it("turns the claim into a done entry whose result a later claim reads back", async () => {
         const l = await make();
         await l.claim(claimOf());
-        assert.equal(await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay()), true);
+        assert.equal(await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay()), true);
         const a = await l.claim(claimOf({ holder: "holder-b" }));
         assert.equal(a.state, "done");
         const r = (a as { result?: Replay }).result;
@@ -134,13 +134,13 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
           ["x-a", "2"],
         ];
         await l.claim(claimOf({ scope: sc(1) }));
-        await l.accept("idempotency", sc(1), "holder-a", N + DAY, {
+        await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, {
           status: 201,
           headers,
           body: all,
         });
         await l.claim(claimOf({ scope: sc(2) }));
-        await l.accept("idempotency", sc(2), "holder-a", N + DAY, {
+        await l.accept("idempotency", sc(2), "holder-a", N, N + DAY, {
           status: 204,
           headers: [],
           body: new Uint8Array(0),
@@ -166,7 +166,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       it("accepts without a result: a later claim answers done and carries none", async () => {
         const l = await make();
         await l.claim(claimOf());
-        assert.equal(await l.accept("idempotency", sc(1), "holder-a", N + DAY), true);
+        assert.equal(await l.accept("idempotency", sc(1), "holder-a", N, N + DAY), true);
         const a = (await l.claim(claimOf({ holder: "holder-b" }))) as {
           state: string;
           result?: Replay;
@@ -178,18 +178,18 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       it("answers false for a holder that does not hold the claim, and the claim stays live", async () => {
         const l = await make();
         await l.claim(claimOf());
-        assert.equal(await l.accept("idempotency", sc(1), "intruder", N + DAY, replay()), false);
+        assert.equal(await l.accept("idempotency", sc(1), "intruder", N, N + DAY, replay()), false);
         assert.equal(await state(l, { holder: "holder-b" }), "in-flight", "still the first claim");
-        assert.equal(await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay()), true);
+        assert.equal(await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay()), true);
       });
 
       it("answers false for an absent entry and for a second accept", async () => {
         const l = await make();
-        assert.equal(await l.accept("idempotency", sc(9), "holder-a", N + DAY, replay()), false);
+        assert.equal(await l.accept("idempotency", sc(9), "holder-a", N, N + DAY, replay()), false);
         await l.claim(claimOf());
-        assert.equal(await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay()), true);
+        assert.equal(await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay()), true);
         assert.equal(
-          await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay({ status: 500 })),
+          await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay({ status: 500 })),
           false,
           "a done entry is not a claim",
         );
@@ -200,8 +200,8 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       it("answers false after a release", async () => {
         const l = await make();
         await l.claim(claimOf());
-        await l.release("idempotency", sc(1), "holder-a");
-        assert.equal(await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay()), false);
+        await l.release("idempotency", sc(1), "holder-a", N);
+        assert.equal(await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay()), false);
       });
     });
 
@@ -209,27 +209,27 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       it("removes the claim of its holder, so the next claim is claimed", async () => {
         const l = await make();
         await l.claim(claimOf());
-        assert.equal(await l.release("idempotency", sc(1), "holder-a"), true);
+        assert.equal(await l.release("idempotency", sc(1), "holder-a", N), true);
         assert.equal(await state(l, { holder: "holder-b" }), "claimed");
       });
 
       it("answers false for another holder and leaves the claim", async () => {
         const l = await make();
         await l.claim(claimOf());
-        assert.equal(await l.release("idempotency", sc(1), "intruder"), false);
+        assert.equal(await l.release("idempotency", sc(1), "intruder", N), false);
         assert.equal(await state(l, { holder: "holder-b" }), "in-flight");
       });
 
       it("answers false for an absent entry", async () => {
         const l = await make();
-        assert.equal(await l.release("idempotency", sc(1), "holder-a"), false);
+        assert.equal(await l.release("idempotency", sc(1), "holder-a", N), false);
       });
 
       it("does not remove a done entry", async () => {
         const l = await make();
         await l.claim(claimOf());
-        await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay());
-        assert.equal(await l.release("idempotency", sc(1), "holder-a"), false);
+        await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay());
+        assert.equal(await l.release("idempotency", sc(1), "holder-a", N), false);
         assert.equal(await state(l, { holder: "holder-b" }), "done");
       });
     });
@@ -249,20 +249,87 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
           await state(l, { holder: "new", now: N + LEASE + 1, leaseUntil: N + 2 * LEASE + 1 }),
           "claimed",
         );
-        assert.equal(await l.accept("idempotency", sc(1), "old", N + DAY, replay()), false);
-        assert.equal(await l.release("idempotency", sc(1), "old"), false);
+        assert.equal(await l.accept("idempotency", sc(1), "old", N, N + DAY, replay()), false);
+        assert.equal(await l.release("idempotency", sc(1), "old", N), false);
         assert.equal(
           await state(l, { holder: "third", now: N + LEASE + 2 }),
           "in-flight",
           "the newer claim is untouched",
         );
-        assert.equal(await l.accept("idempotency", sc(1), "new", N + DAY, replay()), true);
+        assert.equal(await l.accept("idempotency", sc(1), "new", N, N + DAY, replay()), true);
+      });
+
+      it("refuses accept and release on a lapsed claim nobody claimed again, and does not revive it", async () => {
+        const l = await make();
+        await l.claim(claimOf({ holder: "a" }));
+        const lapsed = N + LEASE;
+        assert.equal(await l.accept("idempotency", sc(1), "a", lapsed, N + DAY, replay()), false);
+        assert.equal(await l.release("idempotency", sc(1), "a", lapsed), false);
+        assert.equal(
+          await state(l, { holder: "b", now: lapsed }),
+          "claimed",
+          "the lapsed claim is absent, not done",
+        );
+      });
+
+      it("refuses accept at or after the claim's retainUntil", async () => {
+        const l = await make();
+        await l.claim(claimOf({ holder: "a", retainUntil: N + 1000 }));
+        assert.equal(await l.accept("idempotency", sc(1), "a", N + 1000, N + DAY, replay()), false);
+        assert.equal(
+          await state(l, { holder: "b", now: N + 1000 }),
+          "claimed",
+          "the entry is absent",
+        );
+      });
+
+      it("keeps the owner's count at its cap when a lapsed holder accepts late", async () => {
+        const l = await make();
+        const caps = { ...BIG, ownerCount: 1 };
+        assert.equal(await state(l, { scope: sc(1), holder: "a", caps }), "claimed");
+        const late = N + LEASE + 1;
+        const lease = { now: late, leaseUntil: late + LEASE, retainUntil: late + DAY };
+        assert.equal(await state(l, { scope: sc(2), holder: "b", caps, ...lease }), "claimed");
+        assert.equal(await l.accept("idempotency", sc(1), "a", late, N + 2 * DAY, replay()), false);
+        const next = { ...lease, now: late + 1 };
+        assert.equal(
+          await state(l, { scope: sc(1), holder: "c", caps, ...next }),
+          "full",
+          "scope 1 stays absent, so the one live entry is still scope 2",
+        );
+        assert.equal(await state(l, { scope: sc(2), holder: "d", caps, ...next }), "in-flight");
+      });
+
+      it("keeps the owner's bytes under their cap when a lapsed holder accepts late", async () => {
+        const l = await make();
+        const caps = { ...BIG, ownerBytes: 1000 };
+        await l.claim(claimOf({ scope: sc(1), holder: "a", reserveBytes: 600, caps }));
+        const late = N + LEASE + 1;
+        const lease = { now: late, leaseUntil: late + LEASE, retainUntil: late + DAY };
+        assert.equal(
+          await state(l, { scope: sc(2), holder: "b", reserveBytes: 600, caps, ...lease }),
+          "claimed",
+        );
+        const big = replay({ body: enc("x".repeat(500)) });
+        assert.equal(await l.accept("idempotency", sc(1), "a", late, N + 2 * DAY, big), false);
+        assert.equal(
+          await state(l, {
+            scope: sc(3),
+            holder: "c",
+            reserveBytes: 400,
+            caps,
+            ...lease,
+            now: late + 1,
+          }),
+          "claimed",
+          "400 fits beside scope 2's 600; a revived scope 1 would have made it 1100",
+        );
       });
 
       it("does not apply to a done entry", async () => {
         const l = await make();
         await l.claim(claimOf());
-        await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay());
+        await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay());
         assert.equal(await state(l, { holder: "b", now: N + 10 * LEASE }), "done");
       });
     });
@@ -271,7 +338,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       it("keeps a done entry until retainUntil and treats it as absent at retainUntil", async () => {
         const l = await make();
         await l.claim(claimOf());
-        await l.accept("idempotency", sc(1), "holder-a", N + 5000, replay());
+        await l.accept("idempotency", sc(1), "holder-a", N, N + 5000, replay());
         assert.equal(await state(l, { holder: "b", now: N + 4999 }), "done");
         assert.equal(await state(l, { holder: "b", now: N + 5000 }), "claimed");
       });
@@ -286,7 +353,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       it("takes the retainUntil of accept, not of the claim", async () => {
         const l = await make();
         await l.claim(claimOf({ retainUntil: N + 1000 }));
-        await l.accept("idempotency", sc(1), "holder-a", N + 9000, replay());
+        await l.accept("idempotency", sc(1), "holder-a", N, N + 9000, replay());
         assert.equal(await state(l, { holder: "b", now: N + 5000 }), "done");
         assert.equal(await state(l, { holder: "b", now: N + 9000 }), "claimed");
       });
@@ -297,7 +364,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         const l = await make();
         await l.claim(claimOf({ fingerprint: "fp-1" }));
         assert.equal(await state(l, { holder: "b", fingerprint: "fp-2" }), "mismatch");
-        await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay());
+        await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay());
         assert.equal(await state(l, { holder: "b", fingerprint: "fp-2" }), "mismatch");
       });
 
@@ -305,7 +372,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         const l = await make();
         await l.claim(claimOf({ fingerprint: "fp-1" }));
         assert.equal(await state(l, { holder: "b", fingerprint: "fp-1" }), "in-flight");
-        await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay());
+        await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay());
         assert.equal(await state(l, { holder: "b", fingerprint: "fp-1" }), "done");
       });
 
@@ -324,7 +391,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       it("is ignored on an absent entry", async () => {
         const l = await make();
         assert.equal(await state(l, { fingerprint: "fp-1" }), "claimed");
-        await l.release("idempotency", sc(1), "holder-a");
+        await l.release("idempotency", sc(1), "holder-a", N);
         assert.equal(await state(l, { fingerprint: "fp-2", holder: "b" }), "claimed");
       });
     });
@@ -342,10 +409,10 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         const l = await make();
         await l.claim(claimOf({ kind: "idempotency" }));
         await l.claim(claimOf({ kind: "webhook" }));
-        assert.equal(await l.accept("webhook", sc(1), "holder-a", N + DAY, replay()), true);
+        assert.equal(await l.accept("webhook", sc(1), "holder-a", N, N + DAY, replay()), true);
         assert.equal(await state(l, { kind: "idempotency", holder: "b" }), "in-flight");
         assert.equal(await state(l, { kind: "webhook", holder: "b" }), "done");
-        assert.equal(await l.release("idempotency", sc(1), "holder-a"), true);
+        assert.equal(await l.release("idempotency", sc(1), "holder-a", N), true);
         assert.equal(await state(l, { kind: "webhook", holder: "b" }), "done", "unaffected");
         assert.equal(await state(l, { kind: "idempotency", holder: "b" }), "claimed");
       });
@@ -354,14 +421,14 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         const l = await make();
         await l.claim(claimOf({ kind: "idempotency", holder: "idem" }));
         await l.claim(claimOf({ kind: "webhook", holder: "hook" }));
-        assert.equal(await l.accept("webhook", sc(1), "idem", N + DAY, replay()), false);
-        assert.equal(await l.release("idempotency", sc(1), "hook"), false);
+        assert.equal(await l.accept("webhook", sc(1), "idem", N, N + DAY, replay()), false);
+        assert.equal(await l.release("idempotency", sc(1), "hook", N), false);
       });
 
       it("an accepted result of one kind is not read under the other", async () => {
         const l = await make();
         await l.claim(claimOf({ kind: "idempotency" }));
-        await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay());
+        await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay());
         const a = await l.claim(claimOf({ kind: "webhook", holder: "b" }));
         assert.equal(a.state, "claimed");
       });
@@ -376,7 +443,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         assert.equal(await state(l, { scope: sc(3), caps }), "full");
         assert.equal(await state(l, { scope: sc(1), holder: "b", caps }), "in-flight", "kept");
         assert.equal(await state(l, { scope: sc(2), holder: "b", caps }), "in-flight", "kept");
-        await l.release("idempotency", sc(1), "holder-a");
+        await l.release("idempotency", sc(1), "holder-a", N);
         assert.equal(
           await state(l, { scope: sc(3), holder: "c", caps }),
           "claimed",
@@ -389,7 +456,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         const caps = { ...BIG, ownerCount: 1 };
         await l.claim(claimOf({ caps }));
         assert.equal(await state(l, { holder: "b", caps }), "in-flight");
-        await l.accept("idempotency", sc(1), "holder-a", N + DAY, replay());
+        await l.accept("idempotency", sc(1), "holder-a", N, N + DAY, replay());
         assert.equal(await state(l, { holder: "b", caps }), "done");
       });
 
@@ -408,7 +475,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
           assert.equal(await state(l, { scope: sc(i), owner: "o" + i, caps }), "claimed");
         }
         assert.equal(await state(l, { scope: sc(4), owner: "o4", caps }), "full");
-        await l.release("idempotency", sc(2), "holder-a");
+        await l.release("idempotency", sc(2), "holder-a", N);
         assert.equal(await state(l, { scope: sc(4), owner: "o4", caps }), "claimed");
       });
 
@@ -448,6 +515,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
           "idempotency",
           sc(1),
           "holder-a",
+          N,
           N + DAY,
           replay({ body: enc("x".repeat(50)) }),
         );
@@ -477,7 +545,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         const caps = { ...BIG, ownerCount: 1 };
         await l.claim(claimOf({ caps }));
         assert.equal(await state(l, { scope: sc(2), caps }), "full");
-        await l.release("idempotency", sc(1), "holder-a");
+        await l.release("idempotency", sc(1), "holder-a", N);
         assert.equal(await state(l, { scope: sc(2), caps }), "claimed");
       });
 

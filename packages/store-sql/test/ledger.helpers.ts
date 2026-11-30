@@ -18,6 +18,8 @@ export type Env = {
   exec(sql: string): Promise<void>;
   rows(sql: string): Promise<Record<string, unknown>[]>;
   open(prefix: string, opts?: { namespace?: string }): Promise<unknown>; // a store with objects and ledger
+  // A store over tables already installed, built without running the schema, so a database left at schema 1 stays there.
+  openInstalled(prefix: string): Promise<unknown>;
 };
 
 const C = {
@@ -47,7 +49,7 @@ export function sqlLedgerSuite(env: Env): void {
       const a = ledgerOf(await env.open(prefix));
       const body = new Uint8Array(1_048_576).map((_, i) => i % 251);
       await a.claim({ ...C, holder: "h1" });
-      await a.accept("idempotency", C.scope, "h1", C.retainUntil, {
+      await a.accept("idempotency", C.scope, "h1", C.now, C.retainUntil, {
         status: 200,
         headers: [["content-type", "application/octet-stream"]],
         body,
@@ -78,7 +80,7 @@ export function sqlLedgerSuite(env: Env): void {
         "claimed",
         "no cross-namespace hit",
       );
-      assert.equal(await b.release("idempotency", C.scope, "h1"), true);
+      assert.equal(await b.release("idempotency", C.scope, "h1", C.now), true);
       assert.equal(
         (await a.claim({ ...C, holder: "h2" })).state,
         "in-flight",
@@ -99,6 +101,38 @@ export function sqlLedgerSuite(env: Env): void {
       const l = await make();
       assert.equal((await l.claim({ ...C, owner: "alice", holder: "h1" })).state, "claimed");
       assert.equal((await l.claim({ ...C, owner: "bob", holder: "h2" })).state, "in-flight");
+    });
+  });
+
+  describe(env.label + " ledger on a schema 1 database", () => {
+    it("refuses every ledger call with the schema 2 message while the object store keeps working", async () => {
+      const prefix = env.fresh();
+      await env.migrate(prefix);
+      await env.exec(`UPDATE ${prefix}meta SET value = 1 WHERE key = 'schema'`);
+      const s = (await env.openInstalled(prefix)) as {
+        objects: { putObject(p: string, o: unknown, v: null): Promise<unknown> | unknown };
+      };
+      const l = ledgerOf(s);
+      const refused = { message: /schema 2 is not installed under prefix/ };
+      await assert.rejects(async () => l.claim({ ...C, holder: "h" }), refused);
+      await assert.rejects(
+        async () => l.accept("idempotency", C.scope, "h", C.now, C.retainUntil),
+        refused,
+      );
+      await assert.rejects(async () => l.release("idempotency", C.scope, "h", C.now), refused);
+      await assert.rejects(async () => l.charge("alice", 1, 1), refused);
+      const won = await s.objects.putObject("/still", { owner: "alice", members: { k: 1 } }, null);
+      assert.equal(typeof won, "string", "the object store is unaffected");
+    });
+
+    it("works again once the schema step has run", async () => {
+      const prefix = env.fresh();
+      await env.migrate(prefix);
+      await env.exec(`UPDATE ${prefix}meta SET value = 1 WHERE key = 'schema'`);
+      const l = ledgerOf(await env.openInstalled(prefix));
+      await assert.rejects(async () => l.charge("alice", 1, 1), /schema 2 is not installed/);
+      await env.migrate(prefix);
+      assert.equal(await l.charge("alice", 1, 1), true, "a refusal is not remembered");
     });
   });
 

@@ -53,12 +53,61 @@ describe("memoryLedger", () => {
     };
     await l.claim({ ...base, holder: "h" });
     const body = new Uint8Array([1, 2, 3]);
-    await l.accept("idempotency", base.scope, "h", 9000, { status: 200, headers: [], body });
+    await l.accept("idempotency", base.scope, "h", 1000, 9000, { status: 200, headers: [], body });
     body.fill(9);
     const a = (await l.claim({ ...base, holder: "g" })) as { result?: { body: Uint8Array } };
     assert.deepEqual([...(a.result?.body ?? [])], [1, 2, 3]);
     a.result?.body.fill(7);
     const b = (await l.claim({ ...base, holder: "i" })) as { result?: { body: Uint8Array } };
     assert.deepEqual([...(b.result?.body ?? [])], [1, 2, 3], "a replay's mutation stays its own");
+  });
+});
+
+// ADR 0029 section 1: memoryLedger sweeps lazily, so its caps, which count live entries only, still bound its memory.
+// sweep reports what it removed, so a sweep that answers 0 shows claim and charge activity already removed the dead.
+describe("memoryLedger lazy sweep", () => {
+  const caps = { ownerCount: 1e6, ownerBytes: 1e12, totalCount: 1e6, totalBytes: 1e12 };
+  const sc = (n: number) => n.toString(16).padStart(64, "0");
+  const base = {
+    kind: "idempotency" as const,
+    owner: "alice",
+    now: 1000,
+    leaseUntil: 2000,
+    retainUntil: 90_000,
+    reserveBytes: 10,
+    caps,
+  };
+  const later = { now: 10_000, leaseUntil: 20_000, retainUntil: 30_000 };
+
+  it("removes entries past retainUntil as later claims arrive, with no sweep call", async () => {
+    const l = await load();
+    for (let i = 0; i < 200; i++) {
+      await l.claim({ ...base, scope: sc(1000 + i), holder: "h", retainUntil: 1500 });
+      await l.accept("idempotency", sc(1000 + i), "h", 1000, 1500);
+    }
+    for (let i = 0; i < 200; i++) {
+      await l.claim({ ...base, ...later, scope: sc(5000 + i), holder: "g" });
+      await l.release("idempotency", sc(5000 + i), "g", later.now);
+    }
+    assert.equal(await l.sweep?.(later.now, 1e6), 0, "nothing expired is left for a sweep");
+  });
+
+  it("removes lapsed claims as later claims arrive, with no sweep call", async () => {
+    const l = await load();
+    for (let i = 0; i < 200; i++) {
+      await l.claim({ ...base, scope: sc(1000 + i), holder: "h" });
+    }
+    for (let i = 0; i < 200; i++) {
+      await l.claim({ ...base, ...later, scope: sc(5000 + i), holder: "g" });
+      await l.release("idempotency", sc(5000 + i), "g", later.now);
+    }
+    assert.equal(await l.sweep?.(later.now, 1e6), 0, "no lapsed claim is left for a sweep");
+  });
+
+  it("removes a counter window older than the owner's newest as charges arrive", async () => {
+    const l = await load();
+    for (let w = 1; w <= 200; w++) await l.charge("alice", w, 5);
+    for (let i = 0; i < 200; i++) await l.charge("alice", 1000, 1e6);
+    assert.equal(await l.sweep?.(later.now, 1e6), 0, "no old window is left for a sweep");
   });
 });

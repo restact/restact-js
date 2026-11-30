@@ -1,5 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
+import { sqliteDialect, sqlStore } from "../src/index.ts";
 import { sqliteStore } from "../src/sqlite.ts";
+import { driverFor } from "./helpers.ts";
 import { sqlLedgerSuite } from "./ledger.helpers.ts";
 
 // One in-memory database per prefix; sqliteStore runs the exported schema on open, as a host's start-up does.
@@ -25,4 +27,7 @@ sqlLedgerSuite({
     return (dbs.get(p) as DatabaseSync).prepare(sql).all() as Record<string, unknown>[];
   },
   open: async (p, opts) => sqliteStore(dbs.get(p) as DatabaseSync, { prefix: p, ...opts }),
+  // sqliteStore runs the schema on construction, so this builds the store over the driver alone.
+  openInstalled: async (p) =>
+    sqlStore(driverFor(dbs.get(p) as DatabaseSync), sqliteDialect, { prefix: p }),
 });

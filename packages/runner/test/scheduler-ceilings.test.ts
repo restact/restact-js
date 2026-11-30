@@ -80,7 +80,9 @@ test("scheduler ceilings: a job's bytes are released when its deadline ends it i
   const { clock, t } = await setup();
   const q = t.submit({ bytes: 1000, deadlineMs: 500 });
   await flush();
-  capacity(t.submit({ bytes: 1 }), "a full queue");
+  const full = t.submit({ bytes: 1 });
+  await flush(); // a refusal is settled in a microtask
+  capacity(full, "a full queue");
   await clock.advance(500);
   assert.equal(code(q.value), "timeout");
   const n = t.submit({ bytes: 1000 });
@@ -94,7 +96,9 @@ test("scheduler ceilings: a job's bytes are released when an abort ends it in th
   const ctl = new AbortController();
   const q = t.submit({ bytes: 1000, signal: ctl.signal });
   await flush();
-  capacity(t.submit({ bytes: 1 }), "a full queue");
+  const full = t.submit({ bytes: 1 });
+  await flush(); // a refusal is settled in a microtask
+  capacity(full, "a full queue");
   ctl.abort(new DOMException("deadline", "TimeoutError"));
   await flush();
   assert.equal(code(q.value), "timeout");

@@ -232,10 +232,32 @@ In process the functions must be synchronous; one that returns a promise gives `
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
 of its own limit and `remainingMs`.
 
+### The pool and its queue
+
+```ts
+import { createPool } from "@restact/runner/node";
+
+// At most 8 calls waiting and 32 MiB of their data held; a ninth call, or one that would pass 32 MiB, is refused.
+const pool = createPool({ maxQueue: 8, maxQueuedBytes: 32 * 1024 * 1024 });
+const out = await pool.invoke(source, input, { deadlineMs: 5000 });
+if (!out.ok && out.error.code === "unavailable") {
+  // "the pool is at capacity": nothing was copied or run, and there is no retryAfterMs
+}
+```
+
 `createPool` options: `size` (default 2) caps how many workers run a verb at once. A worker waiting on an import
 is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can be in flight. A call over that
-limit queues, and with `maxQueue` (default 64) already waiting it resolves `unavailable`. `onLog` and `wasm` are
-the other options, with `onEvent` below. Workers start on the first call. `validate` on the pool is limited to 10 s.
+limit queues under its own deadline; executors are not a ceiling. `maxQueue` (default 64) counts the calls queued
+and the calls waiting on the pool's cold load, so `maxQueue: 0` on a pool that has not loaded refuses every call
+until it has; a refused call still starts the load. A call that is handed to a worker in the turn it arrives never
+counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`) counts the
+bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
+length. It is reserved before the pool copies anything and released when the call is handed to a worker or ends
+first, so at the default the queue and the cold load together hold at most 256 MiB of caller data (a call is at
+most 12 MiB of input plus a 2 MiB component, so 16 MiB always admits one). A call over either ceiling resolves
+`unavailable` with the message "the pool is at capacity" and no `retryAfterMs`; a composed child over one is
+`unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
+start on the first call. `validate` on the pool is limited to 10 s.
 
 ### Pool events and counts
 

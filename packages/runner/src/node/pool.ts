@@ -16,6 +16,7 @@ import {
   type Runner,
 } from "../runner.ts";
 import {
+  checkMaxQueuedBytes,
   createScheduler,
   type SchedulerImports,
   type WasmJob as SchedulerWasmJob,
@@ -30,7 +31,12 @@ import { createThreadFactory } from "./thread.ts";
 export type PoolOptions = {
   size?: number;
   maxWorkers?: number;
+  // Calls waiting on the pool's cold load count here as well as calls queued behind busy workers.
   maxQueue?: number;
+  // The most bytes the calls waiting on the cold load or in the queue may hold, 16,777,216 to Number.MAX_SAFE_INTEGER;
+  // default 268,435,456. A call counts its input, its component or artifact and twice its source length. A call over
+  // it, or over maxQueue, is unavailable.
+  maxQueuedBytes?: number;
   onLog?: (e: LogEntry) => void;
   wasm?: RunnerSource;
   // Lowers the runner's per-call tick cap in every worker (see RunnerOptions).
@@ -110,6 +116,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const size = Math.max(1, opts.size ?? 2);
   const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1); // depth 8 + 1: one deepest tree fits
   const maxQueue = Math.max(0, opts.maxQueue ?? 64);
+  const maxQueuedBytes = checkMaxQueuedBytes(opts.maxQueuedBytes);
   const inflight = new Set<Promise<unknown>>();
   let closed = false;
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
@@ -130,13 +137,29 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const compiler = lazyModules(wasmSource, wasmCompiler);
   const runtime = lazyModules(wasmSource, wasmRunner);
 
+  // A call refused for capacity still starts the loads, so a pool that refuses everything while cold warms. The
+  // modules are marked ready here, not in the calls, so a refused call counts as having waited.
+  const builtReady = new WeakSet<object>();
   const load = () => {
-    const m = modules ?? compileModules(opts.wasm ?? nodeSource);
+    if (modules) return modules;
+    const m = compileModules(opts.wasm ?? nodeSource);
     modules = m;
-    m.catch(() => {
-      if (modules === m) modules = undefined; // a failed load is retried, not cached
-    });
+    m.then(
+      (mods) => {
+        modulesReady = mods;
+      },
+      () => {
+        if (modules === m) modules = undefined; // a failed load is retried, not cached
+      },
+    );
     return m;
+  };
+  const startLoads = (build: ReturnType<typeof lazyModules> | undefined) => {
+    load().catch(() => {});
+    build?.get().then(
+      () => builtReady.add(build),
+      () => {},
+    );
   };
 
   const sched = createScheduler({
@@ -152,6 +175,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     size,
     maxWorkers,
     maxQueue,
+    maxQueuedBytes,
     onEvent,
     onLog: opts.onLog,
   });
@@ -174,7 +198,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
       onLog?: (e: LogEntry) => void;
       http?: boolean;
       heapBytes?: number;
-      wasm?: { job: Omit<WasmJob, "mods">; build: ReturnType<typeof lazyModules> };
+      // `bytes` is the caller's view of the component or artifact: it is copied after the reservation.
+      wasm?: {
+        job: Omit<WasmJob, "mods" | "bytes">;
+        bytes: Uint8Array;
+        build: ReturnType<typeof lazyModules>;
+      };
       signal?: AbortSignal;
       correlationId?: string;
     } = {},
@@ -198,9 +227,29 @@ export function createPool(opts: PoolOptions = {}): Pool {
     } catch (e) {
       return Promise.resolve(frameFailure(e));
     }
-    // A copy of the view's own bytes (Buffer.slice() would share the parent buffer). Taken before the promise,
-    // so a detached input throws into the caller's try and resolves host-error.
-    const copy = input === undefined ? undefined : new Uint8Array(input);
+    // Reserved before any copy, so a call over a ceiling copies nothing. A call that will wait on a cold load also
+    // takes a place in maxQueue; one that finds the modules loaded is judged by the scheduler once it is queued.
+    const waits = modulesReady === undefined || (wasm !== undefined && !builtReady.has(wasm.build));
+    const wasmBytes = wasm?.bytes.byteLength ?? 0; // read once
+    const reservation = sched.reserve(
+      (n ?? 0) + wasmBytes + (typeof source === "string" ? 2 * source.length : 0),
+      waits,
+    );
+    if (!reservation) {
+      startLoads(wasm?.build);
+      return Promise.resolve(failed("unavailable", "the pool is at capacity"));
+    }
+    // The only references to the copies are in `held`, which the hand-over empties: nothing else here closes over them.
+    const held: { input?: Uint8Array; bytes?: Uint8Array } = {};
+    try {
+      // A copy of the view's own bytes (Buffer.slice() would share the parent buffer). A detached view throws into
+      // the caller's try and resolves host-error.
+      held.input = input === undefined ? undefined : new Uint8Array(input);
+      held.bytes = wasm && new Uint8Array(wasm.bytes);
+    } catch (e) {
+      reservation.release();
+      throw e;
+    }
     const deadlineAt = performance.now() + ms;
     // The cold load runs under the call's own timer and abort, so a slow source cannot outlast the deadline; the
     // scheduler takes over with the time that is left.
@@ -219,6 +268,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         Promise.all([load(), wasm?.build.get()]).then(
           ([mods, wasmMods]) => {
             modulesReady = mods;
+            if (wasm) builtReady.add(wasm.build);
             end({ wasmMods });
           },
           (e) => {
@@ -229,11 +279,18 @@ export function createPool(opts: PoolOptions = {}): Pool {
       },
     );
     const p = loaded.then((l): Promise<Outcome<T>> | Outcome<T> => {
-      if (l.early) return l.early as Outcome<T>;
+      if (l.early) {
+        reservation.release();
+        held.input = held.bytes = undefined;
+        return l.early as Outcome<T>;
+      }
+      const { input: copy, bytes: wasmCopy } = held;
+      held.input = held.bytes = undefined;
       return sched.submit({
         kind,
         source,
         input: copy,
+        reservation,
         imports,
         correlationId,
         deadlineMs: Math.max(0, deadlineAt - performance.now()),
@@ -241,7 +298,10 @@ export function createPool(opts: PoolOptions = {}): Pool {
         onLog,
         http,
         heapBytes,
-        wasm: wasm && l.wasmMods ? { ...wasm.job, mods: l.wasmMods } : undefined,
+        wasm:
+          wasm && wasmCopy && l.wasmMods
+            ? { ...wasm.job, bytes: wasmCopy, mods: l.wasmMods }
+            : undefined,
       }) as Promise<Outcome<T>>;
     });
     inflight.add(p);
@@ -279,12 +339,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
           http: false,
           wasm: {
             build: compiler,
-            job: {
-              op: "compile",
-              cap: wasmVerbs.maxComponentBytes,
-              bytes: new Uint8Array(component),
-              recompile,
-            },
+            job: { op: "compile", cap: wasmVerbs.maxComponentBytes, recompile },
+            bytes: component,
           },
           signal,
           correlationId,
@@ -329,9 +385,9 @@ export function createPool(opts: PoolOptions = {}): Pool {
             job: {
               op: "run",
               cap: wasmVerbs.maxComponentBytes,
-              bytes: new Uint8Array(artifact),
               call: { expectedSha256, fuel, memoryBytes },
             },
+            bytes: artifact,
           },
           signal,
           correlationId,

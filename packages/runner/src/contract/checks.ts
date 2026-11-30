@@ -1,4 +1,4 @@
-// The checks of ADR 0023 sections 2 and 12. Each one drives a fresh driver through its public members only: no
+// The checks of ADR 0023 section 2 and slice 4. Each one drives a fresh driver through its public members only: no
 // pool internals and no test seam, so what passes here is what a host gets. Every await on the driver races a
 // backstop, so a driver that never settles fails the check and cannot hang the host. The suite imports
 // nothing from node:, so it loads on any runtime that runs the driver.
@@ -421,7 +421,7 @@ async function compileQueued(c: Ctx): Promise<Verdict> {
   return queued(c, () => w.compile(probeBytes(), { recompile: false }));
 }
 
-// Signal checks (ADR 0023 section 12): an abort ends the call as a minted timeout within 1 s, wherever the call is.
+// Signal checks (ADR 0023 slice 4): an abort ends the call as a minted timeout within 1 s, wherever the call is.
 const RS = "§limits wall clock; ADR 0022 ruling 10";
 const SIGNAL_MS = 1_000; // the window an abort has to end the call
 const SUBJECT_MS = 3_000; // the subject's own deadline: past abort + window, so an ignored abort shows

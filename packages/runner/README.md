@@ -402,7 +402,8 @@ Each result has a `status`:
 
 `report.ok` is true when no check failed or was skipped and at least one passed. A driver whose `preempts` is not
 `true`, the in-process runner for one, gets every check `not-applicable` and `ok` false: nothing was shown, so it
-cannot claim the suite. A driver without `wasmVerbs` gets its 12 wasm checks (five of the original set and seven signal checks) `not-applicable`, and `ok` is still true if nothing else failed or was skipped. Without `makeGated` the suite is not ok.
+cannot claim the suite. A driver without `wasmVerbs` gets its 12 wasm checks (seven of them signal checks) `not-applicable`, and `ok` is still
+true if nothing else failed or was skipped. Without `makeGated` the suite is not ok.
 
 ### Signal checks
 
@@ -416,11 +417,12 @@ An abort ends a call as a minted `timeout` within 1 s of the abort, wherever the
 | `cold`  | Starts the call on a driver whose loads are held shut (below) and aborts it 100 ms later. Afterwards the gate opens and one call must answer. |
 | `run`   | Parks the call in a `compose` import that never answers and aborts once the import is reached. `invoke` and the wasm `invoke` only.           |
 
-The subject's own deadline is 3 s, so an ignored abort shows as a call that ends after the 1 s window, in the stages
-where the call has a deadline of its own:
+What an ignored abort looks like depends on the stage:
 
-- `entry`, `queue`, `cold`: `invoke` and the wasm `invoke` end at 3 s if the abort is ignored, so the check fails.
-  `validate` and `compile` have no deadline of the subject, so an ignored abort ends them when the driver's own 10 s limit
+- `entry`: the call runs. It answers something other than a `timeout`, or the `compose` import is called, and the check
+  fails.
+- `queue`, `cold`: the subject's own deadline is 3 s, so `invoke` and the wasm `invoke` end after the 1 s window and the
+  check fails. `validate` and `compile` take no deadline, so an ignored abort ends them when the driver's own 10 s limit
   does, or never, and the check fails at its 9 s backstop at the latest.
 - `run`: the import must be reached within 1.5 s, so that an ignored abort outlasts the window. A call that reaches it
   later fails, because its own deadline would end it inside the window and pass for an honoured abort.

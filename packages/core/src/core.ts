@@ -14,7 +14,7 @@ import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
-import { concreteRoute, grammarRefusal, parseObjectPath } from "./path.ts";
+import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
@@ -112,7 +112,7 @@ function validPrincipal(p: unknown): Principal | undefined {
   const r = take(roles);
   const g = take(groups);
   const sc = take(scopes);
-  if (sub !== null && (typeof sub !== "string" || sub === "")) return undefined;
+  if (sub !== null && (typeof sub !== "string" || sub === "" || !storable(sub))) return undefined;
   if (!r || !g || !sc) return undefined;
   if (!(claims instanceof Map)) return undefined;
   const copy = new Map<string, string>();

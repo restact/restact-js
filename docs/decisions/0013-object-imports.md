@@ -8,6 +8,9 @@ Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are 
 
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
 
+Amended 2026-11-29 for #15 (accepted by Nathan): section 2 and Runtimes, the object imports in process on any store where the
+engine has JSPI. See the amendment before Tests.
+
 ## Context
 
 A verb reaches object data only through the `rest-act:plugin/object` interface (O l.471-601). The runner bridges every
@@ -358,6 +361,46 @@ and sixth bullets of the amendment of 2026-11-19 for a valid path:
   `503 unavailable` and so on), the verb's body is dropped, and the writes already committed stay. The commit stops at
   the refusal, so the paths after it in that order are not written. The caller never gets the verb's own status when
   any held write was dropped.
+
+## Amendment, 2026-11-29 (#15)
+
+Accepted by Nathan 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12. It takes effect with PR-11 of the gap plan,
+with ADR 0003's amendment of the same date. Section 2, as ADR 0025 amended it, and Runtimes change as follows.
+
+Section 2:
+
+- The in-process driver reports `asyncImports: true` where the engine has JSPI. There the seven functions are supplied
+  on any store and may await, as on the pool, and ADR 0025's `asyncImports` rows give the tier: `full` on a writable
+  store with `children`, `read` on a read-only store or one without `children`. The synchronous build keeps the
+  `sync` rule above and ADR 0025's in-process rows.
+- One implementation still serves both, and it still never awaits a value that is not a promise. In JSPI mode the
+  runner awaits a promise from any store. A rejection is a store failure, answered as section 5 says. A store that
+  never settles ends the call `timeout` at its deadline (`504`), and its late result is dropped (ADR 0003, amendment
+  of 2026-11-29). "The in-process runner fails a promise as `host-error`" holds for the synchronous build only.
+- The authority checks, the write buffer and the commit of sections 3, 6 and 7 do not change. They run in the import,
+  as on the pool, and store error text still never reaches the verb.
+- A component's object functions in JSPI mode wait on question Q15-1 of ADR 0003's amendment.
+
+Runtimes, in place of the in-process lines:
+
+- Node with the pool: unchanged.
+- In process where the engine has JSPI: every supplied function on any store, such as the SQL store on Node and Deno,
+  and D1 and Workers KV on workerd. Expected: Node 24 and later, Deno, and workerd (the `jspi-workerd` test of #314 W2
+  runs the JSPI build there). The smokes pin which runtimes report `asyncImports: true`; this list is not assumed.
+- In process without JSPI, or with `asyncImports: false`: every supplied function on a `sync` store and `path` alone
+  on any other, as before. Expected: Node 22, which lacks `WebAssembly.Suspending` even behind
+  `--experimental-wasm-jspi` (`jspi-run.test.ts`), and Bun on JavaScriptCore.
+- Durable Object SQL storage stays synchronous and untested.
+- Each smoke also reports its runtime's `asyncImports`. Where it is true, the smoke deploys a verb that calls `path`,
+  `get` and `set` on a store whose methods return promises, and reads the stored result back.
+
+Tests: the tests that pin `path` alone over an async store in process (`objectRead.test.ts`, `objectReal.test.ts`)
+construct the runner with `asyncImports: false`. New cases in JSPI mode pin the full tier over an async store, a
+rejection answered as section 5 says, and a store that never settles answered `504`.
+
+Where the changes land: `packages/runner` (`createRunner`, per ADR 0003's amendment). No core source changes, since
+`hostGrants` already reads `asyncImports`. The root README's object line and the core README's object import section
+gain the JSPI rows with that pull request.
 
 ## Tests
 

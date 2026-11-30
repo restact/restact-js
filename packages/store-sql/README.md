@@ -90,8 +90,8 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
 - The store is asynchronous, so object imports work on the Node pool only.
 - A serialization failure (SQLSTATE `40001`) on a conditional write counts as a lost race. Any other driver error
   propagates, and the core answers it `503`.
-- Back up with `pg_dump`. The tables are `<prefix>meta`, `<prefix>objects`, `<prefix>verbs`, `<prefix>artifacts` and
-  `<prefix>artifact_chunks`.
+- Back up with `pg_dump`. The tables are `<prefix>meta`, `<prefix>objects`, `<prefix>verbs`, `<prefix>artifacts`,
+  `<prefix>artifact_chunks`, `<prefix>ledger` and `<prefix>ledger_charge`.
 - Tested with `pg` 8.23 and postgres.js 4.1 on Postgres 17.
 
 ## Cloudflare D1
@@ -268,6 +268,27 @@ installed. Two errors tell an operator what to do:
   missing, `meta` cannot be read, or one of its two rows is missing or not a whole number. Run the exported schema.
 - `@restact/store-sql: the tables under prefix <prefix> need schema <n> or newer and this build is schema 1; upgrade
   @restact/store-sql`: a newer build installed the tables. Upgrade the package.
+
+## The request ledger
+
+The store has a fourth member, `ledger`, a `RequestLedger` (see the [core README](../core/README.md#the-request-ledger))
+with `durable: true`. It keeps its entries in two tables that share the store's `prefix` and `namespace`:
+
+- `<prefix>ledger`, keyed by (`ns`, `kind`, `scope`), holds one row per claim or done entry: `owner`, `holder`,
+  `state`, `fingerprint`, `lease_until`, `retain_until`, `bytes`, and for a stored result `status`, `headers` (JSON
+  text) and `body` (a blob column). An index on (`ns`, `owner`, `retain_until`) serves the owner caps.
+- `<prefix>ledger_charge`, keyed by (`ns`, `owner`, `win`), holds the count of `charge`.
+
+The schema number is 2. `schema()` ends with an `UPDATE` that raises `schema` from 1 to 2 and never lowers a higher
+number; `compat` stays 1, so a host on an older build keeps running against the same tables. The step is safe to run
+again. A host on Postgres or D1 runs the exported schema as a migration before it uses `ledger`; until then every ledger
+call rejects with `@restact/store-sql: schema 2 is not installed under prefix <prefix>; run the exported schema`, and the
+other stores are unaffected.
+
+`claim` is one insert-or-update statement with the cap checks as subqueries, so it needs no interactive transaction.
+SQLite and D1 serialise writers and hold the caps exactly. Postgres runs at `READ COMMITTED`, so several claims racing for
+the last free place can each pass the count and exceed a cap by the number of racers. `accept` and `release` match the
+claim's `holder` and read no clock. A host on more than one instance gives every instance the same database.
 
 ## Route lookup and its index
 

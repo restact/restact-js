@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { type LedgerUnderTest, requestLedgerContract } from "@restact/core/contract";
+import type { RequestLedger } from "@restact/core";
+import { requestLedgerContract } from "@restact/core/contract";
 
 // The ledger of a store. The property is the seam ADR 0029 section 7 adds; the assertion names it when it is missing.
-export function ledgerOf(store: unknown): LedgerUnderTest {
-  const l = (store as { ledger?: LedgerUnderTest }).ledger;
+export function ledgerOf(store: unknown): RequestLedger {
+  const l = (store as { ledger?: RequestLedger }).ledger;
   assert.ok(l, "the store has a ledger");
   return l;
 }
@@ -27,7 +28,7 @@ const C = {
   leaseUntil: 1_060_000,
   retainUntil: 87_400_000,
   reserveBytes: 10,
-  caps: { ownerCount: 10, ownerBytes: 1_000_000, totalCount: 10, totalBytes: 10_000_000 },
+  caps: { ownerCount: 10, ownerBytes: 5_000_000, totalCount: 10, totalBytes: 10_000_000 },
 };
 
 // Everything a dialect's ledger must do beyond the shared contract: it is durable, it survives a second handle on the

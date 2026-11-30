@@ -1,9 +1,12 @@
 import type {
   Access,
   ArtifactStore,
+  LedgerAnswer,
+  LedgerReplay,
   MaybePromise,
   ObjectStore,
   Page,
+  RequestLedger,
   Stored,
   VerbHeader,
   VerbRecord,
@@ -78,7 +81,7 @@ export function sqlStore(
   driver: Driver,
   dialect: Dialect,
   opts: StoreOptions = {},
-): { objects: ObjectStore; verbs: VerbStore; artifacts: ArtifactStore } {
+): { objects: ObjectStore; verbs: VerbStore; artifacts: ArtifactStore; ledger: RequestLedger } {
   const prefix = prefixOf(opts.prefix);
   const ns = namespaceOf(opts.namespace);
   const pageSize = pageSizeOf(opts.pageSize);
@@ -790,5 +793,192 @@ export function sqlStore(
     },
   };
 
-  return { objects, verbs: verbStore, artifacts };
+  // ADR 0029. The tables exist from schema 2; a database still at 1 fails the ledger, not the other stores.
+  const [led, chg] = [`${prefix}ledger`, `${prefix}ledger_charge`];
+  let ledgerOk = false;
+  const ledgerReady = <T>(f: () => MaybePromise<T>, signal?: AbortSignal): MaybePromise<T> =>
+    ready(() => {
+      if (ledgerOk) return f();
+      const verify = (rows: Row[]) => {
+        if (!(rows.length === 1 && whole((rows[0] as Row).value) >= 2)) {
+          throw new Error(
+            `@restact/store-sql: schema 2 is not installed under prefix ${prefix}; run the exported schema`,
+          );
+        }
+        ledgerOk = true;
+        stop(signal);
+        return f();
+      };
+      return then(driver.all(fix(`SELECT value FROM ${meta} WHERE key = 'schema'`), []), verify);
+    }, signal);
+  // A number the caller computes goes into a CAST; anything else would reach the database as NaN or a string.
+  const int = (v: unknown, what: string): number => {
+    if (!Number.isSafeInteger(v))
+      throw new TypeError(`@restact/store-sql: ledger ${what} must be a safe integer`);
+    return v as number;
+  };
+  // A claim is live until retain_until, and a claim (not a done entry) until lease_until.
+  const alive = (t: string) =>
+    `(${t}retain_until > ? AND (${t}state = 'done' OR ${t}lease_until > ?))`;
+  const sizeOf = (r: LedgerReplay | undefined, headers: string | null) =>
+    r === undefined ? 0 : r.body.length + (headers === null ? 0 : headers.length);
+  const ledger: RequestLedger = {
+    durable: true,
+    claim: (c, o) =>
+      ledgerReady(() => {
+        const [now, lease, retain, reserve] = [
+          int(c.now, "now"),
+          int(c.leaseUntil, "leaseUntil"),
+          int(c.retainUntil, "retainUntil"),
+          int(c.reserveBytes, "reserveBytes"),
+        ];
+        const caps = c.caps;
+        const [oc, ob, tc, tb] = [
+          int(caps.ownerCount, "ownerCount"),
+          int(caps.ownerBytes, "ownerBytes"),
+          int(caps.totalCount, "totalCount"),
+          int(caps.totalBytes, "totalBytes"),
+        ];
+        const fp = c.fingerprint ?? null;
+        const mine = `ns = ? AND owner = ? AND ${alive("")}`;
+        const all_ = `ns = ? AND ${alive("")}`;
+        // One statement: the insert is skipped when a cap refuses it, and a conflicting row is replaced only when it
+        // is absent in the sense of the contract. SQLite and D1 serialise writers; on Postgres a race for the last
+        // place can overshoot a cap by the number of racers, which the contract allows.
+        return then(
+          wrote(
+            `INSERT INTO ${led} (ns, kind, scope, owner, holder, state, fingerprint, lease_until, retain_until, ` +
+              "bytes, status, headers, body) " +
+              "SELECT ?, ?, ?, ?, ?, 'claimed', ?, CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), NULL, NULL, NULL " +
+              `WHERE (SELECT COUNT(*) FROM ${led} WHERE ${mine}) < CAST(? AS BIGINT) ` +
+              `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${mine}) + CAST(? AS BIGINT) <= CAST(? AS BIGINT) ` +
+              `AND (SELECT COUNT(*) FROM ${led} WHERE ${all_}) < CAST(? AS BIGINT) ` +
+              `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${all_}) + CAST(? AS BIGINT) <= CAST(? AS BIGINT) ` +
+              "ON CONFLICT (ns, kind, scope) DO UPDATE SET owner = excluded.owner, holder = excluded.holder, " +
+              "state = 'claimed', fingerprint = excluded.fingerprint, lease_until = excluded.lease_until, " +
+              "retain_until = excluded.retain_until, bytes = excluded.bytes, status = NULL, headers = NULL, " +
+              `body = NULL WHERE NOT ${alive(`${led}.`)}`,
+            [
+              ...[ns, c.kind, c.scope, c.owner, c.holder, fp],
+              ...[lease, retain, reserve],
+              ...[ns, c.owner, now, now, oc],
+              ...[ns, c.owner, now, now, reserve, ob],
+              ...[ns, now, now, tc],
+              ...[ns, now, now, reserve, tb],
+              ...[now, now],
+            ],
+          ),
+          (won): MaybePromise<LedgerAnswer> => {
+            if (won) return { state: "claimed" };
+            stop(o?.signal);
+            return then(
+              all(
+                `SELECT holder, state, fingerprint, lease_until, retain_until, status, headers, body FROM ${led} ` +
+                  "WHERE ns = ? AND kind = ? AND scope = ?",
+                [ns, c.kind, c.scope],
+              ),
+              (rows): LedgerAnswer => {
+                const r = rows[0];
+                const done = r?.state === "done";
+                if (
+                  r === undefined ||
+                  !(whole(r.retain_until) > now && (done || whole(r.lease_until) > now))
+                ) {
+                  // No live row and no insert: a cap refused it (or the row went away in between, which is safe too).
+                  return { state: "full" };
+                }
+                if (
+                  c.fingerprint !== undefined &&
+                  r.fingerprint != null &&
+                  r.fingerprint !== c.fingerprint
+                ) {
+                  return { state: "mismatch" };
+                }
+                if (!done) return { state: "in-flight" };
+                if (r.status == null) return { state: "done" };
+                return {
+                  state: "done",
+                  result: {
+                    status: Number(r.status),
+                    headers: json(r.headers) as [string, string][],
+                    body: bytes(r.body),
+                  },
+                };
+              },
+            );
+          },
+        );
+      }, o?.signal),
+    accept: (kind, scope, holder, retainUntil, result, o) =>
+      ledgerReady(() => {
+        const headers = result === undefined ? null : JSON.stringify(result.headers);
+        // No clock: the holder match is what keeps a lapsed holder from finishing a newer claim.
+        return wrote(
+          `UPDATE ${led} SET state = 'done', retain_until = ?, bytes = ?, status = ?, headers = ?, body = ? ` +
+            "WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed'",
+          [
+            int(retainUntil, "retainUntil"),
+            sizeOf(result, headers),
+            result === undefined ? null : int(result.status, "status"),
+            headers,
+            result === undefined ? null : new Uint8Array(result.body),
+            ns,
+            kind,
+            scope,
+            holder,
+          ],
+        );
+      }, o?.signal),
+    release: (kind, scope, holder, o) =>
+      ledgerReady(
+        () =>
+          wrote(
+            `DELETE FROM ${led} WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed'`,
+            [ns, kind, scope, holder],
+          ),
+        o?.signal,
+      ),
+    charge: (owner, window, bound, o) =>
+      ledgerReady(
+        () =>
+          wrote(
+            `INSERT INTO ${chg} (ns, owner, win, n) SELECT ?, ?, CAST(? AS BIGINT), 1 WHERE CAST(? AS BIGINT) > 0 ` +
+              `ON CONFLICT (ns, owner, win) DO UPDATE SET n = ${chg}.n + 1 WHERE ${chg}.n < CAST(? AS BIGINT)`,
+            [ns, owner, int(window, "window"), int(bound, "bound"), bound],
+          ),
+        o?.signal,
+      ),
+    sweep: (now, limit, o) =>
+      ledgerReady(() => {
+        const [t, n] = [int(now, "now"), int(limit, "limit")];
+        return then(
+          driver.run(
+            fix(
+              `DELETE FROM ${led} WHERE (ns, kind, scope) IN (SELECT ns, kind, scope FROM ${led} ` +
+                `WHERE ns = ? AND NOT ${alive("")} LIMIT ?)`,
+            ),
+            [ns, t, t, n],
+          ),
+          (gone) => {
+            const left = n - Number(gone);
+            if (left <= 0) return Number(gone);
+            stop(o?.signal);
+            // A window older than the owner's newest is never charged again.
+            return then(
+              driver.run(
+                fix(
+                  `DELETE FROM ${chg} WHERE (ns, owner, win) IN (SELECT a.ns, a.owner, a.win FROM ${chg} a ` +
+                    "WHERE a.ns = ? AND EXISTS (SELECT 1 FROM " +
+                    `${chg} b WHERE b.ns = a.ns AND b.owner = a.owner AND b.win > a.win) LIMIT ?)`,
+                ),
+                [ns, left],
+              ),
+              (more) => Number(gone) + Number(more),
+            );
+          },
+        );
+      }, o?.signal),
+  };
+
+  return { objects, verbs: verbStore, artifacts, ledger };
 }

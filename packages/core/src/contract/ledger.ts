@@ -1,56 +1,20 @@
 import assert from "node:assert/strict";
+import type {
+  LedgerAnswer,
+  LedgerCaps,
+  LedgerClaim,
+  LedgerKind,
+  LedgerReplay,
+  RequestLedger,
+} from "../types.ts";
 import type { TestApi } from "./index.ts";
 
-// The shape the suite drives. It is written out here so the suite states the contract of ADR 0029 section 1 without
-// importing the core's type; a ledger that satisfies RequestLedger satisfies this.
-type Kind = "idempotency" | "webhook";
-type Replay = { status: number; headers: [string, string][]; body: Uint8Array };
-type Caps = { ownerCount: number; ownerBytes: number; totalCount: number; totalBytes: number };
-type Claim = {
-  kind: Kind;
-  scope: string;
-  owner: string;
-  holder: string;
-  now: number;
-  leaseUntil: number;
-  retainUntil: number;
-  fingerprint?: string;
-  reserveBytes: number;
-  caps: Caps;
-};
-type Answer =
-  | { state: "claimed" }
-  | { state: "in-flight" }
-  | { state: "done"; result?: Replay }
-  | { state: "mismatch" }
-  | { state: "full" };
-type Maybe<T> = T | Promise<T>;
-export type LedgerUnderTest = {
-  readonly durable: boolean;
-  claim(c: Claim, opts?: { signal?: AbortSignal }): Maybe<Answer>;
-  accept(
-    kind: Kind,
-    scope: string,
-    holder: string,
-    retainUntil: number,
-    result?: Replay,
-    opts?: { signal?: AbortSignal },
-  ): Maybe<boolean>;
-  release(
-    kind: Kind,
-    scope: string,
-    holder: string,
-    opts?: { signal?: AbortSignal },
-  ): Maybe<boolean>;
-  charge(
-    owner: string,
-    window: number,
-    bound: number,
-    opts?: { signal?: AbortSignal },
-  ): Maybe<boolean>;
-  sweep?(now: number, limit: number, opts?: { signal?: AbortSignal }): Maybe<number>;
-};
-type Factory = () => LedgerUnderTest | Promise<LedgerUnderTest>;
+type Kind = LedgerKind;
+type Replay = LedgerReplay;
+type Caps = LedgerCaps;
+type Claim = LedgerClaim;
+type Answer = LedgerAnswer;
+type Factory = () => RequestLedger | Promise<RequestLedger>;
 
 const N = 1_000_000; // the caller's clock: a ledger reads none, so every case names its own time
 const LEASE = 60_000;
@@ -82,7 +46,7 @@ const replay = (over: Partial<Replay> = {}): Replay => ({
   body: enc('{"ok":true}'),
   ...over,
 });
-const state = async (l: LedgerUnderTest, over: Partial<Claim> = {}) =>
+const state = async (l: RequestLedger, over: Partial<Claim> = {}) =>
   (await l.claim(claimOf(over))).state;
 
 // Any Uint8Array passes, a Node subclass included; deepEqual would compare prototypes.
@@ -281,7 +245,10 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       it("keeps a lapsed holder from finishing or releasing the newer claim", async () => {
         const l = await make();
         await l.claim(claimOf({ holder: "old" }));
-        assert.equal(await state(l, { holder: "new", now: N + LEASE + 1 }), "claimed");
+        assert.equal(
+          await state(l, { holder: "new", now: N + LEASE + 1, leaseUntil: N + 2 * LEASE + 1 }),
+          "claimed",
+        );
         assert.equal(await l.accept("idempotency", sc(1), "old", N + DAY, replay()), false);
         assert.equal(await l.release("idempotency", sc(1), "old"), false);
         assert.equal(

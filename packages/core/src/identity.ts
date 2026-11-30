@@ -1,4 +1,5 @@
 // ADR 0028: the caller identity a verb may read. The pairwise subject, the option check and the per-frame view.
+import { wellFormed } from "./path.ts";
 import type { Principal } from "./types.ts";
 
 const KEY_MIN = 32;
@@ -15,8 +16,6 @@ export type IdentityCtx = Readonly<{
 // Matched by tag, so an array from another realm is accepted.
 const isU8 = (v: unknown): v is Uint8Array =>
   Object.prototype.toString.call(v) === "[object Uint8Array]";
-
-const wellFormed = (s: string) => (s as string & { isWellFormed(): boolean }).isWellFormed();
 
 export function checkIdentity(raw: unknown): IdentityCtx | undefined {
   if (raw === undefined) return undefined;
@@ -41,7 +40,10 @@ export function checkIdentity(raw: unknown): IdentityCtx | undefined {
     throw new TypeError("createCore: identity.discloseRealIdentity must be a boolean");
   }
   const disclose = discloseRealIdentity === true;
-  if (pairwiseKey === undefined ? !disclose : !isU8(pairwiseKey) || pairwiseKey.length < KEY_MIN) {
+  // The copy is the key's real bytes: an own "length" property on the host's array cannot lengthen it.
+  const copy = isU8(pairwiseKey) ? new Uint8Array(pairwiseKey) : undefined;
+  if (pairwiseKey === undefined ? !disclose : !copy || copy.length < KEY_MIN) {
+    copy?.fill(0);
     throw new TypeError(
       `createCore: identity.pairwiseKey must be a Uint8Array of at least ${KEY_MIN} bytes${
         pairwiseKey === undefined ? " unless discloseRealIdentity is true" : ""
@@ -50,10 +52,18 @@ export function checkIdentity(raw: unknown): IdentityCtx | undefined {
   }
   let list: string[] = [];
   if (claims !== undefined) {
-    if (!Array.isArray(claims) || claims.some((c) => typeof c !== "string" || c === "")) {
+    if (!Array.isArray(claims)) {
       throw new TypeError("createCore: identity.claims must be an array of non-empty strings");
     }
-    list = [...(claims as string[])];
+    // An accessor element could answer differently on each read, so only data elements are accepted; the copy is then
+    // what is checked and kept.
+    if (Object.values(Object.getOwnPropertyDescriptors(claims)).some((d) => !("value" in d))) {
+      throw new TypeError("createCore: identity.claims must hold plain elements, not accessors");
+    }
+    list = Array.from(claims as unknown[]) as string[];
+    if (list.some((c) => typeof c !== "string" || c === "")) {
+      throw new TypeError("createCore: identity.claims must be an array of non-empty strings");
+    }
     if (new Set(list).size !== list.length) {
       throw new TypeError("createCore: identity.claims must not repeat a name");
     }
@@ -68,12 +78,11 @@ export function checkIdentity(raw: unknown): IdentityCtx | undefined {
     }
   }
   let key: Promise<CryptoKey> | undefined;
-  if (pairwiseKey !== undefined) {
+  if (copy) {
     if (typeof crypto === "undefined" || crypto.subtle === undefined) {
       throw new TypeError("createCore: identity.pairwiseKey needs crypto.subtle");
     }
     // Our copy is wiped once imported; the imported key cannot be read back.
-    const copy = new Uint8Array(pairwiseKey as Uint8Array);
     key = crypto.subtle
       .importKey("raw", copy, { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
       .finally(() => copy.fill(0));
@@ -139,6 +148,8 @@ export async function frameView(
       subject = p.sub;
     } else {
       if (!id.key) throw new TypeError("no pairwise key");
+      // Checked before it becomes a cache key, or ["alice"] and "alice" would share one entry.
+      if (owner !== null && typeof owner !== "string") throw new TypeError("owner is not text");
       const k = owner === null ? "n" : `s${owner}`;
       let pending = cache.get(k);
       if (!pending) {

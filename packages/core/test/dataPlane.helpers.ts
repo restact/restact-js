@@ -140,7 +140,7 @@ export function rig(
     // The routing base and the base that references carry (#37); both default to the rig's BASE.
     basePath?: string;
     publicBasePath?: unknown;
-    // ADR 0028: the caller-identity option; unknown because CoreOptions does not name it yet.
+    // ADR 0028: the caller-identity option; unknown so a test can pass a malformed one.
     identity?: unknown;
     // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
     noAnchors?: boolean;

@@ -33,7 +33,7 @@ What the draft requires:
   `order-by` property, the path as `text` when `order-by` is none, and `text("")` when the property is absent. A
   `query-cursor` is `{ order-value: string, path: string }` and is opaque to the verb (O l.705-716, O l.756-759).
 - `get-bytes` and `get-bytes-at` read an object's binary value under the token `object-binary`, which requires
-  `binary-values` (O l.632-643, O l.1206-1240). A server that advertises `object-binary` MUST also advertise
+  `binary-values` (O l.632-643, O l.1206-1239). A server that advertises `object-binary` MUST also advertise
   `binary-values` (O l.658).
 - The read tier is `get` and `get-at` together with each function under a token of its own that the server
   advertises, `query` and `get-bytes` among them (O l.835-840). A read-tier server gives a script `get-bytes` and
@@ -43,7 +43,7 @@ What the draft requires:
 - On upload a server refuses `403` `disallowed-import` a component that imports a separately tokened function it does
   not implement, and MAY accept one it implements without advertising the token (l.1227-1231).
 - A prefix on the object listing is empty or ends in `/`, is compared code point by code point, and is refused when it
-  begins with `/`, holds `//` or has a segment beginning with `@` (O l.199-217). The trailing `/` keeps a timed
+  begins with `/`, holds `//` or has a segment beginning with `@` (O l.199-216). The trailing `/` keeps a timed
   probe to whole path segments (O l.1243-1250).
 - Sealed values are placed as absent in a `query` order (O l.920-925). That rule applies only under
   `sealed-subjects`, which restact-js does not advertise.
@@ -127,7 +127,7 @@ A host store without `scan` keeps working; it does not get `verb-object-query` (
 
 ### 3. The prefix
 
-The `prefix` argument uses the object-listing grammar (O l.199-217): empty, or a client-addressable path prefix
+The `prefix` argument uses the object-listing grammar (O l.199-216): empty, or a client-addressable path prefix
 ending in `/` with no leading `/`, no `//` and no segment beginning with `@`. It holds no U+0000 and is well-formed
 text (#162), and is at most `ctx.maxPathBytes` bytes. It is compared code point by code point, case-sensitive, with
 no normalization. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself; the empty prefix finds every

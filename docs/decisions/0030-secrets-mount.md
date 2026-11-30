@@ -16,7 +16,7 @@ What the draft requires of a server that advertises `secrets-management`:
 - A mount is an operator-configured route pattern over the object grammar. A `PUT` on a mount path that carries a
   `value` member forwards the value to an external secrets backend and persists metadata only. No path on the server
   returns the value (C l.140-147). Serving a method by passing a member's value outside the server is extension point
-  E7, and the object's own policy still governs the method (C l.133-136, l.425-429).
+  E7, and the object's own policy still governs the method (C l.134-136, l.425-429).
 - The object at a mount path is an ordinary governed object. Two members are reserved: `value` is write-only, never
   persisted and never returned, and `version` is mediation-owned and refused on every client write. A non-JSON `PUT`
   on a mount path is refused. A `GET` serves metadata only. A reference created this way is born with an explicit

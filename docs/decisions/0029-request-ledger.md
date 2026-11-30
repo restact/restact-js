@@ -78,20 +78,45 @@ type LedgerKind = "idempotency" | "webhook";
 type Replay = { status: number; headers: [string, string][]; body: Uint8Array };
 interface RequestLedger {
   readonly durable: boolean; // keeps its entries across a restart of every process that uses it
-  claim(c: {
-    kind: LedgerKind; scope: string; owner: string; holder: string;
-    now: number; leaseUntil: number; retainUntil: number;
-    fingerprint?: string; reserveBytes: number; caps: LedgerCaps;
-  }, opts?: CallOpts): MaybePromise<
-    | { state: "claimed" } | { state: "in-flight" } | { state: "done"; result?: Replay }
-    | { state: "mismatch" } | { state: "full" }>;
-  accept(kind: LedgerKind, scope: string, holder: string, retainUntil: number, result?: Replay,
-    opts?: CallOpts): MaybePromise<boolean>;
+  claim(
+    c: {
+      kind: LedgerKind;
+      scope: string;
+      owner: string;
+      holder: string;
+      now: number;
+      leaseUntil: number;
+      retainUntil: number;
+      fingerprint?: string;
+      reserveBytes: number;
+      caps: LedgerCaps;
+    },
+    opts?: CallOpts,
+  ): MaybePromise<
+    | { state: "claimed" }
+    | { state: "in-flight" }
+    | { state: "done"; result?: Replay }
+    | { state: "mismatch" }
+    | { state: "full" }
+  >;
+  accept(
+    kind: LedgerKind,
+    scope: string,
+    holder: string,
+    retainUntil: number,
+    result?: Replay,
+    opts?: CallOpts,
+  ): MaybePromise<boolean>;
   release(kind: LedgerKind, scope: string, holder: string, opts?: CallOpts): MaybePromise<boolean>;
   charge(owner: string, window: number, bound: number, opts?: CallOpts): MaybePromise<boolean>;
   sweep?(now: number, limit: number, opts?: CallOpts): MaybePromise<number>;
 }
-type LedgerCaps = { ownerCount: number; ownerBytes: number; totalCount: number; totalBytes: number };
+type LedgerCaps = {
+  ownerCount: number;
+  ownerBytes: number;
+  totalCount: number;
+  totalBytes: number;
+};
 ```
 
 The contract, which a suite in `packages/core/src/contract/ledger.ts` states for any implementation:
@@ -215,7 +240,7 @@ A `done` answer is sent as stored: the status, the header fields the core set an
 is `200` with the content type of `outputHeaders`; for an HTTP verb, its status, its validated fields after the
 core's hardening and its content type, which H l.688-691 requires. A stored field list never holds `Set-Cookie` or a
 field the core does not build, because only `httpAnswer` and `outputHeaders` fill it. No replay header exists for
-this feature, and none is added: `Restact-Webhook-Replay` belongs to `webhook-verification` (H l.1041-1044).
+this feature, and none is added: `Restact-Webhook-Replay` belongs to `webhook-verification` (H l.1042-1044).
 
 ### 7. store-sql
 
@@ -247,17 +272,17 @@ non-durable ledger is accepted here: the draft allows eviction, and a restart is
 
 ## Threat model
 
-| Attacker controls | Gains | Why it stays within the caller's authority |
-|---|---|---|
-| a request's key | a replay of its own earlier result on the same route | the scope binds the subject and the request's route; another caller's key is a distinct request (P l.795-797) |
-| a request's key, guessed or stolen from another caller | nothing | the guesser's subject is in the scope, so its request is a new one and runs under its own authority |
-| a repeat after revocation | nothing | resolution and the execute policy run before the claim (section 3) |
-| the anonymous principal | nothing new | the key is ignored for it, so no shared identity replays a result to another caller |
-| many keys | `503` for its own keyed requests | the owner caps; the total caps bound the ledger; reservations bound bytes before a result exists |
-| a verb's code | what its own outcome stores, once, for the caller who ran it | the verb never sees the key, the scope or the ledger; only a committed success is stored, with the fields the core built |
-| a verb that writes then fails | a second run on a repeat | the claim is released (D7); the verb's own idempotency covers it (#243), as without a key |
-| a payload swapped under one key | `422` | the fingerprint covers the method, the content type and the input |
-| an object value | nothing | no object value reaches the ledger |
+| Attacker controls                                      | Gains                                                        | Why it stays within the caller's authority                                                                               |
+| ------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| a request's key                                        | a replay of its own earlier result on the same route         | the scope binds the subject and the request's route; another caller's key is a distinct request (P l.795-797)            |
+| a request's key, guessed or stolen from another caller | nothing                                                      | the guesser's subject is in the scope, so its request is a new one and runs under its own authority                      |
+| a repeat after revocation                              | nothing                                                      | resolution and the execute policy run before the claim (section 3)                                                       |
+| the anonymous principal                                | nothing new                                                  | the key is ignored for it, so no shared identity replays a result to another caller                                      |
+| many keys                                              | `503` for its own keyed requests                             | the owner caps; the total caps bound the ledger; reservations bound bytes before a result exists                         |
+| a verb's code                                          | what its own outcome stores, once, for the caller who ran it | the verb never sees the key, the scope or the ledger; only a committed success is stored, with the fields the core built |
+| a verb that writes then fails                          | a second run on a repeat                                     | the claim is released (D7); the verb's own idempotency covers it (#243), as without a key                                |
+| a payload swapped under one key                        | `422`                                                        | the fingerprint covers the method, the content type and the input                                                        |
+| an object value                                        | nothing                                                      | no object value reaches the ledger                                                                                       |
 
 Stored results sit in the host's store beside object data and need the same protection; a result is the response the
 same caller already received. The ledger key holds no subject or key in clear: the scope is a hash, and `owner`

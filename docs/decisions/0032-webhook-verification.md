@@ -17,7 +17,7 @@ draft-byrd-restact-connectors-00.md, all at stackumi/restact a417865, with `regi
 
 ## Context
 
-The draft (H l.805-1133): a verb deployed with `verify=<scheme>` and `verify_secret=<reference>` runs only as the
+The draft (H l.805-1132): a verb deployed with `verify=<scheme>` and `verify_secret=<reference>` runs only as the
 root of a delivery to its own route whose HMAC the server verified with a key from the secrets mount bound to that
 route, once per signed delivery, charged to its owner's webhook account. A server advertises `webhook-verification`
 only beside `verb-http-handler` and `secrets-management` (H l.215-218). Deployment has seven invariants and four
@@ -44,8 +44,8 @@ A host that turns it on (illustrative):
 createCore({
   // ...
   httpVerbs: {},
-  secrets: { mount: "ws/{ws}/secrets/{name}", backend }, // ADR 0030
-  webhooks: { ledger: store.ledger },                    // durable; account and maxBytes take their defaults
+  secrets: { mounts: ["ws/{id}/secrets/{id}"], backend }, // ADR 0030
+  webhooks: { ledger: store.ledger }, // durable; account and maxBytes take their defaults
 });
 ```
 
@@ -53,7 +53,7 @@ createCore({
 
 `createCore({ webhooks: { ledger, maxBytes?, deliveriesPerDay?, audit? } })`. The core advertises
 `webhook-verification` exactly when `webhooks` is set. `createCore` throws a `TypeError` naming the cause when
-`webhooks` is set and `httpVerbs` is absent, the secrets mount of ADR 0030 is absent, or `ledger.durable` is not
+`webhooks` is set and `httpVerbs` is absent, `secrets` (ADR 0030) is absent, or `ledger.durable` is not
 `true` (H l.1017-1020: kept across a restart). A misconfiguration is refused at construction, never turned into a
 silent absence of the token.
 
@@ -71,13 +71,13 @@ unrecognized (H l.219-237).
 One pure module, `packages/core/src/webhook.ts`, holds the four registered schemes (`github`, `stripe`, `slack`,
 `standard-webhooks`, H l.956-996). Each is a table entry: the fields it names, a parser from field values to a
 timestamp (or none) and candidate signatures as decoded bytes, and a builder of the signed content from the parsed
-values and the content as received. `service.httpVerbs.webhookSchemes` lists the four, sorted (H l.765-770).
+values and the content as received. `service.httpVerbs.webhookSchemes` lists the four, sorted (H l.768-769).
 
 - A timestamp is 1 to 19 ASCII digits, compared with the clock as a `BigInt` so no digit string overflows; the
-  tolerance is 300 seconds each way (H l.920-923).
+  tolerance is 300 seconds each way (H l.919-920).
 - A hex MAC is exactly 64 lowercase hex digits. A `stripe` `v1` or `standard-webhooks` `v1` value in another form
   never matches; a `github` or `slack` field in another form is `malformed-header`.
-- A field the scheme names whose value holds `, ` is `malformed-header` (H l.923-927), the Fetch reading of ADR 0011
+- A field the scheme names whose value holds `, ` is `malformed-header` (H l.922-925), the Fetch reading of ADR 0011
   section 5.
 - The `standard-webhooks` key is the reference's value with an optional `whsec_` prefix, base64-decoded; a value
   that does not decode is a key below the floor (H l.985-989).
@@ -87,12 +87,12 @@ values and the content as received. `service.httpVerbs.webhookSchemes` lists the
 
 ### 3. The key
 
-The key bytes come from ADR 0030's backend through the core, never through a verb. The core keeps the imported
-`CryptoKey` (not the bytes) in a cache keyed by reference path and the reference's `version`, for at most 60
-seconds and at most 1024 entries, and overwrites its copy of the bytes after the import. After a `mismatch`, the core
-refreshes the key of that reference at most once per 10 seconds; a mismatch inside that window is audited
-`rate-limited` (H l.1121-1123) and still answered "does not match". The key is used only in step 6 of section 5 (H
-l.948-950).
+The key bytes come from `backend.resolve({ path, version })` of ADR 0030, called by the core and never by a verb. The
+core keeps the imported `CryptoKey` (not the bytes) in a cache keyed by reference path and the reference's `version`,
+for at most 60 seconds and at most 1024 entries, and overwrites its copy of the bytes after the import. After a
+`mismatch`, the core refreshes the key of that reference at most once per 10 seconds; a mismatch inside that window is
+audited `rate-limited` (H l.1121-1123) and still answered "does not match". The key is used only in step 6 of section
+5 (H l.948-950).
 
 ### 4. Deployment
 
@@ -100,17 +100,17 @@ l.948-950).
 `verify` to a scheme is checked in this order, and nothing is deployed on any refusal:
 
 1. The invariants that read only the request and the record being written, each `400` `invalid-input` with a
-   detail naming the rule (H l.822-838): `http=true` and `verify_secret` present; an action; a concrete route with
+   detail naming the rule (H l.822-837): `http=true` and `verify_secret` present; an action; a concrete route with
    no pattern segment; a name the grammar does not reserve (already refused by `path.ts`); the redirect grant
    `none`; an `execute` policy that admits the anonymous principal, with the draft's detail "a webhook sender calls
    anonymously; deploy with exec=public (the signature check is its authentication)"; an owner that is not the
    anonymous principal. A `verify` value that names no scheme the core implements is `400` naming `verify`
    (H l.993-994).
 2. The deploy authority of ADR 0027 and the existing owner protections, unchanged.
-3. Owner only (H l.848-853): `403` `forbidden` when the deployment sets `verify` on an existing verb, replaces a
+3. Owner only (H l.848-852): `403` `forbidden` when the deployment sets `verify` on an existing verb, replaces a
    verify-gated verb keeping `verify` (any deployment interface, `PUT …:verb/code`, a rollback), or sets
    `verify=none`, unless the deployer is the verb's owner.
-4. The secret refusals, first that applies (H l.840-847, C l.281-284), each `403`: `secret-not-mount` (the path
+4. The secret refusals, first that applies (H l.840-846, C l.281-284), each `403`: `secret-not-mount` (the path
    is not under ADR 0030's mount); `secret-denied` (the deployer may not `read` the reference, or it does not exist,
    answered alike); `secret-not-bound` (the `verifiers` member does not list this route, written as its discovery
    entry writes it, with the deployer's subject, byte for byte; a member that does not parse lists nothing,
@@ -123,7 +123,7 @@ deployment last set or kept `verify` (H l.855-860). Discovery and `meta` show `v
 reference (H l.775-777). A replacement that omits `verify` keeps the scheme, the reference and `http`, re-checks
 items 1 and 4 on the carried record, and names the kept declarations in the response; `verify=none` clears them
 (H l.862-867). A `PUT …:verb/policy` re-checks the `execute` invariant. When `verifiers` lists more than one
-route, the deploy response carries the draft's shared-secret warning in a `warnings` array (H l.882-887).
+route, the deploy response carries the draft's shared-secret warning in a `warnings` array (H l.883-887).
 restact-js offers no `runs_as`, `llm` or `webhook` capability, so the rules of H l.864-880 have nothing to
 withhold and their parameters stay unrecognized.
 
@@ -137,16 +137,16 @@ For an HTTP request whose resolved record is verify-gated, on a core that advert
 steps. Resolution and the method and request checks (`405`, and the action `400`s) come first, since a request with
 another method is not an invocation of the verb.
 
-1. Size (H l.909-911). A `Content-Length` over `maxBytes` is `413` before reading; the content is then read whole,
+1. Size (H l.908-910). A `Content-Length` over `maxBytes` is `413` before reading; the content is then read whole,
    bounded by `maxBytes` and the request deadline, and over it is `413`. Audit `too-large`.
-2. Route (H l.912-916). The request's decoded object path must equal the record's pattern; otherwise `403`
+2. Route (H l.911-914). The request's decoded object path must equal the record's pattern; otherwise `403`
    `forbidden`, "this verb accepts only signed deliveries at its own route". Audit `wrong-route`.
-3. Authorization (H l.917-918). The caller's execute policy, as for any invocation. The declarations `500`, the
+3. Authorization (H l.915-916). The caller's execute policy, as for any invocation. The declarations `500`, the
    `requires` `501` and the memory-limit `501` follow here, as after authority on main.
-4. Header fields (H l.919-927). `missing-header`, then `malformed-header`, then `stale-timestamp` or
+4. Header fields (H l.917-925). `missing-header`, then `malformed-header`, then `stale-timestamp` or
    `future-timestamp`: `403` `signature-invalid`, no `WWW-Authenticate`, detail "this route accepts only signed
    deliveries" and the reason (H l.1092-1098). The scheme's fields are read whatever the ceiling holds (H l.951-954).
-5. Key (H l.928-938). Each of these is `503` `unavailable` with one detail for all, "this route cannot verify
+5. Key (H l.926-938). Each of these is `503` `unavailable` with one detail for all, "this route cannot verify
    deliveries now": the owner is not `acceptedBy` (`owner-changed`); the reference is not under the mount or its
    `verifiers` does not list the route and the owner (`not-bound`); the owner may not `read` it, evaluated for an
    attenuated principal holding only the owner's subject (`secret-denied`); the key does not resolve
@@ -162,7 +162,7 @@ another method is not an invocation of the verb.
 
 The attenuated evaluation is new in `policy.ts`: a principal with the subject alone, no roles, groups, scopes or
 claims, where a `deny` rule keyed on any of those attributes matches, so attenuation never escapes a `deny`
-(P l.1610-1620). An owner whose `read` comes only through a role is refused at step 5, as H l.935-936 states.
+(P l.1610-1620). An owner whose `read` comes only through a role is refused at step 5, as H l.934-935 states.
 
 A verify-gated verb's request never reads `Idempotency-Key` (H l.1039, ADR 0029 section 2). Steps 1 to 8 run in the
 core before the driver call, so every executor verifies alike (H l.950-951).
@@ -193,7 +193,7 @@ cannot tell whether the verb committed:
 - Every other outcome, where the commit began and did not complete (a `504` during it, a refused second record):
   `accept`, so the delivery never runs twice. The sender sees the `5xx`, and a redelivery is answered as a replay.
 
-An HTTP verb calls functions only (H l.664-672), so no composed child holds a write that could commit apart from the
+An HTTP verb calls functions only (H l.664-671), so no composed child holds a write that could commit apart from the
 root. The finishing writes are ADR 0029 section 4's bookkeeping, exempt from the deadline under their own bound. A
 claim whose holder ended lapses at the lease, after the request could still be running (H l.1025-1026).
 
@@ -203,7 +203,7 @@ Step 8 calls `charge(owner, window, deliveriesPerDay)`, where `window` is the UT
 refusal is `429` `quota` with the detail "the verb owner's webhook account is exhausted for today", the claim is
 released, and the audit reason is `quota` (H l.944-945, l.1086-1087). restact-js keeps no per-principal quota of its
 own, so this account is the only account and draws on nothing of the owner's; each delivery is also bounded by its wall
-limit and heap, and its call tree by ADR 0010's bounds (H l.1068-1079). A charge is never refunded: a released delivery
+limit and heap, and its call tree by ADR 0010's bounds (H l.1069-1079). A charge is never refunded: a released delivery
 that is sent again is charged again, which the account bounds (H l.1166-1173).
 
 ### 8. The entry gate
@@ -219,24 +219,24 @@ optional (H l.1054-1056).
 ### 9. Failures and audit
 
 The wire answers are those of sections 5 to 7. The audit record is `{ route, scheme, reason }` with one reason from
-H l.1105-1123, never the signature, the key, the key's length or the content (H l.1100-1103). `webhooks.audit`
+H l.1105-1123, never the signature, the key, the key's length or the content (H l.1101-1103). `webhooks.audit`
 receives it; absent, the core prints it with `console.warn` and the `restact:` prefix, coalesced to one line per
 route and reason per second with a count of those dropped, as ADR 0023's sink coalesces, so a flood of forged
 deliveries cannot flood the log. Accepted deliveries are not audited.
 
 ## Threat model
 
-| Attacker controls | Gains | Why it stays within the caller's authority |
-|---|---|---|
-| a webhook sender, or anyone who can make a provider send | a run of the verb as the anonymous principal, once per signed delivery, charged to the owner's account | only with a MAC under a key bound to the route; the identity is claimed before the run and kept across a restart; the account is bounded per owner |
-| a forged or replayed request | `403` with a reason about its own request, `409`, or a replay `200` that runs nothing | the reasons describe only what the sender wrote; receiver-side failures share one `503` (H l.1098-1100) |
-| a request at another path | `403` at step 2 | no scheme signs the target, so only the exact route runs (H l.1186-1188) |
-| a verb's code | the verified body | the key never reaches a verb, a response, a log or an audit record; there is no import that computes with it and no handshake that MACs chosen content (H l.1125-1132) |
-| a deployer | a receiver for a reference it may read and that lists it | `read` is checked before the binding, so it learns nothing of a reference it may not read (H l.845-847); only the owner sets, keeps or clears `verify` |
-| a later owner of the route | nothing | `verifiers` names the owner, and `acceptedBy` refuses deliveries until the owner deploys `verify` itself |
-| a timing probe on the compare | nothing | decoded bytes, full-length constant-time compare (H l.940-942) |
-| content sizes | at most `maxBytes` of hashing per request | every key-free check runs first (H l.1180-1186) |
-| an object value | nothing new | the `verifiers` member is the owner's and is compared byte for byte, unparsed as listing nothing |
+| Attacker controls                                        | Gains                                                                                                  | Why it stays within the caller's authority                                                                                                                             |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a webhook sender, or anyone who can make a provider send | a run of the verb as the anonymous principal, once per signed delivery, charged to the owner's account | only with a MAC under a key bound to the route; the identity is claimed before the run and kept across a restart; the account is bounded per owner                     |
+| a forged or replayed request                             | `403` with a reason about its own request, `409`, or a replay `200` that runs nothing                  | the reasons describe only what the sender wrote; receiver-side failures share one `503` (H l.1098-1099)                                                                |
+| a request at another path                                | `403` at step 2                                                                                        | no scheme signs the target, so only the exact route runs (H l.1186-1188)                                                                                               |
+| a verb's code                                            | the verified body                                                                                      | the key never reaches a verb, a response, a log or an audit record; there is no import that computes with it and no handshake that MACs chosen content (H l.1125-1132) |
+| a deployer                                               | a receiver for a reference it may read and that lists it                                               | `read` is checked before the binding, so it learns nothing of a reference it may not read (H l.845-846); only the owner sets, keeps or clears `verify`                 |
+| a later owner of the route                               | nothing                                                                                                | `verifiers` names the owner, and `acceptedBy` refuses deliveries until the owner deploys `verify` itself                                                               |
+| a timing probe on the compare                            | nothing                                                                                                | decoded bytes, full-length constant-time compare (H l.940-942)                                                                                                         |
+| content sizes                                            | at most `maxBytes` of hashing per request                                                              | every key-free check runs first (H l.1180-1186)                                                                                                                        |
+| an object value                                          | nothing new                                                                                            | the `verifiers` member is the owner's and is compared byte for byte, unparsed as listing nothing                                                                       |
 
 A delivery's authority is the anonymous principal's, never the owner's or the caller's, so it never exceeds what an
 unauthenticated caller of a `public` verb holds. The owner's `read` is decided on its subject alone, so a role
@@ -271,7 +271,7 @@ enables it (section 1). Deno and Bun run it where a durable store-sql driver run
 - ADR 0011 section 12 and its tasks W1 to W5 are carried by this record's slices.
 - A delivery costs a key cache hit or a backend read, one HMAC, a claim, a charge and a finishing write.
 - A sender sees a `5xx` and then a replay `200` for a delivery whose commit was uncertain; the verb deduplicates on
-  the event identifier inside the content when it must act once per event (H l.1031-1037).
+  the event identifier inside the content when it must act once per event (H l.1032-1037).
 
 ## Open questions
 

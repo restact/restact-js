@@ -29,3 +29,8 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0025](0025-effective-grants.md) Effective grants (accepted)
 - [0026](0026-dynamic-workers-executor.md) Dynamic Workers executor (accepted)
 - [0027](0027-object-binding.md) Object binding (accepted)
+- [0028](0028-caller-identity.md) Caller identity and setSubject (proposed)
+- [0029](0029-request-ledger.md) Request ledger and Idempotency-Key (proposed)
+- [0030](0030-secrets-mount.md) The mediated secrets mount (proposed)
+- [0031](0031-verb-object-query.md) Verb object query, getBytes and getBytesAt (proposed)
+- [0032](0032-webhook-verification.md) Webhook verification (proposed)

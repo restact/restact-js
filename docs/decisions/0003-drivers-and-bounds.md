@@ -282,11 +282,11 @@ Concurrency and memory (ruling D12):
 
 Threat model, added:
 
-| Attacker controls                  | Gains                                                        | Why it stays within the caller's authority                                                                                                                         |
-| ---------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| a verb's code                      | a suspension at any import, one place under the cap until its deadline | a suspended verb runs no code; the race ends its wait at the deadline or the abort, and its later result is dropped                                       |
-| a verb interleaved with another caller's verb | nothing across calls                                | each instance's imports read the call attached to its own slot; `runOnAsync` refuses a second call on a slot; `Call`, the handed codes, the sink and `MINTED` are per instance, and no module state names the current call |
-| a request                          | many slow calls                                              | the cap and the queue answer `timeout` or `unavailable`: availability, not authority                                                                                |
+| Attacker controls                             | Gains                                                                  | Why it stays within the caller's authority                                                                                                                                                                                 |
+| --------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a verb's code                                 | a suspension at any import, one place under the cap until its deadline | a suspended verb runs no code; the race ends its wait at the deadline or the abort, and its later result is dropped                                                                                                        |
+| a verb interleaved with another caller's verb | nothing across calls                                                   | each instance's imports read the call attached to its own slot; `runOnAsync` refuses a second call on a slot; `Call`, the handed codes, the sink and `MINTED` are per instance, and no module state names the current call |
+| a request                                     | many slow calls                                                        | the cap and the queue answer `timeout` or `unavailable`: availability, not authority                                                                                                                                       |
 
 A store is host code. One that hangs costs each call its deadline and frees its place, and its error text still never
 reaches the verb (ADR 0013).

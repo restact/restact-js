@@ -159,8 +159,9 @@ export async function resolve(
 }
 
 // Where an invocation sits in its tree: its depth and the routes from the root to it (ADR 0010 section 3).
-// `ids` is the tree's cache of pairwise subjects by verb owner (ADR 0028 section 4).
-type Place = { depth: number; ancestors: readonly string[]; ids: PairwiseCache };
+// `ids` is the tree's cache of pairwise subjects by verb owner (ADR 0028 section 4). `own` is true while every verb
+// from the root down to the frame that made this place is owned by the caller (section 8); the root's empty chain is own.
+type Place = { depth: number; ancestors: readonly string[]; ids: PairwiseCache; own: boolean };
 // Tree limits are constants with no option (ADR 0010 section 3).
 const MAX_DEPTH = 8;
 const MAX_FANOUT = 16;
@@ -250,7 +251,7 @@ function composeImport(
             : undefined,
         input: () => Promise.resolve(bytes),
         ...(sink ? { onLog: sink } : {}),
-        at: { depth: at.depth + 1, ancestors: [...at.ancestors, key], ids: at.ids },
+        at: { depth: at.depth + 1, ancestors: [...at.ancestors, key], ids: at.ids, own: at.own },
         admit: () =>
           at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
             ? problem(508, "composition-cycle")
@@ -438,7 +439,10 @@ async function runFrame(
   const refused = o.admit?.();
   if (refused) return refused;
   const key = routeKey(route);
-  const at = o.at ?? { depth: 0, ancestors: [key], ids: new Map() };
+  const at = o.at ?? { depth: 0, ancestors: [key], ids: new Map(), own: true };
+  // Every frame runs as the caller, so a frame runs as its verb's owner exactly when the caller owns that verb. A
+  // child of another owner breaks the chain for itself and everything below it.
+  const ownChain = at.own && p.sub !== null && p.sub === rec.owner;
   // After admit, so a refused frame pays no HMAC, and before the deadline is measured, so the computation counts
   // against the tree. A record or key this core cannot use is a host fault and nothing runs.
   let identity: ReturnType<typeof identityImport> | undefined;
@@ -467,7 +471,7 @@ async function runFrame(
   const fr = httpFrame(ctx, rec, eff, view, record);
   // The frame's deadline starts at the runner call, so a component's build does not use it up.
   let frameEnd = performance.now() + deadlineMs;
-  const objects = objectImport(ctx, rec, eff, record, route.pattern, p, () => frameEnd);
+  const objects = objectImport(ctx, rec, eff, record, route.pattern, p, () => frameEnd, ownChain);
   // One id for the frame's driver call, so an operator's executor event names this route, owner and caller.
   let exec: ReturnType<typeof ctx.executors.begin> | undefined;
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
@@ -482,7 +486,16 @@ async function runFrame(
         },
       }
     : {};
-  const compose = composeImport(ctx, rec, eff, record, at, p, sink, objects.stop);
+  const compose = composeImport(
+    ctx,
+    rec,
+    eff,
+    record,
+    { ...at, own: ownChain },
+    p,
+    sink,
+    objects.stop,
+  );
   // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
   const imports = {
     ...(eff.compose === "none" ? {} : { compose }),

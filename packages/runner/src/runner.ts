@@ -139,6 +139,8 @@ const RESULT_TYPED = new Set([
   "object.removeAt",
   "object.setBytes",
   "object.setBytesAt",
+  "object.setSubject",
+  "object.setSubjectAt",
   "request.header",
   "response.setContentType",
   "response.setHeader",

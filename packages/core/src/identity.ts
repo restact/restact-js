@@ -42,6 +42,11 @@ export function checkIdentity(raw: unknown): IdentityCtx | undefined {
   const disclose = discloseRealIdentity === true;
   // The copy is the key's real bytes: an own "length" property on the host's array cannot lengthen it.
   const copy = isU8(pairwiseKey) ? new Uint8Array(pairwiseKey) : undefined;
+  // Every refusal after the copy overwrites it, so a refused option leaves no key bytes behind.
+  const fail = (message: string): never => {
+    copy?.fill(0);
+    throw new TypeError(message);
+  };
   if (pairwiseKey === undefined ? !disclose : !copy || copy.length < KEY_MIN) {
     copy?.fill(0);
     throw new TypeError(
@@ -53,34 +58,32 @@ export function checkIdentity(raw: unknown): IdentityCtx | undefined {
   let list: string[] = [];
   if (claims !== undefined) {
     if (!Array.isArray(claims)) {
-      throw new TypeError("createCore: identity.claims must be an array of non-empty strings");
+      fail("createCore: identity.claims must be an array of non-empty strings");
     }
-    // An accessor element could answer differently on each read, so only data elements are accepted; the copy is then
-    // what is checked and kept.
+    // Own accessor elements are refused outright; the copy is what is checked and kept, so one read of each element is
+    // all that counts.
     if (Object.values(Object.getOwnPropertyDescriptors(claims)).some((d) => !("value" in d))) {
-      throw new TypeError("createCore: identity.claims must hold plain elements, not accessors");
+      fail("createCore: identity.claims must hold plain elements, not accessors");
     }
     list = Array.from(claims as unknown[]) as string[];
     if (list.some((c) => typeof c !== "string" || c === "")) {
-      throw new TypeError("createCore: identity.claims must be an array of non-empty strings");
+      fail("createCore: identity.claims must be an array of non-empty strings");
     }
     if (new Set(list).size !== list.length) {
-      throw new TypeError("createCore: identity.claims must not repeat a name");
+      fail("createCore: identity.claims must not repeat a name");
     }
     // The real subject must not reach a verb through claim(), and an actor claim is never exposed (ADR 0006).
     if (list.includes("sub") || list.includes("act")) {
-      throw new TypeError('createCore: identity.claims must not hold "sub" or "act"');
+      fail('createCore: identity.claims must not hold "sub" or "act"');
     }
     if (disclose && list.length > 0) {
-      throw new TypeError(
-        "createCore: identity.claims limits nothing beside discloseRealIdentity; remove it",
-      );
+      fail("createCore: identity.claims limits nothing beside discloseRealIdentity; remove it");
     }
   }
   let key: Promise<CryptoKey> | undefined;
   if (copy) {
     if (typeof crypto === "undefined" || crypto.subtle === undefined) {
-      throw new TypeError("createCore: identity.pairwiseKey needs crypto.subtle");
+      fail("createCore: identity.pairwiseKey needs crypto.subtle");
     }
     // Our copy is wiped once imported; the imported key cannot be read back.
     key = crypto.subtle

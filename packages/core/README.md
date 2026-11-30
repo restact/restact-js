@@ -267,7 +267,7 @@ const core = createCore({
 | `discloseRealIdentity` | `true` gives verbs the real subject and every claim, and advertises `identity-real`. Default `false`.         |
 | `claims`               | Claim names a verb may read while not disclosing. `sub` and `act` are refused. Not allowed beside disclosure. |
 
-`createCore` throws a `TypeError` naming the member for a bad value. It copies the key, imports the copy once as a
+`createCore` throws a `TypeError` naming the member for a bad value, including a `claims` array with an own accessor element. It copies the key, imports the copy once as a
 non-extractable HMAC key and overwrites the copy, so a later change to your buffer changes nothing and no verb or log can
 read the key back.
 
@@ -283,6 +283,23 @@ What a verb sees:
 - In a composed tree each frame reads the identifier for its own verb's owner.
 - `invoker` and `actor` are not supplied. A component that imports either is refused `403` `disallowed-import` naming
   the method.
+
+### Writing the caller's subject
+
+`object.setSubject(name)` and `object.setSubjectAt(path, name)` store the caller's real `sub` as text under `name`,
+so a verb can record who acted without ever reading the real subject in pairwise mode. They exist for script verbs
+under the `full` object grant while `identity` is configured, and the server then advertises `object-set-subject`.
+Without `identity` they answer `unsupported-feature`; under the `read` grant they answer `forbidden`.
+
+A call is checked in this order. A withheld `object` grant is `forbidden`. A `function` verb is
+`forbidden-side-effect`. In pairwise mode a signed-in caller must have consented, or the call is `forbidden` with
+nothing read or written: consent is given when the verb and every verb above it in the composed tree is owned by the
+caller, or when the caller's token carries the `identity:disclose` scope and has the principal's full authority. A
+delegated (`act`) credential never has the scope's effect. With `discloseRealIdentity` no consent is needed, since
+the verb reads the real subject anyway. The write then follows the rules of `set` or `setAt`: names, paths, reserved
+namespaces, `shared` scope, authority, `final`, the size cap, and buffering until the frame commits. An anonymous
+caller has no subject: the call is refused as a `set` is on a core with a provider, and `forbidden` without one, with
+nothing written.
 
 Replacing `pairwiseKey` changes every identifier a verb has read, so treat it as a secret you rotate on purpose. Instances
 that share a store must share it, as they share `etagKey`. The design is in [ADR 0028](../../docs/decisions/0028-caller-identity.md).
@@ -850,9 +867,11 @@ entry a fixed 32 bytes more) over at most 64 paths, and the bound path's held re
 call past a limit is a catchable `object-too-large`. The commit stops at the frame's deadline with `504` and starts
 no further write once the request deadline has passed. In an HTTP
 verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no
-store call. Under the full tier, `query`, `getBytes`, `getBytesAt`, `setSubject` and `setSubjectAt` are not supplied (`501`, the
-runner's); the read tier forbids the two setters and answers the rest as the ceiling section's table says. A component that imports them is refused at upload as `disallowed-import` (H15 on
-the full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)).
+store call. Under the full tier, `query`, `getBytes` and `getBytesAt` are not supplied (`501`, the runner's), and `setSubject` and
+`setSubjectAt` are supplied only while [`identity`](#caller-identity) is configured (see [Writing the caller's
+subject](#writing-the-callers-subject)); the read tier forbids the two setters and answers the rest as the ceiling
+section's table says. A component that imports any of them is refused at upload as `disallowed-import` (H15 on the
+full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,

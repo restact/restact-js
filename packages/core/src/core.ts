@@ -373,6 +373,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(binding.mode === "strict" ? ["object-binding"] : []),
     ...(binding.guard ? ["ancestor-creation-guard"] : []),
     ...identityTokens(identity),
+    ...(identity && grants.object === "full" ? ["object-set-subject"] : []),
   ];
   const executors = createExecutors();
   const verbsCtx: Omit<VerbsCtx, "dl"> = {

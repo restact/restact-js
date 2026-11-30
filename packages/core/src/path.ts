@@ -27,11 +27,11 @@ export const MAX_NAME_BYTES = 256;
 export const overBytes = (s: string, max: number) =>
   s.length > max || (s.length * 3 > max && new TextEncoder().encode(s).length > max);
 
+// isWellFormed is ES2024; the target lib is ES2023, so the method is typed here.
 export const wellFormed = (s: string) => (s as string & { isWellFormed(): boolean }).isWellFormed();
 
 // Text a store can hold as a key: no U+0000 (Postgres text refuses it) and no lone surrogate (drivers replace it,
 // so two keys could share a row). Every path, route and principal subject passes it before any store call.
-// isWellFormed is ES2024; the target lib is ES2023, so the method is typed here.
 export const storable = (s: string) => !s.includes("\0") && wellFormed(s);
 
 const pathDetail = (max: number) => `path is longer than ${max} bytes`;

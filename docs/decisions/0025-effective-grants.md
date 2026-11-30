@@ -230,7 +230,7 @@ For a script:
 | compose           | `full` when the host's compose is `full`; else `none`                     |
 | object            | the host's: `full`, `read` or `none`                                      |
 | request, response | `none` without `http`; `full` for an HTTP verb; `trap` for any other verb |
-| identity          | `full` while the `identity` option is configured; else `none`            |
+| identity          | `full` while the `identity` option is configured; else `none`             |
 
 Its `interfaces` are `rest-act:plugin/host`; `rest-act:plugin/identity` while the `identity` option is configured (the
 `identity` grant is `full`, with no deny flag); compose where the binding is `full` and the record does not withhold it;

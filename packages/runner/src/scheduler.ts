@@ -173,7 +173,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     return true;
   };
 
-  // A call refused for the backoff ran nothing; it is told when the period ends (R-b, #262).
+  // A call refused for the backoff ran nothing; it is told when the period ends (#262).
   const refusedForBackoff = () => ({
     ok: false as const,
     error: {

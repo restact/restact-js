@@ -271,13 +271,13 @@ a worker lost by `error`. It reaches `onEvent` only and is never printed.
 
 A worker is hostile input: the pool re-checks every message it sends. A `protocol-breach` ends the worker, resolves a call
 in progress `host-error`, and leaves a call that had finished with its outcome (`unread-reply`). The breaches are a
-request id that is not the next one, any message while an import request is outstanding or from an idle worker, an
-import name outside the WIT or an argument of the wrong type or count, more than 64 log lines in a call, a log
+request id that is not the next one, any message while an import request is outstanding or from an idle worker (a `ready` is accepted only as the
+worker's first message), an import name outside the WIT or an argument of the wrong type or count, more than 64 log lines in a call, a log
 `stream` or `level` outside the lists, and an outcome that is not the shape of one. The worker's log lines arrive as
 raw text and the pool escapes them. A `minted` outcome holds only when the pool can derive it: a code the runner build
 attests, or a code and message the pool handed to that call from an import. So a verb's own `timeout` is `minted: false`
-(`422` through the core), and a worker's claim of `unavailable` is a `minted` `host-error`, since its call may have
-written. A `protocol-breach` is always printed, with or without `onEvent`.
+(`422` through the core), and a worker's `minted` claim of `unavailable` is a `minted` `host-error` with a fixed message, since its call may have
+written; an `unavailable` the verb wrote itself stays `minted: false`. A `protocol-breach` is always printed, with or without `onEvent`.
 
 `start-failed`, `executor-lost` and `protocol-breach` go out at most once a second per kind. The first goes at once;
 later ones in the window are held, the newest replaces older ones, and it goes out when the window ends with `dropped`

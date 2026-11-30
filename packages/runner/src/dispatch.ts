@@ -220,8 +220,8 @@ function envelope(v: unknown): Outcome<Uint8Array> | undefined {
 const cutDetail = (text: string) => escapeAndCut(text).line.slice(1, -1);
 
 // The outcome's shape, rebuilt; undefined when it is not one. `minted` is the executor's claim and holds only when the
-// host can derive it: the pair is one this job was handed, or the build attests the code. A claim of `unavailable` that
-// no handed pair backs says the call may have written, so it is a minted host-error. Nothing else the executor sent
+// host can derive it: the pair is one this job was handed, or the build attests the code. A minted claim of
+// `unavailable` that no handed pair backs says the call may have written, so it is a minted host-error. Nothing else the executor sent
 // (a retryAfterMs among it) is kept.
 function checkOutcome(
   claim: unknown,
@@ -246,10 +246,17 @@ function checkOutcome(
   if (typeof code !== "string" || typeof message !== "string" || typeof minted !== "boolean")
     return undefined;
   const given = handed.has(JSON.stringify([code, message]));
-  if (code === "unavailable" && !given)
+  // Only a minted claim is the host's word; a verb's own unminted `unavailable` is the verb's and passes through.
+  if (code === "unavailable" && minted && !given)
     return { ok: false, error: { code: "host-error", message: WORKER_FAILED, minted: true } };
   const held = minted && (given || HELD_CODES.has(code));
-  const text = held && !given && CHILD_TEXT.has(code) ? cutDetail(message) : message;
+  // A minted host-error the host did not hand carries a fixed text, so a worker cannot pick a core-owned message.
+  const text =
+    held && !given && code === "host-error"
+      ? WORKER_FAILED
+      : held && !given && CHILD_TEXT.has(code)
+        ? cutDetail(message)
+        : message;
   return { ok: false, error: { code, message: text, minted: held } };
 }
 
@@ -269,6 +276,7 @@ export type Dispatch = {
 // One per executor: request ids count up for its whole life.
 export function createDispatch(): Dispatch {
   let seen = 0;
+  let first = true;
   let outstanding = false;
   let lines = 0;
   let handed = new Set<string>();
@@ -320,8 +328,10 @@ export function createDispatch(): Dispatch {
       expect = e;
     },
     accept(raw, hasJob) {
-      // A ready is the executor saying it is up; it carries nothing.
-      if (isObj(raw) && own(raw, "t") === "ready") return { k: "ignore" };
+      // A ready is the executor saying it is up, and only its first message can be one; later it is a message like any other.
+      const wasFirst = first;
+      first = false;
+      if (wasFirst && isObj(raw) && own(raw, "t") === "ready") return { k: "ignore" };
       if (outstanding) return breach("message-while-outstanding");
       if (!hasJob) return breach("idle-message");
       if (!isObj(raw)) return breach("malformed");

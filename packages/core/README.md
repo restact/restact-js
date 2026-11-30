@@ -1186,7 +1186,7 @@ an executor claimed. A runner whose integrity check fails answers `500` with `th
 check; the operator must reinstall it`. Over `/mcp` and `core.invoke` the `detail` is the only signal; there is no
 `Retry-After` member. The request deadline's `504` keeps its own sentence, which says writes may have landed.
 
-No text of a runner's message reaches a client. restact-js ignores `Idempotency-Key`, so a client checks state before it
+No text of a runner's message reaches a client in the `503`, the `500` `host-error` and the `504` answers. restact-js ignores `Idempotency-Key`, so a client checks state before it
 retries the second kind, and an agent harness's automatic tool retries stay off against it.
 
 ### Invoking from host code

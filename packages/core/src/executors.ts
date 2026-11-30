@@ -14,6 +14,8 @@ export type Executors = {
   // The id for one driver call, to be passed to it; `end` moves it to the settled ones. Call `end` in a finally.
   begin(ctx: ExecutorContext): { id: string; end(): void };
   lookup(id: string): ExecutorContext | undefined;
+  // Corrects what a call stands for once more is known; an id that is not held is a miss.
+  relabel(id: string, patch: Partial<Pick<ExecutorContext, "owner">>): void;
 };
 
 export function createExecutors(): Executors {
@@ -36,6 +38,10 @@ export function createExecutors(): Executors {
           }
         },
       };
+    },
+    relabel(id, patch) {
+      const c = known.get(id);
+      if (c) known.set(id, { ...c, ...patch });
     },
     lookup(id) {
       const c = known.get(id);

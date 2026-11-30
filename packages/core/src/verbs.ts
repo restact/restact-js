@@ -95,13 +95,19 @@ export type VerbsCtx = ObjectsCtx & {
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
-// What a deploy's validate or compile call stands for in `Core.executorContext`: the deployer is the verb's owner.
-type DeployFrame = Omit<ExecutorContext, "depth">;
+// What a deploy's validate or compile call stands for in `Core.executorContext`: the deployer as owner until the stored
+// record is read, which is after validation (ADR 0015 section 3). A redeploy keeps the stored owner, so `own` then
+// relabels the calls the frame made. `calls` are those calls' ids.
+type DeployFrame = Omit<ExecutorContext, "depth"> & { calls: string[] };
 const deployFrame = (r: { pattern: string; name: string }, p: Principal): DeployFrame => ({
   route: routeKey(r),
   owner: p.sub,
   caller: p.sub,
+  calls: [],
 });
+function own(ctx: VerbsCtx, frame: DeployFrame, cur: { owner: string | null } | undefined) {
+  if (cur) for (const id of frame.calls) ctx.executors.relabel(id, { owner: cur.owner });
+}
 type Decision =
   | Response
   | {
@@ -343,10 +349,14 @@ async function checkSource(
   if (!validate || code === null) return undefined;
   // The caller has refused non-UTF-8 already, so this decode succeeds.
   const source = utf8(code) as string;
-  const call = ctx.executors.begin({ ...who, depth: 0 });
+  let call: ReturnType<typeof ctx.executors.begin> | undefined;
   try {
+    const { calls, ...base } = who;
+    const c = ctx.executors.begin({ ...base, depth: 0 });
+    call = c;
+    calls.push(c.id);
     const r = await ctx.dl.gate((o) =>
-      validate.call(ctx.runner, source, { ...o, correlationId: call.id }),
+      validate.call(ctx.runner, source, { ...o, correlationId: c.id }),
     );
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
@@ -364,7 +374,7 @@ async function checkSource(
   } catch {
     // falls through to the closed refusal
   } finally {
-    call.end();
+    call?.end();
   }
   return unavailable(ctx.dl);
 }
@@ -561,15 +571,19 @@ async function validated(
 ): Promise<Response | Component> {
   const wasm = ctx.wasm as NonNullable<VerbsCtx["wasm"]>;
   let out: Awaited<ReturnType<WasmVerbDriver["compile"]>>;
-  const call = ctx.executors.begin({ ...who, depth: 0 });
+  let call: ReturnType<typeof ctx.executors.begin> | undefined;
   try {
+    const { calls, ...base } = who;
+    const c = ctx.executors.begin({ ...base, depth: 0 });
+    call = c;
+    calls.push(c.id);
     out = await ctx.dl.gate((o) =>
-      wasm.driver.compile(code, { recompile: false, signal: o.signal, correlationId: call.id }),
+      wasm.driver.compile(code, { recompile: false, signal: o.signal, correlationId: c.id }),
     );
   } catch {
     return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");
   } finally {
-    call.end();
+    call?.end();
   }
   if (!out.ok) {
     const { code: c, message } = out.error;
@@ -820,10 +834,11 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   if (code instanceof Response) return code;
   if (!wasm && code !== null && utf8(code) === undefined) return badSource();
   // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
+  const frame = deployFrame(route, p);
   let built: Component | undefined;
   if (wasm) {
     if (code === null) return problem(413, "payload-too-large");
-    const v = await validated(ctx, code, http !== undefined, deployFrame(route, p));
+    const v = await validated(ctx, code, http !== undefined, frame);
     if (v instanceof Response) return v;
     built = v;
     decl.imports = v.imports;
@@ -868,10 +883,11 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return undefined;
   };
   if (!built) {
-    const refused = await checkSource(ctx, code, deployFrame(route, p));
+    const refused = await checkSource(ctx, code, frame);
     if (refused) return refused;
   }
   return register(ctx, route.pattern, route.name, async (cur) => {
+    own(ctx, frame, cur);
     const bound = await bindingDecision(ctx, p, route.pattern);
     if (!bound.ok) return bound.response;
     let policy: ObjectPolicy | undefined;
@@ -976,17 +992,19 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     );
     if (code instanceof Response) return code;
     if (!wasm && code !== null && utf8(code) === undefined) return badSource();
+    const frame = deployFrame(r, p);
     let built: Component | undefined;
     if (wasm) {
       if (code === null) return problem(413, "payload-too-large");
-      const v = await validated(ctx, code, undefined, deployFrame(r, p));
+      const v = await validated(ctx, code, undefined, frame);
       if (v instanceof Response) return v;
       built = v;
     } else {
-      const refused = await checkSource(ctx, code, deployFrame(r, p));
+      const refused = await checkSource(ctx, code, frame);
       if (refused) return refused;
     }
     return register(ctx, r.pattern, r.name, async (cur) => {
+      own(ctx, frame, cur);
       const bound = await bindingDecision(ctx, p, r.pattern);
       if (!bound.ok) return bound.response;
       if (cur) {

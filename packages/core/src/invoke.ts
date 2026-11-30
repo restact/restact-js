@@ -1,4 +1,4 @@
-import { artifactOf, type WasmCtx } from "./artifact.ts";
+import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
@@ -457,12 +457,7 @@ async function runFrame(
   let frameEnd = performance.now() + deadlineMs;
   const objects = objectImport(ctx, rec, eff, record, route.pattern, p, () => frameEnd);
   // One id for the frame's driver call, so an operator's executor event names this route, owner and caller.
-  const exec = ctx.executors.begin({
-    route: frame.route,
-    depth: at.depth,
-    owner: rec.owner,
-    caller: p.sub,
-  });
+  let exec: ReturnType<typeof ctx.executors.begin> | undefined;
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   let threw = false;
   // A throwing log sink must not fail the verb.
@@ -483,13 +478,22 @@ async function runFrame(
     ...fr.imports,
   };
   try {
+    exec = ctx.executors.begin({
+      route: frame.route,
+      depth: at.depth,
+      owner: rec.owner,
+      caller: p.sub,
+    });
     if (wasm) {
       let built: Awaited<ReturnType<typeof artifactOf>> | undefined = await artifactOf(
         { ...ctx, wasm },
         rec,
         until,
       );
-      if (built instanceof Response) return built;
+      if (built instanceof Response) {
+        if (ranOrNot.has(built)) st.done = true;
+        return built;
+      }
       const sha = built.sha;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
       const left = Math.min(own, until - performance.now());
@@ -538,7 +542,7 @@ async function runFrame(
     threw = true;
     out = { ok: false, error: { code: "host-error", message: "", minted: true } };
   } finally {
-    exec.end();
+    exec?.end();
   }
   // The runner is host-supplied: an outcome of the wrong shape is a host fault, never a throw.
   const e = out.ok

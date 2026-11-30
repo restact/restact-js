@@ -100,9 +100,11 @@ preempts on hosted Cloudflare is planned ([ADR 0026](docs/decisions/0026-dynamic
 
 What is not there yet:
 
-- Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
-  is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
-  see [ADR 0010](docs/decisions/0010-composition.md).
+- Composition in process. A verb composes only on a driver that ends a tree at its deadline: the pool on Node, Deno and
+  Bun, the process executor, and Dynamic Workers on hosted Cloudflare (ADR 0023). The Node pool ships today; the
+  others land with #263, #247 and #314. The in-process driver, which runs trusted verbs only, does not compose on any
+  runtime or store, and a deploy there that declares `calls` is refused: see
+  [ADR 0010](docs/decisions/0010-composition.md) and its amendment of 2026-11-29.
 - The object imports `query`, `getBytes`, `getBytesAt`, `setSubject` and `setSubjectAt` are not supplied (#132). In process, a verb reads objects only
   from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`, `remove`, `removeAt`),
   `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need

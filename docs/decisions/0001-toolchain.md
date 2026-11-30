@@ -2,6 +2,8 @@
 
 Status: Accepted, 2026-11-08, approved by Chris.
 
+Amended 2026-11-29 for #15 (proposed): the JSPI revisit. See the amendment at the end.
+
 ## Context
 
 restact-js runs untrusted verbs (QuickJS compiled to wasm, restactd's `js_runner.wasm`) for untrusted callers,
@@ -104,3 +106,23 @@ Revisit when:
 - JSPI ships unflagged in the floor major, which changes what the in-process driver can run.
 - The first package is published: release tooling and npm provenance get their own record.
 - CI moves to arc-light: the PR above, and the real-time tests are rechecked under one shared CPU.
+
+## Amendment, 2026-11-29 (#15)
+
+Proposed 2026-11-29 for #15. It takes effect with PR-11 of the gap plan and replaces the revisit item "JSPI ships
+unflagged in the floor major".
+
+- #15 does not wait for the floor. `createRunner` checks for `WebAssembly.Suspending` and `WebAssembly.promising` at
+  construction and selects the JSPI build where both exist (ADR 0003, amendment of 2026-11-29). The runner passes no
+  engine flag, and the docs do not ask a host to pass one.
+- Node 22, the floor, lacks `WebAssembly.Suspending` even behind `--experimental-wasm-jspi` (`jspi-run.test.ts`), so it
+  runs the synchronous build until its end of life on 2027-04-30. Node 24 has it.
+- CI's two Node steps therefore cover both modes: the Node 22 step the synchronous build, the Node 24 step JSPI mode. A
+  case written for one mode skips on the other with the reason, as `jspi-run.test.ts` does. One test runs in both
+  steps and asserts the mode each major is expected to have (Node 22 synchronous, Node 24 and later JSPI), so a change
+  in engine behaviour fails the step instead of turning every case of one mode into a skip.
+- No dependency is added. JSPI is the engine's, and its glue is jco output already in `gen/` (#314 W2).
+
+Revisit when Node 22 reaches end of life: the floor moves to 24 and JSPI becomes the Node default, while the
+synchronous build stays for Bun and for `asyncImports: false`. Revisit the synchronous build itself when no supported
+runtime lacks JSPI.

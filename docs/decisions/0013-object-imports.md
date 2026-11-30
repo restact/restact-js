@@ -8,7 +8,7 @@ Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are 
 
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
 
-Amended 2026-11-29 for #15 (proposed): section 2 and Runtimes, the object imports in process on any store where the
+Amended 2026-11-29 for #15 (accepted by Nathan): section 2 and Runtimes, the object imports in process on any store where the
 engine has JSPI. See the amendment before Tests.
 
 ## Context
@@ -364,7 +364,7 @@ and sixth bullets of the amendment of 2026-11-19 for a valid path:
 
 ## Amendment, 2026-11-29 (#15)
 
-Proposed 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12. It takes effect with PR-11 of the gap plan,
+Accepted by Nathan 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12. It takes effect with PR-11 of the gap plan,
 with ADR 0003's amendment of the same date. Section 2, as ADR 0025 amended it, and Runtimes change as follows.
 
 Section 2:

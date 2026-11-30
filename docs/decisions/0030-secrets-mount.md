@@ -1,6 +1,6 @@
 # 0030. The mediated secrets mount
 
-Status: Proposed 2026-11-29 for #339. It encodes Nathan's rulings of 2026-11-29 on #339 (D9 and D10 of the gap plan).
+Status: Accepted by Nathan, 2026-11-29, for #339. It encodes Nathan's rulings of 2026-11-29 on #339 (D9 and D10 of the gap plan).
 Every choice below waits for a maintainer's review, and sections 5 and 6 wait on spec questions 1 and 2.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),

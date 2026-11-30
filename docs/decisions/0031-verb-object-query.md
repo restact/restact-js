@@ -1,6 +1,6 @@
 # 0031. Verb object query, getBytes and getBytesAt
 
-Status: Proposed, 2026-11-29, for #132. It encodes Nathan's rulings of 2026-11-29 on #132: D5 (`getBytes` and
+Status: Accepted by Nathan, 2026-11-29, for #132. It encodes Nathan's rulings of 2026-11-29 on #132: D5 (`getBytes` and
 `getBytesAt` return none, `object-binary` is not advertised) and D6 (`query` is ordered in the core over a scan,
 with a bound on the objects one call examines and a fixed refusal past it).
 

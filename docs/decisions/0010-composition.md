@@ -8,7 +8,7 @@ Amended by ADR 0025 (2026-11-25): section 6's synchronous compose import is no l
 
 Amended by ADR 0022 (2026-11-25): section 3's tree deadline is never later than the request's.
 
-Amended 2026-11-29 for #15 (proposed): sections 6 and 7 where the in-process driver has JSPI; composition stays
+Amended 2026-11-29 for #15 (accepted by Nathan): sections 6 and 7 where the in-process driver has JSPI; composition stays
 unadvertised in process. See the amendment before Tests.
 
 ## Context
@@ -315,7 +315,7 @@ that time."
 
 ## Amendment, 2026-11-29 (#15)
 
-Proposed 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12 on
+Accepted by Nathan 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12 on
 [#15](https://github.com/stackumi/restact-js/issues/15). It takes effect with the pull request that makes
 `createRunner` report `asyncImports: true` (PR-11 of the gap plan). ADR 0003's amendment of the same date holds the
 runner side.

@@ -1,6 +1,6 @@
 # 0028. Caller identity and setSubject
 
-Status: Proposed, 2026-11-29, for #100 and #338. It encodes Nathan's rulings D1 to D4 of 2026-11-29 (comments on #100
+Status: Accepted by Nathan, 2026-11-29, for #100 and #338. It encodes Nathan's rulings D1 to D4 of 2026-11-29 (comments on #100
 and #338). It depends on #162 (a well-formed `sub`, ADR 0005 and ADR 0006 amendments).
 
 References: stackumi/restact#150, #152, #156 and #160 (merged; the identity text, `set-subject` and the test values),

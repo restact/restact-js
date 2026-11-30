@@ -2,7 +2,7 @@
 
 Status: Accepted, 2026-11-08, approved by Chris.
 
-Amended 2026-11-29 for #15 (proposed): the JSPI revisit. See the amendment at the end.
+Amended 2026-11-29 for #15 (accepted by Nathan): the JSPI revisit. See the amendment at the end.
 
 ## Context
 
@@ -109,7 +109,7 @@ Revisit when:
 
 ## Amendment, 2026-11-29 (#15)
 
-Proposed 2026-11-29 for #15. It takes effect with PR-11 of the gap plan and replaces the revisit item "JSPI ships
+Accepted by Nathan 2026-11-29 for #15. It takes effect with PR-11 of the gap plan and replaces the revisit item "JSPI ships
 unflagged in the floor major".
 
 - #15 does not wait for the floor. `createRunner` checks for `WebAssembly.Suspending` and `WebAssembly.promising` at

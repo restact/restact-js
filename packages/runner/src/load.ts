@@ -1,5 +1,6 @@
 import integrity, { jspiRunner, wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { instantiate, type Root } from "../gen/js_runner.js";
+import { pluginFunctions } from "./plugin.ts";
 import { createWasiStubs, type LogEntry } from "./stubs.ts";
 
 export class RunnerIntegrityError extends Error {
@@ -34,44 +35,7 @@ const fetchBytes = async (name: string) => {
   return new Uint8Array(await res.arrayBuffer());
 };
 
-// The rest-act:plugin functions a verb can reach; host.log is the runner's own (src/stubs.ts), never supplied.
-export const pluginFunctions = {
-  compose: ["invoke"],
-  event: ["publish"],
-  identity: [
-    "actor",
-    "claim",
-    "groups",
-    "invoker",
-    "isAnonymous",
-    "roles",
-    "scopes",
-    "subject",
-    "subjectKind",
-  ],
-  llm: ["complete"],
-  object: [
-    "get",
-    "getAt",
-    "getBytes",
-    "getBytesAt",
-    "path",
-    "query",
-    "remove",
-    "removeAt",
-    "set",
-    "setAt",
-    "setAtIf",
-    "setBytes", // the runtime build's only; the js runner never imports them
-    "setBytesAt",
-    "setSubject",
-    "setSubjectAt",
-    "shape",
-    "shapeAt",
-  ],
-  request: ["header", "method"],
-  response: ["setContentType", "setHeader", "setStatus"],
-} as const;
+export { pluginFunctions };
 
 export type PluginImports = Record<string, Record<string, (...args: never[]) => unknown>>;
 

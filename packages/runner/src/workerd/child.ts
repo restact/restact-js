@@ -3,18 +3,10 @@
 // Runtime-neutral: no node: import and no top-level cloudflare: import. Shipping the child as source strings is a
 // later slice (#334).
 import { jspiRunner } from "../../gen/integrity.js";
+import { checkMaxTicks, failed, isU8, runOnAsync, type Slot, TICK_CAP_ENV } from "../call.ts";
 import { FRAME_HEAP_CAP, FRAME_VALIDATE, heapCapToSend } from "../frame.ts";
-import { pluginFunctions } from "../load.ts";
-import {
-  type AsyncImports,
-  checkMaxTicks,
-  failed,
-  isU8,
-  type Outcome,
-  runOnAsync,
-  type Slot,
-  TICK_CAP_ENV,
-} from "../runner.ts";
+import { pluginFunctions } from "../plugin.ts";
+import type { AsyncImports, Outcome } from "../runner.ts";
 import { createWasiStubs } from "../stubs.ts";
 
 export type ChildFwd = {

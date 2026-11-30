@@ -74,7 +74,11 @@ the front isolate.
    the child's end.
 5. The child instantiates a fresh component and runs `runner.ts`'s `Call` behind an import adapter under which an import
    may suspend. Each `rest-act:plugin` import becomes an awaited `fwd.call(iface, fn, args)`; JSPI suspends the wasm
-   stack while it waits. Log lines go to `fwd.log`, cut just past 4 KiB. The tick hook polls (section 5).
+   stack while it waits. Log lines go to `fwd.log`, cut just past 4 KiB. The child returns only after each `fwd.log`
+   call has settled or after 250 ms (`LOG_FLUSH_MS` in `packages/runner/src/workerd/child.ts`), whichever is first, with
+   at most 64 pending lines. Without the wait, lines are lost when the executor revokes `fwd` at the child's end. The
+   wait decides no outcome. It covers only the hop to the executor; the executor-to-front half of the ack is W5
+   ([#364](https://github.com/stackumi/restact-js/issues/364)). The tick hook polls (section 5).
 6. The front serves each import through ADR 0023 section 3's dispatch module: the WIT type table, the
    outstanding-request rule and `escapeAndCut`. After settle it refuses every import, drops every log line and answers
    every poll `stop`.

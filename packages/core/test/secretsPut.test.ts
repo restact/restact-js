@@ -213,23 +213,51 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
     assert.equal(puts(r)[0]?.signal?.aborted, true, "the signal it was given has aborted");
   });
 
-  it("a store that fails the metadata write is 503 and the minted ref is deleted", async () => {
+  // Ruling 2026-11-30: a throw from the store is an unknown outcome, so the minted ref is kept.
+  // Only a lost compare-and-set (a definite no-write) deletes it.
+  it("a store write that throws before the row lands is 503, keeps the previous version and deletes nothing", async () => {
+    let fail = false;
     const r = mounted({
       objects: (i): ObjectStore => ({
         ...i,
-        putObject: () => {
-          throw new Error(`db down ${LEAK}`);
+        putObject: (...a) => {
+          if (fail) throw new Error(`db down ${LEAK}`);
+          return i.putObject?.(...a) as never;
         },
       }),
     });
-    const body = await assertProblem(await PUT(r, "alice", { value: VALUE }), 503, "unavailable");
+    const v1 = await withValue(r);
+    fail = true;
+    const body = await assertProblem(await PUT(r, "alice", { value: `${VALUE}-2` }), 503, "unavailable");
     assert.ok(!JSON.stringify(body).includes(LEAK));
-    assert.equal(puts(r).length, 1);
-    assert.deepEqual(
-      dels(r).map((o) => o.version),
-      [puts(r)[0]?.version],
+    assert.equal(puts(r).length, 1, "the new value was minted");
+    assert.deepEqual(dels(r), [], "an unknown outcome deletes no ref");
+    assert.equal(await versionOf(r), v1, "the row still names the previous version");
+    assert.equal(await r.b.resolve({ path: REF, version: v1 }), VALUE);
+  });
+
+  it("a store write that commits and then throws is 503 and the stored version still resolves", async () => {
+    let fail = false;
+    const r = mounted({
+      objects: (i): ObjectStore => ({
+        ...i,
+        putObject: async (...a) => {
+          const x = await i.putObject?.(...a);
+          if (fail) throw new Error(`socket closed ${LEAK}`);
+          return x as never;
+        },
+      }),
+    });
+    await withValue(r);
+    fail = true;
+    const body = await assertProblem(await PUT(r, "alice", { value: `${VALUE}-2` }), 503, "unavailable");
+    assert.ok(!JSON.stringify(body).includes(LEAK));
+    const named = await versionOf(r);
+    assert.equal(
+      await r.b.resolve({ path: REF, version: named }),
+      `${VALUE}-2`,
+      "the version the row names was not deleted",
     );
-    assert.equal(r.b.kept.size, 0, "no orphaned value is left");
   });
 
   it("a lost compare-and-set retries with a fresh version and deletes the loser's ref", async () => {

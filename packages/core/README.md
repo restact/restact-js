@@ -1198,8 +1198,9 @@ At a mount path:
 A backend's error text reaches no response, log line or problem detail. A `value` stored at a mount path before the
 mount was configured stays in the object store until the next write there, though no read returns it; rewrite or
 delete such objects. A crash between a backend `put` and the end of the request can leave a value no reference names,
-which the host's backend sweeps. So can a store throw (one unreferenced version in the backend), and a backend write
-that runs past the deadline: the request answers `504` while the write may still land. The rules are in [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
+which the host's backend sweeps. So can a store write that throws or runs past the deadline (one unreferenced version
+in the backend): the request answers `503` or `504` while the write may still land. The rules are in
+[ADR 0030](../../docs/decisions/0030-secrets-mount.md).
 
 ## Verbs: resolution and invocation
 

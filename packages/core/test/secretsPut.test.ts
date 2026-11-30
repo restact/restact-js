@@ -213,7 +213,7 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
     assert.equal(puts(r)[0]?.signal?.aborted, true, "the signal it was given has aborted");
   });
 
-  // Ruling 2026-11-30: a throw from the store is an unknown outcome, so the minted ref is kept.
+  // A throw from the store is an unknown outcome, so the minted ref is kept.
   // Only a lost compare-and-set (a definite no-write) deletes it.
   it("a store write that throws before the row lands is 503, keeps the previous version and deletes nothing", async () => {
     let fail = false;
@@ -228,7 +228,11 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
     });
     const v1 = await withValue(r);
     fail = true;
-    const body = await assertProblem(await PUT(r, "alice", { value: `${VALUE}-2` }), 503, "unavailable");
+    const body = await assertProblem(
+      await PUT(r, "alice", { value: `${VALUE}-2` }),
+      503,
+      "unavailable",
+    );
     assert.ok(!JSON.stringify(body).includes(LEAK));
     assert.equal(puts(r).length, 1, "the new value was minted");
     assert.deepEqual(dels(r), [], "an unknown outcome deletes no ref");
@@ -250,7 +254,11 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
     });
     await withValue(r);
     fail = true;
-    const body = await assertProblem(await PUT(r, "alice", { value: `${VALUE}-2` }), 503, "unavailable");
+    const body = await assertProblem(
+      await PUT(r, "alice", { value: `${VALUE}-2` }),
+      503,
+      "unavailable",
+    );
     assert.ok(!JSON.stringify(body).includes(LEAK));
     const named = await versionOf(r);
     assert.equal(
@@ -258,6 +266,38 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
       `${VALUE}-2`,
       "the version the row names was not deleted",
     );
+  });
+
+  it("a store write that outlives the deadline is 504, deletes nothing and leaves both versions resolvable", async (t) => {
+    let hold = false;
+    let release: () => void = () => {};
+    const r = mounted({
+      requestTimeoutMs: MS,
+      objects: (i): ObjectStore => ({
+        ...i,
+        putObject: (...a) => {
+          if (!hold) return i.putObject?.(...a) as never;
+          return new Promise((res) => {
+            release = () => res(i.putObject?.(...a) as never);
+          }) as never;
+        },
+      }),
+    });
+    const v1 = await withValue(r);
+    const c = clock(t);
+    hold = true;
+    const p = PUT(r, "alice", { value: `${VALUE}-2` });
+    await until(() => puts(r).length === 1, "the backend put was called");
+    await c.advance(MS);
+    await assertProblem(await answeredAfter(p), 504, "timeout");
+    const minted = puts(r)[0]?.version as string;
+    hold = false;
+    release();
+    await new Promise((s) => setImmediate(s));
+    assert.deepEqual(dels(r), [], "an unknown outcome deletes no ref");
+    assert.equal(await versionOf(r), minted, "the late write names the minted version");
+    assert.equal(await r.b.resolve({ path: REF, version: v1 }), VALUE);
+    assert.equal(await r.b.resolve({ path: REF, version: minted }), `${VALUE}-2`);
   });
 
   it("a lost compare-and-set retries with a fresh version and deletes the loser's ref", async () => {
@@ -274,6 +314,21 @@ describe("a backend or store that fails (section 4 steps 4 to 7)", () => {
       [a.version],
     );
     assert.deepEqual([...r.b.kept.keys()], [r.b.key({ path: REF, version: b.version })]);
+  });
+});
+
+describe("the size cap on a value write (section 4)", () => {
+  it("a cap equal to the stored size accepts and one byte less is 413 with no backend call", async () => {
+    const big = mounted();
+    assert.equal((await PUT(big, "alice", { value: "v" })).status, 201);
+    const size = new TextEncoder().encode(JSON.stringify(await members(big))).length;
+    const fits = mounted({ maxObjectBytes: size });
+    assert.equal((await PUT(fits, "alice", { value: "v" })).status, 201);
+    const over = mounted({ maxObjectBytes: size - 1 });
+    await assertProblem(await PUT(over, "alice", { value: "v" }), 413, "object-too-large");
+    assert.deepEqual(over.b.ops, [], "no backend call");
+    assert.deepEqual(over.writes, []);
+    assert.equal(await stored(over), undefined);
   });
 });
 

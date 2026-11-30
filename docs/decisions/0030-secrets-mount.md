@@ -1,6 +1,8 @@
 # 0030. The mediated secrets mount
 
 Status: Accepted by Nathan, 2026-11-29, for #339. It encodes Nathan's rulings of 2026-11-29 on #339 (D9 and D10 of the gap plan).
+Amended 2026-11-30, for #339: section 4 step 6 keeps the minted ref when the store write throws or outlives the deadline,
+and deletes it only on a lost compare-and-set (Nathan's ruling).
 Every choice below waits for a maintainer's review, and sections 5 and 6 wait on spec questions 1 and 2.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),
@@ -96,12 +98,10 @@ interface SecretsBackend {
   policy engine first and then resolves `{ path, version }`.
 - Every call receives the request's `AbortSignal` (#240) and runs under the request deadline (ADR 0022).
 - `memorySecrets()` lives in a new `packages/core/src/secrets.ts` and is exported from the core index. It keeps a map
-  of strings in the core's own heap and is
-  documented as development only and not persistent.
+  of strings in the core's own heap and is documented as development only and not persistent.
 - A backend contract suite in `packages/core/src/contract` (beside the store contracts) states the seam: `put` then
   `resolve` returns an equal value, two versions of one path are independent, `delete` of an absent ref succeeds,
-  `resolve` of an absent ref is `undefined`. A
-  host runs it against its own backend.
+  `resolve` of an absent ref is `undefined`. A host runs it against its own backend.
 
 ### 3. Versions
 
@@ -276,8 +276,9 @@ under `trustedVerbs` (ADR 0019). No dependency is added.
 - A host that configures `secrets` brings its own production backend; `memorySecrets` loses every value on restart.
 - A value is a JavaScript string in the core's heap while a request runs and cannot be zeroized; it lives until
   garbage collection.
-- A crash or a failed best-effort delete between a backend `put` and the end of the request leaves an orphaned
-  backend value that no reference names. No path returns it; the backend keeps it until a host-side sweep.
+- A crash, a failed best-effort delete, a store write that throws, or a store write that outlives the deadline, between
+  a backend `put` and the end of the request, leaves an orphaned backend value that no reference names. No path returns
+  it; the backend keeps it until a host-side sweep.
 - A legacy `value` stored at a mount path before the mount was configured stays in the object store until the next
   write there, though no read path returns it. The core README tells an operator to rewrite or delete such objects.
 - A value-less create at a mount path, and a verb's create there, get the owner-only policy, which narrows today's

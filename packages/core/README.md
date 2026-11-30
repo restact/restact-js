@@ -264,7 +264,7 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 of a verb property read through an ancestor's definition and the `uri` of an MCP binary resource. It takes the same grammar as `basePath` (`createCore` throws
 on anything else) and defaults to `basePath`. Set it when a proxy removes the prefix before the request arrives:
 with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/v1/a/b:v/code` reaches the core as
-`/v1/a/b:v/code` and is told `/restact/v1/a/b:v/code`. `basePath` still decides routing, discovery and `/mcp`. Like
+`/v1/a/b:v/code` and is told `/restact/v1/a:v/code`. `basePath` still decides routing, discovery and `/mcp`. Like
 `basePath`, it is configuration only and is never read from a request header field. An HTTP verb's own `Location` is
 the verb's and does not change.
 

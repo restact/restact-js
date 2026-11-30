@@ -199,7 +199,8 @@ describe("MCP stays on the routing base", () => {
 });
 
 // Pins what the core emits today, so a new reference added without the public base fails here. A response may carry
-// Content-Location (verb property reads) and, for an HTTP verb, the verb's own Location; nothing else is a reference.
+// Content-Location (verb property reads) and, for an HTTP verb, the verb's own Location; an MCP binary result carries
+// a resource uri. Nothing else is a reference.
 // A reference is a body or header string that is a path or an absolute URL; it is wrong when its path is a route
 // (/v1, /.well-known, /mcp) with no public prefix in front. A reference under /restact is the correct form.
 const ROUTE_REF = /^(?:https?:\/\/[^/\s]+)?\/(?:v1|\.well-known|mcp)(?:[/:?#]|$)/;

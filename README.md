@@ -112,7 +112,8 @@ What is not there yet:
 - The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132).
   `setSubject` and `setSubjectAt` are supplied only with the core's `identity` option
   ([caller identity](packages/core/README.md#caller-identity)) and the full object tier; the read tier binds both to
-  `forbidden`. In process, a verb reads objects only from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`, `remove`, `removeAt`),
+  `forbidden`. In process, a verb reads objects only from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`,
+  `remove`, `removeAt`),
   `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
   the full tier: a writable store with `children` and, in process, a `sync` VerbStore. Without it a verb has the read
   tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and

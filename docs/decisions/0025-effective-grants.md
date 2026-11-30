@@ -306,7 +306,8 @@ At upload, on `POST /v1/modules` and `PUT …:verb/code` alike, before any store
   the component, and a refusal satisfies both sentences. Compose that is only unadvertised keeps that acceptance (ADR
   0015).
 - In the same step, an import of `rest-act:plugin/identity` on a core without the `identity` option is `403`
-  `disallowed-import` in the same form (ADR 0028 section 7). With the option the import is accepted, since identity has no
+  `disallowed-import` in the same form (ADR 0028 section 7). With the option the import is accepted, since identity has
+  no
   deny flag.
 - At the start of step 4.3, once the list and every entry pass their shape checks, on a host whose object is `read`:
   when any entry names a function of `object` outside `path`, `get` and `get-at`, `403` `disallowed-import` naming each

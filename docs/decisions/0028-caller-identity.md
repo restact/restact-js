@@ -93,7 +93,8 @@ The rulings (Nathan, 2026-11-29):
   accepted) or is shorter than 32 bytes; a missing `pairwiseKey` when `discloseRealIdentity` is not `true`; a
   `discloseRealIdentity` that is not a boolean; a `claims` that is not an array of non-empty, distinct strings, or that
   holds an own accessor element (amended 2026-11-30: the copy is what is checked and kept, so this refusal is a courtesy
-  to the host and not the defence); a `claims` that holds `"sub"` (D3) or `"act"` (never in a principal's claims, ADR 0006 amendment of 2026-11-23);
+  to the host and not the defence); a `claims` that holds `"sub"` (D3) or `"act"` (never in a principal's claims, ADR
+  0006 amendment of 2026-11-23);
   and a non-empty `claims` beside `discloseRealIdentity: true`, where every claim is given and the list would limit
   nothing.
 - No key is ever generated (D1). Identifiers must survive restarts and match across nodes (l.1331-1334), and a key

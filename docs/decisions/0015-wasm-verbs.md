@@ -482,7 +482,8 @@ does. It is not part of this record.
 - Grant from discovery's `interfaces` rule for scripts: a component's imports are its manifest (§capabilities), and
   a server that granted less than it imports would only fail at the call.
 - Accept `event` or `llm` imports, or `identity` on a core without the `identity` option, and refuse each call:
-  §capabilities requires `403` at upload for an interface the server does not implement, and a deployer learns it then rather than at run time.
+  §capabilities requires `403` at upload for an interface the server does not implement, and a deployer learns it then
+  rather than at run time.
 - Parse the component in the core for H15: decided against on 2026-11-11, and the envelope carries the function list.
 - H15 as a list of the refused methods in place of the implemented ones: a method a later pair adds would deploy
   and fail at the call, which §capabilities forbids.

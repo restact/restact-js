@@ -558,3 +558,76 @@ describe("a verb deployed through the deploy route", () => {
     assert.equal(((await members(r)) as Record<string, unknown>).for, "alice");
   });
 });
+
+// A bound name declared shared lands in the shared record at commit, not in the bound object (objectImport sharedWrite).
+describe("a bound name declared shared (section 8, objects O l.580-582)", () => {
+  const SHARED = "/@shared/a/b";
+  const props = [
+    { pattern: "a/b", name: "for", scope: "shared", acl: OPEN },
+    { pattern: "a/b", name: "ctl", scope: "shared", acl: OPEN },
+  ];
+  const STEPS: [string, Step][] = [
+    ["setSubject", ["setSubject", "for"]],
+    ["setSubjectAt", ["setSubjectAt", "a/b", "for"]],
+  ];
+  const shared = async (r: ReturnType<typeof sRig>) => (await members(r, SHARED)) ?? {};
+
+  for (const [mode, identity] of [
+    ["pairwise", PAIR],
+    ["disclosing", DISCLOSE],
+  ] as const) {
+    for (const [fn, step] of STEPS) {
+      for (const sub of ["bob", "12345", '{"a":1}']) {
+        it(`${mode}, ${fn}: the owner's call stores ${JSON.stringify(sub)} as that text in the shared record`, async () => {
+          const r = rigWith(identity, { dataProperties: props });
+          await seed(r.inner, "/a/b", { owner: sub, policy: OPEN });
+          await verbOf(r, "a/b:v", sub, [step]);
+          const res = await run(r, "a/b:v", as(sub));
+          assert.deepEqual(trace(res.out).codes, ["ok"]);
+          assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+          const stored = (await shared(r)).for;
+          assert.strictEqual(stored, sub);
+          assert.notEqual(stored, expectedPairwise(sub, sub));
+          assert.ok(!("for" in ((await members(r)) ?? {})), "not in the bound object");
+        });
+      }
+    }
+  }
+
+  // Consent comes first: another owner's verb must not name its caller into a record the owner reads.
+  for (const [fn, step] of STEPS) {
+    it(`pairwise, ${fn}: another owner's verb is forbidden and the shared record is unchanged`, async () => {
+      const r = rigWith(PAIR, { dataProperties: props });
+      await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN });
+      await verbOf(r, "a/b:v", "alice", [step]);
+      const res = await run(r, "a/b:v", as("bob"));
+      assert.deepEqual(trace(res.out).codes, ["forbidden"]);
+      assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+      assert.ok(!("for" in (await shared(r))));
+    });
+  }
+
+  for (const [mode, identity] of [
+    ["pairwise", PAIR],
+    ["disclosing", DISCLOSE],
+  ] as const) {
+    for (const [fn, step] of STEPS) {
+      it(`${mode}, ${fn}: an anonymous caller is forbidden and writes nothing to the shared record`, async () => {
+        // No provider is configured, so only the anonymous check inside sharedWrite can refuse it.
+        const r = rigWith(identity, { configured: false, dataProperties: props });
+        await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN });
+        await verbOf(r, "a/b:v", null, [step, ["set", "ctl", "v"]]);
+        const res = await run(r, "a/b:v", null);
+        assert.deepEqual(
+          trace(res.out).codes,
+          ["forbidden", "ok"],
+          "the control write goes through",
+        );
+        assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+        const rec = await shared(r);
+        assert.ok(!("for" in rec), "no subject written");
+        assert.equal(rec.ctl, "v", "the control reached the shared record");
+      });
+    }
+  }
+});

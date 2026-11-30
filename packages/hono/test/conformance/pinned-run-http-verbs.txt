@@ -1,5 +1,5 @@
 target: http://127.0.0.1:41127/restact
-advertised features: atomic-conditional, code-management, composition, conditional-requests, data-plane, data-properties, mcp-facet, object-cas, object-data-access, object-data-read, object-policy, object-remove, object-self-path, property-inheritance, put-null-removes, query-input, source-languages, typed-values, verb-http-handler, verb-reference-deployment
+advertised features: atomic-conditional, caller-groups, caller-identity, code-management, composition, conditional-requests, data-plane, data-properties, identity-subject-kind, mcp-facet, object-cas, object-data-access, object-data-read, object-policy, object-remove, object-self-path, object-set-subject, property-inheritance, put-null-removes, query-input, source-languages, typed-values, verb-http-handler, verb-reference-deployment
 
   SKIP OPT/HTTPV-ABSENT http-verbs §Feature tokens and absent servers ('verb-http-handler' is advertised) [0 ms]
   PASS OPT/HTTPV-GUEST-DECL http-verbs §The guest contract [1577 ms]

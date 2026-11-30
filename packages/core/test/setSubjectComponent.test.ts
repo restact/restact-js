@@ -189,7 +189,7 @@ describe("a component that writes the caller's subject, on the real drivers", {
       it(`on the ${kind}: another caller of the owner's component is refused (mode ${mode}) and nothing is written`, async () => {
         const r = await ready(await world(runner(), PAIR));
         const res = await call(r, mode, "bob");
-        assert.ok(res.status >= 400, `status ${res.status}: ${await res.clone().text()}`);
+        await assertProblem(res, 403, "forbidden");
         assert.ok(!("for" in ((await members(r)) ?? {})));
         assert.ok(!("for" in ((await members(r, "/x/y")) ?? {})));
       });
@@ -198,7 +198,7 @@ describe("a component that writes the caller's subject, on the real drivers", {
     it(`on the ${kind}: an anonymous caller writes nothing`, async () => {
       const r = await ready(await world(runner(), PAIR));
       const res = await call(r, 0);
-      assert.ok(res.status >= 400, `status ${res.status}: ${await res.clone().text()}`);
+      await assertProblem(res, 401, "unauthorized");
       assert.deepEqual(await members(r), {});
     });
 

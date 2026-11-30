@@ -137,7 +137,8 @@ export function setSubjectSuite(label: string, mount: Mount) {
     it("an anonymous caller gets a refusal and nothing is written", async (t) => {
       const s = await start(t, mount, { pairwiseKey: KEY });
       const res = await s.send("/v1/a/b:other", {});
-      assert.ok([401, 403].includes(res.status), String(res.status));
+      assert.equal(s.seen.reached, 1, "the verb ran (the intercept fired)");
+      assert.equal(res.status, 401, await res.clone().text());
       assert.ok(!("for" in (await s.stored("/a/b"))));
     });
 

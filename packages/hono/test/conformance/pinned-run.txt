@@ -1,5 +1,5 @@
 target: http://127.0.0.1:33871/restact
-advertised features: atomic-conditional, caller-groups, caller-identity, code-management, composition, conditional-requests, data-plane, data-properties, identity-subject-kind, mcp-facet, object-cas, object-data-access, object-data-read, object-policy, object-remove, object-self-path, property-inheritance, put-null-removes, query-input, source-languages, typed-values, verb-reference-deployment
+advertised features: atomic-conditional, caller-groups, caller-identity, code-management, composition, conditional-requests, data-plane, data-properties, identity-subject-kind, mcp-facet, object-cas, object-data-access, object-data-read, object-policy, object-remove, object-self-path, object-set-subject, property-inheritance, put-null-removes, query-input, source-languages, typed-values, verb-reference-deployment
 
   PASS CORE/BASE-01  core §Base URL         [0 ms]
   PASS CORE/BASE-02  core §Base URL         [6 ms]

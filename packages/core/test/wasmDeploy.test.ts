@@ -219,7 +219,8 @@ describe("component deploy: how compile outcomes answer", () => {
       const res = await deployWasm(r, ROUTE);
       const b = await assertProblem(res, status, code);
       assert.equal(r.wasm.compiles.length, 1, "the fake driver was asked once");
-      if (!outcome.ok && status !== 500)
+      // A 503 shows no driver text (ADR 0023 section 5); the 400 and 403 refusals are the caller's and name theirs.
+      if (!outcome.ok && status !== 500 && status !== 503)
         assert.match(
           String(b.detail),
           new RegExp(outcome.error.message.split(" ").slice(0, 3).join(" ")),

@@ -1,6 +1,7 @@
 import { requestTimeout } from "./deadline.ts";
 import { sha256Hex } from "./json.ts";
 import { unavailable } from "./objects.ts";
+import { routeKey } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { ArtifactHash, VerbRecord } from "./types.ts";
 import { MAX_WALL_MS, replaced } from "./verbRecord.ts";
@@ -152,9 +153,20 @@ function forget(builds: Map<string, Flight>, key: string, flight: Flight) {
 
 // The compile gets no deadline: it runs under the driver's own limit, so a caller with little time left cannot fail a
 // build others wait on. The flight is the compile alone; the leader's writes follow it in store().
+// Its correlation id is its own and names the record, not the caller that led it: later callers wait on the same
+// compile, so no one caller is the one an operator's event concerns.
 async function build(ctx: FlightCtx, rec: VerbRecord): Promise<Build> {
+  const call = ctx.executors.begin({
+    route: routeKey(rec),
+    depth: 0,
+    owner: rec.owner,
+    caller: null,
+  });
   try {
-    const out = await ctx.wasm.driver.compile(rec.code, { recompile: true });
+    const out = await ctx.wasm.driver.compile(rec.code, {
+      recompile: true,
+      correlationId: call.id,
+    });
     if (!out.ok) {
       const c = out.error.code;
       return c === "timeout" || c === "unavailable" ? "unavailable" : "internal";
@@ -164,5 +176,7 @@ async function build(ctx: FlightCtx, rec: VerbRecord): Promise<Build> {
     return { art: artifact, sha: artifactSha256 };
   } catch {
     return "internal";
+  } finally {
+    call.end();
   }
 }

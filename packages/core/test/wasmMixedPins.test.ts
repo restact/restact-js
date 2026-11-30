@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { artifactOf, type WasmCtx } from "../src/artifact.ts";
+import { createExecutors } from "../src/executors.ts";
 import type { VerbRecord } from "../src/index.ts";
 import { NO_DEADLINE } from "./deadline.helpers.ts";
 import { deploy, ROUTE, VERB } from "./deploy.helpers.ts";
@@ -494,6 +495,7 @@ describe("artifactOf", () => {
         },
         builds: new Map(),
       },
+      executors: createExecutors(),
     } as unknown as WasmCtx;
     const rec = {
       pattern: PATTERN,
@@ -612,6 +614,7 @@ function fake(pin = B) {
       },
       builds: new Map(),
     },
+    executors: createExecutors(),
   } as unknown as WasmCtx;
   return { s, h, ctx };
 }

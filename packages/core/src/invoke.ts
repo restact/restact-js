@@ -1,5 +1,5 @@
 import { artifactOf, type WasmCtx } from "./artifact.ts";
-import { requestTimeout } from "./deadline.ts";
+import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
 import { sha256Hex } from "./json.ts";
@@ -21,6 +21,14 @@ import { bestHead, checkedHeaders, concreteRoute, routeKey } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { type Settled, settle } from "./settle.ts";
+import {
+  clientAnswer,
+  MAY_HAVE_WRITTEN,
+  NOT_STARTED,
+  NOTHING_RAN,
+  retryAfterSeconds,
+  withClause,
+} from "./texts.ts";
 import type {
   InvokeResult,
   Principal,
@@ -263,8 +271,48 @@ function composeImport(
   };
 }
 
-// Steps 2, 5, 6, 7 and 8 of ADR 0009 section 2, shared by HTTP and core.invoke so they refuse alike.
+// What a root frame's 5xx says to the client (ADR 0023 section 5): whether the verb ran. `called` is whether the
+// frame's driver call was made. An answer of the driver's own is built where its outcome is read, and is `done`.
+type Progress = { called: boolean; done: boolean };
+
+const INCOMPLETE = "the verb could not complete";
+
+async function withKind(d: Response, called: boolean): Promise<Response> {
+  if (d.status !== 503 && d.status !== 504) return d;
+  const b = (await d.clone().json()) as { detail?: unknown };
+  const own = typeof b.detail === "string" ? b.detail : undefined;
+  // The request deadline's own text already says writes may have landed, so it stays as it is.
+  if (d.status === 504 && own === TIMEOUT_DETAIL) return d;
+  const nothingRan = d.status === 503 && !called;
+  const cause =
+    own ??
+    (d.status === 504 ? "the verb exceeded its time limit" : nothingRan ? NOT_STARTED : INCOMPLETE);
+  const headers = new Headers(d.headers);
+  // Only a 503 raised before the driver call is a retry the client may make as it is.
+  if (nothingRan) headers.set("retry-after", retryAfterSeconds(undefined));
+  return new Response(
+    JSON.stringify({
+      ...b,
+      detail: withClause(cause, nothingRan ? NOTHING_RAN : MAY_HAVE_WRITTEN),
+    }),
+    { status: d.status, headers },
+  );
+}
+
+// Steps 2, 5, 6, 7 and 8 of ADR 0009 section 2, shared by HTTP and core.invoke so they refuse alike. A composed frame
+// answers its parent as it always has; the client's texts belong to the root.
 async function runVerb(
+  ctx: VerbsCtx,
+  route: Route,
+  p: Principal,
+  o: Parameters<typeof runFrame>[3],
+): Promise<Done> {
+  const st: Progress = { called: false, done: false };
+  const d = await runFrame(ctx, route, p, o, st);
+  return o.at !== undefined || st.done || !(d instanceof Response) ? d : withKind(d, st.called);
+}
+
+async function runFrame(
   ctx: VerbsCtx,
   route: Route,
   p: Principal,
@@ -282,6 +330,7 @@ async function runVerb(
     // The root of an HTTP request only: every other frame sees the synthetic request.
     request?: { method: string; headers: Headers };
   },
+  st: Progress,
 ): Promise<Done> {
   const rec = await resolve(ctx, route.pattern, route.name);
   if (rec instanceof Response) return rec;
@@ -407,6 +456,13 @@ async function runVerb(
   // The frame's deadline starts at the runner call, so a component's build does not use it up.
   let frameEnd = performance.now() + deadlineMs;
   const objects = objectImport(ctx, rec, eff, record, route.pattern, p, () => frameEnd);
+  // One id for the frame's driver call, so an operator's executor event names this route, owner and caller.
+  const exec = ctx.executors.begin({
+    route: frame.route,
+    depth: at.depth,
+    owner: rec.owner,
+    caller: p.sub,
+  });
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   let threw = false;
   // A throwing log sink must not fail the verb.
@@ -451,6 +507,7 @@ async function runVerb(
           memoryBytes: lim.maxMemoryBytes,
           deadlineMs: left,
           signal: ctx.dl.signal,
+          correlationId: exec.id,
           imports,
           ...(fr.isHttp ? { http: true } : {}),
           ...onLog,
@@ -458,15 +515,19 @@ async function runVerb(
       ];
       built = undefined;
       input = null;
+      // Set just before the call: a refusal after this point may have run the verb.
+      st.called = true;
       const pending = Reflect.apply(wasm.driver.invoke, wasm.driver, args) as ReturnType<
         typeof wasm.driver.invoke
       >;
       args.length = 0;
       out = await pending;
     } else {
+      st.called = true;
       out = await ctx.runner.invoke(source, input, {
         deadlineMs,
         signal: ctx.dl.signal,
+        correlationId: exec.id,
         ...(fr.isHttp ? { http: true } : {}),
         ...(heapBytes === undefined ? {} : { heapBytes }),
         imports,
@@ -476,11 +537,15 @@ async function runVerb(
   } catch {
     threw = true;
     out = { ok: false, error: { code: "host-error", message: "", minted: true } };
+  } finally {
+    exec.end();
   }
   // The runner is host-supplied: an outcome of the wrong shape is a host fault, never a throw.
   const e = out.ok
     ? undefined
-    : (out.error as { code?: unknown; message?: unknown; minted?: unknown } | undefined);
+    : (out.error as
+        | { code?: unknown; message?: unknown; minted?: unknown; retryAfterMs?: unknown }
+        | undefined);
   // A failed read (ADR 0013 section 5) or an ended frame (ADR 0018 section 9) outranks every other outcome.
   const lost = objects.lostAnswer();
   if (lost) return lost;
@@ -523,15 +588,27 @@ async function runVerb(
       ? { rec, output: out.value }
       : { rec, output: out.value, http: h, requestHeaders: eff.httpVerb?.requestHeaders ?? [] };
   }
+  const shaped = typeof e?.code === "string" && typeof e.message === "string";
+  // The root's own recorded refusals: a child's refusal passed up is not the driver's word about this frame.
+  const recorded =
+    shaped && e.minted === true ? record.get(JSON.stringify([e.code, e.message])) : undefined;
   const s =
-    typeof e?.code === "string" && typeof e.message === "string"
-      ? (e.minted === true && record.get(JSON.stringify([e.code, e.message]))) ||
-        settle({ code: e.code, message: e.message, minted: e.minted === true })
-      : settle({ code: "host-error", message: "", minted: true });
+    recorded ||
+    (shaped
+      ? settle({ code: e.code as string, message: e.message as string, minted: e.minted === true })
+      : settle({ code: "host-error", message: "", minted: true }));
   // A runner that stopped at the request deadline (a queued or running call its signal ended) is the deadline's 504.
   if (s.code === "timeout" && ctx.dl.expired()) return requestTimeout();
   // Only a child refusing the anonymous principal reaches a root as 401, and it carries the challenge.
   if (s.status === 401) return refuseAnon(ctx, p) ?? problem(401, s.code, {}, { detail: s.detail });
+  if (o.at === undefined) {
+    // Only an outcome the driver minted, and not a recorded child refusal, may claim that nothing ran.
+    const a = clientAnswer(s, shaped && e.minted === true && !recorded ? e : undefined);
+    if (a) {
+      st.done = true;
+      return problem(s.status, s.code, a.headers, { detail: a.detail });
+    }
+  }
   return problem(s.status, s.code, {}, { detail: s.detail });
 }
 

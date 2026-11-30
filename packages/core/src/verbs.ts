@@ -7,6 +7,7 @@ import {
   refuseUnanchorable,
 } from "./binding.ts";
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
+import type { ExecutorContext, Executors } from "./executors.ts";
 import { listedTo } from "./frame.ts";
 import { COMPOSE, effectiveGrants, type HostGrants, isHttpVerb, OBJECT } from "./grants.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
@@ -47,6 +48,7 @@ import {
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { TOKEN } from "./settle.ts";
+import { UNAVAILABLE } from "./texts.ts";
 import type {
   ArtifactHash,
   ArtifactStore,
@@ -74,6 +76,8 @@ import {
 } from "./verbRecord.ts";
 
 export type VerbsCtx = ObjectsCtx & {
+  // The correlation ids given to driver calls (ADR 0023 section 5).
+  executors: Executors;
   verbs: VerbStore;
   verbsWritable: boolean;
   // The feature tokens the core advertises; a deployed verb may require only these.
@@ -91,6 +95,13 @@ export type VerbsCtx = ObjectsCtx & {
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
+// What a deploy's validate or compile call stands for in `Core.executorContext`: the deployer is the verb's owner.
+type DeployFrame = Omit<ExecutorContext, "depth">;
+const deployFrame = (r: { pattern: string; name: string }, p: Principal): DeployFrame => ({
+  route: routeKey(r),
+  owner: p.sub,
+  caller: p.sub,
+});
 type Decision =
   | Response
   | {
@@ -323,13 +334,20 @@ function languageOf(ctx: VerbsCtx, contentType: string | null): Response | strin
 // A runner that can parse refuses bad source before the write. A memory-limit outcome is the source nesting past the
 // parser's stack, which only the deployer can fix, so it is a 422 too. Every other failure, and a throw, fail closed
 // with nothing stored and no runner text.
-async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Response | undefined> {
+async function checkSource(
+  ctx: VerbsCtx,
+  code: Uint8Array | null,
+  who: DeployFrame,
+): Promise<Response | undefined> {
   const validate = ctx.runner.validate;
   if (!validate || code === null) return undefined;
   // The caller has refused non-UTF-8 already, so this decode succeeds.
   const source = utf8(code) as string;
+  const call = ctx.executors.begin({ ...who, depth: 0 });
   try {
-    const r = await ctx.dl.gate((o) => validate.call(ctx.runner, source, o));
+    const r = await ctx.dl.gate((o) =>
+      validate.call(ctx.runner, source, { ...o, correlationId: call.id }),
+    );
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
       // Bounded, as every other detail is; the runner's message names a position near its start.
@@ -345,6 +363,8 @@ async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Resp
     }
   } catch {
     // falls through to the closed refusal
+  } finally {
+    call.end();
   }
   return unavailable(ctx.dl);
 }
@@ -537,15 +557,19 @@ async function validated(
   ctx: VerbsCtx,
   code: Uint8Array,
   declared: boolean | undefined,
+  who: DeployFrame,
 ): Promise<Response | Component> {
   const wasm = ctx.wasm as NonNullable<VerbsCtx["wasm"]>;
   let out: Awaited<ReturnType<WasmVerbDriver["compile"]>>;
+  const call = ctx.executors.begin({ ...who, depth: 0 });
   try {
     out = await ctx.dl.gate((o) =>
-      wasm.driver.compile(code, { recompile: false, signal: o.signal }),
+      wasm.driver.compile(code, { recompile: false, signal: o.signal, correlationId: call.id }),
     );
   } catch {
     return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");
+  } finally {
+    call.end();
   }
   if (!out.ok) {
     const { code: c, message } = out.error;
@@ -554,7 +578,7 @@ async function validated(
     if (c === "timeout" || c === "unavailable")
       return ctx.dl.expired()
         ? requestTimeout()
-        : problem(503, "unavailable", {}, { detail: message });
+        : problem(503, "unavailable", {}, { detail: UNAVAILABLE });
     return problem(500, "internal");
   }
   const imports = new Set<string>();
@@ -799,7 +823,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   let built: Component | undefined;
   if (wasm) {
     if (code === null) return problem(413, "payload-too-large");
-    const v = await validated(ctx, code, http !== undefined);
+    const v = await validated(ctx, code, http !== undefined, deployFrame(route, p));
     if (v instanceof Response) return v;
     built = v;
     decl.imports = v.imports;
@@ -844,7 +868,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     return undefined;
   };
   if (!built) {
-    const refused = await checkSource(ctx, code);
+    const refused = await checkSource(ctx, code, deployFrame(route, p));
     if (refused) return refused;
   }
   return register(ctx, route.pattern, route.name, async (cur) => {
@@ -955,11 +979,11 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     let built: Component | undefined;
     if (wasm) {
       if (code === null) return problem(413, "payload-too-large");
-      const v = await validated(ctx, code, undefined);
+      const v = await validated(ctx, code, undefined, deployFrame(r, p));
       if (v instanceof Response) return v;
       built = v;
     } else {
-      const refused = await checkSource(ctx, code);
+      const refused = await checkSource(ctx, code, deployFrame(r, p));
       if (refused) return refused;
     }
     return register(ctx, r.pattern, r.name, async (cur) => {

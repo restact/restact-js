@@ -3,7 +3,8 @@
 // written through the mount appears nowhere the core can show it.
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
-import type { ObjectStore } from "../src/index.ts";
+import type { ObjectStore, VerbStore } from "../src/index.ts";
+import { over } from "./cascade.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 
 // Distinctive enough that a substring hit cannot be a coincidence.
@@ -79,6 +80,8 @@ export function mounted(
     mcp?: true;
     dataProperties?: unknown;
     maxObjectBytes?: number;
+    // Records "verb.delete" in `order`, so a test can pin the cascade before the backend delete.
+    trackVerbs?: true;
   } = {},
 ): MRig {
   const order: string[] = [];
@@ -97,6 +100,17 @@ export function mounted(
   });
   const r = rig({
     objects: (i) => (o.objects ? o.objects(record(i)) : record(i)),
+    ...(o.trackVerbs
+      ? {
+          verbs: (i: VerbStore) =>
+            over(i, {
+              delete: (real, ...a: never[]) => {
+                order.push("verb.delete");
+                return (real.delete as (...x: unknown[]) => unknown)(...a);
+              },
+            }),
+        }
+      : {}),
     secrets: { mounts: o.mounts ?? MOUNTS, backend: b },
     ...(o.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: o.requestTimeoutMs }),
     ...(o.mcp ? { mcp: true as const } : {}),

@@ -340,3 +340,68 @@ describe("owner-only birth (section 5)", () => {
     assert.deepEqual(r.b.ops, [], "a policy write leaves the backend alone");
   });
 });
+
+describe("a value written together with $policy goes through the write gate (section 4 step 2)", () => {
+  // The owner may read and delete but not write: each policy refuses every rotation.
+  const noWrite: [string, unknown][] = [
+    ["an empty write list", { read: ["owner"], write: [], delete: ["owner"] }],
+    ["another principal's write", { read: ["owner"], write: ["sub:rotator"], delete: ["owner"] }],
+  ];
+  for (const [name, freeze] of noWrite) {
+    it(`the owner whose policy has ${name} is 403 and nothing changes, even when the body repeats the policy`, async () => {
+      const r = mounted();
+      await withValue(r);
+      assert.ok((await PUT(r, "alice", { $policy: freeze })).status < 300, "the policy lands");
+      const v = await versionOf(r);
+      const policy = (await stored(r))?.policy;
+      r.b.ops.length = 0;
+      r.writes.length = 0;
+      await assertProblem(
+        await PUT(r, "alice", { value: "rotated", $policy: freeze }),
+        403,
+        "forbidden",
+      );
+      assert.deepEqual(r.b.ops, [], "the refusal comes before any backend call");
+      assert.deepEqual(r.writes, [], "nothing is written to the store");
+      assert.equal(await versionOf(r), v);
+      assert.deepEqual((await stored(r))?.policy, policy);
+    });
+  }
+
+  it("with write granted it answers as a value write does: metadata, a new version and an entity tag", async () => {
+    const r = mounted();
+    const v1 = await withValue(r);
+    const res = await PUT(r, "alice", { value: "rotated", $policy: OWNER_ONLY });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.equal(body.value, undefined);
+    assert.match(String(body.version), VERSION);
+    assert.notEqual(body.version, v1);
+    const tag = res.headers.get("etag");
+    assert.ok(tag, "an entity tag");
+    assert.equal((await send(r, "GET", REF, "alice")).headers.get("etag"), tag);
+    assert.equal(await versionOf(r), body.version);
+    assert.equal(puts(r).length, 1);
+  });
+});
+
+describe("a creating $policy that grants nothing explicit is refused (section 5)", () => {
+  // An omitted read defaults to public, so it is broader than owner-only; omitted write and delete default to owner.
+  const bodies: [string, Record<string, unknown>][] = [
+    ["read omitted", { write: ["owner"], delete: ["owner"] }],
+    ["an empty object", {}],
+  ];
+  for (const [name, policy] of bodies) {
+    for (const withValue of [true, false]) {
+      it(`${name} (${withValue ? "with" : "without"} value) is 400 invalid-input with nothing stored`, async () => {
+        const r = mounted();
+        const body = withValue
+          ? { value: VALUE, $policy: policy }
+          : { label: "x", $policy: policy };
+        await assertProblem(await PUT(r, "alice", body), 400, "invalid-input");
+        assert.equal(await stored(r), undefined);
+        assert.deepEqual(r.b.ops, []);
+      });
+    }
+  }
+});

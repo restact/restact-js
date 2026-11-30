@@ -2,8 +2,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
+import { verbIds } from "./cascade.helpers.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
+import { put } from "./invoke.helpers.ts";
 import {
   assertClean,
   captureLogs,
@@ -246,5 +248,40 @@ describe("DELETE (section 6)", () => {
     await born(r);
     assert.equal((await send(r, "DELETE", REF, null)).status, 401);
     assert.deepEqual(r.b.ops, []);
+  });
+});
+
+describe("DELETE under strict binding (section 6, last sentence)", () => {
+  const bornWithVerb = async (r: MRig) => {
+    const v = await born(r);
+    await put(r, "vault/db:noop");
+    assert.deepEqual(await verbIds(r), ["vault/db:noop"], "a verb is anchored at the reference");
+    r.order.length = 0;
+    r.b.ops.length = 0;
+    return v;
+  };
+
+  it("removes the anchored verbs, then the backend ref, then the object", async () => {
+    const r = mounted({ trackVerbs: true });
+    const v = await bornWithVerb(r);
+    assert.equal((await send(r, "DELETE", REF, "alice")).status, 204);
+    assert.deepEqual(r.order, ["verb.delete", "backend.delete", "store.delete"]);
+    assert.deepEqual(
+      r.b.ops.map((o) => [o.op, o.version]),
+      [["delete", v]],
+    );
+    assert.deepEqual(await verbIds(r), []);
+    assert.equal(await r.inner.getObject(REF), undefined);
+  });
+
+  it("a failing precondition is 412 and reaches no backend, verb or store delete", async () => {
+    const r = mounted({ trackVerbs: true });
+    const v = await bornWithVerb(r);
+    const res = await send(r, "DELETE", REF, "alice", undefined, { "if-match": '"stale"' });
+    assert.equal(res.status, 412);
+    assert.deepEqual(r.b.ops, [], "the backend is untouched");
+    assert.deepEqual(r.order, []);
+    assert.deepEqual(await verbIds(r), ["vault/db:noop"]);
+    assert.equal((await members(r))?.version, v);
   });
 });

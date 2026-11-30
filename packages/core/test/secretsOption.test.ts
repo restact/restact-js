@@ -72,6 +72,7 @@ describe("mount matching (section 1)", () => {
   const stored = async (r: ReturnType<typeof mounted>, path: string) =>
     (await r.inner.getObject(path))?.members;
   const ordinary = async (r: ReturnType<typeof mounted>, path: string) => {
+    const calls = r.b.ops.length;
     const res = await PUT(r, "alice", { value: VALUE }, path);
     assert.equal(res.status, 201, path);
     assert.deepEqual(
@@ -84,11 +85,8 @@ describe("mount matching (section 1)", () => {
       undefined,
       `${path} gets no stamped policy`,
     );
-    assert.equal(
-      r.b.ops.filter((o) => o.path === path).length,
-      0,
-      `${path} never reaches the backend`,
-    );
+    // A count, not a path filter: a stray backend call under any other path would show too.
+    assert.equal(r.b.ops.length, calls, `${path} never reaches the backend`);
   };
 
   it("a path with exactly the pattern's depth, matching its concrete segments, is a mount path", async () => {

@@ -113,6 +113,29 @@ export function secretsHttpSuite(label: string, mount: Mount) {
       });
     }
 
+    it("an owner without write who pairs value with $policy is 403 and changes nothing", async (t) => {
+      const s = await start(t, mount);
+      await s.send("alice", "PUT", REF, J({ value: VALUE }));
+      const freeze = { read: ["owner"], write: [], delete: ["owner"] };
+      assert.ok((await s.send("alice", "PUT", REF, J({ $policy: freeze }))).status < 300);
+      const before = (await s.m.objects.getObject(REF))?.members;
+      s.backend.ops.length = 0;
+      const res = await s.send("alice", "PUT", REF, J({ value: "rotated", $policy: freeze }));
+      assert.equal(res.status, 403);
+      assert.deepEqual(s.backend.ops, []);
+      assert.deepEqual((await s.m.objects.getObject(REF))?.members, before);
+    });
+
+    it("a creating $policy with read omitted, or empty, is 400 and reaches no backend", async (t) => {
+      const s = await start(t, mount);
+      for (const policy of [{ write: ["owner"], delete: ["owner"] }, {}]) {
+        const res = await s.send("alice", "PUT", REF, J({ value: VALUE, $policy: policy }));
+        assert.equal(res.status, 400);
+      }
+      assert.deepEqual(s.backend.ops, []);
+      assert.equal(await s.m.objects.getObject(REF), undefined);
+    });
+
     it("a non-JSON body is 415", async (t) => {
       const s = await start(t, mount);
       const res = await s.send("alice", "PUT", REF, VALUE, "text/plain");

@@ -1,12 +1,12 @@
 // #314 (ADR 0026 sections 1, 6, 7 and 12; issue #334): what the child entry refuses and what it hands the runner, with a fake
 // instantiate so none of it needs JSPI and it runs on Node 22 as well. The real-runner cases are in workerd-child.test.ts.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { encodeFrame, FRAME_RUN, FRAME_VALIDATE } from "../src/frame.ts";
-import { enc } from "./helpers.ts";
+import { enc, iface } from "./helpers.ts";
 import {
   createChild,
   emptyModule,
@@ -275,20 +275,112 @@ test("an invalid maxTicks is a failure before the runner is instantiated", async
   }
 });
 
+// Matches from-imports, re-exports, side-effect imports and dynamic import() of node:.
+const NODE_IMPORT =
+  /^\s*(?:(?:import|export)\b[^;]*\bfrom\s+|import\s+)["']node:|\bimport\s*\(\s*["']node:/m;
+
+test("the node: import guard catches side-effect imports too", () => {
+  assert.match('import "node:fs";', NODE_IMPORT);
+  assert.match("import 'node:fs';", NODE_IMPORT);
+  assert.match('import { a } from "node:fs";', NODE_IMPORT);
+  assert.match('export const fsP = import("node:fs");', NODE_IMPORT);
+  assert.match("const m = await import('node:fs');", NODE_IMPORT);
+  assert.match('import ( "node:fs" )', NODE_IMPORT);
+  assert.doesNotMatch('import { a } from "./x.ts";', NODE_IMPORT);
+  assert.doesNotMatch('const m = await import("./x.ts");', NODE_IMPORT);
+});
+
 // ADR 0026 section 1 and the repo rule: the child is runtime-neutral, so it loads on Node, workerd, Deno and Bun alike.
 test("the child entry and the src files it takes have no node: import and no top-level cloudflare: import", () => {
   const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
-  for (const rel of ["workerd/child.ts", "stubs.ts", "frame.ts", "runner.ts"]) {
+  // entry.ts, call.ts and plugin.ts ship in the child bundle, so they hold to the same rule.
+  for (const rel of [
+    "workerd/child.ts",
+    "workerd/entry.ts",
+    // code.ts and digest.ts run in the executor, also on workerd.
+    "workerd/code.ts",
+    "workerd/digest.ts",
+    "call.ts",
+    "plugin.ts",
+    "stubs.ts",
+    "frame.ts",
+    "runner.ts",
+  ]) {
+    assert.ok(existsSync(join(src, rel)), `src/${rel} is missing`);
     const code = readFileSync(join(src, rel), "utf8");
-    assert.doesNotMatch(
-      code,
-      /^\s*(import|export)\b[^;]*\bfrom\s+["']node:/m,
-      `${rel} imports node:`,
-    );
+    assert.doesNotMatch(code, NODE_IMPORT, `${rel} imports node:`);
     assert.doesNotMatch(
       code,
       /^\s*import\b[^;]*["']cloudflare:/m,
       `${rel} imports cloudflare: at the top level`,
     );
   }
+});
+
+// On workerd the child's fwd.log is an RPC stub call and returns a JsRpcPromise, whose
+// then() throws when its first argument is not a function. The runner must not turn that into a failed call.
+test("a log sink that returns an RPC-style thenable does not fail the call", async () => {
+  let thenCalled = 0;
+  const rpcPromise = {
+    // biome-ignore lint/suspicious/noThenProperty: a thenable that checks its arguments is the thing under test
+    then(onFulfilled: unknown, onRejected: unknown) {
+      thenCalled++;
+      if (typeof onFulfilled !== "function" || typeof onRejected !== "function")
+        throw new TypeError(
+          "Failed to execute 'then' on 'JsRpcPromise': parameter 1 is not of type 'Function'.",
+        );
+    },
+  };
+  const instantiate: Instantiate = async (_get, imports) => ({
+    invoke: async () => {
+      const stderr = iface(imports as Record<string, unknown>, "wasi:cli/stderr");
+      stderr.getStderr().blockingWriteAndFlush(enc("hello-log\n"));
+      return enc("out");
+    },
+  });
+  const child = await createChild({ instantiate, modules: {} });
+  const f = fakeFwd(newSeen());
+  const logged: unknown[] = [];
+  const fwd = {
+    ...f.fwd,
+    log: (line: unknown) => {
+      logged.push(line);
+      return rpcPromise as never;
+    },
+  };
+  const out = await child.run(frame(), fwd, { kind: "js" });
+  // The intercept fired: the line reached the sink, so the outcome below is about how the sink's return value is handled.
+  assert.equal(logged.length, 1, "the log line never reached fwd.log");
+  assert.ok(out.ok, `the call failed: ${JSON.stringify(!out.ok && out.error)}`);
+  assert.ok(thenCalled <= 1);
+});
+
+// The wait for log acks is bounded: a front that never acks a log line must not hold the call, and the bound decides no outcome.
+test("a fwd.log that never settles does not hold the call, and the call returns the verb's output", {
+  timeout: 5000,
+}, async () => {
+  const instantiate: Instantiate = async (_get, imports) => ({
+    invoke: async () => {
+      const stderr = iface(imports as Record<string, unknown>, "wasi:cli/stderr");
+      stderr.getStderr().blockingWriteAndFlush(enc("hello-log\n"));
+      return enc("out");
+    },
+  });
+  const child = await createChild({ instantiate, modules: {} });
+  const f = fakeFwd(newSeen());
+  let logged = 0;
+  const fwd = {
+    ...f.fwd,
+    log: (_line: unknown) => {
+      logged++;
+      return new Promise<void>(() => {}) as never;
+    },
+  };
+  const t0 = performance.now();
+  const out = await child.run(frame(), fwd, { kind: "js" });
+  const took = performance.now() - t0;
+  assert.equal(logged, 1, "the log line never reached fwd.log");
+  assert.ok(out.ok, `the call failed: ${JSON.stringify(!out.ok && out.error)}`);
+  assert.deepEqual(out.value, enc("out"), "the call did not return the verb's output");
+  assert.ok(took < 1000, `run took ${String(Math.round(took))} ms behind a log that never settles`);
 });

@@ -161,8 +161,8 @@ d1Store(db, opts?); d1Schema(opts?);
   through a decoded object path, a lone surrogate through an object-import path or a `core.invoke` route, and
   `validPrincipal` accepts any non-empty `sub`. Postgres cannot hold U+0000 in text, and drivers replace a lone
   surrogate with U+FFFD when they encode UTF-8, so without the refusal two keys could share a row and one principal
-  could match another's stored owner. #162 is to refuse such paths and `sub` values in the core with `400`; the
-  store keeps its own refusal.
+  could match another's stored owner. The core now refuses such paths, routes and `sub` values before any store call (ADR 0005 and 0006,
+  amendments of 2026-11-30); the store keeps its own refusal as a second line.
 - Paging is by keyset. `list()` pages over the primary key `(ns, name, pattern)` and `list(name)` over the patterns
   of one name on the same key, so resolution reads one name's headers from the index (ADR 0005).
   Amended by ADR 0021 (2026-11-24): resolution and `shape` read `candidates(path, name?)`, one statement that walks the
@@ -350,7 +350,7 @@ not verified lets a caller choose another tenant's data. The README says so.
 Two limits remain. A page bounds rows, not bytes: a deployer who may deploy many verbs with large declarations or
 policies makes every `list` page that holds them large, which costs memory on each resolution and discovery, and on
 D1 a result over 50 MB fails the call (`503`). A smaller `pageSize` bounds it. And the store answers a key holding
-U+0000 or a lone surrogate with `503` until #162 refuses such input in the core with `400`.
+U+0000 or a lone surrogate with `503`; the core refuses such input first (#162).
 
 None of these gives a verb, a value or a caller authority beyond the caller's.
 

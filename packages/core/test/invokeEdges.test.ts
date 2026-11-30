@@ -159,7 +159,7 @@ describe("the log frame's route is the invoked route (ADR 0009 section 3)", () =
     for (const enc of ["%0A", "%1B", "%25", "%7F"])
       assert.ok((seen[0] as string).includes(enc), enc);
   });
-  it("the same holds for core.invoke, a lone surrogate included", async () => {
+  it("the same holds for core.invoke; a lone surrogate route is refused before it can be logged", async () => {
     const seen: string[] = [];
     const r = rig({ log: (_e, f) => seen.push(f.route) });
     await put(r, "ws/{id}:noisy");
@@ -170,7 +170,7 @@ describe("the log frame's route is the invoked route (ADR 0009 section 3)", () =
     for (const route of ["ws/a\nb:noisy", "ws/\uD800:noisy"]) {
       await r.core.invoke(route, new Uint8Array(), { principal: who("alice") });
     }
-    assert.equal(seen.length, 2);
+    assert.equal(seen.length, 1);
     for (const s of seen) assert.ok(printable(s), JSON.stringify(s));
   });
 });

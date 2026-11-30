@@ -317,7 +317,10 @@ The provider is asked once per request and its answer never falls back to the an
 - `refuse` is `401` with `WWW-Authenticate`: the refusal's own challenge, or the provider's.
 - A provider that throws or rejects is `503` (`unavailable`), with no detail from the error.
 - A malformed principal, a `refuse` with an unknown reason, or a `refuse` whose challenge is empty, not a string or
-  not a legal header value, is `500` (`internal`).
+  not a legal header value, is `500` (`internal`). A `sub` that holds U+0000 or a lone surrogate is malformed.
+- An object path, a verb route (`?verb=`, `calls`) or a compose target that holds U+0000 or a lone surrogate is refused
+  before any store call: `400` `invalid-input` on the data plane and at deploy, `403` for a compose target, and not
+  addressable (no read, no write) for a path a verb names.
 
 `createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
 Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation. The core drops the

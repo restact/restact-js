@@ -51,3 +51,13 @@ for (const [what, line, re] of EDITS) {
     assert.throws(() => build(pkg, join(PKG, "gen"), integrity), re);
   });
 }
+
+// A harmless file under a must-not prefix: no exact-set entry, no bad import inside it, so only the prefix check can refuse it.
+test("the generator refuses a closure that reaches a must-not prefix", async (t) => {
+  const { build, integrity } = await setup();
+  const pkg = tree(t);
+  writeFileSync(join(pkg, "src", "node", "clean.ts"), "export const x = 1;\n");
+  const f = join(pkg, CHILD);
+  writeFileSync(f, `${readFileSync(f, "utf8")}\nimport "../node/clean.js";\n`);
+  assert.throws(() => build(pkg, join(PKG, "gen"), integrity), /must not ship/);
+});

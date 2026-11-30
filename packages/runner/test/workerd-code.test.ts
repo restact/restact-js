@@ -284,6 +284,53 @@ test("a missing or non-object bundle is refused with RunnerIntegrityError and no
   }
 });
 
+// JSON.stringify calls toJSON, so an object that serialises to the recorded text digests the same as the string it imitates.
+// The loader takes { js } as a module, so such a value must be refused, not handed out.
+test("a non-string mainModule, compatibilityDate or module value is refused and nothing is handed out", async () => {
+  const { bundle, childCode } = await setup();
+  const names = Object.keys(bundle.modules);
+  const srcName = names.find((n) => n !== GLUE && n !== bundle.mainModule);
+  assert.ok(srcName, "the bundle has no module besides the glue and the main module");
+  const disguise = (recorded: string) => ({
+    toJSON: () => recorded,
+    js: "export const PWNED = 1;",
+  });
+  const plant: [string, (m: Bundle) => void][] = [
+    [
+      "mainModule",
+      (m) => {
+        Object.assign(m, { mainModule: disguise(bundle.mainModule) });
+      },
+    ],
+    [
+      "compatibilityDate",
+      (m) => {
+        Object.assign(m, { compatibilityDate: disguise(bundle.compatibilityDate) });
+      },
+    ],
+    ...[bundle.mainModule, GLUE, srcName].map((n): [string, (m: Bundle) => void] => [
+      `module ${n}`,
+      (m) => {
+        Object.assign(m.modules, { [n]: disguise(bundle.modules[n] as string) });
+      },
+    ]),
+  ];
+  for (const [what, apply] of plant) {
+    const m = cloneBundle(bundle);
+    apply(m);
+    // The intercept: the planted value really is a non-string in what the child code will read.
+    assert.ok(
+      typeof m.mainModule === "object" ||
+        typeof m.compatibilityDate === "object" ||
+        Object.values(m.modules).some((v) => typeof v === "object"),
+      `${what} was not planted`,
+    );
+    const cc = childCode({ js: m });
+    await assert.rejects(cc.verify(), RunnerIntegrityError, `${what}: verify()`);
+    await assert.rejects(cc.code("js")(), RunnerIntegrityError, `${what}: code() handed it out`);
+  }
+});
+
 test("loads hand out the verified snapshot: editing the bundle after verify() changes nothing", async () => {
   const { bundle, childCode } = await setup();
   const live = cloneBundle(bundle);

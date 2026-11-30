@@ -275,14 +275,19 @@ test("an invalid maxTicks is a failure before the runner is instantiated", async
   }
 });
 
-// Matches from-imports, re-exports and side-effect imports of node:.
-const NODE_IMPORT = /^\s*(?:(?:import|export)\b[^;]*\bfrom\s+|import\s+)["']node:/m;
+// Matches from-imports, re-exports, side-effect imports and dynamic import() of node:.
+const NODE_IMPORT =
+  /^\s*(?:(?:import|export)\b[^;]*\bfrom\s+|import\s+)["']node:|\bimport\s*\(\s*["']node:/m;
 
 test("the node: import guard catches side-effect imports too", () => {
   assert.match('import "node:fs";', NODE_IMPORT);
   assert.match("import 'node:fs';", NODE_IMPORT);
   assert.match('import { a } from "node:fs";', NODE_IMPORT);
+  assert.match('export const fsP = import("node:fs");', NODE_IMPORT);
+  assert.match("const m = await import('node:fs');", NODE_IMPORT);
+  assert.match('import ( "node:fs" )', NODE_IMPORT);
   assert.doesNotMatch('import { a } from "./x.ts";', NODE_IMPORT);
+  assert.doesNotMatch('const m = await import("./x.ts");', NODE_IMPORT);
 });
 
 // ADR 0026 section 1 and the repo rule: the child is runtime-neutral, so it loads on Node, workerd, Deno and Bun alike.
@@ -351,7 +356,7 @@ test("a log sink that returns an RPC-style thenable does not fail the call", asy
 });
 
 // The wait for log acks is bounded: a front that never acks a log line must not hold the call, and the bound decides no outcome.
-test("a fwd.log that never settles does not hold the call, and the outcome is the verb's", {
+test("a fwd.log that never settles does not hold the call, and the call returns the verb's output", {
   timeout: 5000,
 }, async () => {
   const instantiate: Instantiate = async (_get, imports) => ({
@@ -376,5 +381,6 @@ test("a fwd.log that never settles does not hold the call, and the outcome is th
   const took = performance.now() - t0;
   assert.equal(logged, 1, "the log line never reached fwd.log");
   assert.ok(out.ok, `the call failed: ${JSON.stringify(!out.ok && out.error)}`);
+  assert.deepEqual(out.value, enc("out"), "the call did not return the verb's output");
   assert.ok(took < 1000, `run took ${String(Math.round(took))} ms behind a log that never settles`);
 });

@@ -151,6 +151,7 @@ describe("a path with %00 in a segment", () => {
     const t = await boot(1, DEFS, []);
     const r = await t.post("a%00b:val");
     assert.equal(r.status, 400, r.text);
+    assert.equal(r.reads, 0, "no store read");
     for (const read of t.rec.reads) {
       for (const p of read.params) {
         if (typeof p === "string") assert.doesNotMatch(p, /[\0\p{Surrogate}]/u);

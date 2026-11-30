@@ -213,6 +213,59 @@ describe("a compose target", () => {
   });
 });
 
+describe("the MCP facet tools", () => {
+  const call = async (r: Rig, name: string, args: unknown, rawBody?: string) => {
+    const res = await r.core.fetch(
+      new Request("http://localhost/restact/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-as": "alice" },
+        body:
+          rawBody ??
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name, arguments: args },
+          }),
+      }),
+      {},
+      null,
+    );
+    return (await res.json()) as {
+      result?: {
+        isError?: boolean;
+        structuredContent?: { status?: number; restact_code?: string };
+      };
+      error?: { code: number };
+    };
+  };
+  const cases: [string, unknown][] = [
+    ["get_object", { path: `/a${NUL}b` }],
+    ["invoke_verb", { route: `a${NUL}b:v` }],
+  ];
+  for (const [name, args] of cases) {
+    it(`${name} with U+0000 is an isError 400 invalid-input and reaches no store`, async () => {
+      const r = rig({ mcp: true });
+      const out = await call(r, name, args);
+      assert.equal(out.error, undefined, JSON.stringify(out.error));
+      assert.equal(out.result?.isError, true);
+      assert.equal(out.result?.structuredContent?.status, 400);
+      assert.equal(out.result?.structuredContent?.restact_code, "invalid-input");
+      untouched(r);
+    });
+  }
+
+  it("a lone surrogate in a tool argument is a -32700 parse error and reaches no store", async () => {
+    const r = rig({ mcp: true });
+    // A JSON escape written out by hand, so the body holds the six characters of the escape.
+    const esc = String.fromCharCode(92) + "ud800";
+    const body = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_object","arguments":{"path":"/a${esc}b"}}}`;
+    const out = await call(r, "get_object", null, body);
+    assert.equal(out.error?.code, -32700);
+    untouched(r);
+  });
+});
+
 describe("core.invoke", () => {
   it("pins today's answer for a malformed route (a//b): 400 invalid-input", async () => {
     const r = composeRig();

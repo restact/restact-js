@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { act, composeRig, post, prog, put as putC } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
-import { deploy, ROUTE } from "./deploy.helpers.ts";
+import { deploy, putPolicy, ROUTE, VERB } from "./deploy.helpers.ts";
 import { makeCore, stubRunner } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
 import { deployWasm, fakeWasm, wasmRig } from "./wasm.helpers.ts";
@@ -190,6 +190,34 @@ describe("Core.executorContext", () => {
     assert.equal(child?.owner, "alice");
     assert.deepEqual(child?.caller, root?.caller, "the root's caller, not the parent's verb");
     assert.notEqual(idOf(r.stub.calls[0]?.opts), idOf(r.stub.calls[1]?.opts));
+  });
+
+  // A redeploy keeps the stored owner, so the validate call names the owner and the redeployer as the caller.
+  it("a redeploy by a write-grantee names the stored owner, and the grantee as the caller", async () => {
+    const validated: unknown[] = [];
+    const runner = Object.assign(stubRunner(), {
+      preempts: true,
+      validate(_src: string, o?: unknown) {
+        validated.push(o);
+        return Promise.resolve({ ok: true as const });
+      },
+    });
+    // Implicit binding: strict binding refuses a grantee who does not own the anchor, which is not this test's subject.
+    const r = rig({ runner, objectBinding: "implicit" });
+    assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+    assert.equal((await putPolicy(r, VERB, { write: ["sub:bob"] })).status, 200);
+    assert.equal(
+      (await deploy(r, ROUTE, { as: "bob", src: "export default () => 'meow'" })).status,
+      200,
+      "the grantee's redeploy",
+    );
+    assert.equal(validated.length, 2, "validate ran for both deploys");
+    const first = lookup(r.core, goodId(idOf(validated[0])));
+    const second = lookup(r.core, goodId(idOf(validated[1])));
+    assert.equal(first?.owner, "alice");
+    assert.equal(second?.route, ROUTE);
+    assert.equal(second?.owner, "alice", "the redeployer is not the owner");
+    assert.ok(JSON.stringify(second?.caller).includes("bob"), "the caller is the redeployer");
   });
 
   it("covers a wasm frame's invoke id", async () => {

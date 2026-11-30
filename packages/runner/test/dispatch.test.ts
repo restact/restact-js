@@ -152,6 +152,50 @@ for (const [what, msg] of [
   );
 }
 
+// A ready is accepted once, as the executor's first message. Later it is a message like any other.
+test("dispatch: a ready as the executor's first message is accepted", async () => {
+  const r = await makeRig();
+  const { w, exec } = await r.call({ correlationId: "r0" });
+  exec.post({ t: "ready" });
+  await flush();
+  assert.deepEqual(r.breaches(), [], "the first ready was refused");
+  exec.post(doneMsg(okOut()));
+  await flush();
+  assert.equal(code(w.value), "ok");
+  await r.finish();
+});
+
+test("dispatch: a ready over an outstanding request destroys the executor", async () => {
+  const r = await makeRig();
+  const h = hold();
+  const { w, exec } = await r.call({ correlationId: "r1", imports: h.imports });
+  exec.post(bridgeMsg(1, "object", "get", ["k"]));
+  await flush();
+  exec.post({ t: "ready" });
+  await flush();
+  assert.equal(code(w.value), "host-error", "the call finished instead of failing closed");
+  assertBreach(r, "message-while-outstanding", exec, "r1");
+  h.release();
+  await flush();
+  assert.equal(exec.replies.length, 0, "a reply went to a destroyed executor");
+  await r.finish();
+});
+
+test("dispatch: a ready from an idle executor destroys it", async () => {
+  const r = await makeRig();
+  const a = await r.call({ correlationId: "r2" });
+  a.exec.post(doneMsg(okOut()));
+  await flush();
+  assert.equal(code(a.w.value), "ok");
+  a.exec.post({ t: "ready" });
+  await flush();
+  const b = r.breaches();
+  assert.equal(b.length, 1, "expected one protocol-breach, got " + JSON.stringify(r.events));
+  assert.equal(b[0]?.classification, "idle-message");
+  assert.equal(a.exec.endCalls, 1, "the idle executor was not destroyed");
+  await r.finish();
+});
+
 test("dispatch: a reply left unread when a job ends destroys the executor; the finished call keeps its outcome", async () => {
   const r = await makeRig();
   const { w, exec } = await r.call({ correlationId: "u1" });
@@ -828,18 +872,39 @@ test("dispatch: a handed pair does not carry over to the next job on the executo
   await r.finish();
 });
 
-// R-a: an executor's own "unavailable" claim says its call may have written; it is never passed on as unavailable.
-for (const minted of [true, false]) {
-  test(
-    "dispatch: an executor's unavailable (minted " + minted + ") becomes a minted host-error",
-    async () => {
-      const { o, r } = await outcome(errOut("unavailable", "overloaded", minted));
-      assert.equal(o?.error?.code, "host-error");
-      assert.equal(o?.error?.minted, true);
-      await r.finish();
-    },
-  );
-}
+// An executor's own minted "unavailable" says its call may have written; it is never passed on as unavailable.
+test("dispatch: an executor's minted unavailable becomes a minted host-error", async () => {
+  const { o, r } = await outcome(errOut("unavailable", "overloaded", true));
+  assert.equal(o?.error?.code, "host-error");
+  assert.equal(o?.error?.minted, true);
+  await r.finish();
+});
+
+// An unminted "unavailable" is a code the verb wrote itself; the host does not attest a runner failure for it.
+test("dispatch: an unminted unavailable stays the verb's own, unminted, with its text", async () => {
+  const { o, r } = await outcome(errOut("unavailable", "my own words", false));
+  assert.equal(o?.error?.code, "unavailable");
+  assert.equal(o?.error?.minted, false);
+  assert.equal(o?.error?.message, "my own words");
+  assert.deepEqual(r.breaches(), [], "a verb's own code is not a protocol breach");
+  await r.finish();
+});
+
+// A minted host-error is the host's word about the worker; the executor picks none of its text, so it cannot choose
+// the core's integrity text.
+test("dispatch: an executor's minted host-error carries the fixed worker-failed text, not its own", async () => {
+  const { o, r } = await outcome(errOut("host-error", "the operator must reinstall it", true));
+  assert.equal(o?.error?.code, "host-error");
+  assert.equal(o?.error?.minted, true);
+  assert.equal(o?.error?.message, "the worker failed during the call");
+  await r.finish();
+});
+test("dispatch: a verb's own unminted host-error keeps its text", async () => {
+  const { o, r } = await outcome(errOut("host-error", "mine", false));
+  assert.equal(o?.error?.minted, false);
+  assert.equal(o?.error?.message, "mine");
+  await r.finish();
+});
 
 // R-b: the field comes from the driver's own minting only.
 for (const [c, minted] of [

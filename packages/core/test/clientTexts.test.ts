@@ -279,4 +279,43 @@ describe("the recompile of a stored component", () => {
     assert.ok(String(b.detail).endsWith(`; ${NOTHING_RAN}`), String(b.detail));
     assert.ok(s.gets.includes(artifactKey(COMPONENT, PIN)), "the artifact lookup missed first");
   });
+
+  // The rebuild's refusal reads like the driver's invoke refusal: the operator text and no header for the operator
+  // case, the driver's own seconds for a backoff.
+  async function rebuildRefused(error: Record<string, unknown>) {
+    const s = steerStore();
+    const w = fakeWasm();
+    const r = wasmRig({ wasm: w, artifacts: s.wrap });
+    assert.equal((await deployWasm(r, "a:w")).status, 201);
+    s.mode = "miss";
+    const before = w.compiles.length;
+    w.next = () => ({ ok: false, error: { minted: true, ...error } }) as never;
+    const res = await post(r as never, "a:w");
+    assert.equal(w.compiles.length, before + 1, "the recompile was reached");
+    return res;
+  }
+
+  it("the operator case says so and carries no Retry-After", async () => {
+    const res = await rebuildRefused({
+      code: "unavailable",
+      message: `${OPERATOR_MESSAGE} ${MARK}`,
+    });
+    const b = await assertProblem(res.clone(), 503, "unavailable");
+    assert.equal(b.detail, OPERATOR);
+    assert.equal(res.headers.get("retry-after"), null);
+    assert.ok(!(await res.text()).includes(MARK));
+  });
+
+  it("a backoff refusal carries the driver's remaining seconds", async () => {
+    const res = await rebuildRefused({ code: "unavailable", message: MARK, retryAfterMs: 16_000 });
+    const b = await assertProblem(res.clone(), 503, "unavailable");
+    assert.ok(String(b.detail).endsWith(`; ${NOTHING_RAN}`), String(b.detail));
+    assert.equal(res.headers.get("retry-after"), "16");
+  });
+
+  it("a refusal with no field keeps Retry-After 1", async () => {
+    const res = await rebuildRefused({ code: "unavailable", message: MARK });
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("retry-after"), "1");
+  });
 });

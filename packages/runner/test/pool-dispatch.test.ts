@@ -49,6 +49,18 @@ for (const c of ["trap", "host-error", "timeout"]) {
   });
 }
 
+// A tenant's verb that throws the code "unavailable" itself is not a runner failure: it comes back as the verb's own.
+test("pool dispatch: a verb's own unavailable comes back unminted, not a minted host-error", async () => {
+  await withPool({ size: 1, maxWorkers: 1 }, async (p) => {
+    const e = fail(
+      await p.invoke(verb(forge("unavailable", "made up")), bytes(""), { deadlineMs: D }),
+    );
+    assert.equal(e.code, "unavailable");
+    assert.equal(e.minted, false);
+    assert.equal(e.message, "made up");
+  });
+});
+
 test("pool dispatch: a composed child's handed timeout is minted, a verb's own timeout is not", async () => {
   await withPool({ size: 1, maxWorkers: 1 }, async (p) => {
     const child = {

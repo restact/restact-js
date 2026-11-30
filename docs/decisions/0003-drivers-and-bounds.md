@@ -5,6 +5,9 @@ Status: Accepted, 2026-11-08, approved by Chris.
 Amended by ADR 0022 (2026-11-25): a request deadline caps a root's tree deadline; see the note under "Composition and
 deadlines".
 
+Amended 2026-11-29 for #15 (accepted by Nathan): the in-process driver's JSPI mode, its cap on suspended calls and its memory.
+See the amendment at the end.
+
 ## Context
 
 The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
@@ -216,3 +219,94 @@ Both drivers return `payload-too-large` (minted) for a source over 256 KiB or an
 load, queue or spawn. It is in the draft's error table (413, the request content exceeds a server size cap), so
 the core can put it on the wire as is for a request's own body or source. A composed child's input is built by a
 verb, so the core maps that case itself.
+
+## Amendment, 2026-11-29 (#15)
+
+Accepted by Nathan 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12 on
+[#15](https://github.com/stackumi/restact-js/issues/15). It takes effect with the pull request that makes
+`createRunner` report `asyncImports: true` (PR-11 of the gap plan). #314 W1 put `Call` behind an import adapter
+under which an import may suspend and added `runOnAsync`; W2 builds `gen/js_runner_jspi` from the pinned bytes with
+its own integrity entry (ADR 0002). This amendment is the in-process use of both. It covers the in-process driver on
+Node, Deno, Bun and workerd. The pool and the executors of ADR 0023 do not change.
+
+Selection:
+
+- `createRunner` loads the JSPI build when `WebAssembly.Suspending` and `WebAssembly.promising` are both functions at
+  construction, and the synchronous build otherwise. A new option, `asyncImports`, overrides the check. `false`
+  forces the synchronous build. `true` requires JSPI and throws at construction where it is absent, so a host that
+  needs async stores learns it at start, not from a verb that gets no object import. Omitted, the check decides. Any
+  other value throws, as a bad `maxTicks` does.
+- The `asyncImports` field reports the choice, and `preempts` stays `false` in both modes. In the Drivers table the
+  in-process row's Async imports cell reads "where the engine has JSPI".
+- The core reads the field as it reads the pool's. ADR 0025's `hostGrants` gives the object tier of its
+  `asyncImports` rows and keeps compose `unadvertised` (ADR 0010, amendment of 2026-11-29). `createCore` still
+  requires `trustedVerbs: true` for this driver (ADR 0019).
+
+Running a call:
+
+- In JSPI mode every call runs through `runOnAsync` on its own instance, the spare as today. An import may return a
+  promise. The instance suspends at it, and the thread runs other work, other calls included.
+- An awaited import races the call's deadline and its signal (ADR 0022). At either, the wait ends, the guest is
+  resumed into `HostAbort` and runs no more verb code, and the call answers `timeout` (minted). The import's later
+  result or rejection is dropped. The race also releases the suspended stack: once it has settled, nothing the store
+  holds refers to the instance, so a store that never answers holds neither an instance nor a place under the cap
+  past the deadline. A store operation already started is not cancelled, and a write the store accepts after the
+  timeout lands, as on the pool. `dispatchAsync` awaits the embedder's import with no such race today. #15 adds it in
+  the in-process layer, around the imports it hands to `runOnAsync`, unless the #314 session agrees to move it into
+  `Call`.
+- Between imports a verb runs synchronously and is not preempted. The deadline is checked where it is today: at each
+  import call and return, in the clock stubs and at interrupt ticks. On workerd the clock stays frozen during
+  synchronous execution and advances across an awaited store call that does I/O.
+- `validate` runs on the JSPI build and makes no import call, so it never suspends.
+- `invokeSync` in JSPI mode answers `host-error` with a fixed message that names `asyncImports: false`, without
+  instantiating. The core never calls it (ADR 0010 section 6). On the synchronous build it is unchanged. Keeping the
+  synchronous module set compiled beside the JSPI one for it lost: every JSPI runner would hold a second compiled
+  runner for an entry point no shipped caller uses. The packages are unpublished, so no published caller breaks.
+
+Concurrency and memory (ruling D12):
+
+- In JSPI mode at most `maxSuspended` calls hold an instance at once, default 8, an integer of at least 1 checked at
+  construction as `maxTicks` is. A call holds its place from instantiation until its guest has unwound, so one of
+  them runs at a time and the rest are suspended. The spare is one instance more, as today.
+- A call over the cap queues in arrival order under its deadline and signal, as on the pool. One that reaches either
+  while queued answers `timeout` unstarted. With `maxQueue` calls already waiting (default 64, the pool's, confirmed by Nathan on 2026-11-29) a call
+  answers `unavailable` (minted). A queued call is framed when it takes its place, so the queue holds no copy of its
+  input.
+- On the synchronous build calls cannot overlap, and neither option applies.
+- Memory in JSPI mode peaks at about (`maxSuspended` + 1) times one instance: the 24 MiB heap plus the memory outside
+  it (Memory, above). At the default that is nine instances on one thread, above 200 MiB when every heap is full. On
+  workerd's 128 MB isolate a host lowers `maxSuspended`, or each call's `heapBytes`, to fit, and the runner README
+  says so. The tree-depth bound of Drivers does not apply, since this driver composes nothing.
+- Cost: one compiled module set where JSPI is chosen, in place of the synchronous one, and one promise per import call
+  that returns a promise.
+
+Threat model, added:
+
+| Attacker controls                             | Gains                                                                  | Why it stays within the caller's authority                                                                                                                                                                                 |
+| --------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a verb's code                                 | a suspension at any import, one place under the cap until its deadline | a suspended verb runs no code; the race ends its wait at the deadline or the abort, and its later result is dropped                                                                                                        |
+| a verb interleaved with another caller's verb | nothing across calls                                                   | each instance's imports read the call attached to its own slot; `runOnAsync` refuses a second call on a slot; `Call`, the handed codes, the sink and `MINTED` are per instance, and no module state names the current call |
+| a request                                     | many slow calls                                                        | the cap and the queue answer `timeout` or `unavailable`: availability, not authority                                                                                                                                       |
+
+A store is host code. One that hangs costs each call its deadline and frees its place, and its error text still never
+reaches the verb (ADR 0013).
+
+Q15-1, ruled option (a) by Nathan on 2026-11-29: wasm verbs. The core's grants are one per host and read
+`runner.asyncImports`, but `createWasmVerbs` runs a component through the synchronous `runOn`. In JSPI mode a
+component bound to an async store would get the object tier and then fail `host-error` (`500`) at its first read.
+
+- (a) A JSPI build of the wasm runner, so a component's imports suspend through the same `runOnAsync` path.
+  Decided: it keeps ADR 0025's one host tier and keeps discovery faithful. Cost: one more transpile in `gen/` with
+  its integrity entry (ADR 0002), package growth by that build's core modules (the pull request measures and states
+  it), and PR-11 grows from M to L. #15 is size L.
+- (b) A tier per verb kind, so a component in process sees the synchronous rows. Discovery's object tokens are
+  server-wide, so a token would be listed that a component cannot use. It needs an ADR 0025 amendment and a
+  maintainer's ruling on §discovery's faithfulness, and lost for that reason.
+- (c) No wasm verbs in JSPI mode unless the host forces the synchronous build. It takes in-process components away on
+  Node 24, Deno and workerd, and lost for that reason.
+
+What #15 waits for: ADR 0023 PR B and #314 W3 (stackumi/restact-js#343) to merge, and agreement with the #314 session on
+any change to `Call`, `runOnAsync` or the import adapter, since its later slices build on them.
+
+Consequences: the revisit "the runner supports JSPI" is met for the in-process driver. The revisit on in-process
+composition stands with ADR 0023's Runtimes table (ADR 0010, amendment of 2026-11-29).

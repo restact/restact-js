@@ -137,6 +137,9 @@ export function rig(
     operator?: (p: Principal) => boolean;
     // ADR 0027: "implicit" for a test whose point is a deploy with no anchor object.
     objectBinding?: "implicit" | "strict";
+    // The routing base and the base that references carry (#37); both default to the rig's BASE.
+    basePath?: string;
+    publicBasePath?: unknown;
     // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
     noAnchors?: boolean;
   } = {},
@@ -159,7 +162,10 @@ export function rig(
   const runner = over.runner ?? stub;
   const preempts = (runner as { preempts?: unknown }).preempts === true;
   const core: Core = createCore({
-    basePath: BASE,
+    basePath: over.basePath ?? BASE,
+    ...((over.publicBasePath === undefined
+      ? {}
+      : { publicBasePath: over.publicBasePath }) as Partial<CoreOptions>),
     runner,
     ...(preempts ? {} : { trustedVerbs: true }),
     ...(over.log ? { log: over.log } : {}),
@@ -187,7 +193,7 @@ export function rig(
   });
   const anchorFirst = anchoring(objects, m.objects);
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
-    const target = `${BASE}/v1${path}`;
+    const target = `${over.basePath ?? BASE}/v1${path}`;
     const headers: Record<string, string> = { ...init.headers };
     if (init.as !== undefined && init.as !== null) {
       headers["x-as"] = typeof init.as === "string" ? init.as : JSON.stringify(init.as);

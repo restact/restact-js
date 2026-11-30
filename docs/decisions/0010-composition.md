@@ -8,6 +8,9 @@ Amended by ADR 0025 (2026-11-25): section 6's synchronous compose import is no l
 
 Amended by ADR 0022 (2026-11-25): section 3's tree deadline is never later than the request's.
 
+Amended 2026-11-29 for #15 (accepted by Nathan): sections 6 and 7 where the in-process driver has JSPI; composition stays
+unadvertised in process. See the amendment before Tests.
+
 ## Context
 
 ADR 0003 gives the drivers, the tree deadline and the pool's worker bound. ADR 0005 gives the stores and their `sync`
@@ -309,6 +312,59 @@ restactd reads `calls` as a comma-separated list of routes and resolves each edg
 them; an empty value declares none. A server records each edge's kind when the verb is deployed: every edge of a
 function is a function call, and an edge of an action is an action call unless its route resolves to a function at
 that time."
+
+## Amendment, 2026-11-29 (#15)
+
+Accepted by Nathan 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12 on
+[#15](https://github.com/stackumi/restact-js/issues/15). It takes effect with the pull request that makes
+`createRunner` report `asyncImports: true` (PR-11 of the gap plan). ADR 0003's amendment of the same date holds the
+runner side.
+
+Section 6, the in-process path:
+
+- Where the engine has JSPI, the in-process driver reports `asyncImports: true` and keeps `preempts: false` (ADR 0003,
+  amendment of 2026-11-29). Composition stays unadvertised in process on every runtime and store, with JSPI or
+  without. §composition rule 3 accepts a per-invocation cap only from a server that terminates a running invocation at
+  the tree deadline, and ADR 0023's Runtimes table rules that the in-process driver does not stop runaway code. A
+  suspending import does not change that: between two imports a verb runs on the thread until it returns, traps or
+  makes its next import call.
+- A deploy carrying `calls` stays `400` naming `calls`, and `requires=composition` stays `501`. A compose call stays
+  as ADR 0025 left it: a script gets no compose import and its call is the runner's `501` `unsupported-feature`, and a
+  component's compose binding is `stub`, which answers without a promise. `hostGrants` gives compose `unadvertised`
+  because `preempts` is false, so no core source changes for this section.
+- The list of conditions is read as follows. Conditions 3 and 4 describe a synchronous route: `sync` stores, the child
+  through `invokeSync`, and a record for the synchronous import. With JSPI a child could run through `runOnAsync` on an
+  instance of its own over any store, so those two no longer name what blocks composition. Conditions 1 and 2 stand
+  and are not met. Advertising composition in process needs the in-process row of ADR 0023's Runtimes table to say
+  the driver stops runaway code. That is a change to ADR 0023 and a maintainer's ruling, and no amendment here makes
+  it. Until then the in-process driver serves trusted verbs (ADR 0019) and does not compose.
+- In JSPI mode `invokeSync` is refused (ADR 0003, amendment of 2026-11-29). The core never calls it, so the seam that
+  stays is `preempts`, ADR 0005's `sync` flags, and `invokeSync` on the synchronous build.
+
+Section 7, discovery and features:
+
+- The condition `runner.asyncImports === true && runner.preempts === true` is unchanged. Its second sentence already
+  keeps a JSPI driver out.
+- In process in JSPI mode the object tokens follow ADR 0025's `asyncImports` rows, on any store. `composition` is not
+  listed, and `capabilities.interfaces` lists `rest-act:plugin/object` where it is bound and never
+  `rest-act:plugin/compose`.
+
+Runtimes. Composition is served by the drivers that end a tree at its deadline, per ADR 0023's Runtimes table as its
+slices land: the pool on Node (shipped), the pool on Deno and Bun (#263), the process executor (ADR 0024, #247) and
+Dynamic Workers on hosted Cloudflare (ADR 0026, ruling 25 of ADR 0023, #314). The in-process driver composes on no
+runtime.
+
+Tests, added to the list below:
+
+- in process with `asyncImports: true` (a JSPI engine such as Node 24): discovery has no `composition`; `calls` is
+  `400` and `requires=composition` is `501`; a script's compose call is `501` `unsupported-feature` and no child
+  runs; `capabilities.interfaces` has no compose.
+- runner: `createRunner().preempts` is `false` in both modes.
+
+What it waits for: ADR 0023 PR B (the `Runner` type in `runner.ts`, `stubs.ts`, `dispatch.ts`) and #314 W3
+(stackumi/restact-js#343) to merge; agreement with the #314 session on any change to `Call`, `runOnAsync` or the
+import adapter, since its later slices build on them; and a ruling on question Q15-1 of ADR 0003's amendment (wasm
+verbs).
 
 ## Tests
 

@@ -260,6 +260,14 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 (`not-found`) before any principal or store is consulted, and discovery is not answered at the origin's
 `/.well-known/restact` under a prefix.
 
+`publicBasePath` is the prefix clients use, for every URI reference the core writes. Today that is the `Content-Location`
+of a verb property read through an ancestor's definition and the `uri` of an MCP binary resource. It takes the same grammar as `basePath` (`createCore` throws
+on anything else) and defaults to `basePath`. Set it when a proxy removes the prefix before the request arrives:
+with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/v1/a/b:v/code` reaches the core as
+`/v1/a/b:v/code` and is told `/restact/v1/a:v/code`. `basePath` still decides routing, discovery and `/mcp`. Like
+`basePath`, it is configuration only and is never read from a request header field. An HTTP verb's own `Location` is
+the verb's and does not change.
+
 ## Dot segments
 
 URL parsing removes `.` and `..` segments, `%2e` forms included, so a parsed `Request` cannot show them. The third
@@ -317,7 +325,7 @@ The provider is asked once per request and its answer never falls back to the an
 - `refuse` is `401` with `WWW-Authenticate`: the refusal's own challenge, or the provider's.
 - A provider that throws or rejects is `503` (`unavailable`), with no detail from the error.
 - A malformed principal, a `refuse` with an unknown reason, or a `refuse` whose challenge is empty, not a string or
-  not a legal header value, is `500` (`internal`).
+  not a legal header value, is `500` (`internal`). A `sub` that holds U+0000 or a lone surrogate is malformed.
 
 `createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
 Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation. The core drops the
@@ -436,6 +444,12 @@ index gets `503` for the longer keys.
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.
+
+A path, verb route (`?verb=`, `calls`, a `PUT` of `:code`) or compose target that holds U+0000 or a lone surrogate is
+refused before any store call. The data plane, `?verb=`, `calls`, `:code` and a `core.invoke` route answer `400`
+`invalid-input`, a compose target `403` `not-declared`, and a path a verb names is not client-addressable (no read, no
+write). The MCP tools `get_object` and `invoke_verb` answer such a path with an `isError` result carrying `400`
+`invalid-input`.
 
 ### The policy profile
 

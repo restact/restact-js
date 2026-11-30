@@ -1,5 +1,5 @@
 // One call's state and the checks every import makes (ADR 0023 section 1): a leaf, so the Dynamic Workers child
-// can ship it without the runner's glue. runner.ts re-exports what it used to define. No node: imports.
+// can ship it without the runner's glue. runner.ts re-exports it. No node: imports.
 
 import type { AsyncImports, Outcome, RunnerError } from "./runner.ts";
 import { isAborted } from "./signal.ts";

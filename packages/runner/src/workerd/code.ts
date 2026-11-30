@@ -19,7 +19,7 @@ export type WorkerCode = {
 };
 
 const GLUE = "gen/js_runner_jspi/js_runner_jspi.js";
-// Only the js kind has a bundle until the wasm kinds ship (W3c); any other kind is refused before anything runs.
+// Only the js kind has a bundle; any other kind is refused before anything runs.
 const EXPECTED: Readonly<
   Record<string, { digest: string; cores: Readonly<Record<string, string>>; glue: string }>
 > = {
@@ -51,6 +51,9 @@ async function verifyBundle(kind: string, source: ChildBundle): Promise<Verified
     const modules: Record<string, string> = { ...source.modules };
     const encoded: Record<string, string> = { ...source.cores };
     const { mainModule, compatibilityDate } = source;
+    // Strings only, checked on the snapshot: a non-string would hash under its coerced form but be handed out as itself.
+    if (typeof mainModule !== "string" || typeof compatibilityDate !== "string") return refuse();
+    if (!Object.values(modules).every((m) => typeof m === "string")) return refuse();
     // Own keys, exact, before any decode: an extra core named __proto__ or constructor is refused like any other extra.
     const names = Object.keys(encoded);
     const wanted = Object.keys(want.cores);

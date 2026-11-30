@@ -440,7 +440,8 @@ decodes to `/a/b`, two segments.
 A path, verb route (`?verb=`, `calls`, a `PUT` of `:code`) or compose target that holds U+0000 or a lone surrogate is
 refused before any store call. The data plane, `?verb=`, `calls`, `:code` and a `core.invoke` route answer `400`
 `invalid-input`, a compose target `403` `not-declared`, and a path a verb names is not client-addressable (no read, no
-write). Under strict binding, a bad `calls` edge can answer `409` first when the binding also fails.
+write). The MCP tools `get_object` and `invoke_verb` answer such a path with an `isError` result carrying `400`
+`invalid-input`.
 
 ### The policy profile
 

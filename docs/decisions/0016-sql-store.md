@@ -313,8 +313,8 @@ What each untrusted party controls, what it gains, and why that stays within the
   grammar and the cap admit. The core refuses U+0000 and lone surrogates before any store call, and the store refuses
   them before any statement. Keys are bound and compared byte for byte and no statement uses `LIKE`, so two different
   keys never share a row.
-- A principal's `sub`, through the provider: the owner the store records. The core refuses a malformed one, and it is stored and
-  returned exactly, so it never equals another principal's.
+- A principal's `sub`, through the provider: the owner the store records. The core refuses a `sub` that holds U+0000
+  or a lone surrogate. Any other `sub` is stored and returned exactly, so it never equals another principal's.
 - An object value or policy: the JSON text the store writes. It is bound as a parameter, never read as SQL, and
   reads back exactly. The core caps its size (`maxObjectBytes`).
 - A verb, as deployer: its code, declarations and policy, and as many verbs as its authority allows. All are bound

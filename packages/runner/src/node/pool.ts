@@ -255,35 +255,43 @@ export function createPool(opts: PoolOptions = {}): Pool {
     maxComponentBytes: 2 * MiB, // ruling D: a verb's ceiling; the pinned compiler's own is MAX_COMPONENT_BYTES
     maxMemoryBytes: memoryCeiling,
     async compile(component, o) {
-      if (closed) return gone();
-      const signal = o.signal; // read once
-      const correlationId = o.correlationId;
-      if (notSignal(signal)) return failed("host-error", "signal must be an AbortSignal");
-      const bad = badCorrelation(correlationId);
-      if (bad) return bad;
-      if (isAborted(signal)) return aborted(); // before any work, as in process (#240)
-      // The cap comes first: nothing over it is fetched or compiled (H12).
+      // Never rejects (ADR 0023 section 1): undefined options and a detached component are host-error.
       try {
-        checkValidate(component, wasmVerbs.maxComponentBytes);
-      } catch (e) {
-        return frameFailure(e);
-      }
-      if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
-      // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
-      return submit<Envelope>("validate", "", undefined, undefined, compileMs, {
-        http: false,
-        wasm: {
-          build: compiler,
-          job: {
-            op: "compile",
-            cap: wasmVerbs.maxComponentBytes,
-            bytes: new Uint8Array(component),
-            recompile: o.recompile,
+        if (closed) return gone();
+        if (typeof o !== "object" || o === null)
+          return failed("host-error", "compile needs an options object");
+        const signal = o.signal; // read once
+        const correlationId = o.correlationId;
+        const recompile = o.recompile;
+        if (notSignal(signal)) return failed("host-error", "signal must be an AbortSignal");
+        const bad = badCorrelation(correlationId);
+        if (bad) return bad;
+        if (isAborted(signal)) return aborted(); // before any work, as in process (#240)
+        // The cap comes first: nothing over it is fetched or compiled (H12).
+        try {
+          checkValidate(component, wasmVerbs.maxComponentBytes);
+        } catch (e) {
+          return frameFailure(e);
+        }
+        if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
+        // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
+        return await submit<Envelope>("validate", "", undefined, undefined, compileMs, {
+          http: false,
+          wasm: {
+            build: compiler,
+            job: {
+              op: "compile",
+              cap: wasmVerbs.maxComponentBytes,
+              bytes: new Uint8Array(component),
+              recompile,
+            },
           },
-        },
-        signal,
-        correlationId,
-      });
+          signal,
+          correlationId,
+        });
+      } catch {
+        return failed("host-error", "the host failed during the call");
+      }
     },
     async invoke(artifact, input, o) {
       try {

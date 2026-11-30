@@ -254,19 +254,30 @@ console.log(pool.executors); // { live: 1, spare: 1, lost: 0, backingOff: 0 }
 it touches no call. It must be a function, else `createPool` throws a `TypeError`. An event is
 `{ kind, slot, correlationId, classification, security, dropped, fix?, untrustedHead? }`: `slot` is the 0-based
 worker slot, or `null` for the whole pool; `correlationId` is the id of the call it concerns, or `null`;
-`classification` is a fixed word and never a worker's own text; `security` is `true` for a `protocol-breach`, a kind the pool does not emit yet;
+`classification` is a fixed word and never a worker's own text; `security` is `true` for a `protocol-breach`;
 `dropped` counts events of this kind held back (below). `untrustedHead` is the escaped first 4 KiB of the message of
 a worker lost by `error`. It reaches `onEvent` only and is never printed.
 
-| `kind`            | `classification`                                            | When                                                                                        |
-| ----------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `start-failed`    | `constructor-threw`, `exited-before-ready`, `ready-timeout` | A worker did not come up: `new Worker` threw, it exited first, or it was not ready in 10 s. |
-| `backoff-entered` | `failed-start`                                              | A failed start began a backoff.                                                             |
-| `backoff-left`    | `period-ended`                                              | The backoff ended; nothing starts until a call needs a worker.                              |
-| `executor-lost`   | `exit`, `error`, `messageerror`                             | A worker that was up ended without the pool asking.                                         |
-| `slot-lost`       | `end-not-observed`                                          | A worker the pool killed has not exited 1 s later.                                          |
-| `slot-recovered`  | `end-observed`                                              | That worker exited after all.                                                               |
-| `all-slots-lost`  | `end-not-observed`                                          | Every one of `maxWorkers` slots is lost. `fix` says to restart the host process.            |
+| `kind`            | `classification`                                                                                                                  | When                                                                                        |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `start-failed`    | `constructor-threw`, `exited-before-ready`, `ready-timeout`                                                                       | A worker did not come up: `new Worker` threw, it exited first, or it was not ready in 10 s. |
+| `backoff-entered` | `failed-start`                                                                                                                    | A failed start began a backoff.                                                             |
+| `backoff-left`    | `period-ended`                                                                                                                    | The backoff ended; nothing starts until a call needs a worker.                              |
+| `executor-lost`   | `exit`, `error`, `messageerror`                                                                                                   | A worker that was up ended without the pool asking.                                         |
+| `protocol-breach` | `wrong-id`, `message-while-outstanding`, `idle-message`, `unread-reply`, `malformed`, `log-flood`, `bad-log-field`, `bad-outcome` | A worker sent something the host does not accept (below). The pool ends it.                 |
+| `slot-lost`       | `end-not-observed`                                                                                                                | A worker the pool killed has not exited 1 s later.                                          |
+| `slot-recovered`  | `end-observed`                                                                                                                    | That worker exited after all.                                                               |
+| `all-slots-lost`  | `end-not-observed`                                                                                                                | Every one of `maxWorkers` slots is lost. `fix` says to restart the host process.            |
+
+A worker is hostile input: the pool re-checks every message it sends. A `protocol-breach` ends the worker, resolves a call
+in progress `host-error`, and leaves a call that had finished with its outcome (`unread-reply`). The breaches are a
+request id that is not the next one, any message while an import request is outstanding or from an idle worker, an
+import name outside the WIT or an argument of the wrong type or count, more than 64 log lines in a call, a log
+`stream` or `level` outside the lists, and an outcome that is not the shape of one. The worker's log lines arrive as
+raw text and the pool escapes them. A `minted` outcome holds only when the pool can derive it: a code the runner build
+attests, or a code and message the pool handed to that call from an import. So a verb's own `timeout` is `minted: false`
+(`422` through the core), and a worker's claim of `unavailable` is a `minted` `host-error`, since its call may have
+written. A `protocol-breach` is always printed, with or without `onEvent`.
 
 `start-failed`, `executor-lost` and `protocol-breach` go out at most once a second per kind. The first goes at once;
 later ones in the window are held, the newest replaces older ones, and it goes out when the window ends with `dropped`
@@ -291,8 +302,10 @@ of ending is in none.
 
 A worker that cannot start answers `unavailable` and nothing ran, so the call can be retried. The pool then starts no
 worker for 1 s, and for 2, 4, 8, 16 and 30 s after each further failed start, and starts none while idle. A call that
-needs a new worker during the backoff answers `unavailable` at once; a call that finds a spare worker, or waits behind
-busy ones, is not affected. A worker that comes up resets the period to 1 s. A slot is free again when its worker's exit is
+needs a new worker during the backoff answers `unavailable` at once, with `error.retryAfterMs`, the time until the backoff
+ends in milliseconds (the core turns it into a `Retry-After` header); a call that finds a spare worker, or waits behind
+busy ones, is not affected. `retryAfterMs` is on a `minted` `unavailable` the pool itself produced for a backoff, and
+never on the all-slots-lost case or on anything a worker claimed. A worker that comes up resets the period to 1 s. A slot is free again when its worker's exit is
 observed: a killed worker counts toward `maxWorkers` until then, and with every slot lost calls answer
 `unavailable` with `operator: every executor slot is lost; restart the host process`.
 

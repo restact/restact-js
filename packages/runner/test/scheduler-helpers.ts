@@ -142,7 +142,13 @@ export class FakeExec {
     this.post({ t: "done", outcome, stray: false });
   }
   bridge(id = 1) {
-    this.post({ t: "bridge", id, iface: "compose", fn: "invoke", args: [] });
+    this.post({
+      t: "bridge",
+      id,
+      iface: "compose",
+      fn: "invoke",
+      args: ["verb", new Uint8Array(0)],
+    });
   }
   // An end nobody asked for: the exit is observed, so the end is too.
   crash(cause: "exit" | "error" | "messageerror" = "exit", message?: string) {

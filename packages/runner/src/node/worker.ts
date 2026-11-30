@@ -7,7 +7,7 @@ import {
   workerData,
 } from "node:worker_threads";
 import { pluginFunctions } from "../load.ts";
-import type { Imports } from "../runner.ts";
+import type { Imports, Runner } from "../runner.ts";
 import { createRunner, failed, poolCap, warmUp } from "../runner.ts";
 import type { WasmJob } from "../scheduler.ts";
 import type { LogEntry } from "../stubs.ts";
@@ -42,7 +42,14 @@ const bridge =
   (iface: string, fn: string) =>
   (...args: unknown[]) => {
     const id = ++seq;
-    port0.postMessage({ t: "bridge", id, iface, fn, args });
+    // The in-process driver appends the tree's time left to compose.invoke; the host's own clock supplies it.
+    port0.postMessage({
+      t: "bridge",
+      id,
+      iface,
+      fn,
+      args: iface === "compose" ? args.slice(0, 2) : args,
+    });
     if (slow) {
       slow = false;
       for (const until = performance.now() + 200; performance.now() < until; ) {}
@@ -68,14 +75,20 @@ const imports = Object.fromEntries(
   ]),
 ) as Imports;
 
-const runner = createRunner({ wasm: { modules }, maxTicks });
+// poolCap is a symbol key, so it is outside createRunner's public option type; rawLog makes the stubs send each log
+// line as raw text, and the host escapes it.
+const runner = createRunner({
+  wasm: { modules },
+  maxTicks,
+  [poolCap]: { rawLog: true },
+} as never) as Runner & { [warmUp]: () => Promise<void> };
 const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
 
 // Ready means the module graph is loaded and the runner's one spare instance is built, so a worker whose own setup fails
 // is a failed start, not a failed call. A job waits for it: a job taken before ready would not be a clean "nothing ran".
 // Not a top-level await: terminating a worker inside an async module's evaluation aborts the process. A failure here
 // ends the worker before it says ready.
-const warm = (runner[warmUp] as NonNullable<(typeof runner)[typeof warmUp]>)().then(
+const warm = runner[warmUp]().then(
   () => port0.postMessage({ t: "ready" }),
   () => process.exit(9),
 );
@@ -102,7 +115,7 @@ port0.on(
         // poolCap is a symbol key, so it is outside createRunner's public option type.
         const v = createRunner({
           wasm: { modules: w.mods },
-          [poolCap]: { component: w.cap, memory: memoryCeiling },
+          [poolCap]: { component: w.cap, memory: memoryCeiling, rawLog: true },
         } as never).wasmVerbs;
         outcome =
           w.op === "compile"

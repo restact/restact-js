@@ -15,6 +15,7 @@ export type RunnerComponent = {
     onLog?: (e: LogEntry) => void;
     deadline?: () => void;
     wanted?: () => boolean;
+    raw?: boolean;
     env?: readonly (readonly [string, string])[];
     plugin?: PluginImports;
   }): Promise<Root & { end(): void }>; // end(): the invocation is over; flushes a trailing partial stderr line

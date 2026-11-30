@@ -1,8 +1,9 @@
 // The executor scheduler (ADR 0023 sections 1, 5 and 9): the queue, the slots, `size` and `maxWorkers`, the per-job timer and
 // abort, the failed-start backoff, lost slots, the counts and the operator events. It talks to an executor through the
 // seam below and owns no thread, so it has no node: import and runs on a fake executor and a fake clock in tests.
+
+import { createDispatch, type Dispatch, type Reply, WORKER_FAILED } from "./dispatch.ts";
 import { createEmitter, type ExecutorCounts, type ExecutorEvent } from "./events.ts";
-import { pluginFunctions } from "./load.ts";
 import { aborted, failed, type Imports, isRefusal, isU8, type Outcome } from "./runner.ts";
 import { isAborted, onAbort as listenAbort } from "./signal.ts";
 import { escapeAndCut, type LogEntry } from "./stubs.ts";
@@ -96,7 +97,6 @@ const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms;
 export const ALL_LOST_MESSAGE = "operator: every executor slot is lost; restart the host process";
 const ALL_LOST_FIX = "every worker this pool ended is still running; restart the host process";
 const START_FAILED = "the pool could not start a worker";
-const WORKER_FAILED = "the worker failed during the call";
 
 type Job = SchedulerJob & {
   deadlineAt: number;
@@ -112,13 +112,12 @@ type Slot = {
   started: boolean;
   job?: Job;
   blocked: boolean; // in the bridge: its child may need an executor, so it does not count against size
-  seen: number; // the last bridge request id taken; ids count up for the executor's life
+  d: Dispatch; // what the executor may send (ADR 0023 section 3); ids count up for its whole life
   readyTimer?: unknown;
   endTimer?: unknown;
   lost: boolean;
   correlationId: string | null; // the call this slot last ended, for slot-lost
 };
-type Msg = { t?: unknown; id?: unknown; e?: unknown; outcome?: unknown; stray?: unknown };
 
 export function createScheduler(o: SchedulerOptions): Scheduler {
   const { factory, size, maxWorkers } = o;
@@ -140,6 +139,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   let wantWarm = false; // a kill left fewer than `size` executors: replace them when a place is free
   let inBackoff = false;
   let backoffTimer: unknown;
+  let backoffEnds = 0;
   let ladder = 0; // backoffs entered since the last ready
   let allLostSignalled = false;
   let pumping = false;
@@ -153,29 +153,44 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot: number | null,
     correlationId: string | null,
     classification: string,
-    extra: { fix?: string; untrustedHead?: string } = {},
+    extra: { fix?: string; untrustedHead?: string; security?: boolean } = {},
   ) => emitter.emit({ kind, slot, correlationId, classification, security: false, ...extra });
 
-  const enterBackoff = () => {
-    if (inBackoff || closed) return;
+  // The backoff state is set here, before any event goes out: a subscriber that submits from inside `start-failed`
+  // must meet the backoff. Returns whether this call entered it.
+  const beginBackoff = (): boolean => {
+    if (inBackoff || closed) return false;
     inBackoff = true;
     ladder++;
-    emit("backoff-entered", null, null, "failed-start");
     const ms = Math.min(BACKOFF_MAX_MS, BACKOFF_FIRST_MS * 2 ** (ladder - 1));
+    backoffEnds = now() + ms;
     backoffTimer = setT(() => {
       backoffTimer = undefined;
       inBackoff = false;
       emit("backoff-left", null, null, "period-ended");
       pump();
     }, ms);
+    return true;
   };
+
+  // A call refused for the backoff ran nothing; it is told when the period ends (R-b, #262).
+  const refusedForBackoff = () => ({
+    ok: false as const,
+    error: {
+      code: "unavailable",
+      message: START_FAILED,
+      minted: true,
+      retryAfterMs: Math.max(0, backoffEnds - now()),
+    },
+  });
 
   // Nothing ran for a job posted to a start that failed.
   const startFailed = (idx: number, classification: string, job: Job | undefined) => {
     wantWarm = false; // a failed replacement is retried on demand only
+    const entered = beginBackoff();
     emit("start-failed", idx, job?.correlationId ?? null, classification);
-    enterBackoff();
-    job?.settle(failed("unavailable", START_FAILED));
+    if (entered) emit("backoff-entered", null, null, "failed-start");
+    job?.settle(inBackoff ? refusedForBackoff() : failed("unavailable", START_FAILED));
   };
 
   // The end is asked for (or already happened); the slot is held until it is observed.
@@ -264,7 +279,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       state: "live",
       started: false,
       blocked: false,
-      seen: 0,
+      d: createDispatch(),
       lost: false,
       correlationId: null,
     };
@@ -289,6 +304,9 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const assign = (slot: Slot, job: Job) => {
     slot.job = job;
     job.slot = slot;
+    slot.d.begin(
+      job.wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes",
+    );
     try {
       slot.exec.send({
         kind: job.kind,
@@ -322,7 +340,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         }
         // A call that needs an executor is refused while the backoff lasts; one that finds a spare runs.
         if (inBackoff) {
-          job.settle(failed("unavailable", START_FAILED));
+          job.settle(refusedForBackoff());
           continue;
         }
         slot = startExecutor(job);
@@ -361,90 +379,83 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const current = (slot: Slot, job: Job) =>
     slots[slot.idx] === slot && slot.state === "live" && slot.job === job && !job.done;
 
+  // The executor broke the protocol (ADR 0023 section 3): it is destroyed, a call in progress ends host-error, and one
+  // already finished keeps its outcome. A replacement is made when a place is free.
+  const breach = (slot: Slot, why: string, correlationId: string | null) => {
+    kill(slot, correlationId, true);
+    emit("protocol-breach", slot.idx, correlationId, why, { security: true });
+  };
+
   const onMessage = (slot: Slot, raw: unknown) => {
     // An executor we killed (deadline) may still have messages queued; nothing it says reaches the embedder.
     if (slots[slot.idx] !== slot || slot.state !== "live") return;
-    if (typeof raw !== "object" || raw === null) return;
-    const m = raw as Msg;
     started(slot); // whatever it says first counts as started
-    if (m.t === "ready") return;
-    if (m.t === "log") {
-      if (slot.job?.logFailed) return; // the call has failed; the worker records any other failure itself
-      try {
-        // Routed by the executor's current job, never by arrival order across executors.
-        const r: unknown = (slot.job?.onLog ?? o.onLog)?.(m.e as LogEntry);
-        if (r && typeof (r as PromiseLike<unknown>).then === "function")
-          (r as PromiseLike<unknown>).then(undefined, () => {}); // an async sink's rejection must not crash the host
-      } catch {
-        if (slot.job) slot.job.logFailed = true; // fail closed, as createRunner does
-      }
-    } else if (m.t === "done") {
-      const job = slot.job;
+    const job = slot.job;
+    const v = slot.d.accept(raw, job !== undefined);
+    if (v.k === "ignore") return;
+    if (v.k === "breach") {
       slot.job = undefined;
       slot.blocked = false;
       if (job) job.slot = undefined;
-      job?.settle(
-        job.logFailed
-          ? failed("host-error", "onLog failed in the host")
-          : (m.outcome as Outcome<Uint8Array>),
-      );
+      breach(slot, v.why, job?.correlationId ?? null);
+      job?.settle(failed("host-error", WORKER_FAILED));
+      pump();
+    } else if (v.k === "log") {
+      if (job?.logFailed) return; // the call has failed; the worker records any other failure itself
+      try {
+        // Routed by the executor's current job, never by arrival order across executors.
+        const r: unknown = (job?.onLog ?? o.onLog)?.(v.entry);
+        if (r && typeof (r as PromiseLike<unknown>).then === "function")
+          (r as PromiseLike<unknown>).then(undefined, () => {}); // an async sink's rejection must not crash the host
+      } catch {
+        if (job) job.logFailed = true; // fail closed, as createRunner does
+      }
+    } else if (v.k === "done") {
+      slot.job = undefined;
+      slot.blocked = false;
       const correlationId = job?.correlationId ?? null;
+      if (job) job.slot = undefined;
+      job?.settle(job.logFailed ? failed("host-error", "onLog failed in the host") : v.outcome);
       // A reply nobody read means the executor's bridge is out of step with ours; the next job would read it as its
-      // own. The executor is replaced, never reused.
-      if (m.stray !== false) kill(slot, correlationId, true);
+      // own. The executor is replaced, never reused, and the outcome it finished with stands.
+      if (v.stray) breach(slot, "unread-reply", correlationId);
       else if (!slot.exec.reusable) kill(slot, correlationId, false);
       else if (live().length > size && queue.length === 0) kill(slot, correlationId, false); // surplus from a deep tree
       pump();
-    } else if (slot.job) {
-      const job = slot.job;
-      // Ids are consecutive per executor; anything else means a request was lost or repeated.
-      if (m.id !== slot.seen + 1) {
-        slot.job = undefined;
-        job.slot = undefined;
-        kill(slot, job.correlationId ?? null, true);
-        job.settle(failed("host-error", WORKER_FAILED));
-        pump();
-        return;
-      }
-      const id = m.id as number;
-      slot.seen = id;
+    } else if (job) {
       slot.blocked = true;
       pump(); // the child this import starts may need an executor
-      bridge(slot, job, id, m as unknown as { iface: string; fn: string; args: unknown[] }).catch(
-        () => {
-          if (!current(slot, job)) return;
-          slot.blocked = false;
-          slot.exec.reply(id, { k: "host" });
-        },
-      );
+      bridge(slot, job, v).catch(() => {
+        if (!current(slot, job)) return;
+        slot.blocked = false;
+        reply(slot, v.id, { k: "host" }, v.iface, v.fn);
+      });
     }
+  };
+
+  const reply = (slot: Slot, id: number, r: Reply, iface: string, fn: string) => {
+    slot.d.replied(r, iface, fn);
+    slot.exec.reply(id, r);
   };
 
   const bridge = async (
     slot: Slot,
     job: Job,
-    id: number,
-    m: { iface: string; fn: string; args: unknown[] },
+    m: { id: number; iface: string; fn: string; args: unknown[] },
   ) => {
-    let r: unknown = { k: "host" };
+    let r: Reply = { k: "host" };
     const left = job.deadlineAt - now();
     // Past the deadline or after a log failure nothing may reach the embedder; the worker records the host failure.
     if (!job.done && !job.logFailed && left > 0) {
       try {
-        // Allowlist: only WIT names are ever looked up on the embedder's object, and only when the guest calls them.
-        const names: readonly string[] | undefined = Object.hasOwn(pluginFunctions, m.iface)
-          ? (pluginFunctions as Record<string, readonly string[]>)[m.iface]
-          : undefined;
-        const target = names?.includes(m.fn)
-          ? job.imports?.[m.iface as keyof SchedulerImports]
-          : undefined;
+        // m.iface and m.fn are WIT names the dispatch module checked against its own table.
+        const target = job.imports?.[m.iface as keyof SchedulerImports];
         const f = target?.[m.fn];
         if (typeof f !== "function") {
           r = { k: "unsupported" };
         } else {
-          // compose gets the tree's time left, as in process; the guest's own extra arguments are not passed on.
-          const args =
-            m.iface === "compose" ? [...m.args.slice(0, 2), { remainingMs: left }] : m.args;
+          // compose gets the tree's time left, as in process; the dispatch module allows no extra argument.
+          const args = m.iface === "compose" ? [...m.args, { remainingMs: left }] : m.args;
           const v: unknown = await f.apply(target, args);
           // Only the view's own bytes cross, never its parent buffer.
           r = { k: "ok", v: isU8(v) ? new Uint8Array(v) : v }; // a copy: Buffer.slice() is a view
@@ -460,7 +471,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     // The call ended (deadline) while the import ran: the executor is gone, there is no one to reply to.
     if (!current(slot, job)) return;
     slot.blocked = false;
-    slot.exec.reply(id, r);
+    reply(slot, m.id, r, m.iface, m.fn);
   };
 
   const submit = (spec: SchedulerJob): Promise<Outcome<Uint8Array>> => {

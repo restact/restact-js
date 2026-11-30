@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { RUNNER_CODES } from "../src/runner.ts";
 import { escapeAndCut } from "../src/stubs.ts";
+import { WASM_CODES } from "../src/wasm.ts";
 import {
   assertBreach,
   bridgeMsg,
@@ -706,9 +707,8 @@ for (const c of ["trap", "invalid-verb-response"]) {
   });
 }
 
-// What the build attests: RUNNER_CODES from src/runner.ts, and the wasm build's four (src/wasm.ts, not exported).
-const WASM = ["cpu-budget", "memory-limit", "trap", "internal"];
-const held = [...new Set(["trap", "memory-limit", "host-error", ...RUNNER_CODES, ...WASM])];
+// What the build attests: RUNNER_CODES from src/runner.ts, and the wasm build's four.
+const held = [...new Set(["trap", "memory-limit", "host-error", ...RUNNER_CODES, ...WASM_CODES])];
 for (const c of held) {
   test("dispatch: a claimed minted " + c + " holds", async () => {
     const { o, r } = await outcome(errOut(c, "m", true));

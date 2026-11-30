@@ -108,8 +108,8 @@ export type SchedulerOptions = {
 };
 
 export type Scheduler = {
-  // Takes a job's bytes before the caller copies them. `waits`: the job will wait on a cold load, so it also takes a
-  // place in maxQueue. Undefined: over a ceiling, nothing was taken.
+  // Takes a job's bytes before the caller copies them. `waits`: the job will wait (on a cold load, or as a warm call
+  // that finds a queue or no executor), so it also takes a place in maxQueue. Undefined: over a ceiling, nothing was taken.
   reserve(bytes: number, waits: boolean): Reservation | undefined;
   // True when a job submitted now would wait: a queue exists, or no executor is free or startable. The pool takes a
   // queue place for such a job before it copies anything.
@@ -517,6 +517,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   };
 
   const wouldWait = () => {
+    // Every slot lost needs the operator, not a queue place: the call must reach that refusal, not "at capacity".
+    if (lostCount() === maxWorkers) return false;
     if (queue.length > 0) return true;
     const lives = live();
     // The same test step() applies, so the answer matches where the job would land.

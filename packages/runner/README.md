@@ -241,7 +241,7 @@ import { createPool } from "@restact/runner/node";
 const pool = createPool({ maxQueue: 8, maxQueuedBytes: 32 * 1024 * 1024 });
 const out = await pool.invoke(source, input, { deadlineMs: 5000 });
 if (!out.ok && out.error.code === "unavailable") {
-  // "the pool is at capacity": nothing was copied or run, and there is no retryAfterMs
+  // "the pool is at capacity": nothing ran, and there is no retryAfterMs
 }
 ```
 
@@ -250,10 +250,10 @@ is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can 
 limit queues under its own deadline; executors are not a ceiling. `maxQueue` (default 64) counts the calls queued
 and the calls waiting on the pool's cold load, so `maxQueue: 0` on a pool that has not loaded refuses every call
 until it has; a refused call still starts the load. A call takes its place before its data is copied, when a queue
-exists or no executor is free, and gives it back when it is handed to a worker; a call that finds a free executor on a
+exists or no executor is free or can be started, and gives it back when it is handed to a worker; a call that finds a free executor on a
 loaded pool never counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`) counts the
 bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
-length. It is reserved before the pool copies anything and released when the call is handed to a worker or ends
+length. A call the pool can see will wait reserves its place before any copy; calls sent in the same turn as the ones that fill the queue can be copied before they are refused, within `maxQueuedBytes`. The bytes are released when the call is handed to a worker or ends
 first, so at the default the queue and the cold load together hold at most 256 MiB of caller data. No call carries both
 an input and a component: an `invoke` is at most 12 MiB of input plus twice its source length (at most 2 × 262,144
 bytes), and a wasm verb call is its input plus its artifact. The pool does not cap an artifact before it reserves

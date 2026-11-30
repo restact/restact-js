@@ -7,7 +7,8 @@ main 0c0d6c9, the REST:ACT draft at stackumi/restact 9dffc3a and restactd's pinn
 Cloudflare hosts set `trustedVerbs: true` as before (ADR 0019).
 
 Amendment, 2026-11-29 (Nathan Byrd, #314 W3b): sections 1 and 7, Slices and Consequences now describe the child shipped as
-source strings (`gen/workerd/<kind>-child.js`), the `childBuild` id part and the W3 split into W3a, W3b and W3c.
+source strings (`gen/workerd/<kind>-child.js`), the `childBuild` id part and the W3 split into W3a, W3b and W3c; section 2
+records the child's bounded wait for its log acks.
 
 ## Context
 

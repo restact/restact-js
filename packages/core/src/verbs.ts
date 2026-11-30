@@ -549,6 +549,8 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
       "set",
       "set-at",
       "set-at-if",
+      "set-subject",
+      "set-subject-at",
       "remove",
       "remove-at",
       "shape",
@@ -556,6 +558,7 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
     ]),
   ],
 ]);
+const SUBJECT_SETTERS = new Set(["set-subject", "set-subject-at"]);
 // The fourteen functions of `object` outside the read tier (path, get, get-at), in WIT order (ADR 0025 section 6).
 const OUTSIDE_TIER = [
   "set",
@@ -681,9 +684,13 @@ async function validated(
     if (iface.startsWith("wasi:")) continue;
     // A request/response method counts only under the import that H16 tied to `http`; a bare entry is not one. The same
     // holds for an identity method, which exists only while identity is configured.
+    // set-subject and set-subject-at exist only while the server advertises object-set-subject; the read tier was refused above.
     if (
       !IMPLEMENTED.get(iface)?.has(entry.slice(i + 1)) ||
-      ((HTTP_IFACES.has(iface) || iface === IDENTITY) && !imports.has(iface))
+      ((HTTP_IFACES.has(iface) || iface === IDENTITY) && !imports.has(iface)) ||
+      (iface === OBJECT &&
+        SUBJECT_SETTERS.has(entry.slice(i + 1)) &&
+        !ctx.features.includes("object-set-subject"))
     )
       return problem(
         403,

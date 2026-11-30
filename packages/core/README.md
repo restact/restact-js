@@ -287,8 +287,8 @@ What a verb sees:
 ### Writing the caller's subject
 
 `object.setSubject(name)` and `object.setSubjectAt(path, name)` store the caller's real `sub` as text under `name`,
-so a verb can record who acted without ever reading the real subject in pairwise mode. They exist for script verbs
-under the `full` object grant while `identity` is configured, and the server then advertises `object-set-subject`.
+so a verb can record who acted without ever reading the real subject in pairwise mode. They exist for script verbs and
+components under the `full` object grant while `identity` is configured, and the server then advertises `object-set-subject`.
 Without `identity` they answer `unsupported-feature`; under the `read` grant they answer `forbidden`.
 
 A call is checked in this order. A withheld `object` grant is `forbidden`. A `function` verb is
@@ -777,8 +777,8 @@ and H19 are rules of restactd's
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
    `shape` and `shape-at` on `object`, `method` and `header` on `request`, and `set-status`, `set-header` and
    `set-content-type` on `response`. A `request` or `response` entry counts only when its interface is imported. `types`
-   has none. `get-bytes`, `set-bytes`, `query` and `set-subject` on
-   `object` are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
+   has none. `set-subject` and `set-subject-at` on `object` while `object-set-subject` is advertised. `get-bytes`, `set-bytes`
+   and `query` on `object` are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
    host does not grant or its record withholds.
 
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
@@ -870,8 +870,10 @@ verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is 
 store call. Under the full tier, `query`, `getBytes` and `getBytesAt` are not supplied (`501`, the runner's), and `setSubject` and
 `setSubjectAt` are supplied only while [`identity`](#caller-identity) is configured (see [Writing the caller's
 subject](#writing-the-callers-subject)); the read tier forbids the two setters and answers the rest as the ceiling
-section's table says. A component that imports any of them is refused at upload as `disallowed-import` (H15 on the
-full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)).
+section's table says. A component that imports `getBytes`, `getBytesAt` or `query` is refused at upload as `disallowed-import` (H15 on the
+full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)). A component may import
+`set-subject` and `set-subject-at` while `object-set-subject` is advertised; without it, or under the read tier, the
+import is refused.
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,

@@ -92,6 +92,7 @@ export type Runner = {
   readonly asyncImports: false; // imports must return synchronously; the pool's may be async
   readonly preempts: false; // in process a native builtin call runs past the deadline (ADR 0010 section 7)
   readonly wasmVerbs: WasmVerbs;
+  readonly [warmUp]?: () => Promise<void>; // the pool worker's warm-up; the symbol is not exported from the package
   close(): Promise<void>;
 };
 
@@ -374,6 +375,8 @@ const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error
 // Not exported from the package entries: only the pool's worker can raise the in-process component cap, which a
 // caller's thread cannot preempt. A string key in the options would be reachable by any embedder.
 export const poolCap = Symbol("poolCap");
+// Internal, like poolCap: the pool worker's warm-up. It loads the modules and builds the one spare instance, with no parse.
+export const warmUp = Symbol("warmUp");
 
 // The tick cap is the runner's own interrupt budget (restactd#899): the one variable the guest's environment
 // holds. Unset leaves the environment empty and the runner at its default.
@@ -678,6 +681,11 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
         if (isOverflow(e)) return failed("memory-limit", "call stack exhausted");
         return failed("host-error", "the host failed during the call");
       }
+    },
+    [warmUp]: async () => {
+      if (closed) throw new Error("the runner is closed");
+      spare ??= make();
+      await spare;
     },
     wasmVerbs: createWasmVerbs(opts.wasm, () => closed, undefined, { wire, runOn }, cap, ceiling),
     httpFrames: true,

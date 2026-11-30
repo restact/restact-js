@@ -8,7 +8,7 @@ import {
 } from "node:worker_threads";
 import { pluginFunctions } from "../load.ts";
 import type { Imports } from "../runner.ts";
-import { createRunner, failed, poolCap } from "../runner.ts";
+import { createRunner, failed, poolCap, warmUp } from "../runner.ts";
 import type { WasmJob } from "../scheduler.ts";
 import type { LogEntry } from "../stubs.ts";
 
@@ -71,6 +71,15 @@ const imports = Object.fromEntries(
 const runner = createRunner({ wasm: { modules }, maxTicks });
 const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
 
+// Ready means the module graph is loaded and the runner's one spare instance is built, so a worker whose own setup fails
+// is a failed start, not a failed call. A job waits for it: a job taken before ready would not be a clean "nothing ran".
+// Not a top-level await: terminating a worker inside an async module's evaluation aborts the process. A failure here
+// ends the worker before it says ready.
+const warm = (runner[warmUp] as NonNullable<(typeof runner)[typeof warmUp]>)().then(
+  () => port0.postMessage({ t: "ready" }),
+  () => process.exit(9),
+);
+
 port0.on(
   "message",
   async (m: {
@@ -83,6 +92,7 @@ port0.on(
     heapBytes?: number;
     wasm?: WasmJob;
   }) => {
+    await warm;
     if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
     let outcome: unknown;
     try {
@@ -122,15 +132,4 @@ port0.on(
     const stray = receiveMessageOnPort(port) !== undefined;
     port0.postMessage({ t: "done", outcome, stray });
   },
-);
-
-// Ready means the runner's instance is built, so a worker whose own setup fails is a failed start, not a failed call.
-// Not a top-level await: terminating a worker inside an async module's evaluation aborts the process. A failure here
-// ends the worker before it says ready.
-void runner.validate("function invoke(input) { return input }").then(
-  (r) => {
-    if (!r.ok) process.exit(9);
-    port0.postMessage({ t: "ready" });
-  },
-  () => process.exit(9),
 );

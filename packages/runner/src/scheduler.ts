@@ -205,7 +205,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
 
   const ended = (slot: Slot) => {
     if (slots[slot.idx] !== slot) return;
-    if (slot.state === "live") return exited(slot, { cause: "exit" }); // gone without a report
+    // Gone without a report: it is reported now, and the slot is freed below like any other observed end.
+    if (slot.state === "live") exited(slot, { cause: "exit" });
     if (slot.endTimer !== undefined) clearT(slot.endTimer);
     slot.endTimer = undefined;
     slots[slot.idx] = undefined;
@@ -232,18 +233,19 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     slot.job = undefined;
     if (job) job.slot = undefined;
     const correlationId = job?.correlationId ?? null;
+    // Retired before any event goes out: a subscriber that calls the pool from inside one must not be given this slot.
+    retire(slot, correlationId, e.cause !== "exit");
     if (!slot.started) {
       startFailed(slot.idx, e.cause === "ready-timeout" ? e.cause : "exited-before-ready", job);
     } else {
       const head =
         e.cause === "error" && typeof e.message === "string"
-          ? { untrustedHead: escapeAndCut(e.message).line }
+          ? { untrustedHead: escapeAndCut(e.message).line.slice(1, -1) }
           : {};
       emit("executor-lost", slot.idx, correlationId, e.cause, head);
       // Never retried: an action may have written already.
       job?.settle(failed("host-error", WORKER_FAILED));
     }
-    retire(slot, correlationId, e.cause !== "exit");
     pump();
   };
 

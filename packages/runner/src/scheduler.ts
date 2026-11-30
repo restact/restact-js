@@ -36,12 +36,12 @@ export type SchedulerJob = {
   wasm?: WasmJob;
   // What the job counts against maxQueuedBytes while it waits, when it holds no reservation yet.
   bytes?: number;
-  // A reservation the caller took with reserve() while the job waited on a cold load; submit takes it over.
+  // A reservation the caller took with reserve() before copying; submit takes it over.
   reservation?: Reservation;
 };
 
-// Bytes (and, for a job waiting on a cold load, one place in maxQueue) taken before the job's data is copied.
-// release() is idempotent; enter() ends the cold-load wait and leaves the bytes held.
+// Bytes (and, for a job that will wait, one place in maxQueue) taken before the job's data is copied.
+// release() is idempotent; enter() ends the transit between reserve and submit and leaves the bytes held.
 export type Reservation = { release(): void; enter(): void };
 
 export const MIN_QUEUED_BYTES = 16 * 1024 * 1024; // a 12 MiB input with a 2 MiB component fits an empty pool
@@ -110,9 +110,11 @@ export type SchedulerOptions = {
 export type Scheduler = {
   // Takes a job's bytes before the caller copies them. `waits`: the job will wait (on a cold load, or as a warm call
   // that finds a queue or no executor), so it also takes a place in maxQueue. Undefined: over a ceiling, nothing was taken.
+  // The job is in transit until submit (or release) takes it over.
   reserve(bytes: number, waits: boolean): Reservation | undefined;
-  // True when a job submitted now would wait: a queue exists, or no executor is free or startable. The pool takes a
-  // queue place for such a job before it copies anything.
+  // True when a job submitted now would wait: a queue exists, or no executor is free or startable once the calls in
+  // transit (reserved, not yet submitted) have each taken one. The pool takes a queue place for such a job before it
+  // copies anything.
   wouldWait(): boolean;
   submit(job: SchedulerJob): Promise<Outcome<Uint8Array>>;
   readonly executors: ExecutorCounts;
@@ -154,8 +156,9 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   const { factory, size, maxWorkers } = o;
   const maxQueue = o.maxQueue ?? 64;
   const maxBytes = o.maxQueuedBytes ?? Number.POSITIVE_INFINITY;
-  let reservedBytes = 0; // jobs reserved and not handed over: waiting on a cold load or queued
-  let coldWaiting = 0; // of those, the ones that have not reached submit yet
+  let reservedBytes = 0; // jobs reserved and not handed over: in transit, waiting on a cold load, or queued
+  let waitPlaces = 0; // maxQueue places held by reservations that wait and have not reached submit
+  let transitRuns = 0; // reservations that do not wait and have not reached submit: each will take an executor
   const now = o.now ?? (() => performance.now());
   const setT = o.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
   const clearT =
@@ -521,22 +524,27 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     if (lostCount() === maxWorkers) return false;
     if (queue.length > 0) return true;
     const lives = live();
-    // The same test step() applies, so the answer matches where the job would land.
-    if (lives.filter((s) => s.job && !s.blocked).length >= size) return true;
-    return !lives.some((s) => !s.job) && occupied().length >= maxWorkers;
+    // The same test step() applies, so the answer matches where the job would land: executors the size bound leaves,
+    // limited to the idle and the startable ones. A call in transit takes one of them before this call does.
+    const room = size - lives.filter((s) => s.job && !s.blocked).length;
+    const free = lives.filter((s) => !s.job).length + (maxWorkers - occupied().length);
+    return Math.min(room, free) <= transitRuns;
   };
 
   const reserve = (bytes: number, waits: boolean): Reservation | undefined => {
     if (reservedBytes + bytes > maxBytes) return undefined;
-    if (waits && queue.length + coldWaiting >= maxQueue) return undefined;
+    if (waits && queue.length + waitPlaces >= maxQueue) return undefined;
     reservedBytes += bytes;
-    let waiting = waits;
-    if (waiting) coldWaiting++;
+    let inTransit = true;
+    if (waits) waitPlaces++;
+    else transitRuns++;
     let freed = false;
+    // Leaves transit exactly once, whether by hand-over to submit or by release.
     const enter = () => {
-      if (!waiting) return;
-      waiting = false;
-      coldWaiting--;
+      if (!inTransit) return;
+      inTransit = false;
+      if (waits) waitPlaces--;
+      else transitRuns--;
     };
     return {
       enter,
@@ -604,10 +612,10 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       const timer = setT(() => expire(), Math.min(ms, MAX_TIMER_MS));
       queue.push(job);
       pump();
-      // Still waiting with the queue (and the jobs on a cold load) over its bound: refuse this one, whatever the
-      // executor count.
+      // Still waiting with the queue (and the reserved calls that will wait) over its bound: refuse this one, whatever
+      // the executor count.
       const i = queue.indexOf(job);
-      if (queue.length + coldWaiting > maxQueue && i >= 0) {
+      if (queue.length + waitPlaces > maxQueue && i >= 0) {
         queue.splice(i, 1);
         job.settle(failed("unavailable", "the pool is at capacity"));
       }

@@ -253,7 +253,7 @@ until it has; a refused call still starts the load. A call takes its place befor
 exists or no executor is free or can be started, and gives it back when it is handed to a worker; a call that finds a free executor on a
 loaded pool never counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`) counts the
 bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
-length. A call the pool can see will wait reserves its place before any copy; calls sent in the same turn as the ones that fill the queue can be copied before they are refused, within `maxQueuedBytes`. The bytes are released when the call is handed to a worker or ends
+length. The bytes are reserved before the pool copies anything, and so is the queue place: both ceilings are reserved before any copy, including for calls sent in the same turn. The bytes are released when the call is handed to a worker or ends
 first, so at the default the queue and the cold load together hold at most 256 MiB of caller data. No call carries both
 an input and a component: an `invoke` is at most 12 MiB of input plus twice its source length (at most 2 × 262,144
 bytes), and a wasm verb call is its input plus its artifact. The pool does not cap an artifact before it reserves

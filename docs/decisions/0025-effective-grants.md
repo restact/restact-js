@@ -116,6 +116,8 @@ names (ADR 0011 section 2), and `grants` does not repeat it.
   writable and has `children` and either `runner.asyncImports === true` or `verbs.sync === true` (`shape` asks the
   VerbStore, ADR 0014), else `read`.
 - `http` is whether `httpVerbs` is set.
+- `identity` is whether the core's `identity` option is configured (ADR 0028 section 2). The ceiling has no identity
+  member and refuses one.
 
 | Runner                            | ObjectStore                          | VerbStore | Object |
 | --------------------------------- | ------------------------------------ | --------- | ------ |
@@ -165,11 +167,13 @@ type HostGrants = Readonly<{
   compose: "full" | "unadvertised" | "denied";
   object: "full" | "read" | "none";
   http: boolean;
+  identity: boolean; // whether identity is configured (ADR 0028)
 }>;
 
 type EffectiveGrants = Readonly<{
   compose: "full" | "stub" | "none";
   object: "full" | "read" | "none";
+  identity: "full" | "none";
   request: "full" | "trap" | "none";
   response: "full" | "trap" | "none";
   withheld: Readonly<{ compose: boolean; object: boolean }>; // the record's own `grants`
@@ -184,6 +188,7 @@ function hostGrants(o: {
   objects: { writable: boolean; children: boolean; sync: boolean };
   verbs: { sync: boolean };
   http: boolean;
+  identity: boolean;
 }): HostGrants;
 function effectiveGrants(rec: Pick<VerbHeader, "declarations">, host: HostGrants): EffectiveGrants;
 ```
@@ -300,6 +305,9 @@ At upload, on `POST /v1/modules` and `PUT …:verb/code` alike, before any store
   implements neither token. l.1228-1230 would let a server that implements the interface without advertising it accept
   the component, and a refusal satisfies both sentences. Compose that is only unadvertised keeps that acceptance (ADR
   0015).
+- In the same step, an import of `rest-act:plugin/identity` on a core without the `identity` option is `403`
+  `disallowed-import` in the same form (ADR 0028 section 7). With the option the import is accepted, since identity has no
+  deny flag.
 - At the start of step 4.3, once the list and every entry pass their shape checks, on a host whose object is `read`:
   when any entry names a function of `object` outside `path`, `get` and `get-at`, `403` `disallowed-import` naming each
   (O l.841-844). The detail is "the server offers only the read tier of rest-act:plugin/object; the component also

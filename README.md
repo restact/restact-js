@@ -109,8 +109,10 @@ What is not there yet:
   others land with #263, #247 and #314. The in-process driver, which runs trusted verbs only, does not compose on any
   runtime or store, and a deploy there that declares `calls` is refused: see
   [ADR 0010](docs/decisions/0010-composition.md) and its amendment of 2026-11-29.
-- The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132). `setSubject` and `setSubjectAt` are supplied only with the core's `identity` option ([caller identity](packages/core/README.md#caller-identity)). In process, a verb reads objects only
-  from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`, `remove`, `removeAt`),
+- The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132).
+  `setSubject` and `setSubjectAt` are supplied only with the core's `identity` option
+  ([caller identity](packages/core/README.md#caller-identity)) and the full object tier; the read tier binds both to
+  `forbidden`. In process, a verb reads objects only from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`, `remove`, `removeAt`),
   `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
   the full tier: a writable store with `children` and, in process, a `sync` VerbStore. Without it a verb has the read
   tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and

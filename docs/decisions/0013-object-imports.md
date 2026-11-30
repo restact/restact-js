@@ -38,7 +38,8 @@ is trusted.
 
 - The core supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
 - `setSubject` and `setSubjectAt` are supplied under the `full` grant while the `identity` option is configured (ADR 0028
-  section 8); without it they stay unsupplied and answer as the next bullet says. Both have result types.
+  section 8). Without it they stay unsupplied and the runner's stand-in answers `unsupported-feature`. Both have result
+  types, so a verb can catch that error, and only an uncaught one ends the invocation `501`.
 - `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the invocation `501`
   `unsupported-feature`. ADR 0014 supplies `shape` and `shapeAt`.
 - ADR 0014 advertises the object tokens. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they

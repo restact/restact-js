@@ -764,9 +764,9 @@ refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm
 and H19 are rules of restactd's
 [wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
 
-1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request` and
-   `response` is `403` `disallowed-import`, so `event`, `llm` and `webhook` are refused, and `identity` is refused without the
-   [`identity`](#caller-identity) option. So is an import of
+1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request`,
+   `response` and, while the [`identity`](#caller-identity) option is configured, `identity` is `403`
+   `disallowed-import`, so `event`, `llm` and `webhook` are refused. So is an import of
    `compose` under a `grants` ceiling that denies it, and of `object` where the host grants none.
 2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, with no
    store read. On a core with it, the import is `400` naming the `http` parameter for a `POST` without `http=true` (no

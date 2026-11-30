@@ -5,14 +5,15 @@ Status: Accepted, 2026-11-19, for #27. Amended 2026-11-20 (Nathan), for #190: th
 component can be an HTTP verb and runs in mode `0x03`. Amended 2026-11-23 (Nathan), for #239: untrusted wasm verbs
 belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
 2026-11-19 and 2026-11-20) are under "Rulings"; the 2026-11-16 ruling on `maxComputeUnits` is in section 5.
-Amended 2026-11-30 by ADR 0028: section 3 step 4.1 and 4.3 accept `identity` and `set-subject` while the `identity`
-option is configured.
 Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin. Amended
 2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only.
 
 Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload an import the host does not grant, and a function outside the read tier; section 4 step 6 builds the bindings from `effectiveGrants`; section 7: a component's `interfaces` are its imports less the kinds not granted or withheld.
 
 Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).
+
+Amended 2026-11-30 by ADR 0028: section 3 steps 4.1 and 4.3, ruling I and the Alternatives treat `identity` and
+`set-subject` as implemented while the `identity` option is configured.
 
 ## Context
 
@@ -173,9 +174,9 @@ type Envelope = {
    stripped, so `@0.1.1` and `@0.1.0+x` match as `@0.1.0` does.
    1. An import whose namespace is neither `rest-act:plugin/` nor `wasi:` is `403` (`disallowed-import`); the runner
       has refused it already, so this is a second check, not the first. A `rest-act:plugin/` interface outside
-      `types`, `host`, `compose`, `object`, `request` and `response` is `403` naming it, and so is `identity` on a core
-      without the `identity` option: restact-js does not implement `event`, `llm` or `webhook`, and implements `identity`
-      only while that option is configured (ADR 0028 section 7). This check stands where H16 puts the `llm` connector check.
+      `types`, `host`, `compose`, `object`, `request`, `response` and, while the `identity` option is configured,
+      `identity` is `403` naming it: restact-js does not implement `event`, `llm` or `webhook`
+      (ADR 0028 section 7). This check stands where H16 puts the `llm` connector check.
    2. H16 and H§http-guest. An import of `rest-act:plugin/request` or `rest-act:plugin/response` is `403`
       (`disallowed-import`), "module imports forbidden interface '<name>'", on a core that does not advertise
       `verb-http-handler`. On a core that does, it is `400` (`invalid-input`) naming `http`, "the component imports
@@ -480,8 +481,8 @@ does. It is not part of this record.
   compiler on the invocation path at the planter's choosing. The call fails closed instead.
 - Grant from discovery's `interfaces` rule for scripts: a component's imports are its manifest (§capabilities), and
   a server that granted less than it imports would only fail at the call.
-- Accept `event` or `llm` imports and refuse each call: §capabilities requires `403` at upload for an
-  interface the server does not implement, and a deployer learns it then rather than at run time.
+- Accept `event` or `llm` imports, or `identity` on a core without the `identity` option, and refuse each call:
+  §capabilities requires `403` at upload for an interface the server does not implement, and a deployer learns it then rather than at run time.
 - Parse the component in the core for H15: decided against on 2026-11-11, and the envelope carries the function list.
 - H15 as a list of the refused methods in place of the implemented ones: a method a later pair adds would deploy
   and fail at the call, which §capabilities forbids.

@@ -52,11 +52,14 @@ const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
   "atomic-conditional",
+  "caller-groups",
+  "caller-identity",
   "code-management",
   "composition",
   "conditional-requests",
   "data-plane",
   "data-properties",
+  "identity-subject-kind",
   "mcp-facet",
   "object-cas",
   "object-data-access",
@@ -64,6 +67,7 @@ const FEATURES = [
   "object-policy",
   "object-remove",
   "object-self-path",
+  "object-set-subject",
   "property-inheritance",
   "put-null-removes",
   "query-input",
@@ -126,8 +130,23 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-DEFINE-403")?.outcome, "PASS");
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-REPLACE-403")?.outcome, "PASS");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
+    // ADR 0028 slice 5: the core runs with identity configured, so the pairwise checks run. The two invoker checks
+    // skip on identity-invoker, which this core does not advertise.
+    for (const id of [
+      "IDENT/SUBJECT-KIND",
+      "IDENT/PAIRWISE",
+      "IDENT/CLAIM-SUB",
+      "IDENT/GROUPS",
+      "IDENT/REQUIRES-REAL",
+    ]) {
+      assert.equal(by.get(id)?.outcome, "PASS", id);
+    }
+    for (const id of ["IDENT/INVOKER", "IDENT/INVOKER-PAIRWISE"]) {
+      assert.equal(by.get(id)?.outcome, "SKIP", id);
+      assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
+    }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 95, failed: 0, warned: 1, skipped: 66 });
+    assert.deepEqual(p.summary, { passed: 100, failed: 0, warned: 1, skipped: 61 });
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
@@ -190,7 +209,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
-      /94 checks passed, expected 95/,
+      /99 checks passed, expected 100/,
     );
   });
 
@@ -210,7 +229,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), pass, EXPECTED).join("\n"),
-      /65 checks skipped, expected 66/,
+      /60 checks skipped, expected 61/,
     );
   });
 

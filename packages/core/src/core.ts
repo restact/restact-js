@@ -28,15 +28,15 @@ const HOST =
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
 // The base-path grammar of the draft's base-url section: empty, or segments each preceded by "/".
-function checkBasePath(base: unknown): string {
-  if (typeof base !== "string") throw new TypeError("createCore: basePath must be a string");
+function checkBasePath(base: unknown, name = "basePath"): string {
+  if (typeof base !== "string") throw new TypeError(`createCore: ${name} must be a string`);
   if (base === "") return base;
   if (!base.startsWith("/"))
-    throw new TypeError(`createCore: invalid basePath ${JSON.stringify(base)}`);
+    throw new TypeError(`createCore: invalid ${name} ${JSON.stringify(base)}`);
   for (const seg of base.split("/").slice(1)) {
     const dots = seg.replace(/%2e/gi, ".");
     if (!SEGMENT.test(seg) || dots === "." || dots === "..") {
-      throw new TypeError(`createCore: invalid basePath ${JSON.stringify(base)}`);
+      throw new TypeError(`createCore: invalid ${name} ${JSON.stringify(base)}`);
     }
   }
   return base;
@@ -197,6 +197,9 @@ function checkStrictPair<H>(
 
 export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const base = checkBasePath(opts.basePath);
+  // Written into URI references only; routing keeps `base`. Never taken from a request header field.
+  const publicBase =
+    opts.publicBasePath === undefined ? base : checkBasePath(opts.publicBasePath, "publicBasePath");
   const ceiling = checkGrants(opts.grants);
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
   const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
@@ -376,6 +379,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features,
     grants,
     base,
+    publicBase,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.
     ...(opts.runner.wasmVerbs && opts.artifacts

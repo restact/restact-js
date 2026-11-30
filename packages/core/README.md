@@ -245,6 +245,48 @@ declarations, and a code replacement writes a plain action's declarations (`{ ki
 
 The design and the rows of the parity table are in [ADR 0025](../../docs/decisions/0025-effective-grants.md).
 
+## Caller identity
+
+Without the `identity` option a verb's `identity` calls reach the runner's stand-in and no identity feature is advertised.
+With it, every script verb gets the `rest-act:plugin/identity` import, and a component gets it when it imports the
+interface. The server advertises `caller-identity`, `identity-subject-kind` and `caller-groups`.
+
+```ts
+const core = createCore({
+  // ...
+  identity: {
+    pairwiseKey: Buffer.from(process.env.PAIRWISE_KEY ?? "", "base64"), // at least 32 bytes, shared by every instance
+    claims: ["tenant"], // claim names a verb may read; none by default
+  },
+});
+```
+
+| Member                 | Meaning                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `pairwiseKey`          | A `Uint8Array` of at least 32 bytes. Required unless `discloseRealIdentity` is `true`. Never generated.       |
+| `discloseRealIdentity` | `true` gives verbs the real subject and every claim, and advertises `identity-real`. Default `false`.         |
+| `claims`               | Claim names a verb may read while not disclosing. `sub` and `act` are refused. Not allowed beside disclosure. |
+
+`createCore` throws a `TypeError` naming the member for a bad value. It copies the key, imports the copy once as a
+non-extractable HMAC key and overwrites the copy, so a later change to your buffer changes nothing and no verb or log can
+read the key back.
+
+What a verb sees:
+
+- `subject()` is the pairwise subject of the caller for the verb's owner: HMAC-SHA-256 of the owner and the caller's
+  `sub` under your key, as 43 characters of base64url. It is the same across requests, instances and restarts, and
+  differs between owners, so two owners cannot link a caller. It is none for an anonymous caller. With disclosure it is
+  the real `sub`.
+- `subjectKind()` is `"pairwise"` or `"real"`; `isAnonymous()`, `roles()`, `scopes()` and `groups()` are the caller's.
+- `claim(name)` answers a listed name the caller carries, and none otherwise. Listing a claim such as `email` hands it to
+  every verb author. With disclosure, every claim answers except `act`.
+- In a composed tree each frame reads the identifier for its own verb's owner.
+- `invoker` and `actor` are not supplied. A component that imports either is refused `403` `disallowed-import` naming
+  the method.
+
+Replacing `pairwiseKey` changes every identifier a verb has read, so treat it as a secret you rotate on purpose. Instances
+that share a store must share it, as they share `etagKey`. The design is in [ADR 0028](../../docs/decisions/0028-caller-identity.md).
+
 ## Problem Details
 
 `problem(status, code, headers?, extra?)` builds the `application/problem+json` `Response` the core uses for its own

@@ -2,6 +2,7 @@ import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
+import { frameView, identityImport, type PairwiseCache } from "./identity.ts";
 import { sha256Hex } from "./json.ts";
 import { objectImport } from "./objectImport.ts";
 import {
@@ -158,7 +159,8 @@ export async function resolve(
 }
 
 // Where an invocation sits in its tree: its depth and the routes from the root to it (ADR 0010 section 3).
-type Place = { depth: number; ancestors: readonly string[] };
+// `ids` is the tree's cache of pairwise subjects by verb owner (ADR 0028 section 4).
+type Place = { depth: number; ancestors: readonly string[]; ids: PairwiseCache };
 // Tree limits are constants with no option (ADR 0010 section 3).
 const MAX_DEPTH = 8;
 const MAX_FANOUT = 16;
@@ -248,7 +250,7 @@ function composeImport(
             : undefined,
         input: () => Promise.resolve(bytes),
         ...(sink ? { onLog: sink } : {}),
-        at: { depth: at.depth + 1, ancestors: [...at.ancestors, key] },
+        at: { depth: at.depth + 1, ancestors: [...at.ancestors, key], ids: at.ids },
         admit: () =>
           at.ancestors.includes(key) || at.depth + 1 >= MAX_DEPTH
             ? problem(508, "composition-cycle")
@@ -435,6 +437,18 @@ async function runFrame(
   const own = typeof wall === "number" ? Math.min(wall * 1000, MAX_WALL_MS) : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
+  const key = routeKey(route);
+  const at = o.at ?? { depth: 0, ancestors: [key], ids: new Map() };
+  // After admit, so a refused frame pays no HMAC, and before the deadline is measured, so the computation counts
+  // against the tree. A record or key this core cannot use is a host fault and nothing runs.
+  let identity: ReturnType<typeof identityImport> | undefined;
+  if (eff.identity === "full" && ctx.identity) {
+    try {
+      identity = identityImport(await frameView(ctx.identity, p, rec.owner, at.ids));
+    } catch {
+      return problem(500, "internal");
+    }
+  }
   // A root takes the request's deadline as its tree deadline (#240); a child's is set by its parent.
   const until = o.until ?? ctx.dl.at;
   // Not a const: a component's call lets go of it (below), so the frame the driver builds is the only copy it holds.
@@ -448,8 +462,6 @@ async function runFrame(
   if (deadlineMs <= 0) return treeTimeout(ctx);
 
   const sink = o.onLog ?? ctx.log;
-  const key = routeKey(route);
-  const at = o.at ?? { depth: 0, ancestors: [key] };
   const frame = { route: logSafe(key), depth: at.depth };
   const record = new Map<string, Settled>();
   const fr = httpFrame(ctx, rec, eff, view, record);
@@ -475,6 +487,7 @@ async function runFrame(
   const imports = {
     ...(eff.compose === "none" ? {} : { compose }),
     ...(eff.object === "none" ? {} : { object: objects.imports }),
+    ...(identity ? { identity } : {}),
     ...fr.imports,
   };
   try {

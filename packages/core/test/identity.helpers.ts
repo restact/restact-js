@@ -100,7 +100,16 @@ export function readView(c: StubCall): Seen {
   r1.push("tampered");
   const r2 = take("roles") as string[];
   const claims: Record<string, string | null> = {};
-  for (const n of CLAIM_NAMES) claims[n] = (take("claim", n) as string | undefined) ?? null;
+  // defineProperty, since assigning claims["__proto__"] would set the prototype and drop the entry from the JSON.
+  for (const n of CLAIM_NAMES) {
+    const value = (take("claim", n) as string | undefined) ?? null;
+    Object.defineProperty(claims, n, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
   claims["<non-string>"] = (take("claim", 5) as string | undefined) ?? null;
   const subject = (take("subject") as string | undefined) ?? null;
   return {

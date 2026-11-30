@@ -10,6 +10,7 @@ import {
 import { createExecutors } from "./executors.ts";
 import { checkGrants, hostGrants } from "./grants.ts";
 import { checkHttpVerbs } from "./http.ts";
+import { checkIdentity, identityTokens } from "./identity.ts";
 import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
@@ -201,6 +202,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const publicBase =
     opts.publicBasePath === undefined ? base : checkBasePath(opts.publicBasePath, "publicBasePath");
   const ceiling = checkGrants(opts.grants);
+  const identity = checkIdentity(opts.identity);
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
   const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
   const { principal: provider } = opts;
@@ -343,6 +345,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     },
     verbs: { sync: opts.verbs.sync === true },
     http: http !== undefined,
+    identity: identity !== undefined,
   });
   if (binding.mode === "strict") {
     checkStrictPair(opts, objectsCtx.writable, verbsWritable, binding.guard);
@@ -369,6 +372,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     ...(binding.mode === "strict" ? ["object-binding"] : []),
     ...(binding.guard ? ["ancestor-creation-guard"] : []),
+    ...identityTokens(identity),
   ];
   const executors = createExecutors();
   const verbsCtx: Omit<VerbsCtx, "dl"> = {
@@ -378,6 +382,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     verbsWritable,
     features,
     grants,
+    ...(identity ? { identity } : {}),
     base,
     publicBase,
     runner: opts.runner,

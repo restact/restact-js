@@ -63,6 +63,7 @@ async function listed(r: ReturnType<typeof identityRig>, route: string) {
 }
 
 describe("identity in capabilities.interfaces", () => {
+  const COMPOSE = "rest-act:plugin/compose";
   const HOST = "rest-act:plugin/host";
   const OBJECT = "rest-act:plugin/object";
 
@@ -71,8 +72,12 @@ describe("identity in capabilities.interfaces", () => {
       const r = identityRig(id);
       await put(r, "a:act", { src: "x" });
       await putFn(r, "a:fn", { src: "x" });
-      assert.deepEqual(await listed(r, "a:act"), [HOST, IDENT, OBJECT], JSON.stringify(id));
-      assert.deepEqual(await listed(r, "a:fn"), [HOST, IDENT, OBJECT], JSON.stringify(id));
+      assert.deepEqual(
+        await listed(r, "a:act"),
+        [COMPOSE, HOST, IDENT, OBJECT],
+        JSON.stringify(id),
+      );
+      assert.deepEqual(await listed(r, "a:fn"), [COMPOSE, HOST, IDENT, OBJECT], JSON.stringify(id));
     }
   });
 

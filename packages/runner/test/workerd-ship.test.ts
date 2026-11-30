@@ -1,6 +1,6 @@
 // #314 W3b (ADR 0026 section 1, W3b decisions sections 1 and 2): the js child ships as source strings. These cases pin the
 // import graph of the child entry, the generated bundle gen/workerd/js-child.js, and that each module is the stripped
-// text of its src file. Red until the move, the generator and the scanner in scripts/scan.ts exist.
+// text of its src file.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

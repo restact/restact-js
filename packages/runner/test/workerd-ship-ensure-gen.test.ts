@@ -1,7 +1,7 @@
 // #314 W3b (W3b decisions 1.1 and 1.5): ensure-gen.ts regenerates the child bundle on every run and calls
 // `transpile.ts --child` when it differs, so an edit to a src file the child ships costs a bundle rewrite and not five jco
 // transpiles. A change to the generator itself rebuilds everything. Temp copies of the package (scripts and src copied,
-// vendor and node_modules linked), because both scripts locate gen/ from their own path. Red until --child and the bundle exist.
+// vendor and node_modules linked), because both scripts locate gen/ from their own path.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

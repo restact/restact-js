@@ -1,7 +1,7 @@
 // Shared by the W3b tests (#314, ADR 0026 section 1; design in the W3b decisions, sections 1 and 2). Not a test file.
 //
-// The modules under test do not exist yet, so each is loaded by a variable specifier: the type check does not depend on a
-// file the implementation adds, and each test fails on its own assertion with a message naming what is missing.
+// Each module under test is loaded by a variable specifier, so the type check does not depend on a generated file and a
+// missing one fails on its own assertion with a message naming it.
 //
 // Contracts the tests pin:
 //   scripts/scan.ts            exports scan(src) -> { specs, code }, the scanner now in test/entry.test.ts

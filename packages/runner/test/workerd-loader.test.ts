@@ -3,7 +3,7 @@
 // childCode(...).code("js") is the getCode callback and the verb runs in the loaded isolate. Node only builds the config and
 // reads the answers. Safety: every verb here is bounded (maxTicks of at most 10000, and the loop is finite), the harness
 // kills workerd after 60 s, and this file never calls retire, because the real abortIsolate aborts the local process.
-// Red until the bundle, src/workerd/code.ts and the entry exist. It needs no JSPI on Node: the verb runs in workerd.
+// It needs no JSPI on Node: the verb runs in workerd.
 import assert from "node:assert/strict";
 import {
   cpSync,

@@ -1,6 +1,6 @@
 // #314 W3b (ADR 0026 sections 2 and 7, W3b decisions 1.7 and 4): defineRunner(Base, child, getAbort) builds the class the
 // shipped main module exports as Runner. Base is injected, so Node tests it with a fake and the module imports nothing from
-// cloudflare:. The real abortIsolate is never called here; getAbort hands the class a spy. Red until src/workerd/entry.ts exists.
+// cloudflare:. The real abortIsolate is never called here; getAbort hands the class a spy.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";

@@ -1,6 +1,6 @@
 // #314 W3b (ADR 0026 sections 1 and 12, W3b decisions 1.4 to 1.6): childCode(bundles).code(kind) is the getCode callback the
 // executor hands LOADER.get. It checks the bundle against gen/integrity.js, never against the bundle's own claims.
-// Red until src/workerd/code.ts and the generated bundle exist. No wasm runs here, so every case runs on Node 22 too.
+// No wasm runs here, so every case runs on Node 22 too.
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { RunnerIntegrityError } from "../src/load.ts";
@@ -170,7 +170,7 @@ test("code('wr'), code('cc') and an unknown kind throw synchronously: nothing ra
   const cc = childCode({ js: bundle });
   // The control: js has a bundle, so the throws below are about the kind.
   assert.doesNotThrow(() => cc.code("js"));
-  // wr and cc are W3c; until then they have no bundle and are refused the same way as a made-up kind.
+  // wr and cc have no bundle yet and are refused the same way as a made-up kind.
   for (const kind of ["wr", "cc", "x", "", "JS", "__proto__", "constructor", "toString"])
     assert.throws(() => cc.code(kind), `code(${JSON.stringify(kind)}) did not throw synchronously`);
 });
@@ -232,4 +232,79 @@ test("the Executor leases js:<childBuild>:<slot>:<n> and hands LOADER.get the ca
   }
   assert.equal(gets.length, 1, "a kind with no bundle reached the loader");
   session.release();
+});
+
+// An own "__proto__" key is data in a JSON bundle; a plain-object table would swallow it, so it needs its own cases.
+test("an extra core named __proto__ or constructor is refused like any other extra core", async () => {
+  const { bundle, childCode } = await setup();
+  for (const name of ["__proto__", "constructor"]) {
+    const m = cloneBundle(bundle);
+    Object.defineProperty(m.cores, name, {
+      value: Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]).toString("base64"),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    // The intercept: the key really is an own property of what the child code will read.
+    assert.ok(Object.hasOwn(m.cores, name), `${name} was not planted`);
+    const cc = childCode({ js: m });
+    await assert.rejects(cc.verify(), RunnerIntegrityError, `${name}: verify()`);
+    await assert.rejects(cc.code("js")(), RunnerIntegrityError, `${name}: code()`);
+  }
+});
+
+test("a missing or non-object bundle is refused with RunnerIntegrityError and no text of it", async () => {
+  const { childCode } = await setup();
+  const throwing = {};
+  Object.defineProperty(throwing, "modules", {
+    enumerable: true,
+    get() {
+      throw new Error("SECRET_GETTER");
+    },
+  });
+  const bad: [string, unknown][] = [
+    ["undefined", undefined],
+    ["null", null],
+    ["a number", 42],
+    ["a string", "SECRET_STRING"],
+    ["a throwing getter", throwing],
+  ];
+  for (const [what, b] of bad) {
+    const cc = childCode({ js: b as never });
+    for (const run of [() => cc.verify(), () => cc.code("js")()]) {
+      await assert.rejects(run(), (e: unknown) => {
+        assert.ok(e instanceof RunnerIntegrityError, `${what}: ${String(e)}`);
+        assert.ok(
+          !/SECRET|undefined|reading/.test((e as Error).message),
+          `${what}: ${(e as Error).message}`,
+        );
+        return true;
+      });
+    }
+  }
+});
+
+test("loads hand out the verified snapshot: editing the bundle after verify() changes nothing", async () => {
+  const { bundle, childCode } = await setup();
+  const live = cloneBundle(bundle);
+  const cc = childCode({ js: live });
+  await cc.verify();
+  const glue = live.modules[GLUE] as string;
+  const core = Object.keys(live.cores)[0] as string;
+  const coreText = live.cores[core] as string;
+  live.modules["src/evil.js"] = "export const SECRET_LATE_MODULE = 1;";
+  live.modules[GLUE] = `${glue}\n// SECRET_LATE_EDIT\n`;
+  live.cores["gen/late.wasm"] = coreText;
+  live.cores[core] = "AAAA";
+  live.mainModule = "evil.js";
+  const code = await cc.code("js")();
+  assert.ok(!("src/evil.js" in code.modules), "a module added after verify() was loaded");
+  assert.equal(code.modules[GLUE], glue, "the glue changed after verify()");
+  assert.ok(!("gen/late.wasm" in code.modules), "a core added after verify() was loaded");
+  assert.deepEqual(
+    Buffer.from((code.modules[core] as { wasm: Uint8Array }).wasm).toString("base64"),
+    coreText,
+    "a core replaced after verify() was loaded",
+  );
+  assert.equal(code.mainModule, bundle.mainModule);
 });

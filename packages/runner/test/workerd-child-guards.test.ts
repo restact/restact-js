@@ -278,10 +278,13 @@ test("an invalid maxTicks is a failure before the runner is instantiated", async
 // ADR 0026 section 1 and the repo rule: the child is runtime-neutral, so it loads on Node, workerd, Deno and Bun alike.
 test("the child entry and the src files it takes have no node: import and no top-level cloudflare: import", () => {
   const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
-  // entry.ts, call.ts and plugin.ts ship in the child bundle (W3b), so they hold to the same rule.
+  // entry.ts, call.ts and plugin.ts ship in the child bundle, so they hold to the same rule.
   for (const rel of [
     "workerd/child.ts",
     "workerd/entry.ts",
+    // code.ts and digest.ts run in the executor, also on workerd.
+    "workerd/code.ts",
+    "workerd/digest.ts",
     "call.ts",
     "plugin.ts",
     "stubs.ts",
@@ -303,7 +306,7 @@ test("the child entry and the src files it takes have no node: import and no top
   }
 });
 
-// Found by the local workerd loader test: on workerd the child's fwd.log is an RPC stub call and returns a JsRpcPromise, whose
+// On workerd the child's fwd.log is an RPC stub call and returns a JsRpcPromise, whose
 // then() throws when its first argument is not a function. The runner must not turn that into a failed call.
 test("a log sink that returns an RPC-style thenable does not fail the call", async () => {
   let thenCalled = 0;
@@ -339,4 +342,33 @@ test("a log sink that returns an RPC-style thenable does not fail the call", asy
   assert.equal(logged.length, 1, "the log line never reached fwd.log");
   assert.ok(out.ok, `the call failed: ${JSON.stringify(!out.ok && out.error)}`);
   assert.ok(thenCalled <= 1);
+});
+
+// The wait for log acks is bounded: a front that never acks a log line must not hold the call, and the bound decides no outcome.
+test("a fwd.log that never settles does not hold the call, and the outcome is the verb's", {
+  timeout: 5000,
+}, async () => {
+  const instantiate: Instantiate = async (_get, imports) => ({
+    invoke: async () => {
+      const stderr = iface(imports as Record<string, unknown>, "wasi:cli/stderr");
+      stderr.getStderr().blockingWriteAndFlush(enc("hello-log\n"));
+      return enc("out");
+    },
+  });
+  const child = await createChild({ instantiate, modules: {} });
+  const f = fakeFwd(newSeen());
+  let logged = 0;
+  const fwd = {
+    ...f.fwd,
+    log: (_line: unknown) => {
+      logged++;
+      return new Promise<void>(() => {}) as never;
+    },
+  };
+  const t0 = performance.now();
+  const out = await child.run(frame(), fwd, { kind: "js" });
+  const took = performance.now() - t0;
+  assert.equal(logged, 1, "the log line never reached fwd.log");
+  assert.ok(out.ok, `the call failed: ${JSON.stringify(!out.ok && out.error)}`);
+  assert.ok(took < 1000, `run took ${String(Math.round(took))} ms behind a log that never settles`);
 });

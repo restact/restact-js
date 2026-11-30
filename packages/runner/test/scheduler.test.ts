@@ -707,6 +707,57 @@ for (const cause of ["executor-lost", "start-failed"] as const) {
   );
 }
 
+// ADR 0023 section 5: after a failed start nothing starts for the backoff period, even for a call made from inside start-failed.
+test("scheduler: a call submitted from inside start-failed is refused, and the backoff is already set when events are read", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ autoReady: false });
+  let inner: ReturnType<typeof watch<Outcome<Uint8Array>>> | undefined;
+  let countsAtBackoff: Counts | undefined;
+  const order: string[] = [];
+  let t!: Awaited<ReturnType<typeof makeSched>>;
+  t = await makeSched({
+    size: 1,
+    maxWorkers: 2, // a second place is free, so only the backoff can stop a second start
+    factory: f,
+    clock,
+    onEvent: (e) => {
+      if (e.kind === "start-failed") {
+        order.push(e.kind);
+        inner = t.submit({ correlationId: "inner", deadlineMs: 5000 });
+      }
+      if (e.kind === "backoff-entered") {
+        order.push(e.kind);
+        countsAtBackoff = t.counts();
+      }
+    },
+  });
+  const outer = t.submit({ correlationId: "outer" }); // the first start is on demand
+  await flush();
+  const e0 = f.execs[0];
+  assert.ok(e0, "the fake factory was never asked to start: the test proved nothing");
+  e0.crash("exit"); // exits before ready: a failed start
+  await flush();
+  assert.equal(code(outer.value), "unavailable");
+  assert.deepEqual(order, ["start-failed", "backoff-entered"]);
+  assert.ok(inner, "the subscriber's call was never made");
+  assert.equal(f.execs.length, 1, "an executor was started inside the backoff");
+  assert.equal(
+    code(inner.value),
+    "unavailable",
+    "the call made inside start-failed was not refused at once",
+  );
+  assert.equal(
+    countsAtBackoff?.backingOff,
+    1,
+    "backoff-entered was sent before the backoff state was set",
+  );
+  assert.equal(countsAtBackoff?.live, 0);
+  await clock.advance(500);
+  assert.equal(f.execs.length, 1, "an executor was started before the backoff period ended");
+  f.check();
+  await finish(t, clock);
+});
+
 test("scheduler: close with a lost slot resolves and leaves no timer", async () => {
   const clock = new FakeClock();
   const f = fakeFactory({ endMode: "manual" });

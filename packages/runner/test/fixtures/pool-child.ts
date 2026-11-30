@@ -21,6 +21,7 @@ const PATCHED = [
   "ctorThrowDefault",
   "readyExit",
   "badCorrelation",
+  "warmBad",
 ];
 // Operator events, as the pool's onEvent hands them; only the fields the tests read.
 const events: Record<string, unknown>[] = [];
@@ -319,6 +320,39 @@ if (scenario === "tooLarge") {
   const next = await call();
   console.log(JSON.stringify({ first: code(first), next: code(next), events }));
   await p.close();
+} else if (scenario === "warmBad") {
+  // The real worker.ts, with a source whose compile succeeds on the main thread and whose instantiation throws in
+  // the worker's warm-up: one core module is replaced by an empty valid module that exports nothing.
+  const { ensureGen } = await import("../helpers.ts");
+  const { compileModules } = await import("../../src/load.ts");
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const gen = ensureGen();
+  const real = await compileModules({
+    bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))),
+  });
+  const empty = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+  // core2 is the one whose empty replacement throws at instantiation; the others trap later or fail the hash.
+  const victim = "js_runner.core2.wasm";
+  if (!(victim in real)) throw new Error("the runner has no core2 module");
+  const modules = { ...real, [victim]: empty };
+  const p = await makePool({ size: 1, maxWorkers: 1, onEvent, wasm: { modules } });
+  try {
+    const o = await p.invoke(verb("return 1"), bytes(""), {
+      deadlineMs: 20_000,
+      correlationId: "req-1",
+    });
+    console.log(
+      JSON.stringify({
+        code: o.ok ? "ok" : o.error.code,
+        message: o.ok ? "" : o.error.message,
+        spawned: stats.spawned,
+        events,
+      }),
+    );
+  } finally {
+    await p.close();
+  }
 } else if (scenario === "badCorrelation") {
   // A correlation id outside /^[\x21-\x7e]{1,128}$/ is host-error on each of the four calls, before a worker exists.
   type R = Promise<{ ok: boolean; error?: { code: string } }>;

@@ -589,6 +589,18 @@ test("pool: after a failed start a second call in the backoff's first second is 
   );
 });
 
+// The real worker whose warm-up throws (its instantiation fails while the main thread's compile succeeded) never says ready.
+test("pool: a worker whose warm-up fails is a failed start, unavailable, and not a lost executor", () => {
+  const out = child("warmBad");
+  assert.ok(out.spawned >= 1, "the real worker was never spawned; the test proved nothing");
+  assert.equal(out.code, "unavailable", JSON.stringify(out));
+  const sf = seen(out, "start-failed");
+  assert.equal(sf.length, 1, JSON.stringify(out.events));
+  assert.equal(sf[0]?.classification, "exited-before-ready");
+  assert.equal(seen(out, "backoff-entered").length, 1);
+  assert.equal(seen(out, "executor-lost").length, 0, "a failed warm-up is not a lost executor");
+});
+
 test("pool: a worker that reports ready and exits at once is a lost executor, not a failed start", () => {
   const out = child("readyExit");
   // Node delivers the worker's messages before its exit; a job posted to it was in flight, so it may have run.

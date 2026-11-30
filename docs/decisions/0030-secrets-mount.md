@@ -152,7 +152,8 @@ Every creating write at a mount path is born with an explicit owner-only policy 
 - A creating write that carries no `$policy` gets `{ "read": ["owner"], "write": ["owner"], "delete": ["owner"] }`
   written with it.
 - A creating write whose `$policy` lets any matcher other than `owner` read, write or delete is refused with `400`
-  `invalid-input` (SQ5), on every create at a mount path. restactd answers `400` for `$`-members alongside `value`. A narrower one (an empty list) stands.
+  `invalid-input` (SQ5), on every create at a mount path. restactd answers `400` for `$`-members alongside `value`. A
+  narrower one (an empty list) stands.
 - The rule covers a creating write with or without `value`, and a create by a verb's `set-at` or `set-at-if` at a
   mount path (section 7). The draft binds a reference "created this way"; covering every create leaves no object at a
   mount path that was ever more widely readable, whichever write made it.
@@ -173,7 +174,8 @@ new object and could have written that policy itself.
   from a declared property's `inherit` or `default` (ADR 0018). The entity tag is computed over what is shown.
 - The object listing, MCP `get_object` and `list_objects` go through the same representation.
 - `DELETE` keeps today's authorization and non-reader answers. It then deletes the backend ref of the stored version,
-  and only then the metadata with the existing compare-and-set on the access version. A backend failure is `503`
+  and only then the metadata (the backend-first order is confirmed, Nathan, 2026-11-29) with the existing
+  compare-and-set on the access version. A backend failure is `503`
   with nothing removed. A lost compare-and-set re-reads and repeats, deleting the newer version's ref. A store failure
   after the backend delete is `503`; the reference then names a deleted value until a retry, which completes because
   a backend delete of an absent ref succeeds. Under strict binding the cascade of ADR 0027 section 7 removes the
@@ -283,8 +285,9 @@ under `trustedVerbs` (ADR 0019). No dependency is added.
 
 ## Open questions
 
-These are spec questions of the gap plan (section 6) and one new one. Each is filed in stackumi/restact (SQ4 as #232, SQ5 as #233, the `value` type as #234); none is worked around here,
-and each recommendation can change with the answer. restactd aligns in stackumi/restactd#1850.
+These are spec questions of the gap plan (section 6) and one new one. Each is filed in stackumi/restact (SQ4 as #232,
+SQ5 as #233, the `value` type as #234); none is worked around here, and each recommendation can change with the answer. restactd aligns in
+stackumi/restactd#1850.
 
 1. SQ4. C l.149 and l.161 refuse a client `version` write but give no status or code. Proposed: `400`
    `invalid-input`, the code of the neighbouring `null`-member rule. restactd ADR-0087 R1 refuses it without naming a
@@ -295,7 +298,8 @@ and each recommendation can change with the answer. restactd aligns in stackumi/
    with `400` `invalid-input`, and applies the rule to every create at a mount path. Filed as stackumi/restact#233.
 3. New. C l.149 does not say which JSON types `value` may hold, while `secret-not-utf8` (C l.286) implies a stored
    value can be other than text. Proposed: `value` is a JSON string only, and a mount refuses any other type with `400`
-   `invalid-input`, as restactd does. Filed as stackumi/restact#234. Until answered the core forwards any JSON value (section 2).
+   `invalid-input`, as restactd does. Filed as stackumi/restact#234. Until answered the core forwards any JSON value
+   (section 2).
 4. Version identifiers. restactd writes `version` as a decimal counter from "1"; this record mints random identifiers
    (section 3). Raised in stackumi/restact#232.
 

@@ -269,7 +269,7 @@ Concurrency and memory (ruling D12):
   construction as `maxTicks` is. A call holds its place from instantiation until its guest has unwound, so one of
   them runs at a time and the rest are suspended. The spare is one instance more, as today.
 - A call over the cap queues in arrival order under its deadline and signal, as on the pool. One that reaches either
-  while queued answers `timeout` unstarted. With `maxQueue` calls already waiting (default 64, the pool's) a call
+  while queued answers `timeout` unstarted. With `maxQueue` calls already waiting (default 64, the pool's, confirmed by Nathan on 2026-11-29) a call
   answers `unavailable` (minted). A queued call is framed when it takes its place, so the queue holds no copy of its
   input.
 - On the synchronous build calls cannot overlap, and neither option applies.

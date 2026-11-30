@@ -332,8 +332,9 @@ worker. A Durable Object ledger is a host's own implementation of the seam and i
   feature token tells a client that a server honors `Idempotency-Key`. Proposed: register `idempotency-key`
   (provisional) for "the server honors Idempotency-Key as the taxonomy section requires". restact-js does not wait for
   it, and advertises `idempotency-key` once the token is registered.
-- For the maintainer, no spec change: the defaults of section 5 (`maxResultBytes` 1 MiB with eviction above it, and
-  the caps) and the `400` for a malformed key (section 2).
+- Accepted (Nathan, 2026-11-29), no spec change: the limits of section 5 (1024 entries and 16 MiB per caller, 65536
+  entries and 256 MiB in total, `maxResultBytes` 1 MiB with eviction above it), the `400` for a malformed key
+  (section 2) and the bounded overshoot on Postgres (section 7).
 
 ## Slices
 

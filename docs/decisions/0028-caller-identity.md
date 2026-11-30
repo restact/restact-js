@@ -64,12 +64,14 @@ What main does:
 
 The rulings (Nathan, 2026-11-29):
 
-- D1: the key is a required option when `caller-identity` is enabled, at least 32 bytes, never generated.
+- D1: the key is a required option when pairwise subjects are in use, at least 32 bytes, never generated; with
+  `discloseRealIdentity: true` it is optional.
 - D2: `caller-identity` is off unless identity is configured; the real identity only through
   `discloseRealIdentity: true`, which advertises `identity-real`.
 - D3: claims come from an operator allowlist, empty by default; `sub` is refused when the core is built.
 - D4: `setSubject` and `setSubjectAt` are supplied only while identity is configured. In pairwise mode they need
-  consent: every frame owns its verb, or the caller holds the scope `identity:disclose`; otherwise `forbidden`.
+  consent: every frame owns its verb, or the caller holds the scope `identity:disclose` and the full-authority mark of
+  ADR 0027; otherwise `forbidden`.
 - #100 and #338 ship in one PR, after this record and #162.
 
 ## Decision
@@ -102,8 +104,8 @@ The rulings (Nathan, 2026-11-29):
   copy of the bytes once the import settles. A missing `crypto.subtle` is a `TypeError` at construction; a rejected
   import is a host fault, and every frame that needs a pairwise subject answers `500` `internal` with nothing run.
 - A `pairwiseKey` given beside `discloseRealIdentity: true` is validated and imported but unused, so turning
-  disclosure off later needs no new configuration. Section "Open questions" asks whether D1 wants the key in that mode
-  too.
+  disclosure off later needs no new configuration. The key is required only when pairwise subjects are in use, so with
+  `discloseRealIdentity: true` it is optional (Nathan, 2026-11-29).
 - A host that replaces the key changes every identifier its verbs read (l.1331-1334). The core README says so, and that
   instances sharing a store must share the key, as they share `etagKey`.
 
@@ -228,7 +230,8 @@ Order of checks for one call (O l.578-585, ADR 0013 section 6):
 1. A withheld `object` grant: `forbidden`.
 2. A `function` verb: `forbidden-side-effect`.
 3. Consent, in pairwise mode only, and only for a principal with a subject (O l.594): `forbidden` unless the frame's
-   `ownChain` is true or `p.scopes` includes `identity:disclose`. Nothing is read and nothing is written.
+   `ownChain` is true, or `p.scopes` includes `identity:disclose` and the principal carries ADR 0027's full-authority
+   mark. Nothing is read and nothing is written.
 4. The `set` (`setSubject`) or `setAt` (`setSubjectAt`) pipeline of ADR 0013 section 6 and ADR 0027, with the
    value `text(p.sub)`: the name and path checks, the reserved namespaces and `shared` scope for `setSubjectAt`,
    authority, the non-reader answers, `final`, the ancestor-creation guard, the size cap, and buffering until the frame
@@ -244,6 +247,8 @@ Consent:
   runs as its own verb's owner exactly when the caller owns the verb (O l.586-590).
 - restact-js advertises no `delegated-tokens`, refuses a bearer whose `aud` holds `restact-delegated`, and drops
   `act` (ADR 0006), so no frame carries a delegation actor (O l.590-593).
+- A delegated (`act`) credential has no full-authority mark, so its `identity:disclose` scope never gives consent. Consent
+  by owning every verb in the chain does not depend on the mark (Nathan, 2026-11-29).
 - Disclosure mode requires no consent: the verb already reads the real subject from `subject()`.
 - The core README documents the consent rule, as O l.594 requires of a server that has one.
 
@@ -348,14 +353,8 @@ Spec questions bearing on this record (plan section 6). Each is filed in stackum
 
 No other spec question was found for #100 or #338.
 
-Local questions for the maintainer:
-
-1. D1 and disclosure mode. Section 1 requires `pairwiseKey` unless `discloseRealIdentity` is `true`, following plan
-   section 4.5. D1 read strictly requires it in that mode too, where it is unused. Recommend: as written.
-2. Consent by scope for a principal whose provider output carried `act`. ADR 0027 treats such a principal as a reduced
-   credential (no full-authority mark). D4 as ruled lets its `identity:disclose` scope give consent. Recommend: require
-   the full-authority mark for consent by scope, which matches "a delegated credential never gives consent" (O
-   l.593) and ADR 0027. Until ruled, D4 applies as written.
+No local question remains open. The rulings of 2026-11-29 on D1 (the key is optional with disclosure) and on D4
+(consent by scope needs the full-authority mark) are in sections 1 and 8.
 
 ## Slices
 

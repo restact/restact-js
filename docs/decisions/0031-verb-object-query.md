@@ -315,8 +315,8 @@ Each is filed in stackumi/restact; none is worked around here.
   MAY bound the objects one query call examines, at a limit not less than 10,000 (a host option, `queryExaminedLimit`), counting objects the caller may not
   read; a call that cannot produce its page within the bound fails the invocation with 501 (unsupported-feature)."
   Section 6 implements the proposal.
-- Whether `descending` reverses the path tie-break too. Section 5 reverses the whole order; the draft does not say. It
-  can join SQ2 as one clarification.
+- `descending` reverses the whole order, the path tie-break included (Nathan, 2026-11-29). Section 5 implements it and
+  stackumi/restact#229 proposes the same text.
 
 ## Slices
 

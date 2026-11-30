@@ -280,10 +280,10 @@ with `durable: true`. It keeps its entries in two tables that share the store's 
 - `<prefix>ledger_charge`, keyed by (`ns`, `owner`, `win`), holds the count of `charge`.
 
 The schema number is 2. `schema()` ends with an `UPDATE` that raises `schema` from 1 to 2 and never lowers a higher
-number; `compat` stays 1, so a host on an older build keeps running against the same tables. This build accepts `compat` up to 2. The step is safe to run
-again. A host on Postgres or D1 runs the exported schema as a migration before it uses `ledger`; until then every ledger
-call rejects with `@restact/store-sql: schema 2 is not installed under prefix <prefix>; run the exported schema`, and the
-other stores are unaffected.
+number; `compat` stays 1, so a host on an older build keeps running against the same tables. This build accepts
+`compat` up to 2. The step is safe to run again. A host on Postgres or D1 runs the exported schema as a migration
+before it uses `ledger`; until then every ledger call rejects with `@restact/store-sql: schema 2 is not installed
+under prefix <prefix>; run the exported schema`, and the other stores are unaffected.
 
 `claim` is one insert-or-update statement with the cap checks as subqueries, so it needs no interactive transaction.
 SQLite and D1 serialise writers and hold the caps exactly. Postgres runs at `READ COMMITTED`, so several claims racing for
@@ -292,8 +292,9 @@ match only a live claim held by `holder`. A host on more than one instance gives
 
 - The total caps count live rows per namespace, and `memoryLedger` has no namespaces.
 - Nothing removes a row once it expires, so the host must call `ledger.sweep(now, limit)` on a schedule. Each `claim`
-  counts the live rows of its namespace, so a table that is never swept slows every claim as it grows. The total-cap
-  counts read every live row in the namespace; an index on (`ns`, `retain_until`) would not remove that cost.
+  reads every row of its namespace, dead ones too, so a table that is never swept slows every claim as it grows. An
+  index on (`ns`, `retain_until`) would remove the dead-row reads but not the live-row reads that the total caps need
+  (#373).
 - A result stored through `accept` that is larger than the claim's `reserveBytes` can exceed the byte caps.
 - On D1 a row is limited to 2,000,000 bytes (see above), so a stored result near that size fails to write.
 

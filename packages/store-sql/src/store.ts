@@ -14,8 +14,9 @@ import type {
 } from "@restact/core";
 import { type Dialect, HEADER_COLS } from "./dialect.ts";
 
-const enc = new TextEncoder();
 import { key, namespaceOf, pageSizeOf, prefixOf } from "./text.ts";
+
+const enc = new TextEncoder();
 
 export type Driver = {
   readonly sync?: true; // every call returns a value, never a promise

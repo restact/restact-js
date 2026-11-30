@@ -83,7 +83,7 @@ if (!URL) {
       );
       const claimed = r.filter((a) => a.state === "claimed").length;
       assert.ok(claimed >= 3, "the cap's places are all given, got " + claimed);
-      assert.ok(claimed <= 3 + racers - 1, "overshoot stays within the racers, got " + claimed);
+      assert.ok(claimed <= racers, "no more places than racers, got " + claimed);
       assert.equal(
         (await l.claim(claim(sc(999), "late", caps))).state,
         "full",

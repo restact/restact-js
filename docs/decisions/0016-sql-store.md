@@ -10,6 +10,7 @@ Amended 2026-11-28, for #308: Consequences' row limit bullet counts an object's 
 policy as capped, and says declarations have no total cap.
 Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
 `<prefix>verbs_pattern`.
+Amended by ADR 0029 (2026-11-30), for #265: section 5's schema 2, the ledger tables and the compat range.
 
 ## Context
 
@@ -203,7 +204,8 @@ d1Store(db, opts?); d1Schema(opts?);
   `compat <= 2 && 1 <= schema`, because they need only the tables of schema 1. The ledger needs `schema >= 2` and
   rejects its calls on a schema-1 database. An additive change (a new table or a
   nullable column) raises `schema` and leaves `compat`, so instances on the older build keep working while a host
-  rolls out the newer one. A breaking change raises both. Here `schema` is 2 (ADR 0029 added the ledger tables) and `compat` is 1.
+  rolls out the newer one. A breaking change raises both. Here `schema` is 2 (ADR 0029 added the
+  ledger tables) and `compat` is 1.
 - The schema check runs before the store's first statement: at construction over a `sync` driver (after
   `sqliteStore` has run the schema), and before the first call over an async driver, where only a passing check is
   kept. It throws unless `meta` allows this code, with an error that names the prefix and the exported schema. An

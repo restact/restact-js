@@ -557,8 +557,7 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
           );
           if (a.state === "claimed") claimed++;
         }
-        assert.ok(claimed <= 8, "at most totalCount live entries, " + claimed + " claimed");
-        assert.ok(claimed >= 1);
+        assert.equal(claimed, 8, "exactly totalCount live entries");
       });
     });
 

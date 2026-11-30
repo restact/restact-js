@@ -79,11 +79,8 @@ describe("refusals that depend on nothing stored (section 4 step 1)", () => {
     assert.deepEqual(r.b.ops, []);
   });
 
-  // Draft: a string only (stackumi/restact#234, ADR 0030 question 3). The record forwards any JSON value until the spec
-  // answers, so this is a marker the answer will switch on, not a failing requirement.
-  it("a value that is not a string is 400 invalid-input", {
-    todo: "stackumi/restact#234",
-  }, async () => {
+  // A string only (Nathan, 2026-11-29; restactd's behaviour; proposed to the draft as stackumi/restact#234).
+  it("a value that is not a string is 400 invalid-input", async () => {
     const r = mounted();
     for (const v of [5, true, ["a"], { k: 1 }]) {
       await assertProblem(await PUT(r, "alice", { value: v }), 400, "invalid-input");

@@ -13,6 +13,8 @@ import type {
   VerbStore,
 } from "@restact/core";
 import { type Dialect, HEADER_COLS } from "./dialect.ts";
+
+const enc = new TextEncoder();
 import { key, namespaceOf, pageSizeOf, prefixOf } from "./text.ts";
 
 export type Driver = {
@@ -143,11 +145,11 @@ export function sqlStore(
   const check = (): MaybePromise<void> => {
     const verify = (rows: Row[]) => {
       const m = Object.fromEntries(rows.map((r) => [r.key, whole(r.value)]));
-      if (!(m.compat !== undefined && m.schema !== undefined && m.compat <= 1 && 1 <= m.schema)) {
-        if (Number.isInteger(m.compat) && m.compat > 1 && Number.isInteger(m.schema)) {
+      if (!(m.compat !== undefined && m.schema !== undefined && m.compat <= 2 && 1 <= m.schema)) {
+        if (Number.isInteger(m.compat) && m.compat > 2 && Number.isInteger(m.schema)) {
           throw new Error(
             `@restact/store-sql: the tables under prefix ${prefix} need schema ${m.compat} or newer ` +
-              "and this build is schema 1; upgrade @restact/store-sql",
+              "and this build is schema 2; upgrade @restact/store-sql",
           );
         }
         throw schemaError();
@@ -821,7 +823,7 @@ export function sqlStore(
   const alive = (t: string) =>
     `(${t}retain_until > ? AND (${t}state = 'done' OR ${t}lease_until > ?))`;
   const sizeOf = (r: LedgerReplay | undefined, headers: string | null) =>
-    r === undefined ? 0 : r.body.length + (headers === null ? 0 : headers.length);
+    r === undefined ? 0 : r.body.length + (headers === null ? 0 : enc.encode(headers).length);
   const ledger: RequestLedger = {
     durable: true,
     claim: (c, o) =>
@@ -909,13 +911,15 @@ export function sqlStore(
           },
         );
       }, o?.signal),
-    accept: (kind, scope, holder, retainUntil, result, o) =>
+    accept: (kind, scope, holder, now, retainUntil, result, o) =>
       ledgerReady(() => {
         const headers = result === undefined ? null : JSON.stringify(result.headers);
-        // No clock: the holder match is what keeps a lapsed holder from finishing a newer claim.
+        // Live only: a holder past its lease must not add an entry the caps no longer count.
+        const t = int(now, "now");
         return wrote(
           `UPDATE ${led} SET state = 'done', retain_until = ?, bytes = ?, status = ?, headers = ?, body = ? ` +
-            "WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed'",
+            "WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed' " +
+            "AND retain_until > ? AND lease_until > ?",
           [
             int(retainUntil, "retainUntil"),
             sizeOf(result, headers),
@@ -926,15 +930,18 @@ export function sqlStore(
             kind,
             scope,
             holder,
+            t,
+            t,
           ],
         );
       }, o?.signal),
-    release: (kind, scope, holder, o) =>
+    release: (kind, scope, holder, now, o) =>
       ledgerReady(
         () =>
           wrote(
-            `DELETE FROM ${led} WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed'`,
-            [ns, kind, scope, holder],
+            `DELETE FROM ${led} WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed' ` +
+              "AND retain_until > ? AND lease_until > ?",
+            [ns, kind, scope, holder, int(now, "now"), now],
           ),
         o?.signal,
       ),

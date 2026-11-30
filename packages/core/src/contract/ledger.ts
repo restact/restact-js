@@ -3,13 +3,11 @@ import type {
   LedgerAnswer,
   LedgerCaps,
   LedgerClaim,
-  LedgerKind,
   LedgerReplay,
   RequestLedger,
 } from "../types.ts";
 import type { TestApi } from "./index.ts";
 
-type Kind = LedgerKind;
 type Replay = LedgerReplay;
 type Caps = LedgerCaps;
 type Claim = LedgerClaim;

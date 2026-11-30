@@ -248,8 +248,9 @@ One table, `{prefix}ledger`, keyed by (`ns`, `kind`, `scope`), with `owner`, `ho
 `fingerprint`, `lease_until`, `retain_until`, `bytes`, `status`, `headers` (JSON text) and `body` (a blob
 column of its own, as ADR 0016's extension path requires for binary). An index on (`ns`, `owner`,
 `retain_until`) serves the owner caps. A second table, `{prefix}ledger_charge`, keyed by (`ns`, `owner`,
-`win`), holds the counts of `charge`. The column is `win` because `window` is reserved on Postgres. The schema number in `meta` steps from 1 to 2 (ADR 0016 section 5); both
-tables are created with `IF NOT EXISTS`, so the step is safe to run again.
+`win`), holds the counts of `charge`. The column is `win` because `window` is reserved on Postgres. The schema
+number in `meta` steps from 1 to 2 (ADR 0016 section 5); both tables are created with `IF NOT EXISTS`, so the step is
+safe to run again.
 
 `claim` is an insert-or-update conditioned on the existing row being expired or lapsed, with the cap checks as
 subqueries in the same statement, followed by a read of the row when nothing changed, which classifies the answer.

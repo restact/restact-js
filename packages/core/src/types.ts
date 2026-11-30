@@ -138,16 +138,24 @@ export interface RequestLedger {
   readonly durable: boolean;
   // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent.
   claim(c: LedgerClaim, opts?: CallOpts): MaybePromise<LedgerAnswer>;
-  // Act only on a claim held by `holder`, and answer false otherwise.
+  // Act only on a live claim held by `holder` (unexpired, lease at or after `now`), and answer false otherwise. A result
+  // larger than the claim's reserveBytes can take the owner and the total past their byte caps; the caller bounds it.
   accept(
     kind: LedgerKind,
     scope: string,
     holder: string,
+    now: number,
     retainUntil: number,
     result?: LedgerReplay,
     opts?: CallOpts,
   ): MaybePromise<boolean>;
-  release(kind: LedgerKind, scope: string, holder: string, opts?: CallOpts): MaybePromise<boolean>;
+  release(
+    kind: LedgerKind,
+    scope: string,
+    holder: string,
+    now: number,
+    opts?: CallOpts,
+  ): MaybePromise<boolean>;
   // Counts one against (owner, window) and answers true while the count is below `bound`; otherwise counts nothing.
   charge(owner: string, window: number, bound: number, opts?: CallOpts): MaybePromise<boolean>;
   // Deletes at most `limit` expired entries and older windows. Correctness never depends on it.

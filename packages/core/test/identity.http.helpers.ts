@@ -137,6 +137,7 @@ export function identitySuite(label: string, mount: Mount) {
       assert.ok(res.status >= 400);
       assert.ok(!text.includes(Buffer.from(KEY).toString("base64url")));
       assert.ok(!text.includes(expectedPairwise("alice", "bob-the-caller")));
+      assert.ok(!text.includes("bob-the-caller"), "the real subject");
     });
   });
 }

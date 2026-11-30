@@ -84,6 +84,18 @@ function parked() {
 }
 const PARK = verb("return compose('v', '')");
 
+// maxQueue 0 refuses every call on a cold pool (ADR 0023 section 8) and the refused call starts the load: retry,
+// at most 60 times 100 ms, until the modules are loaded and one call answers.
+async function warmUp(p: SigPool) {
+  for (let i = 0; i < 60; i++) {
+    const o = await p.invoke(verb("return 1"), bytes(""), { deadlineMs: D });
+    if (o.ok) return;
+    assert.equal(o.error.code, "unavailable");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.fail("the pool never warmed");
+}
+
 async function withPool(opts: Parameters<typeof makePool>[0], fn: (p: SigPool) => Promise<void>) {
   const p = await makePool(opts);
   try {
@@ -95,6 +107,7 @@ async function withPool(opts: Parameters<typeof makePool>[0], fn: (p: SigPool) =
 
 test("pool signal: an already-aborted signal is timeout, the verb never runs, even with a full queue", async () => {
   await withPool({ size: 1, maxWorkers: 1, maxQueue: 0 }, async (p) => {
+    await warmUp(p); // a cold pool would refuse the busy call below for capacity, whatever the abort does
     const ran = { n: 0 };
     const spy = {
       compose: {
@@ -243,8 +256,8 @@ test("pool signal: a queued compile and a queued validate leave the queue on abo
 });
 
 test("pool signal: an abort during the pool's cold load is timeout, and the pool answers the next call", async () => {
-  // A source that holds the js runner's modules until released: the call is in the load, with no queue slot and
-  // no worker, when the abort lands.
+  // A source that holds the js runner's modules until released: the call is in the load, holding a queue
+  // slot and no worker, when the abort lands.
   const gen = ensureGen();
   let open!: () => void;
   const gate = new Promise<void>((r) => (open = r));
@@ -252,7 +265,7 @@ test("pool signal: an abort during the pool's cold load is timeout, and the pool
   const p = (await makePool({
     size: 1,
     maxWorkers: 1,
-    maxQueue: 0,
+    maxQueue: 1, // the aborted call holds the one slot while it waits on the load
     wasm: {
       bytes: async (n: string) => {
         if (n.startsWith("js_runner")) {
@@ -275,7 +288,7 @@ test("pool signal: an abort during the pool's cold load is timeout, and the pool
       "the abort ends the call during the load",
     );
     open();
-    // maxQueue 0: had the aborted job taken a queue slot or a worker, this call would be refused or wait.
+    // maxQueue 1: had the aborted job kept its slot in the load, this call would be refused.
     assert.equal(
       text(ok(await answers(p.invoke(verb("return 'next'"), bytes(""), { deadlineMs: D })))),
       "next",

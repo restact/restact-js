@@ -34,7 +34,29 @@ export type SchedulerJob = {
   http?: boolean;
   heapBytes?: number; // already checked
   wasm?: WasmJob;
+  // What the job counts against maxQueuedBytes while it waits, when it holds no reservation yet.
+  bytes?: number;
+  // A reservation the caller took with reserve() before copying; submit takes it over.
+  reservation?: Reservation;
 };
+
+// Bytes (and, for a job that will wait, one place in maxQueue) taken before the job's data is copied.
+// release() is idempotent; enter() ends the transit between reserve and submit and leaves the bytes held.
+export type Reservation = { release(): void; enter(): void };
+
+export const MIN_QUEUED_BYTES = 16 * 1024 * 1024; // a 12 MiB input with a 2 MiB component fits an empty pool
+export const DEFAULT_QUEUED_BYTES = 256 * 1024 * 1024;
+
+// Read once at construction. Undefined takes the default.
+export function checkMaxQueuedBytes(v: unknown): number {
+  if (v === undefined) return DEFAULT_QUEUED_BYTES;
+  if (typeof v !== "number") throw new TypeError("maxQueuedBytes must be a number");
+  if (!Number.isInteger(v) || v < MIN_QUEUED_BYTES || v > Number.MAX_SAFE_INTEGER)
+    throw new RangeError(
+      "maxQueuedBytes must be an integer from 16,777,216 (16 MiB) to 9,007,199,254,740,991 (Number.MAX_SAFE_INTEGER)",
+    );
+  return v;
+}
 
 // What an executor is sent for one job.
 export type WorkerJob = {
@@ -76,6 +98,8 @@ export type SchedulerOptions = {
   size: number;
   maxWorkers: number;
   maxQueue?: number;
+  // Absent: no byte ceiling at the scheduler. createPool passes its checked value.
+  maxQueuedBytes?: number;
   onEvent?: (e: ExecutorEvent) => unknown;
   onLog?: (e: LogEntry) => void;
   now?: () => number;
@@ -84,6 +108,14 @@ export type SchedulerOptions = {
 };
 
 export type Scheduler = {
+  // Takes a job's bytes before the caller copies them. `waits`: the job will wait (on a cold load, or as a warm call
+  // that finds a queue or no executor), so it also takes a place in maxQueue. Undefined: over a ceiling, nothing was taken.
+  // The job is in transit until submit (or release) takes it over.
+  reserve(bytes: number, waits: boolean): Reservation | undefined;
+  // True when a job submitted now would wait: a queue exists, or no executor is free or startable once the calls in
+  // transit (reserved, not yet submitted) have each taken one. The pool takes a queue place for such a job before it
+  // copies anything.
+  wouldWait(): boolean;
   submit(job: SchedulerJob): Promise<Outcome<Uint8Array>>;
   readonly executors: ExecutorCounts;
   close(): Promise<void>;
@@ -102,6 +134,7 @@ type Job = SchedulerJob & {
   deadlineAt: number;
   done: boolean;
   logFailed: boolean; // onLog threw: nothing more reaches the embedder, the call ends host-error
+  reservation: Reservation;
   slot?: Slot;
   settle(o: Outcome<Uint8Array>): void;
 };
@@ -122,6 +155,10 @@ type Slot = {
 export function createScheduler(o: SchedulerOptions): Scheduler {
   const { factory, size, maxWorkers } = o;
   const maxQueue = o.maxQueue ?? 64;
+  const maxBytes = o.maxQueuedBytes ?? Number.POSITIVE_INFINITY;
+  let reservedBytes = 0; // jobs reserved and not handed over: in transit, waiting on a cold load, or queued
+  let waitPlaces = 0; // maxQueue places held by reservations that wait and have not reached submit
+  let transitRuns = 0; // reservations that do not wait and have not reached submit: each will take an executor
   const now = o.now ?? (() => performance.now());
   const setT = o.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
   const clearT =
@@ -324,6 +361,14 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       job.slot = undefined;
       job.settle(failed("host-error", "the request could not be sent to a worker"));
     }
+    handedOver(job);
+  };
+
+  // The job's own references to its data end here; the executor holds the copy it was sent.
+  const handedOver = (job: Job) => {
+    job.reservation.release();
+    job.input = undefined;
+    job.wasm = undefined;
   };
 
   const step = () => {
@@ -474,27 +519,79 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     reply(slot, m.id, r, m.iface, m.fn);
   };
 
+  const wouldWait = () => {
+    // Every slot lost needs the operator, not a queue place: the call must reach that refusal, not "at capacity".
+    if (lostCount() === maxWorkers) return false;
+    if (queue.length > 0) return true;
+    const lives = live();
+    // The same test step() applies, so the answer matches where the job would land: executors the size bound leaves,
+    // limited to the idle and the startable ones. A call in transit takes one of them before this call does.
+    const room = size - lives.filter((s) => s.job && !s.blocked).length;
+    const free = lives.filter((s) => !s.job).length + (maxWorkers - occupied().length);
+    return Math.min(room, free) <= transitRuns;
+  };
+
+  const reserve = (bytes: number, waits: boolean): Reservation | undefined => {
+    if (reservedBytes + bytes > maxBytes) return undefined;
+    if (waits && queue.length + waitPlaces >= maxQueue) return undefined;
+    reservedBytes += bytes;
+    let inTransit = true;
+    if (waits) waitPlaces++;
+    else transitRuns++;
+    let freed = false;
+    // Leaves transit exactly once, whether by hand-over to submit or by release.
+    const enter = () => {
+      if (!inTransit) return;
+      inTransit = false;
+      if (waits) waitPlaces--;
+      else transitRuns--;
+    };
+    return {
+      enter,
+      release() {
+        if (freed) return;
+        freed = true;
+        enter();
+        reservedBytes -= bytes;
+      },
+    };
+  };
+
   const submit = (spec: SchedulerJob): Promise<Outcome<Uint8Array>> => {
-    if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
+    // Nothing below may close over `spec`: its input and component would then live as long as the job's timers.
+    const { signal, deadlineMs: ms } = spec;
+    const held = spec.reservation;
+    const refuse = (outcome: Outcome<never>) => {
+      held?.release();
+      return Promise.resolve(outcome);
+    };
+    if (closed) return refuse(failed("unavailable", "the pool is closed"));
     // #240: an aborted request never takes a queue slot or an executor.
-    if (isAborted(spec.signal)) return Promise.resolve(aborted());
+    if (isAborted(signal)) return refuse(aborted());
     // With every slot lost no call can be served until the operator acts.
-    if (lostCount() === maxWorkers) return Promise.resolve(failed("unavailable", ALL_LOST_MESSAGE));
-    const ms = spec.deadlineMs;
+    if (lostCount() === maxWorkers) return refuse(failed("unavailable", ALL_LOST_MESSAGE));
+    // A job that took no reservation on the way in takes its bytes now, before it is queued.
+    const reservation = held ?? reserve(spec.bytes ?? 0, false);
+    if (!reservation) return Promise.resolve(failed("unavailable", "the pool is at capacity"));
+    reservation.enter();
+    // Built here, outside the promise's executor, so that the executor does not close over `spec`.
+    const job: Job = {
+      ...spec,
+      reservation,
+      deadlineAt: now() + ms,
+      done: false,
+      logFailed: false,
+      settle: () => {},
+    };
     const p = new Promise<Outcome<Uint8Array>>((resolve) => {
-      const job: Job = {
-        ...spec,
-        deadlineAt: now() + ms,
-        done: false,
-        logFailed: false,
-        settle: (out) => {
-          if (job.done) return;
-          job.done = true;
-          clearT(timer);
-          unlisten();
-          // A result handled after the deadline is a timeout, not a late success.
-          resolve(now() > job.deadlineAt ? failed("timeout", "deadline exceeded") : out);
-        },
+      job.settle = (out) => {
+        if (job.done) return;
+        job.done = true;
+        handedOver(job);
+        clearT(timer);
+        unlisten();
+        // A result handled after the deadline is a timeout, not a late success.
+        resolve(now() > job.deadlineAt ? failed("timeout", "deadline exceeded") : out);
       };
       // Wall-clock, on the host's main thread: preempts a loop and a hung import alike. The job's own timer and the
       // request's abort end it the same way.
@@ -511,13 +608,14 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         }
       };
       // The listener goes first and cannot throw, so no timer is armed before a step that can still fail (#240).
-      const unlisten = listenAbort(spec.signal, () => expire(aborted()));
+      const unlisten = listenAbort(signal, () => expire(aborted()));
       const timer = setT(() => expire(), Math.min(ms, MAX_TIMER_MS));
       queue.push(job);
       pump();
-      // Still waiting with the queue over its bound: refuse this one, whatever the executor count.
+      // Still waiting with the queue (and the reserved calls that will wait) over its bound: refuse this one, whatever
+      // the executor count.
       const i = queue.indexOf(job);
-      if (queue.length > maxQueue && i >= 0) {
+      if (queue.length + waitPlaces > maxQueue && i >= 0) {
         queue.splice(i, 1);
         job.settle(failed("unavailable", "the pool is at capacity"));
       }
@@ -530,6 +628,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
   let closing: Promise<void> | undefined;
   return {
     submit,
+    reserve,
+    wouldWait,
     get executors(): ExecutorCounts {
       const lives = live();
       return Object.freeze({

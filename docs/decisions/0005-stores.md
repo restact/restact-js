@@ -390,12 +390,12 @@ Revisit when:
   and the listing reads `children` as `shape` does.
 - #266 builds the composite store.
 
-## Amendment, 2026-11-30 (#162)
+## Amendment, 2026-11-29 (#162)
 
 The core refuses a key that no store can hold as text: one with U+0000 or a lone surrogate (`isWellFormed` false). One predicate in `path.ts` answers for every entry point, before any store call. A store keeps its own refusal as a second line.
 
 - Object path on the data plane and the MCP facet: `400` `invalid-input`.
-- `?verb=` and `calls` on `POST /v1/modules`, and a `PUT` of `:code`: `400` `invalid-input` naming the parameter, before the strict-binding anchor check.
+- `?verb=` and `calls` on `POST /v1/modules`, and a `PUT` of `:code`: `400` `invalid-input`. A `:code` refusal names no parameter. The refusal precedes every store call. Under strict binding, a bad `calls` edge can answer `409` (`object-binding`) first when the binding also fails.
 - A path a verb names through an object import: not client-addressable. Reads return none, writes are forbidden, and `shapeAt` is empty.
 - A compose target: `403` `not-declared`. A `core.invoke` route: `400` `invalid-input`.
 

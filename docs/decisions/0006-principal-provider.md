@@ -283,6 +283,6 @@ the rule applies to every `act`.
 - A custom provider must not derive `sub`, `roles`, `groups` or `scopes` from `act`. The core cannot see that, so
   it is the host's responsibility.
 
-## Amendment, 2026-11-30 (#162)
+## Amendment, 2026-11-29 (#162)
 
 `validPrincipal` refuses a `sub` that holds U+0000 or a lone surrogate, for every provider and for the principal passed to `core.invoke`. The answer is the one a malformed principal already gets: `500` `internal` over HTTP, and `{ ok: false, status: 500, code: "internal" }` from `core.invoke`. No stored owner can come from such a subject, and a UTF-8 encoding of a well-formed `sub` stays injective.

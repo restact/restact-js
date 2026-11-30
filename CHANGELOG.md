@@ -8,8 +8,6 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Added
 
-- `@restact/core` refuses U+0000 and ill-formed text in object paths, verb routes, compose targets and principal `sub` values before any store call (`400` `invalid-input` on the data plane and at deploy). See [ADR 0005](docs/decisions/0005-stores.md) and [ADR 0006](docs/decisions/0006-principal-provider.md) ([#162](https://github.com/stackumi/restact-js/issues/162)).
-
 - `@restact/runner` has an internal async run entry, `runOnAsync`, and `Call.dispatchAsync`, for an instance whose imports may suspend (ADR 0026, #314). The same mapping, wrapping and `minted` rules as the sync path, and it also re-checks the deadline and signal after an import settles; not exported from the package entries. It fails closed with `host-error` if its slot already has a call attached.
 - `@restact/runner` runs REST:ACT JavaScript and WebAssembly verbs through jco.
 - `@restact/runner` generates a second build of the pinned `js_runner.wasm` in `gen/js_runner_jspi/`, made with jco's JSPI async mode so the `rest-act:plugin` imports and the monotonic clock can be async. Its core modules and glue have their own entries in `gen/integrity.js` (`jspiRunner`, `jspiRunnerGlue`), and `scripts/ensure-gen.ts` rebuilds `gen/` when any of them is missing or changed.
@@ -49,5 +47,6 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Fixed
 
+- `@restact/core` refuses U+0000 and ill-formed text in object paths, verb routes, compose targets and principal `sub` values before any store call (`400` `invalid-input` on the data plane and at deploy). See [ADR 0005](docs/decisions/0005-stores.md) and [ADR 0006](docs/decisions/0006-principal-provider.md) ([#162](https://github.com/stackumi/restact-js/issues/162)).
 - `@restact/core` no longer exposes the `act` claim on a principal: a token with `act` authenticates as its subject, a `claims` mapping that reads `act` throws at construction, and `claim:act=<v>` in a policy is accepted and matches nobody ([#246](https://github.com/stackumi/restact-js/issues/246)).
 - `@restact/core` passes an HTTP verb's own answer through unchanged: when a verb record written straight to a store answers `application/problem+json` at a 3xx or 4xx status, the body is no longer parsed and given `restact_verb`, so a non-JSON body no longer throws, even after a 3xx has committed, and a JSON body keeps its bytes. The core's own problems still name the verb. See [ADR 0011](docs/decisions/0011-http-verbs.md) ([#189](https://github.com/stackumi/restact-js/issues/189)).

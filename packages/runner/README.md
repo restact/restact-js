@@ -377,11 +377,61 @@ Each result has a `status`:
 | `pass`           | The promise held.                                                                                                                                                        |
 | `fail`           | It did not. The line reads `FAIL <id>: promise <n> (<rule>): <title>; observed <JSON> after <ms> ms`.                                                                    |
 | `not-applicable` | The driver does not claim what the check needs: no `wasmVerbs`, `asyncImports` not `true`, `preempts` not `true`, or `concurrency` 1 for the check that needs two calls. |
-| `skipped`        | `slow: false` left the check out.                                                                                                                                        |
+| `skipped`        | `slow: false` left the check out, or `makeGated` is not given for a cold check.                                                                                          |
 
 `report.ok` is true when no check failed or was skipped and at least one passed. A driver whose `preempts` is not
 `true`, the in-process runner for one, gets every check `not-applicable` and `ok` false: nothing was shown, so it
 cannot claim the suite. A driver without `wasmVerbs` still passes with its four wasm checks `not-applicable`.
+
+### Signal checks
+
+An abort ends a call as a minted `timeout` within 1 s of the abort, wherever the call is. Fourteen checks, with ids
+`p1-signal-<call>-<stage>`, ask this of `invoke`, `validate`, `compile` and the wasm `invoke`:
+
+| Stage   | What the check does                                                                                                                           |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `entry` | Passes an already-aborted signal. The call ends within 1 s of the call, and for the two invoking calls no `compose` import is reached.        |
+| `queue` | Fills every executor with a busy loop, starts the call and aborts it 100 ms later.                                                            |
+| `cold`  | Starts the call on a driver whose loads are held shut (below) and aborts it 100 ms later. Afterwards the gate opens and one call must answer. |
+| `run`   | Parks the call in a `compose` import that never answers and aborts once the import is reached. `invoke` and the wasm `invoke` only.           |
+
+The subject's own deadline is 3 s, so a driver that ignores the abort ends the call after the 1 s window and fails. A
+fifteenth check, `p1-compile-never-rejects`, calls `wasmVerbs.compile` with no options and with a detached component;
+each must resolve `host-error` within 1 s and not reject.
+
+A cold load is one the suite cannot hold open on a driver it did not build, so the four `cold` checks need
+`makeGated`: a function that gets a `gate` promise and returns a driver whose every runner and build fetch awaits it.
+For `createPool`, that is a `wasm.bytes` that awaits the gate (the default loader needs no option, so the example gives
+one, reading the runner's modules from a directory of the host's choosing):
+
+```ts
+import { readFile } from "node:fs/promises";
+import { createPool } from "@restact/runner/node";
+import { runContract } from "@restact/runner/contract";
+
+const makeGated = (gate: Promise<void>) =>
+  createPool({
+    size: 2,
+    maxWorkers: 4,
+    wasm: {
+      bytes: async (name: string) => {
+        await gate; // every load of the runner waits here until the suite opens the gate
+        return new Uint8Array(await readFile(new URL(`./runner/${name}`, import.meta.url)));
+      },
+    },
+  });
+
+const report = await runContract(() => createPool({ size: 2, maxWorkers: 4 }), { makeGated });
+```
+
+The suite opens the gate when a cold check ends, passed or failed, and closes the gated driver. A `makeGated` that
+throws, rejects, returns something that is not a driver, or does not settle within 30 s fails the check. The wasm
+`invoke` cold check takes its artifact from the driver `make` returns, because a compile on the gated driver would wait
+on the gate. Without `makeGated` the four cold checks are `skipped`, and a skip is not ok: `report.ok` is false until
+the option is given. A check that is both `skipped` and `not-applicable` is reported `skipped`.
+
+Two cases have no black-box check. Promise 5 shows only in an executor's own accounting, and an abort during the run of
+`validate` or `compile` cannot be placed from outside, since neither takes an import to park in.
 
 The suite is part of the public driver interface. A new check or a changed pass condition is a minor change named in
 the changelog, because it can fail a custom driver that passed before. The core cannot check a custom driver's claim

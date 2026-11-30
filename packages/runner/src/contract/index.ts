@@ -75,6 +75,11 @@ export type ContractOptions = {
   concurrency?: number;
   /** Run the two checks that wait out the driver's 10 s validate limit. Default true. */
   slow?: boolean;
+  /**
+   * Builds a driver whose every runner and build fetch awaits gate, so a call can be aborted on a cold load. The four
+   * cold signal checks need it and are skipped without it. The suite opens the gate when the check ends.
+   */
+  makeGated?: (gate: Promise<void>) => ContractDriver | Promise<ContractDriver>;
 };
 export type ContractCheck = {
   readonly id: string;

@@ -362,7 +362,8 @@ class Call {
   }
 }
 
-type Slot = { call?: Call };
+// The slot a call is attached to; the Dynamic Workers child wires its own imports through it.
+export type Slot = { call?: Call };
 export type Spare = { inst: Awaited<ReturnType<RunnerComponent["instantiate"]>>; slot: Slot };
 
 export const failed = (code: string, message: string): { ok: false; error: RunnerError } => ({

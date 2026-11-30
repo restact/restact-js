@@ -276,8 +276,7 @@ enables it (section 1). Deno and Bun run it where a durable store-sql driver run
 ## Open questions
 
 Plan section 6 lists no spec question for #76; ADR 0011's Q1 to Q3 were answered by stackumi/restact#135. SQ4 and SQ5
-bear on the mount this record reads and belong to ADR 0030. One more, awaiting maintainer approval before anything is
-filed in stackumi/restact:
+bear on the mount this record reads and belong to ADR 0030. One more, filed as stackumi/restact#236:
 
 - H l.903-905 orders steps 1 to 9 "for a request to a verify-gated verb" and does not place the method check. This
   record checks the method first (section 5), since a request with another method is not an invocation. Proposed

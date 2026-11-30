@@ -340,10 +340,9 @@ No attacker gains more than the caller's own authority. The identity view grants
 
 ## Open questions
 
-Spec questions bearing on this record (plan section 6). Each awaits a maintainer's approval before anything is filed in
-stackumi/restact; none is worked around here:
+Spec questions bearing on this record (plan section 6). Each is filed in stackumi/restact; none is worked around here:
 
-- SQ1 (#162): l.1481-1534 does not say that a subject holds no U+0000 and is well-formed Unicode text. The pairwise
+- SQ1 (#162, filed as stackumi/restact#228): l.1481-1534 does not say that a subject holds no U+0000 and is well-formed Unicode text. The pairwise
   derivation depends on it (section 3). Proposed text for §authentication: "A subject holds no U+0000 and is
   well-formed Unicode text."
 

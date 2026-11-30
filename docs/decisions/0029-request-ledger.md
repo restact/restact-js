@@ -328,10 +328,10 @@ worker. A Durable Object ledger is a host's own implementation of the seam and i
 
 ## Open questions
 
-- SQ6 (plan section 6, optional), awaiting maintainer approval before anything is filed in stackumi/restact: no
+- SQ6 (plan section 6, optional), filed as stackumi/restact#235: no
   feature token tells a client that a server honors `Idempotency-Key`. Proposed: register `idempotency-key`
   (provisional) for "the server honors Idempotency-Key as the taxonomy section requires". restact-js does not wait for
-  it.
+  it, and advertises `idempotency-key` once the token is registered.
 - For the maintainer, no spec change: the defaults of section 5 (`maxResultBytes` 1 MiB with eviction above it, and
   the caps) and the `400` for a malformed key (section 2).
 

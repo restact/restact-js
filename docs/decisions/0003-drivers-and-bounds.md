@@ -291,23 +291,22 @@ Threat model, added:
 A store is host code. One that hangs costs each call its deadline and frees its place, and its error text still never
 reaches the verb (ADR 0013).
 
-Open question Q15-1, to be ruled before PR-11 starts: wasm verbs. The core's grants are one per host and read
+Q15-1, ruled option (a) by Nathan on 2026-11-29: wasm verbs. The core's grants are one per host and read
 `runner.asyncImports`, but `createWasmVerbs` runs a component through the synchronous `runOn`. In JSPI mode a
 component bound to an async store would get the object tier and then fail `host-error` (`500`) at its first read.
 
 - (a) A JSPI build of the wasm runner, so a component's imports suspend through the same `runOnAsync` path.
-  Recommended: it keeps ADR 0025's one host tier and keeps discovery faithful. Cost: one more transpile in `gen/` with
+  Decided: it keeps ADR 0025's one host tier and keeps discovery faithful. Cost: one more transpile in `gen/` with
   its integrity entry (ADR 0002), package growth by that build's core modules (the pull request measures and states
-  it), and PR-11 grows from M to L.
+  it), and PR-11 grows from M to L. #15 is size L.
 - (b) A tier per verb kind, so a component in process sees the synchronous rows. Discovery's object tokens are
   server-wide, so a token would be listed that a component cannot use. It needs an ADR 0025 amendment and a
   maintainer's ruling on §discovery's faithfulness, and lost for that reason.
 - (c) No wasm verbs in JSPI mode unless the host forces the synchronous build. It takes in-process components away on
   Node 24, Deno and workerd, and lost for that reason.
 
-What #15 waits for: ADR 0023 PR B and #314 W3 (stackumi/restact-js#343) to merge; agreement with the #314 session on
-any change to `Call`, `runOnAsync` or the import adapter, since its later slices build on them; and a ruling on
-Q15-1.
+What #15 waits for: ADR 0023 PR B and #314 W3 (stackumi/restact-js#343) to merge, and agreement with the #314 session on
+any change to `Call`, `runOnAsync` or the import adapter, since its later slices build on them.
 
 Consequences: the revisit "the runner supports JSPI" is met for the in-process driver. The revisit on in-process
 composition stands with ADR 0023's Runtimes table (ADR 0010, amendment of 2026-11-29).

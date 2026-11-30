@@ -151,8 +151,8 @@ Every creating write at a mount path is born with an explicit owner-only policy 
 
 - A creating write that carries no `$policy` gets `{ "read": ["owner"], "write": ["owner"], "delete": ["owner"] }`
   written with it.
-- A creating write whose `$policy` lets any matcher other than `owner` read, write or delete is refused with `422`
-  `invalid-input`, pending question 2. A narrower one (an empty list) stands.
+- A creating write whose `$policy` lets any matcher other than `owner` read, write or delete is refused with `400`
+  `invalid-input` (SQ5), on every create at a mount path. restactd answers `400` for `$`-members alongside `value`. A narrower one (an empty list) stands.
 - The rule covers a creating write with or without `value`, and a create by a verb's `set-at` or `set-at-if` at a
   mount path (section 7). The draft binds a reference "created this way"; covering every create leaves no object at a
   mount path that was ever more widely readable, whichever write made it.
@@ -283,19 +283,21 @@ under `trustedVerbs` (ADR 0019). No dependency is added.
 
 ## Open questions
 
-These are spec questions of the gap plan (section 6) and one new one. Each awaits a maintainer's approval before it is
-filed in stackumi/restact; none is worked around here, and each recommendation can change with the answer.
+These are spec questions of the gap plan (section 6) and one new one. Each is filed in stackumi/restact (SQ4 as #232, SQ5 as #233, the `value` type as #234); none is worked around here,
+and each recommendation can change with the answer. restactd aligns in stackumi/restactd#1850.
 
 1. SQ4. C l.149 and l.161 refuse a client `version` write but give no status or code. Proposed: `400`
    `invalid-input`, the code of the neighbouring `null`-member rule. restactd ADR-0087 R1 refuses it without naming a
-   status in the record; its code should be checked before filing.
+   status in the record; Filed as stackumi/restact#232.
 2. SQ5. C l.154, "born with an explicit owner-only `$policy` established in its creating write", does not say whether
    the server imposes the policy or refuses a creating write without it, nor whether it binds a create without
    `value` or a verb's create. Proposed: the server imposes it when the write carries none, refuses a broader one
-   with `422` `invalid-input`, and applies the rule to every create at a mount path.
+   with `400` `invalid-input`, and applies the rule to every create at a mount path. Filed as stackumi/restact#233.
 3. New. C l.149 does not say which JSON types `value` may hold, while `secret-not-utf8` (C l.286) implies a stored
-   value can be other than text. Proposed: `value` is a JSON string, and a mount refuses any other type with `400`
-   `invalid-input`. Until answered the core forwards any JSON value (section 2).
+   value can be other than text. Proposed: `value` is a JSON string only, and a mount refuses any other type with `400`
+   `invalid-input`, as restactd does. Filed as stackumi/restact#234. Until answered the core forwards any JSON value (section 2).
+4. Version identifiers. restactd writes `version` as a decimal counter from "1"; this record mints random identifiers
+   (section 3). Raised in stackumi/restact#232.
 
 ## Slices
 
@@ -308,7 +310,7 @@ Each slice starts with test-engineer writing failing tests, then ts-engineer, th
    ancestor and a descendant are ordinary); `secrets-management` present with the option and absent without it.
    ts-engineer: `core.ts` and the matcher.
 3. Data plane. test-engineer, over HTTP through Hono and Express and through MCP: each refusal of section 4 step 1
-   with no store call; the birth policy (imposed, owner-only accepted, broader refused `422`, value-less create
+   with no store call; the birth policy (imposed, owner-only accepted, broader refused `400`, value-less create
    stamped, value write onto an unprotected object by its owner stamped and by another refused); a backend that
    throws gives `503` with the object store unchanged; a backend that hangs past the deadline gives `504`; a store
    wrapper that fails the compare-and-set once shows a fresh version and the loser's ref deleted; rotation deletes

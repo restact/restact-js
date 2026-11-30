@@ -66,8 +66,8 @@ What main does:
 The rulings (Nathan, 2026-11-29, #132):
 
 - D5: `getBytes` and `getBytesAt` return none, and `object-binary` is not advertised. `binary-values` is #344.
-- D6: `query` is ordered in the core over a scan, with a limit on objects examined per call (about 10,000) and a fixed
-  refusal past it. A store-side ordered query is #345.
+- D6: `query` is ordered in the core over a scan, with a limit on objects examined per call (the host option `queryExaminedLimit`, default and minimum 10,000) and a
+  fixed refusal past it. A store-side ordered query is #345.
 
 A verb, an object value and a request are untrusted. Host code, the stores among it, is trusted.
 
@@ -182,7 +182,8 @@ store and records nothing. This waits on spec question SQ3; if SQ3 is ruled anot
 ### 6. The examined bound and the refusal
 
 - One call examines at most 10,000 records: every candidate the scan returns, the reserved keys among them, and every
-  ancestor record read for inheritance. The bound is a constant, the same on every host, documented in the core README.
+  ancestor record read for inheritance. The bound is the host option `queryExaminedLimit`, default and minimum 10,000, validated at `createCore`: a
+  value below the minimum, or one that is not a positive integer, is a `TypeError`. It is documented in the core README.
 - The core reads the scan in pages of up to 256 records and keeps no more than one page plus the rows of the answer in
   memory.
 - Path order with no `order-by`: the call reads in key order from the cursor and stops at the effective limit, the
@@ -270,8 +271,6 @@ dependency is added.
   unreadable objects.
 - Unbounded examination in path order: one call could scan a whole prefix on the main thread, and in process nothing
   preempts it.
-- A configurable examined bound: hosts would answer the same query differently; a constant keeps the refusal fixed.
-  An option can come with #345.
 - Other refusal answers: `429` `cpu-budget` invites a retry that cannot succeed; `507` `memory-limit` names a limit
   the bounded selection does not reach. SQ7 asks the draft.
 - A malformed prefix failing the invocation: `query` has no error channel, and a trap is harsher than SQ3 proposes.
@@ -300,20 +299,20 @@ dependency is added.
 
 ## Open questions
 
-Each awaits a maintainer's approval before it is filed in stackumi/restact; none is worked around here.
+Each is filed in stackumi/restact; none is worked around here.
 
-- SQ2. O l.659-675 applies the predicate to readable values but does not say how a row is ordered when the caller may
+- SQ2 (stackumi/restact#229). O l.659-675 applies the predicate to readable values but does not say how a row is ordered when the caller may
   not read its `order-by` property; only sealed values get a rule (O l.920-925). Proposed text: "A row whose
   order-by property the caller may not read is ordered as a row where it is absent, with an order-value of
   text("")." Section 5 implements the proposal. restactd's `query` is to be checked first.
-- SQ3. The `query` prefix has no grammar and `query` has no error return. Proposed text: "prefix is empty or ends in
+- SQ3 (stackumi/restact#230). The `query` prefix has no grammar and `query` has no error return. Proposed text: "prefix is empty or ends in
   /, as the object-listing prefix; any other prefix returns a query-page with no rows and no cursor." Section 3
   implements the proposal.
 - SQ1 (from #162). The draft says nothing about U+0000 or ill-formed text in a path a verb names. Section 3 refuses
   both in a prefix through the SQ3 answer, whatever SQ1 settles.
-- SQ7 (new). The draft lets a server bound the children one `shape` call examines (O l.625-631) but names no bound
+- SQ7 (stackumi/restact#231). The draft lets a server bound the children one `shape` call examines (O l.625-631) but names no bound
   and no answer for the objects one `query` call examines, and `query` has no error return. Proposed text: "A server
-  MAY bound the objects one query call examines, at a limit not less than 10,000, counting objects the caller may not
+  MAY bound the objects one query call examines, at a limit not less than 10,000 (a host option, `queryExaminedLimit`), counting objects the caller may not
   read; a call that cannot produce its page within the bound fails the invocation with 501 (unsupported-feature)."
   Section 6 implements the proposal.
 - Whether `descending` reverses the path tie-break too. Section 5 reverses the whole order; the draft does not say. It

@@ -275,6 +275,7 @@ export async function makeSched(o: MakeOpts) {
         n,
         waits,
       ),
+    wouldWait: () => (s as unknown as { wouldWait(): boolean }).wouldWait(),
     events,
     counts: () => ({ ...s.executors }) as Counts,
     close: () => s.close(),

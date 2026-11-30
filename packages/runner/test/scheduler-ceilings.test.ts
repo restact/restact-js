@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { code, FakeClock, fakeFactory, finish, flush, makeSched } from "./scheduler-helpers.ts";
 
+const ALL_LOST_MESSAGE = "operator: every executor slot is lost; restart the host process";
+
 const CAPACITY = "the pool is at capacity";
 const refusal = (w: { done: boolean; value?: unknown }) => {
   assert.equal(w.done, true, "the call was not answered at once");
@@ -194,4 +196,59 @@ test("scheduler ceilings: close() refuses a queued job and releases its bytes", 
   await finish(t, clock);
   assert.equal(refusal(q).message, "the pool is closed");
   assert.ok(t.reserve(1000), "a closed scheduler kept the queued job's bytes");
+});
+
+// The pool reserves with wouldWait() and then reserve(); with every slot lost the answer must be the operator's, which
+// carries no Retry-After, not the retryable capacity refusal.
+test("scheduler ceilings: with every slot lost and maxQueue 0, a call that reserves as the pool does gets the operator refusal", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ endMode: "manual" }); // the killed executor's end never comes: the slot is lost
+  const t = await makeSched({ size: 1, maxWorkers: 1, maxQueue: 0, factory: f, clock });
+  const a = t.submit({ deadlineMs: 1000 });
+  await flush();
+  assert.equal(f.execs.length, 1, "no executor started: the test proved nothing");
+  await clock.advance(2000);
+  assert.equal(code(a.value), "timeout");
+  assert.equal(t.counts().lost, 1, "the slot was not lost: the test proved nothing");
+  const reservation = t.reserve(10, t.wouldWait());
+  const o = reservation ? t.submit({ bytes: 10, reservation }) : undefined;
+  if (!o)
+    assert.fail(
+      "reserve refused a call on a pool whose every slot is lost: it reports capacity, not the operator",
+    );
+  await flush();
+  const e = refusal(o);
+  assert.equal(e.message, ALL_LOST_MESSAGE);
+  assert.equal("retryAfterMs" in e, false, "the operator refusal carries no retryAfterMs");
+  await finish(t, clock);
+});
+
+// A parent blocked in an import frees its place in size: a child is admitted, not queued, so maxQueue 0 does not refuse it.
+test("scheduler ceilings: a child admitted beside a parent blocked in an import is not a waiter under maxQueue 0", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 1, maxWorkers: 2, maxQueue: 0, factory: f, clock });
+  let release!: () => void;
+  const gate = new Promise<Uint8Array>((r) => {
+    release = () => r(new Uint8Array(1));
+  });
+  t.submit({ imports: { compose: { invoke: () => gate } } as never });
+  await flush();
+  f.execs[0]?.bridge(1);
+  await flush();
+  assert.equal(t.counts().live, 1, "the parent is not live: the test proved nothing");
+  assert.equal(
+    t.wouldWait(),
+    false,
+    "a call that a blocked parent leaves room for was counted as a waiter",
+  );
+  const reservation = t.reserve(10, t.wouldWait());
+  assert.ok(reservation, "maxQueue 0 refused a child that needs no queue place");
+  const child = t.submit({ bytes: 10, reservation });
+  await flush();
+  assert.equal(f.execs.length, 2, "the child was not started beside the blocked parent");
+  assert.equal(child.done, false);
+  release();
+  await flush();
+  await finish(t, clock);
 });

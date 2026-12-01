@@ -272,7 +272,7 @@ export const hashOf = (n: number) => n.toString(16).padStart(2, "0").repeat(32);
 export const settle = (ms = 30) => new Promise<void>((f) => setTimeout(f, ms));
 
 // Resolves once `cond` holds, so a test waits on an observable state instead of a fixed delay.
-export async function until(cond: () => boolean, what: string, ms = 2000) {
+export async function until(cond: () => boolean, what: string, ms = 30_000) {
   const t = performance.now();
   while (!cond()) {
     if (performance.now() - t > ms) throw new Error(`timed out waiting for ${what}`);

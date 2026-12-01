@@ -8,7 +8,9 @@ import {
 import { memoryStore, type ObjectStore, type VerbStore } from "../src/index.ts";
 import { syncVerbs } from "./candidates.helpers.ts";
 
-objectStoreContract({ describe, it }, "memoryStore().objects", () => memoryStore().objects);
+objectStoreContract({ describe, it }, "memoryStore().objects", () => memoryStore().objects, {
+  scan: true,
+});
 objectStoreContract({ describe, it }, "memoryStore().objects, guard", () => memoryStore().objects, {
   guard: true,
 });
@@ -69,6 +71,10 @@ describe("memoryStore()", () => {
     assert.equal(artifacts.sync, true);
     const r = objects.putObject?.("/a", { owner: "a", members: {} }, null);
     assert.equal(r instanceof Promise, false);
+  });
+
+  it("defines scan, so the core can serve verb-object-query on it (ADR 0031)", () => {
+    assert.equal(typeof (memoryStore().objects as { scan?: unknown }).scan, "function");
   });
 
   it("implements getAccess so a non-reader's refusal does not scale with object size", () => {

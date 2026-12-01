@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { before, describe, test } from "node:test";
 import { createRunner } from "../src/index.ts";
-import { ensureGen } from "./helpers.ts";
+import { deadlineFor, ensureGen } from "./helpers.ts";
 import { bytes, fail, verb } from "./invoke-helpers.ts";
 
 const source = () => {
@@ -54,14 +54,26 @@ const deadlineOnly: [string, string][] = [
   ],
 ];
 
-for (const [name, body] of [...tickBounded, ...singleCall]) {
-  test(`in process, ${name} is ended by the tick cap: cpu-budget, minted`, async () => {
-    const r = createRunner({ wasm: source(), maxTicks: LOW });
-    await r.invoke(verb("return ''"), bytes(""), { deadlineMs: 30_000 }); // warm
-    const e = fail(await r.invoke(verb(body), bytes(""), { deadlineMs: 60_000 }));
-    assert.deepEqual([e.code, e.minted], ["cpu-budget", true]);
+// The cap's wall time follows the CPU share, so each deadline is scaled to it and only the cap can end the call. A call
+// blocks the event loop, so a cap that never fires is found by the probe in one deadline, not ten.
+describe("the tick cap", () => {
+  before(async () => {
+    const r = createRunner({ wasm: source(), maxTicks: 1 });
+    await r.invoke(verb("return ''"), bytes(""), { deadlineMs: deadlineFor(30_000) }); // warm
+    const e = fail(
+      await r.invoke(verb("while (true) {}"), bytes(""), { deadlineMs: deadlineFor(30_000) }),
+    );
+    assert.equal(e.code, "cpu-budget", "maxTicks reaches the guest");
   });
-}
+  for (const [name, body] of [...tickBounded, ...singleCall]) {
+    test(`in process, ${name} is ended by the tick cap: cpu-budget, minted`, async () => {
+      const r = createRunner({ wasm: source(), maxTicks: LOW });
+      await r.invoke(verb("return ''"), bytes(""), { deadlineMs: deadlineFor(30_000) }); // warm
+      const e = fail(await r.invoke(verb(body), bytes(""), { deadlineMs: deadlineFor(60_000) }));
+      assert.deepEqual([e.code, e.minted], ["cpu-budget", true]);
+    });
+  }
+});
 
 for (const [name, body] of [...tickBounded, ...singleCall, ...deadlineOnly]) {
   test(`in process, ${name} is ended by the deadline: timeout near it`, async () => {

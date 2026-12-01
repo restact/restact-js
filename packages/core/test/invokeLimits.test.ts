@@ -5,6 +5,7 @@ import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../../runner/src/frame.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { deploy, discovery, entryFor, member, rig, stored } from "./deploy.helpers.ts";
 import { assertProblem, stubRunner } from "./helpers.ts";
+import { httpRig } from "./http.helpers.ts";
 import { HEAP, MAX_INPUT, MAX_SOURCE, put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
 
 const MiB = 1024 * 1024;
@@ -143,6 +144,78 @@ describe("memory (l.1158, N1)", () => {
     });
     await verbProblem(await r.call("POST", "/a:v", { as: "bob", body: "x" }), 403, "forbidden");
     assert.equal(r.stub.calls.length, 0);
+  });
+
+  // The memory refusal is the last of the holds: a record that is also held for its HTTP token, its webhook verification
+  // or an unadvertised feature answers for that, naming it, and never for the memory limit.
+  const held: [string, Record<string, unknown>, RegExp, boolean][] = [
+    [
+      "an HTTP verb on a host without httpVerbs",
+      { httpVerb: { requestHeaders: [], produces: [], redirects: "none" } },
+      /verb-http-handler/,
+      false,
+    ],
+    [
+      "a verify-gated HTTP verb",
+      {
+        httpVerb: {
+          requestHeaders: [],
+          produces: [],
+          redirects: "none",
+          verify: { scheme: "standard-webhooks" },
+        },
+      },
+      /webhook-verification/,
+      true,
+    ],
+  ];
+  for (const [what, extra, token, http] of held) {
+    it(`${what} with a memory limit below the heap is 501 naming its own hold, not the memory limit`, async () => {
+      // The verify hold sits after the HTTP one, so it needs a host that does run HTTP verbs.
+      const r = http ? httpRig() : rig();
+      await putRaw(r, "a:v", {
+        declarations: { kind: "action", capabilities: { maxMemoryBytes: 512 * 1024 }, ...extra },
+      });
+      const body = await verbProblem(
+        await r.call("POST", "/a:v", { as: "alice", body: "x" }),
+        501,
+        "unsupported-feature",
+      );
+      assert.match(String(body.detail), token);
+      assert.doesNotMatch(String(body.detail), /memory limit/);
+      assert.equal(r.stub.calls.length, 0);
+    });
+  }
+
+  it("an unadvertised required feature with a memory limit below the heap is 501 without the memory detail", async () => {
+    const r = rig();
+    await putRaw(r, "a:v", {
+      declarations: {
+        kind: "action",
+        requiresFeatures: ["verb-schemas"],
+        capabilities: { maxMemoryBytes: 512 * 1024 },
+      },
+    });
+    const body = await verbProblem(
+      await r.call("POST", "/a:v", { as: "alice", body: "x" }),
+      501,
+      "unsupported-feature",
+    );
+    assert.doesNotMatch(String(body.detail ?? ""), /memory limit/);
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  it("the memory refusal itself names the limit (control for the cases above)", async () => {
+    const r = rig();
+    await putRaw(r, "a:v", {
+      declarations: { kind: "action", capabilities: { maxMemoryBytes: 512 * 1024 } },
+    });
+    const body = await verbProblem(
+      await r.call("POST", "/a:v", { as: "alice", body: "x" }),
+      501,
+      "unsupported-feature",
+    );
+    assert.match(String(body.detail), /memory limit/);
   });
 
   it("without heapCap, a stored 24 MiB limit still runs", async () => {

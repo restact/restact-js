@@ -7,7 +7,6 @@ import { after, before, describe, it } from "node:test";
 import { makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore, Stored } from "../src/index.ts";
-import { rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
@@ -20,6 +19,7 @@ import {
   type Obj,
   objectRig,
   refusal,
+  implicitRig as rig,
   run,
   seed,
   text,
@@ -481,7 +481,8 @@ describe("a frame that may not write, and the order of steps 1 to 5 (section 6)"
     assert.deepEqual(await members(r, "/a/b"), {});
   });
 
-  it("a store that is not writable answers every removal unsupported-feature, with no write", async () => {
+  // ADR 0025: a read-only store gets the read tier, whose writes are `forbidden`.
+  it("a store that is not writable answers every removal forbidden, with no write", async () => {
     const r = objectRig({ objects: readOnly });
     await seed(r.inner, "/a/b", { members: { n: 1 } });
     r.use(async (o) => [
@@ -493,7 +494,7 @@ describe("a frame that may not write, and the order of steps 1 to 5 (section 6)"
     const out = (await run(r, "a/b:v")).out as { code: string }[];
     assert.deepEqual(
       out.map((x) => x.code),
-      Array(3).fill("unsupported-feature"),
+      Array(3).fill("forbidden"),
     );
     assert.deepEqual(await members(r, "/a/b"), { n: 1 });
   });
@@ -553,15 +554,15 @@ describe("a frame that may not write, and the order of steps 1 to 5 (section 6)"
       at: ["a/b", "n"],
     },
     {
-      name: "2 over 3: a function on a read-only store",
-      want: "forbidden-side-effect",
+      name: "the read tier over forbidden-side-effect: a function on a read-only store",
+      want: "forbidden",
       fn: true,
       store: readOnly,
       at: ["a/b", "n"],
     },
     {
-      name: "3 over 4: a read-only store, anonymous",
-      want: "unsupported-feature",
+      name: "the read tier over unauthorized: a read-only store, anonymous",
+      want: "forbidden",
       store: readOnly,
       anon: true,
       at: ["a/b", "n"],
@@ -820,7 +821,7 @@ describe("each code of section 9 answers its status when the verb lets it out", 
         as: "bob",
       },
       { f, code: "forbidden-side-effect", status: 403, fn: true },
-      { f, code: "unsupported-feature", status: 501, opts: { objects: readOnly }, seeded: stored },
+      { f, code: "forbidden", status: 403, opts: { objects: readOnly }, seeded: stored },
       { f, code: "unauthorized", status: 401, as: null, seeded: stored },
       { f, code: "not-found", status: 404 },
       {

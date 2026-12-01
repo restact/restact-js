@@ -4,6 +4,13 @@ Status: Accepted, 2026-11-19, for #131. Implemented in P1 to P5, 2026-11-20.
 Rulings on Q1 to Q9 under "Rulings" (Nathan, 2026-11-19). It amends ADR 0005 (`PUT` semantics, core-owned store
 keys), ADR 0013 (the order of checks for an object write) and ADR 0014 (`properties`).
 
+Amended by ADR 0025 (2026-11-25): section 7 step 3 changes as ADR 0013 section 6 does.
+
+Amended 2026-11-29 by [ADR 0027](0027-object-binding.md): that record settles #185 (object-binding modes and the
+root-scope gate) before the release. Where this record places #185 after the release (the follow-up line under
+"Consequences" and ruling Q1), read it as settled by ADR 0027. #186 (multi-tenant verb authors and `props`) stays after
+the release. The rulings below stand as recorded.
+
 ## Context
 
 The Objects draft's `data-properties` feature lets an object declare named properties with a scope, a write-once

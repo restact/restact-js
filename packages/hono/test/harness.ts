@@ -8,6 +8,7 @@ import type { Core, Principal, PrincipalProvider } from "@restact/core";
 import { Hono } from "hono";
 // Source, not the package: the core is unbuilt when tests run, and the adapter itself imports only its types.
 import { createCore, memoryStore } from "../../core/src/index.ts";
+import { ensureAnchor } from "../../core/test/helpers.ts";
 import { restact } from "../src/index.ts";
 
 export const BASE = "/restact";
@@ -109,8 +110,13 @@ export function raw(
 export const problemCode = (body: string) =>
   (JSON.parse(body) as { restact_code?: string }).restact_code;
 
+// Creates the anchor object a deploy of `route` needs under strict binding (ADR 0027), as alice.
+export const anchored = (origin: string, route: string) =>
+  ensureAnchor((path, init) => fetch(`${origin}${BASE}${path}`, init), route);
+
 // Deploys a verb as alice over the Hono app, insisting on 201.
 export async function deploy(origin: string, route: string, produces = "application/octet-stream") {
+  await anchored(origin, route);
   const res = await fetch(
     `${origin}${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=action&produces=${encodeURIComponent(produces)}`,
     {

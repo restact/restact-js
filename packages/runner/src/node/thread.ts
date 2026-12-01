@@ -1,0 +1,156 @@
+// The thread executor (ADR 0023 section 10): one worker thread, a message channel for bridge replies and a shared flag
+// the worker blocks on. The scheduler sees the Executor seam only. A worker is given no ambient authority here.
+import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
+import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
+
+const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js"; // src/ under type stripping, dist/ when built
+const workerUrl = new URL(`./worker${ext}`, import.meta.url);
+
+// Internal test seams, owned by the pool (see __crashFirstWorker, __lateNotify, __extraReply there).
+export type ThreadSeams = { crashNext: boolean; lateNext: boolean; extraNext: boolean };
+export type ThreadConfig = {
+  modules(): Record<string, WebAssembly.Module>; // the compiled runner, posted to each worker
+  memoryCeiling: number;
+  maxTicks: number | undefined;
+  seams: ThreadSeams;
+};
+
+export function createThreadFactory(cfg: ThreadConfig): ExecutorFactory {
+  return {
+    start(): Executor {
+      const ch = new MessageChannel();
+      const sab = new SharedArrayBuffer(4);
+      const seams = cfg.seams;
+      let w: Worker;
+      try {
+        w = new Worker(workerUrl, {
+          workerData: {
+            modules: cfg.modules(),
+            memoryCeiling: cfg.memoryCeiling,
+            sab,
+            port: ch.port2,
+            crash: seams.crashNext,
+            late: seams.lateNext,
+            maxTicks: cfg.maxTicks,
+          },
+          transferList: [ch.port2],
+        });
+      } catch (e) {
+        ch.port1.close();
+        ch.port2.close();
+        throw e;
+      }
+      seams.crashNext = false;
+      let late = seams.lateNext;
+      seams.lateNext = false;
+      return thread(
+        w,
+        ch.port1,
+        new Int32Array(sab),
+        () => late,
+        () => (late = false),
+        seams,
+      );
+    },
+  };
+}
+
+function thread(
+  w: Worker,
+  port: NodePort,
+  flag: Int32Array,
+  isLate: () => boolean,
+  clearLate: () => void,
+  seams: ThreadSeams,
+): Executor {
+  let onMsg: ((m: unknown) => void) | undefined;
+  let onExit: ((e: ExecutorExit) => void) | undefined;
+  let up!: () => void;
+  let gone!: () => void;
+  const ready = new Promise<void>((r) => {
+    up = r;
+  });
+  const ended = new Promise<void>((r) => {
+    gone = r;
+  });
+  let ending = false; // the scheduler asked for the end: the exit that follows is not a loss
+  let reported = false;
+  const report = (e: ExecutorExit) => {
+    if (ending || reported) return;
+    reported = true;
+    onExit?.(e);
+  };
+
+  w.on("message", (m: unknown) => {
+    if (ending) return;
+    up(); // whatever it says first counts as started
+    // A reply nobody read (the flag still set) means the worker's bridge is out of step with ours.
+    if (
+      typeof m === "object" &&
+      m !== null &&
+      (m as { t?: unknown }).t === "done" &&
+      Atomics.load(flag, 0) !== 0
+    ) {
+      onMsg?.({ ...m, stray: true });
+      return;
+    }
+    onMsg?.(m);
+  });
+  w.on("error", (e: unknown) =>
+    report({ cause: "error", message: e instanceof Error ? e.message : undefined }),
+  );
+  // An unreadable message: the call cannot finish, so the worker is replaced.
+  w.on("messageerror", () => {
+    up(); // a message arrived, so the worker is up
+    report({ cause: "messageerror" });
+  });
+  // The instant terminate()'s promise fulfils: the end is observed.
+  w.on("exit", () => {
+    report({ cause: "exit" });
+    gone();
+  });
+
+  return {
+    reusable: true,
+    ready,
+    ended,
+    send: (job: WorkerJob) => w.postMessage(job),
+    onMessage: (cb) => {
+      onMsg = cb;
+    },
+    onExit: (cb) => {
+      onExit = cb;
+    },
+    // The worker waits on the flag; a reply goes on the port first, then the flag, then the wake, so a notify that
+    // arrives late or twice cannot hand it another request's reply (ADR 0003).
+    reply: (id, r) => {
+      let msg: object;
+      try {
+        msg = { ...(r as object), id };
+        port.postMessage(msg);
+      } catch {
+        msg = { k: "host", id }; // not cloneable
+        port.postMessage(msg);
+      }
+      if (seams.extraNext) {
+        seams.extraNext = false;
+        port.postMessage(msg);
+      }
+      Atomics.store(flag, 0, 1);
+      if (isLate()) {
+        clearLate();
+        for (const until = performance.now() + 500; performance.now() < until; ) {}
+      }
+      Atomics.notify(flag, 0);
+    },
+    end: () => {
+      ending = true;
+      try {
+        port.close();
+      } catch {
+        // already closed
+      }
+      void w.terminate().catch(() => {});
+    },
+  };
+}

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import {
   artifactStoreContract,
   objectStoreContract,
@@ -9,6 +9,9 @@ import { memoryStore, type ObjectStore, type VerbStore } from "../src/index.ts";
 import { syncVerbs } from "./candidates.helpers.ts";
 
 objectStoreContract({ describe, it }, "memoryStore().objects", () => memoryStore().objects);
+objectStoreContract({ describe, it }, "memoryStore().objects, guard", () => memoryStore().objects, {
+  guard: true,
+});
 // memoryStore answers one page; this re-pages children one key at a time, as a database store does, so the paging
 // cases really send cursors. `offset` makes a probe store that pages by position instead of by key.
 function pagedObjects(inner: ObjectStore, offset = false): ObjectStore {
@@ -44,7 +47,12 @@ describe("the object suite rejects a store that pages children by offset", () =>
     await assert.rejects(async () => c[1]());
   });
 });
-verbStoreContract({ describe, it }, "memoryStore().verbs", () => memoryStore().verbs);
+verbStoreContract(
+  { describe, it },
+  "memoryStore().verbs",
+  () => memoryStore().verbs,
+  () => memoryStore(),
+);
 artifactStoreContract({ describe, it }, "memoryStore().artifacts", () => memoryStore().artifacts);
 
 describe("memoryStore()", () => {
@@ -625,5 +633,58 @@ describe("the usage contract cases", () => {
     for (const [n, f] of collect((t) => verbStoreContract(t, "ref", () => verbsWithUsage()), 8)) {
       await f().catch((e) => assert.fail(`${n}: ${e instanceof Error ? e.message : e}`));
     }
+  });
+});
+
+// A shared store can hold a record the route parser refuses; anchored must not list it for a neighbouring anchor.
+describe("memoryStore().verbs anchored ignores look-alike patterns (M5)", () => {
+  const rec = (pattern: string) => ({
+    pattern,
+    name: "v",
+    declarations: { kind: "action" },
+    owner: "alice",
+    lang: "text/javascript",
+    code: new Uint8Array([1]),
+  });
+  for (const depth of [1, 2, 7, 8, 9, 12]) {
+    it(`at depth ${depth}: only the anchor's own patterns are listed`, async () => {
+      const { verbs } = memoryStore();
+      const at = Array.from({ length: depth }, (_, i) => `s${i}`).join("/");
+      const own = [at, `${at}/{id}`, `${at}/{id}/k`];
+      const decoys = [`${at}/{id}x/k`, `${at}/{id}x`, `${at}c`];
+      for (const p of [...own, ...decoys])
+        assert.equal(typeof (await verbs.put?.(rec(p), null)), "string");
+      const got = ((await verbs.anchored?.(at))?.items ?? []).map((h) => h.pattern).sort();
+      assert.deepEqual(got, [...own].sort());
+    });
+  }
+});
+
+describe("memoryStore().verbs putBound does not call the public put (M7)", () => {
+  it("replacing put after construction does not redirect a bound write", async () => {
+    const { verbs, objects } = memoryStore();
+    assert.equal(
+      typeof (await objects.putObject?.("/pets", { owner: "alice", members: {} } as never, null)),
+      "string",
+    );
+    const acc = await objects.getAccess?.("/pets");
+    assert.ok(acc);
+    const hijack = mock.fn(() => false as const);
+    verbs.put = hijack;
+    const version = await verbs.putBound?.(
+      {
+        pattern: "pets",
+        name: "feed",
+        declarations: { kind: "action" },
+        owner: "alice",
+        lang: "text/javascript",
+        code: new Uint8Array([1]),
+      },
+      null,
+      { path: "/pets", version: acc.version },
+    );
+    assert.equal(hijack.mock.callCount(), 0, "the bound write ignores a swapped public put");
+    assert.equal(typeof version, "string");
+    assert.equal((await verbs.get("pets", "feed"))?.owner, "alice");
   });
 });

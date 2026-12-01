@@ -100,6 +100,13 @@ if (!URL) {
       { describe, it },
       `postgresStore on postgres.js, ${label}`,
       async () => (await make(opts)).verbs,
+      async () => make(opts),
+    );
+    objectStoreContract(
+      { describe, it },
+      `postgresStore on postgres.js, ${label}, guard`,
+      async () => (await make(opts)).objects,
+      { guard: true },
     );
   }
 

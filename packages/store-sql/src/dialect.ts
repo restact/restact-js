@@ -17,6 +17,9 @@ export type Dialect = {
   // statistics do not make the planner multiply the selectivities of ns, name and pattern and scan the table when
   // namespaces share it. It does not prevent a Seq Scan on a table of a few pages. SQLite keeps plain equality.
   point(col: string, value: string): string;
+  // How putBound ties the verb write to the anchor's new version: "with" is one statement (a data-modifying WITH),
+  // "batch" is two statements the driver runs atomically.
+  boundWrite: "with" | "batch";
 };
 
 // The columns of a verb header, which a lookup reads and a definition's code and extra are not part of.
@@ -32,6 +35,7 @@ export const sqliteDialect: Dialect = {
   empty: "''",
   fetch: (table, on) => `CROSS JOIN ${table} x ON ${on}`,
   point: (col, value) => `${col} = ${value}`,
+  boundWrite: "batch",
 };
 export const postgresDialect: Dialect = {
   param: (i) => `$${i}`,
@@ -43,4 +47,5 @@ export const postgresDialect: Dialect = {
   fetch: (table, on) =>
     `CROSS JOIN LATERAL (SELECT ${HEADER_COLS} FROM ${table} x WHERE ${on} OFFSET 0) x`,
   point: (col, value) => `${col} = ${value} AND ${col} >= ${value} AND ${col} <= ${value}`,
+  boundWrite: "with",
 };

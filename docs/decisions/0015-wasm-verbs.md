@@ -8,6 +8,8 @@ belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2
 Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin. Amended
 2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only.
 
+Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload an import the host does not grant, and a function outside the read tier; section 4 step 6 builds the bindings from `effectiveGrants`; section 7: a component's `interfaces` are its imports less the kinds not granted or withheld.
+
 Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).
 
 ## Context
@@ -632,6 +634,21 @@ For #239 (approved by Nathan, 2026-11-23; see [ADR 0019](0019-trusted-verbs.md))
 - In the Runtimes table the workerd row serves trusted verbs only, as the Node, Deno and Bun in-process row does.
 - `createCore` enforces this for any runner that does not preempt: it throws unless the host sets
   `trustedVerbs: true`.
+
+## Amendment, 2026-11-29
+
+For #16 (ruled by Nathan Byrd, 2026-11-29; see [ADR 0023](0023-executor-family.md) rulings 25 to 29 and
+[ADR 0026](0026-dynamic-workers-executor.md)):
+
+- Section 5, the fuel bullet: the clamp applies "on one that does not preempt (in process), or one that reports
+  `fuelClamp: true` (the Dynamic Workers driver, whose wasm runs read no clock): the smaller of that and 100,000,000 per
+  second of the verb's own wall limit". The rate is measured on local workerd; on hosted Cloudflare it is unmeasured
+  (M22d). `fuelClamp` is a proposed name for a read-only driver flag. The core's check at `invoke.ts:74` changes in W6
+  of ADR 0026 (#314); today it clamps only when `preempts !== true`.
+- Section 8 and the Runtimes table: the workerd row serves trusted verbs only until the Dynamic Workers driver ships.
+  Then hosted Cloudflare serves untrusted wasm verbs under the two-part promise 2 of ADR 0023, a wasm run being ended by
+  the fuel clamp and a wasm compile by `cpuMs` and the platform's overrun, which has landed 2.1 to 2.3 s after the limit
+  on a fresh isolate (ADR 0026).
 
 ## Revisit when
 

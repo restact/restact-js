@@ -20,9 +20,9 @@ permissions:
 env:
   # The restactd nightly prerelease the conformance binary comes from, its asset and the asset's sha256 (from the
   # release's checksums.txt). A bump changes all three and the expected-red list in the same PR (ADR 0008).
-  RESTACT_CONFORMANCE_TAG: nightly-20261122
-  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261122-x86_64-unknown-linux-gnu.tar.gz
-  RESTACT_CONFORMANCE_SHA256: 6f16f8f9722dcbc2d2436104719e6976d6989d1a30ddebeaefb53f8045eb54bb
+  RESTACT_CONFORMANCE_TAG: nightly-20261125
+  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261125-x86_64-unknown-linux-gnu.tar.gz
+  RESTACT_CONFORMANCE_SHA256: cac848cad3a8b3fadf8c8aed503e92c7ebb560b3e9fb8076e90c98310a8d165a
 
 # No cache of any kind, enforced by GitHub rather than by each step's settings: a later run must never read a
 # cache a pull request could have written.
@@ -33,10 +33,11 @@ jobs:
     # Moving to arc-light: see docs/decisions/0001-toolchain.md (CI runners).
     runs-on: ubuntu-latest
     # Stops a hang once the job runs; a queued job is not covered. The job runs the suite twice (coverage on Node 22,
-    # plain on Node 24). The 25 successful runs on main from 2026-11-21 to 2026-11-25 took 10.2 to 16.6 minutes,
-    # median 13.2 (coverage step 4.7 to 8.3, plain step 4.2 to 6.9), and a pull request run on a slow runner took
-    # 17.9. The limit leaves about 7 minutes above that slowest run, so a slow runner does not fail the job.
-    timeout-minutes: 25
+    # plain on Node 24). The 9 successful runs on main from 2026-11-25 to 2026-11-30 took 14.2 to 22.3 minutes
+    # (coverage step 7.0 to 11.1, plain step 6.0 to 9.5), and the same commit varies by about 8 minutes with the
+    # runner it lands on: a coverage step of 13.7 minutes was measured on a slow one (#367). The limit leaves about
+    # 15 minutes above the slowest finished run, so a slow runner does not fail the job.
+    timeout-minutes: 40
     # The Postgres tests of @restact/store-sql run against this server (ADR 0016). The password is a throwaway for this
     # service, which only this job's steps can reach.
     services:

@@ -18,9 +18,10 @@ The core applies the request checks below, serves the object data plane, deploy 
 The discovery document is `{ service, verbs }`. `service` is the same for every caller: `version` (`"0.1.0"`, the
 version of the companion extension the document targets), `features` (`query-input` always; `data-plane`,
 `atomic-conditional`,
-`typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable (and the four
-`object-*` tokens, under the conditions in the object-import paragraph below); `code-management`,
-`verb-reference-deployment` and `source-languages` while the VerbStore is writable; `verb-http-handler` with the
+`typed-values`, `object-policy` and `conditional-requests` while the ObjectStore is writable; the five `object-*`
+tokens by the tier in [Grant ceiling](#grant-ceiling); `composition` where it is granted; `code-management`,
+`verb-reference-deployment` and `source-languages` while the VerbStore is writable; `object-binding` under strict
+[object binding](#object-binding), and `ancestor-creation-guard` with it when a provider is configured; `verb-http-handler` with the
 `httpVerbs` option; `mcp-facet` with the `mcp` option; nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
@@ -115,12 +116,134 @@ and frame buffers come on top); the [runner README](../runner/README.md#the-memo
 and ADR 0015 section 5 the reasoning.
 
 The Node pool (`createPool` from `@restact/runner/node`) preempts and needs no option; use it for verbs you do not
-control. The rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
+control. A Dynamic Workers driver that preempts on hosted Cloudflare is planned
+([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
+[#314](https://github.com/stackumi/restact-js/issues/314)); until it ships, a Worker needs `trustedVerbs: true`. The
+rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
 another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
 `trustedVerbs: true` also says that everyone policy lets deploy is trusted. `trustedVerbs` must be a boolean when
 present (any other value is a `TypeError`), and it is accepted and ignored with a preempting runner. It changes nothing
 else: composition and discovery read `preempts`, not this option. An accepted opt-in logs nothing. The option does not
 isolate tenants or authorize deployment. See [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
+
+## Grant ceiling
+
+The host can keep every verb from composing or from reaching objects. This core is on the Node pool and no verb may
+compose:
+
+```ts
+import { createCore, memoryStore } from "@restact/core";
+import { bearerProvider } from "@restact/core/bearer";
+import { createPool } from "@restact/runner/node";
+
+const { objects, verbs, artifacts } = memoryStore();
+
+const core = createCore({
+  basePath: "/restact",
+  runner: createPool(),
+  objects,
+  verbs,
+  artifacts,
+  etagKey: process.env.ETAG_KEY, // at least 32 bytes
+  principal: bearerProvider({
+    issuer: "https://issuer.example",
+    audience: "restact",
+    algorithms: ["ES256"],
+    jwksUrl: new URL("https://issuer.example/jwks.json"),
+  }),
+  grants: { compose: "deny" }, // `object` is absent, so the stores decide it
+});
+```
+
+Discovery lists no `composition` token and no verb's `interfaces` holds `rest-act:plugin/compose`. `calls` is `400`
+naming `calls`, `requires=composition` is `501`, a script's compose call is `501` `unsupported-feature`, and a component
+that imports `compose` is `403` `disallowed-import` at upload.
+
+The option rules:
+
+- `grants` is absent or a plain object, one whose prototype is `Object.prototype` or `null`. `undefined` is absent. Any
+  other value is a `TypeError` ("createCore: grants must be a plain object"), `null`, an array and a `Map` included.
+- The members are `compose` and `object`. Any other own key is a `TypeError` naming the key and the two members, so a
+  misspelled kind never leaves a grant open. `redirects` is such a key: the operator's control over redirects is
+  `httpVerbs.redirectOrigins`, and `httpVerbs` stays the ceiling for `request`, `response` and the request header names.
+- Each member is `"allow"` or `"deny"`. `undefined` is absent and means `"allow"`. Anything else is a `TypeError` naming the
+  member and the two values.
+- `createCore` reads each member once and keeps a frozen copy, so a getter or a Proxy cannot answer differently later.
+- Absent, `{}` and every member `"allow"` build the same core with the same discovery.
+
+The ceiling only withholds. `"allow"` leaves the kind to what the runner and the stores can do, and a deploy never asks
+for more than the ceiling gives: `compose=allow` on a host that denies compose deploys, and the verb gets no compose.
+The ceiling and the tier are read from the host for every decision and are never stored in a record.
+
+What the host can grant depends on the runner and the stores. For compose, the Node pool grants it and in process
+nothing does. For object:
+
+| Runner                            | ObjectStore                          | VerbStore | Tier   |
+| --------------------------------- | ------------------------------------ | --------- | ------ |
+| the Node pool                     | writable, with `children`            | any       | `full` |
+| the Node pool                     | writable, without `children`         | any       | `read` |
+| the Node pool                     | read-only                            | any       | `read` |
+| in process                        | writable, `sync`, with `children`    | `sync`    | `full` |
+| in process                        | writable, `sync`, with `children`    | async     | `read` |
+| in process                        | writable, `sync`, without `children` | any       | `read` |
+| in process                        | read-only, `sync`                    | any       | `read` |
+| in process                        | async, writable or read-only         | any       | `none` |
+| any, with `grants.object: "deny"` | any                                  | any       | `none` |
+
+The tokens follow the tier: `object-data-read` and `object-self-path` under `full` and `read`, and `object-data-access`,
+`object-cas` and `object-remove` under `full` alone. `composition` is advertised when compose is granted. A verb that
+`requires` a token the host does not advertise is `501`. A verb that writes can declare `requires=object-data-access`,
+which a read-tier host refuses.
+
+Under `read` a verb has the whole `object` interface and no write works:
+
+| Functions                                                                                               | Answer                                                    |
+| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `path`, `get`, `getAt`                                                                                  | as under `full`, for the caller                           |
+| `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt` | `forbidden`, catchable; uncaught, the frame answers `403` |
+| `shape`, `shapeAt`                                                                                      | an `object-shape` with three empty lists                  |
+| `getBytes`, `getBytesAt`                                                                                | none                                                      |
+| `query`                                                                                                 | a page with no rows and no cursor                         |
+
+A write is refused before any other check of the call, and the store sees none of them. A failed read in the same frame
+still ends the invocation `503`. Under `none` the verb is given no object function, and a call gets the runner's
+`unsupported-feature`.
+
+A component is judged by its record's `imports`:
+
+- At upload, on `POST /v1/modules` and `PUT …:verb/code`, an import of `compose` under a denying ceiling, or of `object`
+  where the tier is `none`, is `403` `disallowed-import` naming the import. On a read-tier host, a function of `object`
+  outside `path`, `get` and `get-at` is `403` `disallowed-import` naming each such function once, in the interface's
+  order. Nothing is stored on a refusal.
+- At run, for `object` it gets what a script gets, so a stored component on a read-tier host has the read tier whatever
+  tier the host that wrote it had. For `compose`, in process, it gets the compose stub, which never runs a child (unless the ceiling
+  denies compose, where its binding is `none` and the stand-in answers `501`): `403`
+  `forbidden` where compose is withheld, `403` `not-declared` for a target that is not a declared edge, and `501` for a
+  declared one. A component is given `request` and `response` only in an HTTP verb's frame on a core with `httpVerbs`, each only if its
+  record imports it; any other call is the driver's `unsupported-feature`. On a core with
+  `httpVerbs` a script that is not an HTTP verb traps there instead.
+- Its `interfaces` are its imports, less compose where it is not granted and less either kind that its record withholds
+  or, for object, the host does not grant. A component that imports compose in process lists no compose.
+
+A stored record can come from another host, so every rule fails closed. A `grants` that is not a plain object withholds
+compose and object. An own `compose` member withholds compose and an own `object` member withholds object, whatever its
+value; the other kind is not affected. A stored `httpVerb` with a `verify` member is `501` naming
+`webhook-verification` and is left out of discovery, and a stored HTTP verb on a core without `httpVerbs` is `501` too.
+A record whose `declarations` is null or not an object is malformed: `500` `internal` for a caller with authority, before
+the two `501` holds; one whose `lang` and `imports` disagree is `500` after them. A record whose header getter throws is
+a failed store read, `503` `unavailable`. Both are left out of discovery and the MCP tool listing, `meta` on them
+answers `500` or `503`, and a deploy whose `calls` names one is refused with the same answer and writes nothing. `core.fetch`
+does not reject on either. Invocation and a write-policy change on a record with a throwing getter answer `503`.
+
+A redeploy (`POST /v1/modules` over an existing record) or a code replacement (`PUT …:verb/code`) of a stored record that
+carries `verify` is `501` `unsupported-feature` naming `webhook-verification`, and writes nothing. The check comes after
+every authority decision (write policy, strict binding), so a caller refused earlier learns nothing of the record. A
+record whose declarations cannot be read answers `503` `unavailable`. A redeploy or code replacement over a record whose
+`declarations` is null or not an object proceeds, since it cannot carry `verify`. The redeploy writes the new
+declarations, and a code replacement writes a plain action's declarations (`{ kind: "action" }`, plus the component's
+`imports` for a component).
+
+The design and the rows of the parity table are in [ADR 0025](../../docs/decisions/0025-effective-grants.md).
 
 ## Problem Details
 
@@ -136,6 +259,14 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 `/restact`, `/restact/v1/x` is inside and `/restactx/v1/x` is not. A request outside the base is answered `404`
 (`not-found`) before any principal or store is consulted, and discovery is not answered at the origin's
 `/.well-known/restact` under a prefix.
+
+`publicBasePath` is the prefix clients use, for every URI reference the core writes. Today that is the `Content-Location`
+of a verb property read through an ancestor's definition and the `uri` of an MCP binary resource. It takes the same grammar as `basePath` (`createCore` throws
+on anything else) and defaults to `basePath`. Set it when a proxy removes the prefix before the request arrives:
+with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/v1/a/b:v/code` reaches the core as
+`/v1/a/b:v/code` and is told `/restact/v1/a:v/code`. `basePath` still decides routing, discovery and `/mcp`. Like
+`basePath`, it is configuration only and is never read from a request header field. An HTTP verb's own `Location` is
+the verb's and does not change.
 
 ## Dot segments
 
@@ -194,7 +325,7 @@ The provider is asked once per request and its answer never falls back to the an
 - `refuse` is `401` with `WWW-Authenticate`: the refusal's own challenge, or the provider's.
 - A provider that throws or rejects is `503` (`unavailable`), with no detail from the error.
 - A malformed principal, a `refuse` with an unknown reason, or a `refuse` whose challenge is empty, not a string or
-  not a legal header value, is `500` (`internal`).
+  not a legal header value, is `500` (`internal`). A `sub` that holds U+0000 or a lone surrogate is malformed.
 
 `createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
 Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation. The core drops the
@@ -282,8 +413,11 @@ so the random default gives each isolate its own tags; set `etagKey` there.
 
 ### Size and path limits
 
-`maxObjectBytes` (default 1 MiB) caps a request body and the object a `PUT` leaves after the merge; either over it is
-`413` (`object-too-large`).
+`maxObjectBytes` (default 1 MiB) caps a request body, the object a `PUT` leaves after the merge, and an object's policy
+as it is stored (the UTF-8 length of its JSON); any of these over it is `413` (`object-too-large`). It also caps a verb's
+code, and a verb's policy after a `PUT` of the policy merges into the stored one or after a deploy with `exec` sets the
+`execute` rule of an existing verb's policy; those are `413` (`payload-too-large`), and nothing is written. A policy
+that a write keeps or removes is not measured.
 `maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
 `createCore` throws a `TypeError` unless it is a positive integer.
 
@@ -310,6 +444,12 @@ index gets `503` for the longer keys.
 
 A path is refused `400` if a segment, after percent-decoding, begins with `@` or is `.` or `..`, or is empty; `a%2Fb`
 decodes to `/a/b`, two segments.
+
+A path, verb route (`?verb=`, `calls`, a `PUT` of `:code`) or compose target that holds U+0000 or a lone surrogate is
+refused before any store call. The data plane, `?verb=`, `calls`, `:code` and a `core.invoke` route answer `400`
+`invalid-input`, a compose target `403` `not-declared`, and a path a verb names is not client-addressable (no read, no
+write). The MCP tools `get_object` and `invoke_verb` answer such a path with an `isError` result carrying `400`
+`invalid-input`.
 
 ### The policy profile
 
@@ -359,10 +499,151 @@ A request body that nests JSON containers deeper than 64 (the top level is 1), o
 member name, is `400` before anything is stored. `identityFields` of a provider must be legal header field names
 (RFC 9110 tokens); `createCore` throws on any other entry.
 
+## Object binding
+
+A verb is bound to the object at its pattern. With a principal provider configured, `createCore` enforces that
+binding by default: a verb deploys only on an object that exists and that the deployer owns.
+
+```ts
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  ...memoryStore(),
+  principal, // a configured provider, so objectBinding defaults to "strict"
+  operator: (principal) => principal.sub === "ops@example.com", // may deploy at root scope
+});
+```
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke() { return 1; }' "$BASE/v1/modules?verb=demo:one&kind=function"   # 409 object-binding
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{}' "$BASE/v1/demo"
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke() { return 1; }' "$BASE/v1/modules?verb=demo:one&kind=function"   # 201
+```
+
+The rules are in [ADR 0027](../../docs/decisions/0027-object-binding.md), which is proposed and not yet accepted.
+
+### Options
+
+- `objectBinding` is `"implicit"` or `"strict"`; any other value throws a `TypeError`. Absent, it is `"strict"` when the
+  provider is configured and `"implicit"` otherwise. `strict` without authentication is accepted: every caller is the
+  anonymous principal, so the check reduces to "the anchor exists".
+- An explicit `"implicit"` with a configured provider logs one `console.warn` at construction. Under `implicit`, any
+  principal who may deploy can bind a verb above another principal's objects.
+- `operator` is a synchronous function of a principal. A non-function throws a `TypeError`. It is read only when the
+  provider is configured, and without it nobody may deploy at root scope.
+
+Under `strict`, discovery reports `service.objectBinding: "strict"` and the feature `object-binding`, plus
+`ancestor-creation-guard` when the provider is configured. Under `implicit` it reports neither.
+
+### Root scope and the operator
+
+A pattern is at root scope when it is `""` (`:ping`) or begins with `{id}` (`{id}:ping`, `{id}/x:ping`). Such a verb
+reaches every object. On a configured provider, in both modes, `POST /v1/modules` and `PUT …:verb/code` at root scope
+are `403` `forbidden` for anyone but an operator, whether or not a verb is defined there. The refusal reads nothing
+stored and comes after the anonymous `401`. Invocation, reads, `PUT …:verb/policy` and `DELETE …:verb/code` are not
+gated this way.
+
+An operator removes a root-scope verb with `DELETE …:verb/code` without owning it, which is how a verb left by a former
+operator is cleaned up.
+
+`operator` receives a frozen copy of the principal with its subject alone: `roles`, `groups`, `scopes` and `claims` are
+empty, so it cannot admit by role. It runs at most once per request, and a throw or any return other than `true` means
+no. It is never asked for the anonymous principal, and never for a principal that arrived with a reduced credential:
+the core marks a principal whose provider output carried no `act` claim as holding full authority, and only a marked
+principal reaches `operator`. A host provider that accepts a reduced credential must signal it with an `act` claim.
+
+### The anchor
+
+The anchor of a pattern is its deepest concrete ancestor: the literal segments before the first `{id}`.
+
+| Pattern           | Anchor      |
+| ----------------- | ----------- |
+| `a/b`             | `/a/b`      |
+| `counters/{id}`   | `/counters` |
+| `counters/{id}/x` | `/counters` |
+| `ws/1/{id}/{id}`  | `/ws/1`     |
+| `""`              | none        |
+| `{id}`, `{id}/x`  | none        |
+
+Under `strict`, a define, a replace or a `policy` write needs its anchor to exist, to be owned by the caller and to
+admit the caller's `write`. A pattern that begins with `{id}` is `409` `object-binding`, because it has no anchor. A
+`PUT /a/b/c:verb/code` writes the definition on the exact pattern `a/b/c`, so it is anchored at `/a/b/c` whatever
+definition it shadows. Resolution and invocation never read the anchor.
+
+Removal needs less: `DELETE …:verb/code` needs the verb's own owner check and the anchor's `write` rule, not ownership
+of the anchor, and a code delete at a `{id}`-first pattern skips the binding step and goes to the owner check.
+
+### Refusals
+
+| Case                                                  | Answer                                                     |
+| ----------------------------------------------------- | ---------------------------------------------------------- |
+| Root scope, caller is not an operator                 | `403` `forbidden`                                          |
+| `{id}`-first pattern (not a code delete)              | `409` `object-binding`                                     |
+| Anchor absent                                         | `409` `object-binding`, naming the anchor                  |
+| Anchor the caller may read but may not bind or remove | `403` `forbidden`, naming the anchor and the right needed  |
+| Anchor the caller may not read                        | the absent answer: `409` `object-binding`, identical       |
+| Create above another principal's objects              | `409` `ancestor-claim`                                     |
+| A read of the anchor, the cascade or the guard fails  | `503` `unavailable`, `504` past the deadline; never a pass |
+
+A caller who holds `delete` on an object but may not read it gets the absent body after the cascade's listing reads,
+so that answer takes a little longer than a plain absent one.
+
+The binding answer comes after every refusal that depends on nothing stored (a component that does not compile,
+source that does not parse, a body over the cap) and before every check on stored state. The call-graph check for
+`calls` runs after the authority decisions, so a redeploy by a caller without the verb's `write` is `403` in both modes.
+
+### The cascade
+
+Under `strict`, an object `DELETE` also removes every definition anchored at the object. The caller must own each of
+them and the object's `write` rule must admit the caller; otherwise the answer is `403` to a reader and `404` to a
+non-reader, and nothing is removed. Verbs go first, then the object, and a deploy that lands in between makes the
+cascade start again. Under `implicit` a `DELETE` removes data only.
+
+### The ancestor-creation guard
+
+Under `strict` with a configured provider, creating an object is `409` `ancestor-claim` when an object strictly below
+the path has another owner (an `owner` of `null` counts as another), or when more than 1000 objects lie below. The
+detail is one fixed sentence that names no object or owner. The guard covers the data-plane `PUT` and the creates a
+verb makes through the [object import](#the-object-import): an unbuffered `setAt` to another path gets the refusal as
+that write's error, and a held write gets it at commit, where the frame answers `409`. There is no operator
+exemption. The core's own `/@shared` records are outside it.
+
+### Store members
+
+Under `strict` a writable store pair needs four optional members, and `createCore` throws a `TypeError` that names the
+missing one and the opt-out `objectBinding: "implicit"`:
+
+| Member                                    | On            | Used for                                                                    |
+| ----------------------------------------- | ------------- | --------------------------------------------------------------------------- |
+| `putBound(rec, ifVersion, anchor, opts?)` | `VerbStore`   | one atomic write of a verb and the anchor's new version; `false` on a loss  |
+| `anchors`                                 | `VerbStore`   | the `ObjectStore` `putBound` versions; it must be the `objects` store given |
+| `anchored(path, cursor?, opts?)`          | `VerbStore`   | the headers anchored at a path, in pages, for the cascade                   |
+| `foreignBelow(path, owner, limit, opts?)` | `ObjectStore` | `"none"`, `"found"` or `"bound"`, reading at most `limit + 1` records       |
+
+`memoryStore()` and `@restact/store-sql` implement them; `@restact/core/contract` tests them. On `memoryStore` the
+guard scans every object key, so a create under `strict` with authentication costs the number of objects held
+([#304](https://github.com/stackumi/restact-js/issues/304) tracks a prefix index). The store-sql costs are in its
+[README](../store-sql/README.md#object-binding).
+
+A deploy bumps its anchor's version, so a data-plane write that races it can lose its compare-and-set and retry, and a
+busy anchor can make a deploy `409` `conflict` after three attempts. Entity tags do not change.
+
+### Switching a store to strict
+
+Switching a store that already holds verbs from `implicit` to `strict` checks nothing in it. A verb on an absent anchor
+waits for its anchor to be created. A verb on an object that another principal owns keeps running there, and the
+object's owner can remove neither the verb (that needs the verb owner's authority) nor the object (the cascade refuses)
+until the store is cleaned under `implicit`. An audit helper is tracked in
+[#305](https://github.com/stackumi/restact-js/issues/305), and the spec question is
+[stackumi/restact#207](https://github.com/stackumi/restact/issues/207).
+
 ## Verbs: deploy and properties
 
 `POST <base>/v1/modules?verb=<route>&kind=action|function` deploys JavaScript source (`Content-Type: text/javascript`)
-at a route such as `animals/dogs/fido:noise` or `pets/{id}:feed`; `201` creates, `200` replaces. The deployer owns a
+at a route such as `animals/dogs/fido:noise` or `pets/{id}:feed`; `201` creates, `200` replaces. Under strict
+[object binding](#object-binding) the object the route binds to (`/animals/dogs/fido`, `/pets`) has to exist first. The deployer owns a
 new verb, which is born with `read: public`, `execute: public`, `write: owner`. A replacement is authorized against the
 existing verb's `write` action and keeps its owner and policy; only the owner's `exec` changes `execute`, and
 `exec` from anyone else is `400`.
@@ -374,7 +655,9 @@ Recognized parameters: `verb`, `kind`, `wall_ms`, `mem_mb`, `exec` (`public` or 
 Any other parameter, `calls` elsewhere included, is `400`. The four HTTP parameters (`http`, `request_headers`,
 `http_produces`, `redirects`) are recognized only when `httpVerbs` is set; see [HTTP verbs](#http-verbs). `compose` and
 `object` take `allow` or `deny`; any other value is `400`. `object=deny` withholds the object import: `path` and the
-reads return none and writes are `forbidden`; discovery and `meta` show no `grants`. `requires` is a comma-separated
+reads return none and writes are `forbidden`; discovery and `meta` show no `grants`. Both flags only withhold:
+`allow` stores nothing and never asks for more than the host grants (see [Grant ceiling](#grant-ceiling)). `requires`
+is a comma-separated
 list of lower kebab-case feature tokens (an entry of any other form, an empty one included, is `400`); a repeated token
 is stored once and the list is stored sorted. For a script, `fuel` and the first `requires` token (in sorted order) the
 core does not advertise are `501`. A script's `mem_mb` is its heap. It is stored clamped to the runner's 24 MiB heap,
@@ -405,7 +688,9 @@ reads the artifact from the `artifacts` store under `<sha256(component)>-<pin>` 
 it recompiles, and the build must hash to the hash the record lists for this runner's pin or the call is `500` and
 nothing is stored or run. The run frame always expects that hash, so a planted artifact is refused (`500`). The verb is
 given only the `compose` and `object` interfaces its record imports, and `request` and `response` only in an HTTP
-verb's frame whose record imports them. `compose=deny` is `403` as for a script. Memory is 32 MiB unless the record
+verb's frame whose record imports them, each as the host grants it (see [Grant ceiling](#grant-ceiling)). `compose=deny`
+is `403` `forbidden` on the pool. In process a compose call from a component is the compose stub's answer (see the
+[grant ceiling](#grant-ceiling)). Memory is 32 MiB unless the record
 stores another value, clamped between 64 KiB and the driver's ceiling (16 MiB in process, 512 MiB on the pool); a component
 that replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` or 1e11; a runner that cannot
 preempt also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
@@ -421,17 +706,21 @@ and H19 are rules of restactd's
 [wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
 
 1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request` and
-   `response` is `403` `disallowed-import`, so `identity`, `event`, `llm` and `webhook` are refused.
+   `response` is `403` `disallowed-import`, so `identity`, `event`, `llm` and `webhook` are refused. So is an import of
+   `compose` under a `grants` ceiling that denies it, and of `object` where the host grants none.
 2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, with no
    store read. On a core with it, the import is `400` naming the `http` parameter for a `POST` without `http=true` (no
    store read), and for a `PUT …:verb/code` over a verb without the declaration or at a route with no verb (H16). A
    `POST` with `http=true` is accepted.
-3. Every function entry outside `wasi:` is `403` `disallowed-import` unless restact-js implements it (H15): `log` on
+3. On a host that grants only the read tier of `object`, a function of it outside `path`, `get` and `get-at` is `403`
+   `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
+   `403` `disallowed-import` unless restact-js implements it (H15): `log` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
    `shape` and `shape-at` on `object`, `method` and `header` on `request`, and `set-status`, `set-header` and
    `set-content-type` on `response`. A `request` or `response` entry counts only when its interface is imported. `types`
    has none. `get-bytes`, `set-bytes`, `query` and `set-subject` on
-   `object` are refused at deploy.
+   `object` are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
+   host does not grant or its record withholds.
 
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
 `500`, so a core never reads a missing list as no methods.
@@ -492,7 +781,8 @@ list a pin by redeploying while read-only replicas run on another one.
 ### The object import
 
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
-`removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
+`removeAt`. Every call is decided for the caller's principal by the data plane's policy, so
+a verb never exceeds what
 the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame
 buffer that `get` reads back and that commits as one conditional write, decided again, when the verb returns
 successfully; a `setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a
@@ -500,11 +790,13 @@ compare-and-set of one property that reads committed state and never the buffer,
 who may write but not read never has `expected` compared: its `setAtIf` is `precondition-failed` whatever `expected`
 is. A write refused returns a catchable `forbidden`, `unauthorized`, `not-found`, `invalid-input`,
 `precondition-failed`, `object-too-large`, `conflict` (the third lost race) or `unavailable`; a function's write is
-`forbidden-side-effect`, a write under `object=deny` is `forbidden`, a read-only store's is `unsupported-feature`, and
+`forbidden-side-effect`, a write under `object=deny`, or on the read tier, is `forbidden`, and
 an HTTP verb's `setAtIf` is `unsupported-consistency`. `remove` and `removeAt` delete one property: removing an unset
 property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's own
 object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
-supplied on the pool and, in process, on a store marked `sync`; elsewhere only `path` is, and a read ends `501`. A
+supplied under the full tier of [Grant ceiling](#grant-ceiling): a writable store with `children`, on the pool or, in
+process, a `sync` store beside a `sync` VerbStore. On a store that cannot give it, the verb has the read tier: `path`,
+`get` and `getAt` work and every write is `forbidden`. In process over an async store the verb has no object function. A
 caller who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals
 nothing stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and
 a removal is never refused for size. An HTTP verb's writes, to its bound object and to other paths, are held per path
@@ -514,10 +806,11 @@ earlier ones stay and the caller gets the refusal's status, not the verb's. A fr
 writes to other paths share a budget of `maxObjectBytes` (names and values, a removal counting by its name, and every
 entry a fixed 32 bytes more) over at most 64 paths, and the bound path's held removals have a budget of their own; a
 call past a limit is a catchable `object-too-large`. The commit stops at the frame's deadline with `504` and starts
-no further write once the request deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a
-path that does not parse is `unsupported-feature`, both with no
-store call. For a script, `query`, `getBytes` and `getBytesAt` are not supplied (`501`); a component that declares
-them is refused at deploy (H15).
+no further write once the request deadline has passed. In an HTTP
+verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no
+store call. Under the full tier, `query`, `getBytes`, `getBytesAt`, `setSubject` and `setSubjectAt` are not supplied (`501`, the
+runner's); the read tier forbids the two setters and answers the rest as the ceiling section's table says. A component that imports them is refused at upload as `disallowed-import` (H15 on
+the full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,
@@ -536,10 +829,10 @@ composed calls are refused with the same code, the frame's buffers are discarded
 status whatever the verb returns. Writes the verb already committed with an earlier `setAt` stay. A refusal by the
 object's own policy is not one of these and stays catchable.
 
-The tokens `object-data-access`, `object-self-path`, `object-cas` and `object-remove` are advertised together when the
-ObjectStore is writable and has `children`, and the runner has `asyncImports` or both the ObjectStore and the VerbStore
-are `sync`; `shape` and `shapeAt` are supplied exactly then. Where they are, each verb's `capabilities.interfaces` lists
-`rest-act:plugin/object` unless it was deployed with `object=deny`. See [ADR
+The tokens `object-data-read` and `object-self-path` are advertised wherever a verb can read, and `object-data-access`,
+`object-cas` and `object-remove` only under the full tier, where `shape` and `shapeAt` are served; the tier table is in
+[Grant ceiling](#grant-ceiling). Each verb's `capabilities.interfaces` lists `rest-act:plugin/object` where the host
+grants it, unless the verb was deployed with `object=deny`. See [ADR
 0013](../../docs/decisions/0013-object-imports.md) and [ADR 0014](../../docs/decisions/0014-object-shape.md).
 
 ### Partial commits and retries
@@ -613,9 +906,11 @@ commit answers as it finished, a true answer that wrote nothing.
 `composition` is advertised when the runner has `asyncImports` and `preempts` both `true`, which is the Node pool of
 `@restact/runner`. A runner without either field gets none. In process (`createRunner`, and so Deno, Bun and workerd)
 the core advertises no composition and a verb cannot compose on any store in this version: `calls` is `400` naming
-`calls`, `requires=composition` is `501` naming `requires`, and a compose call is `403` `not-declared` (`501`
-`unsupported-feature` for a declared edge in a record written on a pool host). The store makes no difference either
-way: on the pool a verb composes over a synchronous or an async store, and in process it composes over neither until
+`calls`, `requires=composition` is `501` naming `requires`, and a compose call from a script is the runner's `501`
+`unsupported-feature`, for a declared edge too. A component's compose call in process is the compose stub's: `403`
+`forbidden` or `not-declared`, else `501` `unsupported-feature`, unless the ceiling denies compose, where the binding is
+`none` and the stand-in answers `501`. For a script, `grants: { compose: "deny" }` gives the pool the same answers. The store makes no difference either way: on the pool a verb composes over a synchronous or an async store, and
+in process it composes over neither until
 JSPI (#15) and the preemption conditions of [ADR 0010](../../docs/decisions/0010-composition.md) hold.
 
 Where it is advertised, `calls=<route>,<route>` declares the verbs the code may compose. The raw value is split on `,`
@@ -629,10 +924,11 @@ edge of a function is `function`, and a function with an edge to a deployed acti
 checked after every other `400`, `415` and `501`. Replacing the code keeps the graph; a redeploy re-declares it.
 
 `compose=allow` is the default and stores nothing; redeploying with it lifts a stored `deny`. `compose=deny`
-withholds compose from the verb on every driver: each compose call it makes is `403` `forbidden`, checked before
+withholds compose from the verb on a host that grants it: each compose call it makes is `403` `forbidden`, checked before
 the declared edge. Discovery and `meta` show no `grants`; each verb carries `capabilities.interfaces`, computed when
 the core answers (a stored `interfaces` is replaced), sorted: `rest-act:plugin/host` always, `rest-act:plugin/compose`
-while `composition` is advertised and the grant is not withheld, and `rest-act:plugin/request` and
+while `composition` is advertised and the grant is not withheld (a component lists it on the same terms and only when it
+imports it), and `rest-act:plugin/request` and
 `rest-act:plugin/response` for an HTTP verb while `verb-http-handler` is advertised. A call to a route that is
 not a declared edge is `403` `not-declared`.
 
@@ -709,7 +1005,11 @@ curl -H 'X-GitHub-Event: push' "$BASE/v1/a:event"   # 200, body "push"
 `{ status: 201, headers: { Location: "/pets/1" }, body: "made" }` answers `201` with that `Location`.
 
 Without the option the core advertises neither `verb-http-handler` nor `service.httpVerbs`, the four deploy parameters
-below are `400` unrecognized parameters, and a stored HTTP verb is `501` on invocation and left out of discovery.
+below are `400` unrecognized parameters, and a stored HTTP verb is `501` on invocation and left out of discovery. So is
+a stored one whose `httpVerb` has a `verify` member, which needs `webhook-verification`; the core never advertises it, and
+a redeploy or code replacement of such a record is `501` too. `httpVerb` in discovery and `meta` is what the frame
+enforces: a stored redirect grant that is not one of the three shows `none`. On a host without `httpVerbs`, `meta` omits
+`httpVerb`.
 `createCore` throws a `TypeError` when the option is set and `runner.httpFrames` is not `true`; both drivers of
 [`@restact/runner`](../runner) at the current pin set it.
 
@@ -766,9 +1066,9 @@ CORS stays the host's. A host that exposes response fields to cross-origin scrip
 `Access-Control-Expose-Headers` should expose `Content-Disposition` and `Location`, and must not vary the list by verb
 (H§http-caching); the core sends no CORS field.
 
-A script's frame, HTTP or not and with the token or without it, gets the `request` and `response` imports beside `compose`;
-where the token is off they throw `unsupported-feature`, and where the verb is not an HTTP verb they end the invocation
-as above. The runner calls `handle` only for an HTTP verb; a verb that does not define it, or any other verb, runs
+A script of an HTTP verb on a core with `httpVerbs` gets the frame's `request` and `response`. Any other script on such a
+core gets imports that end the invocation as above, and on a core without the option a script gets none, so a call throws
+`unsupported-feature`. The runner calls `handle` only for an HTTP verb; a verb that does not define it, or any other verb, runs
 `invoke`, which can call `response.setStatus`, `response.setHeader` and `response.setContentType` itself.
 The design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md); the black-box tests are
 `packages/hono/test/httpVerbs.test.ts`.
@@ -834,8 +1134,8 @@ found as verb resolution finds a verb. A name with no declaration keeps the obje
   It does not advertise `property-defaults`; a `default` is served all the same.
 - The core has no `props` verb property: `GET <path>:verb/props` is `404`, and declarations come from this option
   only. Declaring them from a verb's author is the post-release work in
-  [#186](https://github.com/stackumi/restact-js/issues/186), which waits on
-  [#185](https://github.com/stackumi/restact-js/issues/185).
+  [#186](https://github.com/stackumi/restact-js/issues/186), after the release. [#185](https://github.com/stackumi/restact-js/issues/185),
+  which it waited on, is settled by [ADR 0027](../../docs/decisions/0027-object-binding.md).
 
 The rules are in [ADR 0018](../../docs/decisions/0018-data-properties.md).
 
@@ -866,6 +1166,43 @@ outcome is settled by the table in ADR 0009: a code only the server attests is n
 problem the core builds on a verb path carries `restact_verb`: `:v` on the bare path, `:v/code`, `:v/meta` or
 `:v/policy` on a property path. A verb's own `application/problem+json` output is its result and is passed on unchanged.
 
+### When a 5xx says the verb ran
+
+A client tells two kinds of 5xx apart by the problem `detail`, which is a cause, then `; `, then a clause.
+
+Nothing ran, so the request can be retried: the core refused the call before the runner was handed the verb, or the
+runner refused it for want of an executor.
+
+```http
+HTTP/1.1 503 Service Unavailable
+Retry-After: 2
+Content-Type: application/problem+json
+
+{"type":"about:blank","title":"Service unavailable","status":503,"restact_code":"unavailable",
+ "detail":"the verb runner is unavailable; nothing ran, so the request can be retried"}
+```
+
+The verb may have written, so check state before retrying: every other 503 (a parent that passes up a child's refusal
+included), a 500 from a lost executor, and every 504.
+
+```http
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/problem+json
+
+{"type":"about:blank","title":"Internal error","status":500,"restact_code":"internal",
+ "detail":"the verb runner failed during the call; the verb may have written, so check state before retrying"}
+```
+
+`Retry-After` is sent only on a "nothing ran" 503, as whole seconds from 1 to 30. A runner that gives `retryAfterMs`
+on an `unavailable` it minted (the pool does during a failed-start backoff) sets it, rounded up; otherwise it is 1.
+A 503 that needs the operator (`the verb runner needs its operator; nothing ran`) carries none, and neither does a code
+an executor claimed. A runner whose integrity check fails answers `500` with `the verb runner failed its integrity
+check; the operator must reinstall it`. Over `/mcp` and `core.invoke` the `detail` is the only signal; there is no
+`Retry-After` member. The request deadline's `504` keeps its own sentence, which says writes may have landed.
+
+No text of a runner's message reaches a client in the `503`, the `500` `host-error` and the `504` answers. restact-js ignores `Idempotency-Key`, so a client checks state before it
+retries the second kind, and an agent harness's automatic tool retries stay off against it.
+
 ### Invoking from host code
 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
@@ -877,6 +1214,26 @@ runner gets the `compose`, `object`, `request` and `response` imports and nothin
 verb gets the same bound and the same write rule as HTTP. A call that runs out of time returns
 `{ ok: false, status: 504, code: "timeout", detail }`, with the detail sentence of
 [Creating a core](#creating-a-core).
+
+### Executor context
+
+The core gives each runner call a `correlationId` (a UUID from `crypto.randomUUID()`) in the call options of
+`invoke`, `validate`, `compile` and the component driver's `invoke`. The runner's `onEvent` events carry it, and
+`core.executorContext(id)` maps it back to `{ route, depth, owner, caller }`: the verb's route (`a/b:v`), its depth in
+the composition tree (0 for the root), the verb's owner and the caller's subject, or `undefined` for an id the core does
+not know. During a deploy's own validate or compile the owner is `null`, because the stored record is read after validation; once it is read, the id maps to the stored owner (the deployer, for a new verb). Live calls and the last 256 settled ones are known. It never returns a credential or a request body. A
+component's rebuild is shared by every caller waiting on it, so its id names the verb and has `caller: null`.
+
+```ts
+const pool = createPool({
+  onEvent: (e) =>
+    console.warn(
+      e.kind,
+      e.classification,
+      e.correlationId && core.executorContext(e.correlationId),
+    ),
+});
+```
 
 ### Verb logs
 

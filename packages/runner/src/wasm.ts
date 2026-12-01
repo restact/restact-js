@@ -78,13 +78,18 @@ export type WasmVerbs = {
   // cannot interrupt one.
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean; signal?: AbortSignal },
+    opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
   ): Promise<Outcome<Envelope>>;
   invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
 };
 
 // The runtime build mints these four (H7); a verb's own forgery of one is invalid-input, not minted.
-const WASM_CODES: ReadonlySet<string> = new Set(["cpu-budget", "memory-limit", "trap", "internal"]);
+export const WASM_CODES: ReadonlySet<string> = new Set([
+  "cpu-budget",
+  "memory-limit",
+  "trap",
+  "internal",
+]);
 
 // What the js driver shares with the wasm one: the per-call imports wiring and the one outcome mapper.
 export type WasmHost = {

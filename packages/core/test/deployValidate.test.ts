@@ -173,18 +173,6 @@ describe("deploy validation runs after every earlier refusal and the size cap (#
       "unsupported-language",
     ],
     [
-      "invalid-call-graph, 400",
-      (r) =>
-        deploy(r, "n:fv", {
-          as: "alice",
-          kind: "function",
-          src: BAD,
-          query: "calls=g%3Aact",
-        }),
-      400,
-      "invalid-call-graph",
-    ],
-    [
       "an anonymous caller, 401",
       (r) => deploy(r, ROUTE, { as: null, src: BAD }),
       401,
@@ -202,6 +190,24 @@ describe("deploy validation runs after every earlier refusal and the size cap (#
       assert.equal((await stored(r)).length, 1, "only g:act");
     });
   }
+
+  // ADR 0027 choice 4A and choice 12: the script parse precedes the call-graph resolution, which now follows every
+  // authority decision. A bad source naming a missing action is 422, and validate is asked once.
+  it("a syntax error is 422 before the call graph is resolved, which was 400 before ADR 0027", async () => {
+    const v = validating();
+    const r = rig({ runner: v.runner });
+    assert.equal((await deploy(r, "g:act", { as: "alice", src: SRC })).status, 201);
+    v.seen.length = 0;
+    const res = await deploy(r, "n:fv", {
+      as: "alice",
+      kind: "function",
+      src: BAD,
+      query: "calls=g%3Aact",
+    });
+    await assertProblem(res, 422, "invalid-source");
+    assert.deepEqual(v.seen, [BAD]);
+    assert.equal((await stored(r)).length, 1, "only g:act");
+  });
 
   const big = BAD.padEnd(200, " ");
   it("an oversized POST is 413 and validate is not called", async () => {

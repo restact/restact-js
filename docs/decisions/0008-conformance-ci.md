@@ -6,6 +6,8 @@ asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtur
 pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second pass over the HTTP Verbs and MCP checks
 (#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225).
 
+Amended by ADR 0025 (2026-11-25): the required features gain `object-data-read`, which discovery advertises wherever a verb can read objects.
+
 ## Context
 
 `restact-conformance --profile core` runs the checks whose defining document is the core draft, and passing it

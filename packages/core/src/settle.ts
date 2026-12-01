@@ -1,5 +1,7 @@
 // ADR 0009 section 5: what a runner outcome becomes. `minted` is the runner's own attestation that the code
 // is its, not a code the verb returned.
+import { FAILED, INTEGRITY, isIntegrity, isOperator, OPERATOR, UNAVAILABLE } from "./texts.ts";
+
 export type Settled = { status: number; code: string; detail: string };
 
 export const TOKEN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -45,7 +47,7 @@ const MINTED: Record<string, [number, string?]> = {
   trap: [500],
   "invalid-verb-response": [500],
   "unsupported-feature": [501],
-  unavailable: [503, "the verb runner is unavailable"],
+  unavailable: [503, UNAVAILABLE],
 };
 
 export function settle(e: { code: string; message: string; minted: boolean }): Settled {
@@ -54,7 +56,14 @@ export function settle(e: { code: string; message: string; minted: boolean }): S
   if (code === "verb-not-deployed") return { status: 404, code: "not-found", detail: message };
   if (e.minted) {
     const m = Object.hasOwn(MINTED, code) ? MINTED[code] : undefined;
+    // A driver's message is never shown: two prefixes it mints select a fixed text (ADR 0023 section 5).
+    if (code === "unavailable" && isOperator(message)) {
+      return { status: 503, code, detail: OPERATOR };
+    }
     if (m) return { status: m[0], code, detail: m[1] ?? message };
+    if (code === "host-error") {
+      return { status: 500, code: "internal", detail: isIntegrity(message) ? INTEGRITY : FAILED };
+    }
     return { status: 500, code: "internal", detail: "the verb failed" };
   }
   if (!TOKEN.test(code) || code.length > 64) {

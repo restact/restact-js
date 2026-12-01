@@ -7,6 +7,7 @@ import express from "express";
 import express4 from "express-4";
 // Source, so the rig's core is the code under test.
 import { createCore, memoryStore } from "../../core/src/index.ts";
+import { ensureAnchor } from "../../core/test/helpers.ts";
 import { restact } from "../src/index.ts";
 
 export const BASE = "/restact";
@@ -90,7 +91,12 @@ export function rig(
       res.status(599).type("text/plain").send("app error handler");
     },
   );
-  return { app, real, fetched, hosts, errors, base };
+  // Creates an anchor object as alice straight in the store, for the setups where a body parser makes the
+  // data-plane PUT of ensureAnchor impossible.
+  const seedAnchor = async (path: string) => {
+    await m.objects.putObject?.(path, { owner: ALICE.sub, members: {} } as never, null);
+  };
+  return { app, real, fetched, hosts, errors, base, seedAnchor };
 }
 
 export async function listen(app: express.Express) {
@@ -203,13 +209,19 @@ export function exchange(
 export const problemCode = (body: string) =>
   (JSON.parse(body) as { restact_code?: string }).restact_code;
 
+// Creates the anchor object a deploy of `route` needs under strict binding (ADR 0027), as alice.
+export const anchored = (origin: string, route: string, base = BASE) =>
+  ensureAnchor((path, init) => fetch(`${origin}${base}${path}`, init), route);
+
 // Deploys a verb as alice over HTTP, insisting on 201.
 export async function deploy(
   origin: string,
   route: string,
   kind: "action" | "function" = "action",
   base = BASE,
+  anchor = true,
 ) {
+  if (anchor) await anchored(origin, route, base);
   const res = await fetch(
     `${origin}${base}/v1/modules?verb=${encodeURIComponent(route)}&kind=${kind}&produces=application%2Foctet-stream`,
     {

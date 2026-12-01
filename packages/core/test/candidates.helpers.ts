@@ -2,6 +2,7 @@
 // it never made. `over` replaces a method but the call is still logged first.
 import assert from "node:assert/strict";
 import type { VerbStore } from "../src/index.ts";
+import { keepStrict } from "./helpers.ts";
 
 export type StoreCall = [method: "list" | "get" | "candidates", ...args: unknown[]];
 
@@ -27,7 +28,7 @@ export function logVerbs(
     ...(inner.put ? { put: inner.put.bind(inner) } : {}),
     ...(inner.delete ? { delete: inner.delete.bind(inner) } : {}),
   } as VerbStore;
-  return Object.assign(store, { log });
+  return Object.assign(keepStrict(store, inner), { log });
 }
 
 // The arguments of every call to one method.

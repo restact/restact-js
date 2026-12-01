@@ -1,11 +1,14 @@
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
-import { isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
+import { listedTo } from "./frame.ts";
+import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
   ATTEMPTS,
   after,
+  CLAIM_DETAIL,
   decide,
   FAIL,
+  foreignCheck,
   guard,
   isThenable,
   membersAt,
@@ -13,7 +16,7 @@ import {
   refuseAnon,
   represent,
 } from "./objects.ts";
-import { bestHead, checkedHeaders, overBytes } from "./path.ts";
+import { bestHead, checkedHeaders, overBytes, storable } from "./path.ts";
 import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
@@ -26,7 +29,7 @@ const readable = (n: unknown): n is string => typeof n === "string" && !/^[$@]/.
 
 // The object half of a route (ADR 0013 section 4): one leading `/` dropped, never percent-decoded.
 function pathOf(raw: unknown, max: number): string | undefined {
-  if (typeof raw !== "string") return undefined;
+  if (typeof raw !== "string" || !storable(raw)) return undefined;
   const s = raw.replace(/^\//, "");
   if (overBytes(s, max)) return undefined;
   return s.split("/").every((g) => g !== "" && g !== "." && g !== ".." && !/^@|[:{}]/.test(g))
@@ -92,6 +95,7 @@ const SAY = {
   "object-too-large": [413, "the object would be too large"],
   conflict: [409, "the object changed during the write"],
   "property-final": [409, "a final property is already set"],
+  "ancestor-claim": [409, CLAIM_DETAIL],
   unavailable: [503, "the object store is unavailable"],
   timeout: [504, "the invocation ran out of time"],
 } as const;
@@ -103,6 +107,7 @@ type Code = keyof typeof SAY;
 export function objectImport(
   ctx: VerbsCtx,
   rec: VerbRecord,
+  eff: EffectiveGrants,
   record: Map<string, Settled>,
   bound: string,
   p: Principal,
@@ -143,7 +148,7 @@ export function objectImport(
     if (readLost) throw down();
     if (ended) throw refuse(ended);
   };
-  const denied = objectWithheld(rec);
+  const denied = eff.withheld.object;
   const path = () => (denied || bound === "" ? undefined : bound);
   // The frame's writes to its own object wait here until the verb returns (section 7).
   const buffer = new Map<string, Held>();
@@ -359,17 +364,22 @@ export function objectImport(
           members: next,
           ...(acc?.policy ? { policy: acc.policy } : {}),
         };
-        return after(
-          guard(
-            () =>
-              ctx.dl.gate((o) => ctx.store.putObject?.(key, body, acc ? acc.version : null, o)) ??
-              false,
-          ),
-          (v) => {
-            if (v === FAIL) throw down();
-            if (v === false) return again();
-          },
-        );
+        // A create is checked against the objects below it right before it is written (ADR 0027 section 8).
+        return after(acc ? "clear" : foreignCheck(ctx, p, key), (c) => {
+          if (c === "lost") throw down();
+          if (c === "claimed") throw refuse("ancestor-claim");
+          return after(
+            guard(
+              () =>
+                ctx.dl.gate((o) => ctx.store.putObject?.(key, body, acc ? acc.version : null, o)) ??
+                false,
+            ),
+            (v) => {
+              if (v === FAIL) throw down();
+              if (v === false) return again();
+            },
+          );
+        });
       });
     });
   };
@@ -396,9 +406,8 @@ export function objectImport(
   const gate = (at: string | undefined, name: unknown, conditional = false) => {
     if (denied) throw refuse("forbidden");
     if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
-    if (!ctx.writable) throw refuse("unsupported-feature");
     // An HTTP verb's writes are held until its status is known (H§http-commit); no setAtIf there.
-    if (isHttpVerb(rec)) {
+    if (eff.httpVerb) {
       if (conditional) throw refuse("unsupported-consistency");
       // An invalid path, and any path of an unbound verb's own, is no object to write.
       if (at === undefined) throw refuse("unsupported-feature");
@@ -461,7 +470,7 @@ export function objectImport(
       cas = { name, expected: e ? (e.long ? NEVER : (e.parsed as Json)) : undefined };
     }
     return go(at, new Map([[name, parsed]]), {
-      hold: !cas && (at === bound || isHttpVerb(rec)),
+      hold: !cas && (at === bound || eff.httpVerb !== undefined),
       big,
       cas,
     });
@@ -473,7 +482,7 @@ export function objectImport(
     const g = sharedAt(at, name, false);
     if (g) return sharedWrite(g, name, REMOVED, false);
     return go(at, new Map([[name, REMOVED]]), {
-      hold: at === bound || isHttpVerb(rec),
+      hold: at === bound || eff.httpVerb !== undefined,
       remove: true,
     });
   };
@@ -631,13 +640,23 @@ export function objectImport(
     );
   };
 
-  // On the pool the other functions run on the main thread and may await; in process only a sync store answers.
+  // Under `full` the ten functions of ADR 0013 and ADR 0014 act. Under `read` all seventeen of the interface are
+  // supplied, so no call reaches the runner's stand-in: reads answer as under `full`, every other function answers
+  // the same for every argument and reaches no store (ADR 0025 section 3). Under `none` nothing is supplied.
+  const reads = {
+    path,
+    get: (name: unknown) => read(path(), name),
+    getAt: (at: unknown, name: unknown) => read(pathOf(at, ctx.maxPathBytes), name),
+  };
+  const forbidden = () => {
+    throw refuse("forbidden");
+  };
+  const noShape = () => ({ properties: [], children: [], verbs: [] });
+  const noBytes = () => undefined;
   const imports =
-    ctx.runner.asyncImports === true || ctx.store.sync === true
+    eff.object === "full"
       ? {
-          path,
-          get: (name: unknown) => read(path(), name),
-          getAt: (at: unknown, name: unknown) => read(pathOf(at, ctx.maxPathBytes), name),
+          ...reads,
           set: (name: unknown, value: unknown) => write(path(), name, value),
           setAt: (at: unknown, name: unknown, value: unknown) =>
             write(pathOf(at, ctx.maxPathBytes), name, value),
@@ -645,17 +664,28 @@ export function objectImport(
             write(pathOf(at, ctx.maxPathBytes), name, value, { expected }),
           remove: (name: unknown) => unset(path(), name),
           removeAt: (at: unknown, name: unknown) => unset(pathOf(at, ctx.maxPathBytes), name),
-          // Only where the tokens are advertised, which is where `children` exists and no read can return a promise
-          // into a synchronous import.
-          ...(ctx.features.includes("object-data-access")
-            ? {
-                shape: () => shapeOf(path()),
-                shapeAt: (at: unknown) =>
-                  shapeOf(denied ? undefined : pathOf(at, ctx.maxPathBytes)),
-              }
-            : {}),
+          shape: () => shapeOf(path()),
+          shapeAt: (at: unknown) => shapeOf(denied ? undefined : pathOf(at, ctx.maxPathBytes)),
         }
-      : { path };
+      : eff.object === "read"
+        ? {
+            ...reads,
+            set: forbidden,
+            setAt: forbidden,
+            setAtIf: forbidden,
+            setSubject: forbidden,
+            setSubjectAt: forbidden,
+            remove: forbidden,
+            removeAt: forbidden,
+            setBytes: forbidden,
+            setBytesAt: forbidden,
+            shape: noShape,
+            shapeAt: noShape,
+            getBytes: noBytes,
+            getBytesAt: noBytes,
+            query: () => ({ objects: [] }),
+          }
+        : {};
   // The frame's answer once a read failed or a refusal ended the frame, whatever the verb did after (checked before
   // any other outcome).
   const lostAnswer = () =>

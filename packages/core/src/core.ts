@@ -1,3 +1,4 @@
+import { type BindingConfig, markFullAuthority } from "./binding.ts";
 import {
   checkRequestTimeout,
   type Deadline,
@@ -6,12 +7,14 @@ import {
   startDeadline,
   TIMEOUT_DETAIL,
 } from "./deadline.ts";
+import { createExecutors } from "./executors.ts";
+import { checkGrants, hostGrants } from "./grants.ts";
 import { checkHttpVerbs } from "./http.ts";
 import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
-import { concreteRoute, grammarRefusal, parseObjectPath } from "./path.ts";
+import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
@@ -25,15 +28,15 @@ const HOST =
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
 // The base-path grammar of the draft's base-url section: empty, or segments each preceded by "/".
-function checkBasePath(base: unknown): string {
-  if (typeof base !== "string") throw new TypeError("createCore: basePath must be a string");
+function checkBasePath(base: unknown, name = "basePath"): string {
+  if (typeof base !== "string") throw new TypeError(`createCore: ${name} must be a string`);
   if (base === "") return base;
   if (!base.startsWith("/"))
-    throw new TypeError(`createCore: invalid basePath ${JSON.stringify(base)}`);
+    throw new TypeError(`createCore: invalid ${name} ${JSON.stringify(base)}`);
   for (const seg of base.split("/").slice(1)) {
     const dots = seg.replace(/%2e/gi, ".");
     if (!SEGMENT.test(seg) || dots === "." || dots === "..") {
-      throw new TypeError(`createCore: invalid basePath ${JSON.stringify(base)}`);
+      throw new TypeError(`createCore: invalid ${name} ${JSON.stringify(base)}`);
     }
   }
   return base;
@@ -109,31 +112,95 @@ function validPrincipal(p: unknown): Principal | undefined {
   const r = take(roles);
   const g = take(groups);
   const sc = take(scopes);
-  if (sub !== null && (typeof sub !== "string" || sub === "")) return undefined;
+  if (sub !== null && (typeof sub !== "string" || sub === "" || !storable(sub))) return undefined;
   if (!r || !g || !sc) return undefined;
   if (!(claims instanceof Map)) return undefined;
   const copy = new Map<string, string>();
+  let acting = false;
   for (const [k, v] of claims) {
     if (typeof k !== "string") return undefined;
-    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy.
-    if (k === "act") continue;
+    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy. It means a
+    // delegated request, which is never marked full-authority and so never an operator.
+    if (k === "act") {
+      acting = true;
+      continue;
+    }
     if (typeof v !== "string") return undefined;
     copy.set(k, v);
   }
-  return Object.freeze({
+  const out: Principal = Object.freeze({
     sub,
     roles: Object.freeze(r),
     groups: Object.freeze(g),
     scopes: Object.freeze(sc),
     claims: copy,
   });
+  if (!acting) markFullAuthority(out);
+  return out;
 }
 
 const hasWrites = (s: object, ...methods: string[]) =>
   methods.some((m) => typeof (s as Record<string, unknown>)[m] === "function");
 
+// ADR 0027 section 1: the mode, the operator predicate and whether the ancestor guard applies.
+function resolveBinding<H>(opts: CoreOptions<H>, provider: PrincipalProvider<H>): BindingConfig {
+  const { objectBinding, operator } = opts;
+  if (objectBinding !== undefined && objectBinding !== "implicit" && objectBinding !== "strict") {
+    throw new TypeError('createCore: objectBinding must be "implicit" or "strict"');
+  }
+  if (operator !== undefined && typeof operator !== "function") {
+    throw new TypeError("createCore: operator must be a function when present");
+  }
+  const mode = objectBinding ?? (provider.configured ? "strict" : "implicit");
+  if (mode === "implicit" && provider.configured && objectBinding === "implicit") {
+    console.warn(
+      'restact: objectBinding "implicit" with authentication lets any principal who may deploy bind a verb above ' +
+        'another principal\'s objects; remove the option, or set "strict", to bind a verb to an object its deployer owns',
+    );
+  }
+  return {
+    mode,
+    operator,
+    guard: mode === "strict" && provider.configured,
+    verbs: opts.verbs,
+  };
+}
+
+// Strict binding needs the store pair to tie a write to the anchor it decided on, to list a cascade and to look
+// below a path; each missing member is named with the opt-out. Only a writable store needs its members.
+function checkStrictPair<H>(
+  opts: CoreOptions<H>,
+  objectsWritable: boolean,
+  verbsWritable: boolean,
+  guard: boolean,
+): void {
+  const need = (member: string, store: string) => {
+    throw new TypeError(
+      `createCore: objectBinding "strict" needs ${member} on the ${store} store; implement it or set objectBinding: "implicit"`,
+    );
+  };
+  const { verbs, objects } = opts;
+  if (verbsWritable) {
+    if (typeof verbs.putBound !== "function") need("putBound", "verbs");
+    if (verbs.anchors === undefined || verbs.anchors !== objects) {
+      throw new TypeError(
+        'createCore: objectBinding "strict" needs the verbs store\'s anchors to be the objects store the core is given; ' +
+          'build the pair together or set objectBinding: "implicit"',
+      );
+    }
+  }
+  if (objectsWritable) {
+    if (typeof verbs.anchored !== "function") need("anchored", "verbs");
+    if (guard && typeof objects.foreignBelow !== "function") need("foreignBelow", "objects");
+  }
+}
+
 export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const base = checkBasePath(opts.basePath);
+  // Written into URI references only; routing keeps `base`. Never taken from a request header field.
+  const publicBase =
+    opts.publicBasePath === undefined ? base : checkBasePath(opts.publicBasePath, "publicBasePath");
+  const ceiling = checkGrants(opts.grants);
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
   const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
   const { principal: provider } = opts;
@@ -183,6 +250,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         "store can return is your own.",
     );
   }
+  const binding = resolveBinding(opts, provider);
   const discovery = `${base}/.well-known/restact`;
   const maxBytes = opts.maxObjectBytes ?? 1024 * 1024;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
@@ -221,6 +289,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       opts.objects.atomicConditional &&
       hasWrites(opts.objects, "putObject") &&
       hasWrites(opts.objects, "deleteObject"),
+    binding,
     // Identity fields a caller-dependent answer varies on, one entry per field name.
     vary: [
       ...new Map([
@@ -263,6 +332,21 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes < 1) {
     throw new TypeError("createCore: mcp.maxRequestBytes must be a positive integer");
   }
+  // The one answer to what this host can grant; the feature tokens and every verb's bindings read it (ADR 0025).
+  const grants = hostGrants({
+    ceiling,
+    runner: opts.runner,
+    objects: {
+      writable: objectsCtx.writable,
+      children: hasWrites(opts.objects, "children"),
+      sync: opts.objects.sync === true,
+    },
+    verbs: { sync: opts.verbs.sync === true },
+    http: http !== undefined,
+  });
+  if (binding.mode === "strict") {
+    checkStrictPair(opts, objectsCtx.writable, verbsWritable, binding.guard);
+  }
   const features = [
     "query-input",
     ...(objectsCtx.writable ? ["conditional-requests"] : []),
@@ -277,24 +361,25 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           "property-inheritance",
         ]
       : []),
-    // shape calls `verbs.candidates()` inside a synchronous import in process, so both stores must answer synchronously there.
-    ...(objectsCtx.writable &&
-    hasWrites(opts.objects, "children") &&
-    (opts.runner.asyncImports === true || (opts.objects.sync === true && opts.verbs.sync === true))
-      ? ["object-data-access", "object-self-path", "object-cas", "object-remove"]
-      : []),
+    ...(grants.object === "none" ? [] : ["object-data-read", "object-self-path"]),
+    ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
     ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
-    // A child must run on a worker the deadline can terminate, or a loop in one frame outlives the tree.
-    ...(opts.runner.asyncImports === true && opts.runner.preempts === true ? ["composition"] : []),
+    ...(grants.compose === "full" ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
+    ...(binding.mode === "strict" ? ["object-binding"] : []),
+    ...(binding.guard ? ["ancestor-creation-guard"] : []),
   ];
+  const executors = createExecutors();
   const verbsCtx: Omit<VerbsCtx, "dl"> = {
     ...objectsCtx,
+    executors,
     verbs: opts.verbs,
     verbsWritable,
     features,
+    grants,
     base,
+    publicBase,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.
     ...(opts.runner.wasmVerbs && opts.artifacts
@@ -315,6 +400,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features: verbsCtx.features,
     ...(http ? { httpVerbs: { requestHeaders: http.ceiling } } : {}),
     consistency: opts.objects.consistency,
+    ...(binding.mode === "strict" ? { objectBinding: "strict" } : {}),
     ...(verbsWritable
       ? {
           acceptedSourceLanguages: verbsCtx.wasm
@@ -346,6 +432,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         done();
       }
     },
+    executorContext: (id) => executors.lookup(id),
     async invoke(route, input, o) {
       let p: Principal | undefined;
       try {

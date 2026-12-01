@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { VerbStore } from "../src/index.ts";
+import { aliceOperator } from "./dataPlane.helpers.ts";
 import { deploy, putPolicy, rig, stored } from "./deploy.helpers.ts";
+import { keepStrict } from "./helpers.ts";
 import { put, putFn, verbProblem } from "./invoke.helpers.ts";
 
 const ran = (r: ReturnType<typeof rig>) => r.stub.calls.map((c) => c.source);
@@ -50,7 +52,7 @@ describe("the walk up (l.758-760, l.769-770)", () => {
   });
 
   it("a root definition runs for /a/b:v, and a nearer one beats it", async () => {
-    const r = rig();
+    const r = rig({ operator: aliceOperator });
     await putFn(r, ":v", { src: "ROOT" });
     assert.equal((await r.call("GET", "/a/b:v")).status, 200);
     await putFn(r, "a:v", { src: "A" });
@@ -59,7 +61,7 @@ describe("the walk up (l.758-760, l.769-770)", () => {
   });
 
   it("/:v runs only the root definition, with no walk", async () => {
-    const r = rig();
+    const r = rig({ operator: aliceOperator });
     await putFn(r, "a:v", { src: "A" });
     await verbProblem(await r.call("GET", "/:v"), 404, "not-found");
     await putFn(r, ":v", { src: "ROOT" });
@@ -102,21 +104,25 @@ describe("resolution ignores policy (l.763-769)", () => {
 
 describe("an unresolved route and a failing store", () => {
   const flaky = { candidates: false, get: false, ghost: false };
-  const verbs = (v: VerbStore): VerbStore => ({
-    atomicConditional: v.atomicConditional,
-    list: v.list.bind(v),
-    candidates: (...a) => {
-      if (flaky.candidates) throw new Error("store down");
-      return v.candidates(...a);
-    },
-    get: (...a) => {
-      if (flaky.get) throw new Error("store down");
-      // a delete that raced the call: named by candidates, then gone
-      return flaky.ghost ? undefined : v.get(...a);
-    },
-    put: v.put?.bind(v) as VerbStore["put"],
-    delete: v.delete?.bind(v) as VerbStore["delete"],
-  });
+  const verbs = (v: VerbStore): VerbStore =>
+    keepStrict(
+      {
+        atomicConditional: v.atomicConditional,
+        list: v.list.bind(v),
+        candidates: (...a) => {
+          if (flaky.candidates) throw new Error("store down");
+          return v.candidates(...a);
+        },
+        get: (...a) => {
+          if (flaky.get) throw new Error("store down");
+          // a delete that raced the call: named by candidates, then gone
+          return flaky.ghost ? undefined : v.get(...a);
+        },
+        put: v.put?.bind(v) as VerbStore["put"],
+        delete: v.delete?.bind(v) as VerbStore["delete"],
+      },
+      v,
+    );
 
   it("is 404 not-found, and the core does not advertise verb-not-deployed", async () => {
     const r = rig();

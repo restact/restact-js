@@ -5,6 +5,12 @@ Status: Accepted, 2026-11-08, approved by Chris.
 Amended by ADR 0022 (2026-11-25): a request deadline caps a root's tree deadline; see the note under "Composition and
 deadlines".
 
+Amended by ADR 0023 (2026-11-29, slices 2 and 3): see the notes under "Drivers", "Composition and deadlines", "Failure
+and shutdown" and "Minted codes".
+
+Amended 2026-11-29 for #15 (accepted by Nathan): the in-process driver's JSPI mode, its cap on suspended calls and its memory.
+See the amendment at the end.
+
 ## Context
 
 The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
@@ -87,6 +93,17 @@ not expect settles that call `host-error` the same way. A reply still unread whe
 of step: the job keeps its own outcome, which every reply in it was checked against, and the pool replaces the worker
 instead of reusing it.
 
+Amended by ADR 0023 (2026-11-29, slice 2): the Node pool is one scheduler and one dispatch module, neither with a `node:`
+import, over a thread executor behind an internal seam (`packages/runner/src/scheduler.ts`, `dispatch.ts` and
+`node/thread.ts`). The table above holds: `asyncImports` is `true` and the deadline ends a pure loop by `terminate()`.
+The host now re-checks every message a worker sends, so the rule above is wider: a wrong id, any message while a
+request is outstanding (the outcome included), a message from an idle worker, an import name outside the WIT, an
+argument of the wrong type, more than 64 log lines in a call, a malformed outcome and a reply left unread each end the
+worker. A call in progress is `host-error` and one that had finished keeps its outcome. A slot is free once its
+worker's exit is observed, not when `terminate()` returns; a worker that has not exited 1 s after the kill is a lost
+slot that still counts toward `maxWorkers`. The pool takes `onEvent` and has `executors`
+([ADR 0023](0023-executor-family.md) section 5; the [runner README](../../packages/runner/README.md#pool-events-and-counts)).
+
 ## Composition and deadlines
 
 A parent's worker blocks in the bridge while its child runs, and children run one at a time, so a tree holds at most
@@ -97,6 +114,14 @@ resolves `unavailable`. A queued child waits under its tree's deadline, so a poo
 timeouts, not a hang. Memory peaks at `maxWorkers` times the 24 MiB heap plus per-worker overhead (isolate, jco
 glue, memory outside the heap, the spare), sized with a 12 MiB input. That bound is the pool's; the in-process
 runner's is the tree-depth one above.
+
+Amended by ADR 0023 (2026-11-29, slice 3): `maxQueue` also counts calls waiting on the pool's cold load of the
+runner, so `maxQueue: 0` on a pool that has not loaded yet refuses every call until it has. A new `maxQueuedBytes`
+(default 268,435,456, from 16,777,216 up) counts the input, component or artifact, and twice the source length of each
+call queued or waiting on the cold load; it is reserved before any copy and released at hand-over, where the pool drops
+its references. Over either ceiling a call is `unavailable` ("the pool is at capacity") before it starts, a composed
+child included. `createPool` throws a `TypeError` for a `maxQueuedBytes` that is not a number and a `RangeError` for
+one out of range.
 
 A tree has one deadline; a sub-invocation never gets a fresh budget (rule 3). A child gets the smaller of its own
 wall limit and the time left on the tree deadline, and after the tree deadline it is refused `timeout` unstarted,
@@ -162,6 +187,17 @@ quotas (§security). `close()` refuses every later call with `unavailable`, comp
 included, since the runner knows no trees. In-flight calls finish or reach their own deadlines, so a long deadline
 delays shutdown; then the workers are terminated.
 
+Amended by ADR 0023 (2026-11-29, slice 2): a worker that cannot start (`new Worker` throws, it exits before it is
+ready, or it is not ready in 10 s; a worker is ready once its spare instance is built) is a failed start, and the call
+that needed it is `unavailable` with nothing run, where it was `host-error`. The pool then starts no worker for 1 s,
+doubling per failed start to 30 s, starts none while idle, and resets after a worker comes up. A call that finds a
+spare worker is not affected, and one that needs a new worker during the backoff is `unavailable` at once. A crash of
+a worker that was up is still `host-error`, and the replacement starts when a slot is free, which is when the crashed
+worker's exit is observed. `close()` refuses later calls and queued calls with `unavailable`, lets in-flight calls end
+at their own deadlines, ends the workers, and waits for each exit for at most 1 s, so an end that never comes leaves a
+lost slot and does not hang `close()`. With every slot lost, calls are `unavailable` with a message that tells the
+operator to restart the host process.
+
 ## Node entry
 
 `@restact/runner/node` exports `createPool` and a `createRunner` wrapper whose default source reads `gen/` over fs;
@@ -188,6 +224,15 @@ tag into `invalid-input`; or when the verb returned a code and message that an i
 invocation, unchanged; the same code with another message is not minted. Otherwise it is `false`; for
 `syntax-error` and `script-error`, outside restactd's reserved codes, it does not matter.
 Across a tree the core settles codes at each frame's boundary and keeps no record (ADR 0007).
+
+Amended by ADR 0023 (2026-11-29, slice 2): on the pool the host derives `minted` from what an executor claims and does
+not take the claim as given. It holds only where the pair is one the host handed over in this call, or the code is
+`trap`, `memory-limit`, `host-error` or one the build attests; any other claim is `false`. A `minted` claim of
+`unavailable` that the host did not hand over becomes a minted `host-error` with a fixed text, since the call may have
+run; an unminted one is the verb's own code. `unavailable` for a failed start, a full queue, a closed pool and a
+backoff is raised by the pool and is minted. `RunnerError` gains an optional `retryAfterMs`, set only on the
+`unavailable` that the pool returns for a call refused during a failed-start backoff; the core turns it into
+`Retry-After`.
 
 ## Threat model
 
@@ -216,3 +261,94 @@ Both drivers return `payload-too-large` (minted) for a source over 256 KiB or an
 load, queue or spawn. It is in the draft's error table (413, the request content exceeds a server size cap), so
 the core can put it on the wire as is for a request's own body or source. A composed child's input is built by a
 verb, so the core maps that case itself.
+
+## Amendment, 2026-11-29 (#15)
+
+Accepted by Nathan 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12 on
+[#15](https://github.com/stackumi/restact-js/issues/15). It takes effect with the pull request that makes
+`createRunner` report `asyncImports: true` (PR-11 of the gap plan). #314 W1 put `Call` behind an import adapter
+under which an import may suspend and added `runOnAsync`; W2 builds `gen/js_runner_jspi` from the pinned bytes with
+its own integrity entry (ADR 0002). This amendment is the in-process use of both. It covers the in-process driver on
+Node, Deno, Bun and workerd. The pool and the executors of ADR 0023 do not change.
+
+Selection:
+
+- `createRunner` loads the JSPI build when `WebAssembly.Suspending` and `WebAssembly.promising` are both functions at
+  construction, and the synchronous build otherwise. A new option, `asyncImports`, overrides the check. `false`
+  forces the synchronous build. `true` requires JSPI and throws at construction where it is absent, so a host that
+  needs async stores learns it at start, not from a verb that gets no object import. Omitted, the check decides. Any
+  other value throws, as a bad `maxTicks` does.
+- The `asyncImports` field reports the choice, and `preempts` stays `false` in both modes. In the Drivers table the
+  in-process row's Async imports cell reads "where the engine has JSPI".
+- The core reads the field as it reads the pool's. ADR 0025's `hostGrants` gives the object tier of its
+  `asyncImports` rows and keeps compose `unadvertised` (ADR 0010, amendment of 2026-11-29). `createCore` still
+  requires `trustedVerbs: true` for this driver (ADR 0019).
+
+Running a call:
+
+- In JSPI mode every call runs through `runOnAsync` on its own instance, the spare as today. An import may return a
+  promise. The instance suspends at it, and the thread runs other work, other calls included.
+- An awaited import races the call's deadline and its signal (ADR 0022). At either, the wait ends, the guest is
+  resumed into `HostAbort` and runs no more verb code, and the call answers `timeout` (minted). The import's later
+  result or rejection is dropped. The race also releases the suspended stack: once it has settled, nothing the store
+  holds refers to the instance, so a store that never answers holds neither an instance nor a place under the cap
+  past the deadline. A store operation already started is not cancelled, and a write the store accepts after the
+  timeout lands, as on the pool. `dispatchAsync` awaits the embedder's import with no such race today. #15 adds it in
+  the in-process layer, around the imports it hands to `runOnAsync`, unless the #314 session agrees to move it into
+  `Call`.
+- Between imports a verb runs synchronously and is not preempted. The deadline is checked where it is today: at each
+  import call and return, in the clock stubs and at interrupt ticks. On workerd the clock stays frozen during
+  synchronous execution and advances across an awaited store call that does I/O.
+- `validate` runs on the JSPI build and makes no import call, so it never suspends.
+- `invokeSync` in JSPI mode answers `host-error` with a fixed message that names `asyncImports: false`, without
+  instantiating. The core never calls it (ADR 0010 section 6). On the synchronous build it is unchanged. Keeping the
+  synchronous module set compiled beside the JSPI one for it lost: every JSPI runner would hold a second compiled
+  runner for an entry point no shipped caller uses. The packages are unpublished, so no published caller breaks.
+
+Concurrency and memory (ruling D12):
+
+- In JSPI mode at most `maxSuspended` calls hold an instance at once, default 8, an integer of at least 1 checked at
+  construction as `maxTicks` is. A call holds its place from instantiation until its guest has unwound, so one of
+  them runs at a time and the rest are suspended. The spare is one instance more, as today.
+- A call over the cap queues in arrival order under its deadline and signal, as on the pool. One that reaches either
+  while queued answers `timeout` unstarted. With `maxQueue` calls already waiting (default 64, the pool's, confirmed by Nathan on 2026-11-29) a call
+  answers `unavailable` (minted). A queued call is framed when it takes its place, so the queue holds no copy of its
+  input.
+- On the synchronous build calls cannot overlap, and neither option applies.
+- Memory in JSPI mode peaks at about (`maxSuspended` + 1) times one instance: the 24 MiB heap plus the memory outside
+  it (Memory, above). At the default that is nine instances on one thread, above 200 MiB when every heap is full. On
+  workerd's 128 MB isolate a host lowers `maxSuspended`, or each call's `heapBytes`, to fit, and the runner README
+  says so. The tree-depth bound of Drivers does not apply, since this driver composes nothing.
+- Cost: one compiled module set where JSPI is chosen, in place of the synchronous one, and one promise per import call
+  that returns a promise.
+
+Threat model, added:
+
+| Attacker controls                             | Gains                                                                  | Why it stays within the caller's authority                                                                                                                                                                                 |
+| --------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a verb's code                                 | a suspension at any import, one place under the cap until its deadline | a suspended verb runs no code; the race ends its wait at the deadline or the abort, and its later result is dropped                                                                                                        |
+| a verb interleaved with another caller's verb | nothing across calls                                                   | each instance's imports read the call attached to its own slot; `runOnAsync` refuses a second call on a slot; `Call`, the handed codes, the sink and `MINTED` are per instance, and no module state names the current call |
+| a request                                     | many slow calls                                                        | the cap and the queue answer `timeout` or `unavailable`: availability, not authority                                                                                                                                       |
+
+A store is host code. One that hangs costs each call its deadline and frees its place, and its error text still never
+reaches the verb (ADR 0013).
+
+Q15-1, ruled option (a) by Nathan on 2026-11-29: wasm verbs. The core's grants are one per host and read
+`runner.asyncImports`, but `createWasmVerbs` runs a component through the synchronous `runOn`. In JSPI mode a
+component bound to an async store would get the object tier and then fail `host-error` (`500`) at its first read.
+
+- (a) A JSPI build of the wasm runner, so a component's imports suspend through the same `runOnAsync` path.
+  Decided: it keeps ADR 0025's one host tier and keeps discovery faithful. Cost: one more transpile in `gen/` with
+  its integrity entry (ADR 0002), package growth by that build's core modules (the pull request measures and states
+  it), and PR-11 grows from M to L. #15 is size L.
+- (b) A tier per verb kind, so a component in process sees the synchronous rows. Discovery's object tokens are
+  server-wide, so a token would be listed that a component cannot use. It needs an ADR 0025 amendment and a
+  maintainer's ruling on §discovery's faithfulness, and lost for that reason.
+- (c) No wasm verbs in JSPI mode unless the host forces the synchronous build. It takes in-process components away on
+  Node 24, Deno and workerd, and lost for that reason.
+
+What #15 waits for: ADR 0023 PR B and #314 W3 (stackumi/restact-js#343) to merge, and agreement with the #314 session on
+any change to `Call`, `runOnAsync` or the import adapter, since its later slices build on them.
+
+Consequences: the revisit "the runner supports JSPI" is met for the in-process driver. The revisit on in-process
+composition stands with ADR 0023's Runtimes table (ADR 0010, amendment of 2026-11-29).

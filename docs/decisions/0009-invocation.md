@@ -3,6 +3,7 @@
 Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings"). Amended
 2026-11-14 for repeated `requires` tokens (#47, section 6), and 2026-11-15 for `{id}` in verb-property writes
 (#45, section 1). Amended by ADR 0021 (2026-11-24): section 1 reads `candidates`, not `list(v)`.
+Amended by ADR 0025 (2026-11-25): section 2, between steps 5 and 6: a stored HTTP verb on a core without `verb-http-handler` and a stored record whose `httpVerb` has a `verify` member are `501` after authority and before the `requires` check, a stored record whose `declarations` is not an object is `500` `internal` right after authority, before those holds, and one whose `lang` and `imports` disagree is `500` after them.
 
 Amended by ADR 0022 (2026-11-25): section 4's wall clock is capped by the request deadline.
 
@@ -114,8 +115,8 @@ trusted.
   gains no dependency. The root frame's sink is bound to the invoked route and depth 0, and `VerbLog` becomes
   ADR 0007's `(entry, { route, depth })`. The route comes from the caller's path, so every byte of its UTF-8 form
   outside 0x21-0x7E, and `%`, is percent-encoded before it reaches a sink: a decoded newline or escape cannot forge
-  a log line (restactd pins the same attack). A lone surrogate from `core.invoke` becomes U+FFFD, so this never
-  throws.
+  a log line (restactd pins the same attack). A route with U+0000 or a lone surrogate is refused with `400`
+  `invalid-input` before anything is logged (ADR 0005).
 
 ### 4. Limits
 
@@ -423,7 +424,7 @@ Settlement:
   `core.fetch` resolves.
 - stub: an anonymous caller refused a read of `code`, `meta` or `policy` gets `401` with the challenge
   (l.1298-1299).
-- stub: a newline, escape or lone surrogate in the invoked route reaches the log sink percent-encoded.
+- stub: a newline or escape in the invoked route reaches the log sink percent-encoded; a route with a lone surrogate is `400` `invalid-input` and logs nothing.
 
 Features:
 

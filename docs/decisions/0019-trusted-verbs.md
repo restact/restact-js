@@ -60,3 +60,19 @@ With a writable store, `trustedVerbs: true` also says that everyone policy lets 
 - A preempting runner constructs with the option absent, `false` and `true`.
 - A non-boolean `trustedVerbs` throws with either runner.
 - Discovery is byte-for-byte the same with and without the option on a preempting runner.
+
+## Amendment, 2026-11-29
+
+For #16 (ruled by Nathan Byrd, 2026-11-29; see [ADR 0023](0023-executor-family.md) rulings 25 to 29 and
+[ADR 0026](0026-dynamic-workers-executor.md)):
+
+- The first Consequences bullet's workerd clause is replaced: on workerd outside hosted Cloudflare, and wherever the
+  runner is in process, a host needs `trustedVerbs: true`; on hosted Cloudflare the Dynamic Workers driver preempts
+  (ADR 0023 section 6). The driver is planned (#314); until it ships, hosted Cloudflare hosts need `trustedVerbs: true`
+  too.
+- The Context's "on workerd the clock does not advance during a run" still holds for the in-process runner. The Dynamic
+  Workers driver does not rely on that clock: its deadline lives in the front (ADR 0026 section 4).
+- Item 1 is unchanged. If spec question S2 is refused (stackumi/restact#221), a driver fact `boundsGuest` (a proposed
+  name) is added here by a further amendment (ADR 0023 ruling 25).
+- ADR 0015's claim that untrusted wasm verbs belong on "the pool only" gains the Dynamic Workers driver once it passes
+  its hosted contract job (ADR 0015, Amendment 2026-11-29).

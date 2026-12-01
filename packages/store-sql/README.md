@@ -3,7 +3,8 @@
 An `ObjectStore`, a `VerbStore` and an `ArtifactStore` for `@restact/core` that keep their data in a SQL database.
 The package has the shared store, the SQLite backend, the Postgres backend and the Cloudflare D1 backend. Every
 object and verb operation is one autocommit statement, and a conditional write wins or loses by the number of rows
-it changed.
+it changed. The one exception is `verbs.putBound` on SQLite and D1, which runs two statements as one atomic batch (see
+[Object binding](#object-binding)).
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
@@ -138,25 +139,47 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   deployers can reach. `trustedVerbs: true` asserts that, and the operator must control who writes the table, from
   another host too. A Worker never preempts: its clock does not advance during a run, so `wall_ms` does not end a script
   there, and the platform's CPU limit ends a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel,
-  which bounds a run; only the platform's CPU limit ends a compile or an escaped verb. See
-  [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
+  which bounds a run; only the platform's CPU limit ends a compile or an escaped verb. A hosted Cloudflare driver that
+  preempts is planned ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), #314); it is not available
+  yet. See [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 - Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
   `consistency: "conditional"`.
 - Before this Worker moves to a `@restact/runner` with a new pin, list the pin from the writable deployment; see the
   core README's [Upgrading the runner](../core/README.md#upgrading-the-runner).
-- D1 documents a 2,000,000-byte limit on a value or row. A record's fields share one row (an object's data and its
-  policy; a verb's code, policy and declarations), so the limit bounds their sum, not each field alone. Artifacts are
-  stored in 1 MiB chunks, which fit.
-- Artifacts cost one query per MiB to write and one per MiB to read. D1 limits a Worker invocation to 50 queries on the
-  free plan and 1,000 on the paid plan, so a large artifact uses a large share of that. The first call on a store
-  instance adds the `meta` read. After a torn read, `get` repeats the head and chunk queries once, and again only while
-  the head's generation keeps changing, for at most 4 head reads in all. On an undamaged store each retry follows a put
-  that completed, and the bound stops a run of puts from holding a reader; a damaged head gets one retry and then
-  `undefined`. A retry spends queries, so a large artifact can reach the invocation's query limit first, and then the
-  driver's error propagates. Faster BLOB reads on D1 are tracked in
-  [#179](https://github.com/stackumi/restact-js/issues/179).
-- The tests run against miniflare's D1 from Node, not against real D1 and not inside a Worker. Miniflare does not
-  enforce the 2,000,000-byte limit, so that limit is D1's documented one, not a measured one.
+- On D1, keep `maxObjectBytes` at or below 960 KiB (983,040 bytes). D1 documents a 2,000,000-byte limit on a value or
+  row, and a record's fields share one row. An object's members and its policy are each capped by `maxObjectBytes` as
+  stored. Two capped fields of 983,040 bytes come to 1,966,080 bytes and leave 33,920 for the keys and metadata, which
+  take about 2.4 KB at the default `maxPathBytes`, plus the owner, so the figure covers an object row. A verb's code and
+  its policy are each capped, and its declarations have no total cap, so the figure does not cover the whole verb row. A
+  write past the limit gets the driver's error, which the core answers `503`. Artifacts are stored in 1 MiB chunks,
+  which fit. A run of plain SQL against real D1 on the free plan on 2026-11-28
+  ([#187](https://github.com/stackumi/restact-js/issues/187)) stored and read back single BLOBs of 4,000,000 and
+  8,000,000 bytes and refused 8,500,000 bytes and every larger size tried (`SQLITE_TOOBIG`); two 6,000,000-byte BLOBs in
+  one row were refused, so the limit is on the row. That is about four times the documented figure, on one plan and one
+  date. Cloudflare may enforce the documented limit, and 2,000,000 bytes stays the bound to plan for.
+- Artifacts cost one query per MiB to write and one per MiB to read. D1 documents a limit of 50 queries per Worker
+  invocation on the free plan and 1,000 on the paid plan, so a large artifact uses a large share of that. The first call
+  on a store instance adds the `meta` read. After a torn read, `get` repeats the head and chunk queries once, and again
+  only while the head's generation keeps changing, for at most 4 head reads in all. On an undamaged store each retry
+  follows a put that completed, and the bound stops a run of puts from holding a reader; a damaged head gets one retry
+  and then `undefined`. A retry spends queries, so a large artifact can reach the invocation's query limit first, and
+  then the driver's error propagates. Faster BLOB reads on D1 are tracked in
+  [#179](https://github.com/stackumi/restact-js/issues/179). In the same run, requests of 51 and 55 plain D1 queries and
+  a 51-query artifact read succeeded on the free plan; that is an observation, and the documented limits stay the bound.
+- Artifact reads inside a deployed Worker on the Workers Free plan, measured on 2026-11-28: 1, 5 and 20 MiB came back
+  byte-exact on all 3 reads each (4, 8 and 23 queries). At 44 MiB and at 48 MiB, 1 of 2 reads each ended with
+  Cloudflare's "Worker exceeded resource limits" page (HTTP 503), and at 60 MiB all 3 did. No failed read returned
+  partial bytes. The page does not say which resource ran out, so the cause is not established. These are observations
+  on the free plan, not limits, and they say nothing about the paid plan, where artifact reads were not measured. Wasm
+  verbs on Workers need the paid plan. At the ratio ADR 0015's calibration measured at 10 MiB (about 1.7 times the
+  component, [ADR 0015](../../docs/decisions/0015-wasm-verbs.md) section 8), the default 1 MiB component cap gives an
+  artifact of about 1.7 MiB. See [#302](https://github.com/stackumi/restact-js/issues/302).
+- The automated tests run against miniflare's D1 from Node, not against real D1 and not inside a Worker. Miniflare does
+  not enforce the 2,000,000-byte limit. A manual run on 2026-11-28
+  ([#285](https://github.com/stackumi/restact-js/issues/285)) ran the store code on Node against real D1 through a
+  remote binding: `d1.test.ts`, `d1Contract.test.ts` and `d1ContractPaged.test.ts` passed 184 of 184, as under
+  miniflare, with the same `rows_read` and `rows_written` counts. The same run deployed `d1Store` in a Worker: every
+  `verbs.candidates` answer matched the expected headers, with at most 4 queries per request.
 
 ## Options
 
@@ -178,8 +201,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 
 ## Your own backend
 
-`sqlStore(driver, dialect, options)` is the shared store. A driver is two functions, and it is synchronous when it
-sets `sync: true`. It may add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
+`sqlStore(driver, dialect, options)` is the shared store. A driver is `all` and `run`, and it is synchronous when it
+sets `sync: true`. It may add `batch` (see [Object binding](#object-binding)); it may also add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
 makes that write count as 0 rows changed (a lost race), and any other answer lets the error propagate. Other
 statements never consult it. It may also set `chunksPerRead`, the number of artifact chunk rows `get` reads per query.
 It must be a positive integer, or `sqlStore` throws a `TypeError`. Each group is converted to bytes as it arrives, so
@@ -193,6 +216,8 @@ const driver: Driver = {
   sync: true, // leave out when the functions return promises
   all: (sql, params) => rowsOf(sql, params), // rows as objects
   run: (sql, params) => rowsChangedBy(sql, params), // the count of rows the statement changed
+  // Optional: runs the statements in order as one transaction, atomic and isolated, and returns each one's row count.
+  batch: (stmts) => runInTransaction(stmts),
 };
 const { objects, verbs, artifacts } = sqlStore(driver, sqliteDialect);
 ```
@@ -208,6 +233,29 @@ without letting the planner choose a sequential scan from the statistics: SQLite
 writes `col = v AND col >= v AND col <= v`. A custom dialect must supply all four.
 `sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count,
 or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
+
+## Object binding
+
+Under strict [object binding](../core/README.md#object-binding) the core needs four members that both stores provide
+(`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change: the schema stays
+at 1 and no index or column is added.
+
+- `putBound` writes a verb and gives its anchor object a new version in one atomic step. On Postgres it is one
+  statement, a data-modifying `WITH` that locks the anchor row at the decided version, writes the verb row, and bumps
+  the anchor's version only if the verb write returned a row, so a pool needs no pinned client. On SQLite and D1 it is
+  two statements sent through `Driver.batch` or `D1Like.batch`: the verb row is written only where the anchor still has
+  the decided version, and the anchor is bumped only where the verb row now has the new version.
+- `Driver.batch` and `D1Like.batch` must run their statements atomically and isolated from other statements, or be
+  omitted. A driver or binding that omits `batch` on a two-statement dialect gets a store with no `putBound`, and
+  `createCore` then refuses `strict` and names the opt-out `objectBinding: "implicit"`. `sqliteStore` supplies a
+  `batch` that runs `BEGIN IMMEDIATE` on its connection, so it needs a synchronous connection; `d1Store` passes
+  `D1Like.batch` through when the binding has one (D1 runs a batch atomically).
+- `anchored` pages the verbs anchored at an object with one range scan of `verbs_pattern` over the pattern and the
+  patterns that begin with `<pattern>/{id}`. An object `DELETE` under `strict` costs that listing plus one delete per
+  anchored verb.
+- `foreignBelow` is one range scan of the object table's primary key from `<path>/` to `<path>0` with `LIMIT` of the
+  bound plus one, so it reads at most 1001 rows and a sibling such as `/ab` beside `/a` is outside it.
+- A deploy under `strict` costs two primary-key reads (the verb and its anchor) before the write.
 
 ## Running the schema
 
@@ -268,7 +316,7 @@ stays 1. The index adds one entry to every verb write. See [ADR 0021](../../docs
 
 The object and verb stores declare `atomicConditional: true`, and the object store declares
 `consistency: "conditional"`. All three declare `sync: true` over a synchronous driver. One statement per write
-rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-store.md).
+(two for `putBound` on SQLite and D1) rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-store.md).
 
 ## Key lengths
 

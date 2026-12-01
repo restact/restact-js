@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
+import { detailOf, MAY_HAVE_WRITTEN, UNAVAILABLE } from "./clientTexts.helpers.ts";
 import { type CRig, calls, composeRig, prog, type Step } from "./compose.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
 import { put, putFn, verbProblem, who } from "./invoke.helpers.ts";
@@ -137,10 +138,20 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
   it("a child refused unavailable by a full queue, passed up, answers 503", async () => {
     const pool = await makePool({ size: 1, maxWorkers: 1, maxQueue: 0 });
     try {
+      // maxQueue 0 refuses every call on a cold pool (ADR 0023 section 8), which would answer 503 for the parent and
+      // prove nothing about the child. Retry (at most 60 times, 100 ms apart) until the modules are loaded.
+      let warm = false;
+      for (let i = 0; i < 60 && !warm; i++) {
+        warm = (await pool.invoke(verb("return 1"), new Uint8Array(), { deadlineMs: 20_000 })).ok;
+        if (!warm) await new Promise((res) => setTimeout(res, 100));
+      }
+      assert.ok(warm, "the pool never warmed");
       const r = pr(pool);
       await put(r, "c:v", { src: verb("return 'ok'") });
       await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
-      await verbProblem(await post(r, "p:v"), 503, "unavailable");
+      const body = await verbProblem(await post(r, "p:v"), 503, "unavailable");
+      // The child's refusal passed up by a parent that ran: the cause plus the may-have-written clause.
+      assert.equal(body.detail, detailOf(UNAVAILABLE, MAY_HAVE_WRITTEN));
     } finally {
       await pool.close();
     }
@@ -148,13 +159,14 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
 });
 
 describe("in process", () => {
-  it("a verb with no edges composing noexist:verb is 403 not-declared (OPT/JS-COMPOSE-DENY), and the host stays responsive", async () => {
+  // ADR 0025 row A4: in process the host grants no compose, so the real runner's stand-in answers, not the core's.
+  it("a verb with no edges composing noexist:verb is 501 unsupported-feature from the runner's stand-in (OPT/JS-COMPOSE-DENY, A4), and the host stays responsive", async () => {
     const runner = await makeRunner();
     try {
       const r = rig({ runner });
       await put(r, "a:v", { src: verb("return compose('noexist:verb', '')") });
       await put(r, "ok:v", { src: verb("return 'up'") });
-      await verbProblem(await post(r, "a:v"), 403, "not-declared");
+      await verbProblem(await post(r, "a:v"), 501, "unsupported-feature");
       assert.equal(await (await post(r, "ok:v")).text(), "up");
     } finally {
       await runner.close();

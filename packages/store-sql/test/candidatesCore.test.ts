@@ -147,16 +147,17 @@ for (const size of [1, 10_000]) {
 }
 
 describe("a path with %00 in a segment", () => {
-  it("resolves a {id} verb, never a literal one, and binds no U+0000", async () => {
+  it("is refused 400 by the core before any store read (#162)", async () => {
     const t = await boot(1, DEFS, []);
     const r = await t.post("a%00b:val");
-    assert.deepEqual([r.status, r.text], [200, "WIN-ID"]);
+    assert.equal(r.status, 400, r.text);
+    assert.equal(r.reads, 0, "no store read");
+    assert.equal(t.rec.reads.length, 0, "no store statement");
     for (const read of t.rec.reads) {
       for (const p of read.params) {
         if (typeof p === "string") assert.doesNotMatch(p, /[\0\p{Surrogate}]/u);
       }
     }
-    assert.ok(t.verbReads().length >= 2, "the reads were recorded");
   });
 });
 

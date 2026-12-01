@@ -1,5 +1,6 @@
-import integrity, { wasmCompiler, wasmRunner } from "../gen/integrity.js";
+import integrity, { jspiRunner, wasmCompiler, wasmRunner } from "../gen/integrity.js";
 import { instantiate, type Root } from "../gen/js_runner.js";
+import { pluginFunctions } from "./plugin.ts";
 import { createWasiStubs, type LogEntry } from "./stubs.ts";
 
 export class RunnerIntegrityError extends Error {
@@ -15,6 +16,7 @@ export type RunnerComponent = {
     onLog?: (e: LogEntry) => void;
     deadline?: () => void;
     wanted?: () => boolean;
+    raw?: boolean;
     env?: readonly (readonly [string, string])[];
     plugin?: PluginImports;
   }): Promise<Root & { end(): void }>; // end(): the invocation is over; flushes a trailing partial stderr line
@@ -33,44 +35,7 @@ const fetchBytes = async (name: string) => {
   return new Uint8Array(await res.arrayBuffer());
 };
 
-// The rest-act:plugin functions a verb can reach; host.log is the runner's own (src/stubs.ts), never supplied.
-export const pluginFunctions = {
-  compose: ["invoke"],
-  event: ["publish"],
-  identity: [
-    "actor",
-    "claim",
-    "groups",
-    "invoker",
-    "isAnonymous",
-    "roles",
-    "scopes",
-    "subject",
-    "subjectKind",
-  ],
-  llm: ["complete"],
-  object: [
-    "get",
-    "getAt",
-    "getBytes",
-    "getBytesAt",
-    "path",
-    "query",
-    "remove",
-    "removeAt",
-    "set",
-    "setAt",
-    "setAtIf",
-    "setBytes", // the runtime build's only; the js runner never imports them
-    "setBytesAt",
-    "setSubject",
-    "setSubjectAt",
-    "shape",
-    "shapeAt",
-  ],
-  request: ["header", "method"],
-  response: ["setContentType", "setHeader", "setStatus"],
-} as const;
+export { pluginFunctions };
 
 export type PluginImports = Record<string, Record<string, (...args: never[]) => unknown>>;
 
@@ -102,6 +67,7 @@ export async function compileModules(
       ...Object.keys(integrity),
       ...Object.keys(wasmCompiler),
       ...Object.keys(wasmRunner),
+      ...Object.keys(jspiRunner),
     ]);
     const have = (n: string) => Object.hasOwn(source.modules, n);
     if (!Object.keys(source.modules).every((n) => known.has(n)) || !names.every(have)) {

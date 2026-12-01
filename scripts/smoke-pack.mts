@@ -322,6 +322,15 @@ async function deploy(base: string, token: string): Promise<void> {
   const anon = await call(url, init);
   if (anon.status !== 401)
     throw new SmokeError("deploy", `unauthenticated deploy answered ${anon.status}, wanted 401`);
+  // The verb's anchor object comes first (ADR 0027 strict binding), made by the same caller.
+  const anchor = await call(`${base}/demo`, {
+    method: "PUT",
+    body: "{}",
+    headers: { "content-type": "application/json" },
+    token,
+  });
+  if (!anchor.ok)
+    throw new SmokeError("deploy", `anchor PUT answered ${anchor.status}: ${await anchor.text()}`);
   const res = await call(url, { ...init, token });
   if (!res.ok) throw new SmokeError("deploy", `deploy answered ${res.status}: ${await res.text()}`);
 }

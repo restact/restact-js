@@ -1,6 +1,15 @@
 import type { Flight } from "./artifact.ts";
+import {
+  bindingDecision,
+  isOperator,
+  isRootScope,
+  refuseRootScope,
+  refuseUnanchorable,
+} from "./binding.ts";
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
-import { composeWithheld, isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
+import type { ExecutorContext, Executors } from "./executors.ts";
+import { listedTo } from "./frame.ts";
+import { COMPOSE, effectiveGrants, type HostGrants, isHttpVerb, OBJECT } from "./grants.ts";
 import { GRANTS, type HttpConfig, isToken } from "./http.ts";
 import {
   MAX_SOURCE,
@@ -20,6 +29,7 @@ import {
   notFound,
   type ObjectsCtx,
   PRIVATE,
+  policyBytes,
   readBytes,
   refuseAnon,
   retrying,
@@ -38,6 +48,7 @@ import {
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { TOKEN } from "./settle.ts";
+import { UNAVAILABLE } from "./texts.ts";
 import type {
   ArtifactHash,
   ArtifactStore,
@@ -65,11 +76,17 @@ import {
 } from "./verbRecord.ts";
 
 export type VerbsCtx = ObjectsCtx & {
+  // The correlation ids given to driver calls (ADR 0023 section 5).
+  executors: Executors;
   verbs: VerbStore;
   verbsWritable: boolean;
   // The feature tokens the core advertises; a deployed verb may require only these.
   features: readonly string[];
+  // What this host can grant any verb (ADR 0025); the tokens above and every verb's bindings read it.
+  grants: HostGrants;
   base: string;
+  // The prefix clients see, for URI references the core writes; `base` is for routing.
+  publicBase: string;
   runner: VerbRunner;
   // Present when components can be deployed: a driver and an artifact store.
   // `builds` holds the compiles in flight, one per component and pin (ADR 0015 section 6).
@@ -80,9 +97,36 @@ export type VerbsCtx = ObjectsCtx & {
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
+// What a deploy's validate or compile call stands for in `Core.executorContext`: owner null until the stored record is
+// read, which is after validation (ADR 0015 section 3), so a redeploying grantee is never named the owner. `own` then
+// relabels the calls the frame made with the owner the write keeps. `calls` are those calls' ids.
+type DeployFrame = Omit<ExecutorContext, "depth"> & { calls: string[] };
+const deployFrame = (r: { pattern: string; name: string }, p: Principal): DeployFrame => ({
+  route: routeKey(r),
+  owner: null,
+  caller: p.sub,
+  calls: [],
+});
+// Run on every attempt: a retry that finds the record gone relabels to the deployer, who becomes its owner.
+function own(
+  ctx: VerbsCtx,
+  frame: DeployFrame,
+  cur: { owner: string | null } | undefined,
+  p: Principal,
+) {
+  const owner = cur ? cur.owner : p.sub;
+  for (const id of frame.calls) ctx.executors.relabel(id, { owner });
+}
 type Decision =
   | Response
-  | { write: Rec | "delete"; status: number; body?: unknown; afterWrite?: () => Promise<void> };
+  | {
+      write: Rec | "delete";
+      status: number;
+      body?: unknown;
+      afterWrite?: () => Promise<void>;
+      // Set for a create or replace under strict binding: the write is tied to the anchor version this attempt read.
+      anchor?: { path: string; version: string };
+    };
 
 // Only declarations this core implements; anything else is refused (§deployment).
 const PARAMS = new Set([
@@ -140,38 +184,19 @@ const bad = (param: string, detail: string, status = 400, code = "invalid-input"
 
 type Head = Omit<VerbHeader, "version">;
 const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
-// What the verb is granted, computed from the record and this core's features, never read from storage (ADR 0010
-// section 7). The ADR asks for the list sorted, so its order does not depend on how the record was written.
-const interfacesOf = (h: Head, features: readonly string[]) =>
-  // A component's interfaces are the imports its record was accepted with (ADR 0015 section 7).
-  Array.isArray(h.declarations.imports)
-    ? [...new Set(h.declarations.imports.filter((i) => typeof i === "string"))].sort()
-    : [
-        "rest-act:plugin/host",
-        ...(features.includes("composition") && !composeWithheld(h)
-          ? ["rest-act:plugin/compose"]
-          : []),
-        ...(features.includes("object-data-access") && !objectWithheld(h)
-          ? ["rest-act:plugin/object"]
-          : []),
-        ...(isHttpVerb(h) && features.includes("verb-http-handler")
-          ? ["rest-act:plugin/request", "rest-act:plugin/response"]
-          : []),
-      ].sort();
 const entryOf = (h: Head, ctx: VerbsCtx) => {
-  const { features } = ctx;
-  // A stored httpVerb that is not a declaration is no HTTP verb, so it emits no member (H§http-features).
-  // `grants` is the deploy's own record of a withheld grant; discovery shows it as `interfaces`.
+  // What the frame enforces, so the descriptor shows the parse of a stored `httpVerb` and the interfaces this host gives
+  // (ADR 0025). `grants` is the deploy's own record of a withheld grant; discovery shows it as `interfaces`.
   // A stored `world` is dropped (ADR 0010 section 7); other stored declaration members pass through as stored.
-  const {
-    httpVerb,
-    grants: _grants,
-    world: _world,
-    imports: _imports,
-    capabilities,
-    requiresFeatures,
-    ...rest
-  } = h.declarations;
+  const eff = effectiveGrants(h, ctx.grants);
+  // Copied key by key, so a throwing `httpVerb` getter is never read here (listedTo and runVerb hold such a record).
+  const { imports: _imports, capabilities, requiresFeatures } = h.declarations;
+  const taken = ["httpVerb", "grants", "world", "imports", "capabilities", "requiresFeatures"];
+  const rest = Object.fromEntries(
+    Object.keys(h.declarations)
+      .filter((k) => !taken.includes(k))
+      .map((k) => [k, (h.declarations as Record<string, unknown>)[k]]),
+  );
   const stored =
     capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)
       ? (capabilities as Record<string, unknown>)
@@ -200,8 +225,11 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
       name: h.name,
       ...rest,
       ...req,
-      ...(isHttpVerb(h) ? { httpVerb } : {}),
-      capabilities: { ...limits, interfaces: interfacesOf(h, features) },
+      // Without verb-http-handler the descriptor names no HTTP parameters, whatever a shared store holds.
+      ...(eff.httpVerb && ctx.features.includes("verb-http-handler")
+        ? { httpVerb: eff.httpVerb }
+        : {}),
+      capabilities: { ...limits, interfaces: [...eff.interfaces] },
     },
   };
 };
@@ -209,6 +237,69 @@ const metaOf = (h: Head, ctx: VerbsCtx) => ({
   ...entryOf(h, ctx),
   ...(h.owner === null ? {} : { owner: h.owner }),
 });
+// A stored record this core did not write may hold declarations that are not an object (500, malformed) or getters
+// that throw on read (503, a failed store read; ADR 0025 section 7). The classification lives here once, so no
+// caller branches on a half-read record.
+type Unread = 500 | 503;
+const unread = (s: Unread, ctx: VerbsCtx) =>
+  s === 503 ? unavailable(ctx.dl) : problem(500, "internal");
+
+// The record's declarations object, read once, or why it cannot be used.
+function declaredOf(h: Head): { decl: Record<string, unknown> } | Unread {
+  try {
+    const d: unknown = h.declarations;
+    if (typeof d !== "object" || d === null || Array.isArray(d)) return 500;
+    // A throwing httpVerb getter is a failed read for every caller of this helper, so none judges it as absent.
+    void (d as Record<string, unknown>).httpVerb;
+    return { decl: d as Record<string, unknown> };
+  } catch {
+    return 503;
+  }
+}
+
+function descriptor(h: Head, ctx: VerbsCtx): ReturnType<typeof metaOf> | Unread {
+  const d = declaredOf(h);
+  if (typeof d === "number") return d;
+  try {
+    return metaOf(h, ctx);
+  } catch {
+    return 503;
+  }
+}
+
+// The kind of a stored callee, or why it cannot be read: a callee that meta would refuse is refused the same way.
+function calleeKind(h: Head, ctx: VerbsCtx): { kind: unknown } | Unread {
+  const d = descriptor(h, ctx);
+  if (typeof d === "number") return d;
+  try {
+    return { kind: (h.declarations as Record<string, unknown>).kind };
+  } catch {
+    return 503;
+  }
+}
+
+// webhook-verification is never advertised, so a stored record that carries `verify` is not rewritten (ADR 0025
+// section 7): a replacement would drop the declaration or leave a verb that runs without the check.
+// A record whose declarations are malformed cannot carry `verify`, so a repair over it proceeds; one whose getters
+// throw is refused as a failed read, so a trap cannot hide the declaration.
+function verifyHeld(cur: Head, ctx: VerbsCtx): Response | undefined {
+  const d = declaredOf(cur);
+  if (d === 503) return unavailable(ctx.dl);
+  if (d === 500) return undefined;
+  try {
+    const hv = d.decl.httpVerb;
+    if (typeof hv !== "object" || hv === null || !("verify" in hv)) return undefined;
+  } catch {
+    return unavailable(ctx.dl);
+  }
+  return problem(
+    501,
+    "unsupported-feature",
+    {},
+    { detail: "the stored verb needs webhook-verification, which this server does not run" },
+  );
+}
+
 const policyOf = (h: Head) => ({
   ...(h.owner === null ? {} : { owner: h.owner }),
   read: h.policy?.read ?? "public",
@@ -224,7 +315,16 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
   } catch {
     return unavailable(ctx.dl);
   }
-  return all.filter((h) => listedTo(h, p, ctx.features)).map((h) => entryOf(h, ctx));
+  // A record whose declarations cannot be read is left out, not a reason to refuse the listing for everyone.
+  return all.flatMap((h) => {
+    try {
+      if (!listedTo(h, p, ctx.features)) return [];
+    } catch {
+      return [];
+    }
+    const e = descriptor(h, ctx);
+    return typeof e === "number" ? [] : [{ route: e.route, verb: e.verb }];
+  });
 }
 
 const badSource = () => problem(400, "invalid-input", {}, { detail: "source is not UTF-8" });
@@ -249,13 +349,24 @@ function languageOf(ctx: VerbsCtx, contentType: string | null): Response | strin
 // A runner that can parse refuses bad source before the write. A memory-limit outcome is the source nesting past the
 // parser's stack, which only the deployer can fix, so it is a 422 too. Every other failure, and a throw, fail closed
 // with nothing stored and no runner text.
-async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Response | undefined> {
+async function checkSource(
+  ctx: VerbsCtx,
+  code: Uint8Array | null,
+  who: DeployFrame,
+): Promise<Response | undefined> {
   const validate = ctx.runner.validate;
   if (!validate || code === null) return undefined;
   // The caller has refused non-UTF-8 already, so this decode succeeds.
   const source = utf8(code) as string;
+  let call: ReturnType<typeof ctx.executors.begin> | undefined;
   try {
-    const r = await ctx.dl.gate((o) => validate.call(ctx.runner, source, o));
+    const { calls, ...base } = who;
+    const c = ctx.executors.begin({ ...base, depth: 0 });
+    call = c;
+    calls.push(c.id);
+    const r = await ctx.dl.gate((o) =>
+      validate.call(ctx.runner, source, { ...o, correlationId: c.id }),
+    );
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
       // Bounded, as every other detail is; the runner's message names a position near its start.
@@ -271,6 +382,8 @@ async function checkSource(ctx: VerbsCtx, code: Uint8Array | null): Promise<Resp
     }
   } catch {
     // falls through to the closed refusal
+  } finally {
+    call?.end();
   }
   return unavailable(ctx.dl);
 }
@@ -280,32 +393,39 @@ const allowedMethods = (ctx: VerbsCtx, methods: readonly string[]) => [
   "OPTIONS",
 ];
 
-// One registration, tied to the version its authority was decided on (ADR 0005). Only the verb's own policy
-// decides it.
+// One registration, tied to the version its authority was decided on (ADR 0005). `decide` runs once per attempt, on
+// fresh reads, and answers the binding, the verb's own policy and the call graph in that order.
 function register(
   ctx: VerbsCtx,
   pattern: string,
   name: string,
-  decide: (cur: VerbRecord | undefined) => Decision,
+  decide: (cur: VerbRecord | undefined) => Decision | Promise<Decision>,
 ): Promise<Response> {
   return retrying(async () => {
-    // Under implicit binding a verb act does not depend on the object at its path (draft l.322-327, l.1944).
     let cur: VerbRecord | undefined;
     try {
       cur = await ctx.dl.gate((o) => ctx.verbs.get(pattern, name, o));
     } catch {
       return unavailable(ctx.dl);
     }
-    const d = decide(cur);
+    const d = await decide(cur);
     if (d instanceof Response) return d;
     let done: string | boolean | undefined;
+    const anchor = d.anchor as { path: string; version: string };
     try {
       done =
         d.write === "delete"
           ? await ctx.dl.gate((o) =>
               ctx.verbs.delete?.(pattern, name, (cur as VerbRecord).version, o),
             )
-          : await ctx.dl.gate((o) => ctx.verbs.put?.(d.write as Rec, cur ? cur.version : null, o));
+          : d.anchor
+            ? // The anchor's version moves with the verb write, so a cascade that listed the object fails its delete.
+              await ctx.dl.gate((o) =>
+                ctx.verbs.putBound?.(d.write as Rec, cur ? cur.version : null, anchor, o),
+              )
+            : await ctx.dl.gate((o) =>
+                ctx.verbs.put?.(d.write as Rec, cur ? cur.version : null, o),
+              );
     } catch {
       return unavailable(ctx.dl);
     }
@@ -421,6 +541,23 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
     ]),
   ],
 ]);
+// The fourteen functions of `object` outside the read tier (path, get, get-at), in WIT order (ADR 0025 section 6).
+const OUTSIDE_TIER = [
+  "set",
+  "set-at",
+  "set-at-if",
+  "set-subject",
+  "set-subject-at",
+  "remove",
+  "remove-at",
+  "shape",
+  "shape-at",
+  "get-bytes",
+  "get-bytes-at",
+  "set-bytes",
+  "set-bytes-at",
+  "query",
+];
 // Step 1: the interfaces a component may import at all; `types` has no functions.
 const ALLOWED = new Set([`${PLUGIN}types`, ...HTTP_IFACES, ...IMPLEMENTED.keys()]);
 const httpUndeclared = (name: string) =>
@@ -439,15 +576,23 @@ async function validated(
   ctx: VerbsCtx,
   code: Uint8Array,
   declared: boolean | undefined,
+  who: DeployFrame,
 ): Promise<Response | Component> {
   const wasm = ctx.wasm as NonNullable<VerbsCtx["wasm"]>;
   let out: Awaited<ReturnType<WasmVerbDriver["compile"]>>;
+  let call: ReturnType<typeof ctx.executors.begin> | undefined;
   try {
+    const { calls, ...base } = who;
+    const c = ctx.executors.begin({ ...base, depth: 0 });
+    call = c;
+    calls.push(c.id);
     out = await ctx.dl.gate((o) =>
-      wasm.driver.compile(code, { recompile: false, signal: o.signal }),
+      wasm.driver.compile(code, { recompile: false, signal: o.signal, correlationId: c.id }),
     );
   } catch {
     return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");
+  } finally {
+    call?.end();
   }
   if (!out.ok) {
     const { code: c, message } = out.error;
@@ -456,7 +601,7 @@ async function validated(
     if (c === "timeout" || c === "unavailable")
       return ctx.dl.expired()
         ? requestTimeout()
-        : problem(503, "unavailable", {}, { detail: message });
+        : problem(503, "unavailable", {}, { detail: UNAVAILABLE });
     return problem(500, "internal");
   }
   const imports = new Set<string>();
@@ -466,6 +611,14 @@ async function validated(
     if (name.startsWith("wasi:")) continue;
     if (!name.startsWith(PLUGIN)) return refusedImport(full);
     if (!ALLOWED.has(name)) return refusedImport(full);
+    // A kind this host never gives is refused here, before any store call (ADR 0025 section 6). Compose that is only
+    // unadvertised keeps the acceptance ADR 0015 gives it.
+    if (
+      (name === COMPOSE && ctx.grants.compose === "denied") ||
+      (name === OBJECT && ctx.grants.object === "none")
+    ) {
+      return refusedImport(full);
+    }
     if (!name.endsWith("/types")) imports.add(name);
     if (http === undefined && HTTP_IFACES.has(name)) http = full;
   }
@@ -483,9 +636,30 @@ async function validated(
   const fns: unknown = out.value.functions;
   if (!Array.isArray(fns)) return problem(500, "internal");
   for (const entry of fns) {
-    if (typeof entry !== "string") return problem(500, "internal");
+    if (typeof entry !== "string" || entry.lastIndexOf("#") < 0) return problem(500, "internal");
+  }
+  // The read tier names what it lacks, whatever order the list gave and however many versions import it; a name the WIT
+  // does not define is left to H15 below.
+  if (ctx.grants.object === "read") {
+    const asked = new Set<string>();
+    for (const entry of fns as string[]) {
+      const i = entry.lastIndexOf("#");
+      if (strip(entry.slice(0, i)) === OBJECT) asked.add(entry.slice(i + 1));
+    }
+    const lacking = OUTSIDE_TIER.filter((n) => asked.has(n));
+    if (lacking.length > 0) {
+      return problem(
+        403,
+        "disallowed-import",
+        {},
+        {
+          detail: `the server offers only the read tier of ${OBJECT}; the component also imports ${lacking.map((n) => `'${n}'`).join(", ")}`,
+        },
+      );
+    }
+  }
+  for (const entry of fns as string[]) {
     const i = entry.lastIndexOf("#");
-    if (i < 0) return problem(500, "internal");
     // Every non-wasi interface, so a function of `types` or any unlisted name is refused too (Map: no prototype keys).
     const iface = strip(entry.slice(0, i));
     if (iface.startsWith("wasi:")) continue;
@@ -553,6 +727,9 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     }
     return bad("verb", "parameter verb is missing or is not a route this server accepts");
   }
+  // Both depend on the route and the credential alone, so they come before the other parameters and the body.
+  const early = refuseRootScope(ctx, p, route.pattern) ?? refuseUnanchorable(ctx, route.pattern);
+  if (early) return early;
   const kind = q.get("kind") ?? "action";
   if (kind !== "action" && kind !== "function")
     return bad("kind", "parameter kind must be action or function");
@@ -666,16 +843,20 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
   if (code instanceof Response) return code;
   if (!wasm && code !== null && utf8(code) === undefined) return badSource();
   // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
+  const frame = deployFrame(route, p);
   let built: Component | undefined;
   if (wasm) {
     if (code === null) return problem(413, "payload-too-large");
-    const v = await validated(ctx, code, http !== undefined);
+    const v = await validated(ctx, code, http !== undefined, frame);
     if (v instanceof Response) return v;
     built = v;
     decl.imports = v.imports;
   }
-  // Source over the cap is refused 413 at the write, so its edges are not resolved.
-  if (edges.size && code !== null) {
+  // Runs inside each attempt, after every authority decision, so a caller who may not write never learns a callee's kind
+  // and a retry resolves against fresh headers. A source over the cap is refused 413 at the write, so its edges are not
+  // resolved.
+  const resolveGraph = async (): Promise<Response | undefined> => {
+    if (!edges.size || code === null) return undefined;
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
     let stored: VerbHeader[];
     try {
@@ -688,7 +869,11 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
     const heads = [...stored.filter((h) => routeKey(h) !== routeKey(route)), self];
     const graph: { verb: string; kind: string }[] = [];
     for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      const callee = bestHead(heads, t.pattern, t.name)?.declarations.kind;
+      const head = bestHead(heads, t.pattern, t.name);
+      const read = head && calleeKind(head, ctx);
+      // An unreadable record refuses the deploy as meta answers it, not by guessing its kind.
+      if (typeof read === "number") return unread(read, ctx);
+      const callee = read?.kind;
       // Only a deployed action refuses a function's edge; a route that resolves to nothing is a function call.
       if ((kind === "function" || http) && callee !== undefined && callee !== "function") {
         return bad(
@@ -704,12 +889,16 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       });
     }
     decl.callGraph = graph;
-  }
+    return undefined;
+  };
   if (!built) {
-    const refused = await checkSource(ctx, code);
+    const refused = await checkSource(ctx, code, frame);
     if (refused) return refused;
   }
-  return register(ctx, route.pattern, route.name, (cur) => {
+  return register(ctx, route.pattern, route.name, async (cur) => {
+    own(ctx, frame, cur, p);
+    const bound = await bindingDecision(ctx, p, route.pattern);
+    if (!bound.ok) return bound.response;
     let policy: ObjectPolicy | undefined;
     if (!cur) {
       if (exec) policy = { execute: exec };
@@ -721,7 +910,14 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       if (exec && p.sub !== cur.owner)
         return bad("exec", "parameter exec is changed by the verb's owner alone");
       policy = exec ? { ...cur.policy, execute: exec } : cur.policy;
+      if (exec && policy && policyBytes(policy) > ctx.maxBytes)
+        return problem(413, "payload-too-large");
     }
+    // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
+    const held = cur && verifyHeld(cur, ctx);
+    if (held) return held;
+    const refusedGraph = await resolveGraph();
+    if (refusedGraph) return refusedGraph;
     if (code === null) return problem(413, "payload-too-large");
     const rec: Rec = {
       pattern: route.pattern,
@@ -738,6 +934,7 @@ export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): P
       status: cur ? 200 : 201,
       body: metaOf(rec, ctx),
       ...(built ? { afterWrite: built.put } : {}),
+      ...(bound.anchor ? { anchor: bound.anchor } : {}),
     };
   });
 }
@@ -776,15 +973,24 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
   if (anon) return anon;
 
   if (prop === "code" && m === "DELETE") {
-    return register(ctx, r.pattern, r.name, (cur) => {
+    return register(ctx, r.pattern, r.name, async (cur) => {
       if (!cur) return notFound(ctx);
+      // The only clean-up for a root-scope verb whose owner is gone or never was (ADR 0027 choice 3).
+      const operator = isRootScope(r.pattern) && isOperator(ctx, p);
+      if (!operator) {
+        const bound = await bindingDecision(ctx, p, r.pattern, "remove", cur.owner);
+        if (!bound.ok) return bound.response;
+      }
       if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
       // A write-grantee that could delete could re-create the route as its owner (§security, verb seizure).
-      if (p.sub !== cur.owner) return forbidden(ctx);
+      if (!operator && p.sub !== cur.owner) return forbidden(ctx);
       return { write: "delete", status: 204 };
     });
   }
   if (prop === "code") {
+    // Both depend on the route and the credential alone, so they come before the media type and the body.
+    const early = refuseRootScope(ctx, p, r.pattern) ?? refuseUnanchorable(ctx, r.pattern);
+    if (early) return early;
     const lang = languageOf(ctx, req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
     const wasm = lang === WASM;
@@ -795,28 +1001,47 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     );
     if (code instanceof Response) return code;
     if (!wasm && code !== null && utf8(code) === undefined) return badSource();
+    const frame = deployFrame(r, p);
     let built: Component | undefined;
     if (wasm) {
       if (code === null) return problem(413, "payload-too-large");
-      const v = await validated(ctx, code, undefined);
+      const v = await validated(ctx, code, undefined, frame);
       if (v instanceof Response) return v;
       built = v;
     } else {
-      const refused = await checkSource(ctx, code);
+      const refused = await checkSource(ctx, code, frame);
       if (refused) return refused;
     }
-    return register(ctx, r.pattern, r.name, (cur) => {
+    return register(ctx, r.pattern, r.name, async (cur) => {
+      own(ctx, frame, cur, p);
+      const bound = await bindingDecision(ctx, p, r.pattern);
+      if (!bound.ok) return bound.response;
       if (cur) {
         const rules = parseVerbStored(cur.policy);
         if (!rules) return unavailable(ctx.dl);
         if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
       }
+      // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
+      const held = cur && verifyHeld(cur, ctx);
+      if (held) return held;
       if (code === null) return problem(413, "payload-too-large");
       // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
-      if (built?.http !== undefined && !(cur && isHttpVerb(cur))) return httpUndeclared(built.http);
+      // A malformed record declares no HTTP verb, so a repair over it is refused the same 400.
+      if (built?.http !== undefined) {
+        const dd = cur && declaredOf(cur);
+        if (dd === 503) return unavailable(ctx.dl);
+        if (!(cur && typeof dd === "object" && isHttpVerb(cur))) return httpUndeclared(built.http);
+      }
       // A script never inherits fuel, nor a memory limit below what the runner can hold: the heap without heapCap,
       // and the cap's 1 MiB minimum with it.
-      const stored = cur?.declarations.capabilities as Record<string, unknown> | null | undefined;
+      // A record with malformed declarations stores no capabilities; a getter that throws is a failed store read.
+      let stored: Record<string, unknown> | null | undefined;
+      try {
+        const d = cur && declaredOf(cur);
+        stored = typeof d === "object" ? (d.decl.capabilities as typeof stored) : undefined;
+      } catch {
+        return unavailable(ctx.dl);
+      }
       if (!built && stored && typeof stored === "object") {
         const mem = stored.maxMemoryBytes;
         if (stored.maxComputeUnits !== undefined)
@@ -857,6 +1082,7 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
         status: cur ? 200 : 201,
         body: metaOf(rec, ctx),
         ...(built ? { afterWrite: built.put } : {}),
+        ...(bound.anchor ? { anchor: bound.anchor } : {}),
       };
     });
   }
@@ -881,13 +1107,24 @@ async function verbPath(ctx: VerbsCtx, req: Request, p: Principal, r: Route): Pr
     owner = o as string | undefined;
     patch = written;
   }
-  return register(ctx, r.pattern, r.name, (cur) => {
+  return register(ctx, r.pattern, r.name, async (cur) => {
     if (!cur) return notFound(ctx);
+    const bound = await bindingDecision(ctx, p, r.pattern);
+    if (!bound.ok) return bound.response;
     if (!parseVerbStored(cur.policy)) return unavailable(ctx.dl);
     // Manage is the owner alone, and ownership is fixed: restating it is allowed, changing it is not.
     if (p.sub !== cur.owner || (owner !== undefined && owner !== cur.owner)) return forbidden(ctx);
     if (raw === null) return problem(413, "payload-too-large");
-    const rec = replaced(cur, { policy: { ...cur.policy, ...patch } });
+    // Three rules merge from separate requests, so the stored policy is measured, not the patch.
+    const merged = { ...cur.policy, ...patch };
+    if (policyBytes(merged) > ctx.maxBytes) return problem(413, "payload-too-large");
+    let rec: Rec;
+    try {
+      rec = replaced(cur, { policy: merged });
+    } catch {
+      // A header getter that throws is a failed store read; nothing is written.
+      return unavailable(ctx.dl);
+    }
     return { write: rec, status: 200, body: policyOf(rec) };
   });
 }
@@ -913,7 +1150,7 @@ async function read(
     ...PRIVATE(ctx),
     ...(cur.pattern === r.pattern
       ? {}
-      : { "content-location": `${ctx.base}/v1${at}:${cur.name}/${prop}` }),
+      : { "content-location": `${ctx.publicBase}/v1${at}:${cur.name}/${prop}` }),
   };
   if (prop === "code") {
     // Source is client-supplied content, so it gets the output rules too (l.2022-2023).
@@ -921,5 +1158,9 @@ async function read(
       headers: { ...outputHeaders(cur.lang), ...h },
     });
   }
-  return json(prop === "meta" ? metaOf(cur, ctx) : policyOf(cur), 200, h);
+  if (prop === "meta") {
+    const d = descriptor(cur, ctx);
+    return typeof d === "number" ? unread(d, ctx) : json(d, 200, h);
+  }
+  return json(policyOf(cur), 200, h);
 }

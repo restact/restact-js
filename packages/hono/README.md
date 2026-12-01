@@ -33,7 +33,8 @@ cannot preempt a verb, so the core needs `trustedVerbs: true`. The option assert
 operator's own code, so the operator must control who writes it, from another host too. A Worker never preempts: its
 clock does not advance during a run, so `wall_ms` does not end a script there, and the platform's CPU limit ends
 a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel, which bounds a run; only the platform's CPU
-limit ends a compile or an escaped verb. Untrusted verbs belong on the Node pool. See
+limit ends a compile or an escaped verb. Untrusted verbs belong on the Node pool; a hosted Cloudflare driver that
+preempts is planned (ADR 0026, #314) and is not available yet. See
 [ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 
 ```ts
@@ -127,6 +128,8 @@ count other than `EXPECTED_PASSES` or `HTTPV_PASSES`, a skip count other than `E
 harness fault each fail it. Design:
 [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
+The harness runs the core with `objectBinding: "implicit"`: restactd's runner does not create anchor objects before its deploying checks (restactd#1837), so a strict run would fail on setup. The root-scope gate applies in both modes. A strict run is tracked by [#312](https://github.com/stackumi/restact-js/issues/312).
+
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
 uses the pinned restactd nightly asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and
 `RESTACT_CONFORMANCE_SHA256` in `.github/workflows/ci.yml`), a Linux x86_64 binary with the real fixtures. Extract it as
@@ -144,9 +147,9 @@ asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256`
 Linux x86_64 and only its fixtures are used:
 
 ```sh
-RESTACT_CONFORMANCE_TAG=nightly-20261122
-RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261122-x86_64-unknown-linux-gnu.tar.gz
-RESTACT_CONFORMANCE_SHA256=6f16f8f9722dcbc2d2436104719e6976d6989d1a30ddebeaefb53f8045eb54bb
+RESTACT_CONFORMANCE_TAG=nightly-20261125
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261125-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=cac848cad3a8b3fadf8c8aed503e92c7ebb560b3e9fb8076e90c98310a8d165a
 fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \

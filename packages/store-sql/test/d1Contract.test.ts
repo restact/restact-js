@@ -16,7 +16,18 @@ objectStoreContract(
   "d1Store, default page size",
   async () => (await make()).objects,
 );
-verbStoreContract({ describe, it }, "d1Store, default page size", async () => (await make()).verbs);
+verbStoreContract(
+  { describe, it },
+  "d1Store, default page size",
+  async () => (await make()).verbs,
+  async () => make(),
+);
+objectStoreContract(
+  { describe, it },
+  "d1Store, default page size, guard",
+  async () => (await make()).objects,
+  { guard: true },
+);
 
 // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
 describe("d1Store usage", () => {

@@ -31,10 +31,13 @@ const timeout = async (p: Promise<Response>) => {
 };
 
 // A core on a fake driver behind the slow wrapper and a steerable artifact store, with the clock mocked.
+// The stores keep `sync` (keepSync): in process, ADR 0025 section 6 refuses a component that imports object over async
+// stores (403 disallowed-import), and the sync flag is only what the grant reads. asyncImports instead would put the
+// driver on the async-import path, which is not what these tests exercise. The holds still make the held calls async.
 // `build` holds every compile until the test opens it.
 function wasmCore(t: TestContext, ms = MS) {
   const c = clock(t);
-  const slow = slowStore(t);
+  const slow = slowStore(t, { keepSync: true });
   const steer = steerStore();
   const build = gate();
   const w = fakeWasm();
@@ -174,9 +177,10 @@ describe("the writes around a shared build", () => {
 
   it("the deploy's own artifact put is skipped once the deadline has passed, and the answer is 504", async (t) => {
     const k = wasmCore(t);
-    const h = k.slow.hold("verbs.put");
+    // a strict create is written through putBound (ADR 0027), so that is the write held here
+    const h = k.slow.hold("verbs.putBound");
     const p = deployWasm(k.r, "k:v", { as: "alice" });
-    await k.slow.reached("verbs.put");
+    await k.slow.reached("verbs.putBound");
     await k.c.skew(MS);
     await h.release();
     await timeout(p);

@@ -15,7 +15,15 @@ type Shape = { properties: string[]; children: string[]; verbs: string[] };
 const EMPTY: Shape = { properties: [], children: [], verbs: [] };
 const PUB = { read: ["public"] };
 const OWN = { read: ["owner"] };
-const OBJECT_TOKENS = ["object-data-access", "object-self-path", "object-cas", "object-remove"];
+// `object-data-read` is the fifth token (ADR 0025 section 2); a read-tier host advertises it and `object-self-path` alone.
+const OBJECT_TOKENS = [
+  "object-data-read",
+  "object-data-access",
+  "object-self-path",
+  "object-cas",
+  "object-remove",
+];
+const READ_TOKENS = ["object-data-read", "object-self-path"];
 
 const noChildren = (i: ObjectStore): ObjectStore => {
   const { children: _c, ...rest } = i;
@@ -734,7 +742,7 @@ describe("supply and tokens (section 4)", () => {
     ["the pool over an async verb store", () => objectRig({ verbs: asyncVerbs })],
   ];
   for (const [name, mk] of supplied) {
-    it(`${name}: the four tokens, shape and shapeAt supplied, and requires=object-data-access deploys 201 and runs`, async () => {
+    it(`${name}: the five tokens, shape and shapeAt supplied, and requires=object-data-access deploys 201 and runs`, async () => {
       const r = mk();
       assert.deepEqual(await ownTokens(r), [...OBJECT_TOKENS].sort());
       r.use(() => "ran");
@@ -746,40 +754,47 @@ describe("supply and tokens (section 4)", () => {
     });
   }
 
-  const withheld: [string, () => ORig, string | undefined][] = [
-    ["the pool over a store without children", () => objectRig({ objects: noChildren }), "get"],
+  // ADR 0025 section 2: a writable store whose shape cannot be served gets the read tier, and where reads cannot
+  // bind there is no object at all. `tokens` is what each advertises; the read tier supplies every function, shape
+  // and shapeAt among them, and they answer the empty shape.
+  const readTier: [string, () => ORig][] = [
+    ["the pool over a store without children", () => objectRig({ objects: noChildren })],
     [
       "the pool over a store whose children is not a function",
       () => objectRig({ objects: (i) => ({ ...noChildren(i), children: true }) as never }),
-      "get",
     ],
-    ["the pool over a read-only store", () => objectRig({ objects: readOnly }), undefined],
-    [
-      "in process over a store that is not sync",
-      () => objectRig({ flags: IN_PROCESS, objects: asyncStore }),
-      undefined,
-    ],
+    ["the pool over a read-only store", () => objectRig({ objects: readOnly })],
     [
       "in process over a sync object store and a verb store that is not sync",
       () => objectRig({ flags: IN_PROCESS, verbs: asyncVerbs }),
-      "get",
     ],
   ];
-  for (const [name, mk, other] of withheld) {
-    it(`${name}: no object token, no shape or shapeAt, and requires=object-data-access is 501`, async () => {
+  for (const [name, mk] of readTier) {
+    it(`${name}: only the read tokens, shape and shapeAt supplied and empty, and requires=object-data-access is 501`, async () => {
       const r = mk();
-      assert.deepEqual(await ownTokens(r), []);
-      r.use(() => "ran");
+      assert.deepEqual(await ownTokens(r), [...READ_TOKENS].sort());
+      r.use((o) => [o.shape?.(), o.shapeAt?.("a/b")]);
       await put(r, "a/b:v");
-      assert.equal((await run(r, "a/b:v")).out, "ran");
+      assert.deepEqual((await run(r, "a/b:v")).out, [EMPTY, EMPTY]);
       const o = r.imports()[0] ?? {};
-      assert.equal(o.shape, undefined, "shape");
-      assert.equal(o.shapeAt, undefined, "shapeAt");
-      if (other) assert.equal(typeof o[other], "function", `${other} is still supplied`);
+      assert.equal(typeof o.shape, "function", "shape");
+      assert.equal(typeof o.shapeAt, "function", "shapeAt");
+      assert.equal(typeof o.get, "function", "get is still supplied");
       const d = await deploy(r, "c/d:v", { as: "alice", query: "requires=object-data-access" });
       await assertProblem(d, 501, "unsupported-feature");
     });
   }
+
+  it("in process over a store that is not sync: no object token, no function at all, and requires=object-data-access is 501", async () => {
+    const r = objectRig({ flags: IN_PROCESS, objects: asyncStore });
+    assert.deepEqual(await ownTokens(r), []);
+    r.use(() => "ran");
+    await put(r, "a/b:v");
+    assert.equal((await run(r, "a/b:v")).out, "ran");
+    assert.deepEqual(Object.keys(r.imports()[0] ?? {}), []);
+    const d = await deploy(r, "c/d:v", { as: "alice", query: "requires=object-data-access" });
+    await assertProblem(d, 501, "unsupported-feature");
+  });
 });
 
 describe("capabilities.interfaces lists the object interface (section 4)", () => {
@@ -827,10 +842,17 @@ describe("capabilities.interfaces lists the object interface (section 4)", () =>
   });
 
   it("a stored interfaces naming object does not buy it where no token is advertised", async () => {
-    const r = objectRig({ objects: noChildren });
+    // in process over an async store: reads cannot bind, so the host has no object token (ADR 0025 row B11)
+    const r = objectRig({ flags: IN_PROCESS, objects: asyncStore });
     await putRaw(r, "a:v", {
       declarations: { kind: "action", capabilities: { interfaces: [OBJECT] } },
     });
-    assert.deepEqual(await listed(r, "a:v"), [COMPOSE, HOST]);
+    assert.deepEqual(await listed(r, "a:v"), [HOST]);
+  });
+
+  it("a writable store without children lists object: the read tier is a grant (ADR 0025)", async () => {
+    const r = objectRig({ objects: noChildren });
+    await put(r, "a:v");
+    assert.deepEqual(await listed(r, "a:v"), [COMPOSE, HOST, OBJECT]);
   });
 });

@@ -8,7 +8,7 @@ import { createCore, memoryStore } from "../../core/src/index.ts";
 import { makeRunner } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import { restact } from "../src/index.ts";
-import { BASE, listen, problemCode } from "./harness.ts";
+import { anchored, BASE, listen, problemCode } from "./harness.ts";
 
 const ALICE: Principal = { sub: "alice", roles: [], groups: [], scopes: [], claims: new Map() };
 
@@ -54,6 +54,7 @@ for (const d of drivers) {
         ["capped", "&mem_mb=2"],
         ["free", ""],
       ]) {
+        await anchored(server.origin, `a:${name}`);
         const res = await fetch(
           `${server.origin}${BASE}/v1/modules?verb=${encodeURIComponent(`a:${name}`)}&kind=action${query}`,
           { method: "POST", headers: { "content-type": "text/javascript" }, body: EIGHT },

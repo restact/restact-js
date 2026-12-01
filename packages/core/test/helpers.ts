@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Core, CoreOptions, Principal, PrincipalProvider } from "../src/index.ts";
+import type { Core, CoreOptions, Principal, PrincipalProvider, VerbStore } from "../src/index.ts";
 import { createCore, memoryStore } from "../src/index.ts";
 
 export const BASE = "/restact";
@@ -34,17 +34,55 @@ export function fakeProvider(
   return p;
 }
 
+// The anchor of a pattern is its deepest concrete ancestor: the literal segments before the first {id}.
+// null for the unbound root and for a pattern that starts with {id}.
+export function anchorOfRoute(route: string): string | null {
+  const at = route.lastIndexOf(":");
+  if (at < 0) return null;
+  const segs = route.slice(0, at).replace(/^\//, "").replace(/\/$/, "").split("/");
+  const literal: string[] = [];
+  for (const s of segs) {
+    if (s === "{id}" || s === "") break;
+    literal.push(s);
+  }
+  return literal.length === 0 ? null : `/${literal.join("/")}`;
+}
+
+// Creates the anchor object of a deploy over HTTP, as the deployer's own data-plane PUT, when it is absent.
+// `send` takes a path under /v1 and the request init, and carries the deployer's credentials. Under strict
+// binding (ADR 0027) a deploy needs this first; the call fails loudly if the PUT is refused.
+export async function ensureAnchor(
+  send: (path: string, init?: RequestInit) => Promise<Response>,
+  route: string,
+): Promise<void> {
+  const anchor = anchorOfRoute(route);
+  if (anchor === null) return;
+  const probe = await send(`/v1${anchor}`);
+  if (probe.status !== 404) return;
+  const res = await send(`/v1${anchor}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.ok(
+    res.status === 200 || res.status === 201,
+    `creating the anchor ${anchor}: ${res.status}`,
+  );
+}
+
 export function makeCore(over: Partial<CoreOptions> = {}): Core {
   const m = memoryStore();
+  const objects = over.objects ?? m.objects;
   return createCore({
     basePath: BASE,
     runner: Object.assign(stubRunner(), { preempts: true }),
     etagKey: "helpers-key-padded-to-32-bytes-or-more",
-    objects: m.objects,
-    verbs: m.verbs,
     artifacts: m.artifacts,
     principal: fakeProvider(),
     ...over,
+    objects,
+    // a replaced or spied store of either kind keeps the pair tied under strict binding
+    verbs: tiedTo(over.verbs ?? m.verbs, objects),
   });
 }
 
@@ -66,6 +104,27 @@ export function spyStore<T extends object>(store: T): T & { calls: string[] } {
       };
     },
   }) as T & { calls: string[] };
+}
+
+// Under strict binding the verb store's `anchors` must be the very ObjectStore the core is given (ADR 0027
+// section 6). A spy or other wrapper of the object store breaks that tie; this re-ties it. A verb store without
+// the member keeps lacking it, so a test of that case still sees it.
+export function tiedTo<V extends object>(verbs: V, objects: object): V {
+  return new Proxy(verbs, {
+    get: (t, k, r) =>
+      k === "anchors" && Reflect.get(t, k, r) !== undefined ? objects : Reflect.get(t, k, r),
+  });
+}
+
+// A hand-built verb store wrapper has only the members it lists, so it loses the strict-binding ones (ADR 0027
+// section 6). This copies putBound, anchored and anchors from the store it wraps, each only when that store has it.
+// The copied members act on the inner store, so a wrapper's own interception of put does not see a bound write.
+export function keepStrict<W extends object>(wrapper: W, inner: VerbStore): W {
+  const extra: Record<string, unknown> = {};
+  if (inner.putBound) extra.putBound = inner.putBound.bind(inner);
+  if (inner.anchored) extra.anchored = inner.anchored.bind(inner);
+  if (inner.anchors !== undefined) extra.anchors = inner.anchors;
+  return Object.assign(wrapper, extra);
 }
 
 export async function assertProblem(res: Response, status: number, code: string) {

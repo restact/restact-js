@@ -17,7 +17,23 @@ const PATCHED = [
   "msgError",
   "badInput",
   "warmThrow",
+  "startFailOnce",
+  "ctorThrowDefault",
+  "readyExit",
+  "badCorrelation",
+  "warmBad",
 ];
+// Operator events, as the pool's onEvent hands them; only the fields the tests read.
+const events: Record<string, unknown>[] = [];
+const onEvent = (e: Record<string, unknown>) =>
+  void events.push({
+    kind: e.kind,
+    slot: e.slot,
+    correlationId: e.correlationId,
+    classification: e.classification,
+    security: e.security,
+    dropped: e.dropped,
+  });
 const stats = { spawned: 0, posted: 0, inputBytes: -1, replyBytes: -1, emittedAt: 0 };
 if (PATCHED.includes(scenario ?? "")) {
   const wt = createRequire(import.meta.url)(
@@ -30,10 +46,24 @@ if (PATCHED.includes(scenario ?? "")) {
       o?: ConstructorParameters<typeof Real>[1],
     ) {
       stats.spawned++;
-      if (scenario === "ctorThrow" || (scenario === "warmThrow" && stats.spawned > 1))
+      if (
+        scenario === "ctorThrow" ||
+        scenario === "ctorThrowDefault" ||
+        (scenario === "warmThrow" && stats.spawned > 1)
+      )
         throw new Error("Worker constructor failed");
       // A worker whose boot code throws: it dies before it can serve a call.
-      if (scenario === "startFail") super("throw new Error('boot failed')", { eval: true });
+      if (scenario === "startFail" || (scenario === "startFailOnce" && stats.spawned === 1))
+        super("throw new Error('boot failed')", { eval: true });
+      // A worker that is up (it says so) and exits at once: a lost executor, not a failed start. Whatever it
+      // says first counts as started, so the shape of this message is not what the test pins.
+      else if (scenario === "readyExit" && stats.spawned === 1)
+        super(
+          "require('node:worker_threads').parentPort.postMessage({ t: 'ready' }); process.exit(0)",
+          {
+            eval: true,
+          },
+        );
       else super(file, o);
     }
     override postMessage(...a: Parameters<InstanceType<typeof Real>["postMessage"]>) {
@@ -198,7 +228,7 @@ if (scenario === "tooLarge") {
   console.log(JSON.stringify(out));
 } else if (scenario === "warmThrow") {
   // The replacement spawned after a deadline kill throws: nothing escapes, later calls fail cleanly.
-  const p = await makePool();
+  const p = await makePool({ size: 1, maxWorkers: 1, onEvent });
   ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: 20_000 })); // worker 1, built
   // A hung import, not a loop: the runner's own interrupt tick ends a loop at the same deadline without a kill, so
   // only a worker blocked in the bridge is sure to be terminated and replaced.
@@ -213,28 +243,158 @@ if (scenario === "tooLarge") {
       loop: loop.ok ? "ok" : loop.error.code,
       next: next.ok ? "ok" : next.error.code,
       spawned: stats.spawned,
+      events,
     }),
   );
   await p.close();
 } else if (scenario === "startFail") {
   // Workers that die at boot: the call fails once and nothing keeps respawning them afterwards.
-  const p = await makePool();
-  const o = await p.invoke(verb("return 1"), bytes(""), { deadlineMs: 20_000 });
+  const p = await makePool({ size: 1, maxWorkers: 1, onEvent });
+  const o = await p.invoke(verb("return 1"), bytes(""), {
+    deadlineMs: 20_000,
+    correlationId: "req-1",
+  });
   const first = stats.spawned;
   await new Promise((r) => setTimeout(r, 2000));
-  console.log(JSON.stringify({ code: o.ok ? "ok" : o.error.code, first, after: stats.spawned }));
+  console.log(
+    JSON.stringify({ code: o.ok ? "ok" : o.error.code, first, after: stats.spawned, events }),
+  );
   await p.close();
 } else if (scenario === "ctorThrow") {
   // new Worker throws synchronously (resource limits, bad options): a failed call, not a dead process.
-  const p = await makePool();
-  const o = await p.invoke(verb("return 1"), bytes(""), { deadlineMs: 5000 });
+  const p = await makePool({ size: 1, maxWorkers: 1, onEvent });
+  const o = await p.invoke(verb("return 1"), bytes(""), {
+    deadlineMs: 5000,
+    correlationId: "req-1",
+  });
   console.log(
     JSON.stringify({
       code: o.ok ? "ok" : o.error.code,
       minted: !o.ok && o.error.minted,
       spawned: stats.spawned,
+      events,
     }),
   );
+  await p.close();
+} else if (scenario === "ctorThrowDefault") {
+  // No onEvent: the default sink prints through console.warn.
+  const lines: string[] = [];
+  console.warn = (...a: unknown[]) => void lines.push(a.join(" "));
+  const p = await makePool({ size: 1, maxWorkers: 1 });
+  const o = await p.invoke(verb("return 1"), bytes(""), { deadlineMs: 5000 });
+  console.log(JSON.stringify({ code: o.ok ? "ok" : o.error.code, lines }));
+  await p.close();
+} else if (scenario === "startFailOnce") {
+  // The first worker dies at boot, later ones are real: unavailable, unavailable at once inside the backoff's
+  // first second, no respawn while idle, then a call is served after the period (a real second is waited).
+  const p = await makePool({ size: 1, maxWorkers: 1, onEvent });
+  const call = (o: object = {}) =>
+    p.invoke(verb("return 'up'"), bytes(""), { deadlineMs: 20_000, ...o });
+  const code = (o: { ok: boolean; error?: { code: string } }) => (o.ok ? "ok" : o.error?.code);
+  const first = await call({ correlationId: "req-1" });
+  const t0 = performance.now();
+  const second = await call();
+  const secondMs = performance.now() - t0;
+  const spawnedAfterSecond = stats.spawned;
+  await new Promise((r) => setTimeout(r, 1500));
+  const spawnedIdle = stats.spawned;
+  const third = await call();
+  console.log(
+    JSON.stringify({
+      first: code(first),
+      second: code(second),
+      secondMs,
+      spawnedAfterSecond,
+      spawnedIdle,
+      third: code(third),
+      events,
+    }),
+  );
+  await p.close();
+} else if (scenario === "readyExit") {
+  const p = await makePool({ size: 1, maxWorkers: 1, onEvent });
+  const call = (o: object = {}) =>
+    p.invoke(verb("return 'up'"), bytes(""), { deadlineMs: 20_000, ...o });
+  const code = (o: { ok: boolean; error?: { code: string } }) => (o.ok ? "ok" : o.error?.code);
+  const first = await call({ correlationId: "req-1" });
+  const next = await call();
+  console.log(JSON.stringify({ first: code(first), next: code(next), events }));
+  await p.close();
+} else if (scenario === "warmBad") {
+  // The real worker.ts, with a source whose compile succeeds on the main thread and whose instantiation throws in
+  // the worker's warm-up: one core module is replaced by an empty valid module that exports nothing.
+  const { ensureGen } = await import("../helpers.ts");
+  const { compileModules } = await import("../../src/load.ts");
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const gen = ensureGen();
+  const real = await compileModules({
+    bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))),
+  });
+  const empty = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+  // core2 is the one whose empty replacement throws at instantiation; the others trap later or fail the hash.
+  const victim = "js_runner.core2.wasm";
+  if (!(victim in real)) throw new Error("the runner has no core2 module");
+  const modules = { ...real, [victim]: empty };
+  const p = await makePool({ size: 1, maxWorkers: 1, onEvent, wasm: { modules } });
+  try {
+    const o = await p.invoke(verb("return 1"), bytes(""), {
+      deadlineMs: 20_000,
+      correlationId: "req-1",
+    });
+    console.log(
+      JSON.stringify({
+        code: o.ok ? "ok" : o.error.code,
+        message: o.ok ? "" : o.error.message,
+        spawned: stats.spawned,
+        events,
+      }),
+    );
+  } finally {
+    await p.close();
+  }
+} else if (scenario === "badCorrelation") {
+  // A correlation id outside /^[\x21-\x7e]{1,128}$/ is host-error on each of the four calls, before a worker exists.
+  type R = Promise<{ ok: boolean; error?: { code: string } }>;
+  const p = (await makePool({ size: 1, maxWorkers: 1 })) as never as {
+    validate(s: string, o: object): R;
+    invoke(s: string, i: Uint8Array, o: object): R;
+    wasmVerbs: {
+      compile(c: Uint8Array, o: object): R;
+      invoke(a: Uint8Array, i: Uint8Array, o: object): R;
+    };
+    close(): Promise<void>;
+  };
+  const bad: unknown[] = ["", "has space", "caf\xe9", "x".repeat(129), "line\nbreak", 12345];
+  const out: Record<string, string[]> = { validate: [], invoke: [], compile: [], wasmInvoke: [] };
+  const code = (o: { ok: boolean; error?: { code: string } }) =>
+    o.ok ? "ok" : (o.error?.code ?? "");
+  const wasm = { expectedSha256: "0".repeat(64), fuel: 1_000_000, memoryBytes: 32 * 1024 * 1024 };
+  for (const correlationId of bad) {
+    out.validate?.push(code(await p.validate(verb("return 1"), { correlationId })));
+    out.invoke?.push(
+      code(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: 20_000, correlationId })),
+    );
+    out.compile?.push(
+      code(await p.wasmVerbs.compile(new Uint8Array(8), { recompile: false, correlationId })),
+    );
+    out.wasmInvoke?.push(
+      code(
+        await p.wasmVerbs.invoke(new Uint8Array(8), bytes(""), {
+          deadlineMs: 20_000,
+          ...wasm,
+          correlationId,
+        }),
+      ),
+    );
+  }
+  const spawned = stats.spawned;
+  // Control: a 128-character id of printable ASCII is accepted.
+  const good = await p.invoke(verb("return 1"), bytes(""), {
+    deadlineMs: 20_000,
+    correlationId: "x".repeat(128),
+  });
+  console.log(JSON.stringify({ out, spawned, good: code(good) }));
   await p.close();
 } else if (scenario === "loop") {
   const gaps: number[] = [];

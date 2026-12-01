@@ -18,7 +18,16 @@ import {
   stored,
   verbProblem,
 } from "./compose.helpers.ts";
+import type { Rig } from "./dataPlane.helpers.ts";
 import { deploy, discovery, entryFor, listing, member, putCode } from "./deploy.helpers.ts";
+import {
+  captureRunner,
+  dep as depOn,
+  flagsOf,
+  grantsRig,
+  hostRig,
+  SEVENTEEN,
+} from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
 
@@ -381,12 +390,24 @@ describe("compose=deny (ruling N4, l.954)", () => {
     assert.equal(r.stub.calls.length, 1);
   });
 
-  it("is checked before the declared edge: an undeclared call is forbidden, not not-declared; so in process", async () => {
-    for (const flags of [undefined, IN_PROCESS]) {
-      const r = composeRig(flags ? { flags } : {});
-      await act(r, "a:v", [["call", "zz:v"]], [], "compose=deny");
-      await verbProblem(await post(r, "a:v"), 403, "forbidden");
-    }
+  it("is checked before the declared edge: an undeclared call is forbidden, not not-declared", async () => {
+    const r = composeRig();
+    await act(r, "a:v", [["call", "zz:v"]], [], "compose=deny");
+    await verbProblem(await post(r, "a:v"), 403, "forbidden");
+  });
+
+  // ADR 0025 row A5: in process the host grants no compose, so a record that withholds it changes nothing there: the
+  // verb is given no compose import.
+  it("in process the verb is given no compose import whatever its record says (ADR 0025 A5)", async () => {
+    const r = composeRig({ flags: IN_PROCESS });
+    await act(r, "a:v", [["call", "zz:v"]], [], "compose=deny");
+    await post(r, "a:v");
+    assert.equal(r.stub.calls.length, 1, "the verb ran, so the assertion below is not vacuous");
+    assert.ok(
+      !("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})),
+      "no compose import",
+    );
+    assert.deepEqual(r.stub.promised, [], "no compose call reached the core");
   });
 });
 
@@ -398,36 +419,64 @@ describe("a record written where composition was advertised, read where it is no
     ["asyncImports true, preempts false", { asyncImports: true, preempts: false }],
     ["preempts true, asyncImports false", { asyncImports: false, preempts: true }],
   ] as const) {
-    it(`an edge in a record is 501 and no child runs with ${name}`, async () => {
+    // ADR 0025 section 3: a script gets a compose import only where the host's compose is full, so here none is
+    // given and the runner's stand-in answers 501 (composeReal.test.ts runs that on the shipped in-process runner). A
+    // stub runner has no stand-in, so what the core owns is asserted: no import, no child, no call into the core.
+    it(`an edge in a record is given no compose import and no child runs with ${name}`, async () => {
+      const control = composeRig();
+      await putRaw(control, "a:v", {
+        declarations: { kind: "action", callGraph: [{ verb: "b:v", kind: "action" }] },
+        src: prog(["call", "b:v"]),
+      });
+      await put(control, "b:v", { src: prog(["out", "child"]) });
+      assert.equal((await post(control, "a:v")).status, 200, "control: both flags compose");
+      assert.ok("compose" in ((control.stub.calls[0]?.opts.imports as object) ?? {}), "control");
+      assert.equal(control.stub.calls.length, 2, "control: the child ran");
+
       const r = composeRig({ flags });
       await putRaw(r, "a:v", {
         declarations: { kind: "action", callGraph: [{ verb: "b:v", kind: "action" }] },
         src: prog(["call", "b:v"]),
       });
       await put(r, "b:v", { src: prog(["out", "child"]) });
-      await verbProblem(await post(r, "a:v"), 501, "unsupported-feature");
-      assert.equal(r.stub.calls.length, 1, "the child did not run");
-      assert.deepEqual(r.stub.promised, [false], "the import is synchronous");
+      await post(r, "a:v");
+      assert.equal(r.stub.calls.length, 1, "the verb ran and the child did not");
+      assert.ok(
+        !("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})),
+        "no compose import",
+      );
+      assert.deepEqual(r.stub.promised, [], "no compose call reached the core");
     });
   }
 
-  it("an edge in a record is 501 unsupported-feature in process: no child runs and the import returns no promise", async () => {
+  // ADR 0025 row A4: in process the host grants no compose, so the verb is given no compose import and the runner's
+  // stand-in answers 501 unsupported-feature (grantsParity.test.ts runs that on the shipped runner).
+  it("an edge in a record gets no compose import in process: no child runs and no call reaches the core", async () => {
     const r = composeRig({ flags: IN_PROCESS });
     await putRaw(r, "a:v", {
       declarations: { kind: "action", callGraph: [{ verb: "b:v", kind: "action" }] },
       src: prog(["call", "b:v"]),
     });
     await put(r, "b:v", { src: prog(["out", "child"]) });
-    await verbProblem(await post(r, "a:v"), 501, "unsupported-feature");
-    assert.equal(r.stub.calls.length, 1, "the child did not run");
-    assert.deepEqual(r.stub.promised, [false]);
+    await post(r, "a:v");
+    assert.equal(r.stub.calls.length, 1, "the verb ran and the child did not");
+    assert.ok(
+      !("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})),
+      "no compose import",
+    );
+    assert.deepEqual(r.stub.promised, []);
   });
 
-  it("a verb with no edges composing noexist:verb is 403 not-declared in process (OPT/JS-COMPOSE-DENY)", async () => {
+  it("a verb with no edges composing noexist:verb gets no compose import in process (OPT/JS-COMPOSE-DENY, ADR 0025 A4)", async () => {
     const r = composeRig({ flags: IN_PROCESS });
     await put(r, "a:v", { src: prog(["call", "noexist:verb"]) });
-    await verbProblem(await post(r, "a:v"), 403, "not-declared");
-    assert.deepEqual(r.stub.promised, [false]);
+    await post(r, "a:v");
+    assert.equal(r.stub.calls.length, 1);
+    assert.ok(
+      !("compose" in ((r.stub.calls[0]?.opts.imports as object) ?? {})),
+      "no compose import",
+    );
+    assert.deepEqual(r.stub.promised, []);
   });
 });
 
@@ -635,5 +684,112 @@ describe("capabilities.interfaces (ADR 0010 section 7, #52)", () => {
     const list = await shown(r, "r:v");
     assert.ok(Array.isArray(list), "the list exists");
     assert.doesNotMatch(list.join(), /identity|event|llm|types/);
+  });
+});
+
+// ADR 0025 section 5: a deploy cannot ask for more than the ceiling allows, so the core neither refuses nor clamps; the
+// flags only withhold, and the ceiling is read from the host for every decision and never written into a record.
+describe("a deploy under the ceiling (ADR 0025 section 5)", () => {
+  const route = "a/b";
+  const runBody = (r: Rig, v: string) =>
+    r.call("POST", "/" + route + ":" + v, { as: "alice", body: "x" });
+  const interfaces = async (r: Rig, v: string) =>
+    interfacesOf(await entryFor(r, route + ":" + v, "alice"));
+
+  for (const kind of ["compose", "object"] as const) {
+    const IFACE = kind === "compose" ? COMPOSE : OBJECT;
+    // The ceiling's host: the pool over memoryStore, so without the ceiling both kinds are full.
+    const ceilinged = () => hostRig("P", "W,c,s", "s", { grants: { [kind]: "deny" } });
+
+    it(
+      kind + ": allow is 201, stores no grants and lists no " + kind + " on a host that denies it",
+      async () => {
+        const r = ceilinged();
+        const res = await depOn(r, route + ":one", kind + "=allow");
+        assert.equal(res.status, 201, await res.clone().text());
+        assert.equal((await stored(r))[0]?.declarations.grants, undefined);
+        assert.ok(
+          !((await interfaces(r, "one")) as string[]).includes(IFACE),
+          "the verb is not listed with it",
+        );
+        const meta = (await (
+          await r.call("GET", "/" + route + ":one/meta", { as: "alice" })
+        ).json()) as Record<string, unknown>;
+        assert.deepEqual(
+          interfacesOf(meta),
+          await interfaces(r, "one"),
+          "meta and discovery agree",
+        );
+        assert.ok(!(interfacesOf(meta) as string[]).includes(IFACE));
+      },
+    );
+
+    // The attacker's deploy asked for the grant; the verb must not be given it.
+    it(
+      kind +
+        ": a verb deployed with " +
+        kind +
+        "=allow is given no " +
+        kind +
+        " import under the ceiling",
+      async () => {
+        const r = ceilinged();
+        await depOn(r, route + ":one", kind + "=allow");
+        assert.equal((await runBody(r, "one")).status, 200);
+        assert.equal(r.cap.seen.length, 1, "the verb ran, so the absence below is not vacuous");
+        assert.deepEqual(r.cap.seen[0]?.[kind], undefined, "the runner was handed no " + kind);
+      },
+    );
+
+    it(
+      kind +
+        ": deny is stored as it is anywhere, and a host without the ceiling over the same store still withholds it",
+      async () => {
+        const r = ceilinged();
+        assert.equal((await depOn(r, route + ":allowed", kind + "=allow")).status, 201);
+        assert.equal((await depOn(r, route + ":denied", kind + "=deny")).status, 201);
+        const grants = Object.fromEntries(
+          (await stored(r)).map((h) => [h?.name, h?.declarations.grants]),
+        );
+        assert.deepEqual(grants, { allowed: undefined, denied: { [kind]: "deny" } });
+        // The control: a core over the same store with no ceiling grants the kind to the first verb only.
+        const open = grantsRig({ runner: captureRunner(flagsOf("P")), over: r });
+        assert.ok(
+          ((await interfaces(open, "allowed")) as string[]).includes(IFACE),
+          "listed without the ceiling",
+        );
+        assert.ok(
+          !((await interfaces(open, "denied")) as string[]).includes(IFACE),
+          "still withheld by its record",
+        );
+        // And back: the ceilinged core lists neither.
+        assert.ok(!((await interfaces(r, "allowed")) as string[]).includes(IFACE));
+        assert.ok(!((await interfaces(r, "denied")) as string[]).includes(IFACE));
+      },
+    );
+
+    it(kind + ": nothing the ceiling decides is written into a record", async () => {
+      const r = ceilinged();
+      await depOn(r, route + ":one", "");
+      const rec = (await stored(r))[0];
+      assert.deepEqual(Object.keys(rec?.declarations ?? {}).sort(), ["kind"]);
+    });
+  }
+
+  it("object: on a read-tier host allow leaves the verb the read tier, and deny withholds it", async () => {
+    const r = hostRig("P", "R,s", "s");
+    assert.equal((await depOn(r, route + ":allowed", "object=allow")).status, 201);
+    assert.equal((await depOn(r, route + ":denied", "object=deny")).status, 201);
+    assert.ok(((await interfaces(r, "allowed")) as string[]).includes(OBJECT));
+    assert.ok(!((await interfaces(r, "denied")) as string[]).includes(OBJECT));
+    await runBody(r, "allowed");
+    assert.deepEqual(
+      r.cap.seen[0]?.object,
+      SEVENTEEN.slice().sort(),
+      "the read tier's seventeen functions",
+    );
+    assert.deepEqual((await stored(r)).map((h) => h?.declarations.grants).filter(Boolean), [
+      { object: "deny" },
+    ]);
   });
 });

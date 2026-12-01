@@ -2,6 +2,7 @@
 // draft-byrd-restact-protocol-00.md.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { aliceOperator } from "./dataPlane.helpers.ts";
 import { putCode, rig, stored } from "./deploy.helpers.ts";
 import { outOk } from "./helpers.ts";
 import { MAX_SOURCE, put, putFn, putRaw, text, verbProblem, who } from "./invoke.helpers.ts";
@@ -55,7 +56,8 @@ const assertStatus = async (res: Response, status: number) =>
 
 describe("resolution depth, stored produces, the wall ceiling and failure paths", () => {
   it("resolution depth beats a literal earlier in the path (l.784-787)", async () => {
-    const r = rig();
+    // {id}-first patterns have no anchor, so strict binding refuses them; the subject here is resolution depth
+    const r = rig({ operator: aliceOperator, objectBinding: "implicit" });
     await putFn(r, "x:v", { src: "SHALLOW" });
     await putFn(r, "{id}/y:v", { src: "DEEP" });
     assert.equal((await r.call("GET", "/x/y:v")).status, 200);
@@ -157,7 +159,8 @@ describe("the log frame's route is the invoked route (ADR 0009 section 3)", () =
     for (const enc of ["%0A", "%1B", "%25", "%7F"])
       assert.ok((seen[0] as string).includes(enc), enc);
   });
-  it("the same holds for core.invoke, a lone surrogate included", async () => {
+  it("the same holds for core.invoke; a lone surrogate route is refused before it can be logged", async () => {
+    const outs: unknown[] = [];
     const seen: string[] = [];
     const r = rig({ log: (_e, f) => seen.push(f.route) });
     await put(r, "ws/{id}:noisy");
@@ -166,9 +169,11 @@ describe("the log frame's route is the invoked route (ADR 0009 section 3)", () =
       return outOk("o");
     };
     for (const route of ["ws/a\nb:noisy", "ws/\uD800:noisy"]) {
-      await r.core.invoke(route, new Uint8Array(), { principal: who("alice") });
+      outs.push(await r.core.invoke(route, new Uint8Array(), { principal: who("alice") }));
     }
-    assert.equal(seen.length, 2);
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0]?.includes("%0A"), "the logged call is the newline route");
+    assert.deepEqual(outs[1], { ok: false, status: 400, code: "invalid-input" });
     for (const s of seen) assert.ok(printable(s), JSON.stringify(s));
   });
 });
@@ -206,7 +211,7 @@ describe("restact_verb names the property on a verb property path (draft l.1658-
 
 describe("answers that never throw on stored or host-supplied values", () => {
   it("an inherited root definition's Content-Location keeps the slash before the colon", async () => {
-    const r = rig();
+    const r = rig({ operator: aliceOperator });
     await putFn(r, ":v", { src: "ROOT" });
     const res = await r.call("GET", "/a:v/meta", { as: "alice" });
     assert.equal(res.status, 200);

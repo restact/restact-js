@@ -1400,8 +1400,11 @@ is a later change, so nothing in a core's behaviour depends on a ledger today.
   claim. Both take `now`, act only on a live claim held by `holder` and answer `false` otherwise. A result larger than
   the claim's `reserveBytes` can take the owner and the total past their byte caps, so the caller keeps a result within
   its reservation.
-- `charge(owner, window, bound)` counts one and answers `true` while the count is below `bound`.
-- `sweep(now, limit)` is optional and deletes expired entries; correctness never depends on it.
+- `charge(owner, window, bound)` counts one and answers `true` while the count is below `bound` and the owner has no two
+  windows newer than `window`; a closed window answers `false` and counts nothing. The window is an integer from the
+  caller's own clock, never from a request.
+- `sweep(now, limit)` is optional and deletes expired entries and windows that have two newer windows of the same
+  owner. It never changes what `claim` or `charge` answers, so correctness never depends on it.
 - The caller passes every time (`now`, `leaseUntil`, `retainUntil`), so a ledger reads no clock. The caps
   (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, and a claim reserves `reserveBytes` until
   `accept` replaces it with the result's size.

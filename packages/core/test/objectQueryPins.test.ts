@@ -410,3 +410,44 @@ describe("pending keys merge in code-point order", () => {
     });
   }
 });
+
+// The bound reached after a readable candidate that gave no row (it failed the predicate) is still a short page with a
+// cursor at that candidate, never a refusal: the row need not match (section 6).
+describe("path order at the bound after a readable candidate", () => {
+  async function filled(h: (typeof HOSTS)[number], fillers: number, objs: [string, number][]) {
+    const r = await mk(h, { dataProperties: INHERIT });
+    await seed(r.inner, "/ws", { owner: "alice", policy: PUB, members: { color: "red" } });
+    await bulk(r.inner, fillers, (i) => `/ws/a${num(i)}`, hidden);
+    for (const [p, n] of objs)
+      await seed(r.inner, `/${p}`, { owner: "alice", policy: PUB, members: { n } });
+    return r;
+  }
+  for (const h of HOSTS) {
+    it(`${h.name}: a readable candidate that failed the predicate, then an overrun, is an empty page with the cursor at it`, async () => {
+      // 9,997 fillers, y0: 9,998 and /ws: 9,999 (no row, n is 1). z1/k: 10,000, its ancestor /ws/z1: 10,001.
+      const r = await filled(h, LIMIT - 3, [
+        ["ws/y0", 1],
+        ["ws/z1/k", 2],
+      ]);
+      const page = await as<Page>(r, "bob", (o) =>
+        ask(o, { prefix: "ws/", predicate: ["n", "2"] }),
+      );
+      assert.deepEqual(page.objects, []);
+      assert.deepEqual(page.cursor, { orderValue: "s:ws/y0", path: "ws/y0" });
+    });
+
+    it(`${h.name}: the cursor is at the last readable candidate, not at the last row returned`, async () => {
+      // 9,996 fillers, y0 (a row): 9,997 and /ws: 9,998; y1 (no row): 9,999; z1/k: 10,000, /ws/z1: 10,001.
+      const r = await filled(h, LIMIT - 4, [
+        ["ws/y0", 2],
+        ["ws/y1", 1],
+        ["ws/z1/k", 2],
+      ]);
+      const page = await as<Page>(r, "bob", (o) =>
+        ask(o, { prefix: "ws/", predicate: ["n", "2"] }),
+      );
+      assert.deepEqual(paths(page), ["ws/y0"]);
+      assert.deepEqual(page.cursor, { orderValue: "s:ws/y1", path: "ws/y1" });
+    });
+  }
+});

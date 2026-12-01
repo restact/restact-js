@@ -250,8 +250,7 @@ A second option, `publicBasePath`, covers a proxy that removes the prefix before
 
 ## Amendment, 2026-12-01 (#347)
 
-A third option, `publicOrigin`, covers a proxy that rewrites `Host` or ends TLS. Proposed, pending Nathan's ruling
-on #347.
+A third option, `publicOrigin`, covers a proxy that rewrites `Host` or ends TLS. Accepted, approved by Christopher Byrd, 2026-12-01.
 
 - `publicOrigin` is the scheme and authority written into every absolute URI the core emits, with `publicBasePath`
   after it. Today that is the `uri` of an MCP binary resource. A future absolute reference must use it too.

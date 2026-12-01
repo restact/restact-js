@@ -6,7 +6,7 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
 
-Amended by ADR 0033 (2026-11-30), for #166: section 6 gains step 13a, the owner quota check, and the code table a `quota` row (`429`).
+Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, and the code table a `quota` row (`429`).
 
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
 
@@ -135,9 +135,10 @@ for `remove`:
 13. The members after the write, with the frame's buffer for the bound path, as compact JSON, over `maxObjectBytes`:
     `object-too-large`. Skipped for `remove` and `removeAt`, which only shrink the object, and at the commit when only
     removals are buffered; a bound removal is checked again at the commit with the sets buffered beside it.
-13a. The owner's quota (ADR 0033), where `ownerQuota` is set and the write grows a capped dimension past its cap, for the
-    stored owner or, at a free path, the caller: `quota`. A failed usage read is `unavailable`. Skipped for `remove` and
-    `removeAt`, and for a write that grows nothing.
+
+    Then the owner's quota (ADR 0033), where `ownerQuota` is set and the write grows a capped dimension past its cap,
+    for the stored owner or, at a free path, the caller: `quota`. A failed usage read is `unavailable`. Skipped for
+    `remove` and `removeAt`, and for a write that grows nothing.
 14. The write: into the frame's buffer for the bound path, else `putObject(path, next, version or null)`. `false` is a
     lost race, back to step 7, and the third is `conflict`. A throw is `unavailable`.
 
@@ -155,7 +156,7 @@ Steps 1 to 6 call no store. Authority comes before every check on stored state (
   below `400`; a status of `400` or more discards them. A trap, a limit, an error return or a host failure discards them
   (O l.605-609, O l.646-647, l.983-985).
 - The commit is one `putObject` of the object as it then stands with the buffer applied, run through steps 7, 9, 11, 13,
-  13a and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed child's refusal
+  its quota check and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed child's refusal
   reaches its parent's `compose` call. Two invocations that write one property race, and the later commit wins (O
   l.603-605). With no object stored at commit and only removals buffered, nothing is written (O l.886-889); after a set
   and a remove of one name on a free path the frame sees no object, so a further `remove` is `not-found`.

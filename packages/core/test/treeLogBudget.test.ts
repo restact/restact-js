@@ -478,6 +478,30 @@ describe("UTF-8 counting at an exact fit", () => {
     assert.equal(seen.length, 2);
     assert.deepEqual((seen[1] as Seen).e.dropped, { lines: 1, bytes: 1 });
   });
+
+  for (const [name, s] of [
+    ["a high surrogate before a non-low unit", `${LONE}é`],
+    ["a lone low surrogate before a unit", `${String.fromCharCode(0xdc00)}é`],
+  ] as const) {
+    it(`${name} is not a pair: 5 bytes`, async () => {
+      assert.equal(new TextEncoder().encode(s).length, 5);
+      const r = composeRig({ maxTreeLogBytes: 5 });
+      await tree(
+        r,
+        [
+          ["log", s],
+          ["log", "a"],
+        ],
+        [],
+      );
+      const { seen } = await run(r);
+      assert.deepEqual(
+        verbLines(seen).map((x) => x.e.line),
+        [s],
+      );
+      assert.deepEqual((seen[1] as Seen).e.dropped, { lines: 1, bytes: 1 });
+    });
+  }
 });
 
 describe("after the root has settled", () => {

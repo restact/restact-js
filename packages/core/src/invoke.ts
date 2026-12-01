@@ -341,9 +341,8 @@ async function runVerb(
   return st.done || !(d instanceof Response) ? d : withKind(d, st.called);
 }
 
-// One budget per invocation tree. The first entry that does not fit closes it, so a short line after a long one
-// cannot slip through and the cut is easy to state (ADR 0007). Only "log" and "stderr" pass, rebuilt field by field,
-// so a runner can neither forge the marker nor carry extra fields to the sink.
+// One budget per invocation tree (ADR 0007); the first entry that does not fit closes it. Only "log" and "stderr"
+// pass, rebuilt field by field, so a runner can neither forge the marker nor carry extra fields to the sink.
 function logBudget(sink: VerbLog, maxLines: number, maxBytes: number) {
   let lines = 0;
   let bytes = 0;
@@ -378,7 +377,6 @@ function logBudget(sink: VerbLog, maxLines: number, maxBytes: number) {
     finish(frame: { route: string; depth: number }) {
       // A line that arrives after the root settled is dropped and never reported.
       settled = true;
-      closed = true;
       if (lostLines === 0) return;
       try {
         sink(

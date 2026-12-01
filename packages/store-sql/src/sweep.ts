@@ -27,10 +27,8 @@ export function positive(name: string, v: unknown): number {
 
 export type SweepKind = "heads" | "chunks";
 
-// One statement per kind. A head is deleted by its age, and the outer WHERE repeats the test so that a head rewritten
-// after the subselect read it survives a recheck under Postgres READ COMMITTED. A chunk row is an orphan when no head
-// names its generation: the inner NOT EXISTS filters first, so the age test never reads a blob that a head names, and
-// a put in progress is spared by its age.
+// The head DELETE repeats its age test outside the subselect, so Postgres's recheck spares a rewritten head. The chunk
+// DELETE runs NOT EXISTS first, so the age test never reads a blob a head names.
 function sweepStatement(dialect: Dialect, prefix: string, kind: SweepKind): string {
   const [arts, chunks] = [`${prefix}artifacts`, `${prefix}artifact_chunks`];
   const sql =

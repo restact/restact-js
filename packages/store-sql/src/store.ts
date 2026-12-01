@@ -746,9 +746,8 @@ export function sqlStore(
         : undefined;
     });
 
-  // One bounded statement at most once per interval: expired heads in an even clock slot, orphan chunks in an odd
-  // one, so a short-lived process still reaches both. It runs after the put's own write, and its failure never fails
-  // the put (the next run tries again).
+  // At most one bounded statement per interval, heads in an even clock slot and chunks in an odd one, after the put's
+  // own write; a failure never fails the put.
   const sweepOnce = (signal?: AbortSignal): MaybePromise<void> => {
     if (!sweepOpts || signal?.aborted) return undefined;
     const t = now();

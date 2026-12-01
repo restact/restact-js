@@ -45,10 +45,11 @@ artifact stays until it is put again, so a sweep deletes both ([#173](https://gi
 
 A `put` runs the sweep by itself, after its own write settles and at most once per `intervalMs` (default 1 hour) per
 process and per prefix and namespace. The interval state is keyed by those two alone, so stores over different
-databases that share both share one interval. The kind of a run follows the clock: expired heads in an even slot of
-`intervalMs`, orphan chunks in an odd one, so a short-lived process reaches both. Each run is one
-statement that deletes at most 100 rows of one namespace, and the runs alternate: expired heads, then orphan chunks,
-then heads again. An error in the sweep is swallowed, and a `put` whose signal has aborted skips it.
+databases that share both share one interval. Each run is one statement that deletes at most 100 rows of one
+namespace. Its kind follows the clock: expired heads in an even slot of `intervalMs`, orphan chunks in an odd one. Runs
+in adjacent slots alternate, but a process whose puts always land on the same parity (one put a day at a fixed time,
+with a 1 hour interval) only ever runs one kind. A host with such a pattern schedules `sweepArtifacts` instead. An
+error in the sweep is swallowed, and a `put` whose signal has aborted skips it.
 
 ```ts
 sqlStore(driver, dialect, {
@@ -71,12 +72,8 @@ export default {
   fetch: handle, // serves the core
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
     const store = d1Store(env.DB, { artifactSweep: false });
-    ctx.waitUntil(
-      (async () => {
-        let r = await store.sweepArtifacts();
-        while (!r.done) r = await store.sweepArtifacts();
-      })(),
-    );
+    // One bounded call per firing keeps the invocation inside D1's query limit; done: false is picked up by the next.
+    ctx.waitUntil(store.sweepArtifacts());
   },
 };
 ```

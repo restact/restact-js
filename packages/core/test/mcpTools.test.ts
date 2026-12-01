@@ -1,8 +1,9 @@
 // ADR 0017 sections 4 to 6: tools/call for plain verbs and objects, with parity to the same principal's HTTP request.
 // The expected answer is always computed by making the HTTP request through the same core, never hard-coded.
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
+import { answeredAfter, clock, DETAIL, MS, slowStore } from "./deadline.helpers.ts";
 import { putPolicy } from "./deploy.helpers.ts";
 import { BASE, DISCOVERY, outOk } from "./helpers.ts";
 import { put, putFn, putRaw } from "./invoke.helpers.ts";
@@ -566,5 +567,74 @@ describe("mcp tools: fidelity and guards", () => {
     r.stub.handler = () => outOk(new Uint8Array([0xff, 0xfe]));
     const out = await tool(r, "invoke_verb", { route: "x%41:v" });
     assert.equal(out.content[0]?.resource?.uri, "http://localhost/restact/v1/x%2541:v");
+  });
+});
+
+describe("mcp tools: the request deadline (#240)", () => {
+  // A tool call whose store read is held past the deadline answers a tool error with the 504 problem, as it answers
+  // any refusal: the HTTP exchange itself is a 200 (the request deadline record, Consequences).
+  async function held(t: TestContext) {
+    const c = clock(t);
+    const slow = slowStore(t);
+    const r = rig({
+      mcp: true,
+      objects: slow.objects,
+      verbs: slow.verbs,
+      requestTimeoutMs: MS,
+    } as Parameters<typeof rig>[0]);
+    await put(r, "a:v");
+    await seed(r.inner, "/pets/fido", { members: { n: 1 }, policy: PUBLIC });
+    slow.calls.length = 0;
+    return { c, slow, r };
+  }
+  async function timedOut(
+    c: Awaited<ReturnType<typeof held>>["c"],
+    slow: Awaited<ReturnType<typeof held>>["slow"],
+    key: string,
+    p: Promise<Rpc>,
+  ) {
+    await slow.reached(key);
+    await c.advance(MS);
+    const rpcOut = await answeredAfter(p);
+    assert.equal(rpcOut.error, undefined);
+    const body = problemOf(rpcOut.result as ToolResult);
+    assert.equal(body.status, 504);
+    assert.equal(body.restact_code, "timeout");
+    assert.equal(body.detail, DETAIL, "the fixed detail");
+  }
+
+  it("invoke_verb with the route lookup held is a tool error with the 504 problem", async (t) => {
+    const { c, slow, r } = await held(t);
+    slow.hold("verbs.candidates");
+    await timedOut(
+      c,
+      slow,
+      "verbs.candidates",
+      rpc(r, "tools/call", { name: "invoke_verb", arguments: { route: "a:v" } }),
+    );
+    assert.equal(r.stub.calls.length, 0, "the verb never ran");
+  });
+
+  it("get_object with the object read held is a tool error with the 504 problem", async (t) => {
+    const { c, slow, r } = await held(t);
+    slow.hold("objects.getAccess");
+    slow.hold("objects.getObject");
+    await timedOut(
+      c,
+      slow,
+      "objects.getObject",
+      rpc(r, "tools/call", { name: "get_object", arguments: { path: "/pets/fido" } }),
+    );
+  });
+
+  it("list_verbs with the verb listing held is a tool error with the 504 problem", async (t) => {
+    const { c, slow, r } = await held(t);
+    slow.hold("verbs.list");
+    await timedOut(
+      c,
+      slow,
+      "verbs.list",
+      rpc(r, "tools/call", { name: "list_verbs", arguments: {} }),
+    );
   });
 });

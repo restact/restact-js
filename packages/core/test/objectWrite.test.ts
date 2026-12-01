@@ -461,7 +461,8 @@ describe("a frame that may not write (section 3)", () => {
     assert.deepEqual(await members(r, "/free/path"), { n: 2 });
   });
 
-  it("a store that is not writable answers every write unsupported-feature", async () => {
+  // ADR 0025: a read-only store gets the read tier, whose writes are `forbidden`.
+  it("a store that is not writable answers every write forbidden, with no write", async () => {
     const r = objectRig({ objects: readOnly });
     await seed(r.inner, "/a/b", { members: { n: 1 } });
     r.use(async (o) => [
@@ -472,10 +473,7 @@ describe("a frame that may not write (section 3)", () => {
     await put(r, "a/b:v");
     const res = await run(r, "a/b:v");
     const out = res.out as [{ code: string }, { code: string }, unknown];
-    assert.deepEqual(
-      [out[0].code, out[1].code, out[2]],
-      ["unsupported-feature", "unsupported-feature", json("1")],
-    );
+    assert.deepEqual([out[0].code, out[1].code, out[2]], ["forbidden", "forbidden", json("1")]);
     assert.ok(!r.spy.calls.includes("putObject"));
   });
 
@@ -543,15 +541,15 @@ describe("the order of section 6, steps 1 to 6, each with no store call", () => 
       set: ["a/b", "n", json("1")],
     },
     {
-      name: "2 over 3: a function on a read-only store",
-      want: "forbidden-side-effect",
+      name: "the read tier over forbidden-side-effect: a function on a read-only store",
+      want: "forbidden",
       fn: true,
       store: readOnly,
       set: ["a/b", "n", json("1")],
     },
     {
-      name: "3 over 4: a read-only store, anonymous",
-      want: "unsupported-feature",
+      name: "the read tier over unauthorized: a read-only store, anonymous",
+      want: "forbidden",
       store: readOnly,
       anon: true,
       set: ["a/b", "n", json("1")],
@@ -709,13 +707,15 @@ describe("each code of section 9 answers its status when the verb lets it out", 
     value?: { tag: string; val: string };
     path?: string;
     name?: string;
+    tier?: true;
   };
   const cases: Case[] = [
     { code: "forbidden", status: 403, name: "$zzname" },
     { code: "forbidden", status: 403, path: "q/@zzpath" },
     { code: "forbidden", status: 403, seeded: { owner: "carol", policy: NO_WRITE }, as: "bob" },
     { code: "forbidden-side-effect", status: 403, fn: true },
-    { code: "unsupported-feature", status: 501, opts: { objects: readOnly } },
+    // a read-only store: the read tier refuses every write (ADR 0025)
+    { code: "forbidden", status: 403, opts: { objects: readOnly }, tier: true },
     { code: "not-found", status: 404, seeded: { owner: "carol", policy: HIDDEN }, as: "bob" },
     { code: "invalid-input", status: 422, value: json("{") },
     {
@@ -746,7 +746,7 @@ describe("each code of section 9 answers its status when the verb lets it out", 
   ];
   const lose3 = (i: ObjectStore): ObjectStore => ({ ...i, putObject: () => false });
   for (const [k, c] of cases.entries()) {
-    it(`${c.code} is ${c.status}${c.name ? " (a name)" : c.path ? " (a path)" : ""}${k > 0 && c.code === "forbidden" && c.seeded ? " (a reader without write)" : ""}`, async () => {
+    it(`${c.code} is ${c.status}${c.name ? " (a name)" : c.path ? " (a path)" : c.tier ? " (the read tier)" : ""}${k > 0 && c.code === "forbidden" && c.seeded ? " (a reader without write)" : ""}`, async () => {
       const r = objectRig(c.opts ?? {});
       if (c.seeded) await seed(r.inner, "/q/zzpath", c.seeded);
       r.use((o) => o.setAt?.(c.path ?? "q/zzpath", c.name ?? "zzname", c.value ?? text("v")));

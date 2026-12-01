@@ -7,6 +7,7 @@ import express from "express";
 import express4 from "express-4";
 // Source, so the rig's core is the code under test.
 import { createCore, memoryStore } from "../../core/src/index.ts";
+import { ensureAnchor } from "../../core/test/helpers.ts";
 import { restact } from "../src/index.ts";
 
 export const BASE = "/restact";
@@ -34,7 +35,13 @@ export type Fetch = Core["fetch"];
 export function rig(
   ex: Express,
   mount: "base" | "root" | "router" = "base",
-  o: { pre?: (app: express.Express) => void; stub?: Fetch; mcp?: boolean } = {},
+  o: {
+    pre?: (app: express.Express) => void;
+    stub?: Fetch;
+    mcp?: boolean;
+    // #240: the request deadline, for the cells that stall a body.
+    requestTimeoutMs?: number;
+  } = {},
 ) {
   const m = memoryStore();
   const hosts: unknown[] = [];
@@ -57,6 +64,7 @@ export function rig(
     artifacts: m.artifacts,
     principal,
     ...(o.mcp ? { mcp: true } : {}),
+    ...(o.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: o.requestTimeoutMs }),
   });
   const fetched: { request: Request; target: string | null; bodyUsed: boolean; host: unknown }[] =
     [];
@@ -83,7 +91,12 @@ export function rig(
       res.status(599).type("text/plain").send("app error handler");
     },
   );
-  return { app, real, fetched, hosts, errors, base };
+  // Creates an anchor object as alice straight in the store, for the setups where a body parser makes the
+  // data-plane PUT of ensureAnchor impossible.
+  const seedAnchor = async (path: string) => {
+    await m.objects.putObject?.(path, { owner: ALICE.sub, members: {} } as never, null);
+  };
+  return { app, real, fetched, hosts, errors, base, seedAnchor };
 }
 
 export async function listen(app: express.Express) {
@@ -196,13 +209,19 @@ export function exchange(
 export const problemCode = (body: string) =>
   (JSON.parse(body) as { restact_code?: string }).restact_code;
 
+// Creates the anchor object a deploy of `route` needs under strict binding (ADR 0027), as alice.
+export const anchored = (origin: string, route: string, base = BASE) =>
+  ensureAnchor((path, init) => fetch(`${origin}${base}${path}`, init), route);
+
 // Deploys a verb as alice over HTTP, insisting on 201.
 export async function deploy(
   origin: string,
   route: string,
   kind: "action" | "function" = "action",
   base = BASE,
+  anchor = true,
 ) {
+  if (anchor) await anchored(origin, route, base);
   const res = await fetch(
     `${origin}${base}/v1/modules?verb=${encodeURIComponent(route)}&kind=${kind}&produces=application%2Foctet-stream`,
     {
@@ -221,4 +240,51 @@ export async function until(cond: () => boolean, what: string, ms = 5000) {
     if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 20));
   }
+}
+
+// Writes a request head that declares a 1 MiB body, sends 16 bytes of it and stops, and answers the status of the
+// first response line plus when the server closed the socket (-1: it did not within `ms`). Status 0 means no response
+// arrived within `ms`, a backstop that fails a missing deadline and is never what ends the request.
+export function stalled(
+  port: number,
+  method: string,
+  path: string,
+  ms = 5000,
+): Promise<{ status: number; closeAt: number }> {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const out = { status: 0, closeAt: -1 };
+    let got = "";
+    const sock = connect(port, "127.0.0.1", () => {
+      sock.write(
+        `${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n`,
+      );
+      sock.write(Buffer.alloc(16));
+    });
+    let timer: NodeJS.Timeout | undefined;
+    let finished = false;
+    const finish = () => {
+      finished = true;
+      clearTimeout(timer);
+      sock.destroy();
+      resolve(out);
+    };
+    sock.on("error", () => {});
+    sock.on("data", (d) => {
+      got += d.toString("latin1");
+      const m = /^HTTP\/1\.1 (\d{3})/.exec(got);
+      // A response has arrived; give the server up to 1.5 s more to close, which discard's 500 ms bound must beat.
+      if (m && out.status === 0) {
+        out.status = Number(m[1]);
+        timer = setTimeout(finish, 1500);
+      }
+    });
+    sock.on("close", () => {
+      // The close this helper causes itself is not the server's.
+      if (finished) return;
+      out.closeAt = Date.now() - t0;
+      finish();
+    });
+    timer = setTimeout(finish, ms);
+  });
 }

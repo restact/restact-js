@@ -32,3 +32,13 @@ test("package files ship the wasm-runner pin and the pair's gen/ modules, not th
     );
   }
 });
+
+test("package.json exports ./contract at dist/contract", () => {
+  const { exports } = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")) as {
+    exports: Record<string, unknown>;
+  };
+  assert.deepEqual(exports["./contract"], {
+    types: "./dist/contract/index.d.ts",
+    default: "./dist/contract/index.js",
+  });
+});

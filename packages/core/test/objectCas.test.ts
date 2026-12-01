@@ -542,12 +542,15 @@ describe("a frame that may not write, and the grant (section 6 steps 1 to 4)", (
     assert.equal(await members(r), undefined);
   });
 
-  it("a read-only store is unsupported-feature", async () => {
+  // ADR 0025: a read-only store gets the read tier, whose writes are `forbidden`.
+  it("a read-only store is forbidden by the read tier, with no store call", async () => {
     const r = objectRig({ objects: readOnly });
     r.use((o) => cas(o, "x/y", "n", text("z")));
     await put(r, "z:v");
+    r.spy.calls.length = 0;
     const res = await run(r, "z:v", "alice");
-    assert.equal((res.out as { code: string }).code, "unsupported-feature");
+    assert.equal((res.out as { code: string }).code, "forbidden");
+    assert.deepEqual(r.spy.calls, []);
   });
 
   it("object=deny is forbidden with no store call", async () => {

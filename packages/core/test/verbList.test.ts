@@ -5,8 +5,10 @@ import { describe, it } from "node:test";
 import { verbStoreContract } from "../src/contract/index.ts";
 import { memoryStore, type VerbHeader, type VerbStore } from "../src/index.ts";
 import { allHeaders } from "../src/verbList.ts";
+import { argsOf, logVerbs, syncVerbs } from "./candidates.helpers.ts";
 import { calls, composeRig, prog, put } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
+import { NO_DEADLINE } from "./deadline.helpers.ts";
 import { deploy, discovery, listing, routeOf } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
@@ -47,6 +49,16 @@ verbStoreContract({ describe, it }, "pagedVerbs(memoryStore().verbs, 2)", () =>
   pagedVerbs(memoryStore().verbs, 2),
 );
 
+// A small registry may answer candidates with its whole list; the suite accepts the extras.
+verbStoreContract(
+  { describe, it },
+  "memoryStore().verbs with candidates answered from list",
+  () => {
+    const v = memoryStore().verbs;
+    return { ...v, candidates: () => syncVerbs(v).list().items as VerbHeader[] };
+  },
+);
+
 const FIVE = ["a:v", "b:w", "c:v", "d:w", "e:v"];
 const seedFive = async (r: Parameters<typeof putRaw>[0]) => {
   for (const route of FIVE) await putRaw(r, route, { declarations: { kind: "function" } });
@@ -74,7 +86,7 @@ describe("allHeaders", () => {
       const r = rig();
       await seedFive(r);
       const paged = pagedVerbs(r.innerVerbs, 2, asyncAnswers);
-      const got = allHeaders(paged);
+      const got = allHeaders(paged, undefined, NO_DEADLINE);
       // shape calls this inside a synchronous import in process: a sync store must answer with a value
       assert.equal(got instanceof Promise, asyncAnswers);
       assert.deepEqual(
@@ -89,7 +101,7 @@ describe("allHeaders", () => {
     const r = rig();
     await seedFive(r);
     const paged = pagedVerbs(r.innerVerbs, 2);
-    const got = await allHeaders(paged, "v");
+    const got = await allHeaders(paged, "v", NO_DEADLINE);
     assert.deepEqual(
       got.map((h) => `${h.pattern}:${h.name}`),
       ["a:v", "c:v", "e:v"],
@@ -111,6 +123,7 @@ describe("allHeaders", () => {
     const store = {
       atomicConditional: false,
       ...(asyncAnswers ? {} : { sync: true }),
+      candidates: () => [],
       list: (_verb?: string, cursor?: string) => {
         if (++st.n > 10000) throw new Error("runaway");
         const page = answer(cursor);
@@ -130,24 +143,24 @@ describe("allHeaders", () => {
   for (const [what, page] of stuckPages) {
     it(`allHeaders over a sync store that answers ${what} throws instead of looping`, () => {
       const { st, store } = stuckStore(() => page, false);
-      assert.throws(() => allHeaders(store), notRunaway);
+      assert.throws(() => allHeaders(store, undefined, NO_DEADLINE), notRunaway);
       assert.ok(st.n <= 3, `list was called ${st.n} times`);
     });
     it(`allHeaders over an async store that answers ${what} rejects instead of looping`, async () => {
       const { st, store } = stuckStore(() => page, true);
-      await assert.rejects(async () => allHeaders(store), notRunaway);
+      await assert.rejects(async () => allHeaders(store, undefined, NO_DEADLINE), notRunaway);
       assert.ok(st.n <= 3, `list was called ${st.n} times`);
     });
   }
 
   it("allHeaders over a sync store whose cursors alternate throws within a few calls", () => {
     const { st, store } = stuckStore(alternate, false);
-    assert.throws(() => allHeaders(store), notRunaway);
+    assert.throws(() => allHeaders(store, undefined, NO_DEADLINE), notRunaway);
     assert.ok(st.n <= 4, `list was called ${st.n} times`);
   });
   it("allHeaders over an async store whose cursors alternate rejects within a few calls", async () => {
     const { st, store } = stuckStore(alternate, true);
-    await assert.rejects(async () => allHeaders(store), notRunaway);
+    await assert.rejects(async () => allHeaders(store, undefined, NO_DEADLINE), notRunaway);
     assert.ok(st.n <= 4, `list was called ${st.n} times`);
   });
 });
@@ -164,12 +177,17 @@ describe("allHeaders at scale", () => {
     atomicConditional: false,
     sync: true,
     list,
+    candidates: () => [],
     get: () => undefined,
   });
 
   it("one page of 150000 headers comes back whole", async () => {
     const items = Array.from({ length: 150_000 }, (_, i) => header(i));
-    const got = await allHeaders(store(() => ({ items })));
+    const got = await allHeaders(
+      store(() => ({ items })),
+      undefined,
+      NO_DEADLINE,
+    );
     assert.equal(got.length, 150_000);
     assert.equal(got[0]?.pattern, "p000000");
     assert.equal(got[149_999]?.pattern, "p149999");
@@ -181,6 +199,8 @@ describe("allHeaders at scale", () => {
         const i = c === undefined ? 0 : Number(c);
         return { items: [header(i)], ...(i < 4999 ? { next: String(i + 1) } : {}) };
       }),
+      undefined,
+      NO_DEADLINE,
     );
     assert.equal(got instanceof Promise, false);
     const arr = got as VerbHeader[];
@@ -199,10 +219,10 @@ describe("the core reads every page", () => {
     assert.ok(paged?.calls.includes("d\0w"), "the third page was fetched");
   });
 
-  it("an invocation resolves a verb whose header is on page 2", async () => {
-    let paged: ReturnType<typeof pagedVerbs> | undefined;
-    const r = rig({ verbs: (v) => (paged = pagedVerbs(v, 2)) });
-    // list("v") is a, b, m: m, the ancestor of /m/n, is the third and so on page 2
+  // An invocation asks candidates for the one route, so it never meets a page of list.
+  it("an invocation resolves an ancestor definition through candidates and reads no list page", async () => {
+    let lv: ReturnType<typeof logVerbs> | undefined;
+    const r = rig({ verbs: (v) => (lv = logVerbs(pagedVerbs(v, 2))) });
     await seedThree(r, true);
     const res = await r.call("GET", "/m/n:v", { as: "alice" });
     assert.equal(res.status, 200, await res.clone().text());
@@ -210,22 +230,29 @@ describe("the core reads every page", () => {
       r.stub.calls.map((c) => c.source),
       ["m:v"],
     );
-    assert.ok(paged?.calls.includes("b\0v"), "the second page was fetched");
+    assert.deepEqual(argsOf(lv?.log ?? [], "candidates"), [["m/n", "v"]], "the intercept fired");
+    assert.deepEqual(argsOf(lv?.log ?? [], "list"), [], "no list page");
   });
 
-  it("shape in process on sync stores lists a verb name from page 2", async () => {
-    let paged: ReturnType<typeof pagedVerbs> | undefined;
+  it("shape in process on sync stores lists every name through one candidates call and no list page", async () => {
+    let lv: ReturnType<typeof logVerbs> | undefined;
     const r = objectRig({
       flags: { asyncImports: false, preempts: false },
-      verbs: (v) => (paged = pagedVerbs(v, 2)),
+      verbs: (v) => (lv = logVerbs(pagedVerbs(v, 2))),
     });
     for (const route of ["p:a", "p:b", "p:c", "p:d", "k:go"]) await putRaw(r, route);
     r.use((o) => o.shapeAt?.("p"));
     const res = await run(r, "k:go");
     assert.equal(res.status, 200, JSON.stringify(res.out));
-    // c and d are not on the first page of the unfiltered list; k:go is no ancestor of p, so it is not listed
+    // k:go is no ancestor of p, so it is not listed
     assert.deepEqual((res.out as { verbs: string[] }).verbs, ["a", "b", "c", "d"]);
-    assert.ok(paged?.calls.includes("p\0a"), "a later page was fetched");
+    const log = lv?.log ?? [];
+    assert.deepEqual(
+      argsOf(log, "candidates").filter((a) => a[1] === undefined),
+      [["p"]],
+      "one unnamed candidates call for the shape",
+    );
+    assert.deepEqual(argsOf(log, "list"), [], "no list page");
   });
 
   // A page that fails after the first is the store being down, never a shorter list.
@@ -246,8 +273,15 @@ describe("the core reads every page", () => {
     await assertProblem(res, 503, "unavailable");
   });
 
-  it("a list that throws on its second page answers an invocation 503 and runs nothing", async () => {
-    const r = rig({ verbs: failing });
+  it("a candidates that throws answers an invocation 503 and runs nothing", async () => {
+    const r = rig({
+      verbs: (v) =>
+        logVerbs(v, {
+          candidates: () => {
+            throw new Error("store down");
+          },
+        }),
+    });
     await seedThree(r);
     const res = await r.call("GET", "/m/n:v", { as: "alice" });
     await assertProblem(res, 503, "unavailable");
@@ -270,9 +304,18 @@ describe("the core reads every page", () => {
     return { arm, wrap };
   };
 
-  it("a list that throws on its second page ends shape as a store failure, even where the verb catches it", async () => {
-    const { arm, wrap } = armed();
-    const r = objectRig({ verbs: wrap });
+  it("a candidates that throws for the shape ends it as a store failure, even where the verb catches it", async () => {
+    const arm = { on: false };
+    const r = objectRig({
+      verbs: (v) =>
+        logVerbs(v, {
+          // the invocation's own call names the verb; only the shape's call has no name
+          candidates: ((p: string, n?: string) => {
+            if (arm.on && n === undefined) throw new Error("store down");
+            return v.candidates(p, n);
+          }) as VerbStore["candidates"],
+        }),
+    });
     for (const route of ["p:a", "p:b", "p:c", "p:d"]) await putRaw(r, route);
     await putRaw(r, "k:go", { declarations: { kind: "action" } });
     r.use(async (o) => {

@@ -1,29 +1,24 @@
-// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261122 (ADR 0008,
+// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261125 (ADR 0008,
 // "Expected reds"), and the features the core advertises, which the binary must find or fail. A bump of
 // RESTACT_CONFORMANCE_TAG in ci.yml re-checks both.
 export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
 
-const fail = (issue: string, ...ids: string[]): Expected[] =>
-  ids.map((id) => ({ id, outcome: "FAIL", issue }));
-
 export const EXPECTED: Expected[] = [
-  // The JavaScript runner reports heap exhaustion as 422 `script-error`, not the 507 `memory-limit` the check wants.
-  ...fail("#17", "CORE/LIM-01"),
-  // WARN, a SHOULD the core meets a different way.
+  // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
+  // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
-  // The probe deploys mem_mb=16; the core refuses a limit below 24 with 501 (ADR 0009), and the deploy stays refused
-  // until restactd#1428 (the per-call heap cap) is in a runner re-pin; restactd#1239 only makes the later exhaustion 507.
-  { id: "CORE/LIM-05", outcome: "WARN", issue: "#17" },
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 89;
+export const EXPECTED_PASSES = 95;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR.
-export const EXPECTED_SKIPS = 68;
+export const EXPECTED_SKIPS = 66;
 
+// The harness runs implicit binding (harness.ts), under which discovery does not advertise object-binding or
+// ancestor-creation-guard; a strict run (#312) adds them back.
 export const REQUIRED_FEATURES: string[] = [
   "atomic-conditional",
   "code-management",
@@ -34,6 +29,7 @@ export const REQUIRED_FEATURES: string[] = [
   "mcp-facet",
   "object-cas",
   "object-data-access",
+  "object-data-read",
   "object-policy",
   "object-remove",
   "object-self-path",
@@ -52,7 +48,7 @@ export const HTTPV_ONLY: string[] = ["OPT/HTTPV-"];
 
 export const HTTPV_EXPECTED: Expected[] = [];
 
-// PASS lines of the second pass: every `OPT/HTTPV-` check but OPT/HTTPV-ABSENT.
+// PASS lines of the second pass: the `OPT/HTTPV-` checks that do not deploy a verb (all of them, under implicit binding).
 export const HTTPV_PASSES = 21;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`.

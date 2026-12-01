@@ -6,6 +6,7 @@ import type { VerbStore } from "../src/index.ts";
 import { rig, stored } from "./deploy.helpers.ts";
 import {
   assertProblem,
+  keepStrict,
   outErr,
   outOk,
   type StubCall,
@@ -135,11 +136,12 @@ export function composeStub(flags: Flags = BOTH) {
   return Object.assign(s, { promised, caught, seen }, flags);
 }
 
-// A VerbStore wrapper that can be armed after the deploys: `list`/`get` throw once that many calls have passed, and
-// each calls `onRead` and waits `delay` ms first.
+// A VerbStore wrapper that can be armed after the deploys: `candidates`/`get` (an invocation's reads) and `list` (a
+// deploy's) throw once that many calls have passed, and each calls `onRead` and waits `delay` ms first.
 export function flakyVerbs() {
   const f = {
     list: Number.POSITIVE_INFINITY,
+    candidates: Number.POSITIVE_INFINITY,
     get: Number.POSITIVE_INFINITY,
     delay: 0,
     onRead: () => {},
@@ -148,28 +150,38 @@ export function flakyVerbs() {
     f.onRead();
     return f.delay ? new Promise((r) => setTimeout(r, f.delay)) : undefined;
   };
-  const wrap = (v: VerbStore): VerbStore => ({
-    atomicConditional: v.atomicConditional,
-    async list(...a) {
-      await wait();
-      if (f.list-- <= 0) throw new Error("store down");
-      return v.list(...a);
-    },
-    async get(...a) {
-      await wait();
-      if (f.get-- <= 0) throw new Error("store down");
-      return v.get(...a);
-    },
-    put: v.put?.bind(v) as VerbStore["put"],
-    delete: v.delete?.bind(v) as VerbStore["delete"],
-  });
+  const wrap = (v: VerbStore): VerbStore =>
+    keepStrict(
+      {
+        atomicConditional: v.atomicConditional,
+        async list(...a) {
+          await wait();
+          if (f.list-- <= 0) throw new Error("store down");
+          return v.list(...a);
+        },
+        async candidates(...a) {
+          await wait();
+          if (f.candidates-- <= 0) throw new Error("store down");
+          return v.candidates(...a);
+        },
+        async get(...a) {
+          await wait();
+          if (f.get-- <= 0) throw new Error("store down");
+          return v.get(...a);
+        },
+        put: v.put?.bind(v) as VerbStore["put"],
+        delete: v.delete?.bind(v) as VerbStore["delete"],
+      },
+      v,
+    );
   return { f, wrap };
 }
 
 type RigOpts = NonNullable<Parameters<typeof rig>[0]>;
 // The default is a runner that advertises composition (asyncImports and preempts, as the Node pool does).
 export function composeRig(o: Omit<RigOpts, "runner"> & { flags?: Flags } = {}) {
-  const stub = composeStub(o.flags);
+  // A runner that reports httpFrames, as the shipped ones do, so the core accepts `httpVerbs`.
+  const stub = Object.assign(composeStub(o.flags), o.httpVerbs ? { httpFrames: true } : {});
   const { flags: _, ...rest } = o;
   return { ...rig({ ...rest, runner: stub }), stub };
 }

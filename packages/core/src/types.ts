@@ -1,3 +1,6 @@
+import type { ExecutorContext } from "./executors.ts";
+
+export type { ExecutorContext };
 // Seam types from ADRs 0004-0006.
 export type Json = unknown;
 export type MaybePromise<T> = T | Promise<T>;
@@ -5,23 +8,37 @@ export type ObjectPolicy = Record<string, Json>;
 export type Page<T> = { items: T[]; next?: string };
 export type Access = { owner: string | null; policy?: ObjectPolicy; version: string };
 export type Stored = Access & { members: Record<string, Json> };
+// The request's cancellation (#240): a store may stop early when it aborts, and one that ignores it stays correct.
+type CallOpts = { signal?: AbortSignal };
 
 export interface ObjectStore {
   readonly sync?: true;
   readonly consistency: "eventual" | "conditional";
   readonly atomicConditional: boolean;
-  getObject(path: string): MaybePromise<Stored | undefined>;
-  getAccess?(path: string): MaybePromise<Access | undefined>;
+  getObject(path: string, opts?: CallOpts): MaybePromise<Stored | undefined>;
+  getAccess?(path: string, opts?: CallOpts): MaybePromise<Access | undefined>;
   putObject?(
     path: string,
     next: Omit<Stored, "version">,
     ifVersion: string | null,
+    opts?: CallOpts,
   ): MaybePromise<string | false>;
-  deleteObject?(path: string, ifVersion: string): MaybePromise<boolean>;
+  deleteObject?(path: string, ifVersion: string, opts?: CallOpts): MaybePromise<boolean>;
   // Direct children of `path` (one segment deeper, keys of the form `/a/b`; the root is never a parent) that have
   // stored data, each once across pages, in an order stable across pages; `next` is set while more remain, and a page
-  // is never empty while it is. Optional: only a store with it can serve `shape`.
-  children?(path: string, cursor?: string): MaybePromise<Page<string>>;
+  // is never empty while it is. Optional: only a store with it can serve `shape`, and a writable store without it gets
+  // the read tier of the object import alone (ADR 0025).
+  children?(path: string, cursor?: string, opts?: CallOpts): MaybePromise<Page<string>>;
+  // Whether an object strictly below `path` has an owner other than `owner` (null counts as other), reading at most
+  // `limit` + 1 records: "bound" when the read stopped there with none found. Required for the ancestor-creation guard
+  // under strict object binding with authentication (ADR 0027 section 8). A path that merely shares a prefix (`/ab`
+  // for `/a`) is not below it.
+  foreignBelow?(
+    path: string,
+    owner: string,
+    limit: number,
+    opts?: CallOpts,
+  ): MaybePromise<"none" | "found" | "bound">;
 }
 
 export type VerbHeader = {
@@ -48,16 +65,44 @@ export interface VerbStore {
   // `cursor` is opaque: pass back the `next` a call returned, unchanged, and only with the `verb` it came from. It
   // names a position by key, never an offset, so a header deleted or created between page reads cannot make the walk
   // skip or repeat another.
-  list(verb?: string, cursor?: string): MaybePromise<Page<VerbHeader>>;
-  get(pattern: string, verb: string): MaybePromise<VerbRecord | undefined>;
-  put?(rec: Omit<VerbRecord, "version">, ifVersion: string | null): MaybePromise<string | false>;
-  delete?(pattern: string, verb: string, ifVersion: string): MaybePromise<boolean>;
+  list(verb?: string, cursor?: string, opts?: CallOpts): MaybePromise<Page<VerbHeader>>;
+  // The headers an invocation at `path` can match: `path` is concrete, in pattern form (no leading slash, "" is the root).
+  // Every stored header whose pattern matches (no deeper than `path`, each segment equal or exactly `{id}`, the root
+  // pattern matching every path) and has `name` when one is given must be present. Extra headers are allowed, so a
+  // small store may answer with everything from `list`; the core filters and picks. Any order, no paging, one array
+  // of copies without code. A path segment that is the text `{id}` matches a `{id}` pattern segment once. A sync store
+  // answers with a value. It takes no principal: choosing a definition is not an authority decision.
+  candidates(path: string, name?: string, opts?: CallOpts): MaybePromise<VerbHeader[]>;
+  get(pattern: string, verb: string, opts?: CallOpts): MaybePromise<VerbRecord | undefined>;
+  put?(
+    rec: Omit<VerbRecord, "version">,
+    ifVersion: string | null,
+    opts?: CallOpts,
+  ): MaybePromise<string | false>;
+  delete?(pattern: string, verb: string, ifVersion: string, opts?: CallOpts): MaybePromise<boolean>;
+  // The ObjectStore whose records `putBound` reads and versions; strict object binding needs it to be the very
+  // store the core is given (ADR 0027 section 6), so a pair from two backends cannot pass.
+  readonly anchors?: ObjectStore;
+  // In one atomic step: writes `rec` when the stored verb has `ifVersion` (null: none stored) and the object at
+  // `anchor.path` has `anchor.version`, and gives that object a new version, changing nothing else about it.
+  // false when either check fails or the object is absent: it writes nothing and changes no version, in either
+  // record. Required under strict object binding.
+  putBound?(
+    rec: Omit<VerbRecord, "version">,
+    ifVersion: string | null,
+    anchor: { path: string; version: string },
+    opts?: CallOpts,
+  ): MaybePromise<string | false>;
+  // The headers whose pattern's deepest concrete ancestor is `path` (pattern form, no leading slash): the patterns
+  // `path` and `path/{id}...`. Paged and headers-only like `list`. Required for a writable ObjectStore under strict
+  // object binding (the cascading delete, ADR 0027 section 7).
+  anchored?(path: string, cursor?: string, opts?: CallOpts): MaybePromise<Page<VerbHeader>>;
 }
 export interface ArtifactStore {
   readonly sync?: true;
-  get(key: string): MaybePromise<Uint8Array | undefined>;
+  get(key: string, opts?: CallOpts): MaybePromise<Uint8Array | undefined>;
   // Must not mutate or transfer `bytes`: the same buffer is returned to the caller that runs it.
-  put(key: string, bytes: Uint8Array): MaybePromise<void>;
+  put(key: string, bytes: Uint8Array, opts?: CallOpts): MaybePromise<void>;
 }
 
 export type Principal = Readonly<{
@@ -88,9 +133,10 @@ export type InvokeResult =
   | { ok: true; output: Uint8Array; contentType: string; status?: number }
   | { ok: false; status: number; code: string; detail?: string };
 
-export type WasmOutcome<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: { code: string; message: string; minted: boolean } };
+// What a driver reports for a failed call. `retryAfterMs` is the driver's own remaining backoff on a refusal it minted;
+// the core reads it only from a minted `unavailable`.
+export type DriverError = { code: string; message: string; minted: boolean; retryAfterMs?: number };
+export type WasmOutcome<T> = { ok: true; value: T } | { ok: false; error: DriverError };
 // The wasm verb driver the core deploys through (ADR 0015); the package runner satisfies it structurally, so the
 // core takes no runtime dependency on it.
 export type WasmVerbDriver = {
@@ -99,7 +145,7 @@ export type WasmVerbDriver = {
   readonly maxMemoryBytes: number;
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean; deadlineMs?: number },
+    opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
   ): Promise<
     WasmOutcome<{
       artifactSha256: string;
@@ -120,6 +166,10 @@ export type WasmVerbDriver = {
       imports?: unknown;
       onLog?: (e: VerbLogEntry) => void;
       http?: boolean; // run as an HTTP verb (RUN mode 0x03), decided by the record
+      // The request deadline's signal (#240); the call resolves `timeout` when it aborts.
+      signal?: AbortSignal;
+      // Names this call in a driver's operator events; `Core.executorContext` maps it back.
+      correlationId?: string;
     },
   ): Promise<WasmOutcome<Uint8Array>>;
 };
@@ -127,17 +177,20 @@ export type WasmVerbDriver = {
 // The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
 export type VerbRunner = {
   // Composition is advertised only when both are true (ADR 0010 section 7); a runner without them gets none.
+  // `createCore` refuses a runner whose `preempts` is not true unless the host sets `trustedVerbs` (ADR 0019).
   readonly asyncImports?: boolean;
   readonly preempts?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
+  // The runner honours `heapBytes`. Without it a script's `mem_mb` below the 24 MiB heap is refused 501, since
+  // nothing would hold it.
+  readonly heapCap?: boolean;
   readonly wasmVerbs?: WasmVerbDriver;
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(
     source: string,
-  ): Promise<
-    { ok: true } | { ok: false; error: { code: string; message: string; minted: boolean } }
-  >;
+    opts?: { signal?: AbortSignal; correlationId?: string },
+  ): Promise<{ ok: true } | { ok: false; error: DriverError }>;
   invoke(
     source: string,
     input: Uint8Array,
@@ -147,11 +200,15 @@ export type VerbRunner = {
       // ADR 0011 section 4: frame mode 0x03, set for an HTTP verb's frame only.
       http?: boolean;
       onLog?: (e: VerbLogEntry) => void;
+      // The verb's memory limit in bytes, from its stored `mem_mb`; passed only to a runner with `heapCap`.
+      heapBytes?: number;
+      // The request deadline's signal (#240): resolve `timeout` when it aborts. A rejection after the deadline is
+      // still answered 504.
+      signal?: AbortSignal;
+      // Names this call in a driver's operator events; `Core.executorContext` maps it back.
+      correlationId?: string;
     },
-  ): Promise<
-    | { ok: true; value: Uint8Array }
-    | { ok: false; error: { code: string; message: string; minted: boolean } }
-  >;
+  ): Promise<{ ok: true; value: Uint8Array } | { ok: false; error: DriverError }>;
 };
 
 // ADR 0018 section 1: a host-configured declaration of a data property under a verb pattern.
@@ -168,10 +225,18 @@ export type DataProperty = {
 };
 
 export type CoreOptions<H = unknown> = {
+  // The prefix the server is mounted at, as the core receives it: empty, or `/segment`s. Routes requests, discovery and /mcp.
   basePath: string;
+  // The prefix clients use, for every URI reference the core writes (today the Content-Location of a verb property and the uri of an MCP binary resource).
+  // Same grammar as basePath; defaults to basePath. Set it when a proxy strips the prefix before the request arrives.
+  // Configuration only, never read from a request header field.
+  publicBasePath?: string;
   runner: VerbRunner;
   objects: ObjectStore;
   verbs: VerbStore;
+  // The host asserts that every verb the VerbStore can return, and everyone policy lets deploy, is trusted, so a
+  // runner that cannot preempt is accepted (ADR 0019). Default false.
+  trustedVerbs?: boolean;
   artifacts?: ArtifactStore;
   principal: PrincipalProvider<H>;
   hosts?: readonly string[];
@@ -186,6 +251,9 @@ export type CoreOptions<H = unknown> = {
   maxPathBytes?: number;
   // Most child keys one `shape` call examines. Default 1000.
   maxShapeChildren?: number;
+  // #240: one deadline per request, in milliseconds from `fetch` entry, over lookup, body, build and commit. An
+  // integer from 1 to 2147483647. Default 45000.
+  requestTimeoutMs?: number;
   // Secret for object ETags (HMAC key; a string is its UTF-8 bytes). Instances sharing a store must share it.
   // Absent, a random key per core is used and tags change on restart.
   etagKey?: string | Uint8Array;
@@ -195,16 +263,32 @@ export type CoreOptions<H = unknown> = {
   mcp?: boolean | { maxRequestBytes?: number };
   // ADR 0011 section 2: absent, `verb-http-handler` is neither advertised nor accepted (N5).
   httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] };
+  // ADR 0025: the operator's ceiling over what a verb may be granted. A member is "allow", the default, or "deny", which
+  // withholds the kind from every verb. It only withholds: the runner and the stores still decide what exists.
+  grants?: { compose?: "allow" | "deny"; object?: "allow" | "deny" };
+  // ADR 0027: whether a verb definition needs an existing object it is bound to. Absent: "strict" when the provider is
+  // configured, "implicit" otherwise. "strict" needs a store pair with putBound, anchors, anchored and (with
+  // authentication) foreignBelow; "implicit" with authentication lets any deployer bind a verb above another
+  // principal's objects.
+  objectBinding?: "implicit" | "strict";
+  // ADR 0027 section 2: who may define or replace a verb at root scope under authentication. It receives a copy of the
+  // principal with its subject alone, and only `true` counts. Absent: nobody may.
+  operator?: (principal: Principal) => boolean;
 };
 export interface Core<H = unknown> {
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a
   // parsed Request. Required, so every caller decides: a parsed Request has lost its dot segments and any `\`.
   fetch(request: Request, host: H, target: string | null): Promise<Response>;
   // Runs a verb as `principal`, with the authority HTTP gives it (ADR 0009). `route` is `a/b:v` or `:v`, undecoded.
-  // `onLog` replaces the core's `log` for this call.
+  // `onLog` replaces the core's `log` for this call. The core keeps no reference to `input` while a component runs, so a
+  // caller that keeps its own reference to it adds a copy to the call's memory.
   invoke(
     route: string,
     input: Uint8Array,
     opts: { principal: Principal; onLog?: VerbLog },
   ): Promise<InvokeResult>;
+  // What a driver call's `correlationId` stands for: the frame's route, its depth in the composition tree, the verb's
+  // owner and the caller's subject. Live frames and the last 256 settled ones are known; any other id is undefined.
+  // It carries no credential and no request body.
+  executorContext(id: string): ExecutorContext | undefined;
 }

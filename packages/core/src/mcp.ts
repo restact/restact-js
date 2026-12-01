@@ -1,4 +1,4 @@
-import { contentTypeOf, facetInvoke, outputHeaders, tagged, verbTag } from "./invoke.ts";
+import { contentTypeOf, facetInvoke, handOver, outputHeaders, tagged, verbTag } from "./invoke.ts";
 import { parseJson } from "./json.ts";
 import { type CallToolResult, httpVerbResult, toToolResult } from "./mcpResult.ts";
 import { notFound, readBytes, serveObject } from "./objects.ts";
@@ -68,8 +68,9 @@ function schemaOk(schema: ReturnType<typeof obj>, args: Record<string, Json>): b
 }
 
 // Percent-encode only what a URL path cannot carry; `:` and `/` stay, so the URL reads as the route does.
+// An emitted reference, so it carries the public base a client uses, not the routing base.
 const pathUri = (ctx: McpCtx, path: string) =>
-  `${ctx.origin}${ctx.verbs.base}/v1/${path
+  `${ctx.origin}${ctx.verbs.publicBase}/v1/${path
     .replace(/^\//, "")
     .replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@/]/gu, encodeURIComponent)}`;
 
@@ -118,10 +119,12 @@ async function callTool(
   if (r.prop !== undefined || r.extra) {
     return refused(await tagged(notFound(v), verbTag(r)), version);
   }
-  const input = new TextEncoder().encode(
-    args.input === undefined ? "" : JSON.stringify(args.input),
+  const d = await facetInvoke(
+    v,
+    r,
+    handOver(new TextEncoder().encode(args.input === undefined ? "" : JSON.stringify(args.input))),
+    p,
   );
-  const d = await facetInvoke(v, r, input, p);
   if (d instanceof Response) return refused(d, version);
   // The type the HTTP answer carries: the verb's own, else its `produces` (H§http-content-type).
   if (d.http) {
@@ -158,7 +161,8 @@ export async function serveMcp(
   // Bounded before the caller is known, and refused before reading when the length is declared.
   const len = request.headers.get("content-length");
   if (len !== null && Number(len) > ctx.maxRequestBytes) return problem(413, "payload-too-large");
-  const bytes = await readBytes(request, ctx.maxRequestBytes);
+  const bytes = await readBytes(request, ctx.maxRequestBytes, ctx.verbs.dl);
+  if (bytes instanceof Response) return bytes;
   if (!bytes) return problem(413, "payload-too-large");
 
   let text: string;

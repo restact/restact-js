@@ -8,12 +8,16 @@ import { afterEach, beforeEach } from "node:test";
 import { ensureGen } from "../../runner/test/helpers.ts";
 import { makeRunner } from "../../runner/test/invoke-helpers.ts";
 import { makePool, type PoolOpts } from "../../runner/test/pool-helpers.ts";
-import type { ObjectStore, Stored, VerbStore } from "../src/index.ts";
+import type { ObjectStore, Principal, Stored, VerbStore } from "../src/index.ts";
 import { type Flags, IN_PROCESS } from "./compose.helpers.ts";
-import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
+import { aliceOperator, type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { outErr, outOk, type StubCall, stubRunner } from "./helpers.ts";
 
 export { IN_PROCESS, seed };
+
+// A rig for suites that assert paths with no object: implicit binding (ADR 0027) and no anchors created for deploys.
+export const implicitRig: typeof rig = (o = {}) =>
+  rig({ objectBinding: "implicit", noAnchors: true, ...o });
 export const NONE = "<none>"; // how an undefined result is written into a verb's output
 
 // Every function of the `object` interface the guest sees as `obj.*`; absent ones are undefined.
@@ -42,6 +46,8 @@ export function objectRig(
     verbs?: (inner: VerbStore) => VerbStore;
     configured?: boolean;
     dataProperties?: unknown; // ADR 0018 declarations, passed through to rig
+    operator?: (p: Principal) => boolean; // ADR 0027: who may deploy at root scope
+    objectBinding?: "implicit" | "strict"; // ADR 0027; these suites assert paths with no object, so they default to implicit
     http?: true; // the runner reports HTTP frames and the core opts in, so `http=true` deploys
   } = {},
 ): ORig {
@@ -78,7 +84,16 @@ export function objectRig(
   );
   if (o.http) Object.assign(stub, { httpFrames: true });
   const { http, ...rest } = o;
-  const r = rig({ ...rest, runner: stub, ...(http ? { httpVerbs: {} } : {}) });
+  // The suites here assert what happens on a path with no object, which a strict deploy would have created.
+  // alice is the operator, since the suites here deploy root verbs (ADR 0027 section 2)
+  const r = rig({
+    objectBinding: "implicit",
+    noAnchors: true,
+    operator: aliceOperator,
+    ...rest,
+    runner: stub,
+    ...(http ? { httpVerbs: {} } : {}),
+  });
   return Object.assign(r, {
     use(f: Fn) {
       fn = f;
@@ -102,6 +117,8 @@ export const asyncStore = (i: ObjectStore): ObjectStore => {
   if (w) o.putObject = (p, n, v) => Promise.resolve(w(p, n, v));
   const d = i.deleteObject?.bind(i);
   if (d) o.deleteObject = (p, v) => Promise.resolve(d(p, v));
+  const f = i.foreignBelow?.bind(i);
+  if (f) o.foreignBelow = (p, w, l) => Promise.resolve(f(p, w, l));
   return o;
 };
 

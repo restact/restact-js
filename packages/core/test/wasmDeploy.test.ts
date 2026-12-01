@@ -8,6 +8,7 @@ import { wasmCompiler } from "../../runner/gen/integrity.js";
 import { compileModules } from "../../runner/src/load.ts";
 import { ensureGen } from "../../runner/test/helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
+import type { ObjectStore } from "../src/index.ts";
 import { rig as plainRig } from "./dataPlane.helpers.ts";
 import {
   deploy,
@@ -18,10 +19,14 @@ import {
   putPolicy,
   ROUTE,
   SRC,
+  SRC2,
   stored,
   VERB,
 } from "./deploy.helpers.ts";
+import { grantWasmRig } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
+import { asyncStore } from "./object.helpers.ts";
+import { malformedThrough } from "./storedRecords.helpers.ts";
 import {
   artifactKey,
   COMPONENT,
@@ -214,7 +219,8 @@ describe("component deploy: how compile outcomes answer", () => {
       const res = await deployWasm(r, ROUTE);
       const b = await assertProblem(res, status, code);
       assert.equal(r.wasm.compiles.length, 1, "the fake driver was asked once");
-      if (!outcome.ok && status !== 500)
+      // A 503 shows no driver text (ADR 0023 section 5); the 400 and 403 refusals are the caller's and name theirs.
+      if (!outcome.ok && status !== 500 && status !== 503)
         assert.match(
           String(b.detail),
           new RegExp(outcome.error.message.split(" ").slice(0, 3).join(" ")),
@@ -345,6 +351,42 @@ describe("component deploy: H16, request and response imports", () => {
       assert.deepEqual(after?.[k], before?.[k], `${k} kept`);
     assert.deepEqual(after?.declarations.imports, before?.declarations.imports);
   });
+
+  // A stored record whose declarations are null or undefined is not an HTTP verb, so the same 400 answers and nothing
+  // is written (#293). `names` starts empty so the deploy writes a well-formed record, and is filled to arm the interception.
+  for (const [what, made] of [
+    ["null", () => null],
+    ["undefined", () => undefined],
+  ] as const) {
+    for (const [ifaceName, iface] of [
+      ["request", REQ],
+      ["response", RESP],
+    ] as const) {
+      it(`PUT .../code importing ${ifaceName} over a record whose declarations are ${what} is 400 invalid-input and writes nothing`, async () => {
+        const hits = { n: 0 };
+        const names: string[] = [];
+        const r = wasmRig({
+          verbs: (v) => malformedThrough(names, made as never, hits)(v),
+        });
+        await deployWasm(r, ROUTE);
+        names.push("noise");
+        const writesBefore = r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
+        r.wasm.next = () => withImports(iface);
+        let res: Response | undefined;
+        await assert.doesNotReject(async () => {
+          res = await putWasm(r, VERB, { src: COMPONENT2 });
+        });
+        assert.ok(hits.n > 0, "the record was handed back through the interception");
+        const b = await assertProblem(res as Response, 400, "invalid-input");
+        assert.match(String(b.detail), /http=true/);
+        assert.equal(
+          r.verbs.calls.filter((c) => c !== "get" && c !== "list").length,
+          writesBefore,
+          "no VerbStore write",
+        );
+      });
+    }
+  }
 
   it("an unimplemented interface outranks H16: identity with request is 403 naming identity", async () => {
     const r = wasmRig({
@@ -549,10 +591,10 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
     await refusedAfterOneCompile(r);
   });
 
-  it("accepts path, set, set-at, get-at, set-at-if, remove, remove-at, shape and shape-at on a core that advertises none of their tokens", async () => {
+  // ADR 0025: a host with no object token refuses the interface at upload (see "the host's grants at upload"), so
+  // these nine are accepted where the object grant is full, which is where the four tokens are advertised.
+  it("accepts path, set, set-at, get-at, set-at-if, remove, remove-at, shape and shape-at on a host that advertises the full object tokens", async () => {
     const r = wasmRig({
-      // Without `sync` the core cannot run object calls in process, so it advertises none of the four tokens.
-      objects: ({ sync: _sync, ...rest }) => rest,
       wasm: fakeWasm(() =>
         envelope({
           functions: [
@@ -571,7 +613,7 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
     });
     const d = (await (await discovery(r, "alice")).json()) as { service: { features: string[] } };
     for (const t of ["object-cas", "object-remove", "object-self-path", "object-data-access"])
-      assert.ok(!d.service.features.includes(t), `${t} is not advertised`);
+      assert.ok(d.service.features.includes(t), `${t} is advertised`);
     assert.equal((await deployWasm(r, ROUTE)).status, 201);
     assert.deepEqual((await rec(r))?.declarations.imports, [
       "rest-act:plugin/host",
@@ -642,6 +684,310 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
   });
 });
 
+// ADR 0025 section 6: what the host grants decides what a component may import, at POST /v1/modules and at PUT .../code.
+// `grants` is passed through grantWasmRig; the other hosts need no option.
+describe("component deploy: the host's grants at upload (ADR 0025 section 6)", () => {
+  const COMPOSE = "rest-act:plugin/compose@0.1.0";
+  const OBJ = "rest-act:plugin/object@0.1.0";
+  const OBJECT_IFACE = "rest-act:plugin/object";
+  const readOnly = (i: ObjectStore): ObjectStore => {
+    const { putObject: _p, deleteObject: _d, ...rest } = i;
+    return rest;
+  };
+  const objFns = (...names: string[]) => names.map((f) => `${OBJ}#${f}`);
+  const listedOf = async (r: R) => {
+    const entry = await entryFor(r, ROUTE, "alice");
+    const meta = (await (await r.call("GET", `/${ROUTE}/meta`, { as: "alice" })).json()) as Record<
+      string,
+      unknown
+    >;
+    const ifaces = (o: Record<string, unknown> | undefined) =>
+      (member(o, "capabilities") as { interfaces?: string[] } | undefined)?.interfaces;
+    assert.deepEqual(ifaces(meta), ifaces(entry), "discovery and meta list one thing");
+    return ifaces(entry) ?? [];
+  };
+
+  // Each host refuses an import it cannot grant, named as the component declared it, before any store call.
+  type Host = [name: string, mk: () => R, imported: string];
+  const refused: Host[] = [
+    [
+      "a compose-denying ceiling refuses compose",
+      () =>
+        grantWasmRig({
+          grants: { compose: "deny" },
+          composes: true,
+          wasm: fakeWasm(() => envelope({ imports: [...IMPORTS, COMPOSE] })),
+        }) as unknown as R,
+      COMPOSE,
+    ],
+    [
+      "an object-denying ceiling refuses object",
+      () => grantWasmRig({ grants: { object: "deny" }, composes: true }) as unknown as R,
+      "rest-act:plugin/object@0.1.0",
+    ],
+    [
+      "in process over an async ObjectStore, where reads cannot bind, refuses object",
+      () => wasmRig({ objects: asyncStore }),
+      "rest-act:plugin/object@0.1.0",
+    ],
+  ];
+  for (const [name, mk, imported] of refused) {
+    it(`POST /v1/modules: ${name}: 403 disallowed-import naming the import, nothing stored`, async () => {
+      const r = mk();
+      const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+      assert.equal(b.detail, `import ${imported} is not allowed`);
+      await refusedAfterOneCompile(r);
+    });
+    it(`PUT .../code: ${name}: 403 disallowed-import naming the import, nothing stored`, async () => {
+      const r = mk();
+      const b = await assertProblem(await putWasm(r, VERB), 403, "disallowed-import");
+      assert.equal(b.detail, `import ${imported} is not allowed`);
+      await refusedAfterOneCompile(r);
+    });
+  }
+
+  it("compose on a host that only does not advertise composition stays accepted (ADR 0015), and the ceiling is the only refusal", async () => {
+    const r = wasmRig({ wasm: fakeWasm(() => envelope({ imports: [...IMPORTS, COMPOSE] })) });
+    assert.equal((await deployWasm(r, ROUTE)).status, 201);
+    // the same component under a ceiling that allows everything is the same
+    const open = grantWasmRig({
+      grants: { compose: "allow", object: "allow" },
+      wasm: fakeWasm(() => envelope({ imports: [...IMPORTS, COMPOSE] })),
+    });
+    assert.equal((await deployWasm(open as never, ROUTE)).status, 201);
+  });
+
+  describe("on a read-tier host (a read-only store)", () => {
+    const mk = (functions: string[] | null, imports = IMPORTS) =>
+      wasmRig({ objects: readOnly, wasm: fakeWasm(() => envelope({ imports, functions })) });
+    const TIER =
+      "the server offers only the read tier of rest-act:plugin/object; the component also imports";
+
+    it("refuses set, set-at-if, shape and query, naming each once in WIT order, whatever order the list gave them", async () => {
+      const r = mk(objFns("query", "shape", "set-at-if", "set", "path", "get", "get-at", "set"));
+      const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+      assert.equal(b.detail, `${TIER} 'set', 'set-at-if', 'shape', 'query'`);
+      await refusedAfterOneCompile(r);
+    });
+
+    // The fourteen functions of the interface outside the tier, in the WIT's order (Objects draft l.718-752), written out
+    // here and not read from the code under test.
+    const OUTSIDE_TIER = [
+      "set",
+      "set-at",
+      "set-at-if",
+      "set-subject",
+      "set-subject-at",
+      "remove",
+      "remove-at",
+      "shape",
+      "shape-at",
+      "get-bytes",
+      "get-bytes-at",
+      "set-bytes",
+      "set-bytes-at",
+      "query",
+    ];
+
+    it("names all fourteen functions outside the tier, once each and in WIT order, when the list gave them in reverse", async () => {
+      const r = mk(objFns("path", "get", "get-at", ...[...OUTSIDE_TIER].reverse()));
+      const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+      assert.equal(b.detail, `${TIER} ${OUTSIDE_TIER.map((n) => `'${n}'`).join(", ")}`);
+      await refusedAfterOneCompile(r);
+    });
+
+    for (const fn of OUTSIDE_TIER) {
+      it(`names ${fn} alone when it is the only function outside the tier`, async () => {
+        const r = mk(objFns("path", "get", "get-at", fn));
+        const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+        assert.equal(b.detail, `${TIER} '${fn}'`);
+        await refusedAfterOneCompile(r);
+      });
+    }
+
+    it("names a function once when the component imports the interface under two versions", async () => {
+      const r = mk(
+        [
+          ...objFns("path", "get", "set"),
+          "rest-act:plugin/object@0.1.1#set",
+          "rest-act:plugin/object@0.1.1#shape",
+        ],
+        [...IMPORTS, "rest-act:plugin/object@0.1.1"],
+      );
+      const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+      assert.equal(b.detail, `${TIER} 'set', 'shape'`);
+      await refusedAfterOneCompile(r);
+    });
+
+    it("refuses on PUT .../code too, and with object=deny", async () => {
+      const put = mk(objFns("get", "set-at"));
+      const b = await assertProblem(await putWasm(put, VERB), 403, "disallowed-import");
+      assert.equal(b.detail, `${TIER} 'set-at'`);
+      await refusedAfterOneCompile(put);
+      const deny = mk(objFns("get", "set-at"));
+      await assertProblem(
+        await deployWasm(deny, ROUTE, { query: "object=deny" }),
+        403,
+        "disallowed-import",
+      );
+      await refusedAfterOneCompile(deny);
+    });
+
+    it("names a byte or subject function the tier lacks, ahead of H15's own refusal", async () => {
+      const r = mk(objFns("get", "get-bytes"));
+      const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+      assert.equal(b.detail, `${TIER} 'get-bytes'`);
+      await refusedAfterOneCompile(r);
+    });
+
+    it("accepts path, get and get-at alone, and lists object", async () => {
+      const r = mk(objFns("path", "get", "get-at"));
+      assert.equal((await deployWasm(r, ROUTE)).status, 201);
+      assert.ok((await listedOf(r)).includes(OBJECT_IFACE));
+      assert.deepEqual((await rec(r))?.declarations.imports, [
+        "rest-act:plugin/host",
+        "rest-act:plugin/object",
+      ]);
+    });
+
+    it("accepts a component that imports the interface with no function, and lists object", async () => {
+      const r = mk(["rest-act:plugin/host@0.1.0#log"]);
+      assert.equal((await deployWasm(r, ROUTE)).status, 201);
+      assert.ok((await listedOf(r)).includes(OBJECT_IFACE));
+    });
+
+    it("H16 still comes first, and a missing or malformed function list is 500", async () => {
+      const h16 = mk(objFns("set"), [...IMPORTS, REQ]);
+      const b = await assertProblem(await deployWasm(h16, ROUTE), 400, "invalid-input");
+      assert.match(String(b.detail), /http=true/);
+      await refusedAfterOneCompile(h16);
+      const none = mk(null);
+      await assertProblem(await deployWasm(none, ROUTE), 500, "internal");
+      await refusedAfterOneCompile(none);
+      const bad = mk([`${OBJ}#set`, OBJ]);
+      await assertProblem(await deployWasm(bad, ROUTE), 500, "internal");
+      await refusedAfterOneCompile(bad);
+    });
+
+    it("a function the WIT does not define falls to H15's refusal, as on a full host", async () => {
+      const r = mk(objFns("get", "frobnicate"));
+      const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+      assert.equal(b.detail, `module imports forbidden method '${OBJ}#frobnicate'`);
+      await refusedAfterOneCompile(r);
+    });
+  });
+
+  describe("on a full host the ten stay accepted and H15 keeps its answers", () => {
+    it("accepts get, set, set-at, set-at-if, remove, shape and shape-at together", async () => {
+      const r = wasmRig({
+        wasm: fakeWasm(() =>
+          envelope({
+            functions: objFns("get", "set", "set-at", "set-at-if", "remove", "shape", "shape-at"),
+          }),
+        ),
+      });
+      assert.equal((await deployWasm(r, ROUTE)).status, 201);
+    });
+    it("refuses get-bytes with H15's wording, not the read tier's", async () => {
+      const r = wasmRig({
+        wasm: fakeWasm(() => envelope({ functions: objFns("get", "get-bytes") })),
+      });
+      const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+      assert.equal(b.detail, `module imports forbidden method '${OBJ}#get-bytes'`);
+    });
+  });
+
+  describe("interfaces follows the host and the deploy flags (D6, D7)", () => {
+    const both = () => fakeWasm(() => envelope({ imports: [...IMPORTS, COMPOSE] }));
+    it("compose=deny lists no compose, and object=deny no object, in the entry, meta and the deploy answer", async () => {
+      for (const [flag, absent, present] of [
+        ["compose=deny", "rest-act:plugin/compose", OBJECT_IFACE],
+        ["object=deny", OBJECT_IFACE, "rest-act:plugin/compose"],
+      ] as const) {
+        const r = wasmRig({ composes: true, wasm: both() });
+        const res = await deployWasm(r, ROUTE, { query: flag });
+        assert.equal(res.status, 201, await res.clone().text());
+        const body = (await res.json()) as Record<string, unknown>;
+        const fromBody = (member(body, "capabilities") as { interfaces?: string[] } | undefined)
+          ?.interfaces;
+        const listed = await listedOf(r);
+        assert.ok(!listed.includes(absent), `${flag}: ${absent} is withheld, got ${listed}`);
+        assert.ok(listed.includes(present), `${flag}: ${present} stays, got ${listed}`);
+        assert.ok(fromBody, "the deploy answer carries interfaces");
+        assert.deepEqual(fromBody, listed, "the deploy answer lists the same");
+      }
+    });
+
+    it("with no flag, both are listed on a host that grants both (the control)", async () => {
+      const r = wasmRig({ composes: true, wasm: both() });
+      assert.equal((await deployWasm(r, ROUTE)).status, 201);
+      const listed = await listedOf(r);
+      assert.ok(
+        listed.includes("rest-act:plugin/compose") && listed.includes(OBJECT_IFACE),
+        String(listed),
+      );
+    });
+
+    it("D6: a component importing compose on a host without composition does not list it (its binding is not full)", async () => {
+      const r = wasmRig({ wasm: both() });
+      assert.equal((await deployWasm(r, ROUTE)).status, 201);
+      assert.equal((await listedOf(r)).includes("rest-act:plugin/compose"), false);
+    });
+  });
+});
+
+// The PUT answer is the verb as discovery shows it: a widened or narrowed answer there would mislead a deployer.
+describe("PUT .../code answers the same interfaces and httpVerb as the deploy answer and meta (ADR 0025 section 6)", () => {
+  const ifaces = (o: Record<string, unknown> | undefined) =>
+    (member(o, "capabilities") as { interfaces?: string[] } | undefined)?.interfaces;
+  const verbOf = async (res: Response) =>
+    ((await res.json()) as { verb: Record<string, unknown> }).verb;
+  // The component imports compose on a host without composition: the raw imports list it, the interfaces (D6) do not,
+  // so a PUT answering the raw imports disagrees with the deploy answer.
+  const two = () => fakeWasm(() => envelope({ imports: [...IMPORTS, "rest-act:plugin/compose"] }));
+  const cases: [string, (r: ReturnType<typeof wasmRig>) => Promise<[Response, Response]>][] = [
+    [
+      "a script that is an HTTP verb",
+      async (r) => [
+        await deploy(r, ROUTE, { as: "alice", query: "http=true" }),
+        await putCode(r, VERB, { as: "alice", src: SRC2 }),
+      ],
+    ],
+    [
+      "a component",
+      async (r) => [await deployWasm(r, ROUTE), await putWasm(r, VERB, { src: COMPONENT2 })],
+    ],
+  ];
+  for (const [name, go] of cases) {
+    it(name + ": the three agree", async () => {
+      const r = wasmRig(name === "a component" ? { wasm: two() } : {});
+      const [dep, put] = await go(r);
+      assert.equal(dep.status, 201);
+      assert.equal(put.status, 200);
+      const deployed = await verbOf(dep);
+      const putAns = await verbOf(put);
+      const meta = (await (
+        await r.call("GET", `/${ROUTE}/meta`, { as: "alice" })
+      ).json()) as Record<string, unknown>;
+      assert.ok(
+        ifaces(deployed)?.includes("rest-act:plugin/host"),
+        "the premise: something listed",
+      );
+      if (name === "a component") {
+        assert.equal(
+          ifaces(deployed)?.includes("rest-act:plugin/compose"),
+          false,
+          "the premise: compose is imported, not listed",
+        );
+      }
+      assert.deepEqual(ifaces(putAns), ifaces(deployed), "interfaces: PUT and deploy");
+      assert.deepEqual(ifaces(putAns), ifaces(meta), "interfaces: PUT and meta");
+      assert.deepEqual(putAns.httpVerb, deployed.httpVerb, "httpVerb: PUT and deploy");
+      assert.deepEqual(putAns.httpVerb, member(meta, "httpVerb"), "httpVerb: PUT and meta");
+    });
+  }
+});
+
 describe("component deploy: the record", () => {
   it("stores the component, the envelope's hash, the driver's pin and sorted unversioned imports", async () => {
     const r = wasmRig();
@@ -661,9 +1007,9 @@ describe("component deploy: the record", () => {
     assert.equal("runnerPin" in (rc ?? {}), false, "no single-pin field");
     assert.deepEqual(rc?.declarations.imports, STORED_IMPORTS);
     assert.deepEqual(
-      r.wasm.compiles.map((c) => c.recompile),
-      [false],
-      "a deploy compiles, never recompiles",
+      r.wasm.compiles,
+      [{ component: COMPONENT, recompile: false }],
+      "a deploy compiles, never recompiles, and passes no other option",
     );
   });
 
@@ -687,7 +1033,12 @@ describe("component deploy: the record", () => {
 
   it("does not put an artifact when the write itself fails", async () => {
     const r = wasmRig({
-      verbs: (inner) => ({ ...inner, put: () => Promise.reject(new Error("db down")) }),
+      // a strict create is written through putBound (ADR 0027), so both writers fail
+      verbs: (inner) => ({
+        ...inner,
+        put: () => Promise.reject(new Error("db down")),
+        putBound: () => Promise.reject(new Error("db down")),
+      }),
     });
     assert.equal((await deployWasm(r, ROUTE)).status, 503);
     assert.equal(calls(r.artifacts, "put"), 0);
@@ -875,11 +1226,12 @@ describe("replacing a component", () => {
   });
 
   for (const [query, param] of [
-    ["mem_mb=1", "mem_mb"],
     ["fuel=5", "fuel"],
+    ["mem_mb=1", "mem_mb"],
   ] as const) {
-    it(`a script over a component with ${query} is 501 naming ${param} and writes nothing`, async () => {
-      const r = wasmRig();
+    // Without heapCap a script cannot take a limit below the heap, so mem_mb=1 stays refused; fuel never carries over.
+    it(`a script over a component with ${query} is 501 naming ${param} and writes nothing${param === "mem_mb" ? " on a runner without heapCap" : ""}`, async () => {
+      const r = wasmRig({ heapCap: param !== "mem_mb" });
       await deployWasm(r, ROUTE, { query });
       const b = await assertProblem(
         await putCode(r, VERB, { as: "alice", src: SRC }),
@@ -889,6 +1241,51 @@ describe("replacing a component", () => {
       assert.match(String(b.detail), new RegExp(param));
       assert.equal((await rec(r))?.lang, "application/wasm");
       assert.deepEqual((await rec(r))?.code, COMPONENT);
+    });
+  }
+
+  for (const mb of [1, 8]) {
+    it(`a script over a component with mem_mb=${mb} inherits ${mb} MiB with heapCap`, async () => {
+      const r = wasmRig();
+      await deployWasm(r, ROUTE, { query: `mem_mb=${mb}` });
+      assert.equal((await putCode(r, VERB, { as: "alice", src: SRC })).status, 200);
+      assert.equal((await rec(r))?.lang, "text/javascript");
+      assert.equal((await caps(r)).maxMemoryBytes, mb * MiB);
+      assert.equal((await rec(r))?.artifactHashes, undefined);
+    });
+  }
+
+  // A record another store wrote can hold a limit no deploy here makes; the runner takes neither value, so the script is
+  // refused rather than stored with a limit every call would refuse.
+  for (const [what, bytes] of [
+    ["512 KiB", 512 * 1024],
+    ["a fraction of a byte", 1.5 * MiB + 0.5],
+  ] as const) {
+    it(`a script over a component whose stored limit is ${what} is 501 naming mem_mb with heapCap`, async () => {
+      const r = wasmRig();
+      await deployWasm(r, ROUTE, { query: "mem_mb=8" });
+      const cur = await rec(r);
+      assert.ok(cur);
+      const { version, ...rest } = cur;
+      const capsNow = rest.declarations.capabilities as Record<string, unknown>;
+      const v = await r.innerVerbs.put?.(
+        {
+          ...rest,
+          declarations: {
+            ...rest.declarations,
+            capabilities: { ...capsNow, maxMemoryBytes: bytes },
+          },
+        },
+        version,
+      );
+      assert.equal(typeof v, "string", "the rewrite must land");
+      const b = await assertProblem(
+        await putCode(r, VERB, { as: "alice", src: SRC }),
+        501,
+        "unsupported-feature",
+      );
+      assert.match(String(b.detail), /mem_mb/);
+      assert.equal((await rec(r))?.lang, "application/wasm");
     });
   }
 

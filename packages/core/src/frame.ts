@@ -2,6 +2,7 @@
 // entry, and the answer built from an HTTP verb's outcome. Every value here comes from a verb or a caller, so each
 // refusal names a rule or a field name and never repeats a value.
 
+import { type EffectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
 import {
   type Checked,
   checkContentType,
@@ -10,8 +11,6 @@ import {
   checkResponse,
   checkStatus,
   checkTotal,
-  GRANTS,
-  type Grant,
   type Kind,
   label,
   VALUE,
@@ -31,64 +30,28 @@ export type HttpOutcome = {
   contentType: string | undefined;
 };
 
-// Whether a stored record is an HTTP verb: the one test every path shares, so a stored `null` takes one path.
-export const isHttpVerb = (rec: Pick<VerbRecord, "declarations">) => httpDecl(rec) !== undefined;
-
-// Whether a grant is withheld. Any stored `grants.<name>` withholds it, and so does a `grants` that is no object, which
-// only a record written around the deploy holds; an object without it grants it. One rule per grant, read by both the
-// check and the discovery listing, so neither can disagree.
-const withheld = (rec: Pick<VerbRecord, "declarations">, name: string) => {
-  const g = rec.declarations.grants;
-  if (g === undefined) return false;
-  return (
-    typeof g !== "object" ||
-    g === null ||
-    Array.isArray(g) ||
-    (g as Record<string, unknown>)[name] !== undefined
-  );
-};
-export const composeWithheld = (rec: Pick<VerbRecord, "declarations">) => withheld(rec, "compose");
-export const objectWithheld = (rec: Pick<VerbRecord, "declarations">) => withheld(rec, "object");
-
-// Discovery's predicate: a verb is listed to its owner and to whoever may read or execute it.
+// Discovery's predicate: a verb is listed to its owner and to whoever may read or execute it. Not listed: an HTTP verb
+// without verb-http-handler (H§http-features) and a verify-gated one, since webhook-verification is never advertised
+// (ADR 0025 section 7).
 export const listedTo = (h: VerbHeader, p: Principal, features: readonly string[]) => {
-  // An HTTP verb is not listed where the token is not advertised (H§http-features).
   if (isHttpVerb(h) && !features.includes("verb-http-handler")) return false;
+  if (verifyGated(h)) return false;
   const r = parseVerbStored(h.policy);
   return !!r && (h.owner === p.sub || admits(r.read, p, h.owner) || admits(r.execute, p, h.owner));
 };
-
-// The stored `httpVerb` declaration, read defensively: a record from another host may hold anything.
-export function httpDecl(rec: Pick<VerbRecord, "declarations">) {
-  const h = rec.declarations.httpVerb as
-    | { requestHeaders?: unknown; produces?: unknown; redirects?: unknown }
-    | undefined;
-  if (h === undefined || h === null) return undefined;
-  // Any other value marks an HTTP verb, so a core without the token holds it; a malformed one declares nothing.
-  const o: typeof h = typeof h === "object" && !Array.isArray(h) ? h : {};
-  const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
-  return {
-    names: strs(o.requestHeaders).map((n: string) => n.toLowerCase()),
-    produces: strs(o.produces) as string[],
-    // An unknown grant is no grant.
-    grant: ((GRANTS as readonly string[]).includes(o.redirects as string)
-      ? o.redirects
-      : "none") as Grant,
-  };
-}
 
 // Section 5, run once at the root's entry: a declared name the server no longer allows is 501, and a value that is not
 // visible ASCII is 400, so the verb never reads "absent" for a field the caller did send.
 export function entryView(
   ctx: VerbsCtx,
-  rec: VerbRecord,
+  decl: EffectiveGrants["httpVerb"],
   method: string,
   headers: Headers,
 ): Response | View {
-  const decl = httpDecl(rec);
+  const names = decl?.requestHeaders ?? [];
   const fields = new Map<string, string>();
   // Every declared name is judged before any value is read, so a bad value never hides a lowered ceiling.
-  for (const n of decl?.names ?? []) {
+  for (const n of names) {
     if (!ctx.http?.ceiling.includes(n)) {
       // A deny name leaves no trace of which rule applied (H§http-request l.409).
       return problem(
@@ -103,7 +66,7 @@ export function entryView(
       );
     }
   }
-  for (const n of decl?.names ?? []) {
+  for (const n of names) {
     const v = headers.get(n);
     if (v === null) continue;
     // A repeated field arrives combined with `, `; the verb reads the combined value.
@@ -125,13 +88,13 @@ export function entryView(
 export function httpFrame(
   ctx: VerbsCtx,
   rec: VerbRecord,
+  eff: EffectiveGrants,
   view: View,
   record: Map<string, Settled>,
 ) {
-  const decl = httpDecl(rec);
-  const on = ctx.http !== undefined;
+  const decl = eff.httpVerb;
   const kind: Kind = rec.declarations.kind === "function" ? "function" : "action";
-  const cx = { kind, grant: decl?.grant ?? "none", origins: ctx.http?.origins ?? [] };
+  const cx = { kind, grant: decl?.redirects ?? "none", origins: ctx.http?.origins ?? [] };
   const st: {
     status?: number;
     contentType?: string;
@@ -152,10 +115,6 @@ export function httpFrame(
     return { code: "invalid-input", message };
   };
   const notDeclared = () => refuseInput("the field is not declared in request_headers");
-  const unsupported = () => ({
-    code: "unsupported-feature",
-    message: "verb-http-handler is not advertised here",
-  });
   // The first refusal is the one reported, whatever the verb does next.
   const refuse = (detail: string) => {
     st.refused ??= detail;
@@ -169,7 +128,6 @@ export function httpFrame(
     return new Error(st.trap);
   };
   const setter = <T>(f: (d: NonNullable<typeof decl>) => Checked<T>, use: (v: T) => void) => {
-    if (!on) throw unsupported();
     if (!decl) throw trap();
     const r = f(decl);
     if (!r.ok) throw refuse(r.detail);
@@ -178,15 +136,13 @@ export function httpFrame(
   const imports = {
     request: {
       method() {
-        if (!on) throw unsupported();
         if (!decl) throw trap();
         return view.method;
       },
       header(name: unknown) {
-        if (!on) throw unsupported();
         if (!decl) throw trap();
         const k = String(name).toLowerCase();
-        if (!decl.names.includes(k)) throw notDeclared();
+        if (!decl.requestHeaders.includes(k)) throw notDeclared();
         return view.fields?.get(k);
       },
     },
@@ -255,7 +211,16 @@ export function httpFrame(
     if (why && !why.ok) return problem(500, "invalid-verb-response", {}, { detail: why.detail });
     return { status, fields: [...st.sent.values()], contentType: st.contentType };
   };
-  return { imports, st, outcome, isHttp: decl !== undefined };
+  // Only what the bindings supply: a `none` interface is left to the runner's stand-in.
+  return {
+    imports: {
+      ...(eff.request === "none" ? {} : { request: imports.request }),
+      ...(eff.response === "none" ? {} : { response: imports.response }),
+    },
+    st,
+    outcome,
+    isHttp: decl !== undefined,
+  };
 }
 
 // ADR 0011 section 9: the code a verb's own 4xx or 5xx hands a parent or core.invoke, and the status the frame's record

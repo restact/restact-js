@@ -72,7 +72,11 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
     const { bin, fixtures } = inputs;
     console.log(`\nconformance: pass ${pass.name}`);
     server = await startServer(pass.httpVerbs ? { httpVerbs: pass.httpVerbs } : {});
-    await deployPorts(server.baseUrl, server.tokens.RESTACT_CONFORMANCE_TOKEN);
+    await deployPorts(
+      server.baseUrl,
+      server.tokens.RESTACT_CONFORMANCE_TOKEN,
+      server.tokens.RESTACT_TOKEN_OPERATOR,
+    );
     // Async: the server shares this process, and a synchronous spawn would starve it.
     const child = spawn(bin, pass.args, {
       env: binaryEnv({

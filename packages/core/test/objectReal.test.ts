@@ -201,11 +201,17 @@ describe("object imports in process", () => {
   // The in-process runner is not an `asyncImports` runner, so a sync store is what carries the import.
   reads("in process", () => ({ runner: () => runner }));
 
-  it("on a store that is not sync, path works and get ends 501 unsupported-feature", async () => {
+  // ADR 0025 row B11: where reads cannot bind the host grants no object token, so `path` is the runner's stand-in too.
+  it("on a store that is not sync, path and get both end 501 unsupported-feature", async () => {
     const r = rig({ runner: runner as never, objects: asyncStore });
     await put(r, "a/b:p", { src: verb("return obj.path()") });
     await put(r, "a/b:g", { src: verb("return String(obj.get('n'))") });
-    assert.deepEqual((await run(r, "a/b:p")).out, "a/b");
+    await verbProblem(
+      await r.call("POST", "/a/b:p", { as: "alice", body: "x" }),
+      501,
+      "unsupported-feature",
+      ":p",
+    );
     await verbProblem(
       await r.call("POST", "/a/b:g", { as: "alice", body: "x" }),
       501,

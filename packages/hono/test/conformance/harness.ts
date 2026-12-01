@@ -19,6 +19,9 @@ import {
 export const ISSUER = "restact-conformance";
 export const AUDIENCE = "restact-js";
 const DELEGATED = "restact-delegated";
+// The one subject the core's `operator` predicate admits: root-scope verbs (ADR 0027 section 2) need it, and nothing
+// else in the run holds it.
+export const OPERATOR_SUBJECT = "restact-operator";
 const BASE = "/restact";
 
 export type Outcome = "PASS" | "FAIL" | "SKIP" | "WARN";
@@ -34,6 +37,7 @@ export type Tokens = {
   RESTACT_TOKEN_ALICE: string;
   RESTACT_TOKEN_BOB: string;
   RESTACT_TOKEN_GROUPS: string;
+  RESTACT_TOKEN_OPERATOR: string;
   RESTACT_TOKEN_DELEGATED_AUD: string;
 };
 export type Fixtures = {
@@ -203,6 +207,7 @@ export const mintTokens = async (secret: Uint8Array): Promise<Tokens> => {
     RESTACT_TOKEN_ALICE: await mint("alice"),
     RESTACT_TOKEN_BOB: await mint("bob"),
     RESTACT_TOKEN_GROUPS: await mint("gina", { groups: ["builders"] }),
+    RESTACT_TOKEN_OPERATOR: await mint(OPERATOR_SUBJECT),
     // The reserved audience, which the core never accepts (OPT/JS-COMPOSE-DENY's delegated-token check).
     RESTACT_TOKEN_DELEGATED_AUD: await mint("alice", { aud: [AUDIENCE, DELEGATED] }),
   };
@@ -297,6 +302,10 @@ export const startServer = async (
     objects,
     verbs,
     artifacts,
+    // Implicit: restactd's runner creates no anchor objects before its deploying checks (restactd#1837); a strict run
+    // is #312. The root-scope gate applies in both modes, so only the operator subject may deploy at root scope.
+    objectBinding: "implicit",
+    operator: (p) => p.sub === OPERATOR_SUBJECT,
     principal: bearerProvider({
       issuer: ISSUER,
       audience: AUDIENCE,
@@ -318,12 +327,30 @@ export const startServer = async (
   };
 };
 
-// Deploys PORTS under `token`; rejects on any answer but 201.
-export const deployPorts = async (baseUrl: string, token: string): Promise<void> => {
+// The object path a port's pattern is anchored at (ADR 0027 section 3): the literal segments before the first `{id}`.
+// "" is a root-scope port, which has no anchor.
+export const anchorOfPort = (q: string): string => {
+  const pattern = decodeURIComponent(q.split("&")[0]?.split(":")[0] ?? "");
+  const literal: string[] = [];
+  for (const seg of pattern.split("/").filter(Boolean)) {
+    if (seg === "{id}") break;
+    literal.push(seg);
+  }
+  return literal.length ? `/${literal.join("/")}` : "";
+};
+
+// Deploys PORTS under `token`, the root-scope ports under `operatorToken`; rejects on any answer
+// but 201.
+export const deployPorts = async (
+  baseUrl: string,
+  token: string,
+  operatorToken: string,
+): Promise<void> => {
   for (const { q, source } of PORTS) {
+    const by = anchorOfPort(q) === "" ? operatorToken : token;
     const res = await fetch(`${baseUrl}/v1/modules?verb=${q}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "text/javascript" },
+      headers: { authorization: `Bearer ${by}`, "content-type": "text/javascript" },
       body: source === "demo" ? DEMO : WORD_COUNT,
     });
     if (res.status !== 201)

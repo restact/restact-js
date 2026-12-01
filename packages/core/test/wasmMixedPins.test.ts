@@ -1,10 +1,13 @@
 // Replicas on different runner pins sharing one verb store and one artifact store (#242, ADR 0015). Each core has its
 // own fake driver with its own pin, envelope hash and artifact bytes, so a run that used another pin's artifact or hash
 // shows in the recorded invoke.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { artifactOf, type WasmCtx } from "../src/artifact.ts";
+import { createExecutors } from "../src/executors.ts";
 import type { VerbRecord } from "../src/index.ts";
+import { NO_DEADLINE } from "./deadline.helpers.ts";
 import { deploy, ROUTE, VERB } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import {
@@ -392,7 +395,7 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
   const rootCall = (r: ReturnType<typeof wasmRig>, route: string) =>
     r.call("POST", `/${route}`, { as: "alice", body: "hi" });
 
-  it("a never-settling build gives a composed child 503 at its own until, with no deadline on the compile", {
+  it("a never-settling build gives a composed child 503 at its own until, with the compile given only recompile", {
     timeout: 5000,
   }, async () => {
     const { r, w } = await tree();
@@ -400,7 +403,11 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
     const out = parentRuns(w, 300);
     await ok(await rootCall(r, "p:v"));
     assert.equal(w.compiles.length, 1);
-    assert.equal(w.compiles[0]?.deadlineMs, undefined);
+    assert.deepEqual(
+      Object.keys(w.compiles[0] ?? {}).sort(),
+      ["component", "recompile"],
+      "the build is given only recompile",
+    );
     assert.equal(out.caught?.code, "unavailable");
     assert.ok(out.ms >= 200 && out.ms < 1500, `the child waited ${out.ms} ms for a 300 ms budget`);
   });
@@ -488,6 +495,7 @@ describe("artifactOf", () => {
         },
         builds: new Map(),
       },
+      executors: createExecutors(),
     } as unknown as WasmCtx;
     const rec = {
       pattern: PATTERN,
@@ -581,6 +589,7 @@ function fake(pin = B) {
     put: (key: string, bytes: Uint8Array): unknown => void held.set(key, bytes),
   };
   const ctx = {
+    dl: NO_DEADLINE,
     verbsWritable: true,
     verbs: {
       put: async (rec: VerbRecord) => {
@@ -605,6 +614,7 @@ function fake(pin = B) {
       },
       builds: new Map(),
     },
+    executors: createExecutors(),
   } as unknown as WasmCtx;
   return { s, h, ctx };
 }

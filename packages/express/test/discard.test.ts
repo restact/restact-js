@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { discard } from "../src/discard.ts";
+import { BASE, listen, MAJORS, rig, stalled } from "./harness.ts";
 
 const MIB = 1024 * 1024;
 const HOUR = 3_600_000; // out of reach, so only the byte cap can cut
@@ -56,3 +57,26 @@ describe("discard byte cap", () => {
     assert.deepEqual(listeners(req), [0, 0, 0]);
   });
 });
+
+// After the deadline answers a stalled upload, discard drains it for at most 500 ms and then destroys the socket
+// (#240). Bounded, so a test never waits out Node's requestTimeout; the answer's status is only required to exist.
+for (const [label, ex] of MAJORS) {
+  describe(`the unread rest of a timed-out body, ${label}`, () => {
+    it("is cut by discard: the socket closes within its bound after the answer", {
+      timeout: 8000,
+    }, async () => {
+      const r = rig(ex, "base", { requestTimeoutMs: 100 });
+      const s = await listen(r.app);
+      try {
+        const out = await stalled(s.port, "PUT", `${BASE}/v1/pets/fido`);
+        assert.ok(
+          out.status === 408 || out.status === 504,
+          `status ${out.status}, 0 means no answer`,
+        );
+        assert.ok(out.closeAt >= 0, "the server closed the socket after the answer");
+      } finally {
+        await s.close();
+      }
+    });
+  });
+}

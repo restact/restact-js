@@ -35,7 +35,7 @@
     "smoke:workerd": "node ../runner/scripts/ensure-gen.ts && node --disable-warning=ExperimentalWarning test/smoke/workerd.ts"
   },
   "dependencies": {
-    "jose": "6.2.15"
+    "jose": "6.2.18"
   },
   "devDependencies": {
     "@restact/runner": "workspace:*"

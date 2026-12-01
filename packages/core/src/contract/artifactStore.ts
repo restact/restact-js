@@ -70,5 +70,18 @@ export function artifactStoreContract(t: TestApi, name: string, make: Factory) {
       assert.ok(got instanceof Uint8Array);
       assert.equal(got.length, 0);
     });
+
+    // The request deadline (#240): see the object contract. A trailing unaborted `{ signal }` changes no answer.
+    t.it(
+      "accepts a trailing unaborted { signal } on get and put and answers as without one",
+      async () => {
+        const s = await make();
+        const o = { signal: new AbortController().signal };
+        assert.equal(await s.get("k", o), undefined);
+        await s.put("k", new Uint8Array([1, 2, 3]), o);
+        assertBytes(await s.get("k", o), [1, 2, 3]);
+        assertBytes(await s.get("k"), [1, 2, 3]);
+      },
+    );
   });
 }

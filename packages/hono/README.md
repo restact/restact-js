@@ -29,8 +29,13 @@ exist only inside a request, so build the core on the first request and keep it 
 with `wrangler secret put ETAG_KEY`. A Worker also needs a store that outlives an isolate; `memoryStore` does not. Use
 [`@restact/store-sql/d1`](../store-sql/README.md#cloudflare-d1) with a D1 binding, as below. A Worker runs the runner in
 process (the example's `runner` is the in-process one from the [runner README](../runner/README.md#any-runtime)), which
-cannot preempt a verb, so `createCore` logs a warning when the verb store is writable. Make the verb store read-only
-there; untrusted verbs belong on the Node pool.
+cannot preempt a verb, so the core needs `trustedVerbs: true`. The option asserts that every verb in the table is the
+operator's own code, so the operator must control who writes it, from another host too. A Worker never preempts: its
+clock does not advance during a run, so `wall_ms` does not end a script there, and the platform's CPU limit ends
+a runaway one, with no `504`. For a wasm verb `wall_ms` caps the fuel, which bounds a run; only the platform's CPU
+limit ends a compile or an escaped verb. Untrusted verbs belong on the Node pool; a hosted Cloudflare driver that
+preempts is planned (ADR 0026, #314) and is not available yet. See
+[ADR 0019](../../docs/decisions/0019-trusted-verbs.md).
 
 ```ts
 import { d1Store, type D1Like } from "@restact/store-sql/d1";
@@ -47,9 +52,16 @@ app.all("/restact/*", (c) => {
       createCore({
         basePath: "/restact",
         runner,
+        // The in-process runner cannot preempt; the verbs in this table are the operator's own.
+        trustedVerbs: true,
         objects,
-        // Read-only by intent: no write methods, so this Worker cannot deploy verbs and logs no warning.
-        verbs: { atomicConditional: false, list: verbs.list, get: verbs.get },
+        // Read-only by intent: no write methods, so this Worker cannot deploy verbs.
+        verbs: {
+          atomicConditional: false,
+          list: verbs.list,
+          candidates: verbs.candidates,
+          get: verbs.get,
+        },
         artifacts,
         principal,
         etagKey: c.env.ETAG_KEY,
@@ -116,6 +128,8 @@ count other than `EXPECTED_PASSES` or `HTTPV_PASSES`, a skip count other than `E
 harness fault each fail it. Design:
 [ADR 0008](../../docs/decisions/0008-conformance-ci.md).
 
+The harness runs the core with `objectBinding: "implicit"`: restactd's runner does not create anchor objects before its deploying checks (restactd#1837), so a strict run would fail on setup. The root-scope gate applies in both modes. A strict run is tracked by [#312](https://github.com/stackumi/restact-js/issues/312).
+
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
 uses the pinned restactd nightly asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and
 `RESTACT_CONFORMANCE_SHA256` in `.github/workflows/ci.yml`), a Linux x86_64 binary with the real fixtures. Extract it as
@@ -133,9 +147,9 @@ asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256`
 Linux x86_64 and only its fixtures are used:
 
 ```sh
-RESTACT_CONFORMANCE_TAG=nightly-20261122
-RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261122-x86_64-unknown-linux-gnu.tar.gz
-RESTACT_CONFORMANCE_SHA256=6f16f8f9722dcbc2d2436104719e6976d6989d1a30ddebeaefb53f8045eb54bb
+RESTACT_CONFORMANCE_TAG=nightly-20261125
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261125-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=cac848cad3a8b3fadf8c8aed503e92c7ebb560b3e9fb8076e90c98310a8d165a
 fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R stackumi/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \

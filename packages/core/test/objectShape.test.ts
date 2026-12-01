@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, Stored, VerbStore } from "../src/index.ts";
+import { argsOf, logVerbs } from "./candidates.helpers.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery, entryFor, member } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
@@ -14,7 +15,15 @@ type Shape = { properties: string[]; children: string[]; verbs: string[] };
 const EMPTY: Shape = { properties: [], children: [], verbs: [] };
 const PUB = { read: ["public"] };
 const OWN = { read: ["owner"] };
-const OBJECT_TOKENS = ["object-data-access", "object-self-path", "object-cas", "object-remove"];
+// `object-data-read` is the fifth token (ADR 0025 section 2); a read-tier host advertises it and `object-self-path` alone.
+const OBJECT_TOKENS = [
+  "object-data-read",
+  "object-data-access",
+  "object-self-path",
+  "object-cas",
+  "object-remove",
+];
+const READ_TOKENS = ["object-data-read", "object-self-path"];
 
 const noChildren = (i: ObjectStore): ObjectStore => {
   const { children: _c, ...rest } = i;
@@ -28,6 +37,7 @@ const readOnly = (i: ObjectStore): ObjectStore => {
 const asyncVerbs = (v: VerbStore): VerbStore => ({
   atomicConditional: v.atomicConditional,
   list: (n, c) => Promise.resolve(v.list(n, c)),
+  candidates: (p, n) => Promise.resolve(v.candidates(p, n)),
   get: (p, n) => Promise.resolve(v.get(p, n)),
   ...(v.put ? { put: (r, ver) => Promise.resolve(v.put?.(r, ver) ?? false) } : {}),
   ...(v.delete ? { delete: (p, n, ver) => Promise.resolve(v.delete?.(p, n, ver) ?? false) } : {}),
@@ -339,22 +349,92 @@ describe("verbs (section 1)", () => {
     assert.deepEqual((await shapeFor(r, "nowhere", "bob")).verbs, ["a", "u"]);
   });
 
-  it("runs one verbs.list() per call", async () => {
-    let lists = 0;
-    const r = objectRig({
-      verbs: (v) => ({
-        ...v,
-        list: (n, c) => {
-          if (n === undefined) lists++;
-          return v.list(n, c);
-        },
-      }),
-    });
+  it("runs one verbs.candidates(at) per call, with no name, and never list", async () => {
+    let lv: ReturnType<typeof logVerbs> | undefined;
+    const r = objectRig({ verbs: (v) => (lv = logVerbs(v)) });
     await put(r, "p:x");
-    lists = 0;
+    const log = lv?.log ?? [];
+    log.length = 0;
     r.use((o) => o.shapeAt?.("p"));
     await run(r, "p:x");
-    assert.equal(lists, 1);
+    // the invocation's own call names its verb; the shape's names none
+    const unnamed = argsOf(log, "candidates").filter((a) => a[1] === undefined);
+    assert.deepEqual(unnamed, [["p"]]);
+    assert.equal(argsOf(log, "candidates").length, 2, "the invocation's call and the shape's");
+    assert.deepEqual(argsOf(log, "list"), []);
+  });
+
+  it("the shape's candidates call carries the request deadline's signal like every other store read (#240)", async () => {
+    let lv: ReturnType<typeof logVerbs> | undefined;
+    const r = objectRig({ verbs: (v) => (lv = logVerbs(v)) });
+    await put(r, "p:x");
+    const log = lv?.log ?? [];
+    log.length = 0;
+    r.use((o) => o.shapeAt?.("p"));
+    await run(r, "p:x");
+    const calls = log.filter((c) => c[0] === "candidates");
+    assert.equal(calls.length, 2, "the invocation's call and the shape's");
+    for (const c of calls) {
+      assert.ok(
+        (c[c.length - 1] as { signal?: unknown } | undefined)?.signal instanceof AbortSignal,
+        "the last argument carries the signal",
+      );
+    }
+  });
+
+  it("shapeAt and shape each make one unnamed candidates call: for the argument and for the bound path", async () => {
+    let lv: ReturnType<typeof logVerbs> | undefined;
+    const r = objectRig({ verbs: (v) => (lv = logVerbs(v)) });
+    await put(r, "p/q:x");
+    const log = lv?.log ?? [];
+    log.length = 0;
+    r.use((o) => [o.shape?.(), o.shapeAt?.("other")]);
+    await run(r, "p/q:x");
+    const unnamed = argsOf(log, "candidates").filter((a) => a[1] === undefined);
+    assert.deepEqual(unnamed, [["p/q"], ["other"]]);
+    assert.deepEqual(argsOf(log, "list"), []);
+  });
+
+  it("in process on a sync store answers synchronously: no promise reaches the verb", async () => {
+    const r = objectRig({ flags: IN_PROCESS, verbs: (v) => logVerbs(v) });
+    await put(r, "p:x");
+    r.use((o) => {
+      const s = o.shapeAt?.("p") as unknown as { then?: unknown };
+      return { thenable: typeof s?.then === "function", shape: s };
+    });
+    const res = await run(r, "p:x");
+    const out = res.out as { thenable: boolean; shape: Shape };
+    assert.equal(out.thenable, false);
+    assert.deepEqual(out.shape.verbs, ["x"]);
+  });
+
+  // A shape lists the names whose best matching definition the caller may use, on a catalog with every kind of neighbour.
+  it("lists exactly the matching names on a mixed catalog, for the owner and for another caller", async () => {
+    const r = objectRig();
+    const fn = { declarations: { kind: "function" } };
+    await putRaw(r, ":r", fn);
+    await putRaw(r, "p:x", fn);
+    // deeper than p/q: nothing for it to match
+    await putRaw(r, "p/q/z:deep", fn);
+    // the more specific x is owner-only, so a stranger is refused it and the shallower x does not stand in
+    await putRaw(r, "p/q:x", { ...fn, policy: { execute: "owner", read: "owner" } });
+    await putRaw(r, "{id}:w", fn);
+    await putRaw(r, "p/{id}:y", fn);
+    await putRaw(r, "other:o", fn);
+    await putRaw(r, "p/q-x:near", fn);
+    await putRaw(r, "p/{id}/z:long", fn);
+    assert.deepEqual((await shapeFor(r, "p/q", "alice")).verbs, ["r", "w", "x", "y"]);
+    assert.deepEqual((await shapeFor(r, "p/q", "bob")).verbs, ["r", "w", "y"]);
+    assert.deepEqual((await shapeFor(r, "p", "bob")).verbs, ["r", "w", "x"]);
+    assert.deepEqual((await shapeFor(r, "p/q/z", "alice")).verbs, [
+      "deep",
+      "long",
+      "r",
+      "w",
+      "x",
+      "y",
+    ]);
+    assert.deepEqual((await shapeFor(r, "nowhere/at/all", "bob")).verbs, ["r", "w"]);
   });
 
   it("lists an HTTP verb only where verb-http-handler is advertised", async () => {
@@ -510,12 +590,12 @@ describe("a failure ends the invocation 503 unavailable (section 3)", () => {
       }),
     ],
     [
-      "verbs.list",
-      // the invocation itself lists by name; only the shape's list() takes none, and only once armed
+      "verbs.candidates",
+      // the invocation itself names its verb; only the shape's call takes none, and only once armed
       (how, arm) => ({
         verbs: (v) => ({
           ...v,
-          list: (n, c) => (arm.on && n === undefined ? boom(how) : v.list(n, c)),
+          candidates: (p, n) => (arm.on && n === undefined ? boom(how) : v.candidates(p, n)),
         }),
       }),
     ],
@@ -544,6 +624,88 @@ describe("a failure ends the invocation 503 unavailable (section 3)", () => {
           "unavailable",
         );
         assert.equal(r.imports().length, 1, "the verb ran");
+      });
+    }
+  }
+
+  // A skipped malformed header could hide the entry that names a verb, so shape fails closed.
+  const malformed: [string, unknown][] = [
+    ["a null entry", null],
+    ["a non-string pattern", { name: "v", pattern: 5, owner: "alice" }],
+    ["a non-string name", { name: 5, pattern: "p", owner: "alice" }],
+    ["missing declarations", { name: "z", pattern: "p", owner: "alice", version: "1" }],
+    ["null declarations", { name: "z", pattern: "p", owner: "alice", declarations: null }],
+    [
+      "a name getter that throws",
+      {
+        get name(): string {
+          throw new Error("HOST-SECRET");
+        },
+        pattern: "p",
+      },
+    ],
+    [
+      "a pattern getter that throws",
+      {
+        name: "z",
+        get pattern(): string {
+          throw new Error("HOST-SECRET");
+        },
+      },
+    ],
+    [
+      "a declarations getter that throws",
+      {
+        name: "z",
+        pattern: "p",
+        owner: "alice",
+        get declarations(): unknown {
+          throw new Error("HOST-SECRET");
+        },
+      },
+    ],
+  ];
+  for (const [what, entry] of malformed) {
+    for (const call of ["shape", "shapeAt"] as const) {
+      it(`${call} over candidates with ${what} is the lost-store 503, even where the verb catches it`, async () => {
+        const arm = { on: false };
+        let hits = 0;
+        const seen: string[] = [];
+        const r = objectRig({
+          verbs: (v) => ({
+            ...v,
+            candidates: (p, n) => {
+              const real = v.candidates(p, n);
+              if (!arm.on || n !== undefined) return real;
+              hits++;
+              return [...(real as unknown[]), entry] as never;
+            },
+          }),
+        });
+        await seed(r.inner, "/p", { policy: PUB });
+        r.use(async (o) => {
+          try {
+            return call === "shape" ? await o.shape?.() : await o.shapeAt?.("p");
+          } catch (e) {
+            seen.push(String((e as { message?: unknown }).message));
+            if (typeof (e as { code?: unknown }).code !== "string") throw e;
+            return "caught";
+          }
+        });
+        await put(r, "p:v");
+        arm.on = true;
+        await verbProblem(
+          await r.call("POST", "/p:v", { as: "alice", body: "x" }),
+          503,
+          "unavailable",
+        );
+        assert.equal(r.imports().length, 1, "the verb ran");
+        assert.ok(hits >= 1, "the intercept fired");
+        // The verb sees the lost-store refusal, never the host's own error text.
+        assert.ok(
+          seen.length > 0 && seen.every((m) => !m.includes("HOST-SECRET")),
+          seen.join("; "),
+        );
       });
     }
   }
@@ -580,7 +742,7 @@ describe("supply and tokens (section 4)", () => {
     ["the pool over an async verb store", () => objectRig({ verbs: asyncVerbs })],
   ];
   for (const [name, mk] of supplied) {
-    it(`${name}: the four tokens, shape and shapeAt supplied, and requires=object-data-access deploys 201 and runs`, async () => {
+    it(`${name}: the five tokens, shape and shapeAt supplied, and requires=object-data-access deploys 201 and runs`, async () => {
       const r = mk();
       assert.deepEqual(await ownTokens(r), [...OBJECT_TOKENS].sort());
       r.use(() => "ran");
@@ -592,40 +754,47 @@ describe("supply and tokens (section 4)", () => {
     });
   }
 
-  const withheld: [string, () => ORig, string | undefined][] = [
-    ["the pool over a store without children", () => objectRig({ objects: noChildren }), "get"],
+  // ADR 0025 section 2: a writable store whose shape cannot be served gets the read tier, and where reads cannot
+  // bind there is no object at all. `tokens` is what each advertises; the read tier supplies every function, shape
+  // and shapeAt among them, and they answer the empty shape.
+  const readTier: [string, () => ORig][] = [
+    ["the pool over a store without children", () => objectRig({ objects: noChildren })],
     [
       "the pool over a store whose children is not a function",
       () => objectRig({ objects: (i) => ({ ...noChildren(i), children: true }) as never }),
-      "get",
     ],
-    ["the pool over a read-only store", () => objectRig({ objects: readOnly }), undefined],
-    [
-      "in process over a store that is not sync",
-      () => objectRig({ flags: IN_PROCESS, objects: asyncStore }),
-      undefined,
-    ],
+    ["the pool over a read-only store", () => objectRig({ objects: readOnly })],
     [
       "in process over a sync object store and a verb store that is not sync",
       () => objectRig({ flags: IN_PROCESS, verbs: asyncVerbs }),
-      "get",
     ],
   ];
-  for (const [name, mk, other] of withheld) {
-    it(`${name}: no object token, no shape or shapeAt, and requires=object-data-access is 501`, async () => {
+  for (const [name, mk] of readTier) {
+    it(`${name}: only the read tokens, shape and shapeAt supplied and empty, and requires=object-data-access is 501`, async () => {
       const r = mk();
-      assert.deepEqual(await ownTokens(r), []);
-      r.use(() => "ran");
+      assert.deepEqual(await ownTokens(r), [...READ_TOKENS].sort());
+      r.use((o) => [o.shape?.(), o.shapeAt?.("a/b")]);
       await put(r, "a/b:v");
-      assert.equal((await run(r, "a/b:v")).out, "ran");
+      assert.deepEqual((await run(r, "a/b:v")).out, [EMPTY, EMPTY]);
       const o = r.imports()[0] ?? {};
-      assert.equal(o.shape, undefined, "shape");
-      assert.equal(o.shapeAt, undefined, "shapeAt");
-      if (other) assert.equal(typeof o[other], "function", `${other} is still supplied`);
+      assert.equal(typeof o.shape, "function", "shape");
+      assert.equal(typeof o.shapeAt, "function", "shapeAt");
+      assert.equal(typeof o.get, "function", "get is still supplied");
       const d = await deploy(r, "c/d:v", { as: "alice", query: "requires=object-data-access" });
       await assertProblem(d, 501, "unsupported-feature");
     });
   }
+
+  it("in process over a store that is not sync: no object token, no function at all, and requires=object-data-access is 501", async () => {
+    const r = objectRig({ flags: IN_PROCESS, objects: asyncStore });
+    assert.deepEqual(await ownTokens(r), []);
+    r.use(() => "ran");
+    await put(r, "a/b:v");
+    assert.equal((await run(r, "a/b:v")).out, "ran");
+    assert.deepEqual(Object.keys(r.imports()[0] ?? {}), []);
+    const d = await deploy(r, "c/d:v", { as: "alice", query: "requires=object-data-access" });
+    await assertProblem(d, 501, "unsupported-feature");
+  });
 });
 
 describe("capabilities.interfaces lists the object interface (section 4)", () => {
@@ -673,10 +842,17 @@ describe("capabilities.interfaces lists the object interface (section 4)", () =>
   });
 
   it("a stored interfaces naming object does not buy it where no token is advertised", async () => {
-    const r = objectRig({ objects: noChildren });
+    // in process over an async store: reads cannot bind, so the host has no object token (ADR 0025 row B11)
+    const r = objectRig({ flags: IN_PROCESS, objects: asyncStore });
     await putRaw(r, "a:v", {
       declarations: { kind: "action", capabilities: { interfaces: [OBJECT] } },
     });
-    assert.deepEqual(await listed(r, "a:v"), [COMPOSE, HOST]);
+    assert.deepEqual(await listed(r, "a:v"), [HOST]);
+  });
+
+  it("a writable store without children lists object: the read tier is a grant (ADR 0025)", async () => {
+    const r = objectRig({ objects: noChildren });
+    await put(r, "a:v");
+    assert.deepEqual(await listed(r, "a:v"), [COMPOSE, HOST, OBJECT]);
   });
 });

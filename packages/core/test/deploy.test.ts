@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ok, seed, snapshot } from "./dataPlane.helpers.ts";
+import { aliceOperator, ok, seed, snapshot } from "./dataPlane.helpers.ts";
 import {
   deploy,
   entryFor,
@@ -15,7 +15,7 @@ import {
   stored,
   VERB,
 } from "./deploy.helpers.ts";
-import { assertProblem, BASE } from "./helpers.ts";
+import { assertProblem, BASE, keepStrict, stubRunner } from "./helpers.ts";
 
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 
@@ -53,7 +53,8 @@ describe("POST /v1/modules: creating a verb (draft Verb declaration)", () => {
   });
 
   it("accepts the unbound root verb, a {id} wildcard pattern and a name that merely starts with 'on'", async () => {
-    const r = rig();
+    // root scope is an operator's (ADR 0027 section 2); alice is the operator here
+    const r = rig({ operator: aliceOperator });
     for (const route of [
       ":rootping",
       "pets/{id}:feed",
@@ -81,7 +82,8 @@ describe("POST /v1/modules: creating a verb (draft Verb declaration)", () => {
   });
 
   it("answers 409 conflict, and stores nothing, when every compare-and-swap is lost", async () => {
-    const r = rig({ verbs: (v) => ({ ...v, put: () => false }) });
+    // a strict create is written through putBound, so both writers lose
+    const r = rig({ verbs: (v) => ({ ...v, put: () => false, putBound: () => false }) });
     await assertProblem(await deploy(r, ROUTE, { as: "alice" }), 409, "conflict");
     assert.deepEqual(await stored(r), []);
   });
@@ -93,7 +95,7 @@ describe("POST /v1/modules: creating a verb (draft Verb declaration)", () => {
     const onGet = rig({ verbs: (v) => ({ ...v, get: boom }) });
     await assertProblem(await deploy(onGet, ROUTE, { as: "alice" }), 503, "unavailable");
     assert.deepEqual(await stored(onGet), []);
-    const onPut = rig({ verbs: (v) => ({ ...v, put: boom }) });
+    const onPut = rig({ verbs: (v) => ({ ...v, put: boom, putBound: boom }) });
     await assertProblem(await deploy(onPut, ROUTE, { as: "alice" }), 503, "unavailable");
   });
 });
@@ -108,7 +110,10 @@ describe("POST /v1/modules: who may deploy", () => {
     assert.deepEqual(await stored(r), []);
     // the spy works: an authorized deploy reaches the registry
     assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
-    assert.ok(r.verbs.calls.includes("put"));
+    assert.ok(
+      r.verbs.calls.includes("put") || r.verbs.calls.includes("putBound"),
+      "a strict create is written through putBound",
+    );
   });
 
   it("lets the anonymous principal deploy, and replace, on a server with no authentication (draft l.1375)", async () => {
@@ -179,7 +184,9 @@ describe("POST /v1/modules: replacement (draft Replacement, Ownership is fixed)"
   });
 
   it("by a write-grantee asking exec is 400 on exec, and the code and policy are unchanged (draft l.979, l.1067-1068)", async () => {
-    const r = rig();
+    // a grantee who does not own the anchor is refused by strict binding (ADR 0027 choice 6); this test is about the
+    // verb's own replacement authority, which implicit binding leaves to the policy alone
+    const r = rig({ objectBinding: "implicit" });
     await deploy(r, ROUTE, { as: "alice" });
     await r.call("PUT", `${VERB}/policy`, {
       as: "alice",
@@ -198,7 +205,9 @@ describe("POST /v1/modules: replacement (draft Replacement, Ownership is fixed)"
   });
 
   it("by a write-grantee without exec replaces the code and keeps the owner and policy", async () => {
-    const r = rig();
+    // a grantee who does not own the anchor is refused by strict binding (ADR 0027 choice 6); this test is about the
+    // verb's own replacement authority, which implicit binding leaves to the policy alone
+    const r = rig({ objectBinding: "implicit" });
     await deploy(r, ROUTE, { as: "alice" });
     await r.call("PUT", `${VERB}/policy`, { as: "alice", body: { write: ["sub:bob"] } });
     const before = await policyOf(r, VERB);
@@ -326,7 +335,7 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
       unknown
     >;
     assert.equal(caps.maxDurationSeconds, 5);
-    // ADR 0009 section 4: the runner's 24 MiB heap is the limit on every call, so a larger request stores it
+    // ADR 0009 section 4: a script's limit is clamped to the runner's 24 MiB heap
     assert.equal(caps.maxMemoryBytes, 24 * 1024 * 1024);
     // draft l.1137: absent when the server enforces no per-verb compute limit
     assert.equal("maxComputeUnits" in caps, false);
@@ -350,7 +359,8 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
 
   // draft l.980-984: a 501 for a limit the server cannot enforce comes after every 400 and 415.
   it("answers a malformed parameter 400 before mem_mb below 24 is 501", async () => {
-    const r = rig();
+    // Only a runner without heapCap refuses mem_mb=8.
+    const r = rig({ runner: Object.assign(stubRunner(), { preempts: true }) });
     await refused(
       r,
       await deploy(r, ROUTE, { as: "alice", query: "mem_mb=8&exec=bogus" }),
@@ -608,11 +618,16 @@ describe("source languages and application/wasm (draft Verb code)", () => {
 });
 
 describe("a read-only VerbStore (ADR 0005)", () => {
-  const readOnly = (v: import("../src/index.ts").VerbStore) => ({
-    atomicConditional: true,
-    list: v.list.bind(v),
-    get: v.get.bind(v),
-  });
+  const readOnly = (v: import("../src/index.ts").VerbStore) =>
+    keepStrict(
+      {
+        atomicConditional: true,
+        list: v.list.bind(v),
+        candidates: (...a: Parameters<typeof v.candidates>) => v.candidates(...a),
+        get: v.get.bind(v),
+      },
+      v,
+    );
 
   it("answers deploy and property writes 405 with Allow, without calling the registry", async () => {
     const r = rig({ verbs: readOnly });
@@ -711,7 +726,8 @@ describe("POST /v1/modules: an oversize code upload is 413 after authority", () 
   });
   it("a stranger's oversize replacement is answered alike with or without an object at the path (draft l.322-327, l.1944)", async () => {
     const mk = async (withObject: boolean) => {
-      const r = rig({ maxObjectBytes: 64 });
+      // The point is a path with no object, which a strict deploy would have created.
+      const r = rig({ maxObjectBytes: 64, objectBinding: "implicit", noAnchors: true });
       await deploy(r, ROUTE, { as: "alice" }); // the verb exists first
       if (withObject)
         await seed(r.inner, "/animals/dogs/fido", { owner: "bob", policy: { read: ["owner"] } });

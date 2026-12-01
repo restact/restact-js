@@ -17,7 +17,8 @@ describe("order of store calls on a write", () => {
   it("a create reads no members: the path holds none to merge", async () => {
     const r = rig();
     assert.ok(ok(await r.call("PUT", PATH, { as: "alice", body: { n: 2 } })));
-    assert.deepEqual(r.spy.calls, ["getAccess", "putObject"]);
+    // the ancestor-creation guard (ADR 0027 section 8) asks for foreign records below, after authority and before the write
+    assert.deepEqual(r.spy.calls, ["getAccess", "foreignBelow", "putObject"]);
   });
 
   it("with getAccess and a precondition: access read, then getObject for the ETag, then the write", async () => {

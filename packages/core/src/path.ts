@@ -27,6 +27,12 @@ export const MAX_NAME_BYTES = 256;
 export const overBytes = (s: string, max: number) =>
   s.length > max || (s.length * 3 > max && new TextEncoder().encode(s).length > max);
 
+// Text a store can hold as a key: no U+0000 (Postgres text refuses it) and no lone surrogate (drivers replace it,
+// so two keys could share a row). Every path, route and principal subject passes it before any store call.
+// isWellFormed is ES2024; the target lib is ES2023, so the method is typed here.
+export const storable = (s: string) =>
+  !s.includes("\0") && (s as string & { isWellFormed(): boolean }).isWellFormed();
+
 const pathDetail = (max: number) => `path is longer than ${max} bytes`;
 const nameDetail = `verb name is longer than ${MAX_NAME_BYTES} bytes`;
 
@@ -45,6 +51,7 @@ export function parseObjectPath(rest: string, max: number): ObjectRoute {
 // The grammar over a path that is already in its final form: a facet tool names its path undecoded (ADR 0017
 // section 5), so it enters here with no decoding step. `path` starts with `/`.
 export function splitObjectPath(path: string, max: number): ObjectRoute {
+  if (!storable(path)) return { kind: "invalid" };
   const segs = path.split("/").slice(1);
   let at = -1;
   let second = false;
@@ -98,6 +105,7 @@ export function parseRoute(
   raw: string,
   max: number,
 ): { pattern: string; name: string } | { tooLong: string } | undefined {
+  if (!storable(raw)) return undefined;
   const route = raw.replace(/^\//, "");
   const i = route.lastIndexOf(":");
   if (i < 0) return undefined;
@@ -132,35 +140,63 @@ export function concreteRoute(
 // One spelling of a route as text, shared by deploy edges, run-time edge checks and the cycle check.
 export const routeKey = (r: { pattern: string; name: string }) => `${r.pattern}:${r.name}`;
 
+// A candidates answer from a store, copied and checked before any of it is used. Every entry must be an object with a
+// string name and a string pattern, whatever its name: a dropped entry could hide the definition that wins and let a
+// less specific one run. The six header fields are read once each by property access, so a getter or a class instance
+// (an ORM row) works and a getter cannot answer differently later. Throws on anything else; the callers turn that
+// into their fail-closed answer.
+export function checkedHeaders(heads: unknown): VerbHeader[] {
+  if (!Array.isArray(heads)) throw new TypeError("candidates is not an array");
+  const out: VerbHeader[] = [];
+  for (const h of heads as unknown[]) {
+    if (typeof h !== "object" || h === null)
+      throw new TypeError("candidates entry is not an object");
+    const o = h as Partial<VerbHeader>;
+    const { pattern, name, declarations, owner, policy, version } = o;
+    if (typeof name !== "string" || typeof pattern !== "string") {
+      throw new TypeError("candidates entry has no string name and pattern");
+    }
+    out.push({
+      pattern,
+      name,
+      declarations,
+      owner,
+      ...(policy === undefined ? {} : { policy }),
+      version,
+    } as VerbHeader);
+  }
+  return out;
+}
+
 // The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
 // (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
+// One pass: each same-name pattern is split once and the path once, so the cost is linear in their total size.
 export function bestHead<T extends { pattern: string; name: string }>(
   heads: readonly T[],
   pattern: string,
   name: string,
 ): T | undefined {
-  let best: T | undefined;
-  let bs: string[] = [];
-  // No pattern is deeper than the deepest one stored, so a long path costs no more than that depth.
+  const cands: [T, string[]][] = [];
+  // No pattern is deeper than the deepest one of the name, so the path is split no further than that.
   let deepest = 0;
   for (const h of heads) {
-    if (h.name === name)
-      deepest = Math.max(deepest, h.pattern === "" ? 0 : h.pattern.split("/").length);
+    if (h.name !== name) continue;
+    const c = h.pattern === "" ? [] : h.pattern.split("/");
+    cands.push([h, c]);
+    if (c.length > deepest) deepest = c.length;
   }
+  if (cands.length === 0) return undefined;
   const segs = pattern === "" ? [] : pattern.split("/", deepest);
-  for (let k = segs.length; k >= 0 && !best; k--) {
-    for (const h of heads) {
-      if (h.name !== name) continue;
-      const c = h.pattern === "" ? [] : h.pattern.split("/");
-      if (c.length !== k || !c.every((s, i) => s === "{id}" || s === segs[i])) {
-        continue;
-      }
-      // Both match the same path, so where they differ one is the literal and the other `{id}`.
-      const i = best ? c.findIndex((s, j) => s !== bs[j]) : -1;
-      if (!best || (i >= 0 && c[i] !== "{id}")) {
-        best = h;
-        bs = c;
-      }
+  let best: T | undefined;
+  let bs: string[] = [];
+  for (const [h, c] of cands) {
+    if (c.length > segs.length || (best && c.length < bs.length)) continue;
+    if (!c.every((s, i) => s === "{id}" || s === segs[i])) continue;
+    // Both match the same path, so where they differ one is the literal and the other `{id}`.
+    const i = best && c.length === bs.length ? c.findIndex((s, j) => s !== bs[j]) : -1;
+    if (!best || c.length > bs.length || (i >= 0 && c[i] !== "{id}")) {
+      best = h;
+      bs = c;
     }
   }
   return best;

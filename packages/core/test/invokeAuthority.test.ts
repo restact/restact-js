@@ -1,9 +1,11 @@
 // ADR 0009 section 3: authority, core.invoke and its parity with HTTP. Line numbers are the draft's.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import type { CoreOptions } from "../src/index.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { putPolicy, rig } from "./deploy.helpers.ts";
-import { assertProblem, makeCore, outErr, outOk } from "./helpers.ts";
+import { grantRig } from "./grants.helpers.ts";
+import { assertProblem, makeCore, outErr, outOk, stubRunner } from "./helpers.ts";
 import { input, MAX_INPUT, put, putFn, putRaw, text, verbProblem, who } from "./invoke.helpers.ts";
 
 const enc = new TextEncoder();
@@ -227,10 +229,40 @@ describe("core.invoke (ADR 0009 section 3)", () => {
 });
 
 describe("what the runner is handed", () => {
-  // ADRs 0010 and 0011 section 8: every invocation carries compose, object, request and response, and nothing else
-  // reaches the runner.
+  // ADR 0025 section 3: the imports a frame carries are the grants it holds, and nothing else reaches the runner. Each
+  // configuration is an exact list, never a subset: a new import, or one given where the host or the ceiling holds it
+  // back, must fail here, since each could carry the principal.
+  const POOL = { asyncImports: true, preempts: true, httpFrames: true };
+  const pooled = (o: { httpVerbs?: object; grants?: CoreOptions["grants"] }) =>
+    grantRig({ runner: Object.assign(stubRunner(), POOL), ...o });
+  const configs: [string, () => Rig, string[]][] = [
+    ["a sync store and a runner that cannot compose", () => rig(), ["object"]],
+    ["a pool-like runner", () => pooled({}), ["compose", "object"]],
+    [
+      "a pool-like runner and httpVerbs",
+      () => pooled({ httpVerbs: {} }),
+      ["compose", "object", "request", "response"],
+    ],
+    [
+      "a pool-like runner, httpVerbs and a ceiling that denies compose and object",
+      () => pooled({ httpVerbs: {}, grants: { compose: "deny", object: "deny" } }),
+      ["request", "response"],
+    ],
+  ];
+  for (const [name, mk, want] of configs) {
+    it(`exactly ${want.join(", ")} with ${name}`, async () => {
+      const r = mk();
+      await put(r, "a:v");
+      assert.equal((await r.call("POST", "/a:v", { as: "alice", body: "x" })).status, 200);
+      assert.equal(r.stub.calls.length, 1, "the runner was reached");
+      const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
+      assert.deepEqual(Object.keys(imports ?? {}).sort(), want);
+    });
+  }
+
+  // ADRs 0010 and 0011 section 8: the function lists of each import, on the host that grants all four.
   it("only the compose, object, request and response imports, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
-    const r = rig();
+    const r = pooled({ httpVerbs: {} });
     await put(r, "a:v");
     await r.call("POST", "/a:v", { as: "alice", body: "x" });
     const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
@@ -288,27 +320,31 @@ describe("what the runner is handed", () => {
 
 describe("createCore refuses a runner without an invoke function", () => {
   const invoke = () => Promise.resolve(outOk(""));
-  for (const runner of [
-    {},
-    undefined,
-    null,
-    { invoke: 5 },
-    "runner",
-    { invoke, validate: true },
-    { invoke, validate: {} },
-  ]) {
-    it(`runner: ${JSON.stringify(runner) ?? "undefined"} throws`, () => {
-      assert.throws(() => makeCore({ runner: runner as never }), TypeError);
+  // None of these preempts and none sets trustedVerbs, so the message proves the shape error is reported first.
+  for (const [runner, message] of [
+    [{}, /invoke/],
+    [undefined, /invoke/],
+    [null, /invoke/],
+    [{ invoke: 5 }, /invoke/],
+    ["runner", /invoke/],
+    [{ invoke, validate: true }, /validate/],
+    [{ invoke, validate: {} }, /validate/],
+  ] as const) {
+    it(`runner: ${JSON.stringify(runner) ?? "undefined"} throws the shape error, not the preemption one`, () => {
+      assert.throws(
+        () => makeCore({ runner: runner as never }),
+        (e: unknown) =>
+          e instanceof TypeError && message.test(e.message) && !/cannot preempt/.test(e.message),
+      );
     });
   }
-  it("a runner with invoke is accepted", () => {
-    const warn = mock.method(console, "warn", () => {}); // a writable store and no preempts warn (#94)
+  it("a runner with invoke is accepted once the host trusts its verbs, and nothing is warned", () => {
+    const warn = mock.method(console, "warn", () => {});
     try {
-      assert.doesNotThrow(() => makeCore({ runner: { invoke: () => Promise.resolve(outOk("")) } }));
-      assert.deepEqual(
-        warn.mock.calls.map((c) => /cannot preempt/.test(String(c.arguments[0]))),
-        [true],
+      assert.doesNotThrow(() =>
+        makeCore({ runner: { invoke: () => Promise.resolve(outOk("")) }, trustedVerbs: true }),
       );
+      assert.deepEqual(warn.mock.calls, []);
     } finally {
       warn.mock.restore();
     }

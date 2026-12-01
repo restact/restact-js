@@ -160,7 +160,7 @@ function runaway(name: Driver, make: () => Promise<unknown>) {
     // A call that finds no started executor spends the deploy's 1 s limit on a cold start, so wait for the replacement first.
     const alive = async () => {
       if (runner.executors)
-        await until(() => (runner.executors?.spare ?? 0) >= 1, "a ready executor", 60_000);
+        await until(() => (runner.executors?.spare ?? 0) >= 1, "a ready executor", 30_000);
       const ok = await send(r, probe(0, ...enc("up")));
       assert.equal(ok.status, 200, await ok.clone().text());
       assert.equal(
@@ -175,7 +175,8 @@ function runaway(name: Driver, make: () => Promise<unknown>) {
     it(`a loop is ${status} ${code} and the host stays responsive`, async () => {
       const t0 = performance.now();
       await assertProblem(await send(r, probe(1)), status, code);
-      assert.ok(performance.now() - t0 < 30_000, "ended near its limit");
+      // The pool's 1 s wall ends the loop; in process the 429 itself shows the fuel did, since a run past the wall reads as timeout.
+      if (name === "pool") assert.ok(performance.now() - t0 < 10_000, "ended near its limit");
       await alive();
     });
 

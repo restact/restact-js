@@ -112,20 +112,16 @@ export function sqlLedgerSuite(env: Env): void {
     it("sweeps at most limit closed windows per call and then the rest", async () => {
       const l = ledgerOf(await env.open(env.fresh()));
       assert.ok(l.sweep, "the store has a sweep");
-      for (const w of [1, 2, 3, 4, 5]) assert.equal(await l.charge("alice", w, 5), true);
+      for (const w of [1, 2, 3, 4, 5, 6]) assert.equal(await l.charge("alice", w, 5), true);
       assert.equal(
         await l.sweep(1_000_000, 1),
         1,
-        "limit 1 deletes one of the three closed windows",
+        "limit 1 deletes one of the three windows with three newer ones",
       );
-      assert.equal(
-        await l.sweep(1_000_000, 100),
-        2,
-        "the other two closed windows, and not the newest two",
-      );
+      assert.equal(await l.sweep(1_000_000, 100), 2, "the other two, and not the newest three");
       assert.equal(await l.sweep(1_000_000, 100), 0);
-      assert.equal(await l.charge("alice", 4, 5), true, "the window one behind survived");
-      assert.equal(await l.charge("alice", 5, 5), true);
+      assert.equal(await l.charge("alice", 5, 5), true, "the window one behind survived");
+      assert.equal(await l.charge("alice", 6, 5), true);
     });
 
     it("keeps the owner out of the entry key: a scope under another owner is the same entry", async () => {

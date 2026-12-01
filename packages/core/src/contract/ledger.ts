@@ -630,8 +630,8 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
       });
     });
 
-    // A window stays open while it is one of its owner's two newest, so an instance whose clock lags by under a window
-    // keeps charging the count the others see. Every answer is read through charge, since a ledger may prune lazily.
+    // A window stays open while fewer than two of its owner's windows are newer, so an instance whose clock lags by
+    // under a window keeps charging the count the others see. Every answer is read through charge, since a ledger may prune lazily.
     describe("charge windows", () => {
       const sweepAll = async (l: RequestLedger) => {
         await l.sweep?.(N, 1e6);
@@ -665,6 +665,30 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         assert.equal(await l.charge("bob", 1, 2), false);
         assert.equal(await l.charge("alice", 8, 2), true, "alice's window one behind keeps its 1");
         assert.equal(await l.charge("alice", 8, 2), false);
+      });
+
+      it("ranks windows by order, not by distance", async () => {
+        const l = await make();
+        assert.equal(await l.charge("alice", 1, 3), true);
+        assert.equal(await l.charge("alice", 5, 3), true);
+        await sweepAll(l);
+        assert.equal(await l.charge("alice", 1, 3), true, "one newer window, however far ahead");
+        assert.equal(await l.charge("alice", 3, 3), true, "a window between has one newer");
+        assert.equal(await l.charge("alice", 1, 3), false, "now two newer");
+        assert.equal(await l.charge("alice", 3, 3), true, "still one newer");
+      });
+
+      it("sweeps at most limit and changes no answer", async () => {
+        const l = await make();
+        if (l.sweep === undefined) return;
+        for (const o of ["alice", "bob"]) {
+          for (let w = 1; w <= 5; w++) assert.equal(await l.charge(o, w, 5), true);
+        }
+        const n = await l.sweep(N, 1);
+        assert.ok(Number.isInteger(n) && n <= 1, "at most limit, got " + n);
+        for (const o of ["alice", "bob"]) {
+          assert.equal(await l.charge(o, 4, 5), true, o + "'s window one behind is open");
+        }
       });
 
       it("answers the same with a sweep after every call as with none, on a skewed sequence", async () => {

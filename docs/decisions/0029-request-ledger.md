@@ -4,7 +4,7 @@ Status: Accepted by Nathan, 2026-11-29, for #265. It encodes Nathan's rulings D7
 builds on the ruling of 2026-11-24 on #243 (explicit idempotency in the verb is the release contract). ADR 0032 builds
 the webhook replay guard of #76 on the seam this record defines.
 
-Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows.
+Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows. Accepted, approved by Christopher Byrd, 2026-12-01.
 
 References: #243, #265, #76, ADR 0005 (stores), ADR 0008 (conformance), ADR 0011 section 8 (the commit predicate),
 ADR 0016 (the SQL store), ADR 0022 (the request deadline), ADR 0023 section 5 ("nothing ran" and "may have written").

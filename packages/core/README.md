@@ -1366,8 +1366,9 @@ read-only by intent and gets no warning.
 `ObjectStore` has an optional `scan(prefix, after, limit, opts?)` for host-store authors: the stored objects whose key
 begins with `prefix` (a key form ending in `/`) and sorts after `after`, in code-point order, at most `limit` of them,
 with `more` true while further items may remain (the next page can be empty). Each item is a copy. `memoryStore()` and
-`@restact/store-sql` implement it, and the `objectStoreContract` suite checks it with `{ scan: true }`. A host store
-without it keeps working but does not get `verb-object-query` ([ADR 0031](docs/decisions/0031-verb-object-query.md)).
+`@restact/store-sql` implement it. The `objectStoreContract` suite checks any store that has `scan`, and `{ scan: true }`
+makes a store without it fail those cases. A host store without it keeps working but does not get `verb-object-query`
+([ADR 0031](../../docs/decisions/0031-verb-object-query.md)).
 
 `ObjectStore` and `VerbStore` each have an optional `usage(owner, opts?)` for [`ownerQuota`](#owner-quota). The object
 store's answers `{ objects, bytes }` and the verb store's `{ verbs, bytes }`, for the records whose stored `owner` is

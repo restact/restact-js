@@ -326,10 +326,10 @@ export function sqlStore(
     // One keyset range over the primary key (ADR 0031 section 2). prefix ends in "/", so replacing that with "0" is the
     // exact upper bound under byte order; limit + 1 rows say whether more remain.
     scan: (prefix, after, limit, o) => {
-      objPath(prefix);
-      if (!prefix.endsWith("/"))
-        throw new TypeError('@restact/store-sql: scan prefix must end in "/"');
-      if (after !== undefined) key(after, "after");
+      key(prefix, "scan prefix");
+      if (!prefix.startsWith("/") || !prefix.endsWith("/"))
+        throw new TypeError('@restact/store-sql: scan prefix must start and end with "/"');
+      if (after !== undefined) key(after, "scan after");
       if (!Number.isSafeInteger(limit) || limit < 1) {
         throw new TypeError("@restact/store-sql: limit must be a positive safe integer");
       }

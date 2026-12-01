@@ -15,7 +15,7 @@ const TRIE_DEPTH = 8;
 // can pin.
 const DEFAULT_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
-// Code-point order, which is UTF-8 byte order; `<` on strings compares UTF-16 code units.
+// Code-point order, which is UTF-8 byte order; the default sort and `<` compare UTF-16 code units.
 const byCodePoint = (a: string, b: string) => {
   const x = a[Symbol.iterator]();
   const y = b[Symbol.iterator]();
@@ -91,9 +91,20 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       const f = held.get(owner);
       return { objects: f?.n ?? 0, bytes: f?.bytes ?? 0 };
     },
-    // A pass over every key per call (#304 tracks a prefix index); fine for the in-memory store. Code-point order, not
-    // the default sort, which compares UTF-16 code units.
+    // A pass over every key per call (#304 tracks a prefix index); fine for the in-memory store. Malformed input throws
+    // as store-sql's scan does.
     scan: (prefix, after, limit) => {
+      for (const [v, what] of [
+        [prefix, "scan prefix"],
+        [after, "scan after"],
+      ] as const) {
+        if (v !== undefined && /[\0\p{Surrogate}]/u.test(v))
+          throw new TypeError(`memoryStore: ${what} holds U+0000 or ill-formed text`);
+      }
+      if (!prefix.startsWith("/") || !prefix.endsWith("/"))
+        throw new TypeError('memoryStore: scan prefix must start and end with "/"');
+      if (!Number.isSafeInteger(limit) || limit < 1)
+        throw new TypeError("memoryStore: limit must be a positive safe integer");
       const keys = [...objs.keys()]
         .filter((k) => k.startsWith(prefix) && (after === undefined || byCodePoint(k, after) > 0))
         .sort(byCodePoint);

@@ -163,6 +163,9 @@ export class Call {
     try {
       result = f.apply(target, a);
     } catch (e) {
+      if (this.failure) throw new HostAbort(this.failure.message);
+      // An import that aborted the call's own signal ends it as a timeout, as on the async path.
+      this.check();
       return this.rejected(e, iface, fn);
     }
     if (typeof (result as { then?: unknown } | null)?.then === "function") {

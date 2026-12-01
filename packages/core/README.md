@@ -859,10 +859,12 @@ refusal's status, not the verb's. A frame holds a bounded amount: held writes to
 64 paths, and the bound path's held removals have a budget of their own; a call past a limit is a catchable
 `object-too-large`. The commit stops at the frame's deadline with `504` and starts no further write once the request
 deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is
-`unsupported-feature`, both with no store call. Under the full tier, `query`, `getBytes`, `getBytesAt`, `setSubject` and
-`setSubjectAt` are not supplied (`501`, the runner's); the read tier forbids the two setters and answers the rest as the
-ceiling section's table says. A component that imports them is refused at upload as `disallowed-import` (H15 on the full
-tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)).
+`unsupported-feature`, both with no store call. Under the full tier, `getBytes` and `getBytesAt` answer none (no object
+holds a binary value until `binary-values`, #344) and `query`, `setSubject` and `setSubjectAt` are not supplied (`501`,
+the runner's); the read tier forbids the two setters and answers the rest as the ceiling section's table says. A
+component that imports `query`, `get-bytes`, `get-bytes-at`, `set-subject` or `set-subject-at` is refused at upload as
+`disallowed-import` with `403` (H15 on the full tier; on the read tier the ceiling's own rule, see
+[Grant ceiling](#grant-ceiling)).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,

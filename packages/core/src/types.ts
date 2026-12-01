@@ -39,6 +39,17 @@ export interface ObjectStore {
     limit: number,
     opts?: CallOpts,
   ): MaybePromise<"none" | "found" | "bound">;
+  // Every stored object whose key begins with `prefix` (a key form that always ends in "/") and sorts after `after`
+  // (exclusive; undefined starts at the prefix), in ascending code-point order of the key (equal to UTF-8 byte order),
+  // at most `limit` of them. `more` is true while further items may remain, and a page with `more` true is never
+  // empty, but the next page may be. No snapshot: a key present and unchanged for a whole walk by the last key appears
+  // exactly once. Each item is a copy. Optional: a host store without it does not get `verb-object-query` (ADR 0031).
+  scan?(
+    prefix: string,
+    after: string | undefined,
+    limit: number,
+    opts?: CallOpts,
+  ): MaybePromise<{ items: { path: string; object: Stored }[]; more: boolean }>;
   // What `owner` holds: its objects, and the UTF-8 bytes of their data as `JSON.stringify(members)`. `null` is the
   // anonymous owner, and the core's `/@shared` records are not counted. Optional: without it `ownerQuota` cannot cap
   // objects (ADR 0033).

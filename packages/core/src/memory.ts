@@ -15,6 +15,19 @@ const TRIE_DEPTH = 8;
 // can pin.
 const DEFAULT_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
+// Code-point order, which is UTF-8 byte order; `<` on strings compares UTF-16 code units.
+const byCodePoint = (a: string, b: string) => {
+  const x = a[Symbol.iterator]();
+  const y = b[Symbol.iterator]();
+  for (;;) {
+    const p = x.next();
+    const q = y.next();
+    if (p.done || q.done) return p.done === q.done ? 0 : p.done ? -1 : 1;
+    const d = (p.value.codePointAt(0) as number) - (q.value.codePointAt(0) as number);
+    if (d !== 0) return d;
+  }
+};
+
 // Every call checks and writes in one synchronous step on one thread, so the conditional write is
 // atomic without a lock. Values are cloned on the way in and out so a caller cannot edit a stored one.
 export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
@@ -77,6 +90,19 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
     usage: (owner) => {
       const f = held.get(owner);
       return { objects: f?.n ?? 0, bytes: f?.bytes ?? 0 };
+    },
+    // A pass over every key per call (#304 tracks a prefix index); fine for the in-memory store. Code-point order, not
+    // the default sort, which compares UTF-16 code units.
+    scan: (prefix, after, limit) => {
+      const keys = [...objs.keys()]
+        .filter((k) => k.startsWith(prefix) && (after === undefined || byCodePoint(k, after) > 0))
+        .sort(byCodePoint);
+      return {
+        items: keys
+          .slice(0, limit)
+          .map((k) => ({ path: k, object: structuredClone(objs.get(k) as Stored) })),
+        more: keys.length > limit,
+      };
     },
     // A scan of every key (#304 tracks a prefix index); fine for the in-memory store.
     foreignBelow: (path, owner, limit) => {

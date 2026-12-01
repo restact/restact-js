@@ -323,6 +323,36 @@ export function sqlStore(
         o?.signal,
       );
     },
+    // One keyset range over the primary key (ADR 0031 section 2). prefix ends in "/", so replacing that with "0" is the
+    // exact upper bound under byte order; limit + 1 rows say whether more remain.
+    scan: (prefix, after, limit, o) => {
+      objPath(prefix);
+      if (!prefix.endsWith("/"))
+        throw new TypeError('@restact/store-sql: scan prefix must end in "/"');
+      if (after !== undefined) key(after, "after");
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        throw new TypeError("@restact/store-sql: limit must be a positive safe integer");
+      }
+      const upper = `${prefix.slice(0, -1)}0`;
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT path, owner, policy, members, version FROM ${objs} WHERE ns = ? AND path >= ? AND path < ? ` +
+                `${after === undefined ? "" : "AND path > ? "}ORDER BY path LIMIT ?`,
+              [ns, prefix, upper, ...(after === undefined ? [] : [after]), limit + 1],
+            ),
+            (rows) => ({
+              items: rows.slice(0, limit).map((r) => ({
+                path: r.path as string,
+                object: { ...access(r), members: json(r.members) as Stored["members"] },
+              })),
+              more: rows.length > limit,
+            }),
+          ),
+        o?.signal,
+      );
+    },
     // Strictly below the path: the primary-key range from path/ to path0, so _ and % are literal and a sibling such
     // as /ab for /a is outside. The owner is compared here, over at most limit + 1 rows.
     foreignBelow: (path, who, limit, o) => {

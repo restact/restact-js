@@ -254,6 +254,8 @@ Under strict [object binding](../core/README.md#object-binding) the core needs f
   anchored verb.
 - `foreignBelow` is one range scan of the object table's primary key from `<path>/` to `<path>0` with `LIMIT` of the
   bound plus one, so it reads at most 1001 rows and a sibling such as `/ab` beside `/a` is outside it.
+- `scan` is one range query of the object table's primary key, `path >= <prefix>` and `path < <upper>` (and `path > <after>`),
+  ordered by path with `LIMIT` of the page plus one (ADR 0031).
 - A deploy under `strict` costs two primary-key reads (the verb and its anchor) before the write.
 
 ## Running the schema

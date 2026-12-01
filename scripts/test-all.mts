@@ -1,9 +1,8 @@
-// Runs every package's test script (argv[2]: `test` or `test:coverage`). The runner's suite is CPU-bound and
-// store-sql's waits on Postgres for much of its time, so those two run side by side and the other packages follow
-// one at a time. The runner's output streams live. store-sql's is held until the runner lane ends, then printed in one
-// `::group::` block (what it held so far, then the rest live), so the two lanes' lines never interleave and a store-sql
-// hang still shows its last lines. A failure in any lane fails the run, after every lane has finished.
+// Runs every package's test script (argv[2]: `test` or `test:coverage`): runner (CPU-bound) beside store-sql (waits on
+// Postgres), then the other packages. store-sql's output is held until the runner lane ends, then printed in one
+// `::group::` block, what it held and then the rest live, so the lanes' lines never interleave and a hang still shows.
 import { type ChildProcess, spawn } from "node:child_process";
+import { constants } from "node:os";
 
 const script = process.argv[2];
 if (script !== "test" && script !== "test:coverage") {
@@ -69,9 +68,14 @@ function pnpm(filters: string[], isSql = false): Promise<number> {
   });
 }
 
-// A cancelled run shows what store-sql printed, and the lanes get the signal.
+// A cancelled run shows what store-sql printed, passes the signal to the lanes and starts no further lane.
+let interrupted: NodeJS.Signals | undefined;
+const exitIfInterrupted = () => {
+  if (interrupted) process.exit(128 + constants.signals[interrupted]);
+};
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {
+    interrupted ??= sig;
     openGroup();
     for (const c of children) c.kill(sig);
   });
@@ -82,7 +86,9 @@ const runnerCode = await pnpm(["@restact/runner"]);
 openGroup();
 const sqlCode = await sqlLane;
 closeGroup(sqlCode);
+exitIfInterrupted();
 const restCode = await pnpm(["!@restact/runner", "!@restact/store-sql"]);
+exitIfInterrupted();
 const failed = [
   runnerCode && "@restact/runner",
   sqlCode && "@restact/store-sql",

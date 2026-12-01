@@ -288,9 +288,7 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
     const rows: Row[] = [];
     let size = 0;
     let last: Cand | undefined;
-    let lastRow: Cand | undefined;
     let cut = false;
-    let overran = false;
     for (;;) {
       const c = yield* src.next();
       if (c === FAIL) return { kind: "fail" };
@@ -308,10 +306,10 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
       const props = (yield env.row(c.key, c.o)) as Map<string, Json> | undefined | typeof FAIL;
       if (props === FAIL) return { kind: "fail" };
       // This candidate's ancestor reads took the call past the bound, so its row is not returned: a short page at
-      // the last row returned, or nothing to advance to.
+      // the last candidate examined, or nothing to advance to.
       if (env.st.n > env.limit) {
-        if (rows.length === 0) return { kind: "bound" };
-        overran = true;
+        if (!last) return { kind: "bound" };
+        cut = true;
         break;
       }
       if (!props) continue;
@@ -324,7 +322,6 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
         }
         rows.push(row);
         size += sz;
-        lastRow = c;
       }
       last = c;
       if (rows.length >= q.eff) {
@@ -332,8 +329,7 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
         break;
       }
     }
-    const at = overran ? lastRow : cut ? last : undefined;
-    const cursor = at ? posOf({ key: pathKey(at.key), path: at.key }) : undefined;
+    const cursor = cut && last ? posOf({ key: pathKey(last.key), path: last.key }) : undefined;
     return { kind: "page", page: { objects: rows, ...(cursor ? { cursor } : {}) } };
   }
 

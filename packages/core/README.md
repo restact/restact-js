@@ -925,7 +925,8 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
   matching or not), as `{ orderValue, path }` with `orderValue` a type tag and the value (`s:`, `n:`, `b:`, `a:`, `o:`).
   A page with no cursor means nothing remains; a page may be short with a cursor. A cursor a verb made up moves the
   start of the order and shows nothing a walk from the start would not.
-- **The bound.** One call examines at most `queryExaminedLimit` records. Ascending path order streams and, past the
+- **The bound.** One call examines at most `queryExaminedLimit` records, ancestor reads included; a row whose reads
+  cross the bound is not returned. Ascending path order streams and, past the
   bound after at least one readable object, returns a short page with a cursor. Every other order reads the whole
   prefix and keeps the page's smallest rows, so it refuses when the prefix holds more than the bound; path order
   refuses when the bound is reached before any readable object. The refusal ends the invocation `501`

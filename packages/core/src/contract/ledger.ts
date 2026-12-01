@@ -629,5 +629,57 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
         assert.equal(await state(l, { holder: "b", now: N + 1000 }), "claimed");
       });
     });
+
+    // A window stays open while it is one of its owner's two newest, so an instance whose clock lags by under a window
+    // keeps charging the count the others see. Every answer is read through charge, since a ledger may prune lazily.
+    describe("charge windows", () => {
+      const sweepAll = async (l: RequestLedger) => {
+        await l.sweep?.(N, 1e6);
+      };
+
+      it("keeps the window one behind the newest, with its count, across a sweep", async () => {
+        const l = await make();
+        for (let i = 0; i < 3; i++) assert.equal(await l.charge("alice", 8, 3), true);
+        assert.equal(await l.charge("alice", 9, 3), true);
+        await sweepAll(l);
+        assert.equal(await l.charge("alice", 8, 3), false, "window 8 still holds its 3");
+      });
+
+      it("answers false and counts nothing for a window with two newer ones, before and after a sweep", async () => {
+        const l = await make();
+        for (const w of [7, 8, 9]) assert.equal(await l.charge("alice", w, 5), true);
+        assert.equal(await l.charge("alice", 7, 5), false, "two newer, before a sweep");
+        assert.equal(await l.charge("alice", 3, 5), false, "a much older window with no row");
+        await sweepAll(l);
+        assert.equal(await l.charge("alice", 7, 5), false, "two newer, after a sweep");
+        assert.equal(await l.charge("alice", 3, 5), false, "a much older window, after a sweep");
+        assert.equal(await l.charge("alice", 8, 5), true, "the window one behind stays open");
+      });
+
+      it("closes windows per owner", async () => {
+        const l = await make();
+        assert.equal(await l.charge("bob", 1, 2), true);
+        for (const w of [7, 8, 9]) assert.equal(await l.charge("alice", w, 2), true);
+        await sweepAll(l);
+        assert.equal(await l.charge("bob", 1, 2), true, "bob's window has no newer one");
+        assert.equal(await l.charge("bob", 1, 2), false);
+        assert.equal(await l.charge("alice", 8, 2), true, "alice's window one behind keeps its 1");
+        assert.equal(await l.charge("alice", 8, 2), false);
+      });
+
+      it("answers the same with a sweep after every call as with none, on a skewed sequence", async () => {
+        const plain = await make();
+        const swept = await make();
+        const seq = [8, 8, 9, 8, 10, 9, 8, 11, 9, 10, 12, 10, 11, 12, 12, 13, 11, 13, 13, 12];
+        const a: boolean[] = [];
+        const b: boolean[] = [];
+        for (const w of seq) {
+          a.push(await plain.charge("alice", w, 2));
+          b.push(await swept.charge("alice", w, 2));
+          await sweepAll(swept);
+        }
+        assert.deepEqual(b, a);
+      });
+    });
   });
 }

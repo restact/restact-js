@@ -1108,8 +1108,9 @@ export function sqlStore(
         () =>
           wrote(
             `INSERT INTO ${chg} (ns, owner, win, n) SELECT ?, ?, CAST(? AS BIGINT), 1 WHERE CAST(? AS BIGINT) > 0 ` +
+              `AND (SELECT COUNT(*) FROM ${chg} WHERE ns = ? AND owner = ? AND win > CAST(? AS BIGINT)) < 2 ` +
               `ON CONFLICT (ns, owner, win) DO UPDATE SET n = ${chg}.n + 1 WHERE ${chg}.n < CAST(? AS BIGINT)`,
-            [ns, owner, int(window, "window"), int(bound, "bound"), bound],
+            [ns, owner, int(window, "window"), int(bound, "bound"), ns, owner, window, bound],
           ),
         o?.signal,
       ),
@@ -1128,13 +1129,13 @@ export function sqlStore(
             const left = n - Number(gone);
             if (left <= 0) return Number(gone);
             stop(o?.signal);
-            // A window older than the owner's newest is never charged again.
+            // Three newer, one more than charge refuses: a Postgres charge can insert after a sweep (ADR 0029 section 7).
             return then(
               driver.run(
                 fix(
-                  `DELETE FROM ${chg} WHERE (ns, owner, win) IN (SELECT a.ns, a.owner, a.win FROM ${chg} a ` +
-                    "WHERE a.ns = ? AND EXISTS (SELECT 1 FROM " +
-                    `${chg} b WHERE b.ns = a.ns AND b.owner = a.owner AND b.win > a.win) LIMIT ?)`,
+                  `DELETE FROM ${chg} WHERE (ns, owner, win) IN (SELECT ns, owner, win FROM (SELECT ns, owner, win, ` +
+                    `LEAD(win, 3) OVER (PARTITION BY owner ORDER BY win) AS w3 FROM ${chg} WHERE ns = ?) s ` +
+                    "WHERE w3 IS NOT NULL LIMIT ?)",
                 ),
                 [ns, left],
               ),

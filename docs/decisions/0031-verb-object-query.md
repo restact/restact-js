@@ -3,6 +3,8 @@
 Status: Accepted by Nathan, 2026-11-29, for #132. It encodes Nathan's rulings of 2026-11-29 on #132: D5 (`getBytes` and
 `getBytesAt` return none, `object-binary` is not advertised) and D6 (`query` is ordered in the core over a scan,
 with a bound on the objects one call examines and a fixed refusal past it).
+Amended 2026-12-01, for #395: sections 2 and 6. A store may declare `scanDescending` and walk a scan downward, so a
+descending path order streams like an ascending one. Accepted, approved by Christopher Byrd, 2026-12-01.
 
 References: #132, #344 (binary-values, post-release), #345 (a store-side ordered query, post-release), #304 (a prefix
 index for the memory store), #162 (refusing U+0000 and ill-formed text), #15 (JSPI async imports in process),
@@ -96,8 +98,9 @@ scan?(
   prefix: string,          // key form: "/" for every object, else "/a/b/"; always ends in "/"
   after: string | undefined, // exclusive keyset start, a key; undefined starts at the prefix
   limit: number,           // at most this many items; the core passes 1 to 256
-  opts?: CallOpts,
+  opts?: CallOpts & { descending?: boolean }, // #395, below
 ): MaybePromise<{ items: { path: string; object: Stored }[]; more: boolean }>;
+readonly scanDescending?: true; // #395: the store honours opts.descending
 ```
 
 The contract the suite in `packages/core/src/contract/objectStore.ts` checks:
@@ -122,6 +125,17 @@ Implementations:
   byte order. Postgres needs `COLLATE "C"` on both the comparisons and the `ORDER BY`; where the `path` column is not
   already `"C"`, PR-7 adds an index on `(ns, path COLLATE "C")` under ADR 0016's schema rule, so the range uses an
   index and not a sort. The query reads the columns `getObject` reads, so a row needs no second read.
+
+Amended 2026-12-01, for #395. `ObjectStore` also has an optional `readonly scanDescending?: true`. A store that sets it
+honours `opts.descending: true`: the items are the keys under `prefix` that sort before `after` (exclusive from
+above; `undefined` starts at the top of the prefix), in descending code-point order, at most `limit` of them, with
+`more` true while lower keys may remain. Everything else in the list above holds with the direction reversed.
+`memoryStore` and store-sql set it. store-sql runs `... AND path < after ORDER BY path DESC LIMIT ?` over the same range
+(Postgres `"C"` collation and the primary key serve it in reverse). The core cannot reliably tell a store that ignores
+the option: a one-row ascending page looks like a valid descending one. So the store declares the capability, and the
+core never passes `descending` to a store without the flag. A store that sets the flag but answers ascending rows
+still fails through the core's page validation (the same `503` as any malformed page) whenever a page shows it, with
+two or more rows or a row not below the cursor.
 
 A host store without `scan` keeps working; it does not get `verb-object-query` (section 7).
 
@@ -189,7 +203,11 @@ store and records nothing. This waits on spec question SQ3; if SQ3 is ruled anot
 - Path order with no `order-by`: the call reads in key order from the cursor and stops at the effective limit, the
   byte budget or the end of the range. When the bound is reached after at least one candidate gave a row, the call
   returns a short page with a cursor at that candidate (O l.672-673). When the bound is reached and no candidate gave
-  a row, the call cannot advance without naming an object the caller may not see, so it refuses.
+  a row, the call cannot advance without naming an object the caller may not see, so it refuses. Amended 2026-12-01,
+  for #395: descending path order does the same when the store has `scanDescending`, reading downward through
+  `scan(..., { descending: true })`, with the frame's pending keys merged in descending order and the cursor's position
+  the start (rows strictly below it). A store without the flag answers a descending path order as property order is
+  answered, by bounded selection, and refuses past the bound.
 - Property order: the call streams every candidate under the prefix and keeps, in a bounded selection, the
   effective-limit smallest rows after the cursor, never a full sort. When the prefix holds more than the bound, the call
   refuses, whatever the cursor and the limit.

@@ -126,7 +126,7 @@ if (!URL) {
       { describe, it },
       `postgresStore on postgres.js, ${label}`,
       async () => (await make(opts)).objects,
-      { scan: true },
+      { scan: true, scanDescending: true },
     );
     verbStoreContract(
       { describe, it },

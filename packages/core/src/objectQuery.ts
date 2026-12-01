@@ -164,7 +164,14 @@ export type Env = {
   st: { n: number };
   limit: number;
   maxPathBytes: number;
-  scan(after: string | undefined, limit: number): MaybePromise<ScanPage | typeof FAIL>;
+  // The store's scan walks descending when asked (its `scanDescending` flag); without it a descending path order is
+  // answered by bounded selection, as every other order is.
+  scanDescending: boolean;
+  scan(
+    after: string | undefined,
+    limit: number,
+    descending: boolean,
+  ): MaybePromise<ScanPage | typeof FAIL>;
   // What the caller may read of the object at a key, by the gate get-at uses; none for no row.
   row(
     key: string,
@@ -181,6 +188,7 @@ function checked(
   want: number,
   prefix: string,
   prev: string | undefined,
+  down: boolean,
 ) {
   if (p === FAIL || typeof p !== "object" || p === null) return false;
   if (!Array.isArray(p.items) || typeof p.more !== "boolean") return false;
@@ -190,26 +198,31 @@ function checked(
     const m = (it as { object?: { members?: unknown } } | null)?.object?.members;
     if (typeof it?.path !== "string" || !it.path.startsWith(prefix)) return false;
     if (typeof m !== "object" || m === null) return false;
-    if (last !== undefined && byCodePoint(it.path, last) <= 0) return false;
+    // A store that ignores the direction answers ascending rows, which this refuses once a page shows two rows or one
+    // that is not below the cursor.
+    if (last !== undefined && (down ? -1 : 1) * byCodePoint(it.path, last) <= 0) return false;
     last = it.path;
   }
   return true;
 }
 
-// The scan's candidates in key order, merged with the frame's pending keys. A page holds at most 256 records, and
-// one past the bound is asked for alone, so the call never reads further than it must.
-function source(env: Env, prefix: string, start: string | undefined) {
+// The scan's candidates in key order (descending when `down`), merged with the frame's pending keys. A page holds at
+// most 256 records, and one past the bound is asked for alone, so the call never reads further than it must. `start`
+// is exclusive in either direction.
+function source(env: Env, prefix: string, start: string | undefined, down: boolean) {
   let items: ScanPage["items"] = [];
   let idx = 0;
   let more = true;
   let prev = start;
-  const pend = env.pending.filter((k) => start === undefined || byCodePoint(k, start) > 0);
+  const sign = down ? -1 : 1;
+  const pend = env.pending.filter((k) => start === undefined || sign * byCodePoint(k, start) > 0);
+  if (down) pend.reverse();
   let pi = 0;
   function* fill(): G<boolean> {
     const n = env.st.n;
     const want = n >= env.limit ? 1 : Math.min(SCAN_PAGE, env.limit - n);
-    const page = (yield env.scan(prev, want)) as ScanPage | typeof FAIL;
-    if (!checked(page, want, prefix, prev) || page === FAIL) return false;
+    const page = (yield env.scan(prev, want, down)) as ScanPage | typeof FAIL;
+    if (!checked(page, want, prefix, prev, down) || page === FAIL) return false;
     items = page.items;
     idx = 0;
     more = page.more;
@@ -223,7 +236,7 @@ function source(env: Env, prefix: string, start: string | undefined) {
       if (idx >= items.length && more && !(yield* fill())) return FAIL;
       const item = items[idx];
       const pk = pend[pi];
-      if (pk !== undefined && (item === undefined || byCodePoint(pk, item.path) <= 0)) {
+      if (pk !== undefined && (item === undefined || sign * byCodePoint(pk, item.path) <= 0)) {
         pi++;
         if (item !== undefined && pk === item.path) {
           idx++;
@@ -249,11 +262,13 @@ const sizeOf = (r: Row) =>
 type Entry = { key: Key; path: string; props: Map<string, Json> };
 const RESERVED = /\/@/;
 
-// One query call. Ascending path order streams and stops early; every other order keeps the effective limit's
-// smallest rows after the cursor, never a full sort, and refuses when the prefix holds more than the bound.
+// One query call. Path order streams and stops early, descending too when the store scans that way; every other order
+// keeps the effective limit's first rows after the cursor, never a full sort, and refuses when the prefix holds more
+// than the bound.
 export function* queryPage(env: Env, q: Q): G<Outcome> {
   const pathKeyed = q.orderBy === undefined;
-  const stream = pathKeyed && !q.descending;
+  const stream = pathKeyed && (!q.descending || env.scanDescending);
+  const down = stream && !!q.descending;
   const dir = q.descending ? -1 : 1;
   const afterCursor = (k: Key, path: string) =>
     !q.cursor || dir * (cmpKey(k, q.cursor.key) || byCodePoint(path, q.cursor.path)) > 0;
@@ -272,7 +287,7 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
   });
 
   let start: string | undefined;
-  if (stream && q.cursor) {
+  if (stream && !down && q.cursor) {
     // Every path row is a string key, so a cursor of another type is past them all.
     if (q.cursor.key.rank !== 0) return { kind: "page", page: { objects: [] } };
     const lo =
@@ -282,7 +297,18 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
       return { kind: "page", page: { objects: [] } };
     start = byCodePoint(k, q.prefix) > 0 ? k : undefined;
   }
-  const src = source(env, q.prefix, start);
+  if (down && q.cursor && q.cursor.key.rank === 0) {
+    // Rows strictly below the cursor; the larger of its two paths is a safe bound, afterCursor trims the rest.
+    const hi =
+      byCodePoint(q.cursor.key.v as string, q.cursor.path) > 0 ? q.cursor.key.v : q.cursor.path;
+    const k = `/${hi as string}`;
+    if (!storable(k) || overBytes(k, env.maxPathBytes + 1))
+      return { kind: "page", page: { objects: [] } };
+    // At or below the prefix's own key nothing under it sorts lower.
+    if (byCodePoint(k, q.prefix) <= 0) return { kind: "page", page: { objects: [] } };
+    start = k;
+  }
+  const src = source(env, q.prefix, start, down);
 
   if (stream) {
     const rows: Row[] = [];

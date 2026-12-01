@@ -10,6 +10,7 @@ import { syncVerbs } from "./candidates.helpers.ts";
 
 objectStoreContract({ describe, it }, "memoryStore().objects", () => memoryStore().objects, {
   scan: true,
+  scanDescending: true,
 });
 objectStoreContract({ describe, it }, "memoryStore().objects, guard", () => memoryStore().objects, {
   guard: true,

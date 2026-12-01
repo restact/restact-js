@@ -91,9 +91,10 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       const f = held.get(owner);
       return { objects: f?.n ?? 0, bytes: f?.bytes ?? 0 };
     },
+    scanDescending: true,
     // A pass over every key per call (#304 tracks a prefix index); fine for the in-memory store. Malformed input throws
     // as store-sql's scan does.
-    scan: (prefix, after, limit) => {
+    scan: (prefix, after, limit, o) => {
       for (const [v, what] of [
         [prefix, "scan prefix"],
         [after, "scan after"],
@@ -105,9 +106,14 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
         throw new TypeError('memoryStore: scan prefix must start and end with "/"');
       if (!Number.isSafeInteger(limit) || limit < 1)
         throw new TypeError("memoryStore: limit must be a positive safe integer");
+      const down = o?.descending === true;
       const keys = [...objs.keys()]
-        .filter((k) => k.startsWith(prefix) && (after === undefined || byCodePoint(k, after) > 0))
-        .sort(byCodePoint);
+        .filter(
+          (k) =>
+            k.startsWith(prefix) &&
+            (after === undefined || (down ? byCodePoint(k, after) < 0 : byCodePoint(k, after) > 0)),
+        )
+        .sort(down ? (a, b) => byCodePoint(b, a) : byCodePoint);
       return {
         items: keys
           .slice(0, limit)

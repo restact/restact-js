@@ -724,6 +724,43 @@ describe("ownerQuota: the verb tier's object writes (ruling 7)", () => {
     );
   }
 
+  // A composed child's refusal that its parent lets out reaches the caller as the same body a direct frame gives.
+  const composed = [
+    ["one dimension", { objects: 50, objectBytes: 10 }, ["objectBytes"]],
+    ["two dimensions", { objects: 1, objectBytes: 10 }, ["objects", "objectBytes"]],
+  ] as const;
+  for (const [label, caps, dims] of composed) {
+    it(`a child's quota refusal crossing ${label} that the parent lets out is the caller's 429 quota`, async () => {
+      const r = verbRig(caps);
+      await r.plant("/a/1", "alice", { n: 1 });
+      await put(r, "a/1:parent", { query: "calls=a%2F1%3Achild" });
+      await put(r, "a/1:child");
+      let child = 0;
+      r.use(async (o, c) => {
+        if (new TextDecoder().decode(c.input) === "x") {
+          const imports = c.opts.imports as {
+            compose: { invoke: (route: string, input: Uint8Array, call: object) => unknown };
+          };
+          return imports.compose.invoke("a/1:child", enc("child"), {
+            remainingMs: c.opts.deadlineMs,
+          });
+        }
+        child++;
+        return o.setAt?.("pets/b", "k", text("x"));
+      });
+      const res = await run(r, "a/1:parent");
+      assert.equal(child, 1, "the child ran and wrote (the intercept fired)");
+      if (dims.length === 1) {
+        // The control: the answer is the quota refusal naming the dimension, whatever the errors member carries.
+        const b = await assertProblem(res.res, 429, "quota");
+        assert.match(String(b.detail), WORDS.objectBytes);
+      } else {
+        await refusedQuota(res.res, [...dims]);
+      }
+      assert.equal(await r.inner.getObject("/pets/b"), undefined, "nothing was stored");
+    });
+  }
+
   it("a held set that grows the bound object past the byte cap is 429 at the commit; earlier paths of the commit stay", async () => {
     const r = verbRig({ objectBytes: 30 }, { http: true });
     await r.plant("/a/1", "alice", { n: 1 });

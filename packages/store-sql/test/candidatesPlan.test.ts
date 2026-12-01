@@ -114,13 +114,14 @@ describe("the plan check itself", () => {
 });
 
 // The statement's work must not grow with rows no path asks for. node:sqlite reports no page counts, so the work
-// proxy is the time of a batch of lookups, as a median of several batches, at 100,000 rows against 1,000 rows.
-// A scan of the crowd costs far more than the generous factor and constant allow.
+// proxy is the time of a batch of lookups at 100,000 rows against 1,000 rows. The two sizes run interleaved and each
+// is judged by its fastest batch: load slows both alike and only adds to a batch, so the minimum is the least noisy
+// reading. A scan of the crowd costs far more than the generous factor and constant allow.
 describe("the lookup's time does not grow with unrelated rows", () => {
   const SMALL = 1_000;
   const LARGE = 100_000;
   const BATCH = 20;
-  const RUNS = 7;
+  const RUNS = 9;
   const BASE: Catalog = [
     ["", "pick"],
     ["a", "pick"],
@@ -143,10 +144,7 @@ describe("the lookup's time does not grow with unrelated rows", () => {
     );
   }
 
-  const median = (xs: number[]) =>
-    [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] as number;
-
-  function timed(crowd: string, rows: number, analyze: boolean, path: string, name?: string) {
+  function setup(crowd: string, rows: number, analyze: boolean, path: string, name?: string) {
     const db = freshDb();
     bulk(db, BASE);
     fill(db, crowd, rows);
@@ -161,16 +159,17 @@ describe("the lookup's time does not grow with unrelated rows", () => {
       "the answer is exact",
     );
     rec.reads.length = 0;
-    const samples: number[] = [];
-    for (let r = 0; r < RUNS; r++) {
+    const batch = () => {
       const t0 = performance.now();
       for (let i = 0; i < BATCH; i++) cand(path, name);
-      samples.push(performance.now() - t0);
-    }
-    assert.equal(rec.reads.length, RUNS * BATCH, "every lookup sent one statement");
-    const [{ sql, params }] = rec.reads as [{ sql: string; params: readonly unknown[] }];
-    assertIndexed(sql, plan(db, sql, params));
-    return median(samples);
+      return performance.now() - t0;
+    };
+    const check = () => {
+      assert.equal(rec.reads.length, RUNS * BATCH, "every lookup sent one statement");
+      const [{ sql, params }] = rec.reads as [{ sql: string; params: readonly unknown[] }];
+      assertIndexed(sql, plan(db, sql, params));
+    };
+    return { batch, check };
   }
 
   for (const crowd of CROWDS) {
@@ -178,8 +177,16 @@ describe("the lookup's time does not grow with unrelated rows", () => {
       for (const name of ["pick", undefined]) {
         for (const path of ["a/b/c", "other/x5/leaf", "zzz/b/c"]) {
           it(`${crowd}, ${analyze ? "after" : "without"} ANALYZE, ${name === undefined ? "unnamed" : "named"}, path ${JSON.stringify(path)}`, () => {
-            const small = timed(crowd, SMALL, analyze, path, name);
-            const large = timed(crowd, LARGE, analyze, path, name);
+            const s = setup(crowd, SMALL, analyze, path, name);
+            const l = setup(crowd, LARGE, analyze, path, name);
+            let small = Infinity;
+            let large = Infinity;
+            for (let r = 0; r < RUNS; r++) {
+              small = Math.min(small, s.batch());
+              large = Math.min(large, l.batch());
+            }
+            s.check();
+            l.check();
             assert.ok(
               large <= 10 * small + 5,
               `${large.toFixed(1)} ms for ${BATCH} lookups at ${LARGE} rows, ${small.toFixed(1)} ms at ${SMALL}`,

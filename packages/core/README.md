@@ -488,7 +488,7 @@ What is counted:
   verb holds until it returns are checked at the commit, one at a time, so a refusal stops the commit as any other does.
 - A deploy that creates a verb adds one verb and the length of its code, and a redeploy adds the difference. The built
   artifact is not counted: its size follows the component's.
-- The core's own `/@shared` records are not counted, nor is a value kept in the secrets backend.
+- The core's own `/@shared` records are not counted.
 
 The caps are soft. The core reads the owner's usage before a write that grows it and writes after, so concurrent writes
 for one owner can each pass the check and the owner can end over a cap by up to the number of those writes in flight.

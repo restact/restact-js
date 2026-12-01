@@ -266,7 +266,8 @@ installed. Two errors tell an operator what to do:
 - `@restact/store-sql: schema 3 is not installed under prefix <prefix>; run the exported schema`: the tables are
   missing, `meta` cannot be read, one of its two rows is missing or not a whole number, or the tables are older than
   schema 3 and lack the owner indexes. Run the exported schema. The object and verb stores need schema 3; the artifact
-  store needs 1 and the ledger 2 (their errors name those numbers).
+  store needs 1 and the ledger 2 (their errors name those numbers). A synchronous driver checks schema 3 when the store
+  is constructed, for every store, so one over schema 2 tables throws there.
 - `@restact/store-sql: the tables under prefix <prefix> need schema <n> or newer and this build is schema 3; upgrade
   @restact/store-sql`: a newer build installed the tables. Upgrade the package.
 
@@ -342,7 +343,8 @@ Limits. The figures are review measurements on this machine; see [ADR 0021](../.
 
 The index is part of `schema()`. A host that ran the schema before it existed, on Postgres or D1, runs the exported
 schema again (the statements are safe to repeat) to create it, and it must: without the index a host can see `shape`
-cost many times the full read of a hostile catalog (171 ms against 5 ms at 1,256 rows on SQLite). The index adds one entry to every verb write. See [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
+cost many times the full read of a hostile catalog (171 ms against 5 ms at 1,256 rows on SQLite). The index adds one
+entry to every verb write. See [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
 
 ## Per-owner usage
 

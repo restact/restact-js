@@ -1,7 +1,7 @@
 # 0033. Owner quota
 
-Status: Accepted, 2026-11-28, for #166. Rulings under "Rulings" (Nathan, 2026-11-24 and 2026-11-28; Christopher Byrd,
-2026-11-30, on the two choices they left open). It amends ADRs 0005, 0011, 0013, 0016, 0018, 0027 and 0032.
+Status: Accepted, 2026-11-28, for #166. Rulings under "Rulings" (Nathan, 2026-11-24 and 2026-11-28; one choice they left
+open awaits his ruling). It amends ADRs 0005, 0011, 0013, 0016, 0018, 0027 and 0032.
 
 Code references are to main at a504c99.
 
@@ -592,10 +592,12 @@ Nathan, 2026-11-28, on #166. #287 is merged, so the code starts on main. On the 
 11. (a): the UTF-8 bytes of `JSON.stringify(members)`. Policies are not counted.
 12. (a): `null` is one shared owner, and the README says per-caller caps need authentication.
 
-Christopher Byrd, 2026-11-30, on #166 (issuecomment-7297453368), on two choices the ruling of 2026-11-28 left open,
-going ahead unless Nathan picks otherwise:
+Two choices the ruling of 2026-11-28 left open:
 
-- #374 landed first and took store-sql schema 2, so the owner indexes take schema 3 (ADR 0016 section 5), and their
-  errors, README and this record name 3. Where rulings 1, 9 and 10 say schema 2, and ruling 10 a schema 1 writer,
-  read schema 3 and a schema 2 writer.
-- A value held in the secrets backend (ADR 0030) is not counted, as ruling 11 does for policies.
+- Schema number: #374 landed first and took store-sql schema 2, so by ADR 0016 section 5's landing-order rule (the
+  change that lands second takes the next number) the owner indexes take schema 3, and their errors, README and this
+  record name 3. Where rulings 1, 9 and 10 say schema 2, and ruling 10 a schema 1 writer, read schema 3 and a schema 2
+  writer.
+- Secrets-mount values (ADR 0030): not counted, as ruling 11 does for policies. This is the default the change is built
+  on, pending Nathan's ruling on #166
+  ([comment](https://github.com/stackumi/restact-js/issues/166#issuecomment-7297453368)).

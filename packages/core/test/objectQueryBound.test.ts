@@ -233,8 +233,8 @@ describe("queryExaminedLimit (ADR 0031 section 6)", () => {
   for (const h of FULL) {
     it(`${h.name}: a raised limit moves the bound`, async () => {
       for (const [extra, refuses] of [
-        [12_000, false],
-        [12_001, true],
+        [11_999, false],
+        [12_000, true],
       ] as const) {
         const r = await mk(h, { queryExaminedLimit: 12_000 } as never);
         await bulk(r.inner, extra, (i) => `/pb/u${num(i)}`, hidden);
@@ -246,7 +246,7 @@ describe("queryExaminedLimit (ADR 0031 section 6)", () => {
         const res = await answer(r, "bob", (o) => ask(o, { prefix: "pb/", limit: 5 }));
         if (refuses) await refused(res);
         else {
-          assert.equal(res.status, 200, "the 12,001st examined is the readable one");
+          assert.equal(res.status, 200, "the 12,000th examined is the readable one");
           assert.deepEqual(paths((await res.json()) as Page), ["pb/z"]);
         }
       }

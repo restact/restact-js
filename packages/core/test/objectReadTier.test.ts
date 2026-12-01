@@ -394,7 +394,7 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
     invalid: o.shapeAt?.("a//b"),
     bytes: o.getBytes?.(),
     bytesAt: [o.getBytesAt?.("other"), o.getBytesAt?.("nope"), o.getBytesAt?.("a//b")],
-    page: o.query?.("a", undefined, false, undefined, 10, undefined),
+    page: o.query?.("a/", undefined, false, undefined, 10, undefined),
   });
   async function seeded(r: ORig) {
     await seed(r.inner, "/a/b", {

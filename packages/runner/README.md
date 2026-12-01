@@ -256,8 +256,9 @@ pool never counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777
 counts the bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
 length. The bytes are reserved before the pool copies anything. The queue is checked once more when the
 call is submitted, so a call whose executor was taken between its reservation and its submit (a blocked parent's
-import returned, a worker was killed, a backoff began) is refused after its copy, within `maxQueuedBytes`, and never
-starts. The bytes are released when the call is handed to a worker or ends
+import returned, or a call that waited on a cold load submitted first) waits in the queue, or, when the queue is full,
+is refused "the pool is at capacity" after its copy, within `maxQueuedBytes`; one that meets a backoff begun in
+between is refused for the backoff. The bytes are released when the call is handed to a worker or ends
 first, so at the default the queue and the cold load together hold at most 256 MiB of caller data. No call carries both
 an input and a component: an `invoke` is at most 12 MiB of input plus twice its source length (at most 2 × 262,144
 bytes), and a wasm verb call is its input plus its artifact. The pool does not cap an artifact before it reserves

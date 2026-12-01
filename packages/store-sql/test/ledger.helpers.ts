@@ -124,6 +124,27 @@ export function sqlLedgerSuite(env: Env): void {
       assert.equal(await l.charge("alice", 6, 5), true);
     });
 
+    it("sweeps one owner's windows without closing another owner's", async () => {
+      const l = ledgerOf(await env.open(env.fresh()));
+      assert.ok(l.sweep, "the store has a sweep");
+      for (const w of [1, 2]) assert.equal(await l.charge("alice", w, 1), true);
+      for (const w of [3, 4, 5]) assert.equal(await l.charge("bob", w, 1), true);
+      await l.sweep(1_000_000, 100);
+      assert.equal(await l.charge("alice", 1, 1), false, "alice's window 1 still holds its 1");
+      assert.equal(await l.charge("alice", 2, 1), false, "alice's window 2 still holds its 1");
+    });
+
+    it("sweeps one namespace's windows without closing another's", async () => {
+      const prefix = env.fresh();
+      const a = ledgerOf(await env.open(prefix, { namespace: "tenant-a" }));
+      const b = ledgerOf(await env.open(prefix, { namespace: "tenant-b" }));
+      assert.ok(b.sweep, "the store has a sweep");
+      for (const w of [1, 2]) assert.equal(await a.charge("alice", w, 1), true);
+      for (const w of [3, 4, 5]) assert.equal(await b.charge("alice", w, 1), true);
+      await b.sweep(1_000_000, 100);
+      assert.equal(await a.charge("alice", 1, 1), false, "tenant-a's window 1 still holds its 1");
+    });
+
     it("keeps the owner out of the entry key: a scope under another owner is the same entry", async () => {
       const l = await make();
       assert.equal((await l.claim({ ...C, owner: "alice", holder: "h1" })).state, "claimed");

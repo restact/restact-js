@@ -631,7 +631,8 @@ export function requestLedgerContract(api: TestApi, name: string, make: Factory)
     });
 
     // A window stays open while fewer than two of its owner's windows are newer, so an instance whose clock lags by
-    // under a window keeps charging the count the others see. Every answer is read through charge, since a ledger may prune lazily.
+    // under a window keeps charging the count the others see. Every answer is read through charge, since a ledger may
+    // prune lazily.
     describe("charge windows", () => {
       const sweepAll = async (l: RequestLedger) => {
         await l.sweep?.(N, 1e6);

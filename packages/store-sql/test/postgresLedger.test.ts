@@ -92,8 +92,8 @@ if (!URL) {
     });
   });
 
-  // A charge whose count was read before a newer window committed can still insert once a sweep removes its row, so the
-  // sweep keeps windows that charge refuses only on a count a concurrent commit could have changed.
+  // A charge that counted its newer windows before one more committed can still insert after a sweep deletes its row, so
+  // the sweep keeps one window more than `charge` refuses (ADR 0029 section 7).
   describe("postgresStore ledger, a sweep racing a charge", () => {
     it("does not reopen a window whose charge read its count before a newer window committed", async () => {
       const p = `pgs_${process.pid.toString(36)}_${randomBytes(3).toString("hex")}_`;
@@ -103,6 +103,7 @@ if (!URL) {
       const on = (q: (sql: string, params?: unknown[]) => Promise<unknown>) =>
         ledgerOf(pgm.postgresStore((sql, params) => q(sql, params) as never, { prefix: p }));
       const [holder, charger] = [await pool.connect(), await pool.connect()];
+      let charge: Promise<boolean> | undefined;
       try {
         const main = on((sql, params) => pool.query(sql, params));
         assert.equal(await main.charge("alice", 8, 2), true);
@@ -113,9 +114,10 @@ if (!URL) {
         await holder.query(
           `SELECT n FROM ${p}ledger_charge WHERE owner = 'alice' AND win = 8 FOR UPDATE`,
         );
-        const charge = Promise.resolve(
+        charge = Promise.resolve(
           on((sql, params) => charger.query(sql, params)).charge("alice", 8, 2),
         );
+        charge.catch(() => {});
         let blocked = false;
         for (let i = 0; i < 200 && !blocked; i++) {
           const r = await pool.query(
@@ -141,6 +143,7 @@ if (!URL) {
         );
       } finally {
         await holder.query("ROLLBACK").catch(() => {});
+        await charge?.catch(() => {});
         holder.release();
         charger.release();
       }

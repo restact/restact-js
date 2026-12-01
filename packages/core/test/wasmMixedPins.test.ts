@@ -447,7 +447,8 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     try {
       const first = rootCall(r, "c:v");
-      // Real time, not a count of turns: the build starts behind crypto.subtle work on libuv's thread pool.
+      // Real time, not a count of turns: the build starts behind crypto.subtle work on libuv's thread pool. This
+      // until polls on setImmediate, so the mocked setTimeout cannot stall it as it would wasm.helpers' until.
       await reaches(() => w.compiles.length >= 1, "the build to start");
       assert.equal(w.compiles.length, 1, "the build started");
       for (let i = 0; i < 20; i++) await new Promise((f) => setImmediate(f)); // the wait timer is set

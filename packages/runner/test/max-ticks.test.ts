@@ -18,9 +18,8 @@ const source = () => {
   const gen = ensureGen();
   return { bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))) };
 };
-// About 30 us per tick on the reference box, so 20,000 ticks is well under a second and the default
-// 4,000,000 is minutes. Wall time follows the CPU share, so a capped call is bounded by its CPU time: about 1.2 s for
-// LOW against about 121 s for the default, whatever the load.
+// Wall time follows the CPU share, so a capped call is bounded by CPU time: about 1.2 s for LOW against about 121 s
+// for the default cap, whatever the load.
 const LOW = 20_000;
 const CPU_BOUND_MS = 20_000;
 

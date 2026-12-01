@@ -57,9 +57,8 @@ export function iface(stubs: Record<string, unknown>, name: string): Wasi {
 
 export const enc = (s: string) => new TextEncoder().encode(s);
 
-// A deadline for a call that only a CPU-bound cap may end: cpuMs of CPU at this process's present share, capped at 10
-// minutes. An in-process call blocks the event loop, so no test timeout can end a cap that never fires; this deadline
-// does, within cpuMs when the machine is idle and still past the cap when it is loaded.
+// cpuMs of CPU at this process's present share, capped at 10 minutes: an in-process call blocks the event loop, so
+// only this deadline can end a cap that never fires.
 export function deadlineFor(cpuMs: number): number {
   const c0 = process.cpuUsage();
   const t0 = performance.now();

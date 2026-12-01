@@ -39,6 +39,10 @@ export interface ObjectStore {
     limit: number,
     opts?: CallOpts,
   ): MaybePromise<"none" | "found" | "bound">;
+  // What `owner` holds: its objects, and the UTF-8 bytes of their data as `JSON.stringify(members)`. `null` is the
+  // anonymous owner, and the core's `/@shared` records are not counted. Optional: without it `ownerQuota` cannot cap
+  // objects (ADR 0033).
+  usage?(owner: string | null, opts?: CallOpts): MaybePromise<{ objects: number; bytes: number }>;
 }
 
 export type VerbHeader = {
@@ -97,6 +101,9 @@ export interface VerbStore {
   // `path` and `path/{id}...`. Paged and headers-only like `list`. Required for a writable ObjectStore under strict
   // object binding (the cascading delete, ADR 0027 section 7).
   anchored?(path: string, cursor?: string, opts?: CallOpts): MaybePromise<Page<VerbHeader>>;
+  // What `owner` holds: its verb records, and the bytes of their stored `code`. `null` is the anonymous owner.
+  // Optional: without it `ownerQuota` cannot cap verbs (ADR 0033).
+  usage?(owner: string | null, opts?: CallOpts): MaybePromise<{ verbs: number; bytes: number }>;
 }
 export interface ArtifactStore {
   readonly sync?: true;
@@ -331,6 +338,11 @@ export type CoreOptions<H = unknown> = {
   // ADR 0027 section 2: who may define or replace a verb at root scope under authentication. It receives a copy of the
   // principal with its subject alone, and only `true` counts. Absent: nobody may.
   operator?: (principal: Principal) => boolean;
+  // ADR 0033: a soft cap on what one owner holds, the owner being the one recorded when the object or verb was
+  // created. Each member is a whole number from 0 (a cap of zero); an absent member is no cap. A write that would
+  // grow a capped dimension past its cap is 429 `quota`. `objects` and `objectBytes` need `ObjectStore.usage`,
+  // `verbs` and `verbBytes` need `VerbStore.usage`.
+  ownerQuota?: { objects?: number; objectBytes?: number; verbs?: number; verbBytes?: number };
 };
 export interface Core<H = unknown> {
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a

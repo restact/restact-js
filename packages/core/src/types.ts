@@ -295,8 +295,9 @@ export type CoreOptions<H = unknown> = {
   // Same grammar as basePath; defaults to basePath. Set it when a proxy strips the prefix before the request arrives.
   // Configuration only, never read from a request header field.
   publicBasePath?: string;
-  // The scheme and authority clients use, written before publicBasePath in each absolute URI the core emits. Set it when a proxy rewrites Host or ends TLS.
-  // An http or https origin with no path; configuration only, never read from a request header field, and not counted as same-origin by the cross-site check.
+  // The scheme and authority clients use, written before publicBasePath in each absolute URI the core emits.
+  // Defaults to the request URL's origin. Set it when a proxy rewrites Host or ends TLS. An http or https origin;
+  // configuration only, never read from a request header field, and not counted as same-origin by the cross-site check.
   publicOrigin?: string;
   runner: VerbRunner;
   objects: ObjectStore;

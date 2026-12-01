@@ -69,7 +69,6 @@ function checkHosts(hosts: readonly string[]): ReadonlySet<string> | null {
   return out;
 }
 
-// An entry must be exactly what a browser sends in Origin, so matching is a plain string comparison.
 function isCanonicalOrigin(o: unknown): o is string {
   if (typeof o !== "string" || o === "null") return false;
   let canon: string | undefined;
@@ -79,6 +78,7 @@ function isCanonicalOrigin(o: unknown): o is string {
   return canon === o;
 }
 
+// An entry must be exactly what a browser sends in Origin, so matching is a plain string comparison.
 function checkOrigins(origins: readonly string[]): readonly string[] {
   for (const o of origins) {
     if (!isCanonicalOrigin(o)) {
@@ -88,14 +88,18 @@ function checkOrigins(origins: readonly string[]): readonly string[] {
   return origins;
 }
 
+// http(s) only because it is written into URIs a client follows; never checked against hosts, which names the
+// upstream, not the proxy (ADR 0004). A wildcard, an empty label or port 0 names no host a client can reach.
 function checkPublicOrigin(v: unknown): string | undefined {
   if (v === undefined) return undefined;
-  if (!isCanonicalOrigin(v) || !/^https?:/.test(v)) {
-    throw new TypeError(
-      `createCore: publicOrigin must be an http or https origin with no path, got ${JSON.stringify(v)}`,
-    );
+  if (isCanonicalOrigin(v) && /^https?:/.test(v)) {
+    const u = new URL(v);
+    const host = u.hostname.replace(/\.$/, "");
+    if (!host.includes("*") && !host.split(".").includes("") && u.port !== "0") return v;
   }
-  return v;
+  throw new TypeError(
+    `createCore: publicOrigin must equal new URL(value).origin with an http or https scheme, got ${JSON.stringify(v)}`,
+  );
 }
 
 const SAFE = new Set(["GET", "HEAD", "OPTIONS", "TRACE"]);

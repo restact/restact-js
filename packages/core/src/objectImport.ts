@@ -694,6 +694,8 @@ export function objectImport(
   };
   const noShape = () => ({ properties: [], children: [], verbs: [] });
   const noBytes = () => undefined;
+  // Slice 4 replaces this stub with the real query (ADR 0031 sections 3-6).
+  const queryStub = () => ({ objects: [] });
   const imports =
     eff.object === "full"
       ? {
@@ -710,6 +712,7 @@ export function objectImport(
           // Binary values are not served (ADR 0031 section 1), so the answer is none whatever the call or grant.
           getBytes: noBytes,
           getBytesAt: noBytes,
+          ...(ctx.grants.query ? { query: queryStub } : {}),
         }
       : eff.object === "read"
         ? {
@@ -727,7 +730,7 @@ export function objectImport(
             shapeAt: noShape,
             getBytes: noBytes,
             getBytesAt: noBytes,
-            query: () => ({ objects: [] }),
+            query: queryStub,
           }
         : {};
   // The frame's answer once a read failed or a refusal ended the frame, whatever the verb did after (checked before

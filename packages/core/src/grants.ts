@@ -10,6 +10,8 @@ export type HostGrants = Readonly<{
   compose: "full" | "unadvertised" | "denied";
   object: "full" | "read" | "none";
   http: boolean;
+  // ADR 0031 section 7: the verb tier's `query`, where object is full or read and the store can scan.
+  query: boolean;
 }>;
 
 type Tri = "full" | "trap" | "none";
@@ -63,7 +65,7 @@ export function checkGrants(raw: unknown): Ceiling {
 export function hostGrants(o: {
   ceiling: Ceiling;
   runner: Pick<VerbRunner, "asyncImports" | "preempts">;
-  objects: { writable: boolean; children: boolean; sync: boolean };
+  objects: { writable: boolean; children: boolean; sync: boolean; scan: boolean };
   verbs: { sync: boolean };
   http: boolean;
 }): HostGrants {
@@ -82,6 +84,7 @@ export function hostGrants(o: {
     compose,
     object: reads ? (full ? "full" : "read") : "none",
     http: o.http,
+    query: reads && o.objects.scan,
   });
 }
 

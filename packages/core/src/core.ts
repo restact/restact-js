@@ -349,6 +349,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       writable: objectsCtx.writable,
       children: hasWrites(opts.objects, "children"),
       sync: opts.objects.sync === true,
+      // A `scan` that is not a function is absent, as for the store's other optional members.
+      scan: hasWrites(opts.objects, "scan"),
     },
     verbs: { sync: opts.verbs.sync === true },
     http: http !== undefined,
@@ -371,6 +373,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         ]
       : []),
     ...(grants.object === "none" ? [] : ["object-data-read", "object-self-path"]),
+    ...(grants.query ? ["verb-object-query"] : []),
     ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
     ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
     ...(grants.compose === "full" ? ["composition"] : []),

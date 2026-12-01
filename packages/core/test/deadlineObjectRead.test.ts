@@ -7,12 +7,7 @@ import type { ObjectStore } from "../src/index.ts";
 import { answeredAfter, clock, DETAIL, MS, slowStore } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { type Obj, objectRig, refusal, seed } from "./object.helpers.ts";
-
-const readOnly = (i: ObjectStore): ObjectStore => {
-  const { putObject: _p, deleteObject: _d, ...rest } = i;
-  return rest;
-};
+import { type Obj, objectRig, readOnly, refusal, seed } from "./object.helpers.ts";
 
 const TIERS = [
   { name: "the full interface", wrap: (i: ObjectStore) => i },

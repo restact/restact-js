@@ -146,8 +146,9 @@ describe("memory (l.1158, N1)", () => {
     assert.equal(r.stub.calls.length, 0);
   });
 
-  // The memory refusal is the last of the holds: a record that is also held for its HTTP token, its webhook verification
-  // or an unadvertised feature answers for that, naming it, and never for the memory limit.
+  // The memory refusal comes after the other holds: a record that is also held for its HTTP token, its webhook
+  // verification or an unadvertised feature answers that hold's 501 (the two token holds name their token), never the
+  // memory limit's.
   const held: [string, Record<string, unknown>, RegExp, boolean][] = [
     [
       "an HTTP verb on a host without httpVerbs",

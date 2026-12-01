@@ -270,13 +270,14 @@ the verb's and does not change.
 
 `publicOrigin` is the scheme and authority written into every absolute URI the core emits, ahead of
 `publicBasePath`; today that is the `uri` of an MCP binary resource. It is the origin alone: `http` or `https`, and
-equal to `new URL(value).origin`, so no path, query, fragment, trailing `/`, userinfo, upper case or default port;
-`createCore` throws a `TypeError` naming it otherwise. It is not checked against `hosts` and defaults to the request
-URL's origin. Set it when a proxy rewrites `Host` or ends TLS, and behind a proxy set both: with
+equal to `new URL(value).origin`, so no path, query, fragment, trailing `/`, userinfo, upper case or default port. It
+also refuses `*` in the host, an empty label and port 0, and accepts a single trailing dot. `createCore` throws a
+`TypeError` naming it otherwise. It is not checked against `hosts` and defaults to the request URL's origin. Set it
+when a proxy rewrites `Host` or ends TLS. Behind a proxy that also strips the prefix, set both: with
 `publicOrigin: "https://api.example.com"` and `publicBasePath: "/restact"`, the `uri` starts
-`https://api.example.com/restact/`. Routing, the `hosts` check, the cross-site check and the requests the MCP facet
-builds for itself keep the request URL. It is configuration only; `Forwarded`, `X-Forwarded-Host` and
-`X-Forwarded-Proto` are never read.
+`https://api.example.com/restact/`. When the path is unchanged, `publicOrigin` alone suffices. Routing, the `hosts`
+check, the cross-site check and the requests the MCP facet builds for itself keep the request URL. It is configuration
+only; `Forwarded`, `X-Forwarded-Host` and `X-Forwarded-Proto` are never read.
 
 ## Dot segments
 

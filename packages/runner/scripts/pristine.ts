@@ -1,12 +1,29 @@
 // A temp copy of the package with one transpile of the unchanged vendor/, for the tests that need a pristine gen/.
 // scripts/run-tests.ts builds it once per test run; a test file run alone builds its own (test/helpers.ts).
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+// A hash of every file under dir, to show a shared tree was only read.
+export function digestTree(dir: string): string {
+  const h = createHash("sha256");
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : 1,
+    )) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else h.update(p).update(readFileSync(p));
+    }
+  };
+  walk(dir);
+  return h.digest("hex");
+}
 
 export function buildPristine(): string {
   const root = mkdtempSync(join(tmpdir(), "pristine-"));

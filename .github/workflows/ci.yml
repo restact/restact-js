@@ -32,12 +32,8 @@ jobs:
   ci:
     # Moving to arc-light: see docs/decisions/0001-toolchain.md (CI runners).
     runs-on: ubuntu-latest
-    # Stops a hang once the job runs; a queued job is not covered. The job runs the suite twice (coverage on Node 22,
-    # plain on Node 24). Before scripts/test-all.mts, the 5 runs on main from 2026-12-01 took 24.0 to 30.7 minutes
-    # (coverage step 12.0 to 15.5, plain step 10.6 to 13.5), and the same commit varies by about 8 minutes with the
-    # runner it lands on (#367). The runner and store-sql suites now run side by side (scripts/test-all.mts), which cut
-    # each step by 29 to 32% on 4 pinned cores locally (coverage 264 s to 188 s, plain 255 s to 174 s); this comment's
-    # numbers are to be replaced with the first runs on main. The limit leaves margin for a slow runner.
+    # Stops a hang once the job runs; a queued job is not covered. The suite runs twice (coverage on Node 22, plain on
+    # Node 24); a pass takes about 3 minutes on 4 local cores and 2.5 to 3.5 times that on a hosted runner (#367).
     timeout-minutes: 40
     # The Postgres tests of @restact/store-sql run against this server (ADR 0016). The password is a throwaway for this
     # service, which only this job's steps can reach.

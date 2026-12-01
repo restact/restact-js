@@ -21,9 +21,9 @@ export function ensureGen(): string {
   return GEN;
 }
 
-// One transpile of the unchanged vendor/, which every build test starts from a copy of. scripts/run-tests.ts builds it once
-// for the run and passes its root in RESTACT_PRISTINE_ROOT; a file run alone builds its own and removes it at its end.
-// The rebuilds the tests provoke still run the real ensure-gen.ts and transpile.ts.
+// One transpile of the unchanged vendor/. The ensure-gen tests start each fixture from a copy of its gen/ and the jspi-build
+// tests read it in place, so no test may write to it (scripts/run-tests.ts checks that after the run). run-tests.ts builds
+// it once and passes its root in RESTACT_PRISTINE_ROOT; a file run alone builds its own and removes it at its end.
 let pristine: { gen: string } | { error: unknown } | undefined;
 let ownRoot: string | undefined;
 export function pristineGen(): { gen: string } {

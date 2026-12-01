@@ -209,7 +209,10 @@ on stored objects and verbs (ADR 0033), and the only compute account, drawing on
 is also bounded by its wall limit and heap, and its call tree by ADR 0010's bounds (H l.1069-1079). A charge is never
 refunded: a released delivery that is sent again is charged again, which the account bounds (H l.1166-1173). The
 ledger keeps an owner's newest two windows open (ADR 0029 section 1), so an instance whose clock is a day or more
-behind the others is refused `429` `quota` for its closed window.
+behind the others can find its window closed and is then refused `429` `quota`. A clock two or more days ahead that
+charges an owner in two later windows closes that owner's window on every instance. It stays closed until the clock
+is fixed and real time catches up, or the later rows are deleted (`DELETE FROM <prefix>ledger_charge WHERE win >
+<today>`). Only `github` deliveries, which carry no timestamp to check, can reach it.
 
 ### 8. The entry gate
 

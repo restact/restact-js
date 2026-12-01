@@ -4,7 +4,7 @@ Status: Accepted by Nathan, 2026-11-29, for #265. It encodes Nathan's rulings D7
 builds on the ruling of 2026-11-24 on #243 (explicit idempotency in the verb is the release contract). ADR 0032 builds
 the webhook replay guard of #76 on the seam this record defines.
 
-Amended 2026-11-30, for #372: section 1's `charge` and `sweep` rules on windows.
+Amended 2026-11-30, for #372: sections 1 and 7, the `charge` and `sweep` rules on windows.
 
 References: #243, #265, #76, ADR 0005 (stores), ADR 0008 (conformance), ADR 0011 section 8 (the commit predicate),
 ADR 0016 (the SQL store), ADR 0022 (the request deadline), ADR 0023 section 5 ("nothing ran" and "may have written").
@@ -141,8 +141,9 @@ The contract, which a suite in `packages/core/src/contract/ledger.ts` states for
   advances. The ledger compares windows and reads no clock. An owner's newest two windows stay open, so an instance
   whose clock lags by less than one window still charges the window the others count. ADR 0032 uses it for the
   webhook account; Idempotency-Key does not.
-- `sweep`, when present, deletes at most `limit` expired entries and windows that have two newer windows of the
-  same owner. It never changes what `claim` or `charge` answers, so correctness never depends on it.
+- `sweep`, when present, deletes at most `limit` expired entries and windows that `charge` refuses (two newer windows
+  of the same owner); store-sql keeps one more (section 7). It never changes what `claim` or `charge` answers, so
+  correctness never depends on it.
 - Kinds never see each other's entries: the same scope under two kinds is two entries. A future operator reset
   removes `idempotency` entries and keeps `webhook` ones (P l.2140-2142, H l.1017-1020).
 
@@ -263,8 +264,10 @@ subqueries in the same statement, followed by a read of the row when nothing cha
 SQLite and D1 serialise writers, so their caps are exact. Postgres at `READ COMMITTED` lets two racing claims both
 pass a count, so its caps can be exceeded by the number of claims racing for the last place; the contract allows that
 (section 1). `accept` and `release` are updates and deletes conditioned on `holder` and a live lease. `charge` is an
-upsert conditioned on `count < bound`. No statement needs an interactive transaction, so ADR 0016's single-statement
-driver is enough.
+upsert conditioned on `count < bound` and on fewer than two newer windows of the owner, in the same statement. The SQL
+sweep deletes only windows with three newer windows, one more than `charge` refuses: at `READ COMMITTED` a charge's
+snapshot can predate the newer window that closed it, so the row it conflicts on must still exist. No statement needs an interactive transaction, so ADR 0016's single-statement
+needs an interactive transaction, so ADR 0016's single-statement driver is enough.
 
 ### 8. Discovery and conformance
 

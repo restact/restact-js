@@ -297,7 +297,8 @@ match only a live claim held by `holder`. A host on more than one instance gives
 
 - The total caps count live rows per namespace, and `memoryLedger` has no namespaces.
 - Nothing removes a row once it expires, so the host must call `ledger.sweep(now, limit)` on a schedule. It also deletes
-  `ledger_charge` windows that have two newer windows of the same owner, which `charge` refuses anyway. Each `claim`
+  `ledger_charge` windows that have three newer windows of the same owner; `charge` refuses a window at two, and the
+  extra one covers a Postgres charge whose snapshot predates the window that closed it. Each `claim`
   reads every row of its namespace, dead ones too, so a table that is never swept slows every claim as it grows. An
   index on (`ns`, `retain_until`) would remove the dead-row reads but not the live-row reads that the total caps need
   (#373).

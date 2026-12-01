@@ -26,7 +26,7 @@ for (const [label, opts] of [
     () => {
       return sqliteStore(new DatabaseSync(":memory:"), opts).objects;
     },
-    { scan: true },
+    { scan: true, scanDescending: true },
   );
   objectStoreContract(
     { describe, it },

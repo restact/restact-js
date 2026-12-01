@@ -15,7 +15,7 @@ objectStoreContract(
   { describe, it },
   "d1Store, default page size",
   async () => (await make()).objects,
-  { scan: true },
+  { scan: true, scanDescending: true },
 );
 verbStoreContract(
   { describe, it },

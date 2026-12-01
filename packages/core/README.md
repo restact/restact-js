@@ -927,12 +927,12 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
   start of the order and shows nothing a walk from the start would not.
 - **The bound.** One call examines at most `queryExaminedLimit` records, ancestor reads included; a row whose reads
   cross the bound is not returned. Path order streams, descending too where the store has `scanDescending`, and, past
-  the bound after at least one readable object, returns a short page with a cursor. Every other order reads the whole prefix and keeps the page's smallest
-  rows, so it refuses when the prefix holds more than the bound; path order refuses when the bound is reached before
-  any readable object. A store without `scanDescending` also reads a descending path order whole. The refusal ends the invocation `501`
-  (`unsupported-feature`, "the query examines more objects than this server orders in one call"): buffered writes are
-  dropped and the answer holds whatever the verb does after, as for an ACL refusal. A verb pages a large collection in
-  path order or narrows the prefix.
+  the bound after at least one readable object, returns a short page with a cursor. Every other order reads the whole
+  prefix and keeps the page's smallest rows, so it refuses when the prefix holds more than the bound; path order refuses
+  when the bound is reached before any readable object. A store without `scanDescending` also reads a descending path
+  order whole. The refusal ends the invocation `501` (`unsupported-feature`, "the query examines more objects than this
+  server orders in one call"): buffered writes are dropped and the answer holds whatever the verb does after, as for an
+  ACL refusal. A verb pages a large collection in path order or narrows the prefix.
 - **Store failure.** A failed scan or read gives the verb a page with no rows and ends the invocation `503` (`504` past
   the request deadline). A page from the store that is out of order, repeats a key or holds a key outside the prefix is
   a failure.
@@ -1418,10 +1418,10 @@ with `more` true while further items may remain (the next page can be empty). Ea
 prefix, `after` or `limit` throws a `TypeError`. A store that sets `scanDescending: true` also honours
 `opts.descending`: the keys before `after` (undefined starts at the top), in descending order. The core passes the
 option only to a store with the flag, and a store that sets it but answers ascending rows fails the call as a malformed
-page does. `memoryStore()` and `@restact/store-sql` implement both. The
-`objectStoreContract` suite checks any store that has `scan` in its plain variant (`guard: true` skips those cases), and
-`{ scan: true }` makes a store without it fail them. A host store without it keeps working but does not get
-`verb-object-query` ([ADR 0031](../../docs/decisions/0031-verb-object-query.md)).
+page does. `memoryStore()` and `@restact/store-sql` implement both. The `objectStoreContract` suite checks any store
+that has `scan` in its plain variant (`guard: true` skips those cases), and `{ scan: true }` makes a store without it
+fail them; `{ scanDescending: true }` does the same for the flag and the descending cases. A host store without it
+keeps working but does not get `verb-object-query` ([ADR 0031](../../docs/decisions/0031-verb-object-query.md)).
 
 `ObjectStore` and `VerbStore` each have an optional `usage(owner, opts?)` for [`ownerQuota`](#owner-quota). The object
 store's answers `{ objects, bytes }` and the verb store's `{ verbs, bytes }`, for the records whose stored `owner` is

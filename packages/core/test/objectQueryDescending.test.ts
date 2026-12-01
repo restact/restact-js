@@ -4,14 +4,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
+import { IN_PROCESS } from "./compose.helpers.ts";
+import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put } from "./invoke.helpers.ts";
-import { refusal } from "./object.helpers.ts";
+import { type Fn, objectRig, refusal } from "./object.helpers.ts";
 import {
   answer,
   as,
   ask,
   bulk,
+  type Cursor,
   EMPTY,
   FULL,
   HOSTS,
@@ -189,89 +191,181 @@ describe("descending path order at the bound (#395)", () => {
   }
 });
 
+// Only an HTTP-verb frame holds writes to other paths (they commit at once in an action), so these walks run in one.
+// Held keys sit above, between and below the stored ones, and a limit of 2 puts page boundaries beside them.
 describe("pending writes merge in descending order (#395)", () => {
-  async function rig(h: Host) {
-    const r = await mk(h);
-    for (const k of ["01", "03", "05", "07"])
-      await seed(r.inner, `/pd/${k}`, { owner: "alice", policy: PUB, members: { n: 1 } });
-    await put(r, "pd/03:w");
+  const sorted = (a: string[]) => [...a].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+  async function httpWalk<T>(
+    h: Host,
+    seedStored: (r: Awaited<ReturnType<typeof httpRig>>) => Promise<void>,
+    fn: Fn,
+  ) {
+    const r = await httpRig(h);
+    await seedStored(r);
+    r.use(fn);
+    const res = await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
+    assert.equal(res.status, 200, await res.clone().text());
+    return (await res.json()) as T;
+  }
+  async function httpRig(h: Host) {
+    const r = objectRig({ ...(h.pool ? {} : { flags: IN_PROCESS }), http: true });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: PUB, members: { n: 1 } });
+    const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
+    assert.equal(d.status, 201, await d.clone().text());
     return r;
   }
   const keys = (list: string[]) => list.map((k) => `pd/${k}`);
+  const stored = ["01", "03", "05", "07"];
+  const held = ["00", "02", "04", "06", "08"];
+  const put9 = { tag: "json", val: "9" } as const;
 
   for (const h of FULL) {
-    it(`${h.name}: held keys among, above and below the stored ones are walked highest first, each once`, async () => {
-      const r = await rig(h);
-      const out = await as<{ down: string[]; up: string[]; pages: Page[] }>(
-        r,
-        "alice",
+    it(`${h.name}: unstored held keys above, between and below the stored ones are walked highest first, each once`, async () => {
+      const out = await httpWalk<{ down: string[]; up: string[]; pages: number }>(
+        h,
+        async (r) => {
+          for (const k of stored)
+            await seed(r.inner, `/pd/${k}`, { owner: "alice", policy: PUB, members: { n: 1 } });
+        },
         async (o) => {
-          await o.set?.("n", { tag: "json", val: "9" });
-          await o.setAt?.("pd/00", "n", { tag: "json", val: "2" });
-          await o.setAt?.("pd/04", "n", { tag: "json", val: "2" });
-          await o.setAt?.("pd/08", "n", { tag: "json", val: "2" });
+          for (const k of held) await o.setAt?.(`pd/${k}`, "n", { tag: "json", val: "2" });
           const down = await walk(o, { prefix: "pd/", descending: true, limit: 2 });
           const up = await walk(o, { prefix: "pd/", limit: 2 });
-          return { down: paths(down.rows), up: paths(up.rows), pages: down.pages };
+          return { down: paths(down.rows), up: paths(up.rows), pages: down.pages.length };
         },
-        "pd/03:w",
       );
-      const all = ["00", "01", "03", "04", "05", "07", "08"];
+      const all = sorted([...stored, ...held]);
       assert.deepEqual(out.up, keys(all), "premise: ascending sees the held keys once");
       assert.deepEqual(out.down, keys(reversed(all)));
-      assert.ok(out.pages.length > 1, "the walk really paged");
+      assert.equal(out.pages, 5, "the walk paged, with boundaries beside held keys");
     });
 
-    it(`${h.name}: a held write to a stored key shows its pending value once, and the cursor continues below it`, async () => {
-      const r = await rig(h);
-      const out = await as<Page[]>(
-        r,
-        "alice",
-        async (o) => {
-          await o.set?.("n", { tag: "json", val: "9" });
-          const first = await ask(o, { prefix: "pd/", descending: true, limit: 2 });
-          const second = await ask(o, {
-            prefix: "pd/",
-            descending: true,
-            limit: 2,
-            ...(first.cursor ? { cursor: first.cursor } : {}),
-          });
-          return [first, second];
+    it(`${h.name}: a held overwrite of a stored key shows its pending value once among held keys, across cursors`, async () => {
+      const out = await httpWalk<{ pages: Page[] }>(
+        h,
+        async (r) => {
+          for (const k of stored)
+            await seed(r.inner, `/pd/${k}`, { owner: "alice", policy: PUB, members: { n: 1 } });
         },
-        "pd/03:w",
+        async (o) => {
+          await o.setAt?.("pd/03", "n", put9);
+          await o.setAt?.("pd/04", "n", put9);
+          await o.setAt?.("pd/00", "n", put9);
+          const pages: Page[] = [];
+          let cursor: Page["cursor"] = null;
+          for (let i = 0; i < 10; i++) {
+            const p = await ask(o, {
+              prefix: "pd/",
+              descending: true,
+              limit: 2,
+              ...(cursor ? { cursor } : {}),
+            });
+            pages.push(p);
+            if (!p.cursor) break;
+            cursor = p.cursor;
+          }
+          return { pages };
+        },
       );
-      assert.deepEqual(paths(out[0] as Page), keys(["07", "05"]));
-      assert.deepEqual(paths(out[1] as Page), keys(["03", "01"]));
-      assert.deepEqual(out[1]?.objects[0]?.properties, [["n", { tag: "json", val: "9" }]]);
-      assert.equal(out[1]?.cursor, null, "nothing remains");
+      assert.deepEqual(
+        out.pages.map((p) => paths(p)),
+        [keys(["07", "05"]), keys(["04", "03"]), keys(["01", "00"])],
+      );
+      const three = out.pages[1]?.objects[1];
+      assert.deepEqual(three?.properties, [["n", put9]]);
+      assert.equal(out.pages[2]?.cursor, null, "nothing remains");
     });
   }
 });
 
 describe("pending writes over a prefix past the bound (#395)", () => {
   for (const h of FULL) {
-    it(`${h.name}: held keys at both ends of 10,100 stored objects join a descending walk once`, async () => {
-      const r = await mk(h);
+    it(`${h.name}: held keys at both ends and inside 10,100 stored objects join a descending walk once`, async () => {
+      const r = objectRig({ ...(h.pool ? {} : { flags: IN_PROCESS }), http: true });
+      await seed(r.inner, "/a/b", { owner: "alice", policy: PUB, members: { n: 1 } });
       await bulk(
         r.inner,
         10_100,
         (i) => `/pe/${num(i + 1)}`,
         () => ({ owner: "alice" }),
       );
-      await put(r, "pe/05000:w");
-      const out = await as<string[]>(
-        r,
-        "alice",
-        async (o) => {
-          await o.setAt?.("pe/00000", "n", { tag: "json", val: "2" });
-          await o.setAt?.("pe/99999", "n", { tag: "json", val: "2" });
-          return paths((await walk(o, { prefix: "pe/", descending: true, limit: 200 })).rows);
-        },
-        "pe/05000:w",
-      );
+      const d = await deploy(r, "a/b:h", { as: "alice", query: "http=true" });
+      assert.equal(d.status, 201, await d.clone().text());
+      const heldKeys = ["pe/00000", "pe/05000a", "pe/99999"];
+      r.use(async (o) => {
+        for (const k of heldKeys) await o.setAt?.(k, "n", { tag: "json", val: "2" });
+        return paths((await walk(o, { prefix: "pe/", descending: true, limit: 200 })).rows);
+      });
+      const res = await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
+      assert.equal(res.status, 200, await res.clone().text());
       const stored = Array.from({ length: 10_100 }, (_, i) => `pe/${num(i + 1)}`);
-      assert.deepEqual(out, ["pe/99999", ...reversed(stored), "pe/00000"]);
+      const want = [...stored, ...heldKeys].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)).reverse();
+      assert.deepEqual(await res.json(), want);
     });
+  }
+});
+
+// The descending twin of the forged path-order cursor test: a cursor is a (order-value, path) pair and a path-order row's
+// position is its own path twice, so a forged cursor shows the rows strictly below its pair, never one the walk from
+// the top lacks. A store with the flag streams, one without selects a bounded set, and the two must answer alike.
+describe("a forged descending path-order cursor shows only the rows below its position (#395)", () => {
+  const E = ["fc/e", "fc/d", "fc/c", "fc/b", "fc/a"];
+  const CASES: [string, Cursor, string[]][] = [
+    ["order-value below the path", { orderValue: "s:fc/b", path: "fc/d" }, ["fc/b", "fc/a"]],
+    [
+      "order-value above the path",
+      { orderValue: "s:fc/d", path: "fc/b" },
+      ["fc/c", "fc/b", "fc/a"],
+    ],
+    ["the two equal", { orderValue: "s:fc/b", path: "fc/b" }, ["fc/a"]],
+    [
+      "the same order-value, a lower path",
+      { orderValue: "s:fc/c", path: "fc/a" },
+      ["fc/b", "fc/a"],
+    ],
+    ["an order-value past every row", { orderValue: "s:fc/zz", path: "fc/a" }, E],
+    ["an order-value before every row", { orderValue: "s:fc/", path: "fc/e" }, []],
+    [
+      "a number order-value, which ranks below every string",
+      { orderValue: "n:2", path: "fc/a" },
+      E,
+    ],
+    ["a string order-value above the prefix", { orderValue: "s:fd", path: "fc/a" }, E],
+    ["a string order-value below the prefix", { orderValue: "s:fb", path: "fc/a" }, []],
+  ];
+  const WITHOUT = {
+    objects: (i: ObjectStore): ObjectStore => {
+      const { scanDescending: _flag, ...rest } = i;
+      return rest;
+    },
+  };
+  for (const h of HOSTS) {
+    for (const [label, opts] of [
+      ["with the flag", {}],
+      ["without the flag", WITHOUT],
+    ] as const) {
+      it(`${h.name}, ${label}: every case, and never a row the walk from the top lacks`, async () => {
+        const r = await mk(h, opts);
+        for (const p of ["a", "b", "c", "d", "e"])
+          await seed(r.inner, `/fc/${p}`, { owner: "alice", policy: PUB, members: { n: 1 } });
+        await seed(r.inner, "/fc/c0", { owner: "alice", policy: OWN, members: { n: 1 } });
+        await seed(r.inner, "/fc/@r", { owner: "alice", policy: PUB, members: { n: 1 } });
+        const out = await as<{ all: string[]; got: string[][] }>(r, "bob", async (o) => ({
+          all: paths((await walk(o, { prefix: "fc/", descending: true })).rows),
+          got: await Promise.all(
+            CASES.map(async ([, cursor]) =>
+              paths(await ask(o, { prefix: "fc/", descending: true, cursor })),
+            ),
+          ),
+        }));
+        assert.deepEqual(out.all, E, "premise: the walk shows the readable rows");
+        CASES.forEach(([name, , want], i) => {
+          assert.deepEqual(out.got[i], want, name);
+          for (const p of out.got[i] ?? [])
+            assert.ok(out.all.includes(p), `${name}: ${p} is not in the walk`);
+        });
+      });
+    }
   }
 });
 

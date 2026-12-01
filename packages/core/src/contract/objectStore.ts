@@ -10,17 +10,18 @@ const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
 // interface, so its cases return early on a store without it.
 // `opts.guard` opts in to foreignBelow: TestApi has no skip, so a store that omits it does not register those cases,
 // and one that sets it without the member fails them by name. `scan` is optional too, and its cases return early on
-// a store without it unless `opts.scan` says the store must have it, which then fails each case by name. The guard
-// variants skip them, since they repeat a store the plain variant already covers.
+// a store without it unless `opts.scan` says the store must have it, which then fails each case by name.
+// `opts.scanDescending` does the same for the scanDescending flag and the descending cases. The guard variants skip
+// them, since they repeat a store the plain variant already covers.
 export function objectStoreContract(
   t: TestApi,
   name: string,
   make: Factory,
-  opts: { guard?: boolean; scan?: boolean } = {},
+  opts: { guard?: boolean; scan?: boolean; scanDescending?: boolean } = {},
 ) {
   if (opts.guard) foreignBelowCases(t, name, make);
   // The guard variants repeat a store's suite, so the scan cases run once, in the plain one.
-  if (!opts.guard) scanCases(t, name, make, opts.scan === true);
+  if (!opts.guard) scanCases(t, name, make, opts.scan === true, opts.scanDescending === true);
   t.describe(`ObjectStore contract: ${name}`, () => {
     t.it("declares what it guarantees", async () => {
       const s = await make();
@@ -578,7 +579,13 @@ type Scan = NonNullable<ObjectStore["scan"]>;
 type ScanPage = Awaited<ReturnType<Scan>>;
 
 // ADR 0031 section 2. Walks by the previous page's last key, as the core does.
-function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
+function scanCases(
+  t: TestApi,
+  name: string,
+  make: Factory,
+  required: boolean,
+  requiredDown: boolean,
+) {
   t.describe(`ObjectStore scan contract: ${name}`, () => {
     async function setup(keys: string[]) {
       const s = await make();
@@ -848,6 +855,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     // A store that does not declare scanDescending does not get these cases, as it is never passed the option.
     async function setupDown(keys: string[]) {
       const r = await setup(keys);
+      if (requiredDown) assert.equal(r.s.scanDescending, true, "the store declares scanDescending");
       return r.s.scanDescending === true ? r : { ...r, scan: undefined };
     }
     const DOWN = { descending: true };
@@ -1037,9 +1045,15 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
           (e) => e instanceof TypeError,
           `${label} is a TypeError`,
         );
-      await bad("prefix", () => any("/a", undefined, 5, DOWN));
-      await bad("after", () => any("/a/", "/a/\x00", 5, DOWN));
-      await bad("limit", () => any("/a/", undefined, 0, DOWN));
+      for (const prefix of ["", "/a", "a/", "a/b/", "/a/\u0000", "/a/\uD800", "/a/\uDC00x/"]) {
+        await bad(`prefix ${JSON.stringify(prefix)}`, () => any(prefix, undefined, 5, DOWN));
+      }
+      for (const after of ["/a/\u0000", "/a/\uD800", "\uDC00"]) {
+        await bad(`after ${JSON.stringify(after)}`, () => any("/a/", after, 5, DOWN));
+      }
+      for (const limit of [0, -1, 1.5, Number.NaN, "3", undefined, null]) {
+        await bad(`limit ${String(limit)}`, () => any("/a/", undefined, limit, DOWN));
+      }
       assert.deepEqual(paths(await down(scan, "/a/", undefined, 5)), ["/a/2", "/a/1"]);
     });
 

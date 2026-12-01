@@ -137,8 +137,6 @@ core never passes `descending` to a store without the flag. A store that sets th
 still fails through the core's page validation (the same `503` as any malformed page) whenever a page shows it, with
 two or more rows or a row not below the cursor.
 
-Accepted, approved by Christopher Byrd, 2026-12-01.
-
 A host store without `scan` keeps working; it does not get `verb-object-query` (section 7).
 
 ### 3. The prefix
@@ -203,12 +201,13 @@ store and records nothing. This waits on spec question SQ3; if SQ3 is ruled anot
 - The core reads the scan in pages of up to 256 records and keeps no more than one page plus the rows of the answer in
   memory.
 - Path order with no `order-by`: the call reads in key order from the cursor and stops at the effective limit, the
-  byte budget or the end of the range. Amended 2026-12-01, for #395: descending path order does the same, reading
-  downward through `scan(..., { descending: true })`, with the frame's pending keys merged in descending order and
-  the cursor's position the start (rows strictly below it), when the store has `scanDescending`. A store without it
-  answers a descending path order as property order is answered, by bounded selection, and refuses past the bound. When the bound is reached after at least one candidate gave a row, the call
+  byte budget or the end of the range. When the bound is reached after at least one candidate gave a row, the call
   returns a short page with a cursor at that candidate (O l.672-673). When the bound is reached and no candidate gave
-  a row, the call cannot advance without naming an object the caller may not see, so it refuses.
+  a row, the call cannot advance without naming an object the caller may not see, so it refuses. Amended 2026-12-01,
+  for #395: descending path order does the same when the store has `scanDescending`, reading downward through
+  `scan(..., { descending: true })`, with the frame's pending keys merged in descending order and the cursor's position
+  the start (rows strictly below it). A store without the flag answers a descending path order as property order is
+  answered, by bounded selection, and refuses past the bound.
 - Property order: the call streams every candidate under the prefix and keeps, in a bounded selection, the
   effective-limit smallest rows after the cursor, never a full sort. When the prefix holds more than the bound, the call
   refuses, whatever the cursor and the limit.

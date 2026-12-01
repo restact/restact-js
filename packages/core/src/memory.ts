@@ -11,7 +11,8 @@ import type {
 // How many segments of a pattern the trie indexes; see the trie below.
 const TRIE_DEPTH = 8;
 
-// Compiled artifacts are rebuilt on a miss, so the cache may drop them; this bounds what an unbounded run of deploys can pin.
+// Compiled artifacts are rebuilt on a miss, so the cache may drop them; this bounds what an unbounded run of deploys
+// can pin.
 const DEFAULT_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
 // Every call checks and writes in one synchronous step on one thread, so the conditional write is

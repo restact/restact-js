@@ -145,9 +145,9 @@ The features list reads this answer:
 
 `path` is therefore offered exactly where `object-self-path` is advertised (O l.830-831), and every implication of
 O l.822-834 holds in every configuration: access implies read, self-path implies read, and cas and remove imply access.
-restact-js advertises none of `object-binary`, `object-binary-write` and `object-set-subject`. Amended 2026-11-29 (ADR 0031,
-#132): `verb-object-query` is advertised where object is `full` or `read` and the store has `scan`, and it implies
-`object-data-read` in every configuration.
+restact-js advertises none of `object-binary`, `object-binary-write` and `object-set-subject`. Amended 2026-11-29
+(ADR 0031, #132): `verb-object-query` is advertised where object is `full` or `read` and the store has `scan`, and it
+implies `object-data-read` in every configuration.
 
 A kind that is not granted drops its tokens, so `requires` refuses a verb that needs one (l.340-343), `calls` is
 unrecognized where `composition` is not advertised (ADR 0010 section 7), and a token never says more than a binding
@@ -223,8 +223,8 @@ under `full` and `read` where the store has `scan`; without `scan`, `read` answe
 `full` ends the invocation `501`. A component or envelope importing `query` is accepted where `verb-object-query` is
 advertised and `403` `disallowed-import` elsewhere, and `getBytes` and `getBytesAt` stay refused at upload.
 
-The last four rows look at nothing: no argument, no kind of verb or frame, no principal, no earlier failed read, no
-store. A write is refused before `forbidden-side-effect`, `unsupported-consistency`, `unauthorized` and every check of
+The last four rows look at nothing (the `query` row only where `verb-object-query` is not advertised): no argument, no
+kind of verb or frame, no principal, no earlier failed read, no store. A write is refused before `forbidden-side-effect`, `unsupported-consistency`, `unauthorized` and every check of
 a name, a path or a value. A failed read in the same frame still makes the frame's answer `503`, or `504` once the
 request deadline has passed (ADR 0013 section 5, ADR 0022 section 4).
 The runner needs no change: both drivers already bridge the seventeen names (`pluginFunctions` in `load.ts`). The

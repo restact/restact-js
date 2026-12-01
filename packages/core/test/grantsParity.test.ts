@@ -21,8 +21,8 @@ import {
   STORE_KINDS,
   STORES,
   type StoreKind,
-  TEN,
   type Tier,
+  TWELVE,
   VERBS,
   VERBS_KINDS,
   type VerbsKind,
@@ -256,8 +256,8 @@ const OBJECT_FNS: { fn: string; call: string; working: (v: unknown) => boolean }
     call: "obj.shapeAt('/p')",
     working: (v) => ((v as { properties?: string[] })?.properties ?? []).includes("k"),
   },
-  { fn: "getBytes", call: "obj.getBytes('k')", working: () => false },
-  { fn: "getBytesAt", call: "obj.getBytesAt('/p', 'k')", working: () => false },
+  { fn: "getBytes", call: "obj.getBytes('k')", working: (v) => v === "<none>" },
+  { fn: "getBytesAt", call: "obj.getBytesAt('/p', 'k')", working: (v) => v === "<none>" },
   { fn: "query", call: "obj.query({})", working: () => false },
 ];
 const READ_FNS = ["path", "get", "getAt"];
@@ -279,7 +279,9 @@ describe("the probed object functions are exactly the pinned runner's object imp
 // Section 3: what each binding gives a function, and what a record that withholds the kind changes.
 function expectClass(tier: Tier, withheld: boolean, fn: string): Class {
   if (tier === "none") return "unsupported";
-  if (tier === "full" && !TEN.includes(fn)) return "unsupported";
+  // The two byte reads answer none under both tiers, a withheld grant included (ADR 0031 section 1).
+  if (fn === "getBytes" || fn === "getBytesAt") return "working";
+  if (tier === "full" && !TWELVE.includes(fn)) return "unsupported";
   if (withheld) return "denied";
   if (tier === "full") return "working";
   return READ_FNS.includes(fn) ? "working" : "denied";
@@ -374,12 +376,19 @@ describe("shipped runners: object, row by row (ADR 0025 B1 to B12)", () => {
         "object is listed exactly when get and getAt work",
       );
       assert.equal(listed, row.tier !== "none" && row.record !== "deny");
-      // Under the full tier every one of the ten works, under read exactly path, get and getAt.
+      // Under the full tier every one of the twelve works, under read exactly path, get, getAt, getBytes and getBytesAt.
       const working = Object.keys(got).filter((k) => got[k] === "working");
       if (!row.record) {
         assert.deepEqual(
           working.sort(),
-          (row.tier === "full" ? TEN : row.tier === "read" ? READ_FNS : []).slice().sort(),
+          (row.tier === "full"
+            ? TWELVE
+            : row.tier === "read"
+              ? [...READ_FNS, "getBytes", "getBytesAt"]
+              : []
+          )
+            .slice()
+            .sort(),
         );
       }
     });

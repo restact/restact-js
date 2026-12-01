@@ -155,8 +155,8 @@ export const NEVER = [
   "verb-object-query",
 ];
 
-// ADR 0013 and 0014: the ten functions of the full tier, and the seventeen of the interface (O l.693-754).
-export const TEN = [
+// ADR 0013, 0014 and 0031: the twelve functions of the full tier, and the seventeen of the interface (O l.693-754).
+export const TWELVE = [
   "get",
   "getAt",
   "path",
@@ -167,18 +167,22 @@ export const TEN = [
   "setAtIf",
   "shape",
   "shapeAt",
-];
-export const SEVENTEEN = [
-  ...TEN,
   "getBytes",
   "getBytesAt",
+].sort();
+export const SEVENTEEN = [
+  ...TWELVE,
   "query",
   "setBytes",
   "setBytesAt",
   "setSubject",
   "setSubjectAt",
 ].sort();
-export const BINDING_FUNCTIONS: Record<Tier, string[]> = { full: TEN, read: SEVENTEEN, none: [] };
+export const BINDING_FUNCTIONS: Record<Tier, string[]> = {
+  full: TWELVE,
+  read: SEVENTEEN,
+  none: [],
+};
 
 // What the core hands the runner: interface name ("object", "compose", ...) to its supplied function names, sorted.
 export type Handed = Record<string, string[]>;

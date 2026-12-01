@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   encodeFrame,
+  FRAME_HTTP,
   FRAME_RUN,
   FRAME_VALIDATE,
   MAX_INPUT_BYTES,
@@ -102,5 +103,55 @@ test("a mode other than FRAME_RUN, FRAME_VALIDATE or FRAME_HTTP is a TypeError",
   // 0x101 would silently wrap to FRAME_RUN in the byte array.
   for (const mode of [0, 4, 0xff, 0x101, -1, 1.5, Number.NaN]) {
     assert.throws(() => encodeFrame(mode, enc("x")), TypeError, String(mode));
+  }
+});
+
+// ADR-0171: bit 0x80 of the mode byte, then a u32le heap cap, then the usual length. Vectors follow the runner's
+// own `capped` test helper (examples/js-runner/src/lib.rs at c2bf9b5).
+const MiB = 1024 * 1024;
+test("a flagged run frame carries the cap before the script length", () => {
+  const f = encodeFrame(FRAME_RUN, enc("code"), enc("in"), 4 * MiB);
+  assert.equal(hex(f), "524181" + "00004000" + "04000000" + "636f6465" + "696e");
+});
+
+test("a flagged HTTP frame is 0x83", () => {
+  const f = encodeFrame(FRAME_HTTP, enc("code"), enc("in"), 2 * MiB);
+  assert.equal(hex(f), "524183" + "00002000" + "04000000" + "636f6465" + "696e");
+});
+
+test("the floor is accepted, the cap is little-endian", () => {
+  const f = encodeFrame(FRAME_RUN, enc("c"), new Uint8Array(), MiB);
+  assert.deepEqual([...f.subarray(2, 11)], [0x81, 0x00, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00]);
+});
+
+test("a validate frame is never flagged", () => {
+  const v = encodeFrame(FRAME_VALIDATE, enc("code"), new Uint8Array(), 4 * MiB);
+  assert.equal(hex(v), hex(encodeFrame(FRAME_VALIDATE, enc("code"))));
+});
+
+test("omitted, at or above the built-in 24 MiB heap: no flag, the unflagged bytes", () => {
+  const plain = hex(encodeFrame(FRAME_RUN, enc("code"), enc("in")));
+  for (const cap of [undefined, 24 * MiB, 24 * MiB + 1, 64 * MiB, 2 ** 40])
+    assert.equal(hex(encodeFrame(FRAME_RUN, enc("code"), enc("in"), cap)), plain, String(cap));
+});
+
+test("a cap under 1 MiB or not an integer is a RangeError before anything is allocated", () => {
+  for (const cap of [
+    0,
+    -1,
+    MiB - 1,
+    1.5,
+    4 * MiB + 0.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    "4194304",
+    null,
+  ]) {
+    for (const mode of [FRAME_RUN, FRAME_HTTP, FRAME_VALIDATE])
+      assert.throws(
+        () => encodeFrame(mode, enc("code"), new Uint8Array(), cap as never),
+        RangeError,
+        `${String(cap)} mode ${mode}`,
+      );
   }
 });

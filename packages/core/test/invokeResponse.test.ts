@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { isPrivate, type Rig, varyHas } from "./dataPlane.helpers.ts";
 import { deploy, discovery, listing, rig, routeOf, stored } from "./deploy.helpers.ts";
-import { assertProblem, outOk } from "./helpers.ts";
+import { assertProblem, keepStrict, outOk } from "./helpers.ts";
 import { put, putFn } from "./invoke.helpers.ts";
 
 type Service = { features: string[]; acceptedSourceLanguages?: string[] };
@@ -52,7 +52,16 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
 
   it("a read-only VerbStore has neither source-languages nor acceptedSourceLanguages, and still query-input", async () => {
     const r = rig({
-      verbs: (v) => ({ atomicConditional: true, list: v.list.bind(v), get: v.get.bind(v) }),
+      verbs: (v) =>
+        keepStrict(
+          {
+            atomicConditional: true,
+            list: v.list.bind(v),
+            candidates: (...a) => v.candidates(...a),
+            get: v.get.bind(v),
+          },
+          v,
+        ),
     });
     const s = await service(r);
     assert.ok(!s.features.includes("source-languages"));

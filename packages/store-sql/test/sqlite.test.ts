@@ -22,7 +22,18 @@ for (const [label, opts] of [
   objectStoreContract({ describe, it }, `sqliteStore, ${label}`, () => {
     return sqliteStore(new DatabaseSync(":memory:"), opts).objects;
   });
-  verbStoreContract({ describe, it }, `sqliteStore, ${label}`, () => {
-    return sqliteStore(new DatabaseSync(":memory:"), opts).verbs;
-  });
+  objectStoreContract(
+    { describe, it },
+    `sqliteStore, ${label}, guard`,
+    () => sqliteStore(new DatabaseSync(":memory:"), opts).objects,
+    { guard: true },
+  );
+  verbStoreContract(
+    { describe, it },
+    `sqliteStore, ${label}`,
+    () => {
+      return sqliteStore(new DatabaseSync(":memory:"), opts).verbs;
+    },
+    () => sqliteStore(new DatabaseSync(":memory:"), opts),
+  );
 }

@@ -69,7 +69,7 @@ describe("an unlisted pin (ADR 0015, #242)", () => {
     assert.deepEqual(
       r.wasm.compiles,
       [{ component: COMPONENT, recompile: true }],
-      "no deadlineMs: the shared build runs under the driver's own limit",
+      "given only recompile: the shared build runs under the driver's own limit",
     );
     assert.equal(r.sp.puts.length, 1, "one record write");
     assert.equal(r.store.gets.length, 0, "the unlisted pin never read the store");
@@ -244,7 +244,11 @@ describe("an unlisted pin: a composed child (ADR 0015)", () => {
     };
     await send(r, "p:v");
     assert.equal(w.compiles.length, 1, "the child built, the parent did not");
-    assert.equal(w.compiles[0]?.deadlineMs, undefined, "the shared build is not given a deadline");
+    assert.deepEqual(
+      Object.keys(w.compiles[0] ?? {}).sort(),
+      ["component", "recompile"],
+      "the shared build is given only recompile",
+    );
     assert.equal(sp.puts.length, 1, "and was rewritten");
     assert.equal(seen.length, 2, "the parent and the child both ran");
     assert.ok(
@@ -254,8 +258,8 @@ describe("an unlisted pin: a composed child (ADR 0015)", () => {
   });
 });
 
-describe("the build's deadline (ADR 0015, #242)", () => {
-  it("a composed child's build is given no deadline, as a root's is", async () => {
+describe("the build's options (ADR 0015, #242)", () => {
+  it("a composed child's build is given only recompile, as a root's is", async () => {
     const sp = spyPuts();
     const w = fakeWasm();
     const imps = ["rest-act:plugin/compose@0.1.0", "rest-act:plugin/types@0.1.0"];
@@ -279,10 +283,10 @@ describe("the build's deadline (ADR 0015, #242)", () => {
     };
     await send(r, "p:v");
     assert.equal(w.compiles.length, 1);
-    assert.equal(
-      w.compiles[0]?.deadlineMs,
-      undefined,
-      "a child with 300 ms left starts an unbounded build",
+    assert.deepEqual(
+      Object.keys(w.compiles[0] ?? {}).sort(),
+      ["component", "recompile"],
+      "a child with 300 ms left starts a build given only recompile",
     );
   });
 });
@@ -292,15 +296,25 @@ describe("a class-based VerbStore (methods keep their receiver)", () => {
     atomicConditional = true;
     puts = 0;
     inner: VerbStore;
+    readonly anchors: VerbStore["anchors"];
+    readonly putBound: VerbStore["putBound"];
+    readonly anchored: VerbStore["anchored"];
     constructor(inner: VerbStore) {
       this.inner = inner;
+      this.anchors = inner.anchors;
+      this.putBound = inner.putBound?.bind(inner);
+      this.anchored = inner.anchored?.bind(inner);
     }
     list(v?: string) {
       return this.inner.list(v);
     }
+    candidates(p: string, n?: string) {
+      return this.inner.candidates(p, n);
+    }
     get(p: string, n: string) {
       return this.inner.get(p, n);
     }
+    // the strict-binding members (ADR 0027), so the class store passes createCore's pair check
     put(rec: Parameters<NonNullable<VerbStore["put"]>>[0], ifV: string | null) {
       this.puts++;
       return (this.inner.put as NonNullable<VerbStore["put"]>)(rec, ifV);

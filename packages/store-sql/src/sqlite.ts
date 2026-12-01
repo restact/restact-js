@@ -15,6 +15,22 @@ export function sqliteStore(db: SqliteLike, opts: StoreOptions = {}): ReturnType
     all: (sql, params) => db.prepare(sql).all(...params) as Record<string, unknown>[],
     // A bigint count (a database opened with readBigInts) is a count.
     run: (sql, params) => Number(db.prepare(sql).run(...params).changes),
+    // BEGIN IMMEDIATE takes the write lock before the first statement, so nothing slips between the two.
+    batch: (stmts) => {
+      db.prepare("BEGIN IMMEDIATE").run();
+      try {
+        const out = stmts.map((s) => Number(db.prepare(s.sql).run(...s.params).changes));
+        db.prepare("COMMIT").run();
+        return out;
+      } catch (e) {
+        try {
+          db.prepare("ROLLBACK").run();
+        } catch {
+          // The original error is the one to report.
+        }
+        throw e;
+      }
+    },
   };
   for (const stmt of schema(sqliteDialect, opts)) driver.run(stmt, []);
   return sqlStore(driver, sqliteDialect, opts);

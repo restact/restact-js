@@ -2,45 +2,12 @@
 // its module graph is less brittle than a loader hook: it needs no register() timing and sees files
 // that are imported but not executed. shortcut: a computed dynamic import() is invisible to the scan.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
+import { scan } from "../scripts/scan.ts";
 import { ensureGen, PKG } from "./helpers.ts";
-
-// Walk the source skipping comments and string/template literals. A string counts as a specifier only
-// when the code before it ends in `from`, `import` or `import(`; a regex over the text would also match
-// words inside error-message strings (jco's glue says "instance import 'path'"). `code` is the source with
-// every literal blanked, for the global-read scan. shortcut: `${...}` inside a template is skipped and a
-// regex literal holding a quote can derail the walk; upgrade to a real tokenizer if either shows up.
-export function scan(src: string): { specs: string[]; code: string } {
-  const specs: string[] = [];
-  let code = "";
-  let before = "";
-  for (let i = 0; i < src.length; ) {
-    const c = src[i] as string;
-    if (c === "/" && src[i + 1] === "/") {
-      while (i < src.length && src[i] !== "\n") i++;
-    } else if (c === "/" && src[i + 1] === "*") {
-      const end = src.indexOf("*/", i + 2);
-      i = end < 0 ? src.length : end + 2;
-    } else if (c === '"' || c === "'" || c === "`") {
-      let j = i + 1;
-      while (j < src.length && src[j] !== c) j += src[j] === "\\" ? 2 : 1;
-      const body = src.slice(i + 1, j);
-      const isSpec = /(?:\bfrom|\bimport\s*\(?)\s*$/.test(before);
-      if (isSpec && (c !== "`" || !body.includes("${"))) specs.push(body);
-      code += '""';
-      before = "";
-      i = j + 1;
-    } else {
-      code += c;
-      before = (before + c).slice(-12);
-      i++;
-    }
-  }
-  return { specs, code };
-}
 
 const GLOBAL_READ =
   /(?<![\w$.])(?:(?:globalThis|global|self)\??\.)?(?:process|Buffer|require|__dirname|__filename)\b(?:\??\.[\w$]+)*/g;
@@ -130,4 +97,42 @@ test("src/index.ts reaches the runner and no node: module", () => {
     3,
     "expected one allowlisted JCO_DEBUG read per jco glue; if one is gone, drop it from the allowlist",
   );
+});
+
+// The contract suite ships to authors on Node, Deno, Bun and workerd (ADR 0001, ADR 0023 section 2).
+const CONTRACT = join(PKG, "src", "contract");
+const sourceFiles = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory()
+      ? sourceFiles(join(dir, e.name))
+      : e.name.endsWith(".ts") && !e.name.endsWith(".d.ts")
+        ? [join(dir, e.name)]
+        : [],
+  );
+
+test("every file under src/contract imports no node: module and reads no Node global", () => {
+  // Red until the module exists: an empty directory must not pass vacuously.
+  assert.ok(existsSync(join(CONTRACT, "index.ts")), "src/contract/index.ts is missing");
+  const g = graph(join(CONTRACT, "index.ts"));
+  const files = new Set([...sourceFiles(CONTRACT), ...g.keys()]);
+  const builtins = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
+  const bad: string[] = [];
+  for (const f of files) {
+    const { specs, code } = scan(readFileSync(f, "utf8"));
+    for (const s of specs)
+      if (s.startsWith("node:") || builtins.has(s)) bad.push(`${relative(PKG, f)} imports ${s}`);
+    for (const r of globalReads(code)) bad.push(`${relative(PKG, f)} reads ${r}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+test("neither src/index.ts nor src/node/index.ts reaches src/contract", () => {
+  assert.ok(existsSync(join(CONTRACT, "index.ts")), "src/contract/index.ts is missing");
+  ensureGen();
+  for (const entry of [join(PKG, "src", "index.ts"), join(PKG, "src", "node", "index.ts")]) {
+    const reached = [...graph(entry).keys()]
+      .map((f) => relative(PKG, f))
+      .filter((f) => f.startsWith("src/contract/"));
+    assert.deepEqual(reached, [], `${relative(PKG, entry)} must not load the contract suite`);
+  }
 });

@@ -14,22 +14,54 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
+import { after, type TestContext, test } from "node:test";
 import { PKG } from "./helpers.ts";
+
+// One transpile for the file: every fixture starts from a copy of this pristine gen/, which is what a transpile of
+// the unchanged vendor/ gives (the copied vendor of the tests that edit it starts out identical). The rebuilds the
+// tests provoke still run the real ensure-gen.ts and transpile.ts.
+let pristine: { root: string; gen: string } | { error: unknown } | undefined;
+let templateRoot: string | undefined;
+function pristineGen() {
+  if (!pristine) {
+    try {
+      const root = mkdtempSync(join(tmpdir(), "ensure-template-"));
+      templateRoot = root; // removed by the after hook even when the build below fails
+      cpSync(join(PKG, "scripts"), join(root, "scripts"), { recursive: true });
+      // transpile.ts builds the child bundle from src/, so a temp root needs it.
+      cpSync(join(PKG, "src"), join(root, "src"), { recursive: true });
+      symlinkSync(join(PKG, "vendor"), join(root, "vendor"));
+      symlinkSync(join(PKG, "node_modules"), join(root, "node_modules"));
+      const built = spawnSync(process.execPath, [join(root, "scripts", "transpile.ts")], {
+        encoding: "utf8",
+      });
+      assert.equal(built.status, 0, built.stderr);
+      pristine = { root, gen: join(root, "gen") };
+    } catch (error) {
+      pristine = { error }; // later cases fail fast with this error, not by rebuilding
+    }
+  }
+  if ("error" in pristine) throw pristine.error;
+  return pristine;
+}
+after(() => {
+  if (templateRoot) rmSync(templateRoot, { recursive: true, force: true });
+});
 
 function fixture(t: TestContext, copyVendor = false) {
   const pkg = mkdtempSync(join(tmpdir(), "ensure-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  // transpile.ts builds the child bundle from src/, so a temp root needs it.
+  cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
   // A copy when the test edits a vendored file: the real vendor/ is the trust root and is never touched.
   if (copyVendor) cpSync(join(PKG, "vendor"), join(pkg, "vendor"), { recursive: true });
   else symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
   symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
   const sh = (script: string) =>
     spawnSync(process.execPath, [join(pkg, "scripts", script)], { encoding: "utf8" });
-  const built = sh("transpile.ts");
-  assert.equal(built.status, 0, built.stderr);
   const gen = join(pkg, "gen");
+  cpSync(pristineGen().gen, gen, { recursive: true });
   writeFileSync(join(gen, "sentinel.txt"), "x"); // a rebuild clears gen/, so this marks one
   return { pkg, gen, ensure: () => sh("ensure-gen.ts") };
 }

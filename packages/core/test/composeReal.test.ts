@@ -4,12 +4,17 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
+import { detailOf, MAY_HAVE_WRITTEN, UNAVAILABLE } from "./clientTexts.helpers.ts";
 import { type CRig, calls, composeRig, prog, type Step } from "./compose.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
 import { put, putFn, verbProblem, who } from "./invoke.helpers.ts";
 
 type Pool = Awaited<ReturnType<typeof makePool>>;
-const pr = (pool: Pool) => rig({ runner: pool as never });
+// The timing tests below set the request deadline well past the default, so a loaded machine cannot turn a chain into 504
+// (#240); the stub twin of a scenario needs no figure.
+const TIMING_MS = 120_000;
+const pr = (pool: Pool, requestTimeoutMs?: number) =>
+  rig({ runner: pool as never, ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }) });
 const edges = (...r: string[]) => (r.length ? calls(...r) : "");
 const post = (r: { call: CRig["call"] }, route: string, as: string | null = "alice") =>
   r.call("POST", `/${route}`, { ...(as === null ? {} : { as }), body: "x" });
@@ -34,23 +39,6 @@ describe("composition on the Node pool", () => {
     await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
     const b = await verbProblem(await post(r, "p:v"), 500, "trap");
     assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
-  });
-
-  it("a chain of 8 frames completes on the default pool (size 2, maxWorkers 9)", async () => {
-    const r = pr(pool);
-    // Seven frames wait on a cold worker start, and every frame's own wall (2 s by default) spans the frames below
-    // it, so a loaded machine can exhaust the default. Each takes the maximum: this checks that the chain completes,
-    // not how fast.
-    for (let i = 0; i < 8; i++) {
-      const last = i === 7;
-      await put(r, `k${i}:v`, {
-        src: verb(last ? "return 'leaf'" : `return compose('k${i + 1}:v', input)`),
-        query: [edges(...(last ? [] : [`k${i + 1}:v`])), "wall_ms=30000"].filter(Boolean).join("&"),
-      });
-    }
-    const res = await post(r, "k0:v");
-    assert.equal(res.status, 200, await res.clone().text());
-    assert.equal(await res.text(), "leaf");
   });
 
   it("a verb with no edges composing noexist:verb is 403 not-declared (OPT/JS-COMPOSE-DENY)", async () => {
@@ -102,6 +90,31 @@ describe("composition on the Node pool", () => {
   });
 });
 
+describe("timing: a chain of 8 frames on the Node pool", () => {
+  let pool: Pool;
+  before(async () => {
+    pool = await makePool();
+  });
+  after(() => pool.close());
+
+  it("a chain of 8 frames completes on the default pool (size 2, maxWorkers 9)", async () => {
+    const r = pr(pool, TIMING_MS);
+    // Seven frames wait on a cold worker start, and every frame's own wall (2 s by default) spans the frames below
+    // it, so a loaded machine can exhaust the default. Each takes the maximum: this checks that the chain completes,
+    // not how fast.
+    for (let i = 0; i < 8; i++) {
+      const last = i === 7;
+      await put(r, `k${i}:v`, {
+        src: verb(last ? "return 'leaf'" : `return compose('k${i + 1}:v', input)`),
+        query: [edges(...(last ? [] : [`k${i + 1}:v`])), "wall_ms=30000"].filter(Boolean).join("&"),
+      });
+    }
+    const res = await post(r, "k0:v");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), "leaf");
+  });
+});
+
 describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
   it("with maxWorkers 2, a 3-frame chain ends 504 at the tree deadline", async () => {
     const pool = await makePool({ size: 2, maxWorkers: 2 });
@@ -125,10 +138,20 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
   it("a child refused unavailable by a full queue, passed up, answers 503", async () => {
     const pool = await makePool({ size: 1, maxWorkers: 1, maxQueue: 0 });
     try {
+      // maxQueue 0 refuses every call on a cold pool (ADR 0023 section 8), which would answer 503 for the parent and
+      // prove nothing about the child. Retry (at most 60 times, 100 ms apart) until the modules are loaded.
+      let warm = false;
+      for (let i = 0; i < 60 && !warm; i++) {
+        warm = (await pool.invoke(verb("return 1"), new Uint8Array(), { deadlineMs: 20_000 })).ok;
+        if (!warm) await new Promise((res) => setTimeout(res, 100));
+      }
+      assert.ok(warm, "the pool never warmed");
       const r = pr(pool);
       await put(r, "c:v", { src: verb("return 'ok'") });
       await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
-      await verbProblem(await post(r, "p:v"), 503, "unavailable");
+      const body = await verbProblem(await post(r, "p:v"), 503, "unavailable");
+      // The child's refusal passed up by a parent that ran: the cause plus the may-have-written clause.
+      assert.equal(body.detail, detailOf(UNAVAILABLE, MAY_HAVE_WRITTEN));
     } finally {
       await pool.close();
     }
@@ -136,13 +159,14 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
 });
 
 describe("in process", () => {
-  it("a verb with no edges composing noexist:verb is 403 not-declared (OPT/JS-COMPOSE-DENY), and the host stays responsive", async () => {
+  // ADR 0025 row A4: in process the host grants no compose, so the real runner's stand-in answers, not the core's.
+  it("a verb with no edges composing noexist:verb is 501 unsupported-feature from the runner's stand-in (OPT/JS-COMPOSE-DENY, A4), and the host stays responsive", async () => {
     const runner = await makeRunner();
     try {
       const r = rig({ runner });
       await put(r, "a:v", { src: verb("return compose('noexist:verb', '')") });
       await put(r, "ok:v", { src: verb("return 'up'") });
-      await verbProblem(await post(r, "a:v"), 403, "not-declared");
+      await verbProblem(await post(r, "a:v"), 501, "unsupported-feature");
       assert.equal(await (await post(r, "ok:v")).text(), "up");
     } finally {
       await runner.close();
@@ -266,7 +290,7 @@ const scenarios: Scn[] = [
   },
 ];
 
-describe("one tree gives the same status, code and body on the pool and on the stub (#32)", () => {
+describe("timing: one tree gives the same status, code and body on the pool and on the stub (#32)", () => {
   let pool: Pool;
   before(async () => {
     pool = await makePool();
@@ -287,7 +311,7 @@ describe("one tree gives the same status, code and body on the pool and on the s
     it(s.name, async () => {
       const stub = composeRig();
       await s.setup(stub, "stub");
-      const real = { ...pr(pool), stub: stub.stub } as CRig;
+      const real = { ...pr(pool, TIMING_MS), stub: stub.stub } as CRig;
       await s.setup(real, "js");
       const [a, b] = [await answer(stub, s), await answer(real, s)];
       assert.deepEqual(b, a);

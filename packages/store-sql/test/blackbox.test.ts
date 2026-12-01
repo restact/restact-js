@@ -77,6 +77,12 @@ describe("a core over sqliteStore on a file", () => {
       etag = got.headers.get("etag");
       assert.ok(etag, "the object has an ETag");
 
+      // The deploy's anchor object comes first (ADR 0027 strict binding), made by the same caller.
+      const anchor = await call(core, "PUT", `${BASE}/v1/animals/dogs/fido`, {
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(anchor.status, 201, "creating the anchor object");
       const dep = await call(
         core,
         "POST",

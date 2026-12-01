@@ -2,7 +2,10 @@
 
 Status: Accepted, 2026-11-11, for #31 (task T4). N1 and N2 ruled by Nathan, 2026-11-11 (under "Rulings"). Amended
 2026-11-14 for repeated `requires` tokens (#47, section 6), and 2026-11-15 for `{id}` in verb-property writes
-(#45, section 1).
+(#45, section 1). Amended by ADR 0021 (2026-11-24): section 1 reads `candidates`, not `list(v)`.
+Amended by ADR 0025 (2026-11-25): section 2, between steps 5 and 6: a stored HTTP verb on a core without `verb-http-handler` and a stored record whose `httpVerb` has a `verify` member are `501` after authority and before the `requires` check, a stored record whose `declarations` is not an object is `500` `internal` right after authority, before those holds, and one whose `lang` and `imports` disagree is `500` after them.
+
+Amended by ADR 0022 (2026-11-25): section 4's wall clock is capped by the request deadline.
 
 ## Context
 
@@ -34,6 +37,10 @@ trusted.
   error is `503` (`unavailable`). A `get` that misses after `list` listed the pattern means a delete raced the call, and
   is
   answered `404`.
+  Amended by ADR 0021 (2026-11-24): the core calls `verbs.candidates(pattern, v)` once, not `list(v)` page by page, then
+  picks the winner with the same rules and calls `get`. The store answers with every header that can match the path
+  and may add others. An answer that is not an array, a throw, or a malformed header is `503` (`unavailable`), because
+  a skipped header could be the definition that wins. The winner is still chosen before authority.
 - Resolution reads no object and ignores policy (l.763-764). A more specific definition the caller may not execute
   is refused `401` or `403` (section 3), never passed over for a less specific one the caller may execute
   (l.767-769). A route with no definition is `404` (`not-found`); the core does not advertise `verb-not-deployed`.
@@ -108,8 +115,8 @@ trusted.
   gains no dependency. The root frame's sink is bound to the invoked route and depth 0, and `VerbLog` becomes
   ADR 0007's `(entry, { route, depth })`. The route comes from the caller's path, so every byte of its UTF-8 form
   outside 0x21-0x7E, and `%`, is percent-encoded before it reaches a sink: a decoded newline or escape cannot forge
-  a log line (restactd pins the same attack). A lone surrogate from `core.invoke` becomes U+FFFD, so this never
-  throws.
+  a log line (restactd pins the same attack). A route with U+0000 or a lone surrogate is refused with `400`
+  `invalid-input` before anything is logged (ADR 0005).
 
 ### 4. Limits
 
@@ -120,11 +127,16 @@ trusted.
   not (ADR 0003). The pool preempts at the deadline. In process the deadline ends a pure loop at the next interrupt
   tick, and workerd's clock does not advance, so there the wall limit holds only at imports, clock reads and
   return (ADR 0003).
-- Memory: the runner's 24 MiB QuickJS heap is the memory limit on every call (l.1158), and the runner takes no
-  memory option. A deploy with `mem_mb` of 24 or more stores `maxMemoryBytes: 25165824`, clamped as `wall_ms` is. A
-  `mem_mb` below 24 asks for a limit the core cannot enforce and is refused `501` (`unsupported-feature`) naming the
-  parameter, deploying nothing, as l.980-984 refuses an unenforceable `fuel` (N1). Heap exhaustion surfaces as
-  `script-error` until restactd#1239 is re-pinned (E4 in the plan).
+  Amended by ADR 0022 (2026-11-25): the runner's `deadlineMs` is the smaller of the verb's wall limit and the time the
+  request has left. A wall that ends first is `504` `timeout`; the request deadline's own `504` carries a fixed detail.
+- Memory: a script's `mem_mb` is its heap (l.1158). A deploy stores `mem_mb` times 1 MiB as `maxMemoryBytes`, clamped
+  to the runner's 24 MiB QuickJS heap (`25165824`) as `wall_ms` is, and the core passes the stored value as
+  `heapBytes` on every call to a runner that reports `heapCap`. With no `mem_mb` the call has the full heap and the
+  core passes no `heapBytes`. The core accepts a `mem_mb` below 24 only from a runner that reports `heapCap`, as both
+  drivers of `@restact/runner` do. On a runner without it, such a `mem_mb` asks for a limit the core cannot enforce:
+  the deploy is refused `501` (`unsupported-feature`) naming the parameter, deploying nothing, as l.980-984 refuses an
+  unenforceable `fuel`, and a stored record that holds one is `501` at invoke without running (N1). Heap exhaustion
+  surfaces as `memory-limit` (`507`) (restactd#1239).
 - Input: 12 MiB, the runner's `MAX_INPUT_BYTES`, for a body or an `input` value. Larger is `413`
   (`payload-too-large`) before the run. A URL is also bounded by the platform's request-line limit (16 KiB on Node).
 - Source: a deploy refuses code over 256 KiB, the runner's `MAX_SOURCE_BYTES`, with `413` (`payload-too-large`), so
@@ -249,7 +261,7 @@ never tagged.
   pass `settle`: a server-attested code it was not handed becomes `invalid-input` with no `WWW-Authenticate` or
   `Retry-After`, a malformed code becomes `invalid-input`, and a message reaches only the problem's `detail`, a JSON
   string. It gets no imports in T4, so it can reach no store and no identity.
-- A deployer chooses `wall_ms` (clamped to 30 s), `mem_mb` (24 MiB or refused), `produces` (one media type, a legal
+- A deployer chooses `wall_ms` (clamped to 30 s), `mem_mb` (1 to 24 MiB, clamped), `produces` (one media type, a legal
   header value) and source up to 256 KiB. It cannot raise a limit past the ceiling or choose a header the core sets.
 - A caller chooses the route, the method, the input (12 MiB, or what the URL holds), the preconditions and the
   credential. Resolution never depends on the caller, so a caller cannot steer which code runs. `execute` is decided
@@ -278,8 +290,8 @@ Node runs the full suite; Deno, Bun and workerd run a smoke.
   differently by runtime, and ADR 0004's seam would change.
 - Running a `GET` that carries content with an empty input: it discards what the client sent (l.696-697).
 - Lossy `URLSearchParams` decoding of `input`: `%FF` would reach the verb as U+FFFD, bytes the client never sent.
-- `mem_mb` below 24 accepted and raised to 24: a deployer would believe a lower limit holds. Refused `400`: the
-  declaration is well formed, only unenforceable.
+- `mem_mb` below 24 accepted and raised to 24 on a runner without `heapCap`: a deployer would believe a lower limit
+  holds. Refused `400`: the declaration is well formed, only unenforceable.
 - `wall_ms` over the ceiling refused: the conformance fixtures declare 30000, and restactd clamps.
 - `script-error` as `trap` or `internal`: `trap` names a WebAssembly trap, `internal` says the request did not cause
   the failure, and restactd keeps it the verb's.
@@ -292,10 +304,10 @@ Node runs the full suite; Deno, Bun and workerd run a smoke.
 
 - Reads of `code`, `meta` and `policy` now resolve up, so T3's tests that read a child path move to the effective
   definition.
-- A deploy now refuses source over 256 KiB and `mem_mb` below 24, clamps `wall_ms` and `mem_mb`, normalizes `a/:x`,
+- A deploy now refuses source over 256 KiB and, on a runner without `heapCap`, `mem_mb` below 24, clamps `wall_ms` and `mem_mb`, normalizes `a/:x`,
   and refuses a `produces` that is not a legal header value.
 - Each function call hashes its output once for the entity tag.
-- Expected reds in T6, beside E3 (#27): `CORE/LIM-01` (heap exhaustion is `422`, E4, restactd#1239); `CORE/LIM-02`
+- Expected reds in T6, beside E3 (#27): `CORE/LIM-01` (heap exhaustion is `507`, restactd#1239); `CORE/LIM-02`
   (a SHOULD, warns: the tick cap outlasts every wall limit); and, under N2, every core check that sends a
   function's input as `GET` content: `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and `CORE/RES-05`.
 
@@ -303,10 +315,11 @@ Rulings (Nathan, 2026-11-11):
 
 - N1: `mem_mb` below 24 is refused `501` naming the parameter, as above; restactd is asked for a per-call heap cap
   in the run frame (stackumi/restactd#1428), after which the core honours lower values. In the conformance suite only
-  CORE/LIM-05, a SHOULD check from nightly-20261120 on, sets `mem_mb` (16); it is an expected WARN: the core refuses
-  `mem_mb` below 24 with `501`, and the deploy is refused until restactd#1428 (the per-call heap cap) is in the runner pin and
-  the core honours lower values (#17 tracks the re-pin; ADR 0008). restactd#1239 only turns the later heap exhaustion
-  into a `507`.
+  CORE/LIM-05, a SHOULD check from nightly-20261120 on, sets `mem_mb` (16). restactd#1239 only turns the later heap
+  exhaustion into a `507`.
+- Amendment line, 2026-11-25 (#288; Chris on #17): restactd#1428 is in the runner pin as `heapBytes`, so the floor is
+  the runner's 1 MiB minimum and the core passes the stored `mem_mb` as the heap cap, on a runner that reports
+  `heapCap`. On one that does not, N1's `501` stands. CORE/LIM-05 passes.
 - N2: a function's input sent as `GET` content is refused `400` naming `?input=`, the form l.689-691 requires
   (content is a MAY, l.691). restactd is asked to move `CORE/METH-01`, `CORE/RES-02`, `CORE/RES-04` and
   `CORE/RES-05` to `?input=` (stackumi/restactd#1429, closed 2026-11-12). All four pass at the pin
@@ -378,14 +391,18 @@ Limits:
 
 - stub: `deadlineMs` is 2000 with no `wall_ms`, 500 with `wall_ms=500`, and 30000 with `wall_ms=60000`, whose meta
   shows `maxDurationSeconds: 30` (l.949-951, l.1158).
-- stub: `mem_mb=64` deploys with `maxMemoryBytes: 25165824`; `mem_mb=8` is `501` naming `mem_mb`, nothing stored.
+- stub: `mem_mb=64` deploys with `maxMemoryBytes: 25165824` and the runner gets `heapBytes: 25165824`; `mem_mb=8`
+  stores and passes 8 MiB; with no `mem_mb` the runner gets no `heapBytes`.
+- stub without `heapCap`: `mem_mb=8` is `501` naming `mem_mb`, nothing stored; a stored 8 MiB record is `501` at invoke
+  and the runner is not called.
+- real runner, both drivers: a script deployed with `mem_mb=2` that retains 8 MiB answers `507` `memory-limit`.
 - stub: a body of 12 MiB runs; 12 MiB + 1 is `413` `payload-too-large` and the runner is not called.
 - stub: a deploy of 256 KiB of source succeeds; 256 KiB + 1 is `413`, nothing stored.
 - stub: the core's input and source caps equal the runner's `MAX_INPUT_BYTES` and `MAX_SOURCE_BYTES`.
 - stub: `defaultCapabilities` carries the four members of section 4 and no `maxComputeUnits` (l.1166, l.1822-1830).
 - runner, pool: `while (true) {}` with `wall_ms=300` is `504` `timeout` (l.1163-1165).
 - runner: unbounded recursion is `507` `memory-limit`.
-- runner: heap exhaustion is `422` `script-error`, asserted as the known gap and naming restactd#1239 (l.1164).
+- runner: heap exhaustion is `507` `memory-limit` (l.1164; restactd#1239, in the nightly-20261123 pin).
 
 Settlement:
 
@@ -407,7 +424,7 @@ Settlement:
   `core.fetch` resolves.
 - stub: an anonymous caller refused a read of `code`, `meta` or `policy` gets `401` with the challenge
   (l.1298-1299).
-- stub: a newline, escape or lone surrogate in the invoked route reaches the log sink percent-encoded.
+- stub: a newline or escape in the invoked route reaches the log sink percent-encoded; a route with a lone surrogate is `400` `invalid-input` and logs nothing.
 
 Features:
 

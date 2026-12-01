@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, VerbStore } from "../src/index.ts";
-import { isPrivate, ok, type Rig, seed, snapshot, varyHas } from "./dataPlane.helpers.ts";
+import {
+  aliceOperator,
+  isPrivate,
+  ok,
+  type Rig,
+  seed,
+  snapshot,
+  varyHas,
+} from "./dataPlane.helpers.ts";
 import {
   allowOf,
   deploy,
@@ -17,7 +25,7 @@ import {
   stored,
   VERB,
 } from "./deploy.helpers.ts";
-import { assertProblem } from "./helpers.ts";
+import { assertProblem, keepStrict } from "./helpers.ts";
 
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 
@@ -191,7 +199,9 @@ describe("PUT /v1/<verb>/code", () => {
   });
 
   it("is allowed to a write-grantee, who does not become the owner", async () => {
-    const r = await deployed();
+    // a deployer who does not own the anchor is refused by strict binding (ADR 0027 choice 6); this test is about the verb's
+    // own authority, which implicit binding leaves to the policy alone
+    const r = await deployed(IMPLICIT);
     await putPolicy(r, VERB, { write: ["sub:bob"] });
     assert.ok(ok(await putCode(r, VERB, { as: "bob", src: SRC2 })));
     assert.equal((await policyOf(r, VERB)).owner, "alice");
@@ -210,7 +220,9 @@ describe("PUT /v1/<verb>/code", () => {
 
 describe("DELETE /v1/<verb>/code", () => {
   it("removes the verb for its owner, and the next create is a new resource with a new owner and default policy", async () => {
-    const r = await deployed();
+    // bob creating over alice's anchor is refused by strict binding (ADR 0027 choice 6); the subject here is the
+    // verb's ownership, so binding is implicit
+    const r = await deployed(IMPLICIT);
     await putPolicy(r, VERB, { read: ["sub:bob"], execute: ["owner"] });
     assert.ok(ok(await r.call("DELETE", `${VERB}/code`, { as: "alice" })));
     assert.deepEqual(await stored(r), []);
@@ -378,7 +390,16 @@ describe("OPTIONS on verb-property paths (draft Discovery)", () => {
     const seed = rig();
     assert.equal((await deploy(seed, "animals/dogs/fido:noise", { as: "alice" })).status, 201);
     const ro = rig({
-      verbs: (v) => ({ atomicConditional: true, list: v.list.bind(v), get: v.get.bind(v) }),
+      verbs: (v) =>
+        keepStrict(
+          {
+            atomicConditional: true,
+            list: v.list.bind(v),
+            candidates: (...a) => v.candidates(...a),
+            get: v.get.bind(v),
+          },
+          v,
+        ),
     });
     // The read-only core shares nothing with `seed`; out-of-band content is put in its own store.
     const [rec] = await stored(seed);
@@ -428,7 +449,12 @@ describe("verb-property authority is read from the current policy, not a cache",
 // same with or without an object there, and so learns nothing about the object.
 describe("a refused verb act is answered the same whatever the object at its path (draft l.322-327, l.1944)", () => {
   const OBJ = "/animals/dogs/fido";
-  const opts = { identityFields: ["cookie"] };
+  // implicit: the draft's l.1944 answer is the one of a server that does not tie a verb to its object
+  const opts: Parameters<typeof rig>[0] = {
+    identityFields: ["cookie"],
+    objectBinding: "implicit",
+    noAnchors: true,
+  };
 
   type Act = [string, (r: Rig, who: string) => Promise<Response>];
   const acts: Act[] = [
@@ -458,6 +484,10 @@ describe("a refused verb act is answered the same whatever the object at its pat
   }
 });
 
+// These suites assert a verb act against an object that appears after the verb exists, or a path with no object,
+// so they run under implicit binding (ADR 0027) with no anchors created for the deploys.
+const IMPLICIT = { objectBinding: "implicit", noAnchors: true } as const;
+
 // Draft l.1944: an authorized verb act proceeds whatever the object at the verb's path.
 describe("an authorized verb act proceeds though the caller may not read the object (draft l.322-327, l.1944)", () => {
   const hidden = { owner: "bob", policy: { read: ["owner"] } };
@@ -469,7 +499,7 @@ describe("an authorized verb act proceeds though the caller may not read the obj
   ];
   for (const [name, act] of acts) {
     it(`the verb's owner can ${name} after another caller creates a hidden /notes`, async () => {
-      const r = rig();
+      const r = rig(IMPLICIT);
       assert.equal((await deploy(r, "notes:sum", { as: "alice" })).status, 201);
       await seed(r.inner, "/notes", hidden);
       const res = await act(r, "alice");
@@ -483,7 +513,7 @@ describe("an authorized verb act proceeds though the caller may not read the obj
 
   for (const name of ["PUT code", "POST /modules replacing"]) {
     it(`a write-grantee who may not read the object can ${name}`, async () => {
-      const r = rig();
+      const r = rig(IMPLICIT);
       await deploy(r, "notes:sum", { as: "alice" });
       await putPolicy(r, "/notes:sum", { write: ["sub:carol"] });
       await seed(r.inner, "/notes", hidden);
@@ -494,7 +524,7 @@ describe("an authorized verb act proceeds though the caller may not read the obj
   }
 
   it("a wildcard pattern's verb is not frozen by a literal object named {id}", async () => {
-    const r = rig();
+    const r = rig(IMPLICIT);
     assert.equal((await deploy(r, "pets/{id}:feed", { as: "alice" })).status, 201);
     const made = await r.call("PUT", "/pets/%7Bid%7D", {
       as: "bob",
@@ -513,7 +543,7 @@ describe("an authorized verb act proceeds though the caller may not read the obj
   });
 
   it("a root-pattern verb has no object to gate it", async () => {
-    const r = rig();
+    const r = rig({ ...IMPLICIT, operator: aliceOperator });
     assert.equal((await deploy(r, ":x", { as: "alice" })).status, 201);
     assert.ok(ok(await putCode(r, "/:x", { as: "alice", src: SRC2 })));
   });
@@ -551,17 +581,22 @@ describe("verb routes fail closed on a failing store or an unparseable policy", 
   };
   const verbsWith =
     (over: Partial<VerbStore>) =>
-    (v: VerbStore): VerbStore => ({
-      atomicConditional: v.atomicConditional,
-      list: v.list.bind(v),
-      get: v.get.bind(v),
-      put: v.put?.bind(v) as VerbStore["put"],
-      delete: v.delete?.bind(v) as VerbStore["delete"],
-      ...over,
-    });
+    (v: VerbStore): VerbStore =>
+      keepStrict(
+        {
+          atomicConditional: v.atomicConditional,
+          list: v.list.bind(v),
+          candidates: (...a) => v.candidates(...a),
+          get: v.get.bind(v),
+          put: v.put?.bind(v) as VerbStore["put"],
+          delete: v.delete?.bind(v) as VerbStore["delete"],
+          ...over,
+        },
+        v,
+      );
 
   async function corrupt() {
-    const r = rig();
+    const r = rig(IMPLICIT);
     await deploy(r, "a:b", { as: "alice" });
     const rec = (await stored(r))[0];
     assert.ok(rec);
@@ -603,6 +638,7 @@ describe("verb routes fail closed on a failing store or an unparseable policy", 
   it("verb writes never read the object store (draft l.322-327, l.1944)", async () => {
     let down = false;
     const r = rig({
+      ...IMPLICIT,
       objects: (o: ObjectStore) => ({
         ...o,
         getObject: (p: string) => (down ? boom() : o.getObject(p)),
@@ -630,18 +666,18 @@ describe("a new verb on a hidden object's path is created as on a free path (dra
   ];
   for (const [name, act] of creates) {
     it(`${name}: 201 and the verb exists, exactly as with no object`, async () => {
-      const r = rig(opts);
+      const r = rig({ ...opts, ...IMPLICIT });
       await seed(r.inner, "/notes", hiddenObj);
-      const fresh = rig(opts);
+      const fresh = rig({ ...opts, ...IMPLICIT });
       const got = await snapshot(await act(r, "carol"));
       assert.equal(got.status, 201);
       assert.deepEqual(got, await snapshot(await act(fresh, "carol")));
       assert.equal((await stored(r))[0]?.owner, "carol");
     });
     it(`${name}: an oversize body is 413 in both rigs, alike`, async () => {
-      const r = rig({ ...opts, maxObjectBytes: 64 });
+      const r = rig({ ...opts, ...IMPLICIT, maxObjectBytes: 64 });
       await seed(r.inner, "/notes", hiddenObj);
-      const fresh = rig({ ...opts, maxObjectBytes: 64 });
+      const fresh = rig({ ...opts, ...IMPLICIT, maxObjectBytes: 64 });
       const got = await snapshot(await act(r, "carol", "x".repeat(200)));
       assert.equal(got.status, 413);
       assert.deepEqual(got, await snapshot(await act(fresh, "carol", "x".repeat(200))));
@@ -651,7 +687,7 @@ describe("a new verb on a hidden object's path is created as on a free path (dra
 
   for (const [name] of creates) {
     it(`${name}: the former owner re-creates a deleted verb while the object is hidden`, async () => {
-      const r = rig(opts);
+      const r = rig({ ...opts, ...IMPLICIT });
       assert.equal((await deploy(r, "notes:sum", { as: "alice" })).status, 201);
       await seed(r.inner, "/notes", hiddenObj);
       assert.ok(ok(await r.call("DELETE", "/notes:sum/code", { as: "alice" })));
@@ -665,11 +701,11 @@ describe("a new verb on a hidden object's path is created as on a free path (dra
   }
 
   it("a write-grantee who may not read the object, sending exec on a replacement, gets 400 as with no object", async () => {
-    const r = rig(opts);
+    const r = rig({ ...opts, ...IMPLICIT });
     await deploy(r, "notes:sum", { as: "alice" });
     await putPolicy(r, "/notes:sum", { write: ["owner", "sub:carol"] }, "alice");
     await seed(r.inner, "/notes", hiddenObj);
-    const fresh = rig(opts);
+    const fresh = rig({ ...opts, ...IMPLICIT });
     await deploy(fresh, "notes:sum", { as: "alice" });
     await putPolicy(fresh, "/notes:sum", { write: ["owner", "sub:carol"] }, "alice");
     const want = await snapshot(

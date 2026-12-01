@@ -2,9 +2,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../../runner/src/frame.ts";
+import type { Rig } from "./dataPlane.helpers.ts";
 import { deploy, discovery, entryFor, member, rig, stored } from "./deploy.helpers.ts";
-import { assertProblem } from "./helpers.ts";
-import { HEAP, MAX_INPUT, MAX_SOURCE, put, putFn, verbProblem } from "./invoke.helpers.ts";
+import { assertProblem, stubRunner } from "./helpers.ts";
+import { HEAP, MAX_INPUT, MAX_SOURCE, put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
+
+const MiB = 1024 * 1024;
 
 const refused501 = async (res: Response, param: string) => {
   const body = await assertProblem(res, 501, "unsupported-feature");
@@ -37,34 +40,118 @@ describe("wall clock (l.949-951, l.1158)", () => {
 });
 
 describe("memory (l.1158, N1)", () => {
-  for (const mb of [64, 24, 99999]) {
-    it(`mem_mb=${mb} deploys and is stored as the runner's 24 MiB heap`, async () => {
+  const capsOf = async (r: Rig) =>
+    member(await entryFor(r, "a:v", "alice"), "capabilities") as Record<string, unknown>;
+  // `stub` is the runner the rig calls, so its calls are counted (the rig's own `stub` is not called).
+  const noHeapCap = () => {
+    const stub = Object.assign(stubRunner(), { preempts: true });
+    return { ...rig({ runner: stub }), stub };
+  };
+
+  for (const mb of [1, 8, 23]) {
+    it(`mem_mb=${mb} is stored as ${mb} MiB and reaches the runner as heapBytes`, async () => {
       const r = rig();
       await put(r, "a:v", { query: `mem_mb=${mb}` });
-      const caps = member(await entryFor(r, "a:v", "alice"), "capabilities") as Record<
-        string,
-        unknown
-      >;
-      assert.equal(caps.maxMemoryBytes, HEAP);
+      assert.equal((await capsOf(r)).maxMemoryBytes, mb * MiB);
+      assert.equal((await r.call("POST", "/a:v", { as: "alice", body: "x" })).status, 200);
+      assert.equal(r.stub.calls[0]?.opts.heapBytes, mb * MiB);
     });
   }
 
-  for (const mb of [8, 1, 23]) {
-    it(`mem_mb=${mb} is 501 unsupported-feature naming mem_mb, and nothing is stored`, async () => {
+  for (const mb of [64, 24, 99999]) {
+    it(`mem_mb=${mb} is stored as the runner's 24 MiB heap and passes it as heapBytes`, async () => {
       const r = rig();
+      await put(r, "a:v", { query: `mem_mb=${mb}` });
+      assert.equal((await capsOf(r)).maxMemoryBytes, HEAP);
+      assert.equal((await r.call("POST", "/a:v", { as: "alice", body: "x" })).status, 200);
+      assert.equal(r.stub.calls[0]?.opts.heapBytes, HEAP);
+    });
+  }
+
+  it("with no mem_mb the runner gets no heapBytes key", async () => {
+    const r = rig();
+    await put(r, "a:v");
+    assert.equal((await r.call("POST", "/a:v", { as: "alice", body: "x" })).status, 200);
+    assert.equal(r.stub.calls.length, 1);
+    assert.equal("heapBytes" in (r.stub.calls[0]?.opts ?? {}), false);
+  });
+
+  for (const mb of [8, 1, 23]) {
+    it(`without heapCap, mem_mb=${mb} is 501 unsupported-feature naming mem_mb, and nothing is stored`, async () => {
+      const r = noHeapCap();
       await refused501(await deploy(r, "a:v", { as: "alice", query: `mem_mb=${mb}` }), "mem_mb");
       assert.deepEqual(await stored(r), []);
     });
   }
 
+  it("without heapCap, mem_mb=24 and above still deploy as the 24 MiB heap", async () => {
+    const r = noHeapCap();
+    await put(r, "a:v", { query: "mem_mb=64" });
+    assert.equal((await capsOf(r)).maxMemoryBytes, HEAP);
+  });
+
   it("a refused mem_mb on a replacement leaves the existing verb as it was", async () => {
-    const r = rig();
+    const r = noHeapCap();
     await put(r, "a:v", { src: "OLD" });
     await refused501(
       await deploy(r, "a:v", { as: "alice", src: "NEW", query: "mem_mb=8" }),
       "mem_mb",
     );
     assert.equal(new TextDecoder().decode((await stored(r))[0]?.code as Uint8Array), "OLD");
+  });
+
+  // A record written by a core whose runner could cap the heap, read by one that cannot: running it uncapped would
+  // widen the limit the owner chose.
+  it("without heapCap, a stored limit below 24 MiB is 501 at invoke and the runner is not called", async () => {
+    const r = noHeapCap();
+    await putRaw(r, "a:v", {
+      declarations: { kind: "action", capabilities: { maxMemoryBytes: 8 * MiB } },
+    });
+    await verbProblem(
+      await r.call("POST", "/a:v", { as: "alice", body: "x" }),
+      501,
+      "unsupported-feature",
+    );
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  // The runner takes a whole number of bytes from 1 MiB; any other stored limit would end host-error, so it is refused.
+  for (const [what, bytes] of [
+    ["512 KiB", 512 * 1024],
+    ["a fraction of a byte", 1.5 * MiB + 0.5],
+    ["NaN", Number.NaN],
+  ] as const) {
+    it(`with heapCap, a stored limit of ${what} is 501 at invoke and the runner is not called`, async () => {
+      const r = rig();
+      await putRaw(r, "a:v", {
+        declarations: { kind: "action", capabilities: { maxMemoryBytes: bytes } },
+      });
+      await verbProblem(
+        await r.call("POST", "/a:v", { as: "alice", body: "x" }),
+        501,
+        "unsupported-feature",
+      );
+      assert.equal(r.stub.calls.length, 0);
+    });
+  }
+
+  it("the invoke 501 comes after authority: a caller who may not run the verb gets 403", async () => {
+    const r = noHeapCap();
+    await putRaw(r, "a:v", {
+      declarations: { kind: "action", capabilities: { maxMemoryBytes: 8 * MiB } },
+      policy: { execute: ["sub:alice"] },
+    });
+    await verbProblem(await r.call("POST", "/a:v", { as: "bob", body: "x" }), 403, "forbidden");
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  it("without heapCap, a stored 24 MiB limit still runs", async () => {
+    const r = noHeapCap();
+    await putRaw(r, "a:v", {
+      declarations: { kind: "action", capabilities: { maxMemoryBytes: HEAP } },
+    });
+    assert.equal((await r.call("POST", "/a:v", { as: "alice", body: "x" })).status, 200);
+    assert.equal(r.stub.calls.length, 1);
   });
 });
 

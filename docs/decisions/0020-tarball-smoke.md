@@ -32,7 +32,8 @@ output:
 7. `invoke`: the deployed verb answers 200 with its result.
 
 Every stage except `manifest` has a deadline, and a child that exceeds it is killed with its process group. In a
-process running `smoke()`, a normal exit, an error, or SIGINT, SIGTERM or SIGHUP kills the children and removes the
+process running `smoke()` or `packAll()`, a normal exit, an error, SIGINT, SIGTERM or SIGHUP, or a failed write to
+stdout or stderr (a closed pipe makes the next write fail) kills the children, `pnpm pack` included, and removes the
 temporary projects and the pnpm store.
 
 The smoke needs `pnpm build` first, the npm registry for the examples' third-party dependencies, and ports 8787 and
@@ -53,7 +54,8 @@ The smoke needs `pnpm build` first, the npm registry for the examples' third-par
 - **`minimumReleaseAge` from the repository.** The consumer install runs outside the repository's lockfile, so a
   third-party transitive range floats. The project copies the `minimumReleaseAge*` keys from the root
   `pnpm-workspace.yaml`: the 3-day window of ADR 0001 (`4320`), and any `minimumReleaseAgeExclude` entry, so an
-  urgent fix that ADR 0001 lets in through that entry reaches the smoke too.
+  urgent fix that ADR 0001 lets in through that entry reaches the smoke too. Blank and comment lines between the
+  entries do not end a key. A `minimumReleaseAge` without a number on its line fails at `install`.
 - **`--ignore-scripts`.** It stops install scripts. It does not stop code that is not in the lockfile: a floating
   transitive dependency runs at `import` and `start` with the CI host's filesystem and network. The smoke therefore
   must not run in the job that publishes (#3), where a credential would be in reach.
@@ -75,10 +77,13 @@ the billing reason in ADR 0001: a hosted job bills by the rounded-up minute. It 
 ## Consequences
 
 - `scripts/smoke-pack.test.mts` also holds the cases that must fail, each at its stage: a missing runner wasm
-  (`import`), the wasm compiler and runner modules removed (`import`), a missing `dist` file (`import`), an
-  unresolvable `@restact` dependency (`install`), a `workspace:` range (`manifest`), an undeclared import
-  (`import`), a taken port (`start`), a crashing handler (`deploy`, with its output) and a signal to the smoke
-  process (children stopped, files removed).
+  (`import`), each of the wasm compiler and runner modules removed on its own (`import`), a missing `dist` file
+  (`import`), an unresolvable `@restact` dependency (`install`), a `workspace:` range (`manifest`), an undeclared
+  import (`import`), a taken port (`start`), a crashing handler (`deploy`, with its output), a signal to the smoke
+  process (children stopped, files removed), a signal to a process running `packAll()` (`pnpm pack` stopped at
+  once), a failing `pnpm pack` (`pack`, with the package name and its output), a closed stdout or stderr under
+  `node:test` (`pnpm pack` and its descendants stopped) and the cooldown copy (a `minimumReleaseAge` without an
+  integer fails at `install`; entries after a blank or comment line are kept).
 - A third-party release that is older than the window can turn an unrelated pull request red, because the install
   floats. The failure names the stage and carries pnpm's output.
 - The smoke does not type-check the consumer and runs only on Node and Linux. Other runtimes stay with the runner and

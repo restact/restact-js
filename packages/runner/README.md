@@ -75,10 +75,10 @@ Both calls, as a sketch (`component` and `input` are `Uint8Array`s you supply):
 
 ```ts
 const runner = createRunner();
-const out = await runner.wasmVerbs.compile(component, { recompile: false });
-// `deadlineMs` on compile bounds it by the time a caller has left: the pool ends it there (at most the validate
-// limit), the in-process driver only refuses a compile with none left, since it cannot interrupt one. The core's own
-// builds pass none.
+const out = await runner.wasmVerbs.compile(component, { recompile: false }); // { recompile, signal? }
+// The pool ends a compile at its 10 s validate limit; the in-process driver cannot interrupt one, and the compile
+// holds the thread until it ends. On the pool a caller may stop waiting on its own timer, and the abandoned compile
+// holds its worker until it finishes or reaches the limit.
 if (out.ok) {
   const { artifactSha256, imports, functions, artifact } = out.value;
   const run = await runner.wasmVerbs.invoke(artifact, input, {
@@ -87,6 +87,7 @@ if (out.ok) {
     fuel: 200_000_000,
     memoryBytes: runner.wasmVerbs.maxMemoryBytes,
     // http: true runs an HTTP verb in mode 0x03; any other value runs mode 0x01.
+    // signal: an AbortSignal that ends the call with `timeout`, as on `invoke`.
   });
 }
 ```
@@ -105,44 +106,80 @@ whole tree's compute, and fuel only ends a frame sooner.
 
 Pulley is a Wasmtime Tier 2 feature and gets no security advisories. The security boundary is the outer component, the
 runner instance, which the host bounds by size, fuel, memory and the deadline. Run untrusted wasm verbs on the Node pool
-or on workerd; in process on Node, Deno or Bun nothing ends an escaped verb's loop.
+only: in process, on Node, Deno, Bun or workerd, nothing the core controls ends an escaped verb's loop. `createCore`
+refuses an in-process runner unless the host sets `trustedVerbs: true`
+([ADR 0019](../../docs/decisions/0019-trusted-verbs.md)).
 
 | Driver     | Component cap | Memory ceiling | CPU bound                                             |
 | ---------- | ------------- | -------------- | ----------------------------------------------------- |
 | In process | 1 MiB         | 16 MiB         | fuel, 100,000,000 per second of the verb's wall limit |
 | Pool       | 2 MiB         | 512 MiB        | fuel (1e11 at most) and `terminate()` at the deadline |
 
-`maxMemoryBytes` is the ceiling; the driver clamps a larger `memoryBytes`, up to the header's 512 MiB, to it; a value
-outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each `<import>#<function>` the
-component declares, which the core checks at deploy (restactd's rule H15, in its
-[wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md)).
+`maxMemoryBytes` is the ceiling, 16 MiB in process and 512 MiB on the pool unless the `wasmMaxMemoryBytes` option of
+`createRunner` or `createPool` sets it (see below); the driver clamps a larger `memoryBytes`, up to the header's 512
+MiB, to it; a value outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each
+`<import>#<function>` the component declares, which the core checks at deploy (restactd's rule H15, in its [wasm-runner
+host
+contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md)).
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
 the 1 MiB default. Every compile and every run gets a fresh instance, and there is no `invokeSync` for wasm.
 
-Pool worst case: a runner instance can reach under 4 times the memory ceiling while a verb grows, 2112 MiB with its
-own, and any deployer can write such a verb. One worker per deepest tree level is blocked at a time, so 9 concurrent
-runs (the default `maxWorkers`) can hold about 18.6 GiB. Lower `maxWorkers` to bound it: the worst case is
-`maxWorkers` times 2112 MiB, so 4 gives about 8.25 GiB, at the price of queueing and `503`s under load. In process the
-ceiling is 16 MiB and the 32 MiB default clamps to it. The worst growth measured at that ceiling, restactd's D12
-pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runner linear memory
-(`test/wasm-memory.test.ts`), inside the 84 MiB of a 128 MB isolate that ADR 0015 ruling K allows it.
+Pool worst case: a runner instance can reach under 4 times the memory ceiling while a verb grows, 2112 MiB with its own,
+and any deployer can write such a verb. One worker per deepest tree level is blocked at a time, so 9 concurrent runs
+(the default `maxWorkers`) can hold about 18.6 GiB. Lower `maxWorkers` to bound it: the worst case is `maxWorkers` times
+2112 MiB at the default 512 MiB ceiling (`maxWorkers` x (4 x ceiling + 64 MiB) in general), so 4 gives about 8.25 GiB,
+at the price of queueing and `503`s under load. In process the ceiling is 16 MiB and the 32 MiB default clamps to it.
+The worst growth measured at that ceiling, restactd's D12 pattern (`size+1` pages until refused, then one page), peaks
+at 65.4 MiB of runner linear memory (`test/wasm-memory.test.ts`), inside the 84 MiB of a 128 MB isolate that ADR 0015
+ruling K allows it.
+
+### The memory ceiling option
+
+`createRunner({ wasmMaxMemoryBytes })` and `createPool({ wasmMaxMemoryBytes })` set the ceiling a wasm verb's memory
+clamps to: an integer from 65,536 (64 KiB) to 536,870,912 (512 MiB), kept as given. The default is 16,777,216 in process
+and 536,870,912 on the pool. A value outside the range, or not an integer number, throws a `RangeError` at construction.
+A deploy's `mem_mb` above the ceiling clamps to it, and a run that needs more than the ceiling allows answers
+`memory-limit`. Discovery shows the verb's `maxMemoryBytes` clamped to the configured ceiling.
+
+To size it, take the runner instance's peak as just under four times the ceiling while a verb grows (the backing buffer
+doubles on the last grow, ADR 0015 section 5), plus the runner's own use, about 64 MiB, which is how the pool's 512 MiB
+becomes 2112 MiB of runner linear memory (the worker's V8 heap and the frame buffers come on top). The worked example: a
+ceiling of 64 MiB bounds an instance near 4 x 64 + 64 = 320 MiB of runner linear memory, so the 9 concurrent runs of the
+default `maxWorkers` hold about 2.8 GiB of it at worst, against 18.6 GiB at 512 MiB. In process the same arithmetic has
+to fit the host's memory: at 16 MiB the worst growth measured peaks at 65.4 MiB of runner linear memory, and raising it
+to 32 MiB passes 127 MiB of inner memory alone, which a 128 MB workerd isolate cannot hold. Raise the in-process ceiling
+only on a host with that room, and lower the pool's to bound its worst case.
+
+The worst in-process corner is a 12 MiB input, a 1 MiB component and a 12 MiB echo after D12 growth to the ceiling, in
+one call (probe mode 11). It totals 90.2 MiB against the 122.1 MiB a 128 MB isolate leaves. The terms, measured unless
+marked: 13 MiB host baseline (restactd's figure, a constant), 1.3 MiB for the artifact the store holds (a constant: the
+probe's artifact is a few KiB), 13.3 MiB for the one frame a call holds (the artifact and the input in a single buffer,
+counted live after a collection), 50.6 MiB of runner linear memory and 12 MiB of output. With the 77.5 MiB of linear
+memory restactd measured at this corner in place of 50.6, the total is 117.1 MiB, still under. `test/wasm-peak.test.ts`
+counts the buffers and fails above 122.1 MiB. A call keeps one copy of the input: the core hands it over and the driver
+drops it once the frame is built, so a caller that keeps its own reference to a 12 MiB input adds that copy.
 
 ## API
 
-- `validate(source)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.
-- `invoke(source, input, { deadlineMs, imports?, onLog?, http? })`: `Promise<Outcome<Uint8Array>>`. `input` must be a
-  `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function. A missing or
-  malformed argument resolves `host-error` before the verb runs. `http: true` runs the verb in an HTTP frame (mode
-  `0x03`); the pool carries the flag to its worker. The `request` and `response` functions can be called in any
-  frame; what a frame's embedder does with them is its own. In mode `0x03` the runner calls the script's
-  `handle(input)` when it defines one and applies the `{status, headers, body}` it returns through `setStatus`,
-  `setHeader` and, for the content type, `setContentType`; with no `handle` it calls `invoke(input)`, as mode `0x01`
-  does. A verb that returns a forged `invalid-verb-response` is reported as `invalid-input`.
-- `invokeSync(source, input, { deadlineMs, imports?, onLog?, http? })`: `Outcome<Uint8Array>`, on the in-process runner
-  only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child on the same thread.
-  Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from `@restact/runner`);
-  retry once the load lands, or await an `invoke` or `validate`. If the load has failed permanently (tampered bytes) it
+- `validate(source, { signal? }?)`: `Promise<Outcome<void>>`. A syntax error is `syntax-error` with a line and column.
+- `invoke(source, input, { deadlineMs, imports?, onLog?, http?, heapBytes?, signal? })`: `Promise<Outcome<Uint8Array>>`.
+  `input` must be a `Uint8Array`; `deadlineMs` must be a finite number of at least 0; `onLog`, if given, a function;
+  `signal`, if given, an `AbortSignal`. A missing or malformed argument resolves `host-error` before the verb runs.
+  `http: true` runs the verb in an HTTP frame (mode `0x03`); the pool carries the flag to its worker. The `request` and
+  `response` functions can be called in any frame; what a frame's embedder does with them is its own. In mode `0x03`
+  the runner calls the script's `handle(input)` when it defines one and applies the `{status, headers, body}` it
+  returns through `setStatus`, `setHeader` and, for the content type, `setContentType`; with no `handle` it calls
+  `invoke(input)`, as mode `0x01` does. A verb that returns a forged `invalid-verb-response` is reported as
+  `invalid-input`. `heapBytes` lowers this call's QuickJS heap below the 24 MiB default, through the frame's heap-cap
+  flag (restactd ADR-0171); a verb that outgrows it gets `memory-limit`. It must be an integer of at least 1 MiB, else
+  the call resolves `host-error`; omitted, or at or above 24 MiB, the call gets the 24 MiB heap. `invokeSync` and the
+  pool's `invoke` take it too.
+- `invokeSync(source, input, { deadlineMs, imports?, onLog?, http?, heapBytes?, signal? })`: `Outcome<Uint8Array>`, on
+  the in-process runner only. It exists so a `compose.invoke` import, which must return bytes at once, can run a child
+  on the same thread. Until the modules have loaded it starts the load and throws `RunnerNotReadyError` (exported from
+  `@restact/runner`); retry once the load lands, or await an `invoke` or `validate`. If the load has failed
+  permanently (tampered bytes) it
   returns the same `host-error` Outcome as `invoke`. Otherwise it returns an `Outcome` as `invoke` does, bad arguments
   and a closed runner included. It blocks the thread, cannot be preempted, and builds its instance from the compiled
   modules on each call. The deadline is checked at imports, in the WASI clock stubs, at stderr writes and after return,
@@ -151,12 +188,24 @@ pattern (`size+1` pages until refused, then one page), peaks at 65.4 MiB of runn
   base RSS on Node 22). On workerd's 128 MB isolate a deep tree can exceed the limit and end every request on that
   isolate. Browsers may refuse a synchronous `new WebAssembly.Instance` of a large module on the main thread, which ends
   `unavailable`; run `invokeSync` there inside a Web Worker.
+- `signal`: an `AbortSignal` that ends a call the way its deadline does, with `timeout`. It is for a caller that holds
+  a deadline of its own, such as the request deadline of `@restact/core`; the core passes it on `invoke`, `validate`, a
+  deploy's `wasmVerbs.compile` and `wasmVerbs.invoke` (a shared build's compile gets none). A call whose signal is
+  already aborted resolves `timeout` before it does any work. On the pool an abort acts as the pool's own timer does: a
+  queued call leaves the queue, a running call's worker is ended, and the call resolves `timeout`. In process a run is
+  synchronous and its imports return at once, so an abort from a timer cannot land while the verb runs. The signal is
+  checked at entry and after each await before the run (the cold load), and `deadlineMs` is what ends a running call.
+  The checks at imports, interrupt ticks and the WASI clock stubs catch only an abort raised during the run itself, by
+  an import that calls `abort()`. A `signal` that is not an `AbortSignal` of the runner's own realm resolves
+  `host-error` before anything runs, so a signal made in another realm (a `vm` context) is refused.
 - `httpFrames`: `true` on both drivers: the runner accepts HTTP frames (the `http` option).
 - `asyncImports`: `false` on the in-process runner (imports must return synchronously), `true` on the pool
   (imports may return promises). The pool has no `invokeSync`.
-- `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a running
-  invocation is not ended at the deadline. `@restact/core` advertises composition only for a runner with both
-  `asyncImports` and `preempts` true.
+- `preempts`: `true` on the pool, which terminates a worker at the deadline, and `false` in process, where a pure-JS
+  loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run), and
+  so is nearly every native builtin, since the runner's builtins poll the interrupt (restactd ADR-0182); the few it
+  does not poll, such as a very long prototype chain, can run past it. `@restact/core` throws for a runner that does not report `true` unless its host sets
+  `trustedVerbs: true`, and advertises composition only for a runner with both `asyncImports` and `preempts` true.
 - `close()`: refuses later calls with `unavailable`. On the pool it also resolves queued calls and composed
   children with `unavailable`, lets in-flight calls finish or reach their own deadlines (so a long deadline delays
   shutdown), then terminates the workers.
@@ -183,12 +232,122 @@ In process the functions must be synchronous; one that returns a promise gives `
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
 of its own limit and `remainingMs`.
 
+### The pool and its queue
+
+```ts
+import { createPool } from "@restact/runner/node";
+
+// At most 8 calls waiting and 32 MiB of their data held; a ninth call, or one that would pass 32 MiB, is refused.
+const pool = createPool({ maxQueue: 8, maxQueuedBytes: 32 * 1024 * 1024 });
+const out = await pool.invoke(source, input, { deadlineMs: 5000 });
+if (!out.ok && out.error.code === "unavailable") {
+  // "the pool is at capacity": nothing ran, and there is no retryAfterMs
+}
+```
+
 `createPool` options: `size` (default 2) caps how many workers run a verb at once. A worker waiting on an import
 is not counted, so up to `maxWorkers` (default 9, never below `size`) calls can be in flight. A call over that
-limit queues, and with `maxQueue` (default 64) already waiting it resolves `unavailable`. `onLog` and `wasm` are
-the other options. Workers start on the first call. `validate` on the pool is limited to 10 s.
+limit queues under its own deadline; executors are not a ceiling. `maxQueue` (default 64) counts the calls queued
+and the calls waiting on the pool's cold load, so `maxQueue: 0` on a pool that has not loaded refuses every call
+until it has; a refused call still starts the load. A call the pool can see will wait, because a
+queue exists or no executor is free or can be started, takes its place before its data is copied, calls sent in the
+same turn included, and gives it back when it is handed to a worker; a call that finds a free executor on a loaded
+pool never counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`)
+counts the bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
+length. The bytes are reserved before the pool copies anything. The queue is checked once more when the
+call is submitted, so a call whose executor was taken between its reservation and its submit (a blocked parent's
+import returned, a worker was killed, a backoff began) is refused after its copy, within `maxQueuedBytes`, and never
+starts. The bytes are released when the call is handed to a worker or ends
+first, so at the default the queue and the cold load together hold at most 256 MiB of caller data. No call carries both
+an input and a component: an `invoke` is at most 12 MiB of input plus twice its source length (at most 2 × 262,144
+bytes), and a wasm verb call is its input plus its artifact. The pool does not cap an artifact before it reserves
+it, so a 12 MiB input with an artifact over 4 MiB is refused on an empty pool at the 16 MiB minimum, and no retry
+succeeds. A host that serves large artifacts sets `maxQueuedBytes` to at least 12 MiB plus its largest artifact. A
+call over either ceiling resolves `unavailable` with the message "the pool is at capacity" and no `retryAfterMs`; a composed child over one is
+`unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
+start on the first call. `validate` on the pool is limited to 10 s.
 
-`createRunner` takes `wasm` and `onLog`. A call's own `onLog` replaces that one for the call; the runner's is the
+### Pool events and counts
+
+```ts
+import { createPool } from "@restact/runner/node";
+
+const pool = createPool({
+  size: 2,
+  onEvent: (e) => console.log(e.kind, e.slot, e.correlationId, e.classification),
+});
+await pool.invoke(source, input, { deadlineMs: 5000, correlationId: "req-7f3a" });
+console.log(pool.executors); // { live: 1, spare: 1, lost: 0, backingOff: 0 }
+```
+
+`onEvent(e)` is called when a worker fails to start, is lost, or does not end after a kill. A throw or a rejection from
+it touches no call. It must be a function, else `createPool` throws a `TypeError`. An event is
+`{ kind, slot, correlationId, classification, security, dropped, fix?, untrustedHead? }`: `slot` is the 0-based
+worker slot, or `null` for the whole pool; `correlationId` is the id of the call it concerns, or `null`;
+`classification` is a fixed word and never a worker's own text; `security` is `true` for a `protocol-breach`;
+`dropped` counts events of this kind held back (below). `untrustedHead` is the escaped first 4 KiB of the message of
+a worker lost by `error`. It reaches `onEvent` only and is never printed.
+
+| `kind`            | `classification`                                                                                                                  | When                                                                                        |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `start-failed`    | `constructor-threw`, `exited-before-ready`, `ready-timeout`                                                                       | A worker did not come up: `new Worker` threw, it exited first, or it was not ready in 10 s. |
+| `backoff-entered` | `failed-start`                                                                                                                    | A failed start began a backoff.                                                             |
+| `backoff-left`    | `period-ended`                                                                                                                    | The backoff ended; nothing starts until a call needs a worker.                              |
+| `executor-lost`   | `exit`, `error`, `messageerror`                                                                                                   | A worker that was up ended without the pool asking.                                         |
+| `protocol-breach` | `wrong-id`, `message-while-outstanding`, `idle-message`, `unread-reply`, `malformed`, `log-flood`, `bad-log-field`, `bad-outcome` | A worker sent something the host does not accept (below). The pool ends it.                 |
+| `slot-lost`       | `end-not-observed`                                                                                                                | A worker the pool killed has not exited 1 s later.                                          |
+| `slot-recovered`  | `end-observed`                                                                                                                    | That worker exited after all.                                                               |
+| `all-slots-lost`  | `end-not-observed`                                                                                                                | Every one of `maxWorkers` slots is lost. `fix` says to restart the host process.            |
+
+A worker is hostile input: the pool re-checks every message it sends. A `protocol-breach` ends the worker, resolves a call
+in progress `host-error`, and leaves a call that had finished with its outcome (`unread-reply`). The breaches are a
+request id that is not the next one, any message while an import request is outstanding or from an idle worker (a `ready` is accepted only as the
+worker's first message), an import name outside the WIT or an argument of the wrong type or count, more than 64 log lines in a call, a log
+`stream` or `level` outside the lists, and an outcome that is not the shape of one. The worker's log lines arrive as
+raw text and the pool escapes them. A `minted` outcome holds only when the pool can derive it: a code the runner build
+attests, or a code and message the pool handed to that call from an import. So a verb's own `timeout` is `minted: false`
+(`422` through the core), and a worker's `minted` claim of `unavailable` is a `minted` `host-error` with a fixed message, since its call may have
+written; an `unavailable` the verb wrote itself stays `minted: false`. A `protocol-breach` is always printed, with or without `onEvent`.
+
+`start-failed`, `executor-lost` and `protocol-breach` go out at most once a second per kind. The first goes at once;
+later ones in the window are held, the newest replaces older ones, and it goes out when the window ends with `dropped`
+set to the number held less one. The other kinds go out once per change.
+
+With no `onEvent`, each event is one `console.warn` line, and a security event is printed even with one:
+
+```
+restact: executor-lost slot=3 correlation=0f8c2d6e-1c4b-4a8e-9d2f-6b3a7c1e5f90 classification=exit
+```
+
+A line has `slot=-` and `correlation=-` where the event has none, then ` dropped=<n>` when `n` is above 0, then `: <fix>`
+for `all-slots-lost`.
+
+`correlationId` is a call option on `validate`, `invoke`, `wasmVerbs.compile` and `wasmVerbs.invoke`: 1 to 128
+printable ASCII characters (`/^[\x21-\x7e]{1,128}$/`), else the call is `host-error` before a worker starts.
+
+`pool.executors` is a fresh frozen `{ live, spare, lost, backingOff }`. `live` counts workers that are started and not
+ended, `spare` those of them that are ready and have no call, `lost` the slots whose end was not observed 1 s after the
+kill, and `backingOff` is `size` less `live` during a failed-start backoff and 0 otherwise. A worker in its first second
+of ending is in none.
+
+A worker is ready once its spare instance is built. A worker that cannot start answers `unavailable` and nothing ran, so the call can be retried. The pool then starts no
+worker for 1 s, and for 2, 4, 8, 16 and 30 s after each further failed start, and starts none while idle. A call that
+needs a new worker during the backoff answers `unavailable` at once, with `error.retryAfterMs`, the time until the backoff
+ends in milliseconds (the core turns it into a `Retry-After` header); a call that finds a spare worker, or waits behind
+busy ones, is not affected. `retryAfterMs` is on a `minted` `unavailable` the pool itself produced for a backoff, and
+never on the all-slots-lost case or on anything a worker claimed. A worker that comes up resets the period to 1 s. A slot is free again when its worker's exit is
+observed: a killed worker counts toward `maxWorkers` until then, and with every slot lost calls answer
+`unavailable` with `operator: every executor slot is lost; restart the host process`.
+
+`createRunner` takes `wasm`, `onLog`, `maxTicks` and `wasmMaxMemoryBytes` ("The memory ceiling option" above).
+`maxTicks` lowers the runner's per-call
+tick cap, which defaults to 4,000,000 and which the runner never raises; a call that spends it ends `cpu-budget`. It
+must be an integer of at least 1 or the constructor throws a `RangeError`; a value above 4,000,000 is accepted and
+clamped by the runner. The package passes it through the runner's own WASI environment as the one variable
+`RESTACT_JS_MAX_TICKS` (restactd#899) and never forwards `process.env`; unset, the environment stays empty. `createPool`
+takes `maxTicks` too and hands it to every worker. A tick is about 30 microseconds of a tight loop on the reference
+machine, so the default is about three minutes of CPU for `while (true) {}`; see ADR 0003. Wasm verbs get no environment. A call's own
+`onLog` replaces that one for the call; the runner's is the
 fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
 logged them, so concurrent calls never see each other's lines. Each `onLog` entry is
 `{ stream: "log" | "stderr", level?, line, truncated }`, capped at 64 lines of 4096 bytes per call. `line` is a
@@ -197,23 +356,149 @@ U+2028/U+2029 and the Unicode format characters (category Cf, such as bidi overr
 pinned to Unicode 17.0) are escaped too, so a line carries no raw control or invisible formatting character. An
 `onLog` that throws ends that call `host-error` and no other.
 
+## Driver contract suite
+
+`@restact/runner/contract` is the suite a driver with `preempts: true` must pass ([ADR 0023](../../docs/decisions/0023-executor-family.md)
+sections 1 and 2). It imports nothing from `node:`, so it loads on Node, Deno, Bun and workerd, and it needs no test
+framework.
+
+```ts
+import { readFile } from "node:fs/promises";
+import { createPool } from "@restact/runner/node";
+import { runContract } from "@restact/runner/contract";
+
+const opts = { size: 2, maxWorkers: 4 };
+
+// The runner's modules are in the package's gen/ directory, two levels above its node entry.
+const gen = (name: string) =>
+  new URL(`../../gen/${name}`, import.meta.resolve("@restact/runner/node"));
+
+// A driver whose every load waits for `gate`; the four cold checks need it (see Signal checks).
+const makeGated = (gate: Promise<void>) =>
+  createPool({
+    ...opts,
+    wasm: {
+      bytes: async (name: string) => {
+        await gate;
+        return new Uint8Array(await readFile(gen(name)));
+      },
+    },
+  });
+
+const report = await runContract(() => createPool(opts), { makeGated });
+for (const line of report.lines) console.log(line);
+if (!report.ok) throw new Error("the driver does not keep the promises");
+```
+
+The argument is a function that returns a fresh driver. Each check that runs calls it once and closes the driver
+afterwards, so a check never sees another's state; a skipped check does not call it. A result of `make` that is not
+an object with `invoke`, `validate` and `close` fails the check, and a driver that arrives after the 30 s wait is
+closed. One check alone runs as
+`contractChecks.find((c) => c.id === "p1-invoke-loop")?.run(make)`. A check never rejects: a driver that throws, hangs
+or rejects fails its check, with the call it was making and what came back. Every wait on the driver has a backstop
+of its limit plus 1 s plus 5 s: 6.5 s for a call, 16 s for `validate` and `compile`, 36 s for a warm-up call, 30 s
+for `make` and 5 s for `close`.
+
+The promises of a `preempts: true` driver, each shown through what the host can see:
+
+1. A call settles once and never rejects, within 1 s of its limit: a minted `timeout` however the guest stalls (a loop, a
+   native builtin, an import that never answers), `host-error` for a malformed call.
+2. The guest stops within 1 s of the limit. The suite shows its host-visible consequence: promise 1's bound, then
+   promise 3's silence.
+3. Once settled, no import of that call is dispatched, no log line reaches a sink and a late reply is dropped.
+4. Ending one call ends no other.
+5. A slot is free once its executor's end is observed. The suite does not check this promise yet.
+
+`validate` and a wasm `compile` settle within the driver's 10 s limit too. Two slow checks fill the executors with busy
+loops and show that a queued `validate` or `compile` ends as a `timeout` at that limit; they take about 11 s each, and
+`slow: false` skips them. `concurrency` (an integer from 1 to 9, default 2) is how many calls the suite sends at once;
+set it to the number of calls the driver runs at once, a pool's `size`. The four signal checks of the `queue` stage
+depend on it the same way as the slow checks: they fill `concurrency` executors, so a lower value leaves a free one
+and the call is not queued. The check for promise 3 sends one call per
+executor after a timeout to see that none receives the late reply, so a lower value leaves some executors unchecked.
+The two slow checks fill only `concurrency` executors, so with a lower value the queued call finds a free executor and
+both fail on a correct driver. A value outside 1 to 9 is a `RangeError` from `runContract` and a `fail` result from one
+check's `run`. At `concurrency: 1` the check for promise 4 needs two calls at once and is `not-applicable`, so `ok` can
+be true with promise 4 never shown; run at least 2 to show it.
+
+Each result has a `status`:
+
+| Status           | Meaning                                                                                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pass`           | The promise held.                                                                                                                                                        |
+| `fail`           | It did not. The line reads `FAIL <id>: promise <n> (<rule>): <title>; observed <JSON> after <ms> ms`.                                                                    |
+| `not-applicable` | The driver does not claim what the check needs: no `wasmVerbs`, `asyncImports` not `true`, `preempts` not `true`, or `concurrency` 1 for the check that needs two calls. |
+| `skipped`        | `slow: false` left the check out, or `makeGated` is not given for a cold check.                                                                                          |
+
+`report.ok` is true when no check failed or was skipped and at least one passed. A driver whose `preempts` is not
+`true`, the in-process runner for one, gets every check `not-applicable` and `ok` false: nothing was shown, so it
+cannot claim the suite. A driver without `wasmVerbs` gets its 12 wasm checks (seven of them signal checks) `not-applicable`, and `ok` is still
+true if nothing else failed or was skipped. Without `makeGated` the suite is not ok.
+
+### Signal checks
+
+An abort ends a call as a minted `timeout` within 1 s of the abort, wherever the call is. Fourteen checks, with ids
+`p1-signal-<call>-<stage>`, ask this of `invoke`, `validate`, `compile` and the wasm `invoke`:
+
+| Stage   | What the check does                                                                                                                           |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `entry` | Passes an already-aborted signal. The call ends within 1 s of the call, and for the two invoking calls no `compose` import is reached.        |
+| `queue` | Fills every executor with a busy loop, starts the call and aborts it 100 ms later.                                                            |
+| `cold`  | Starts the call on a driver whose loads are held shut (below) and aborts it 100 ms later. Afterwards the gate opens and one call must answer. |
+| `run`   | Parks the call in a `compose` import that never answers and aborts once the import is reached. `invoke` and the wasm `invoke` only.           |
+
+What an ignored abort looks like depends on the stage:
+
+- `entry`: the call runs. It answers something other than a `timeout`, or the `compose` import is called, and the check
+  fails.
+- `queue`, `cold`: the subject's own deadline is 3 s, so `invoke` and the wasm `invoke` end after the 1 s window and the
+  check fails. `validate` and `compile` take no deadline, so an ignored abort ends them when the driver's own 10 s limit
+  does, or never, and the check fails at its 9 s backstop at the latest.
+- `run`: the import must be reached within 1.5 s, so that an ignored abort outlasts the window. A call that reaches it
+  later fails, because its own deadline would end it inside the window and pass for an honoured abort.
+
+The queue and cold checks measure from the moment the abort fires, and fail a call that settled before it. A fifteenth
+check, `p1-compile-never-rejects`, calls `wasmVerbs.compile` with no options and with a detached component;
+each must resolve `host-error` within 1 s and not reject. One well-formed compile runs first, so a cold toolchain is not
+charged to the two calls, which do no compile work.
+
+A cold load is one the suite cannot hold open on a driver it did not build, so the four `cold` checks need
+`makeGated`: a function that gets a `gate` promise and returns a driver whose every runner and build fetch awaits it.
+For `createPool`, that is a `wasm.bytes` that awaits the gate (the default loader needs no option, so the lead example gives
+one, reading the runner's modules from the package's `gen/` directory). Every load of the runner waits on the gate until
+the suite opens it.
+
+The suite opens the gate when a cold check ends, passed or failed, and closes the gated driver. A `makeGated` that
+throws, rejects, returns something that is not a driver, or does not settle within 30 s fails the check. The wasm
+`invoke` cold check takes its artifact from the driver `make` returns, because a compile on the gated driver would wait
+on the gate. Without `makeGated` the four cold checks are `skipped`, and a skip is not ok: `report.ok` is false until
+the option is given. A check that is both `skipped` and `not-applicable` is reported `skipped`.
+
+Two cases have no black-box check. Promise 5 shows only in an executor's own accounting, and an abort during the run of
+`validate` or `compile` cannot be placed from outside, since neither takes an import to park in.
+
+The suite is part of the public driver interface. A new check or a changed pass condition is a minor change named in
+the changelog, because it can fail a custom driver that passed before. The core cannot check a custom driver's claim
+that it keeps the promises (ADR 0023 section 2); the suite is how an author shows it, and the host that runs the driver
+is the one that decides to trust it.
+
 ## Error codes
 
-| Code                  | When                                                                                   |
-| --------------------- | -------------------------------------------------------------------------------------- |
-| `timeout`             | The deadline passed.                                                                   |
-| `trap`                | The wasm instance trapped.                                                             |
-| `memory-limit`        | A stack overflow in the verb or in a callback it recursed into.                        |
-| `cpu-budget`          | The runner's tick cap ran out.                                                         |
-| `syntax-error`        | `validate` found a parse error. `invoke` reports unparseable source as `script-error`. |
-| `script-error`        | The verb threw or failed to parse. Heap exhaustion is also `script-error`.             |
-| `internal`            | The runner's own fault.                                                                |
-| `invalid-input`       | The verb returned a forged reserved code, or the script has no `invoke` function.      |
-| `unsupported-feature` | The verb called an import you did not supply.                                          |
-| `unavailable`         | Closed, the pool is at capacity, or the runner could not be built.                     |
-| `host-error`          | An import, `onLog` or a worker failed; bad arguments; a failed integrity check.        |
-| `payload-too-large`   | Source over 256 KiB or input over 12 MiB, refused before anything runs.                |
-| any other             | The verb's own, or an import's refusal; check `minted`.                                |
+| Code                  | When                                                                                         |
+| --------------------- | -------------------------------------------------------------------------------------------- |
+| `timeout`             | The deadline passed.                                                                         |
+| `trap`                | The wasm instance trapped.                                                                   |
+| `memory-limit`        | The heap ran out, or a stack overflow in the verb or in a callback it recursed into.         |
+| `cpu-budget`          | The runner's tick cap ran out (see `maxTicks`).                                              |
+| `syntax-error`        | `validate` found a parse error. `invoke` reports unparseable source as `script-error`.       |
+| `script-error`        | The verb threw or failed to parse.                                                           |
+| `internal`            | The runner's own fault.                                                                      |
+| `invalid-input`       | The verb returned a forged reserved code, or the script has no `invoke` function.            |
+| `unsupported-feature` | The verb called an import you did not supply.                                                |
+| `unavailable`         | Closed, the pool is at capacity, a worker could not start, or the runner could not be built. |
+| `host-error`          | An import, `onLog` or a worker failed; bad arguments; a failed integrity check.              |
+| `payload-too-large`   | Source over 256 KiB or input over 12 MiB, refused before anything runs.                      |
+| any other             | The verb's own, or an import's refusal; check `minted`.                                      |
 
 `payload-too-large` is in the draft's error table (413, "the request content exceeds a server size cap").
 Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
@@ -241,13 +526,20 @@ resolves `trap` ("Out of bounds memory access") instead of `memory-limit`, and t
 browser row has no test.
 
 In process, nothing preempts wasm, but the runner reads the clock on every interrupt tick (restactd#1308), so a
-pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. Native builtins never poll the
-interrupt (restactd#906), so one long builtin call runs past the deadline. On workerd `performance.now()` and
-`Date.now()` are frozen during synchronous code, so the in-process deadline does not fire at all, and the platform's
-CPU limit ends the request with no `504`. `RESTACT_JS_MAX_TICKS` (restactd#899) has no effect, because the guest's
-WASI environment is empty. Untrusted verbs belong on the pool, whose wall-clock deadline preempts a native builtin
-call, a loop and a hung import alike. Across a composition tree in process the overrun is a native builtin call
-per frame (ADR 0003).
+pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. The runner's native builtins poll
+the interrupt too (restactd ADR-0182), so a looped sort, `JSON.stringify` or `JSON.parse`, `repeat`, `replace`, a
+backtracking `RegExp` or a long concatenation ends at the deadline as well. What the runner does not poll still runs
+past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those, a 100,000-deep prototype chain
+overran a 300 ms deadline by 3.2 s, measured (restactd#1676), and a looped `TypedArray.prototype.sort` is not charged by the
+tick cap (restactd#1675), so only the deadline ends it. On workerd `performance.now()` and `Date.now()` are frozen during
+synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request
+with no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
+pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
+requires `trustedVerbs: true` for an in-process runner. A Dynamic Workers driver for hosted Cloudflare, which would keep
+promise 2 in two parts, is planned ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
+[#314](https://github.com/stackumi/restact-js/issues/314)); it is not in this package yet, and the workerd row above is
+the in-process runner. Across a composition tree in process the overrun is a native
+builtin call per frame (ADR 0003).
 
 Deno needs two permissions:
 
@@ -259,10 +551,11 @@ Deno needs two permissions:
 ## Limits and memory
 
 - Source 256 KiB, input 12 MiB, both checked before framing.
-- The QuickJS heap is capped at 24 MiB, typed-array data included. Heap exhaustion comes back as `script-error`,
-  not `memory-limit` ([stackumi/restactd#1239](https://github.com/stackumi/restactd/issues/1239)). A stack
-  overflow comes back as `memory-limit`. The runner declares no linear-memory maximum, so memory outside the heap
-  is bounded only by the size caps ([#1238](https://github.com/stackumi/restactd/issues/1238)).
+- The QuickJS heap is capped at 24 MiB, typed-array data included, and a call can lower it with `heapBytes`.
+  Heap exhaustion comes back as `memory-limit`, minted
+  ([stackumi/restactd#1239](https://github.com/stackumi/restactd/issues/1239)), as does a stack overflow. The
+  runner's linear memory declares a 160 MiB maximum, 2560 pages
+  ([#1238](https://github.com/stackumi/restactd/issues/1238)).
 - Every call gets a fresh instance; nothing carries over between calls.
 - Pool memory: one added worker (instance plus spare) costs about 12 to 14 MiB of RSS, measured once by hand on
   Node 22, arm64 macOS. Peak is `maxWorkers` times the 24 MiB heap plus that overhead. A composition tree holds at
@@ -272,12 +565,12 @@ Deno needs two permissions:
 
 ## Provenance
 
-The package ships restactd's `js_runner.wasm` from restactd commit `1f40d0d3301eb9b8f55bc48501cc39fcb313203d`
-(release run 43654233518), sha256
-`04c06be380d4c0ac0336032d988d555bd7b6cba35a78eb5d2641aaee858b80bb`. The bytes came from the
-[`nightly-20261114` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261114), asset
-`restactd-runners-v0.0.0-nightly.20261114.tar.gz`; the lasting record is the
-[provenance comment on #2](https://github.com/stackumi/restact-js/issues/2#issuecomment-6887150525).
+The package ships restactd's `js_runner.wasm` from restactd commit `c2bf9b5041718e7ce72ca3c07297749698f84cb6`
+(release run 45238952856), sha256
+`d7e4ac38341505eae13b697c98b04b850476dc6ec0f3b07a612a34d16461b991`. The bytes came from the
+[`nightly-20261123` release](https://github.com/stackumi/restactd/releases/tag/nightly-20261123), asset
+`restactd-runners-v0.0.0-nightly.20261123.tar.gz`; the lasting record is the
+[provenance comment on #2](https://github.com/stackumi/restact-js/issues/2#issuecomment-7151309885).
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

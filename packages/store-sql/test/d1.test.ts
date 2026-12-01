@@ -1,82 +1,26 @@
-// d1Store against a real D1 binding served by miniflare (ADR 0016). One Miniflare instance serves the whole file;
-// every store gets its own table prefix on its one database. There is no environment gate: the file always runs.
+// d1Store against a real D1 binding served by miniflare (ADR 0016), apart from the store contracts
+// (d1Contract*.test.ts). One Miniflare instance serves the whole file; every store gets its own table prefix on its
+// one database. There is no environment gate: the file always runs.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { after, describe, it } from "node:test";
-import type { ArtifactStore, ObjectStore, VerbStore } from "@restact/core";
-import {
-  artifactStoreContract,
-  objectStoreContract,
-  verbStoreContract,
-} from "@restact/core/contract";
-import { Miniflare } from "miniflare";
+import { describe, it } from "node:test";
 import type { D1Like } from "../src/d1.ts";
 import { schema, sqliteDialect } from "../src/index.ts";
-import { enc, MSG, obj, same, verb } from "./helpers.ts";
-
-const mf = new Miniflare({
-  modules: true,
-  script: "export default { fetch() { return new Response('ok'); } }",
-  d1Databases: { DB: "store-sql-test" },
-});
-// Without this the test process does not exit.
-after(() => mf.dispose());
-const dbP = mf.getD1Database("DB");
-
-// Loaded lazily, so a missing module fails each test and not the whole file.
-const load = () => import("../src/d1.ts");
-
-let seq = 0;
-const freshPrefix = () => `d1t_${(seq++).toString(36)}_${randomBytes(3).toString("hex")}_`;
-
-type Opts = { namespace?: string; pageSize?: number };
-type Stores = {
-  objects: Required<ObjectStore>;
-  verbs: Required<VerbStore>;
-  artifacts: ArtifactStore;
-};
-const storeOn = async (db: D1Like, prefix: string, opts: Opts = {}) =>
-  (await load()).d1Store(db, { prefix, ...opts }) as Stores;
-const install = async (prefix: string, db?: D1Like) => {
-  const target = db ?? (await dbP);
-  for (const s of (await load()).d1Schema({ prefix })) await target.prepare(s).bind().run();
-};
-// A store on its own table set, with the schema run as a host's migration would.
-async function make(opts: Opts = {}, wrap: (db: D1Like) => D1Like = (d) => d) {
-  const prefix = freshPrefix();
-  await install(prefix);
-  return { prefix, ...(await storeOn(wrap(await dbP), prefix, opts)) };
-}
-
-// A D1Like that tells `hook` about every statement and the rows each SELECT returned.
-function spy(inner: D1Like, hook: (sql: string, rows?: number) => void): D1Like {
-  return {
-    prepare: (sql) => {
-      const st = inner.prepare(sql);
-      return {
-        bind: (...p) => {
-          const b = st.bind(...p);
-          return {
-            all: async () => {
-              const r = await b.all();
-              hook(sql, r.results.length);
-              return r;
-            },
-            run: () => {
-              hook(sql);
-              return b.run();
-            },
-          };
-        },
-      };
-    },
-  };
-}
-
-const won = (v: unknown): string => {
-  assert.equal(typeof v, "string", "the write wins");
-  return v as string;
-};
+import { dbP, freshPrefix, install, load, make, spy, storeOn, won } from "./d1.helpers.ts";
+import {
+  CATALOG,
+  candidatesOf,
+  depthCase,
+  enc,
+  expectedFor,
+  idsOf,
+  MSG,
+  obj,
+  PATHS,
+  same,
+  seed,
+  verb,
+} from "./helpers.ts";
 
 describe("the D1 binding from miniflare is a D1Like", () => {
   it("is assignable with no cast", async () => {
@@ -85,21 +29,6 @@ describe("the D1 binding from miniflare is a D1Like", () => {
     assert.equal(typeof db.prepare, "function");
   });
 });
-
-// Page size never reaches the artifact store, so that suite runs once. pageSize 1 sends a cursor on every page
-// of the object and verb suites' small walks.
-artifactStoreContract({ describe, it }, "d1Store", async () => (await make()).artifacts);
-for (const [label, opts] of [
-  ["default page size", {}],
-  ["pageSize 1", { pageSize: 1 }],
-] as const) {
-  objectStoreContract(
-    { describe, it },
-    `d1Store, ${label}`,
-    async () => (await make(opts)).objects,
-  );
-  verbStoreContract({ describe, it }, `d1Store, ${label}`, async () => (await make(opts)).verbs);
-}
 
 describe("d1Store shape", () => {
   it("has no sync property on any store", async () => {
@@ -215,9 +144,12 @@ describe("refusals throw at the call and send nothing", () => {
       spy(await dbP, () => sent++),
       prefix,
     );
+    // Taken before the ops, so a store without candidates fails here and not as a refusal.
+    const cand = candidatesOf(verbs);
     const refused: [string, () => unknown][] = [];
     for (const b of BAD) {
       refused.push(
+        [`verbs.candidates name`, () => cand("a/b", b)],
         [`getObject`, () => objects.getObject(`/${b}`)],
         [`getAccess`, () => objects.getAccess(`/${b}`)],
         [`putObject path`, () => objects.putObject(`/${b}`, obj(), null)],
@@ -254,6 +186,133 @@ describe("refusals throw at the call and send nothing", () => {
     }
     for (const [what, f] of refused) assert.throws(f, TypeError, what);
     assert.equal(sent, 0, "no statement reaches D1");
+  });
+});
+
+describe("verbs.candidates over D1", () => {
+  it("returns exactly the matching headers, named and unnamed, for every path", async () => {
+    const { verbs } = await make();
+    await seed(verbs, CATALOG);
+    const cand = candidatesOf(verbs);
+    for (const path of PATHS) {
+      for (const name of [undefined, "get", "put", "none"]) {
+        assert.deepEqual(
+          idsOf(await cand(path, name)),
+          expectedFor(CATALOG, path, name),
+          `${JSON.stringify(path)} ${String(name)}`,
+        );
+      }
+    }
+  });
+
+  it("sends one query per call, including for a 512-segment path (the binding allows 100 parameters)", async () => {
+    const seen: string[] = [];
+    const { verbs, prefix } = await make({}, (db) =>
+      spy(db, (sql, rows) => {
+        if (rows !== undefined) seen.push(sql);
+      }),
+    );
+    await seed(verbs, CATALOG);
+    const cand = candidatesOf(verbs);
+    const long = ["a", ...Array.from({ length: 511 }, (_, i) => `s${i}`)].join("/");
+    for (const [path, name] of [
+      ["a/b/c", "get"],
+      ["a/b/c", undefined],
+      [long, "get"],
+      [long, undefined],
+    ] as const) {
+      seen.length = 0;
+      const got = await cand(path, name);
+      assert.equal(seen.length, 1, `one query: ${seen.join(" | ")}`);
+      assert.ok(seen[0]?.includes(`${prefix}verbs`), "it reads the verbs table");
+      assert.deepEqual(idsOf(got), expectedFor(CATALOG, path, name));
+    }
+  });
+
+  for (const bad of ["b\u0000c", "b\ud800c", "\udc00"]) {
+    it(`a path segment ${JSON.stringify(bad)} matches {id} and a literal never`, async () => {
+      const { verbs } = await make();
+      await seed(verbs, [
+        ["a/{id}", "n"],
+        ["a/b", "n"],
+      ]);
+      assert.deepEqual(idsOf(await candidatesOf(verbs)(`a/${bad}`, "n")), ["n@a/{id}"]);
+    });
+  }
+
+  it("keeps two namespaces on one prefix apart", async () => {
+    const prefix = freshPrefix();
+    await install(prefix);
+    const db = await dbP;
+    const one = await storeOn(db, prefix, { namespace: "one" });
+    const two = await storeOn(db, prefix, { namespace: "two" });
+    await seed(one.verbs, [["a/b", "n"]]);
+    await seed(two.verbs, [
+      ["a/{id}", "n"],
+      ["a", "m"],
+    ]);
+    assert.deepEqual(idsOf(await candidatesOf(one.verbs)("a/b")), ["n@a/b"]);
+    assert.deepEqual(idsOf(await candidatesOf(two.verbs)("a/b")), ["m@a", "n@a/{id}"]);
+  });
+
+  it("the schema creates the index on ns, pattern, name, and running it twice keeps one", async () => {
+    const prefix = freshPrefix();
+    await install(prefix);
+    await install(prefix);
+    const db = await dbP;
+    const { results } = await db
+      .prepare(`SELECT name FROM pragma_index_info('${prefix}verbs_pattern') ORDER BY seqno`)
+      .bind()
+      .all();
+    assert.deepEqual(
+      results.map((r: Record<string, unknown>) => r.name),
+      ["ns", "pattern", "name"],
+    );
+  });
+});
+
+describe("verbs.candidates over D1 past the eight-segment walk", () => {
+  it("every path and name is exact for patterns at depths 7, 8, 9, 12 and 300", async () => {
+    const { cat, paths } = depthCase();
+    const { verbs } = await make();
+    await seed(verbs, cat);
+    const cand = candidatesOf(verbs);
+    for (const path of paths) {
+      for (const name of ["n", "m", undefined]) {
+        assert.deepEqual(
+          idsOf(await cand(path, name)),
+          expectedFor(cat, path, name),
+          `${path.split("/").length} segments, ${String(name)}`,
+        );
+      }
+    }
+  });
+
+  it("a nine-segment path answers in one statement, with the schema run twice in a row", async () => {
+    const prefix = freshPrefix();
+    // A migration rerun must succeed, index included.
+    await install(prefix);
+    await install(prefix);
+    const seen: string[] = [];
+    const { verbs } = await storeOn(
+      spy(await dbP, (sql, rows) => {
+        if (rows !== undefined) seen.push(sql);
+      }),
+      prefix,
+    );
+    const cat = [
+      ["s0/s1/s2/s3/s4/s5/s6/s7/s8", "n"],
+      ["s0/s1/s2/s3/s4/s5/s6/s7/{id}", "n"],
+      ["s0/s1/s2/s3/s4/s5/s6/s7/zz", "n"],
+      ["s0/s1/s2/s3/s4/s5/s6/s7", "n"],
+    ] as [string, string][];
+    await seed(verbs, cat);
+    const cand = candidatesOf(verbs);
+    const path = "s0/s1/s2/s3/s4/s5/s6/s7/s8/s9";
+    await cand(path, "n");
+    seen.length = 0;
+    assert.deepEqual(idsOf(await cand(path, "n")), expectedFor(cat, path, "n"));
+    assert.equal(seen.length, 1, `one query: ${seen.join(" | ")}`);
   });
 });
 

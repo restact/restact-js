@@ -322,21 +322,30 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
     await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
   });
-  it("in a core without the token method() and the setters throw unsupported-feature, and returning it is 501", async () => {
-    const r = httpRig({ httpVerbs: null });
+  // ADR 0025 row C3: without `httpVerbs` the core supplies neither import, and the runner's stand-in answers 501
+  // (grantsParity.test.ts, C3, runs both shipped runners and checks every function). A stub runner has no stand-in, so
+  // what the core owns is asserted here: the runner is handed neither import, and discovery lists neither.
+  it("in a core without the token the runner is handed no request or response import", async () => {
+    const control = httpRig();
     const { deploy } = await import("./deploy.helpers.ts");
-    const src = prog(
-      ["req", "method"],
-      ["req", "header", "accept"],
-      ["res", "status", 200],
-      ["err", "unsupported-feature", "no", true],
+    const src = prog(["out", "x"]);
+    assert.equal((await deploy(control, "n:v", { as: "alice", src })).status, 201);
+    await send(control, "POST", "/n:v");
+    assert.deepEqual(
+      Object.keys(control.runner.calls[0]?.opts.imports as object).sort(),
+      ["compose", "object", "request", "response"],
+      "control: with httpVerbs the same verb is handed both",
     );
+
+    const r = httpRig({ httpVerbs: null });
     assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
-    await assertProblem(await send(r, "POST", "/n:v"), 501, "unsupported-feature");
-    const s = seenOf(r);
-    assert.equal(code(s[0]?.error), "unsupported-feature");
-    assert.equal(code(s[1]?.error), "unsupported-feature");
-    assert.equal(code(s[2]?.error), "unsupported-feature");
+    await send(r, "POST", "/n:v");
+    assert.equal(r.runner.calls.length, 1, "the verb ran");
+    assert.deepEqual(Object.keys(r.runner.calls[0]?.opts.imports as object).sort(), [
+      "compose",
+      "object",
+    ]);
+    assert.equal(r.runner.calls[0]?.opts.http, undefined);
   });
 
   it("the runner call has http: true for an HTTP verb and none otherwise, and exactly compose, object, request and response", async () => {

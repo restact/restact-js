@@ -1,9 +1,20 @@
+import { type BindingConfig, markFullAuthority } from "./binding.ts";
+import {
+  checkRequestTimeout,
+  type Deadline,
+  RequestTimeout,
+  requestTimeout,
+  startDeadline,
+  TIMEOUT_DETAIL,
+} from "./deadline.ts";
+import { createExecutors } from "./executors.ts";
+import { checkGrants, hostGrants } from "./grants.ts";
 import { checkHttpVerbs } from "./http.ts";
-import { DEFAULT_WALL_MS, invokeRoute, MAX_INPUT } from "./invoke.ts";
+import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT } from "./invoke.ts";
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
 import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
-import { concreteRoute, grammarRefusal, parseObjectPath } from "./path.ts";
+import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
@@ -17,15 +28,15 @@ const HOST =
 const SEGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
 
 // The base-path grammar of the draft's base-url section: empty, or segments each preceded by "/".
-function checkBasePath(base: unknown): string {
-  if (typeof base !== "string") throw new TypeError("createCore: basePath must be a string");
+function checkBasePath(base: unknown, name = "basePath"): string {
+  if (typeof base !== "string") throw new TypeError(`createCore: ${name} must be a string`);
   if (base === "") return base;
   if (!base.startsWith("/"))
-    throw new TypeError(`createCore: invalid basePath ${JSON.stringify(base)}`);
+    throw new TypeError(`createCore: invalid ${name} ${JSON.stringify(base)}`);
   for (const seg of base.split("/").slice(1)) {
     const dots = seg.replace(/%2e/gi, ".");
     if (!SEGMENT.test(seg) || dots === "." || dots === "..") {
-      throw new TypeError(`createCore: invalid basePath ${JSON.stringify(base)}`);
+      throw new TypeError(`createCore: invalid ${name} ${JSON.stringify(base)}`);
     }
   }
   return base;
@@ -101,31 +112,95 @@ function validPrincipal(p: unknown): Principal | undefined {
   const r = take(roles);
   const g = take(groups);
   const sc = take(scopes);
-  if (sub !== null && (typeof sub !== "string" || sub === "")) return undefined;
+  if (sub !== null && (typeof sub !== "string" || sub === "" || !storable(sub))) return undefined;
   if (!r || !g || !sc) return undefined;
   if (!(claims instanceof Map)) return undefined;
   const copy = new Map<string, string>();
+  let acting = false;
   for (const [k, v] of claims) {
     if (typeof k !== "string") return undefined;
-    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy.
-    if (k === "act") continue;
+    // §authentication: the actor claim confers nothing here and is never exposed to a verb or policy. It means a
+    // delegated request, which is never marked full-authority and so never an operator.
+    if (k === "act") {
+      acting = true;
+      continue;
+    }
     if (typeof v !== "string") return undefined;
     copy.set(k, v);
   }
-  return Object.freeze({
+  const out: Principal = Object.freeze({
     sub,
     roles: Object.freeze(r),
     groups: Object.freeze(g),
     scopes: Object.freeze(sc),
     claims: copy,
   });
+  if (!acting) markFullAuthority(out);
+  return out;
 }
 
 const hasWrites = (s: object, ...methods: string[]) =>
   methods.some((m) => typeof (s as Record<string, unknown>)[m] === "function");
 
+// ADR 0027 section 1: the mode, the operator predicate and whether the ancestor guard applies.
+function resolveBinding<H>(opts: CoreOptions<H>, provider: PrincipalProvider<H>): BindingConfig {
+  const { objectBinding, operator } = opts;
+  if (objectBinding !== undefined && objectBinding !== "implicit" && objectBinding !== "strict") {
+    throw new TypeError('createCore: objectBinding must be "implicit" or "strict"');
+  }
+  if (operator !== undefined && typeof operator !== "function") {
+    throw new TypeError("createCore: operator must be a function when present");
+  }
+  const mode = objectBinding ?? (provider.configured ? "strict" : "implicit");
+  if (mode === "implicit" && provider.configured && objectBinding === "implicit") {
+    console.warn(
+      'restact: objectBinding "implicit" with authentication lets any principal who may deploy bind a verb above ' +
+        'another principal\'s objects; remove the option, or set "strict", to bind a verb to an object its deployer owns',
+    );
+  }
+  return {
+    mode,
+    operator,
+    guard: mode === "strict" && provider.configured,
+    verbs: opts.verbs,
+  };
+}
+
+// Strict binding needs the store pair to tie a write to the anchor it decided on, to list a cascade and to look
+// below a path; each missing member is named with the opt-out. Only a writable store needs its members.
+function checkStrictPair<H>(
+  opts: CoreOptions<H>,
+  objectsWritable: boolean,
+  verbsWritable: boolean,
+  guard: boolean,
+): void {
+  const need = (member: string, store: string) => {
+    throw new TypeError(
+      `createCore: objectBinding "strict" needs ${member} on the ${store} store; implement it or set objectBinding: "implicit"`,
+    );
+  };
+  const { verbs, objects } = opts;
+  if (verbsWritable) {
+    if (typeof verbs.putBound !== "function") need("putBound", "verbs");
+    if (verbs.anchors === undefined || verbs.anchors !== objects) {
+      throw new TypeError(
+        'createCore: objectBinding "strict" needs the verbs store\'s anchors to be the objects store the core is given; ' +
+          'build the pair together or set objectBinding: "implicit"',
+      );
+    }
+  }
+  if (objectsWritable) {
+    if (typeof verbs.anchored !== "function") need("anchored", "verbs");
+    if (guard && typeof objects.foreignBelow !== "function") need("foreignBelow", "objects");
+  }
+}
+
 export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const base = checkBasePath(opts.basePath);
+  // Written into URI references only; routing keeps `base`. Never taken from a request header field.
+  const publicBase =
+    opts.publicBasePath === undefined ? base : checkBasePath(opts.publicBasePath, "publicBasePath");
+  const ceiling = checkGrants(opts.grants);
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
   const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
   const { principal: provider } = opts;
@@ -163,6 +238,19 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (validate !== undefined && typeof validate !== "function") {
     throw new TypeError("createCore: runner validate must be a function when present");
   }
+  if (opts.trustedVerbs !== undefined && typeof opts.trustedVerbs !== "boolean") {
+    throw new TypeError("createCore: trustedVerbs must be a boolean when present");
+  }
+  // A verb can run past the deadline inside a native builtin; only a preempting runner bounds it,
+  // so a runner that cannot preempt needs the host to vouch for every verb.
+  if (opts.runner.preempts !== true && opts.trustedVerbs !== true) {
+    throw new TypeError(
+      "createCore: the runner cannot preempt a running verb. Use the Node pool (createPool from " +
+        "@restact/runner/node) for verbs you do not control, or set trustedVerbs: true only when every verb the " +
+        "store can return is your own.",
+    );
+  }
+  const binding = resolveBinding(opts, provider);
   const discovery = `${base}/.well-known/restact`;
   const maxBytes = opts.maxObjectBytes ?? 1024 * 1024;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
@@ -176,6 +264,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxPathBytes) || maxPathBytes < 1) {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
   }
+  const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
   const k = opts.etagKey;
   // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
   // guessable, and an empty one cannot be imported.
@@ -188,7 +277,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if ((k !== undefined && keyBytes === undefined) || (keyBytes && keyBytes.length < 32)) {
     throw new TypeError("createCore: etagKey must be a string or Uint8Array of at least 32 bytes");
   }
-  const objectsCtx: ObjectsCtx = {
+  const objectsCtx: Omit<ObjectsCtx, "dl"> = {
     etag: etagMaker(keyBytes),
     store: opts.objects,
     provider,
@@ -200,6 +289,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       opts.objects.atomicConditional &&
       hasWrites(opts.objects, "putObject") &&
       hasWrites(opts.objects, "deleteObject"),
+    binding,
     // Identity fields a caller-dependent answer varies on, one entry per field name.
     vary: [
       ...new Map([
@@ -228,13 +318,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   const verbsWritable =
     opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
-  // An uploaded verb can run past the deadline inside a native builtin; only a preempting runner bounds it.
-  if (verbsWritable && opts.runner.preempts !== true) {
-    console.warn(
-      "restact: the verb store is writable and the runner cannot preempt a running verb; " +
-        "run untrusted verbs on the Node pool (createPool), or make the verb store read-only",
-    );
-  }
   const m: unknown = opts.mcp;
   if (
     m !== undefined &&
@@ -248,6 +331,21 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     typeof mcp === "object" ? (mcp.maxRequestBytes ?? 4 * 1024 * 1024) : 4 * 1024 * 1024;
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes < 1) {
     throw new TypeError("createCore: mcp.maxRequestBytes must be a positive integer");
+  }
+  // The one answer to what this host can grant; the feature tokens and every verb's bindings read it (ADR 0025).
+  const grants = hostGrants({
+    ceiling,
+    runner: opts.runner,
+    objects: {
+      writable: objectsCtx.writable,
+      children: hasWrites(opts.objects, "children"),
+      sync: opts.objects.sync === true,
+    },
+    verbs: { sync: opts.verbs.sync === true },
+    http: http !== undefined,
+  });
+  if (binding.mode === "strict") {
+    checkStrictPair(opts, objectsCtx.writable, verbsWritable, binding.guard);
   }
   const features = [
     "query-input",
@@ -263,24 +361,25 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           "property-inheritance",
         ]
       : []),
-    // shape calls `verbs.list()` inside a synchronous import in process, so both stores must answer synchronously there.
-    ...(objectsCtx.writable &&
-    hasWrites(opts.objects, "children") &&
-    (opts.runner.asyncImports === true || (opts.objects.sync === true && opts.verbs.sync === true))
-      ? ["object-data-access", "object-self-path", "object-cas", "object-remove"]
-      : []),
+    ...(grants.object === "none" ? [] : ["object-data-read", "object-self-path"]),
+    ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
     ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
-    // A child must run on a worker the deadline can terminate, or a loop in one frame outlives the tree.
-    ...(opts.runner.asyncImports === true && opts.runner.preempts === true ? ["composition"] : []),
+    ...(grants.compose === "full" ? ["composition"] : []),
     ...(http ? ["verb-http-handler"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
+    ...(binding.mode === "strict" ? ["object-binding"] : []),
+    ...(binding.guard ? ["ancestor-creation-guard"] : []),
   ];
-  const verbsCtx: VerbsCtx = {
+  const executors = createExecutors();
+  const verbsCtx: Omit<VerbsCtx, "dl"> = {
     ...objectsCtx,
+    executors,
     verbs: opts.verbs,
     verbsWritable,
     features,
+    grants,
     base,
+    publicBase,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.
     ...(opts.runner.wasmVerbs && opts.artifacts
@@ -301,6 +400,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     features: verbsCtx.features,
     ...(http ? { httpVerbs: { requestHeaders: http.ceiling } } : {}),
     consistency: opts.objects.consistency,
+    ...(binding.mode === "strict" ? { objectBinding: "strict" } : {}),
     ...(verbsWritable
       ? {
           acceptedSourceLanguages: verbsCtx.wasm
@@ -319,10 +419,20 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
 
   return {
     async fetch(request, host, target) {
-      const res = await serve(request, host, target);
-      // A HEAD answer carries the GET answer's status and fields, never a body (RFC 9110 9.3.2).
-      return request.method === "HEAD" && res.body ? new Response(null, res) : res;
+      // Fixed before the Host check, so every step of the request counts against it (#240).
+      const { dl, done } = startDeadline(requestTimeoutMs);
+      try {
+        const res = await serve(request, host, target, dl);
+        // A HEAD answer carries the GET answer's status and fields, never a body (RFC 9110 9.3.2).
+        return request.method === "HEAD" && res.body ? new Response(null, res) : res;
+      } catch (e) {
+        if (e instanceof RequestTimeout) return requestTimeout();
+        throw e;
+      } finally {
+        done();
+      }
     },
+    executorContext: (id) => executors.lookup(id),
     async invoke(route, input, o) {
       let p: Principal | undefined;
       try {
@@ -332,12 +442,32 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       // Never decoded: a path a verb names is not (draft l.539-540). Compose and `calls` use the same parse.
       const r = typeof route === "string" ? concreteRoute(route, maxPathBytes) : undefined;
       if (!r) return { ok: false, status: 400, code: "invalid-input" };
-      return invokeRoute(verbsCtx, r, input, p, o.onLog);
+      // The caller's own argument is the one reference left, so the call is the input's only owner (#195).
+      const give = handOver(input);
+      input = null as never;
+      const { dl, done } = startDeadline(requestTimeoutMs);
+      try {
+        return await invokeRoute({ ...verbsCtx, dl }, r, give, p, o.onLog);
+      } catch (e) {
+        if (e instanceof RequestTimeout)
+          return { ok: false, status: 504, code: "timeout", detail: TIMEOUT_DETAIL };
+        throw e;
+      } finally {
+        done();
+      }
     },
   };
 
-  async function serve(request: Request, host: H, target: string | null): Promise<Response> {
+  async function serve(
+    request: Request,
+    host: H,
+    target: string | null,
+    dl: Deadline,
+  ): Promise<Response> {
     {
+      // Shallow copies: the flight map and the stores are shared, only the deadline is the request's.
+      const octx: ObjectsCtx = { ...objectsCtx, dl };
+      const vctx: VerbsCtx = { ...verbsCtx, dl };
       // First refusal: a caller controls Host, and the principal provider must not see a joined or malformed value.
       // No field (HTTP/2, HTTP/1.0, a Request built in code) passes to the URL checks.
       const hostField = request.headers.get("host");
@@ -367,9 +497,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (mcp !== undefined && url.pathname === `${base}/mcp`) {
         // Every method: the check above skips safe ones, and no cross-origin page has business here.
         if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
-        const mctx: McpCtx = { verbs: verbsCtx, maxRequestBytes, origin: url.origin };
+        const mctx: McpCtx = { verbs: vctx, maxRequestBytes, origin: url.origin };
         return serveMcp(mctx, request, () =>
-          authenticate(provider, request, host, objectsCtx.vary),
+          authenticate(provider, request, host, objectsCtx.vary, dl),
         );
       }
 
@@ -383,29 +513,29 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       const refusal = grammarRefusal(route);
       if (refusal) return refusal;
 
-      const auth = await authenticate(provider, request, host, objectsCtx.vary);
+      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl);
       if (auth instanceof Response) return auth;
 
       // The service object is the same for every caller; only the verbs list is per caller (draft Per-caller listing).
       if (url.pathname === discovery) {
         if (request.method === "GET" || request.method === "HEAD") {
-          const verbs = await verbEntries(verbsCtx, auth);
+          const verbs = await verbEntries(vctx, auth);
           if (verbs instanceof Response) {
             // Computed for this caller like the 200, so it varies on the same fields.
             verbs.headers.set("vary", objectsCtx.vary);
             return verbs;
           }
           return new Response(JSON.stringify({ service, verbs }), {
-            headers: { "content-type": "application/json", ...PRIVATE(objectsCtx) },
+            headers: { "content-type": "application/json", ...PRIVATE(octx) },
           });
         }
         return problem(405, "method-not-allowed", { allow: "GET, HEAD", vary: objectsCtx.vary });
       }
       if (route?.kind === "object" && route.path === "/modules") {
-        return serveModules(verbsCtx, request, auth);
+        return serveModules(vctx, request, auth);
       }
-      if (route?.kind === "verb") return serveVerb(verbsCtx, request, auth, route);
-      if (route?.kind === "object") return serveObject(objectsCtx, request, auth, route.path);
+      if (route?.kind === "verb") return serveVerb(vctx, request, auth, route);
+      if (route?.kind === "object") return serveObject(octx, request, auth, route.path);
       return problem(404, "not-found");
     }
   }
@@ -424,16 +554,18 @@ async function authenticate<H>(
   request: Request,
   host: H,
   vary: string,
+  dl: Deadline,
 ): Promise<Principal | Response> {
   // A refusal depends on the credential like the answer it stands in for, so a cache must key it on the same fields.
   const refusal = (status: number, code: string, headers: Record<string, string> = {}) =>
     problem(status, code, { ...headers, vary });
   let out: Awaited<ReturnType<typeof provider.authenticate>>;
   try {
-    out = await provider.authenticate(request, host);
+    // Raced only: the provider is not handed the signal.
+    out = await dl.gate(() => provider.authenticate(request, host));
   } catch {
     // No detail: a provider's error text can carry backend internals.
-    return refusal(503, "unavailable");
+    return dl.expired() ? requestTimeout({ vary }) : refusal(503, "unavailable");
   }
   // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch.
   try {

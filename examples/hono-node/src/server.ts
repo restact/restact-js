@@ -15,6 +15,9 @@ const core = createCore({
   ...memoryStore(),
   etagKey: crypto.getRandomValues(new Uint8Array(32)),
   principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
+  // Strict object binding is the default here: a verb binds to an object that exists, and only an operator may
+  // deploy at root scope (a verb on `{id}:name` or `:name`, which reaches every object).
+  operator: (principal) => principal.sub === "dev-user",
 });
 
 const app = new Hono();

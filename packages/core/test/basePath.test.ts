@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { memoryStore } from "../src/index.ts";
 import { routeOf } from "./deploy.helpers.ts";
-import { ANON, fakeProvider, makeCore } from "./helpers.ts";
+import { ANON, ensureAnchor, fakeProvider, makeCore } from "./helpers.ts";
 
 // One table-driven file at both mounts, in place of parametrizing every suite (Nathan, 2026-11-16, #26).
 const alice = { ...ANON, sub: "alice" };
@@ -25,11 +25,13 @@ function mounted(basePath: string) {
   return { m, call };
 }
 
-const put = (call: ReturnType<typeof mounted>["call"], route: string) =>
-  call("POST", `/v1/modules?verb=${encodeURIComponent(route)}&kind=action`, {
+const put = async (call: ReturnType<typeof mounted>["call"], route: string) => {
+  await ensureAnchor((path, init) => call(init?.method ?? "GET", path, init), route);
+  return call("POST", `/v1/modules?verb=${encodeURIComponent(route)}&kind=action`, {
     headers: { "content-type": "text/javascript" },
     body: "export default () => 1",
   });
+};
 
 for (const basePath of ["", "/restact"]) {
   describe(`base path ${JSON.stringify(basePath)}`, () => {

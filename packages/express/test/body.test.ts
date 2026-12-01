@@ -4,7 +4,17 @@ import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import type express from "express";
 import { restact } from "../src/index.ts";
-import { BASE, deploy, exchange, listen, MAJORS, problemCode, raw, rig } from "./harness.ts";
+import {
+  BASE,
+  deploy,
+  exchange,
+  listen,
+  MAJORS,
+  problemCode,
+  raw,
+  rig,
+  stalled,
+} from "./harness.ts";
 
 type Req = express.Request & { rawBody?: unknown };
 const ECHO = `${BASE}/v1/a:echo`;
@@ -78,9 +88,11 @@ for (const [name, ex] of MAJORS) {
     });
 
     it("the same parser leaves an octet-stream body alone, and the verb gets the bytes", async () => {
-      const { s } = await setup((app) => app.use(ex.json()));
+      const { r, s } = await setup((app) => app.use(ex.json()));
       try {
-        await deploy(s.origin, "a:echo");
+        // express.json() answers the JSON PUT of an anchor with 500, so the anchor is made in the store.
+        await r.seedAnchor("/a");
+        await deploy(s.origin, "a:echo", "action", BASE, false);
         const bytes = Uint8Array.from([0x00, 0xff, 0xfe, 0x80, 0x7b]);
         const res = await post(s.origin, bytes, { "content-type": "application/octet-stream" });
         assert.equal(res.status, 200, await res.clone().text());
@@ -182,9 +194,10 @@ for (const [name, ex] of MAJORS) {
     // express.json() ends a zero-length stream without reading data (and body-parser 1 sets req.body to {}): an
     // empty body, not a consumed one.
     it("Content-Length: 0 after express.json() is an empty body, not a 500", async () => {
-      const { s } = await setup((app) => app.use(ex.json()));
+      const { r, s } = await setup((app) => app.use(ex.json()));
       try {
-        await deploy(s.origin, "a:echo");
+        await r.seedAnchor("/a");
+        await deploy(s.origin, "a:echo", "action", BASE, false);
         const res = await raw(s.port, [
           `POST ${ECHO} HTTP/1.1`,
           `Host: 127.0.0.1:${s.port}`,
@@ -464,6 +477,24 @@ for (const [name, ex] of MAJORS) {
         assert.equal(big?.status, 413);
         assert.equal(problemCode(big?.body ?? ""), "payload-too-large");
         assert.equal(next?.status, 200);
+      } finally {
+        await s.close();
+      }
+    });
+  });
+}
+
+// The request deadline (#240) bounds a body the adapter streams lazily into the core. Real timers and a
+// 100 ms deadline; the only assertion is that an answer comes (408 or 504), so load cannot flip it. The exact 408 for a
+// slow body lives in bodyDeadline408.test.ts.
+for (const [label, ex] of MAJORS) {
+  describe(`the request deadline through the Express adapter, ${label}`, () => {
+    it("answers a body that never finishes", async () => {
+      const r = rig(ex, "base", { requestTimeoutMs: 100 });
+      const s = await listen(r.app);
+      try {
+        const { status } = await stalled(s.port, "PUT", `${BASE}/v1/pets/fido`);
+        assert.ok(status === 408 || status === 504, `status ${status}, 0 means no answer`);
       } finally {
         await s.close();
       }

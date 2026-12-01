@@ -4,8 +4,9 @@ import type { Json, VerbRecord } from "./types.ts";
 export type Rec = Omit<VerbRecord, "version">;
 
 export const WASM = "application/wasm";
-// The runner's QuickJS heap, fixed (ADR 0009 section 4).
+// The runner's QuickJS heap (ADR 0009 section 4), and the least a per-call heap cap may lower it to.
 export const HEAP = 24 * 1024 * 1024;
+export const MIN_HEAP = 1024 * 1024;
 // ADR 0015 section 5: the header's fuel ceiling and its memory range, which a stored limit is clamped to.
 export const MAX_FUEL = 1e11;
 export const MIN_MEMORY = 64 * 1024;
@@ -14,10 +15,14 @@ export const MAX_MEMORY = 512 * 1024 * 1024;
 // build flight may be and still be joined.
 export const MAX_WALL_MS = 30000;
 
+// Declarations that are not an object (a record this core did not write) are replaced by a plain action's, so the
+// rewrite by an authorised owner leaves a well-formed record.
 export const withoutImports = (d: Rec["declarations"]) =>
-  Object.fromEntries(Object.entries(d).filter(([k]) => k !== "imports"));
+  typeof d !== "object" || d === null || Array.isArray(d)
+    ? { kind: "action" }
+    : Object.fromEntries(Object.entries(d).filter(([k]) => k !== "imports"));
 
-// Script code over a component: its imports go, and a memory limit it held is the heap's.
+// Script code over a component: its imports go, and a memory limit it held is clamped to the heap.
 function asScript(d: Rec["declarations"]): Rec["declarations"] {
   const base = withoutImports(d);
   const c = base.capabilities;
@@ -25,7 +30,15 @@ function asScript(d: Rec["declarations"]): Rec["declarations"] {
   const { maxMemoryBytes, ...rest } = c as Record<string, Json>;
   return {
     ...base,
-    capabilities: { ...rest, ...(maxMemoryBytes === undefined ? {} : { maxMemoryBytes: HEAP }) },
+    capabilities: {
+      ...rest,
+      ...(maxMemoryBytes === undefined
+        ? {}
+        : {
+            maxMemoryBytes:
+              typeof maxMemoryBytes === "number" ? Math.min(maxMemoryBytes, HEAP) : HEAP,
+          }),
+    },
   };
 }
 

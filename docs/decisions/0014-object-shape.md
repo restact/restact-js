@@ -4,6 +4,10 @@ Status: Accepted, 2026-11-15, for #129. Rulings under "Rulings" (Nathan, 2026-11
 
 Amended by ADR 0018 section 6 (2026-11-20): `properties` lists the names a `getAt` returns.
 
+Amended by ADR 0021 (2026-11-24): `verbs` is one `verbs.candidates(at)` call, not a walk of `verbs.list()`.
+
+Amended by ADR 0025 (2026-11-25): section 4: the tokens follow the tier, and a writable store without `children` gets the read tier.
+
 ## Context
 
 ADR 0013 supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`, and advertises no object
@@ -38,7 +42,8 @@ never the frame's buffer, and makes its reads in this order.
 - `children`: the direct children the store lists (section 2), each kept when its own access read (`readAccess`)
   finds an object whose `read` decision admits the caller. Each is given as a path without the leading `/`, the form
   `getAt` takes, in the store's order.
-- `verbs`: one walk of every page of `verbs.list()`. The headers are grouped by name, and for each name `bestHead` picks
+- `verbs`: one walk of every page of `verbs.list()` (amended by ADR 0021, 2026-11-24: one call to `verbs.candidates(at)`,
+  with no name; a malformed header or a non-array answer is the lost-store answer). The headers are grouped by name, and for each name `bestHead` picks
   the definition an invocation of `at` would run (l.820-851): the deepest pattern that matches, the more literal on a
   tie, a root
   definition included. The name is listed when that definition passes `listedTo`, the predicate the discovery listing
@@ -74,7 +79,7 @@ parent, and the child is one its `GET` would return.
   gives the empty shape with no store call. `shapeAt` of the bound path equals `shape()`.
 - Both are reads: a function's frame, an HTTP verb's frame and a composed child call them as any frame does, each for
   its own bound path.
-- A store failure, from `getObject`, `children`, a child's `readAccess` or `verbs.list`, and an unparseable stored
+- A store failure, from `getObject`, `children`, a child's `readAccess` or `verbs.candidates` (amended by ADR 0021, 2026-11-24: it was `verbs.list`), and an unparseable stored
   policy on the object or on any examined child, ends the invocation `503` `unavailable` through `refuse`, as `get`
   does. A failed read is never a short list. An unparseable verb policy omits that verb, as discovery does.
 
@@ -82,7 +87,8 @@ parent, and the child is one its `GET` would return.
 
 - The four tokens are advertised, in `core.ts`, when the ObjectStore is writable (ADR 0005, Q2), has `children`, and
   the runner has `asyncImports` or both the ObjectStore and the VerbStore are `sync`. The VerbStore is in the
-  condition because `shape` calls `verbs.list()` inside a synchronous import in process.
+  condition because `shape` calls `verbs.list()` inside a synchronous import in process (amended by ADR 0021,
+  2026-11-24: it calls `verbs.candidates()`, which a `sync` store answers with a value).
 - `objectImport` supplies `shape` and `shapeAt` exactly when `ctx.features` holds `object-data-access`, so the token
   and the functions never disagree. Elsewhere the runner's refusal applies: a call ends the invocation `501`.
 - Where the tokens are advertised, a deploy whose `requires` names any of them succeeds, and each verb's
@@ -220,8 +226,8 @@ Lists:
 - stub: a child deleted between `children` and its access read is skipped.
 - stub: with `:u`, `p:x`, `p/{id}:y`, `p/q:y` (alice's, `read` and `execute` `owner`), `p/q/r:w` and `o:z` deployed,
   bob's `shapeAt("p/q")` verbs are `u` and `x`, alice's `u`, `x` and `y`; an HTTP verb is listed only where
-  `verb-http-handler` is advertised; a verb with an unparseable policy is omitted; one walk of `verbs.list()` runs per
-  call.
+  `verb-http-handler` is advertised; a verb with an unparseable policy is omitted; one call to `verbs.candidates(at)` runs per
+  call (amended by ADR 0021, 2026-11-24: it was one walk of `verbs.list()`).
 
 Paths, grants and kinds:
 
@@ -235,7 +241,7 @@ Paths, grants and kinds:
 Failures:
 
 - stub: a verb that wraps the call in `try` ends `503` `unavailable` when `getObject`, `children`, a child's
-  `getAccess` or `verbs.list` throws, and when the object's or an examined child's stored policy does not parse.
+  `getAccess` or `verbs.candidates` throws (amended by ADR 0021, 2026-11-24: it was `verbs.list`), and when the object's or an examined child's stored policy does not parse.
 
 Supply and discovery:
 

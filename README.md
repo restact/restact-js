@@ -20,6 +20,7 @@ const core = createCore({
   ...memoryStore(), // objects, verbs and artifacts, in memory
   etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
   principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
+  operator: (principal) => principal.sub === "dev-user", // the only subject that may deploy at root scope
 });
 
 const app = new Hono();
@@ -37,6 +38,23 @@ console.log(
   `curl -H 'Authorization: Bearer ${token}' http://localhost:8787/restact/.well-known/restact`,
 );
 ```
+
+`basePath` is the prefix the core routes on. Behind a proxy that removes the prefix, set `basePath: ""` and
+`publicBasePath: "/restact"`: the core routes the stripped path and writes the public prefix into the URI references
+it emits. See the [core README](packages/core/README.md#base-path).
+
+A verb binds to an object that exists, so create the object, then deploy and call the verb (`$TOKEN` is the token the
+example signs, and `$BASE` is `http://localhost:8787/restact`):
+
+```sh
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{}' "$BASE/v1/demo"
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke(input) { return "hello, " + input; }' "$BASE/v1/modules?verb=demo:greet&kind=function"
+curl -H "Authorization: Bearer $TOKEN" "$BASE/v1/demo:greet?input=world" # hello, world
+```
+
+Object binding is on by default when a provider is configured; [Object binding](packages/core/README.md#object-binding)
+has the rules, and [Getting started](docs/getting-started.md) walks through the rest.
 
 The example signs its own token with [`jose`](https://github.com/panva/jose), so it runs without an identity
 provider. In production, give `bearerProvider` your issuer and its key set instead of a key, and drop the signing:
@@ -77,18 +95,26 @@ artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which 
 `restact-conformance` against the core in CI, once with `--profile core` and once for the HTTP Verbs checks.
 The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).
 
-Preemption: a runner in process cannot interrupt a verb that never calls an import, and `createCore` logs a warning
-when the verb store is writable and the runner does not preempt. Run untrusted verbs on the Node pool.
+Preemption: a runner in process cannot end a long native builtin call, and on workerd its clock does not advance during
+a run, so `createCore` throws unless the runner preempts (the Node pool does) or the host sets `trustedVerbs: true`, for
+a writable and a read-only verb store alike. Run untrusted verbs on the Node pool. A Dynamic Workers driver that
+preempts on hosted Cloudflare is planned ([ADR 0026](docs/decisions/0026-dynamic-workers-executor.md), tracked in
+[#314](https://github.com/stackumi/restact-js/issues/314)); until it ships, a Worker needs `trustedVerbs: true`. See
+[ADR 0019](docs/decisions/0019-trusted-verbs.md).
 
 What is not there yet:
 
-- Composition in process. A verb composes only on the Node pool, on any store. In process, a verb that declares `calls`
-  is refused, because the runner's imports cannot be async there until JSPI (#15). An async store changes nothing:
-  see [ADR 0010](docs/decisions/0010-composition.md).
-- The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132). In process, the object imports need
-  a `sync` store, and `shape`, `shapeAt` and the `object-*` tokens a `sync` verb store as well. See
-  [ADR 0013](docs/decisions/0013-object-imports.md).
-- Serving behind a proxy that strips the base path (#37).
+- Composition in process. A verb composes only on a driver that ends a tree at its deadline: the pool on Node, Deno and
+  Bun, the process executor, and Dynamic Workers on hosted Cloudflare (ADR 0023). The Node pool ships today; the
+  others land with #263, #247 and #314. The in-process driver, which runs trusted verbs only, does not compose on any
+  runtime or store, and a deploy there that declares `calls` is refused: see
+  [ADR 0010](docs/decisions/0010-composition.md) and its amendment of 2026-11-29.
+- The object imports `query`, `getBytes`, `getBytesAt`, `setSubject` and `setSubjectAt` are not supplied (#132). In process, a verb reads objects only
+  from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`, `remove`, `removeAt`),
+  `shape` and the `object-data-access`, `object-cas` and `object-remove` tokens need
+  the full tier: a writable store with `children` and, in process, a `sync` VerbStore. Without it a verb has the read
+  tier, and every write is `forbidden`. See the [grant ceiling](packages/core/README.md#grant-ceiling) and
+  [ADR 0025](docs/decisions/0025-effective-grants.md).
 
 Design records are in [docs/decisions](docs/decisions/README.md).
 

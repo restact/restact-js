@@ -1,19 +1,51 @@
+import { requestTimeout } from "./deadline.ts";
 import { sha256Hex } from "./json.ts";
 import { unavailable } from "./objects.ts";
+import { routeKey } from "./path.ts";
 import { problem } from "./problem.ts";
+import { clientAnswer, isOperator, OPERATOR, UNAVAILABLE } from "./texts.ts";
 import type { ArtifactHash, VerbRecord } from "./types.ts";
 import { MAX_WALL_MS, replaced } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 export type WasmCtx = VerbsCtx & { wasm: NonNullable<VerbsCtx["wasm"]> };
+// What a shared build keeps: no request's deadline, so its writes cannot be cut off by whoever led it (#240).
+type FlightCtx = Omit<WasmCtx, "dl">;
 
 // ADR 0015 section 6: a record keeps the hashes of this many pins, the newest last.
 export const MAX_PINS = 4;
 
+// What the driver's own refusal carries to the client: the operator case, and the seconds of its backoff.
+type Refusal = { refusal: { operator: boolean; retryAfterMs?: unknown } };
+type Built = { art: Uint8Array; sha: string };
 type Build =
-  | { art: Uint8Array; sha: string }
+  | Built
+  | Refusal // the driver minted `unavailable`
   | "unavailable" // the driver timed out or could not answer
   | "internal"; // any other refusal, or a throw
+const built = (b: Build): b is Built => typeof b === "object" && "art" in b;
+
+// The answers of this module that already say whether the verb ran, so the root does not label them again.
+export const ranOrNot = new WeakSet<Response>();
+
+// The root's answer is the one the driver's own invoke refusal gets (ADR 0023 section 5): the operator text with no
+// header, or "nothing ran" with the driver's seconds. A child frame's refusal goes to a parent that has run, so it
+// is the plain cause and the root labels it.
+function refused(r: Refusal["refusal"], root: boolean): Response {
+  const cause = r.operator ? OPERATOR : UNAVAILABLE;
+  if (!root) return problem(503, "unavailable", {}, { detail: cause });
+  const a = clientAnswer(
+    { status: 503, code: "unavailable", detail: cause },
+    { retryAfterMs: r.retryAfterMs },
+  );
+  const res = problem(503, "unavailable", a?.headers ?? {}, { detail: a?.detail ?? UNAVAILABLE });
+  ranOrNot.add(res);
+  return res;
+}
+const answer = (ctx: Pick<WasmCtx, "dl">, b: Build, root: boolean): Response =>
+  typeof b === "object" && "refusal" in b && !ctx.dl.expired()
+    ? refused(b.refusal, root)
+    : unavailable(ctx.dl);
 // `out` never rejects, so a caller that stopped waiting leaves nothing unhandled; `at` is when it started.
 export type Flight = { out: Promise<Build>; at: number };
 
@@ -45,6 +77,7 @@ export async function artifactOf(
   ctx: WasmCtx,
   rec: VerbRecord,
   until?: number,
+  root = true, // false in a composed child's frame
 ): Promise<{ art: Uint8Array; sha: string } | Response> {
   const { driver, artifacts, builds } = ctx.wasm;
   const listed = trustedHash(rec, driver.pin);
@@ -60,36 +93,37 @@ export async function artifactOf(
     );
   const left = () =>
     until === undefined ? MAX_WALL_MS : Math.min(until - performance.now(), MAX_WALL_MS);
-  if (left() <= 0) return unavailable();
+  if (left() <= 0) return unavailable(ctx.dl);
   const key = `${await sha256Hex(rec.code)}-${driver.pin}`;
   if (listed !== undefined) {
     try {
-      const hit = await artifacts.get(key);
+      const hit = await ctx.dl.gate((o) => artifacts.get(key, o));
       if (hit) return { art: hit, sha: listed };
     } catch {
-      return unavailable();
+      return unavailable(ctx.dl);
     }
   }
   // Measured again, since the store read counts against the caller's time.
   const wait = left();
-  if (wait <= 0) return unavailable();
+  if (wait <= 0) return unavailable(ctx.dl);
+  const { dl: _dl, ...held } = ctx;
   let flight = builds.get(key);
   let led: Promise<Build> | undefined;
   // No caller joins a flight older than the bound, so one that never ends strands nobody.
   if (!flight || performance.now() - flight.at >= MAX_WALL_MS) {
-    const own: Flight = { out: build(ctx, rec), at: performance.now() };
+    const own: Flight = { out: build(held, rec), at: performance.now() };
     flight = own;
     builds.set(key, own);
     // The leader's writes hold only the leader: a waiter needs the build alone, so a hung or cancelled put strands
     // nobody. They run even if the leader stops waiting, so a build no caller outlasts still counts.
-    led = own.out.then((b) => store(ctx, rec, key, listed, b));
+    led = own.out.then((b) => store(held, rec, key, listed, b));
     led.then(() => forget(builds, key, own));
   }
   // A caller's own record write counts against its wait, as the leader's does.
   const mine =
     led ??
     flight.out.then(async (b) => {
-      if (listed === undefined && typeof b !== "string") await enlist(ctx, rec, b.sha);
+      if (listed === undefined && built(b)) await enlist(held, rec, b.sha);
       return b;
     });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -101,9 +135,14 @@ export async function artifactOf(
   ]).finally(() => clearTimeout(timer));
   if (out === "expired") {
     if (wait >= MAX_WALL_MS) forget(builds, key, flight);
-    return unavailable();
+    // A wait the request's own deadline bounded is the deadline's 504 even if its timer fired a millisecond before the
+    // clock reads `at`; one the 30 s bound ended with time left is a 503.
+    return wait < MAX_WALL_MS && until !== undefined && until >= ctx.dl.at
+      ? requestTimeout()
+      : unavailable(ctx.dl);
   }
-  if (out === "unavailable") return unavailable();
+  if (out === "unavailable" || (typeof out === "object" && "refusal" in out))
+    return answer(ctx, out, root);
   if (out === "internal") return problem(500, "internal");
   // Every caller holds the build to its own record, whoever started it.
   if (listed !== undefined && out.sha !== listed) return problem(500, "internal");
@@ -111,7 +150,7 @@ export async function artifactOf(
 }
 
 // Any failed write, a lost race included, is ignored and not retried.
-async function enlist(ctx: WasmCtx, rec: VerbRecord, sha256: string): Promise<void> {
+async function enlist(ctx: FlightCtx, rec: VerbRecord, sha256: string): Promise<void> {
   const next: ArtifactHash[] = [
     ...(rec.artifactHashes ?? []),
     { pin: ctx.wasm.driver.pin, sha256 },
@@ -123,13 +162,13 @@ async function enlist(ctx: WasmCtx, rec: VerbRecord, sha256: string): Promise<vo
 
 // The artifact is a cache of the build, so a failed put still runs; one the leader's record refuses is not stored.
 async function store(
-  ctx: WasmCtx,
+  ctx: FlightCtx,
   rec: VerbRecord,
   key: string,
   listed: string | undefined,
   b: Build,
 ): Promise<Build> {
-  if (typeof b === "string" || (listed !== undefined && b.sha !== listed)) return b;
+  if (!built(b) || (listed !== undefined && b.sha !== listed)) return b;
   try {
     await ctx.wasm.artifacts.put(key, b.art);
   } catch {}
@@ -144,11 +183,28 @@ function forget(builds: Map<string, Flight>, key: string, flight: Flight) {
 
 // The compile gets no deadline: it runs under the driver's own limit, so a caller with little time left cannot fail a
 // build others wait on. The flight is the compile alone; the leader's writes follow it in store().
-async function build(ctx: WasmCtx, rec: VerbRecord): Promise<Build> {
+// Its correlation id is its own and names the record, not the caller that led it: later callers wait on the same
+// compile, so no one caller is the one an operator's event concerns.
+async function build(ctx: FlightCtx, rec: VerbRecord): Promise<Build> {
+  let call: ReturnType<typeof ctx.executors.begin> | undefined;
   try {
-    const out = await ctx.wasm.driver.compile(rec.code, { recompile: true });
+    call = ctx.executors.begin({
+      route: routeKey(rec),
+      depth: 0,
+      owner: rec.owner,
+      caller: null,
+    });
+    const out = await ctx.wasm.driver.compile(rec.code, {
+      recompile: true,
+      correlationId: call.id,
+    });
     if (!out.ok) {
-      const c = out.error.code;
+      const { code: c, message, minted, retryAfterMs } = out.error;
+      if (c === "unavailable" && minted === true) {
+        // The operator case carries no retry hint; a backoff refusal carries the driver's remaining time.
+        const operator = typeof message === "string" && isOperator(message);
+        return { refusal: operator ? { operator } : { operator, retryAfterMs } };
+      }
       return c === "timeout" || c === "unavailable" ? "unavailable" : "internal";
     }
     const { artifact, artifactSha256 } = out.value;
@@ -156,5 +212,7 @@ async function build(ctx: WasmCtx, rec: VerbRecord): Promise<Build> {
     return { art: artifact, sha: artifactSha256 };
   } catch {
     return "internal";
+  } finally {
+    call?.end();
   }
 }

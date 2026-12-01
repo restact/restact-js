@@ -1,4 +1,4 @@
-// Deny-by-default WASI 0.2 imports for the runner: empty environment, no preopens, no cwd, no stdin,
+// Deny-by-default WASI 0.2 imports for the runner: environment empty unless the driver lists variables, no preopens, no cwd, no stdin,
 // stdout dropped, stderr to onLog. A verb gets no ambient authority from here; only clocks and randomness.
 import { VALIDATE_TRAP } from "./wasmFrame.ts";
 
@@ -53,7 +53,7 @@ function escapeChar(ch: string): string {
   if (RAW_CONTROL.test(ch) || isFormatChar(cp)) return u4(cp);
   return JSON.stringify(ch).slice(1, -1);
 }
-function escapeAndCut(text: string): { line: string; truncated: boolean } {
+export function escapeAndCut(text: string): { line: string; truncated: boolean } {
   let line = '"';
   let bytes = 2;
   for (const ch of text) {
@@ -64,6 +64,19 @@ function escapeAndCut(text: string): { line: string; truncated: boolean } {
     bytes += n;
   }
   return { line: `${line}"`, truncated: false };
+}
+
+// A line for an executor to send raw: the text cut just past MAX_LINE_BYTES (the cut character included), so the host's
+// escapeAndCut always marks it truncated. The host escapes it once; the executor does not.
+export function cutRaw(text: string): { line: string; truncated: boolean } {
+  let bytes = 0;
+  let end = 0;
+  for (const ch of text) {
+    end += ch.length;
+    bytes += utf8.encode(ch).length;
+    if (bytes > MAX_LINE_BYTES) return { line: text.slice(0, end), truncated: true };
+  }
+  return { line: text, truncated: false };
 }
 
 class Pollable {
@@ -113,7 +126,11 @@ export function createWasiStubs(
     onLog?: (e: LogEntry) => void;
     deadline?: () => void;
     wanted?: () => boolean;
+    // A pool worker sends raw text and the host escapes it (ADR 0023 section 3); in process the stubs escape.
+    raw?: boolean;
     capture?: boolean; // keep the first VALIDATE_TRAP.captureBytes of stderr for captured() (H14)
+    // The guest's whole environment: only what the driver lists, never the host's process.env.
+    env?: readonly (readonly [string, string])[];
   } = {},
 ) {
   const tick = () => opts.deadline?.();
@@ -145,7 +162,7 @@ export function createWasiStubs(
     if (lines++ >= MAX_LINES) return;
     // `wanted` is false while no sink would receive the line, so escaping it is skipped.
     if (opts.wanted?.() === false) return;
-    const e = escapeAndCut(text);
+    const e = opts.raw ? cutRaw(text) : escapeAndCut(text);
     opts.onLog?.(
       level === undefined
         ? { stream: "stderr", line: e.line, truncated: e.truncated || cut }
@@ -206,7 +223,7 @@ export function createWasiStubs(
 
   const imports = {
     "wasi:cli/environment": {
-      getEnvironment: () => [],
+      getEnvironment: () => (opts.env ?? []).map(([k, v]) => [k, v] as [string, string]),
     },
     "wasi:cli/exit": { exit: unsupported("exit") },
     "wasi:cli/stderr": { getStderr: () => stderr },

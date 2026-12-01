@@ -2,6 +2,14 @@
 
 Status: Accepted, 2026-11-17, for #102. Rulings under "Rulings" (Nathan, 2026-11-16 and 2026-11-17). Amended 2026-11-21,
 for #196: section 6's artifact size reason. Amended 2026-11-24, for #242: section 3's `extra` fields.
+Amended 2026-11-28, for #285 and #302: the Runtimes "Tested" bullet and Consequences' D1 limits bullet record a run
+against real D1.
+Amended 2026-11-28, for #187: section 6's chunk size reason and Consequences' D1 limits and row limit bullets record
+the measured row limit and the `maxObjectBytes` guidance; the core adds no check.
+Amended 2026-11-28, for #308: Consequences' row limit bullet counts an object's policy as stored and a verb's code and
+policy as capped, and says declarations have no total cap.
+Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
+`<prefix>verbs_pattern`.
 
 ## Context
 
@@ -66,7 +74,7 @@ d1Store(db, opts?); d1Schema(opts?);
   as in `@restact/hono`.
 - Backend arguments are typed by shape. No `node:sqlite`, `pg` or Cloudflare type is imported, so `better-sqlite3`
   and `bun:sqlite` fit `sqliteStore`, and `pg` or postgres.js fit `postgresStore` through a query function. The tests
-  cover `node:sqlite` and `pg` against a Postgres 17 server, and D1 under miniflare.
+  cover `node:sqlite`, `pg` and postgres.js against a Postgres 17 server, and D1 under miniflare.
 - D1 uses `sqliteDialect`. SQLite and Postgres share `ON CONFLICT DO NOTHING`, so the store writes every
   insert-if-absent once: an object or verb create, an artifact head where there was none, and the `meta` rows. The
   dialect has no hook for it. A dialect that needs another form adds an optional field ("Extension path").
@@ -149,14 +157,15 @@ d1Store(db, opts?); d1Schema(opts?);
   (`path.slice(0, path.lastIndexOf("/"))`), and `leaf`, its last segment (`path.slice(path.lastIndexOf("/") + 1)`).
   `children` matches `parent` for equality, never a `LIKE` prefix, so `children("/a_")` cannot list `/ab/x`.
 - The store refuses a path, pattern, verb name, owner or artifact key holding U+0000 or a lone surrogate. It throws
-  before any statement, and the core answers `503`. The core's grammar does not keep these out: `%00` reaches a store
-  through a decoded object path, a lone surrogate through an object-import path or a `core.invoke` route, and
-  `validPrincipal` accepts any non-empty `sub`. Postgres cannot hold U+0000 in text, and drivers replace a lone
+  before any statement, and the core answers `503`. Postgres cannot hold U+0000 in text, and drivers replace a lone
   surrogate with U+FFFD when they encode UTF-8, so without the refusal two keys could share a row and one principal
-  could match another's stored owner. #162 is to refuse such paths and `sub` values in the core with `400`; the
-  store keeps its own refusal.
+  could match another's stored owner. The core refuses such paths, routes and `sub` values before any store call (ADR
+  0005 and 0006, amendments of 2026-11-29), so the store's refusal is a second line.
 - Paging is by keyset. `list()` pages over the primary key `(ns, name, pattern)` and `list(name)` over the patterns
-  of one name on the same key, so resolution reads one name's headers from the index (ADR 0005). `children(path)`
+  of one name on the same key, so resolution reads one name's headers from the index (ADR 0005).
+  Amended by ADR 0021 (2026-11-24): resolution and `shape` read `candidates(path, name?)`, one statement that walks the
+  path's segments and reads only the rows whose pattern can match. `list` pages stay for discovery and the deploy
+  `calls` check. `children(path)`
   pages over the index `(ns, parent, leaf)`, ordered by `leaf`, which within one parent is the order of `path`
   (Nathan, 2026-11-17). A cursor names the last key a page returned, never an offset, and is bound as a parameter
   like any key.
@@ -171,6 +180,7 @@ d1Store(db, opts?); d1Schema(opts?);
                          PK (ns, path))                       index (ns, parent, leaf)
 <prefix>verbs           (ns, name, pattern, owner, policy, declarations, lang, code, extra, version,
                          created_at, updated_at, PK (ns, name, pattern))
+                                                              index (ns, pattern, name), added by ADR 0021
 <prefix>artifacts       (ns, key, gen, chunks, bytes_len, put_at, PK (ns, key))
 <prefix>artifact_chunks (ns, key, gen, i, bytes, put_at, PK (ns, key, gen, i))
 ```
@@ -206,7 +216,8 @@ d1Store(db, opts?); d1Schema(opts?);
   its calibration measured at 10 MiB (about 1.7 times the component) that component's artifact is about 3.4 MiB. Even
   the 1 MiB in-process cap gives an artifact close to the limit. One row per artifact cannot work there, and one code
   path for all three is simpler than a D1 special case. 1 MiB is under D1's documented 2,000,000-byte limit on a
-  value or row, which miniflare does not enforce, so the limit is stated as documented and not measured.
+  value or row, which miniflare does not enforce. Real D1 refused rows from a size between 8,000,000 and 8,500,000
+  bytes on 2026-11-28 (see Consequences), so the chunk size fits under both figures.
 - D1 returns a BLOB as a plain array of numbers. The D1 driver passes rows through, and the store converts each array to
   a `Uint8Array` and checks every element is a byte (a verb's `code` and each chunk). Through miniflare, one `SELECT` of
   32 chunks of 1 MiB kills the local runtime, and reading costs about 0.3 s per MiB whatever the group size. The D1
@@ -299,11 +310,11 @@ each backend's ceiling for a host that raises it.
 What each untrusted party controls, what it gains, and why that stays within the caller's authority:
 
 - A request's object path, a deploy's pattern or name, an object-import path or a `core.invoke` route: any key the
-  grammar and the cap admit, `%00` and lone surrogates included. Keys are bound and compared byte for byte, no
-  statement uses `LIKE`, and U+0000 and lone surrogates are refused before any statement, so two different keys
-  never share a row.
-- A principal's `sub`, through the provider: the owner the store records. It is refused like a key and stored and
-  returned exactly, so it never equals another principal's.
+  grammar and the cap admit. The core refuses U+0000 and lone surrogates before any store call, and the store refuses
+  them before any statement. Keys are bound and compared byte for byte and no statement uses `LIKE`, so two different
+  keys never share a row.
+- A principal's `sub`, through the provider: the owner the store records. The core refuses a `sub` that holds U+0000
+  or a lone surrogate. Any other `sub` is stored and returned exactly, so it never equals another principal's.
 - An object value or policy: the JSON text the store writes. It is bound as a parameter, never read as SQL, and
   reads back exactly. The core caps its size (`maxObjectBytes`).
 - A verb, as deployer: its code, declarations and policy, and as many verbs as its authority allows. All are bound
@@ -337,7 +348,7 @@ not verified lets a caller choose another tenant's data. The README says so.
 Two limits remain. A page bounds rows, not bytes: a deployer who may deploy many verbs with large declarations or
 policies makes every `list` page that holds them large, which costs memory on each resolution and discovery, and on
 D1 a result over 50 MB fails the call (`503`). A smaller `pageSize` bounds it. And the store answers a key holding
-U+0000 or a lone surrogate with `503` until #162 refuses such input in the core with `400`.
+U+0000 or a lone surrogate with `503`; the core refuses such input first (#162).
 
 None of these gives a verb, a value or a caller authority beyond the caller's.
 
@@ -353,7 +364,9 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - Deno and Bun: the package loads, `postgresStore` takes any query function, and `bun:sqlite` fits `sqliteStore` by
   shape. Neither is tested.
 - Tested: `node:sqlite` and `pg` on Node, and D1 through miniflare's D1, which runs inside workerd. The store code
-  under test runs on Node, not inside a Worker, and no test runs against real D1.
+  under test runs on Node, not inside a Worker, and the automated tests do not run against real D1. One manual run on
+  2026-11-28 (#285) passed 184 of 184 in the three D1 test files against real D1 through a remote binding, and `d1Store`
+  in a deployed Worker answered every `verbs.candidates` call as expected, with at most 4 queries per request.
 
 ## Alternatives considered
 
@@ -400,10 +413,23 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - D1's limits, from Cloudflare's D1 limits page read on 2026-11-17: a row holds at most 2,000,000 bytes, a result at
   most 50 MB, a Worker invocation makes at most 50 queries on the Free plan and 1,000 on the Paid plan, and a database
   holds at most 500 MB on Free and 10 GB on Paid. Artifacts cost one query per MiB to write and to read, so they count
-  against the query limit.
-- On D1 the row limit bounds an object and a verb's code. At the default `maxObjectBytes` of 1 MiB both fit; a host
-  that raises it toward 2 MB gets `503` for the larger ones. A wasm component is a verb's `code`, so #27's size
-  options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR 0015.
+  against the query limit. A run on 2026-11-28 on the Free plan (#285, #302): real D1 accepted single BLOBs of 2,001,000
+  and 2,100,000 bytes and a store object of about 2.1 MB. A further run on 2026-11-28 on the Free plan (#187), of plain
+  SQL through D1's REST query endpoint, stored and read back single BLOBs of 4,000,000 and 8,000,000 bytes and refused
+  8,500,000 bytes and more with `SQLITE_TOOBIG`; two 6,000,000-byte BLOBs in one row were refused, so the limit is on
+  the row, between 8,000,000 and 8,500,000 bytes. Requests of 51 and 55 plain queries and a 51-query artifact read
+  succeeded. Inside a Worker, artifact reads of 1, 5 and 20 MiB were byte-exact on 3 of 3 reads; at 44 and 48 MiB 1 of 2
+  reads each, and at 60 MiB 3 of 3, ended with Cloudflare's "Worker exceeded resource limits" page (503), with no
+  partial bytes. The cause is not established, and artifact reads were not measured on the Paid plan. The documented
+  limits above stay the bound; the 8,000,000-byte figure is one measurement and not a limit to rely on.
+- On D1 the row limit bounds an object's members and policy and a verb's code, policy and declarations together. An
+  object's members and its policy are each capped by `maxObjectBytes` as stored, so a host sets `maxObjectBytes` at or
+  below 960 KiB (983,040 bytes), where the two fields and the keys fit at the default `maxPathBytes`. A verb's code and
+  policy are each capped and its declarations have no total cap, so a verb row can still pass the limit (#308). A write
+  past the limit gets the driver's error, `503`, as with the Postgres key limit. The core adds no per-backend check;
+  restactd likewise holds object data to one host-wide cap, 1 MiB and 1,024 keys. A wasm component is a verb's `code`,
+  so #27's size options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR
+  0015.
 - A `get` costs two queries, the head and then all its chunks in one `SELECT`; a concurrent put that forces the re-read
   repeats both, up to four head reads in all. A `put` costs one query per MiB plus three. On D1 a `get` costs the head
   plus one query per chunk (section 6).

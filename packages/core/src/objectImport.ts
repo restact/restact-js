@@ -1,10 +1,14 @@
-import { isHttpVerb, listedTo, objectWithheld } from "./frame.ts";
+import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
+import { listedTo } from "./frame.ts";
+import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
   ATTEMPTS,
   after,
+  CLAIM_DETAIL,
   decide,
   FAIL,
+  foreignCheck,
   guard,
   isThenable,
   membersAt,
@@ -12,13 +16,12 @@ import {
   refuseAnon,
   represent,
 } from "./objects.ts";
-import { bestHead, overBytes } from "./path.ts";
+import { bestHead, checkedHeaders, overBytes, storable } from "./path.ts";
 import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
 import type { Settled } from "./settle.ts";
 import type { Json, MaybePromise, Principal, Stored, VerbHeader, VerbRecord } from "./types.ts";
-import { allHeaders } from "./verbList.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
@@ -26,7 +29,7 @@ const readable = (n: unknown): n is string => typeof n === "string" && !/^[$@]/.
 
 // The object half of a route (ADR 0013 section 4): one leading `/` dropped, never percent-decoded.
 function pathOf(raw: unknown, max: number): string | undefined {
-  if (typeof raw !== "string") return undefined;
+  if (typeof raw !== "string" || !storable(raw)) return undefined;
   const s = raw.replace(/^\//, "");
   if (overBytes(s, max)) return undefined;
   return s.split("/").every((g) => g !== "" && g !== "." && g !== ".." && !/^@|[:{}]/.test(g))
@@ -92,6 +95,7 @@ const SAY = {
   "object-too-large": [413, "the object would be too large"],
   conflict: [409, "the object changed during the write"],
   "property-final": [409, "a final property is already set"],
+  "ancestor-claim": [409, CLAIM_DETAIL],
   unavailable: [503, "the object store is unavailable"],
   timeout: [504, "the invocation ran out of time"],
 } as const;
@@ -103,6 +107,7 @@ type Code = keyof typeof SAY;
 export function objectImport(
   ctx: VerbsCtx,
   rec: VerbRecord,
+  eff: EffectiveGrants,
   record: Map<string, Settled>,
   bound: string,
   p: Principal,
@@ -110,16 +115,20 @@ export function objectImport(
   until: () => number,
 ) {
   const refuse = (code: Code) => {
-    const [status, message] = SAY[code];
+    const [status, message0] = SAY[code];
+    // The request deadline's timeout carries its own detail; SAY.timeout is the verb's wall timeout.
+    const message = code === "timeout" && ctx.dl.expired() ? TIMEOUT_DETAIL : message0;
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
     return { code, message };
   };
+  // A store call that failed: a timeout once the request deadline has passed (#240), else unavailable.
+  const down = () => refuse(ctx.dl.expired() ? "timeout" : "unavailable");
   // A failed read (get, getAt, shape) is the frame's answer even if the verb catches the refusal: a verb must never
   // act on a value it could not read.
   let readLost = false;
   const lost = () => {
     readLost = true;
-    return refuse("unavailable");
+    return down();
   };
   // A refusal by a property acl or by `final` ends the frame (ADR 0018 section 9): the buffer is dropped and every
   // later write or composed call gets the same code, even if the verb caught the refusal.
@@ -136,10 +145,10 @@ export function objectImport(
   // No write and no composed call follows a read that failed, since the verb may be acting on what it could not
   // read, nor an acl or `final` refusal, which ends the frame (ADR 0018 section 9).
   const stop = () => {
-    if (readLost) throw refuse("unavailable");
+    if (readLost) throw down();
     if (ended) throw refuse(ended);
   };
-  const denied = objectWithheld(rec);
+  const denied = eff.withheld.object;
   const path = () => (denied || bound === "" ? undefined : bound);
   // The frame's writes to its own object wait here until the verb returns (section 7).
   const buffer = new Map<string, Held>();
@@ -166,7 +175,7 @@ export function objectImport(
     firstSeen.has(key)
       ? firstSeen.get(key)
       : after(
-          guard(() => ctx.store.getObject(key)),
+          guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o))),
           (o) => {
             if (o !== FAIL) firstSeen.set(key, o);
             return o;
@@ -176,7 +185,7 @@ export function objectImport(
     if (denied || at === undefined || !readable(name)) return undefined;
     const key = `/${at}`;
     return after(
-      guard(() => ctx.store.getObject(key)),
+      guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o))),
       (o) => {
         if (o === FAIL) throw lost();
         const d = decide(o, p);
@@ -257,7 +266,7 @@ export function objectImport(
       return go(at, add, o, tries + 1);
     };
     return after(readAccess(ctx, key), (acc) => {
-      if (acc === FAIL) throw refuse("unavailable");
+      if (acc === FAIL) throw down();
       // Judged on stored state with the buffer applied, before authority: a free path with buffered sets holds an
       // object. A removal finding none is not-found; the commit, with only removals left, writes nothing.
       if (!acc && !hasSets(buf)) {
@@ -265,7 +274,7 @@ export function objectImport(
         if (add.size === 0) return;
       }
       const d = decide(acc, p);
-      if (!d) throw refuse("unavailable");
+      if (!d) throw down();
       // The names this call writes; a commit (no `add`) writes the whole buffer, each decided again.
       const gov = ctx.props.at(key);
       const names = [...add.keys(), ...(add.size === 0 ? buf.keys() : [])];
@@ -292,7 +301,7 @@ export function objectImport(
         throw refuse("precondition-failed");
       }
       return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
-        if (stored === FAIL) throw refuse("unavailable");
+        if (stored === FAIL) throw down();
         if (stored === null) return again();
         if (cas) {
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
@@ -355,13 +364,22 @@ export function objectImport(
           members: next,
           ...(acc?.policy ? { policy: acc.policy } : {}),
         };
-        return after(
-          guard(() => ctx.store.putObject?.(key, body, acc ? acc.version : null) ?? false),
-          (v) => {
-            if (v === FAIL) throw refuse("unavailable");
-            if (v === false) return again();
-          },
-        );
+        // A create is checked against the objects below it right before it is written (ADR 0027 section 8).
+        return after(acc ? "clear" : foreignCheck(ctx, p, key), (c) => {
+          if (c === "lost") throw down();
+          if (c === "claimed") throw refuse("ancestor-claim");
+          return after(
+            guard(
+              () =>
+                ctx.dl.gate((o) => ctx.store.putObject?.(key, body, acc ? acc.version : null, o)) ??
+                false,
+            ),
+            (v) => {
+              if (v === FAIL) throw down();
+              if (v === false) return again();
+            },
+          );
+        });
       });
     });
   };
@@ -388,9 +406,8 @@ export function objectImport(
   const gate = (at: string | undefined, name: unknown, conditional = false) => {
     if (denied) throw refuse("forbidden");
     if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
-    if (!ctx.writable) throw refuse("unsupported-feature");
     // An HTTP verb's writes are held until its status is known (H§http-commit); no setAtIf there.
-    if (isHttpVerb(rec)) {
+    if (eff.httpVerb) {
       if (conditional) throw refuse("unsupported-consistency");
       // An invalid path, and any path of an unbound verb's own, is no object to write.
       if (at === undefined) throw refuse("unsupported-feature");
@@ -407,7 +424,7 @@ export function objectImport(
     if (!admits(g.write, p, NOBODY)) throw end("forbidden");
     const sk = sharedKey(g);
     return after(sight(sk), (s) => {
-      if (s === FAIL) throw refuse("unavailable");
+      if (s === FAIL) throw down();
       const m = view(s, sbuf.get(sk));
       if (g.final && m.has(name)) throw end("property-final");
       if (big) throw refuse("object-too-large");
@@ -453,7 +470,7 @@ export function objectImport(
       cas = { name, expected: e ? (e.long ? NEVER : (e.parsed as Json)) : undefined };
     }
     return go(at, new Map([[name, parsed]]), {
-      hold: !cas && (at === bound || isHttpVerb(rec)),
+      hold: !cas && (at === bound || eff.httpVerb !== undefined),
       big,
       cas,
     });
@@ -465,7 +482,7 @@ export function objectImport(
     const g = sharedAt(at, name, false);
     if (g) return sharedWrite(g, name, REMOVED, false);
     return go(at, new Map([[name, REMOVED]]), {
-      hold: at === bound || isHttpVerb(rec),
+      hold: at === bound || eff.httpVerb !== undefined,
       remove: true,
     });
   };
@@ -481,10 +498,11 @@ export function objectImport(
         if (!o && Object.keys(next).length === 0) continue;
         const v = await guard(
           () =>
-            ctx.store.putObject?.(key, { owner: null, members: next }, o ? o.version : null) ??
-            false,
+            ctx.dl.gate((s) =>
+              ctx.store.putObject?.(key, { owner: null, members: next }, o ? o.version : null, s),
+            ) ?? false,
         );
-        if (v === FAIL) throw refuse("unavailable");
+        if (v === FAIL) throw down();
         if (v === false) throw refuse("conflict");
       }
       if (buffer.size > 0) await go(bound, new Map(), {});
@@ -499,6 +517,8 @@ export function objectImport(
       const code = (e as { code?: unknown }).code;
       const c: Code =
         typeof code === "string" && Object.hasOwn(SAY, code) ? (code as Code) : "unavailable";
+      // The request deadline's 504 has the one detail; a verb's own wall timeout keeps SAY's.
+      if (c === "timeout" && ctx.dl.expired()) return requestTimeout();
       return problem(SAY[c][0], c, {}, { detail: SAY[c][1] });
     }
     return undefined;
@@ -511,7 +531,7 @@ export function objectImport(
     const key = `/${at}`;
     const properties = (): MaybePromise<string[]> =>
       after(
-        guard(() => ctx.store.getObject(key)),
+        guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o))),
         (o) => {
           if (o === FAIL) throw lost();
           const d = decide(o, p);
@@ -570,7 +590,11 @@ export function objectImport(
       };
       const page = (cursor?: string): MaybePromise<string[]> =>
         after(
-          guard(() => (ctx.store.children as NonNullable<typeof ctx.store.children>)(key, cursor)),
+          guard(() =>
+            ctx.dl.gate((o) =>
+              (ctx.store.children as NonNullable<typeof ctx.store.children>)(key, cursor, o),
+            ),
+          ),
           (pg) => {
             if (pg === FAIL) throw lost();
             if (pg.items.length === 0) return out;
@@ -584,22 +608,29 @@ export function objectImport(
     // A name is listed when the definition an invocation here would run is listed to the caller.
     const verbs = (): MaybePromise<string[]> =>
       after(
-        guard(() => allHeaders(ctx.verbs)),
-        (all: VerbHeader[] | typeof FAIL) => {
-          if (all === FAIL) throw lost();
-          // Grouped once: bestHead over every header per name would cost names times headers on a long path.
-          const byName = new Map<string, VerbHeader[]>();
-          for (const h of all) {
-            const g = byName.get(h.name);
-            if (g) g.push(h);
-            else byName.set(h.name, [h]);
+        guard(() => ctx.dl.gate((o) => ctx.verbs.candidates(at, undefined, o))),
+        (answer: unknown) => {
+          if (answer === FAIL) throw lost();
+          // Any throw below is the lost-store answer, so no host error text reaches the verb. A malformed entry may
+          // hide the definition that wins, which is why it is not skipped.
+          try {
+            const all = checkedHeaders(answer);
+            // Grouped once: bestHead over every header per name would cost names times headers.
+            const byName = new Map<string, VerbHeader[]>();
+            for (const h of all) {
+              const g = byName.get(h.name);
+              if (g) g.push(h);
+              else byName.set(h.name, [h]);
+            }
+            const out: string[] = [];
+            for (const [n, g] of byName) {
+              const h = bestHead(g, at, n);
+              if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
+            }
+            return out.sort();
+          } catch {
+            throw lost();
           }
-          const out: string[] = [];
-          for (const [n, g] of byName) {
-            const h = bestHead(g, at, n);
-            if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
-          }
-          return out.sort();
         },
       );
     return after(properties(), (pr) =>
@@ -609,13 +640,23 @@ export function objectImport(
     );
   };
 
-  // On the pool the other functions run on the main thread and may await; in process only a sync store answers.
+  // Under `full` the ten functions of ADR 0013 and ADR 0014 act. Under `read` all seventeen of the interface are
+  // supplied, so no call reaches the runner's stand-in: reads answer as under `full`, every other function answers
+  // the same for every argument and reaches no store (ADR 0025 section 3). Under `none` nothing is supplied.
+  const reads = {
+    path,
+    get: (name: unknown) => read(path(), name),
+    getAt: (at: unknown, name: unknown) => read(pathOf(at, ctx.maxPathBytes), name),
+  };
+  const forbidden = () => {
+    throw refuse("forbidden");
+  };
+  const noShape = () => ({ properties: [], children: [], verbs: [] });
+  const noBytes = () => undefined;
   const imports =
-    ctx.runner.asyncImports === true || ctx.store.sync === true
+    eff.object === "full"
       ? {
-          path,
-          get: (name: unknown) => read(path(), name),
-          getAt: (at: unknown, name: unknown) => read(pathOf(at, ctx.maxPathBytes), name),
+          ...reads,
           set: (name: unknown, value: unknown) => write(path(), name, value),
           setAt: (at: unknown, name: unknown, value: unknown) =>
             write(pathOf(at, ctx.maxPathBytes), name, value),
@@ -623,22 +664,35 @@ export function objectImport(
             write(pathOf(at, ctx.maxPathBytes), name, value, { expected }),
           remove: (name: unknown) => unset(path(), name),
           removeAt: (at: unknown, name: unknown) => unset(pathOf(at, ctx.maxPathBytes), name),
-          // Only where the tokens are advertised, which is where `children` exists and no read can return a promise
-          // into a synchronous import.
-          ...(ctx.features.includes("object-data-access")
-            ? {
-                shape: () => shapeOf(path()),
-                shapeAt: (at: unknown) =>
-                  shapeOf(denied ? undefined : pathOf(at, ctx.maxPathBytes)),
-              }
-            : {}),
+          shape: () => shapeOf(path()),
+          shapeAt: (at: unknown) => shapeOf(denied ? undefined : pathOf(at, ctx.maxPathBytes)),
         }
-      : { path };
+      : eff.object === "read"
+        ? {
+            ...reads,
+            set: forbidden,
+            setAt: forbidden,
+            setAtIf: forbidden,
+            setSubject: forbidden,
+            setSubjectAt: forbidden,
+            remove: forbidden,
+            removeAt: forbidden,
+            setBytes: forbidden,
+            setBytesAt: forbidden,
+            shape: noShape,
+            shapeAt: noShape,
+            getBytes: noBytes,
+            getBytesAt: noBytes,
+            query: () => ({ objects: [] }),
+          }
+        : {};
   // The frame's answer once a read failed or a refusal ended the frame, whatever the verb did after (checked before
   // any other outcome).
   const lostAnswer = () =>
     readLost
-      ? problem(503, "unavailable", {}, { detail: SAY.unavailable[1] })
+      ? ctx.dl.expired()
+        ? requestTimeout()
+        : problem(503, "unavailable", {}, { detail: SAY.unavailable[1] })
       : ended
         ? problem(SAY[ended][0], ended, {}, { detail: SAY[ended][1] })
         : undefined;

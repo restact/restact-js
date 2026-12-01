@@ -2,9 +2,15 @@
 
 Status: Accepted, 2026-11-19, for #27. Amended 2026-11-20 (Nathan), for #190: the pair from restactd
 `nightly-20261120` and its host contract at `3d3c8bea5`. Amended 2026-11-20 (Nathan), for #174 (ruling M): a
-component can be an HTTP verb and runs in mode `0x03`. Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
+component can be an HTTP verb and runs in mode `0x03`. Amended 2026-11-23 (Nathan), for #239: untrusted wasm verbs
+belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
 2026-11-19 and 2026-11-20) are under "Rulings"; the 2026-11-16 ruling on `maxComputeUnits` is in section 5.
-Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin.
+Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin. Amended
+2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only.
+
+Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload an import the host does not grant, and a function outside the read tier; section 4 step 6 builds the bindings from `effectiveGrants`; section 7: a component's `interfaces` are its imports less the kinds not granted or withheld.
+
+Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).
 
 ## Context
 
@@ -89,10 +95,7 @@ type WasmVerbs = {
   readonly pin: string; // sha256 of the pair's SHA256SUMS
   readonly maxComponentBytes: number; // refused before VALIDATE
   readonly maxMemoryBytes: number; // the ceiling a verb's memory is clamped to
-  compile(
-    component: Uint8Array,
-    opts: { recompile: boolean; deadlineMs?: number },
-  ): Promise<Outcome<Envelope>>;
+  compile(component: Uint8Array, opts: { recompile: boolean }): Promise<Outcome<Envelope>>;
   invoke(
     artifact: Uint8Array,
     input: Uint8Array,
@@ -119,9 +122,9 @@ type Envelope = {
 - The WASI stubs add `wasi:random/random` and `wasi:random/insecure`, which only the runner build imports. Each call
   over 64 KiB traps: the runner caps the verb's own calls there, so a larger call comes from an escaped verb.
 - `compile` captures the compiler instance's `wasi:cli/stderr`, the first 4 KiB, and never fails a write (H14).
-- `deadlineMs` is an option of `compile` that the core's own builds do not pass (section 6). The pool ends a compile
-  at the smaller of it and the validate limit; in process a compile cannot be preempted, so it only refuses one with no
-  time left.
+- `compile` takes no deadline (section 6). The pool ends a compile at its validate limit; the in-process driver cannot
+  interrupt one, and the compile holds the thread until it ends. On the pool a caller may stop waiting on its own
+  timer, and the abandoned compile holds its worker until it finishes or reaches the limit.
 - Every RUN binds all of the runtime build's imports, whatever the verb imports (H5). `host.log` is the stubs' own.
   `object`, `event`, `llm`, `identity`, `request` and `response` go through the per-call import wiring scripts use,
   so a function the core does not supply is refused `unsupported-feature`. The wiring covers every function the
@@ -221,8 +224,9 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
 
 1. Is `501` (`unsupported-feature`) on a core whose runner has no `wasmVerbs` or no ArtifactStore. A stored HTTP verb on a core that
    does not advertise `verb-http-handler` has already been refused `501` naming the token, before it runs, on every
-   entry (ADR 0011 section 9, H17). A script cannot replace a component whose record carries fuel or a memory limit
-   below the heap: that `PUT` is `501` naming `fuel` or `mem_mb`, as a fresh script deploy refuses both.
+   entry (ADR 0011 section 9, H17). A script cannot replace a component whose record carries fuel, or a memory limit
+   below what its runner can hold (1 MiB on a runner with `heapCap`, else the 24 MiB heap): that `PUT` is `501` naming
+   `fuel` or `mem_mb`, as a fresh script deploy refuses both. A memory limit it keeps is clamped to the heap.
 2. Takes the hash its own pin's compiler produced for the record: the `artifactHashes` entry whose `pin` is the
    driver's (section 6). No entry is "unlisted". A malformed list is `500` (`internal`) and nothing is compiled,
    fetched or run.
@@ -266,12 +270,17 @@ Resolution, authority, `requires`, the tree's admission, the input cap and the d
   positive integer and stored in `capabilities.maxMemoryBytes`, clamped to the header's 512 MiB. The run and
   discovery use the smaller of that and the driver's `maxMemoryBytes`, raised to at least 64 KiB and floored to an
   integer, so one record means the same on a pool core and an in-process core that share a store.
-- The in-process ceiling is 16 MiB on every runtime (#44), because the driver cannot tell workerd from Deno, Bun or
-  Node, and a workerd isolate holds 128 MB. While a verb grows, the runner instance holds just under four times the
-  inner cap, and growth by `memory.size + 1` is the worst case (restactd "Memory"). At 16 MiB that is about 64 MiB
-  of inner memory; with the runner's own use, three copies of the artifact and a 12 MiB input held twice it is about
-  132 MiB by estimate, over the isolate's 122.1 MiB (#195). At 32 MiB the inner memory alone passes 127 MiB. A verb that
-  asks for more, the 32 MiB default included, runs at 16 MiB in process.
+- The in-process ceiling is 16 MiB on every runtime by default (`wasmMaxMemoryBytes`, #193) (#44), because the driver
+  cannot tell workerd from Deno, Bun or Node, and a workerd isolate holds 128 MB. While a verb grows, the runner
+  instance holds just under four times the inner cap, and growth by `memory.size + 1` is the worst case (restactd
+  "Memory"). At 16 MiB that is about 64 MiB of inner memory. At the worst corner (a 12 MiB input and a 12 MiB echo after
+  growth to the ceiling, in one call) the total is 90.2 MiB, under the isolate's 122.1 MiB: the 13 MiB host baseline,
+  the artifact store's 1.3 MiB copy, one 13.3 MiB frame holding the artifact and the input, 50.6 MiB of runner linear
+  memory and the 12 MiB output. The baseline and the artifact are constants and the rest is measured. With restactd's
+  77.5 MiB of linear memory in place of the measured 50.6 the total is 117.1 MiB, still under. The frame is built in one
+  buffer and neither the core nor the driver holds another copy of the input while the run is on (#195;
+  `packages/runner/test/wasm-peak.test.ts` fails above 122.1 MiB). At 32 MiB the inner memory alone passes 127 MiB. A
+  verb that asks for more, the 32 MiB default included, runs at 16 MiB in process.
 - Fuel (§limits, §deployment). `fuel` is accepted for a component as any positive integer, clamped to
   100,000,000,000 (restactd's `RESTACT_MAX_VERB_FUEL`, the header's maximum), and stored as
   `capabilities.maxComputeUnits`. For a script it stays `501` naming `fuel`, since nothing counts a script's compute
@@ -318,13 +327,18 @@ component (H10).
   hash it does not match is `500`) and, if its record does not list the pin, writes its own entry. These writes
   continue after their caller stops waiting. The flight leaves the map when the first caller's writes end, whatever
   the outcome, so a failed build is never cached. A deploy's own compile is not part of a flight.
-- The compile gets no `deadlineMs`; it runs under the driver's validate limit (10 s on the pool, none in process). A
+- The compile takes no deadline; it runs under the driver's validate limit (10 s on the pool, none in process). A
   root has no `until` and waits up to 30 s (`MAX_WALL_MS`) whatever its wall limit, then runs under its full wall
   limit. A composed child waits until its tree's deadline. A caller's own artifact put and record write count against
   its wait, and the time left is measured again after the artifact read. A caller that stops waiting answers `503`
   (`unavailable`). One that waited 30 s also removes the flight from the map if it is still the one it waited on, and
   no caller joins a flight 30 s old or older. A composed child whose tree deadline has passed before the artifact
   step, or after the build, answers `504` (`timeout`).
+  Amended by ADR 0022 (2026-11-25): a root's `until` is the request deadline, so its build wait is the smaller of 30 s
+  and the time the request has left, and it runs under the smaller of its wall limit and what is left after the
+  build. A wait the request deadline ended answers `504`; one the 30 s bound ended with time left stays `503`. A
+  flight belongs to no request: the compile and the flight's bookkeeping writes get no signal, so the request that
+  started a build cannot cut them off.
 - On a read-only VerbStore an unlisted pin answers `500` (`internal`), with a detail that the verb was compiled for
   another runner, and nothing is compiled. A listed pin runs and, on a miss, builds with no record write.
 - A recompile that the pin's compiler refuses is `500` (`internal`) on every call from that pin until the verb is
@@ -513,10 +527,11 @@ does. It is not part of this record.
 - Every RUN hashes the artifact, about 3 to 5 ms per MiB, outside the verb's fuel; the deadline covers it.
 - `maxObjectBytes` (default 1 MiB) caps a component as it caps a script, so the pool's 2 MiB cap applies only to a
   core configured with a larger `maxObjectBytes`.
-- On the pool a verb's memory ceiling is 512 MiB, and the runner instance can reach under 4 times that, 2112 MiB with
-  its own, while it grows. One worker per deepest tree level is blocked at a time (ADR 0003), so a tree of 9 wasm
-  frames, or 9 concurrent invocations, can hold about 18.6 GiB at worst, where scripts held 24 MiB of heap each. Any
-  deployer can write such a verb. The runner README states it and how `maxWorkers` bounds it (see ruling D).
+- On the pool a verb's memory ceiling is 512 MiB by default (`wasmMaxMemoryBytes`), and the runner instance can reach
+  under 4 times that, 2112 MiB with its own, while it grows. One worker per deepest tree level is blocked at a time (ADR
+  0003), so a tree of 9 wasm frames, or 9 concurrent invocations, can hold about 18.6 GiB at worst, where scripts held
+  24 MiB of heap each. Any deployer can write such a verb. The runner README states it and how `maxWorkers` bounds it
+  (see ruling D).
 - In process a verb's memory is at most 16 MiB, so a verb that fits restactd's 32 MiB default can answer
   `memory-limit` in process where it runs on restactd and on the pool. Discovery shows the 16 MiB.
 - A component deployed with `http=true` is an HTTP verb and runs in mode `0x03` on every entry. A component that
@@ -581,8 +596,11 @@ For #190 (Nathan, 2026-11-19 and 2026-11-20):
   `request` and `response` imports are bound to stand-ins that refuse, and mode `0x03` stays out of this record
   (#174). Superseded in part by ruling M.
 - **K. Memory.** The in-process ceiling is 16 MiB, the pool's stays 512 MiB, and the 32 MiB default clamps to the
-  ceiling (section 5). The ceiling is a constant; an option for it is #193. This closes #44: workerd, Deno and Bun
-  run #44's growth tests at 16 MiB, and on Node the runner's linear memory peaks at or under 84 MiB.
+  ceiling (section 5). The ceiling is the `wasmMaxMemoryBytes` option of `createRunner` and `createPool`, 64 KiB to 512
+  MiB, with these defaults (#193). This closes #44: workerd, Deno and Bun run #44's growth tests at 16 MiB, and on Node
+  the runner's linear memory peaks at or under 84 MiB. With a 12 MiB input and a 12 MiB echo after that growth the
+  in-process total at the default ceiling is 117.1 MiB by restactd's accounting (90.2 MiB measured here), under the
+  isolate's 122.1 MiB (section 5).
 - **L. The fuel rate.** In process, 100,000,000 per second of the verb's wall limit, against the lowest rate at
   `3d3c8bea5`, 1.89e8 per second (section 5).
 
@@ -604,6 +622,33 @@ For #242 (Nathan, 2026-11-24):
   and adds its own entry with one conditional write. An invocation on a listed pin does not write the record. A build
   that several callers of one core need runs once. This supersedes ruling B: no invocation moves a record from one pin
   to another.
+
+## Amendment, 2026-11-23
+
+For #239 (approved by Nathan, 2026-11-23; see [ADR 0019](0019-trusted-verbs.md)):
+
+- Untrusted wasm verbs belong on the pool only. The threat model's "on the pool or on workerd" (the escaped-verb
+  bullet) and the Consequences line that says the same narrow to the pool. Fuel bounds a wasm RUN, but the core's
+  deadline ends neither an in-process compile nor an escaped verb, and on workerd only the platform's CPU limit does,
+  with no `504`.
+- In the Runtimes table the workerd row serves trusted verbs only, as the Node, Deno and Bun in-process row does.
+- `createCore` enforces this for any runner that does not preempt: it throws unless the host sets
+  `trustedVerbs: true`.
+
+## Amendment, 2026-11-29
+
+For #16 (ruled by Nathan Byrd, 2026-11-29; see [ADR 0023](0023-executor-family.md) rulings 25 to 29 and
+[ADR 0026](0026-dynamic-workers-executor.md)):
+
+- Section 5, the fuel bullet: the clamp applies "on one that does not preempt (in process), or one that reports
+  `fuelClamp: true` (the Dynamic Workers driver, whose wasm runs read no clock): the smaller of that and 100,000,000 per
+  second of the verb's own wall limit". The rate is measured on local workerd; on hosted Cloudflare it is unmeasured
+  (M22d). `fuelClamp` is a proposed name for a read-only driver flag. The core's check at `invoke.ts:74` changes in W6
+  of ADR 0026 (#314); today it clamps only when `preempts !== true`.
+- Section 8 and the Runtimes table: the workerd row serves trusted verbs only until the Dynamic Workers driver ships.
+  Then hosted Cloudflare serves untrusted wasm verbs under the two-part promise 2 of ADR 0023, a wasm run being ended by
+  the fuel clamp and a wasm compile by `cpuMs` and the platform's overrun, which has landed 2.1 to 2.3 s after the limit
+  on a fresh isolate (ADR 0026).
 
 ## Revisit when
 

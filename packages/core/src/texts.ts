@@ -1,0 +1,62 @@
+// ADR 0023 section 5: what a client reads in the problem detail of a 5xx from an invocation. The detail is the
+// cause, then a clause that says whether the verb ran. No driver message reaches a client: two message prefixes a
+// driver mints select a fixed text, and nothing else of the message is shown.
+import type { Settled } from "./settle.ts";
+
+export const NOTHING_RAN = "nothing ran, so the request can be retried";
+export const MAY_HAVE_WRITTEN = "the verb may have written, so check state before retrying";
+export const UNAVAILABLE = "the verb runner is unavailable";
+export const FAILED = "the verb runner failed during the call";
+// Raised before the root frame's driver call: a store read, a rebuild, or the executor itself refusing.
+export const NOT_STARTED = "the verb could not be started";
+export const INTEGRITY =
+  "the verb runner failed its integrity check; the operator must reinstall it";
+export const OPERATOR = "the verb runner needs its operator; nothing ran";
+
+// The two messages a driver mints that the core reads: the runner's integrity failure and the pool's
+// every-slot-lost refusal. A message that misses a prefix gets the general text.
+const INTEGRITY_PREFIX = "the runner failed its integrity check";
+const OPERATOR_PREFIX = "operator: ";
+export const isIntegrity = (message: string) => message.startsWith(INTEGRITY_PREFIX);
+export const isOperator = (message: string) => message.startsWith(OPERATOR_PREFIX);
+
+export const withClause = (cause: string, clause: string) => `${cause}; ${clause}`;
+
+// Retry-After is at least a second and at most 30 (the failed-start backoff's ceiling).
+const MIN_RETRY_S = 1;
+const MAX_RETRY_S = 30;
+// A driver's `retryAfterMs`: the remaining whole seconds rounded up, or 1 where it gives none that is usable.
+export function retryAfterSeconds(ms: unknown): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return String(MIN_RETRY_S);
+  return String(Math.min(MAX_RETRY_S, Math.max(MIN_RETRY_S, Math.ceil(ms / 1000))));
+}
+
+export type ClientAnswer = { detail: string; headers: Record<string, string> };
+
+// The answer a root frame gives for `s`, the settled outcome of its driver call, or undefined where the
+// status is not one of the three this section covers. `fresh` is a driver-minted outcome that is not one of the
+// root's own recorded refusals, which is the only kind a retry hint or a "nothing ran" may rest on.
+export function clientAnswer(
+  s: Settled,
+  fresh: { retryAfterMs?: unknown } | undefined,
+): ClientAnswer | undefined {
+  if (s.status === 503 && s.code === "unavailable") {
+    if (fresh === undefined) {
+      // A parent passed a child's refusal up after its own work began.
+      const cause = s.detail === OPERATOR ? UNAVAILABLE : s.detail;
+      return { detail: withClause(cause, MAY_HAVE_WRITTEN), headers: {} };
+    }
+    if (s.detail === OPERATOR) return { detail: OPERATOR, headers: {} };
+    return {
+      detail: withClause(UNAVAILABLE, NOTHING_RAN),
+      headers: { "retry-after": retryAfterSeconds(fresh.retryAfterMs) },
+    };
+  }
+  if (s.status === 504 && s.code === "timeout") {
+    return { detail: withClause(s.detail, MAY_HAVE_WRITTEN), headers: {} };
+  }
+  if (s.status === 500 && s.code === "internal" && s.detail === FAILED) {
+    return { detail: withClause(FAILED, MAY_HAVE_WRITTEN), headers: {} };
+  }
+  return undefined;
+}

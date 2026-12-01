@@ -6,9 +6,11 @@ Amended by ADR 0018 section 6 (2026-11-20): `properties` lists the names a `getA
 
 Amended by ADR 0021 (2026-11-24): `verbs` is one `verbs.candidates(at)` call, not a walk of `verbs.list()`.
 
-Amended by ADR 0022 (2026-11-25), section 4: section 3's failed read is `504`, not `503`, once the request deadline has passed.
+Amended by ADR 0022 (2026-11-25), section 4: section 3's failed read is `504`, not `503`, once the request deadline
+has passed.
 
-Amended by ADR 0025 (2026-11-25): section 4: the tokens follow the tier, and a writable store without `children` gets the read tier.
+Amended by ADR 0025 (2026-11-25): section 4: the tokens follow the tier, and a writable store without `children` gets
+the read tier.
 
 ## Context
 
@@ -81,9 +83,11 @@ parent, and the child is one its `GET` would return.
   gives the empty shape with no store call. `shapeAt` of the bound path equals `shape()`.
 - Both are reads: a function's frame, an HTTP verb's frame and a composed child call them as any frame does, each for
   its own bound path.
-- A store failure, from `getObject`, `children`, a child's `readAccess` or `verbs.candidates` (amended by ADR 0021, 2026-11-24: it was `verbs.list`), and an
-  unparseable stored policy on the object or on any examined child, ends the invocation `503` `unavailable`, or `504`
-  once the request deadline has passed (ADR 0022 section 4), through `refuse`, as `get` does. A failed read is never a short list. An unparseable verb policy omits that verb, as discovery does.
+- A store failure, from `getObject`, `children`, a child's `readAccess` or `verbs.candidates`
+  (amended by ADR 0021, 2026-11-24: it was `verbs.list`), and an unparseable stored policy on the object or on any
+  examined child, ends the invocation `503` `unavailable`, or `504` once the request deadline has passed (ADR 0022
+  section 4), through `refuse`, as `get` does. A failed read is never a short list. An unparseable verb policy omits
+  that verb, as discovery does.
 
 ### 4. Supply and tokens
 
@@ -242,8 +246,9 @@ Paths, grants and kinds:
 
 Failures:
 
-- stub: a verb that wraps the call in `try` ends `503` `unavailable` when `getObject`, `children`, a child's
-  `getAccess` or `verbs.candidates` throws (amended by ADR 0021, 2026-11-24: it was `verbs.list`), and when the object's or an examined child's stored policy does not parse.
+- stub: a verb that wraps the call in `try` ends `503` `unavailable` (`504` past the request deadline) when `getObject`,
+  `children`, a child's `getAccess` or `verbs.candidates` throws (amended by ADR 0021, 2026-11-24: it was `verbs.list`),
+  and when the object's or an examined child's stored policy does not parse.
 
 Supply and discovery:
 
@@ -260,7 +265,7 @@ Supply and discovery:
 Real runner:
 
 - pool and in process: `JSON.stringify(obj.shape())` and `obj.shapeAt('/p')` on `memoryStore()` give the three lists;
-  a throwing store ends `503`; a composed child's `shape()` describes its own path.
+  a throwing store ends `503` (`504` past the request deadline); a composed child's `shape()` describes its own path.
 
 ## Dispatch
 

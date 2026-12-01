@@ -107,17 +107,15 @@ is trusted.
 ### 5. Reads
 
 `get` and `getAt` read with `getObject`, as the data-plane `GET` does (ADR 0005). A store failure or an unparseable
-stored policy ends the invocation `503` `unavailable`, or `504` once the request deadline has passed (ADR 0022 section 4),
-out of reach of the verb's `catch`, since neither function has a
-result type: a failed read is never none (ADR 0006). A read of the bound path applies the frame's buffer (section 7) to
-the stored members, and it is still gated by the `read` decision on what is stored: a principal who may not read the
-stored object reads none, even for a property it set. With nothing stored, the buffer is the frame's own creation and
-reads back.
+stored policy ends the invocation `503` `unavailable`, or `504` once the request deadline has passed (ADR 0022 section
+4), out of reach of the verb's `catch`, since neither function has a result type: a failed read is never none (ADR
+0006). A read of the bound path applies the frame's buffer (section 7) to the stored members, and it is still gated by
+the `read` decision on what is stored: a principal who may not read the stored object reads none, even for a property it
+set. With nothing stored, the buffer is the frame's own creation and reads back.
 
-Once a read fails, every later write and composed call is refused `unavailable` at its first store step, and the
-frame answers `503` (`504` past the request deadline) over any other outcome, a trap, a limit failure and a refused
-setter included. `shape` and
-`shapeAt` follow the same rule (ADR 0014).
+Once a read fails, every later write and composed call is refused `unavailable` at its first store step, and the frame
+answers `503` (`504` past the request deadline) over any other outcome, a trap, a limit failure and a refused setter
+included. `shape` and `shapeAt` follow the same rule (ADR 0014).
 
 ### 6. Writes: the order of checks
 
@@ -434,7 +432,8 @@ Reads and plumbing:
 - stub: `getAt` of `a/b` and `/a/b` reads the object `GET /v1/a/b` serves; `a%2Fb` reads the one `/v1/a%252Fb`
   serves (l.589); the paths `""`, `a//b`, `a/./b`, `@x`, `a:b` and `a/{id}` are none with no store call, and the names
   `$policy` and `$owner` are none.
-- stub: a `get` the verb wraps in `try` ends `503` when `getObject` throws or the stored policy does not parse.
+- stub: a `get` the verb wraps in `try` ends `503` (`504` past the request deadline) when `getObject` throws or the
+  stored policy does not parse.
 - stub: `object=deny` deploys and shows `grants`; `object=Deny` and `object=` are `400` naming `object`.
 - in process: on `memoryStore()` `get` and `set` work; on a store without `sync`, `path` works, `get` ends `501` and
   `set` returns `unsupported-feature` the verb can catch; the pool on that store runs both; a `sync` store returning a

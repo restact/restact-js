@@ -132,6 +132,7 @@ if (!URL) {
       { describe, it },
       `postgresStore, ${label}`,
       async () => (await make(opts)).objects,
+      { scan: true },
     );
     verbStoreContract(
       { describe, it },
@@ -148,6 +149,12 @@ if (!URL) {
   }
 
   // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
+  describe("postgresStore scan", () => {
+    it("defines scan, so the core can serve verb-object-query on it (ADR 0031)", async () => {
+      assert.equal(typeof ((await make()).objects as { scan?: unknown }).scan, "function");
+    });
+  });
+
   describe("postgresStore usage", () => {
     it("objects and verbs each have a usage method", async () => {
       const { objects, verbs } = await make();

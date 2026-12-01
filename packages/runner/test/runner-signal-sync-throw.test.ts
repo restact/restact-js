@@ -70,7 +70,7 @@ test("sync import: aborting the call's signal then refusing, rethrown by the ver
   assert.equal(e.code, "timeout");
 });
 
-// Pins enter()'s signal guard before every embedder call; it holds without the #332 fix too.
+// No import runs after the abort: with the fix the verb's catch never runs; without it enter()'s guard stops the call.
 test("sync import: after an aborting refusal the verb's catch reaches no further import", async () => {
   const r = await runner();
   const ctl = new AbortController();

@@ -6,6 +6,8 @@ Amended 2026-11-28, for #285 and #302: the Runtimes "Tested" bullet and Conseque
 against real D1.
 Amended 2026-11-28, for #187: section 6's chunk size reason and Consequences' D1 limits and row limit bullets record
 the measured row limit and the `maxObjectBytes` guidance; the core adds no check.
+Amended 2026-11-30, for #173: section 6's eviction item, Consequences' eviction and orphan items and the sweep in
+"Extension path" are decided: a sweep of orphan chunks and of expired artifacts.
 Amended 2026-11-28, for #308: Consequences' row limit bullet counts an object's policy as stored and a verb's code and
 policy as capped, and says declarations have no total cap.
 Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
@@ -263,8 +265,19 @@ d1Store(db, opts?); d1Schema(opts?);
 - The core hashes every artifact before use, so nothing a torn write could leave is ever run.
 - `put_at` is integer milliseconds from the store's clock: on the head, the time of the swap, and on every chunk
   row, the time of its insert. An orphan generation has no head, so its chunks' `put_at` is what dates it.
-- Nothing evicts. Draft ADR 0015 leaves eviction to the store, and a runner re-pin orphans every old key. A prune
-  helper waits until #27 fixes the key format.
+- A sweep evicts (#173; Nathan, 2026-11-24). Draft ADR 0015 leaves eviction to the store, and a runner re-pin orphans
+  every old key. It deletes orphan chunk rows, those of a generation no head names once their `put_at` is older than
+  `orphanAfterMs` (1 hour by default), and whole artifacts whose head `put_at` is older than `expireAfterMs` (30 days).
+  It never deletes the rows a head names, and a put in progress is younger than the window. Expiry dates from the
+  head's write, a `get` never writes, and a put after expiry writes a fresh head. A `put` runs it opportunistically:
+  one statement per run, at most once per `intervalMs` (1 hour) per process, keyed by prefix and namespace, the runs
+  alternating between expired heads and orphan chunks, each deleting at most 100 rows through
+  `(ns, key) IN (SELECT ... LIMIT 100)` or `(ns, key, gen, i) IN (SELECT ... LIMIT 100)`. The sweep follows the
+  put's own write, its error is swallowed, and an aborted signal skips it. Hosts that schedule it call the exported
+  `sweepArtifacts` and set `artifactSweep: false`; it runs the two statements alternately until each deletes fewer
+  than 100 rows or `maxStatements` (16) is reached. A statement binds 2 parameters, inside D1's cap of 100. The chunks
+  of an expired head are orphans afterwards and the next chunk pass removes them. The prune helper that waits on #27
+  is a different thing: a cache keyed by artifact key.
 
 ### 7. Key lengths
 
@@ -439,11 +452,13 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 - A `get` costs two queries, the head and then all its chunks in one `SELECT`; a concurrent put that forces the re-read
   repeats both, up to four head reads in all. A `put` costs one query per MiB plus three. On D1 a `get` costs the head
   plus one query per chunk (section 6).
-- Artifacts are never evicted. The tables grow with every re-pin until a prune helper exists, and on D1 the database
-  size limit bounds them.
+- Artifacts are evicted by the sweep (section 6): after `expireAfterMs` without a put, and a deleted artifact is a
+  miss that the core recompiles. A host that switches the automatic sweep off and never calls `sweepArtifacts` sees the
+  tables grow with every re-pin, and on D1 the database size limit bounds them.
 - A put that stops part-way leaves orphan chunks: its own generation when it stops before the swap, or after a lost
-  swap before deleting them, and the replaced generation when it stops after a winning swap. A later put of the key
-  deletes only the generation it replaces, so orphans stay until a sweep removes them ("Extension path").
+  swap before deleting them, and the replaced generation when it stops after a winning swap, or when a driver reports
+  0 rows for a swap that landed. A later put of the key deletes only the generation it replaces, so the sweep removes
+  the orphans once they are older than `orphanAfterMs`, and not before.
 - `extra` holds JSON values only. A binary field added to `VerbRecord` needs its own column and a schema change.
 - Tenants with the same component compile it once per namespace.
 - `atomic-invocation` and `transactional` are not available on this store. The core advertises neither on any store
@@ -451,7 +466,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 
 Revisit when:
 
-- #27's record fixes the artifact key format: the prune helper, and a cache in front of the `ArtifactStore`, since a
+- #27's record fixes the artifact key format: a cache in front of the `ArtifactStore`, since a
   SQL store moves the whole artifact over the connection on every read.
 - The core gains a store `query` method, or the store interface changes for #41 or #134.
 - A backend or capability planned below lands.
@@ -477,10 +492,8 @@ would need from a store was checked against this design.
   used now.
 - A schema change follows the `meta` numbers (section 5).
 - `KEY` is a reserved word in MySQL, so a MySQL dialect quotes identifiers through an optional `Dialect` field (#159).
-- A sweep of orphan chunks ([#173](https://github.com/stackumi/restact-js/issues/173)) deletes the chunk rows of a
-  generation that no head names once their `put_at` is older than any put can run. It needs no schema change, since
-  every chunk row carries `put_at` (section 6). A sweep without that age would delete the chunks of a put still in
-  flight, whose swap could then win with chunks missing.
+- The sweep needs no schema change, since every chunk row carries `put_at` (section 6). A sweep without that age would
+  delete the chunks of a put still in flight, whose swap could then win with chunks missing.
 - A new backend is a dialect, or one of the two shipped, and glue that maps the host's connection to `all` and `run`
   with rows changed, as a subpath export. It ships when the three contract suites pass on it, the race cases over
   real concurrency, and its README gives its key and row ceilings. Durable Object SQL (#161) is `sqliteDialect` over
@@ -495,7 +508,6 @@ would need from a store was checked against this design.
 
 Each has an issue, and each fits the seam without changing it. The package README lists them the same way.
 
-- A sweep of orphan artifact chunks (#173).
 - A Durable Object SQL adapter (#161): the one `sync` store on Workers.
 - MySQL as another dialect (#159), after a spike that settles collation, key length and row-count behaviour.
 - A Redis store (#160), after a spike that settles what it can declare about durability.
@@ -505,7 +517,7 @@ Each has an issue, and each fits the seam without changing it. The package READM
 ### Waiting on other work
 
 - `query` on the SQL store: added with the store interface method, when the core serves the Objects query.
-- An R2 or KV `ArtifactStore`, a cache in front of the `ArtifactStore`, and the artifact prune helper: #27 decides.
+- An R2 or KV `ArtifactStore`, a cache in front of the `ArtifactStore`, and the artifact key format: #27 decides.
 - Storing the ETag (#41) and fewer reads per write (#134): each changes the store interface.
 - Publishing to npm: blocked on stackumi/restactd#476.
 

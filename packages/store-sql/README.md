@@ -33,15 +33,50 @@ Only `node:sqlite` is tested; `better-sqlite3` and `bun:sqlite` fit that shape. 
 `readBigInts` works. `node:sqlite` prints an experimental warning on Node 22. For more than one process on one
 file, use WAL and a busy timeout. One file serves one machine.
 
-Artifacts are stored in chunks of 1 MiB and are never evicted. A `put` that stops part-way can leave unreferenced
-chunk rows, which stay until a sweep removes them. The sweep is planned
-([#173](https://github.com/stackumi/restact-js/issues/173)).
+Artifacts are stored in chunks of 1 MiB. A `put` that stops part-way can leave unreferenced chunk rows, and an
+artifact nobody reads again stays as it is, so a sweep deletes both ([#173](https://github.com/stackumi/restact-js/issues/173)):
+
+- Orphan chunk rows: rows of a generation no head names, once their `put_at` is older than `orphanAfterMs` (default 1
+  hour). The rows of the generation a head names are never swept, however old, and a `put` in progress is newer than
+  the window.
+- Whole artifacts whose head `put_at`, the time it was written, is older than `expireAfterMs` (default 30 days). A
+  `get` never writes, so reading an artifact does not keep it. A `put` after expiry writes a fresh head. The chunks of
+  a deleted head are orphans after that, and the next chunk pass removes them.
+
+A `put` runs the sweep by itself, after its own write settles and at most once per `intervalMs` (default 1 hour) per
+process and per prefix and namespace; stores built over one prefix and namespace share the interval. Each run is one
+statement that deletes at most 100 rows of one namespace, and the runs alternate: expired heads, then orphan chunks,
+then heads again. An error in the sweep is swallowed, and a `put` whose signal has aborted skips it.
+
+```ts
+sqlStore(driver, dialect, {
+  artifactSweep: { intervalMs: 600_000, orphanAfterMs: 3_600_000, expireAfterMs: 604_800_000 },
+});
+sqlStore(driver, dialect, { artifactSweep: false }); // off: the host schedules the sweep
+```
+
+Each value is a positive safe integer, else `sqlStore` throws a `TypeError`. A host that schedules the sweep switches the
+automatic path off and calls `sweepArtifacts`:
+
+```ts
+const { artifacts, chunks, done } = await sweepArtifacts(driver, dialect, {
+  prefix, namespace, orphanAfterMs, expireAfterMs, maxStatements: 16, signal,
+});
+```
+
+It runs the head statement and the chunk statement alternately, each bounded at 100 rows, until each kind has deleted
+fewer than 100 rows (`done: true`) or `maxStatements` (default 16) statements have run. `done: false` means rows may
+remain: call it again. The counts are rows deleted. It rejects when `signal` has already aborted. The 100-row bound and
+`maxStatements` keep one call inside each backend's limits: a statement binds 2 parameters, far under D1's cap of 100
+bound parameters, and a call sends at most `maxStatements` statements, so a D1 invocation's query limit is never
+reached by the sweep alone. Postgres and SQLite run the same statements. A `get` that races a head's delete reads
+nothing, never partial bytes.
 
 Every method of the three stores takes the trailing `{ signal }` that `@restact/core` passes for its request deadline.
 A call checks the signal before each statement it issues, so one that has not reached the database stops, and an
 artifact `put` stops between its chunk inserts, before the head swap and before the drop of the replaced generation.
 A statement already issued finishes and is not undone. A `put` that replaces a value and is aborted after its head swap
-rejects although the swap landed, and the replaced generation's chunks stay for the sweep above. The first `put` of a
+rejects although the swap landed, and the replaced generation's chunks stay for the sweep. The first `put` of a
 key has nothing to drop, so it resolves.
 The driver's own query gets no signal, so a statement already running at the database is not cancelled.
 
@@ -366,7 +401,6 @@ on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not c
 
 ### Planned for after the first release
 
-- A sweep of orphan artifact chunks ([#173](https://github.com/stackumi/restact-js/issues/173)).
 - Durable Object SQL ([#161](https://github.com/stackumi/restact-js/issues/161)).
 - MySQL ([#159](https://github.com/stackumi/restact-js/issues/159)).
 - Redis ([#160](https://github.com/stackumi/restact-js/issues/160)).
@@ -376,7 +410,7 @@ on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not c
 ### Waiting on other work
 
 - `query`, which the store interface does not have yet.
-- The artifact prune helper ([#27](https://github.com/stackumi/restact-js/issues/27)).
+- A cache in front of the artifact store, and the artifact key format ([#27](https://github.com/stackumi/restact-js/issues/27)).
 - Publishing to npm, which is blocked on stackumi/restactd#476.
 
 ### Not planned

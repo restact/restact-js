@@ -14,6 +14,14 @@ import type {
 } from "@restact/core";
 import { type Dialect, HEADER_COLS } from "./dialect.ts";
 
+import {
+  type ArtifactSweepOptions,
+  EXPIRE_AFTER_MS,
+  ORPHAN_AFTER_MS,
+  positive,
+  SWEEP_INTERVAL_MS,
+  sweepRun,
+} from "./sweep.ts";
 import { key, namespaceOf, pageSizeOf, prefixOf } from "./text.ts";
 
 const enc = new TextEncoder();
@@ -34,7 +42,13 @@ export type StoreOptions = {
   namespace?: string;
   pageSize?: number;
   now?: () => number; // integer milliseconds; tests inject it
+  // The sweep a put runs now and then (ADR 0016); false leaves it to a host that calls sweepArtifacts.
+  artifactSweep?: false | ArtifactSweepOptions;
 };
+
+// When the automatic sweep last ran and which kind is next, per table prefix and namespace and per process: stores
+// built over one prefix and namespace share one interval.
+const sweepState = new Map<string, { at: number | undefined; runs: number }>();
 const CHUNK = 1_048_576;
 type Row = Record<string, unknown>;
 
@@ -93,6 +107,20 @@ export function sqlStore(
     throw new TypeError("@restact/store-sql: chunksPerRead must be a positive safe integer");
   }
   const now = opts.now ?? Date.now;
+  const sweepOpts =
+    opts.artifactSweep === false
+      ? undefined
+      : {
+          intervalMs: positive("intervalMs", opts.artifactSweep?.intervalMs ?? SWEEP_INTERVAL_MS),
+          orphanAfterMs: positive(
+            "orphanAfterMs",
+            opts.artifactSweep?.orphanAfterMs ?? ORPHAN_AFTER_MS,
+          ),
+          expireAfterMs: positive(
+            "expireAfterMs",
+            opts.artifactSweep?.expireAfterMs ?? EXPIRE_AFTER_MS,
+          ),
+        };
   const [meta, objs, verbs, arts, chunks] = [
     "meta",
     "objects",
@@ -709,8 +737,37 @@ export function sqlStore(
         : undefined;
     });
 
-  // shortcut: a put that stops part-way leaves chunk rows no head points to; they stay until a sweep removes them
-  // (ADR 0016 extension path).
+  // One bounded statement, expired heads and orphan chunks in turn, at most once per interval. It runs after the
+  // put's own write, and its failure never fails the put (the next run tries again).
+  const sweepOnce = (signal?: AbortSignal): MaybePromise<void> => {
+    if (!sweepOpts || signal?.aborted) return undefined;
+    const t = now();
+    const sk = `${prefix}\0${ns}`;
+    const st = sweepState.get(sk) ?? { at: undefined, runs: 0 };
+    sweepState.set(sk, st);
+    if (st.at !== undefined && t - st.at < sweepOpts.intervalMs) return undefined;
+    st.at = t;
+    const heads = st.runs++ % 2 === 0;
+    try {
+      const r = sweepRun(
+        driver,
+        dialect,
+        prefix,
+        ns,
+        heads ? "heads" : "chunks",
+        t - (heads ? sweepOpts.expireAfterMs : sweepOpts.orphanAfterMs),
+      );
+      return typeof (r as { then?: unknown } | null)?.then === "function"
+        ? (r as Promise<number>).then(
+            () => undefined,
+            () => undefined,
+          )
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const artifacts: ArtifactStore = {
     ...syncFlag,
     get: (k, o) => {
@@ -782,9 +839,8 @@ export function sqlStore(
                     // An abort here leaves the generation the drop would have removed for a sweep. A first put has
                     // nothing to drop and its swap has landed, so it resolves (#240).
                     if (!(won && g0 === undefined)) stop(signal);
-                    return then(
-                      won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true),
-                      () => undefined,
+                    return then(won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true), () =>
+                      sweepOnce(signal),
                     );
                   },
                 );

@@ -203,7 +203,7 @@ Under `read` a verb has the whole `object` interface and no write works:
 | `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt` | `forbidden`, catchable; uncaught, the frame answers `403` |
 | `shape`, `shapeAt`                                                                                      | an `object-shape` with three empty lists                  |
 | `getBytes`, `getBytesAt`                                                                                | none                                                      |
-| `query`                                                                                                 | a page with no rows and no cursor                         |
+| `query`                                                                                                 | as under `full` with the token, else no rows              |
 
 A write is refused before any other check of the call, and the store sees none of them. A failed read in the same frame
 still ends the invocation `503`, or `504` once the request deadline has passed (ADR 0022 section 4). Under `none` the
@@ -420,6 +420,10 @@ code, and a verb's policy after a `PUT` of the policy merges into the stored one
 that a write keeps or removes is not measured.
 `maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
 `createCore` throws a `TypeError` unless it is a positive integer.
+
+`queryExaminedLimit` (default and minimum 10,000) caps the records one verb [`query`](#query) call examines: every object
+the scan returns, reserved keys and objects the caller may not read among them, and every ancestor record read for
+inheritance. `createCore` throws a `TypeError` for a value below 10,000 or one that is not an integer.
 
 `maxPathBytes` (default 1024) caps an object path or a verb pattern in UTF-8 bytes, measured without its leading
 slash. The answer depends on the entry point, and none of them reaches a store first:
@@ -769,10 +773,10 @@ and H19 are rules of restactd's
    `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
    `403` `disallowed-import` unless restact-js implements it (H15): `log` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
-   `shape` and `shape-at` on `object`, `method` and `header` on `request`, and `set-status`, `set-header` and
-   `set-content-type` on `response`. A `request` or `response` entry counts only when its interface is imported. `types`
-   has none. `get-bytes`, `set-bytes`, `query` and `set-subject` on
-   `object` are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
+   `shape` and `shape-at` on `object` (and `query`, where `verb-object-query` is advertised), `method` and `header` on
+   `request`, and `set-status`, `set-header` and `set-content-type` on `response`. A `request` or `response` entry counts
+   only when its interface is imported. `types` has none. `get-bytes`, `set-bytes` and `set-subject` on `object`, and
+   `query` where the token is not advertised, are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
    host does not grant or its record withholds.
 
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
@@ -860,9 +864,10 @@ refusal's status, not the verb's. A frame holds a bounded amount: held writes to
 `object-too-large`. The commit stops at the frame's deadline with `504` and starts no further write once the request
 deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is
 `unsupported-feature`, both with no store call. Under the full tier, `getBytes` and `getBytesAt` answer none (no object
-holds a binary value until `binary-values`, #344) and `query`, `setSubject` and `setSubjectAt` are not supplied (`501`,
-the runner's); the read tier forbids the two setters and answers the rest as the ceiling section's table says. A
-component that imports `query`, `get-bytes`, `get-bytes-at`, `set-subject` or `set-subject-at` is refused at upload as
+holds a binary value until `binary-values`, #344) and `setSubject` and `setSubjectAt` are not supplied (`501`, the
+runner's), as is `query` where the store has no `scan`; the read tier forbids the two setters and answers the rest as
+the ceiling section's table says. A component that imports `get-bytes`, `get-bytes-at`, `set-subject` or
+`set-subject-at` (or `query`, without `verb-object-query`) is refused at upload as
 `disallowed-import` with `403` (H15 on the full tier; on the read tier the ceiling's own rule, see
 [Grant ceiling](#grant-ceiling)).
 
@@ -889,6 +894,47 @@ The tokens `object-data-read` and `object-self-path` are advertised wherever a v
 [Grant ceiling](#grant-ceiling). Each verb's `capabilities.interfaces` lists `rest-act:plugin/object` where the host
 grants it, unless the verb was deployed with `object=deny`. See [ADR
 0013](../../docs/decisions/0013-object-imports.md) and [ADR 0014](../../docs/decisions/0014-object-shape.md).
+
+### Query
+
+`query(prefix, orderBy, descending, predicate, limit, cursor)` reads one page of the objects under a path prefix, for
+the caller the verb runs as. It is supplied under the `full` and `read` tiers where the core advertises
+`verb-object-query` (the store has `scan`; [ADR 0031](../../docs/decisions/0031-verb-object-query.md)). A withheld
+`object` grant gives a page with no rows and no cursor and reads no store.
+
+- **Prefix.** Empty (every client-addressable object) or ending in `/`, with no leading `/`, no `//`, no segment
+  beginning with `@`, and within `maxPathBytes`. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself, compared
+  code point by code point and case-sensitive. `query` has no error return, so a prefix or a cursor outside the grammar
+  answers a page with no rows and no cursor and reads nothing.
+- **Rows.** An object is a row when its `read` policy admits the caller and `getAt` would give a value for at least one
+  name. The row's properties are the names `shapeAt` lists, each with the value `getAt` gives (inherited values and
+  defaults included, `shared` names with a set value included), sorted by name. The same gate serves `getAt` and
+  `query`, and the row shows the invocation's own view: the bound object's buffered writes and an HTTP verb's held
+  writes apply, and a pending path not yet stored is merged in key order. A key with a segment beginning with `@` is
+  never a row.
+- **Order.** With no `orderBy` the path orders. With a name, the row's readable value of that name does: strings (an
+  absent, unreadable or `$`/`@` name counts as `""`) first by code point, then numbers numerically, `false` before
+  `true`, arrays, then objects (the last two compare equal), and the path breaks every tie by code point.
+  `descending` reverses the whole order, ties included. Each row's `orderValue` is the value it was ordered on.
+- **Predicate.** One `[name, literal]` pair. A readable string matches byte for byte; any other readable value matches
+  when its RFC 8785 form equals the literal parsed as JSON. A literal that does not parse matches strings only, and an
+  unreadable, reserved or absent name never matches.
+- **Limit.** `limit` is clamped to 1 to 100 (`0` gives 1). A page also stops before a row that would take it past 4 MiB
+  and always holds one row when one remains.
+- **Cursor.** The cursor names the last row returned (or, in ascending path order, the last readable object examined,
+  matching or not), as `{ orderValue, path }` with `orderValue` a type tag and the value (`s:`, `n:`, `b:`, `a:`, `o:`).
+  A page with no cursor means nothing remains; a page may be short with a cursor. A cursor a verb made up moves the
+  start of the order and shows nothing a walk from the start would not.
+- **The bound.** One call examines at most `queryExaminedLimit` records. Ascending path order streams and, past the
+  bound after at least one readable object, returns a short page with a cursor. Every other order reads the whole
+  prefix and keeps the page's smallest rows, so it refuses when the prefix holds more than the bound; path order
+  refuses when the bound is reached before any readable object. The refusal ends the invocation `501`
+  (`unsupported-feature`, "the query examines more objects than this server orders in one call"): buffered writes are
+  dropped and the answer holds whatever the verb does after, as for an ACL refusal. A verb pages a large collection in
+  ascending path order or narrows the prefix.
+- **Store failure.** A failed scan or read gives the verb a page with no rows and ends the invocation `503` (`504` past
+  the request deadline). A page from the store that is out of order, repeats a key or holds a key outside the prefix is
+  a failure.
 
 ### Partial commits and retries
 

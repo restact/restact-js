@@ -1403,8 +1403,9 @@ is a later change, so nothing in a core's behaviour depends on a ledger today.
 - `charge(owner, window, bound)` counts one and answers `true` while the count is below `bound` and the owner has no two
   windows newer than `window`; a closed window answers `false` and counts nothing. The window is an integer from the
   caller's own clock, never from a request.
-- `sweep(now, limit)` is optional and deletes expired entries and windows that have two newer windows of the same
-  owner. It never changes what `claim` or `charge` answers, so correctness never depends on it.
+- `sweep(now, limit)` is optional and deletes expired entries and windows that `charge` refuses. A ledger whose
+  `charge` can run beside a sweep keeps one more window, as store-sql does
+  ([ADR 0029](../../docs/decisions/0029-request-ledger.md) section 7). It never changes what `claim` or `charge` answers, so correctness never depends on it.
 - The caller passes every time (`now`, `leaseUntil`, `retainUntil`), so a ledger reads no clock. The caps
   (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, and a claim reserves `reserveBytes` until
   `accept` replaces it with the result's size.

@@ -9,7 +9,8 @@ differ, this record holds when accepted: the `WebhookStore` of section 12 become
 the MCP facet's answer follows H l.1052-1054.
 
 Amended by ADR 0033 (2026-11-30), for #166: section 7's sentence on per-principal quotas.
-Amended 2026-11-30, for #372: section 7's line on an instance whose clock lags by a day or more.
+Amended 2026-11-30, for #372: section 7's sentence on an instance whose clock lags by a day or more, and its note on a clock two or
+more days ahead.
 
 References: #76, #339, #265, ADR 0011 (sections 8 to 12), ADR 0029 (request ledger), ADR 0030 (secrets mount, drafted
 beside this record), ADR 0023 section 5, ADR 0025 section 7 (the 501 hold), ADR 0027 (deploy order).

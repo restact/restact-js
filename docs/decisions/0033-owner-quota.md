@@ -1,9 +1,9 @@
 # 0033. Owner quota
 
-Status: Accepted, 2026-11-28, for #166. Rulings under "Rulings" (Nathan, 2026-11-24 and 2026-11-28). It amends ADRs
-0005, 0011, 0013, 0016 and 0032.
+Status: Accepted, 2026-11-28, for #166. Rulings under "Rulings" (Nathan, 2026-11-24 and 2026-11-28; Christopher Byrd,
+2026-11-30, on the two choices they left open). It amends ADRs 0005, 0011, 0013, 0016 and 0032.
 
-Code references are to main at 80fbe79.
+Code references are to main at a504c99.
 
 ## Context
 
@@ -29,7 +29,7 @@ The design rests on these facts:
   writes under `/@shared`.
 - `maxObjectBytes` measures the UTF-8 bytes of `JSON.stringify(members)`. store-sql stores exactly that text in
   `members`, so a store can measure the same figure without parsing.
-- store-sql runs each operation as one statement, except `putBound`, which sends two through the optional
+- store-sql writes an object or a verb in one statement, except `putBound`, which sends two through the optional
   `Driver.batch` on SQLite and D1 (ADR 0027); it holds no interactive transaction (ADR 0016 section 2). ADR 0016 left
   out an index on `owner` because an unused index costs every write; the caps give it a use.
 - A write already issued is not undone (ADR 0022). A commit stops at its first refusal and keeps its earlier writes
@@ -107,11 +107,15 @@ The indexes and the schema:
 - SQLite and D1 cannot. `CREATE INDEX IF NOT EXISTS` holds the database's write lock while it builds, and writers wait.
   `sqliteStore` runs the schema at construction, before its process writes. D1 bills the build: 20,069 rows read and
   10,001 written for 10,000 rows under miniflare.
-- `meta` moves to `schema = 2`, and `compat` stays 1. `schema()` raises `schema` in a statement after both indexes, so
-  a run that stops partway leaves it at 1. This build needs schema 2, so it refuses a table set without the indexes
-  with the existing schema error, rather than reading the whole namespace on each growing write. An older build runs
-  on schema 2 unchanged (ADR 0016 section 5), and the database keeps the indexes right for its writes, so no writer
-  stops and nothing is filled. Section 13 names the other schema steps waiting to land.
+- `meta` moves to `schema = 3`, and `compat` stays 1. Ruling 1 named schema 2, but the request ledger (ADR 0029, #374)
+  landed first and took it, so the owner indexes take 3 under ADR 0016 section 5's rule.
+- `schema()` raises `schema` to 3 in a statement after both indexes, which never lowers a higher number, so a run
+  that stops partway leaves it where it was.
+- This build's object and verb stores need schema 3, so they refuse a table set without the indexes with the schema
+  error, rather than read the whole namespace on each growing write. Its artifact store still needs schema 1 and its
+  ledger schema 2.
+- An older build runs on schema 3 unchanged (ADR 0016 section 5), and the database keeps the indexes right for its
+  writes, so no writer stops and nothing is filled.
 - The identifiers fit the 20-byte suffix budget of ADR 0016 section 5 (`objects_owner` is 13 bytes), so the prefix
   rule is unchanged.
 
@@ -204,7 +208,12 @@ The built artifact is not counted:
   caps the same way.
 - The title `Quota exceeded` in the problem table, which has no `quota` entry, so the title would otherwise read
   `quota`.
-- One `detail` per dimension, saying what frees room:
+- The body is the core's problem body (`type`, `title`, `status`, `restact_code`, `detail`) with `errors`
+  holding one entry `{ detail }` for each dimension the write would cross, in the order objects, objectBytes, verbs,
+  verbBytes. A create past both object caps has two entries. The top-level `detail` is the first entry's, as for the
+  core's other refusals that carry `errors`.
+- Each entry's `detail` is one fixed sentence for its dimension, saying what frees room. The sentences are told apart
+  by the words "object quota", "object storage quota", "verb quota" and "verb code quota", and none holds another's:
   - objects: `the owner's object quota is full; stored objects do not expire, so only deleting objects frees room`
   - objectBytes: `the owner's object storage quota is full; stored data does not expire, so only deleting or shrinking
     objects frees room`
@@ -213,8 +222,9 @@ The built artifact is not counted:
     deploying smaller code frees room`
 - No figure, cap or owner in the body. A write-grantee refused on someone else's object would otherwise read that
   owner's numbers. Figures for a verified caller who is the charged owner follow after the release (#297).
-- The object import answers the same code and detail. Its code table (`SAY`) gains `quota`, and the refusal carries
-  its dimension so the detail matches the data plane's.
+- The object import answers the same code and body. Its code table (`SAY`) gains `quota` (`429`), the one code whose
+  answer is not a single fixed sentence: the refusal carries its dimensions, the verb sees `quota` with the
+  top-level `detail`, and a refusal it lets out reaches the caller as the body above.
 
 Conformance can pin the status, the code and the absent `Retry-After`, not the detail.
 
@@ -322,8 +332,9 @@ The store-sql README:
   holds for each growing write and up to 650,000 for a large commit (section 8); the UTF-8 requirement for Postgres
   and SQLite; and the index builds (the online Postgres build with `CONCURRENTLY` outside a transaction and
   `indisvalid`, and the write lock the SQLite and D1 builds hold).
-- "Running the schema" names schema 2 in its two errors and says the schema is run before this build rolls out, and
-  that an older build keeps working on schema 2.
+- "Running the schema" names schema 3 in the object and verb stores' errors, and its schema paragraph reads schema 3
+  and `compat` up to 3. It says the schema is run before this build rolls out, and that an older build keeps
+  working on schema 3.
 - "Object binding" drops "the schema stays at 1 and no index or column is added", and "Route lookup and its index"
   drops "The schema number stays 1".
 
@@ -333,8 +344,9 @@ ADR 0016:
 - "Extension path": the index on `owner` leaves "Not added now" and reads "an index on `(ns, owner)`, added by
   ADR 0033 for the caps".
 - "Atomic side records" drops "a quota count": the caps keep no count, they read an aggregate over the owner index.
-- Section 5: the schema block gains `index (ns, owner), added by ADR 0033` on `objects` and `verbs`, `meta` reads
-  `schema = 2, compat = 1`, and the code is schema 2 and runs when `compat <= 2 <= schema`.
+- Section 5: the schema block gains `index (ns, owner), added by ADR 0033` on `objects` and `verbs`, and `meta`
+  reads `schema = 3, compat = 1`. The code is schema 3: the object and verb stores run when
+  `compat <= 3 && 3 <= schema`, the artifact store keeps `1 <= schema` and the ledger `schema >= 2`.
 - Its status line records the amendment.
 
 ADR 0005's status line records that the object and verb stores gain the optional `usage`. ADR 0013 section 6 gains
@@ -382,11 +394,11 @@ store-sql's own tests, outside the contract:
 
 - Two namespaces on one table set keep separate figures, and a delete in one leaves the other alone.
 - `usage` with an aborted signal rejects with `signal.reason` and sends no statement, on both driver kinds.
-- A fresh install has both owner indexes, and running the schema again keeps one of each and `meta` at schema 2,
+- A fresh install has both owner indexes, and running the schema again keeps one of each and `meta` at schema 3,
   compat 1.
-- A schema 1 table set, without the indexes, is refused with the schema error and nothing is written.
-- A schema 1 table set upgraded by running the exported schema opens, keeps its rows and counts them.
-- A schema 2 table set passes a schema 1 build's check, and a row a schema 1 writer inserts is counted.
+- A schema 2 table set, without the indexes, is refused with the schema error and nothing is written.
+- A schema 2 table set upgraded by running the exported schema opens, keeps its rows and counts them.
+- A schema 3 table set passes a schema 2 build's check, and a row a schema 2 writer inserts is counted.
 - The `usage` statements read the owner indexes, by plan assertion as for `verbs_pattern` (ADR 0021).
 
 The core's own tests cover the option's refusals, the `429` and its order against the other refusals, the `asFree`
@@ -424,12 +436,12 @@ for records written while the host had none.
 - ADR 0027 (object binding): `putBound` and the strict cascade are charged as section 7 says.
 - ADR 0028 (#379, open): `setSubject` and `setSubjectAt` run the `set` and `setAt` pipeline, so they are charged
   and checked as those are.
-- ADR 0029 (#374, open): the request ledger keeps its own per-owner caps (ADR 0029 section 5) on its own tables,
-  outside `ownerQuota`. Its store-sql tables also step `meta.schema` from 1 to 2, as section 1 does here. Each
-  additive change raises the number (ADR 0016 section 5), so the one that lands second takes the next.
+- ADR 0029 (#374, merged): the request ledger keeps its own per-owner caps (ADR 0029 section 5) on its own tables,
+  outside `ownerQuota`. It took store-sql schema 2, so the owner indexes take 3 (section 1).
 - ADR 0030 (#375, open): the mount's metadata write goes through the data-plane `put`, so it is charged and checked
-  like any `PUT` on the members it stores. The `value` kept in the secrets backend is not in those members, and
-  whether it counts toward `objectBytes` is not ruled.
+  like any `PUT` on the members it stores. The `value` kept in the secrets backend is not counted, for the reason
+  section 11 gives for policies: an owner's values are bounded by its object count times `maxObjectBytes`. It is
+  not in the members, and the backend has no owner index.
 - ADR 0031: its read-only imports charge nothing. The Postgres index it may add is another schema step.
 
 ## Threat model
@@ -477,7 +489,7 @@ An attacker can control requests, the object values it writes and the code of th
     Postgres's row count leaves trigger rows out. store-sql counts a conditional write as won only when exactly one
     row changed, so on D1 every won write to `objects` or `verbs` would read as lost. The D1 store would have to
     count a win from a `RETURNING` row instead, and an older build would read every won write as lost once the
-    triggers exist, so D1 needs `compat = 2` with every older writer stopped.
+    triggers exist, so D1 needs a raised `compat` with every older writer stopped.
   - Postgres 14 or later for `CREATE OR REPLACE TRIGGER`, and trigger text per dialect.
   - A migration that fills the tables with writers stopped, since a write between the triggers' creation and the end
     of the fill is left out; and a recount for an operator's restore.
@@ -485,17 +497,17 @@ An attacker can control requests, the object values it writes and the code of th
     writes queue on.
 - A counter moved in the write's own atomic step (choice 1 (d)): `Driver.batch` on SQLite and D1, which ADR 0027
   added for `putBound`, and a data-modifying `WITH` on Postgres, as `putBound` uses there. Exact, and a stored
-  counter again: an older build's writes leave it stale, so it needs `compat = 2`, every older writer stopped and a
-  fill, it rewrites every conditional write's statement, and it has the hot row per owner.
+  counter again. An older build's writes leave it stale, so it needs a raised `compat`, every older writer stopped
+  and a fill; it rewrites every conditional write's statement; and it has the hot row per owner.
 - A cache in the core (choice 1 (c)): read once per owner, add the core's deltas, read again after a TTL. Each core
   instance has its own cache and Workers run many isolates, so the overshoot grows with the instances times the
   writes in one TTL, not with the writes in flight, which breaks the ruling's bound.
 - A stored `bytes` column under a covering index `(ns, owner, bytes)`: a row an older build wrote carries no figure,
-  so it needs `compat = 2`, every older writer stopped and a backfill that D1 bills per object, to save about 1 ms at
-  10,000 objects and nothing on D1. An expression index or a generated column: DDL that differs per dialect, no
+  so it needs a raised `compat`, every older writer stopped and a backfill that D1 bills per object, to save about
+  1 ms at 10,000 objects and nothing on D1. An expression index or a generated column: DDL that differs per dialect, no
   index-only answer on Postgres in general, the same rows billed on D1.
-- Keeping schema 1 for the owner indexes, as ADR 0021 did for `verbs_pattern`: a host that skipped the schema run
-  would read every row of its namespace on each growing write, and nothing would tell it.
+- Keeping the schema number for the owner indexes, as ADR 0021 did for `verbs_pattern`: a host that skipped the
+  schema run would read every row of its namespace on each growing write, and nothing would tell it.
 - A cap enforced by the database, a trigger or a conditional insert that refuses a row past a cap kept in a table:
   the cap would live in the database rather than in `ownerQuota`, and each store would need its own enforcement and
   error mapping. It remains a way to build #264.
@@ -535,8 +547,8 @@ An attacker can control requests, the object values it writes and the code of th
   store without `usage` keeps working wherever no cap is set on it.
 - `memoryStore()` keeps the figures whether a cap is set or not, at one size computation per write.
 - store-sql gains two indexes, `<prefix>objects_owner` and `<prefix>verbs_owner` on `(ns, owner)`, and moves to
-  schema 2 with compat 1. A host runs the schema before it rolls out the build; an older build keeps working on
-  schema 2, no writer stops and nothing is filled. Each create and delete writes one more index entry, and on D1 a
+  schema 3 with compat 1. A host runs the schema before it rolls out the build; an older build keeps working on
+  schema 3, no writer stops and nothing is filled. Each create and delete writes one more index entry, and on D1 a
   create is billed one more row written. Each growing write with a cap set reads the owner's index entries, and its
   rows for the byte sum; D1 bills them as rows read.
 - The caps stay soft until #264, which on Postgres needs a lock per owner as well as the commit.
@@ -577,3 +589,11 @@ Nathan, 2026-11-28, on #166. #287 is merged, so the code starts on main. On the 
     without them is refused, and a schema 1 writer keeps working.
 11. (a): the UTF-8 bytes of `JSON.stringify(members)`. Policies are not counted.
 12. (a): `null` is one shared owner, and the README says per-caller caps need authentication.
+
+Christopher Byrd, 2026-11-30, on #166 (issuecomment-7297453368), on two choices the ruling of 2026-11-28 left open,
+going ahead unless Nathan picks otherwise:
+
+- #374 landed first and took store-sql schema 2, so the owner indexes take schema 3 (ADR 0016 section 5), and their
+  errors, README and this record name 3. Where rulings 1, 9 and 10 say schema 2, and ruling 10 a schema 1 writer,
+  read schema 3 and a schema 2 writer.
+- A value held in the secrets backend (ADR 0030) is not counted, as ruling 11 does for policies.

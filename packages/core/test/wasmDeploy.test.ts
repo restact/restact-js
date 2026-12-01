@@ -23,7 +23,7 @@ import {
   stored,
   VERB,
 } from "./deploy.helpers.ts";
-import { grantWasmRig } from "./grants.helpers.ts";
+import { grantWasmRig, noScan } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
 import { malformedThrough } from "./storedRecords.helpers.ts";
@@ -558,7 +558,6 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
     "get-bytes-at",
     "set-bytes",
     "set-bytes-at",
-    "query",
     "set-subject",
     "set-subject-at",
   ]) {
@@ -758,8 +757,12 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
   });
 
   describe("on a read-tier host (a read-only store)", () => {
+    // Without `scan`: with it the tier supplies query and an import of it is accepted (ADR 0031 section 7).
     const mk = (functions: string[] | null, imports = IMPORTS) =>
-      wasmRig({ objects: readOnly, wasm: fakeWasm(() => envelope({ imports, functions })) });
+      wasmRig({
+        objects: (i) => noScan(readOnly(i)),
+        wasm: fakeWasm(() => envelope({ imports, functions })),
+      });
     const TIER =
       "the server offers only the read tier of rest-act:plugin/object; the component also imports";
 
@@ -894,6 +897,67 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       });
       const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
       assert.equal(b.detail, `module imports forbidden method '${OBJ}#get-bytes'`);
+    });
+  });
+
+  // ADR 0031 section 7: `query` is accepted where verb-object-query is advertised and refused 403 elsewhere.
+  describe("an import of query follows the verb-object-query token", () => {
+    const TIER =
+      "the server offers only the read tier of rest-act:plugin/object; the component also imports";
+    const wasm = () => fakeWasm(() => envelope({ functions: objFns("get", "query") }));
+    const hosts: [string, () => R, string | undefined][] = [
+      ["a full host with scan", () => wasmRig({ wasm: wasm() }), undefined],
+      ["a read-tier host with scan", () => wasmRig({ objects: readOnly, wasm: wasm() }), undefined],
+      [
+        "a full host without scan",
+        () => wasmRig({ objects: noScan, wasm: wasm() }),
+        `module imports forbidden method '${OBJ}#query'`,
+      ],
+      [
+        "a read-tier host without scan",
+        () => wasmRig({ objects: (i) => noScan(readOnly(i)), wasm: wasm() }),
+        `${TIER} 'query'`,
+      ],
+    ];
+    for (const [name, mk, detail] of hosts) {
+      for (const [how, send] of [
+        ["POST /v1/modules", (r: R) => deployWasm(r, ROUTE)],
+        ["PUT .../code", (r: R) => putWasm(r, VERB)],
+      ] as const) {
+        it(`${how}: ${name}: ${detail === undefined ? "accepted and lists object" : "403 disallowed-import, nothing stored"}`, async () => {
+          const r = mk();
+          const res = await send(r);
+          if (detail === undefined) {
+            assert.equal(res.status, 201, await res.clone().text());
+            assert.ok((await listedOf(r)).includes(OBJECT_IFACE));
+          } else {
+            const b = await assertProblem(res, 403, "disallowed-import");
+            assert.equal(b.detail, detail);
+            await refusedAfterOneCompile(r);
+          }
+          // After the store checks: discovery lists the verb store itself.
+          const f = (
+            (await (await discovery(r, "alice")).json()) as { service: { features: string[] } }
+          ).service.features;
+          assert.equal(f.includes("verb-object-query"), detail === undefined, "the token decides");
+        });
+      }
+    }
+
+    it("a host with no object grant refuses the interface, so a query import is refused there too", async () => {
+      const r = grantWasmRig({ grants: { object: "deny" }, wasm: wasm() }) as unknown as R;
+      const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+      assert.equal(b.detail, `import ${OBJ} is not allowed`);
+      await refusedAfterOneCompile(r);
+    });
+
+    it("on a read-tier host with scan, a function outside the tier is still named and query is not", async () => {
+      const r = wasmRig({
+        objects: readOnly,
+        wasm: fakeWasm(() => envelope({ functions: objFns("get", "query", "set") })),
+      });
+      const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+      assert.equal(b.detail, `${TIER} 'set'`);
     });
   });
 

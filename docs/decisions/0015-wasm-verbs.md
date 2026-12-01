@@ -545,7 +545,7 @@ does. It is not part of this record.
   is refused `403` at deploy (H15), including one built by hand that declares a method it never calls.
 - In a composed tree each wasm frame runs on its own record's fuel, so a tree can spend more than its root's fuel;
   the tree's deadline is the bound.
-- ArtifactStore entries for an old pin stay until the host expires them; the interface has no delete (#182, #173).
+- The ArtifactStore interface has no delete, so entries for an old pin stay until the store drops them. `memoryStore` bounds its cache by total bytes (`maxArtifactBytes`, default 64 MiB): the least recently used entries go first, and an artifact over the cap is not cached. A miss costs a recompile. The SQL store's sweep is #173.
 - A verb builds on the first call of each pin and writes one record entry for it. Later calls on that pin, in any
   process, run the stored artifact and do not write the record; a lost artifact costs a rebuild and no record write.
   First calls that overlap in different processes each build. Replicas on up to four pins share a store; five live

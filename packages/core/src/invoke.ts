@@ -614,7 +614,12 @@ async function runFrame(
       return problem(s.status, s.code, a.headers, { detail: a.detail });
     }
   }
-  return problem(s.status, s.code, {}, { detail: s.detail });
+  return problem(
+    s.status,
+    s.code,
+    {},
+    { detail: s.detail, ...(s.errors === undefined ? {} : { errors: s.errors }) },
+  );
 }
 
 const HARD = new Set([

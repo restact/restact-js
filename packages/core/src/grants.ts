@@ -26,7 +26,7 @@ export type EffectiveGrants = Readonly<{
 }>;
 
 const MEMBERS = ["compose", "object"] as const;
-const isPlain = (v: unknown) => {
+export const isPlain = (v: unknown) => {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;

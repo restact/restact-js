@@ -23,6 +23,8 @@ import {
 import { parseObject, sha256Hex } from "./json.ts";
 import {
   essence,
+  FAIL,
+  guard,
   isJsonType,
   legalHeader,
   MEDIA_TYPE,
@@ -47,6 +49,7 @@ import {
 } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
+import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { TOKEN } from "./settle.ts";
 import { UNAVAILABLE } from "./texts.ts";
 import type {
@@ -393,6 +396,29 @@ const allowedMethods = (ctx: VerbsCtx, methods: readonly string[]) => [
   "OPTIONS",
 ];
 
+// The capped dimensions a deploy for `owner` would take past their caps (ADR 0033): `n` verbs and `bytes` of code more than
+// it holds. One usage read, and only when the write grows a dimension that has a cap. FAIL is a store failure.
+async function verbsOver(
+  ctx: VerbsCtx,
+  owner: string | null,
+  n: number,
+  bytes: number,
+): Promise<Dim[] | typeof FAIL> {
+  const q = ctx.quota;
+  const countCap = n > 0 ? q.verbs : undefined;
+  const byteCap = bytes > 0 ? q.verbBytes : undefined;
+  if (countCap === undefined && byteCap === undefined) return [];
+  const raw = await guard(() =>
+    ctx.dl.gate((o) => (ctx.verbs.usage as NonNullable<typeof ctx.verbs.usage>)(owner, o)),
+  );
+  const u = raw === FAIL ? undefined : usageOf(raw, "verbs");
+  if (!u) return FAIL;
+  const out: Dim[] = [];
+  if (countCap !== undefined && u.n + n > countCap) out.push("verbs");
+  if (byteCap !== undefined && u.bytes + bytes > byteCap) out.push("verbBytes");
+  return out;
+}
+
 // One registration, tied to the version its authority was decided on (ADR 0005). `decide` runs once per attempt, on
 // fresh reads, and answers the binding, the verb's own policy and the call graph in that order.
 function register(
@@ -410,6 +436,18 @@ function register(
     }
     const d = await decide(cur);
     if (d instanceof Response) return d;
+    if (d.write !== "delete") {
+      // Only a create or a code growth is charged, to the record's stored owner; a policy write keeps the code.
+      const w = d.write as Rec;
+      const over = await verbsOver(
+        ctx,
+        w.owner,
+        cur ? 0 : 1,
+        w.code.length - (cur ? cur.code.length : 0),
+      );
+      if (over === FAIL) return unavailable(ctx.dl);
+      if (over.length > 0) return quotaProblem(over);
+    }
     let done: string | boolean | undefined;
     const anchor = d.anchor as { path: string; version: string };
     try {

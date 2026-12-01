@@ -538,7 +538,7 @@ describe("memoryStore().verbs.candidates named lookup of deep patterns", () => {
   });
 });
 
-// #166: memoryStore keeps per-owner figures, so a host can cap on it. These cells fail until it has `usage`.
+// memoryStore keeps per-owner figures, so a host can cap on it (ADR 0033).
 describe("memoryStore() usage", () => {
   it("objects and verbs each have a usage method", () => {
     const { objects, verbs } = memoryStore();
@@ -565,7 +565,7 @@ describe("the usage contract cases", () => {
         v: string | null,
       ) => {
         const r = await inner.putObject?.(k, b as never, v);
-        if (r !== false && !SHARED(k)) {
+        if (r !== false && !(b.owner === null && SHARED(k))) {
           held.set(k, { owner: b.owner, bytes: measure(JSON.stringify(b.members)) });
         }
         return r;
@@ -581,17 +581,21 @@ describe("the usage contract cases", () => {
       },
     });
   }
-  function verbsWithUsage(): VerbStore {
-    const inner = memoryStore().verbs;
+  function verbsWithUsage(base = memoryStore().verbs): VerbStore {
+    const inner = base;
     const held = new Map<string, { owner: string | null; bytes: number }>();
+    type R = { pattern: string; name: string; owner: string | null; code: Uint8Array };
+    const note = (r: R) =>
+      held.set(`${r.pattern}:${r.name}`, { owner: r.owner, bytes: r.code.length });
     return Object.assign(Object.create(inner), {
-      put: async (
-        r: { pattern: string; name: string; owner: string | null; code: Uint8Array },
-        v: string | null,
-      ) => {
+      put: async (r: R, v: string | null) => {
         const out = await inner.put?.(r as never, v);
-        if (out !== false)
-          held.set(`${r.pattern}:${r.name}`, { owner: r.owner, bytes: r.code.length });
+        if (out !== false) note(r);
+        return out;
+      },
+      putBound: async (r: R, v: string | null, a: { path: string; version: string }) => {
+        const out = await inner.putBound?.(r as never, v, a);
+        if (out !== false) note(r);
         return out;
       },
       delete: async (pattern: string, name: string, v: string) => {
@@ -630,7 +634,14 @@ describe("the usage contract cases", () => {
   });
 
   it("the verb cases pass for a store that counts the code length", async () => {
-    for (const [n, f] of collect((t) => verbStoreContract(t, "ref", () => verbsWithUsage()), 8)) {
+    const pair = () => {
+      const { verbs, objects } = memoryStore();
+      return { verbs: verbsWithUsage(verbs), objects };
+    };
+    for (const [n, f] of collect(
+      (t) => verbStoreContract(t, "ref", () => verbsWithUsage(), pair),
+      9,
+    )) {
       await f().catch((e) => assert.fail(`${n}: ${e instanceof Error ? e.message : e}`));
     }
   });

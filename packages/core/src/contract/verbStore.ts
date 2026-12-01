@@ -954,6 +954,38 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
       assert.notEqual((await objects.getObject(ANCHOR))?.version, a2);
     });
 
+    // The strict-binding deploy writes through putBound, so the figure has to follow it as it follows put (ADR 0033 section 7).
+    t.it("usage: a putBound create and a putBound replace move the figure like put", async () => {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      const usage = verbUsage(s);
+      if (!usage) return;
+      assert.ok(s.putBound);
+      const v1 = (await s.putBound(rec({ pattern: BOUND_PATTERN, code: enc("one") }), null, {
+        path: ANCHOR,
+        version: anchorVersion,
+      })) as string;
+      assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 3 });
+      const a2 = (await objects.getObject(ANCHOR))?.version as string;
+      await s.putBound(rec({ pattern: BOUND_PATTERN, code: enc("twotwo") }), v1, {
+        path: ANCHOR,
+        version: a2,
+      });
+      assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 6 });
+      assert.equal(
+        await s.putBound(rec({ pattern: BOUND_PATTERN, code: enc("z".repeat(40)) }), v1, {
+          path: ANCHOR,
+          version: a2,
+        }),
+        false,
+        "a lost putBound",
+      );
+      assert.deepEqual(
+        await usage("alice"),
+        { verbs: 1, bytes: 6 },
+        "a lost putBound changes nothing",
+      );
+    });
+
     t.it("putBound with a stale verb version is false and writes and bumps nothing", async () => {
       const { s, objects, anchorVersion } = await boundPair(pair);
       assert.ok(s.put && s.putBound);

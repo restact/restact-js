@@ -1,5 +1,5 @@
-// The optional `usage` method of ADR 0033 (#166), declared here until it joins ObjectStore and VerbStore in types.ts.
-// Every assumption the contract cases make about its shape lives in this file.
+// The shape of the optional `usage` method (ADR 0033, #166) as the contract cases call it, and the byte measure they hold
+// a store to. Every assumption the cases make about the method lives in this file.
 import type { ObjectStore, VerbStore } from "../index.ts";
 
 type Opts = { signal?: AbortSignal };

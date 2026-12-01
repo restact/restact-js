@@ -22,7 +22,7 @@ import {
   seed,
   verb,
 } from "./helpers.ts";
-import { schemaTwoCases } from "./schemaTwo.cases.ts";
+import { schemaThreeCases } from "./schemaThree.cases.ts";
 
 describe("the D1 binding from miniflare is a D1Like", () => {
   it("is assignable with no cast", async () => {
@@ -57,7 +57,7 @@ describe("d1Schema", () => {
       .all();
     assert.deepEqual(results, [
       { key: "compat", value: 1 },
-      { key: "schema", value: 2 },
+      { key: "schema", value: 3 },
     ]);
     const { objects } = await storeOn(db, prefix);
     won(await objects.putObject("/a", obj(), null));
@@ -120,10 +120,17 @@ describe("bytes", () => {
   });
 });
 
-describe("d1 schema 2", () => {
-  const rows = async (sql: string) =>
-    (await (await dbP).prepare(sql).bind().all()).results as Record<string, unknown>[];
-  schemaTwoCases(it, {
+describe("d1 schema 3", () => {
+  const rows = async (sql: string, params: unknown[] = []) =>
+    (
+      await (
+        await dbP
+      )
+        .prepare(sql)
+        .bind(...params)
+        .all()
+    ).results as Record<string, unknown>[];
+  schemaThreeCases(it, {
     dialect: sqliteDialect,
     fresh: async () => freshPrefix(),
     exec: async (sql) => {
@@ -151,6 +158,26 @@ describe("d1 schema 2", () => {
         }),
       };
       return d1Store(db, { prefix }) as never;
+    },
+    plan: async (prefix) => {
+      const seen: { sql: string; params: unknown[] }[] = [];
+      const db: D1Like = {
+        prepare: (sql) => ({
+          bind: (...p) => {
+            seen.push({ sql, params: p });
+            return {
+              all: async () => (await (await dbP).prepare(sql).bind(...p)).all(),
+              run: async () => (await (await dbP).prepare(sql).bind(...p)).run(),
+            };
+          },
+        }),
+      };
+      return {
+        stores: d1Store(db, { prefix }) as never,
+        sent: () => seen,
+        explain: async (sql, params) =>
+          (await rows(`EXPLAIN QUERY PLAN ${sql}`, params)).map((r) => String(r.detail)).join("\n"),
+      };
     },
   });
 });
@@ -454,7 +481,7 @@ describe("values the binding hands back are checked, not coerced", () => {
     }),
   });
   const META = [
-    { key: "schema", value: 2 },
+    { key: "schema", value: 3 },
     { key: "compat", value: 1 },
   ];
   const withMeta = (sql: string) => (sql.includes("_meta") ? META : []);

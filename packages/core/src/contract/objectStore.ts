@@ -473,9 +473,9 @@ export function objectStoreContract(
       assert.deepEqual(await usage(null), fig(1, [c]), "and the null owner's");
     });
 
-    // The core's own /@shared records have no owner to charge (ADR 0033 section 7).
+    // The core's own /@shared records have no owner to charge (ADR 0033 section 7); a record an owner holds there is hers.
     t.it(
-      "usage: /@shared records written with owner null are not counted, a null-owned /a is",
+      "usage: /@shared records written with owner null are not counted, a null-owned /a and an owned /@shared/b are",
       async () => {
         const s = await make();
         const usage = objectUsage(s);
@@ -486,6 +486,13 @@ export function objectStoreContract(
         const mine = { count: 7 };
         await s.putObject?.("/a", { owner: null, members: mine }, null);
         assert.deepEqual(await usage(null), fig(1, [mine]));
+        const hers = { n: 4444 };
+        await s.putObject?.("/@shared/b", { owner: "alice", members: hers }, null);
+        assert.deepEqual(
+          await usage("alice"),
+          fig(1, [hers]),
+          "only the null-owned records are exempt",
+        );
       },
     );
 

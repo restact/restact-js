@@ -23,7 +23,7 @@ import {
   seed,
   verb,
 } from "./helpers.ts";
-import { pgIndexes, schemaTwoCases } from "./schemaTwo.cases.ts";
+import { pgIndexes, pgPlan, schemaThreeCases } from "./schemaThree.cases.ts";
 
 const URL = process.env.RESTACT_PG_URL;
 
@@ -45,7 +45,15 @@ if (!URL) {
     return { rows: [...rows], rowCount: rows.count };
   };
   const load = () => import("../src/postgres.ts");
-  const TABLES = ["meta", "objects", "verbs", "artifacts", "artifact_chunks"];
+  const TABLES = [
+    "meta",
+    "objects",
+    "verbs",
+    "artifacts",
+    "artifact_chunks",
+    "ledger",
+    "ledger_charge",
+  ];
 
   let seq = 0;
   const prefixes: string[] = [];
@@ -74,13 +82,13 @@ if (!URL) {
     return mod.postgresStore(query, { prefix, ...opts }) as Stores;
   }
 
-  describe("schema 2", () => {
-    let seqTwo = 0;
+  describe("schema 3", () => {
+    let seqThree = 0;
     const rows = async (text: string) => (await query(text, [])).rows;
-    schemaTwoCases(it, {
+    schemaThreeCases(it, {
       dialect: postgresDialect,
       fresh: async () => {
-        const p = `pgj2_${process.pid.toString(36)}_${(seqTwo++).toString(36)}_${randomBytes(3).toString("hex")}_`;
+        const p = `pgj3_${process.pid.toString(36)}_${(seqThree++).toString(36)}_${randomBytes(3).toString("hex")}_`;
         prefixes.push(p);
         return p;
       },
@@ -90,6 +98,7 @@ if (!URL) {
       rows,
       indexes: (table) => pgIndexes(rows, table),
       store: (prefix) => postgresStore(query, { prefix }) as never,
+      plan: pgPlan(query, (q, prefix) => postgresStore(q, { prefix }) as never),
     });
   });
 

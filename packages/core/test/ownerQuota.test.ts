@@ -11,32 +11,57 @@ import type {
   VerbHeader,
   VerbStore,
 } from "../src/index.ts";
+import { memoryStore } from "../src/index.ts";
 import { bodyOf, ok, type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, discovery, putCode, ROUTE, VERB } from "./deploy.helpers.ts";
-import { assertProblem, makeCore } from "./helpers.ts";
+import { assertProblem, makeCore, stubRunner } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
-import { asyncStore, objectRig, run } from "./object.helpers.ts";
+import {
+  asyncStore,
+  json as jsonVal,
+  type Obj,
+  objectRig,
+  refusal,
+  run,
+  text,
+} from "./object.helpers.ts";
 import { COMPONENT, deployWasm, envelope, fakeWasm, wasmRig } from "./wasm.helpers.ts";
 
 const PUB = { read: ["public"], write: ["public"] };
 const enc = (s: string) => new TextEncoder().encode(s);
 
-// Assumption the ruling leaves open: the refusal's per-dimension details are the `errors[].detail` strings, the shape
-// `bad` gives other refusals, and the body carries nothing else beyond the RFC 9457 members and `detail`.
+// The refusal's per-dimension details are the `errors[].detail` strings, the shape `bad` gives other refusals, and the
+// body carries nothing else beyond the RFC 9457 members. Each detail is one fixed sentence, told apart by these words.
 const BODY_KEYS = ["type", "title", "status", "restact_code", "detail", "errors"];
 const detailsOf = (b: Record<string, unknown>) =>
   ((b.errors ?? []) as { detail?: unknown }[]).map((e) => String(e.detail));
 
-async function refusedQuota(res: Response, dimensions: number) {
+type Dim = "objects" | "objectBytes" | "verbs" | "verbBytes";
+const WORDS: Record<Dim, RegExp> = {
+  objects: /object quota/i,
+  objectBytes: /object storage quota/i,
+  verbs: /verb quota/i,
+  verbBytes: /verb code quota/i,
+};
+
+// 429 quota with exactly one detail for each crossed dimension and none for another.
+async function refusedQuota(res: Response, dimensions: Dim[]) {
   const b = await assertProblem(res, 429, "quota");
   assert.equal(res.headers.get("retry-after"), null, "stored data does not expire: no Retry-After");
   const details = detailsOf(b);
   assert.equal(
     details.length,
-    dimensions,
+    dimensions.length,
     `one detail per dimension crossed: ${JSON.stringify(b)}`,
   );
-  assert.equal(new Set(details).size, details.length, "the details differ");
+  for (const dim of Object.keys(WORDS) as Dim[]) {
+    const named = details.filter((d) => WORDS[dim].test(d)).length;
+    assert.equal(
+      named,
+      dimensions.includes(dim) ? 1 : 0,
+      `${dim} is ${dimensions.includes(dim) ? "named once" : "not named"}: ${JSON.stringify(details)}`,
+    );
+  }
   for (const d of details) assert.doesNotMatch(d, /\d/, "a detail carries no figure");
   assert.doesNotMatch(String(b.detail ?? ""), /\d/, "the body's detail carries no figure");
   for (const k of Object.keys(b)) assert.ok(BODY_KEYS.includes(k), `unexpected member ${k}`);
@@ -118,6 +143,15 @@ const hidden = <T extends object>(s: T): T =>
     has: (t, k) => k !== "usage" && Reflect.has(t, k),
   });
 
+// Fresh stores that both have a reference usage, for a test of what createCore accepts.
+function withUsage() {
+  const m = memoryStore();
+  return {
+    objects: trackedObjects([]).wrap(m.objects),
+    verbs: withVerbUsage([])(m.verbs),
+  };
+}
+
 type RigOver = NonNullable<Parameters<typeof rig>[0]>;
 // A rig with the caps, a usage on both stores and nothing that would create an object behind the test's back.
 function quotaRig(ownerQuota: unknown, over: RigOver = {}) {
@@ -136,8 +170,13 @@ function quotaRig(ownerQuota: unknown, over: RigOver = {}) {
     objSeen,
     verbSeen,
     // A record written through the tracking wrapper, so it counts, and without a request.
-    plant: async (path: string, owner: string | null, members: Record<string, unknown>) => {
-      const v = await tracked.put(r.inner, path, { owner, policy: PUB, members });
+    plant: async (
+      path: string,
+      owner: string | null,
+      members: Record<string, unknown>,
+      policy: Record<string, string[]> = PUB,
+    ) => {
+      const v = await tracked.put(r.inner, path, { owner, policy, members });
       assert.equal(typeof v, "string", "the plant wins");
     },
   });
@@ -150,111 +189,166 @@ const src = (n: number) => "a".repeat(n);
 // --- the option --------------------------------------------------------------------------------------------------
 
 describe("ownerQuota: the option (ADR 0033, rulings 3 and 4)", () => {
-  // Fails on this head: createCore ignores an option it does not know, so nothing throws.
   it("an unknown member is refused with a TypeError", () => {
     assert.throws(() => makeCore(withQuota({ object: 1 })), TypeError);
     assert.throws(() => makeCore(withQuota({ objects: 1, extra: 1 })), TypeError);
   });
 
-  // Not spelled out by the ruling; the record's section 3 says a present member is a whole number from 0 up.
-  it("a member that is not a whole number from 0 is refused with a TypeError", () => {
-    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "10", null]) {
-      assert.throws(() => makeCore(withQuota({ objects: bad })), TypeError, String(bad));
+  // A present member is a whole number from 0 to Number.MAX_SAFE_INTEGER (record section 3); the stores have usage, so
+  // only the value is under test.
+  it("a member that is not a whole number from 0 to MAX_SAFE_INTEGER is refused, for each member", () => {
+    const m = withUsage();
+    for (const key of ["objects", "objectBytes", "verbs", "verbBytes"]) {
+      for (const bad of [
+        -1,
+        1.5,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.MAX_SAFE_INTEGER + 1,
+        "10",
+        null,
+      ]) {
+        assert.throws(
+          () => makeCore({ ...withQuota({ [key]: bad }), ...m }),
+          TypeError,
+          `${key}: ${String(bad)}`,
+        );
+      }
+      makeCore({ ...withQuota({ [key]: 0 }), ...m });
+      makeCore({ ...withQuota({ [key]: Number.MAX_SAFE_INTEGER }), ...m });
     }
   });
 
-  // Fails on this head: nothing throws when the store lacks the method.
+  it("ownerQuota that is not a plain object is refused with a TypeError", () => {
+    const m = withUsage();
+    for (const bad of [5, [], "objects", true]) {
+      assert.throws(() => makeCore({ ...withQuota(bad), ...m }), TypeError, JSON.stringify(bad));
+    }
+  });
+
+  it("the option is read once: changing the object after createCore changes no cap", async () => {
+    const q: Record<string, number> = { objects: 1 };
+    const r = quotaRig(q);
+    q.objects = 100;
+    q.verbs = 0;
+    assert.equal((await putObj(r, "/pets/a", 9)).status, 201);
+    await refusedQuota(await putObj(r, "/pets/b", 9), ["objects"]);
+    assert.equal(
+      (await deploy(r, ROUTE, { as: "alice" })).status,
+      201,
+      "a member added later is no cap",
+    );
+  });
   it("a cap on a store without usage is a TypeError, for each of the four members", () => {
-    const m = quotaRig(undefined);
-    const objectsWithout = hidden(m.inner);
-    const verbsWithout = hidden(m.innerVerbs);
+    const m = withUsage();
     for (const cap of [{ objects: 1 }, { objectBytes: 1 }]) {
       assert.throws(
-        () => makeCore({ ...withQuota(cap), objects: objectsWithout, verbs: m.innerVerbs }),
+        () => makeCore({ ...withQuota(cap), ...m, objects: hidden(m.objects) }),
         TypeError,
         JSON.stringify(cap),
       );
     }
     for (const cap of [{ verbs: 1 }, { verbBytes: 1 }]) {
       assert.throws(
-        () => makeCore({ ...withQuota(cap), objects: m.inner, verbs: verbsWithout }),
+        () => makeCore({ ...withQuota(cap), ...m, verbs: hidden(m.verbs) }),
         TypeError,
         JSON.stringify(cap),
       );
     }
   });
 
-  // Holds on this head too: the guard that a store without usage still runs when no cap asks for it.
-  it("no cap, or an empty ownerQuota, needs no usage on either store", () => {
-    const m = quotaRig(undefined);
-    for (const over of [{}, withQuota(undefined), withQuota({})]) {
-      makeCore({ ...over, objects: hidden(m.inner), verbs: hidden(m.innerVerbs) });
-    }
+  it("each store needs usage only for the caps that name it", () => {
+    const m = withUsage();
+    makeCore({ ...withQuota({ verbs: 1, verbBytes: 1 }), ...m, objects: hidden(m.objects) });
+    makeCore({ ...withQuota({ objects: 1, objectBytes: 1 }), ...m, verbs: hidden(m.verbs) });
   });
 
-  // Fails on this head: the third create goes through.
+  it("an object store served read-only needs no usage", () => {
+    const m = withUsage();
+    const readOnly = (s: ObjectStore): ObjectStore => {
+      const {
+        putObject: _p,
+        deleteObject: _d,
+        usage: _u,
+        ...rest
+      } = s as ObjectStore & {
+        usage?: unknown;
+      };
+      return rest as ObjectStore;
+    };
+    makeCore({ ...withQuota({ objects: 1, objectBytes: 1 }), ...m, objects: readOnly(m.objects) });
+  });
+
+  // the guard that a store without usage still runs when no cap asks for it.
+  it("no cap, or an empty ownerQuota, needs no usage on either store", () => {
+    const m = withUsage();
+    for (const over of [{}, withQuota(undefined), withQuota({})]) {
+      makeCore({ ...over, objects: hidden(m.objects), verbs: hidden(m.verbs) });
+    }
+  });
   it("an absent member is no cap: a count cap alone leaves the bytes free", async () => {
     const r = quotaRig({ objects: 2 });
     assert.equal((await putObj(r, "/pets/a", 4000)).status, 201);
     assert.equal((await putObj(r, "/pets/b", 4000)).status, 201);
-    await refusedQuota(await putObj(r, "/pets/c", 9), 1);
+    await refusedQuota(await putObj(r, "/pets/c", 9), ["objects"]);
   });
-
-  // Fails on this head: the first create goes through.
   it("0 is a cap of zero", async () => {
     const r = quotaRig({ objects: 0 });
-    await refusedQuota(await putObj(r, "/pets/a", 9), 1);
+    await refusedQuota(await putObj(r, "/pets/a", 9), ["objects"]);
     assert.equal(await r.inner.getObject("/pets/a"), undefined, "nothing was written");
     const v = quotaRig({ verbs: 0 });
-    await refusedQuota(await deploy(v, ROUTE, { as: "alice" }), 1);
+    await refusedQuota(await deploy(v, ROUTE, { as: "alice" }), ["verbs"]);
   });
 });
 
 // --- the refusal -------------------------------------------------------------------------------------------------
 
 describe("ownerQuota: the refusal (ruling 6)", () => {
-  // Each fails on this head: no write is refused.
   it("a create past the object count is 429 quota, no Retry-After, one detail, no figures", async () => {
     const r = quotaRig({ objects: 1, objectBytes: 100000 });
     assert.equal((await putObj(r, "/pets/a", 9)).status, 201);
-    await refusedQuota(await putObj(r, "/pets/b", 9), 1);
+    await refusedQuota(await putObj(r, "/pets/b", 9), ["objects"]);
   });
 
   it("a write that crosses two dimensions has two details", async () => {
     const r = quotaRig({ objects: 1, objectBytes: 20 });
     assert.equal((await putObj(r, "/pets/a", 10)).status, 201);
-    await refusedQuota(await putObj(r, "/pets/b", 30), 2);
+    await refusedQuota(await putObj(r, "/pets/b", 30), ["objects", "objectBytes"]);
   });
 
-  it("a replace that grows past the byte cap has one detail", async () => {
+  it("a replace that grows past the byte cap has one detail, and it names the bytes", async () => {
     const r = quotaRig({ objects: 100, objectBytes: 50 });
     assert.equal((await putObj(r, "/pets/a", 30)).status, 201);
-    await refusedQuota(await putObj(r, "/pets/a", 60), 1);
+    await refusedQuota(await putObj(r, "/pets/a", 60), ["objectBytes"]);
   });
 
   it("a deploy past the verb count, past the code bytes, and past both", async () => {
     const one = quotaRig({ verbs: 1, verbBytes: 100000 });
     assert.equal((await deploy(one, "pets/a:v", { as: "alice", src: src(10) })).status, 201);
-    await refusedQuota(await deploy(one, "pets/b:v", { as: "alice", src: src(10) }), 1);
+    await refusedQuota(await deploy(one, "pets/b:v", { as: "alice", src: src(10) }), ["verbs"]);
 
     const bytes = quotaRig({ verbs: 100, verbBytes: 20 });
-    await refusedQuota(await deploy(bytes, "pets/a:v", { as: "alice", src: src(30) }), 1);
+    await refusedQuota(await deploy(bytes, "pets/a:v", { as: "alice", src: src(30) }), [
+      "verbBytes",
+    ]);
 
     const both = quotaRig({ verbs: 1, verbBytes: 20 });
     assert.equal((await deploy(both, "pets/a:v", { as: "alice", src: src(10) })).status, 201);
-    await refusedQuota(await deploy(both, "pets/b:v", { as: "alice", src: src(30) }), 2);
+    await refusedQuota(await deploy(both, "pets/b:v", { as: "alice", src: src(30) }), [
+      "verbs",
+      "verbBytes",
+    ]);
   });
 });
 
 // --- which writes ------------------------------------------------------------------------------------------------
 
 describe("ownerQuota: object writes (ruling 7)", () => {
-  // Fails on this head: the over-cap writes go through.
   it("a create up to the cap is allowed and the next is refused; a delete makes room", async () => {
     const r = quotaRig({ objects: 2 });
     assert.equal((await putObj(r, "/pets/a", 9)).status, 201);
     assert.equal((await putObj(r, "/pets/b", 9)).status, 201);
-    await refusedQuota(await putObj(r, "/pets/c", 9), 1);
+    await refusedQuota(await putObj(r, "/pets/c", 9), ["objects"]);
     assert.ok(ok(await r.call("DELETE", "/pets/a", { as: "alice" })), "a delete is never refused");
     assert.equal((await putObj(r, "/pets/c", 9)).status, 201, "the delete freed a slot");
   });
@@ -262,8 +356,8 @@ describe("ownerQuota: object writes (ruling 7)", () => {
   it("a byte total exactly at the cap is allowed, one byte over is refused", async () => {
     const r = quotaRig({ objectBytes: 40 });
     assert.equal((await putObj(r, "/pets/a", 40)).status, 201);
-    await refusedQuota(await putObj(r, "/pets/b", 9), 1);
-    await refusedQuota(await putObj(r, "/pets/a", 41), 1);
+    await refusedQuota(await putObj(r, "/pets/b", 9), ["objectBytes"]);
+    await refusedQuota(await putObj(r, "/pets/a", 41), ["objectBytes"]);
     assert.equal((await putObj(r, "/pets/a", 40)).status, 200, "a same-size replace grows nothing");
   });
 
@@ -271,7 +365,7 @@ describe("ownerQuota: object writes (ruling 7)", () => {
     const r = quotaRig({ objectBytes: 40 });
     await putObj(r, "/pets/a", 40);
     const before = await r.inner.getObject("/pets/a");
-    await refusedQuota(await putObj(r, "/pets/a", 80), 1);
+    await refusedQuota(await putObj(r, "/pets/a", 80), ["objectBytes"]);
     assert.deepEqual(await r.inner.getObject("/pets/a"), before);
   });
 
@@ -281,16 +375,17 @@ describe("ownerQuota: object writes (ruling 7)", () => {
       await r.plant(p, "alice", { s: "x".repeat(32) });
     // alice holds 3 objects, over a cap of 2; every write below is judged on what it adds
     assert.equal((await putObj(r, "/pets/a", 20)).status, 200, "a shrink");
-    await refusedQuota(await putObj(r, "/pets/b", 41), 1);
+    await refusedQuota(await putObj(r, "/pets/b", 41), ["objectBytes"]);
     assert.ok(ok(await r.call("DELETE", "/pets/c", { as: "alice" })), "a delete");
-    await refusedQuota(await putObj(r, "/pets/d", 9), 1);
+    // 2 objects and 60 bytes remain: the create takes the count to 3 and the bytes to 69, so both are crossed
+    await refusedQuota(await putObj(r, "/pets/d", 9), ["objects", "objectBytes"]);
   });
 
   it("the stored owner is charged, not the caller: bob growing alice's object is refused on alice's cap", async () => {
     const r = quotaRig({ objectBytes: 100 });
     await r.plant("/pets/a", "alice", { s: "x".repeat(52) });
-    // 130 bytes: bob's growth of 70 would pass a cap of 100 charged to bob, and alice's total of 130 does not
-    await refusedQuota(await putObj(r, "/pets/a", 130, "bob"), 1);
+    // charged to bob, the growth of 70 fits a cap of 100; charged to alice, the total of 130 does not
+    await refusedQuota(await putObj(r, "/pets/a", 130, "bob"), ["objectBytes"]);
     assert.equal(
       (await putObj(r, "/pets/a", 90, "bob")).status,
       200,
@@ -307,7 +402,7 @@ describe("ownerQuota: object writes (ruling 7)", () => {
     const r = quotaRig({ objects: 1 }, { configured: false });
     assert.equal((await putObj(r, "/pets/x", 9, null)).status, 201);
     assert.equal((await putObj(r, "/pets/y", 9, "alice")).status, 201, "alice has her own figure");
-    await refusedQuota(await putObj(r, "/pets/z", 9, null), 1);
+    await refusedQuota(await putObj(r, "/pets/z", 9, null), ["objects"]);
   });
 
   // The record of a shared declaration has no owner to charge. The refused create in the same rig proves the cap is live.
@@ -326,18 +421,19 @@ describe("ownerQuota: object writes (ruling 7)", () => {
     assert.equal((await run(r, "a/1:v")).status, 200);
     assert.deepEqual((await r.inner.getObject("/@shared/a/{id}"))?.members, { count: 5 });
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
-    await refusedQuota(await r.call("PUT", "/a/2", { as: "alice", body: bodyOf(9) }), 2);
+    await refusedQuota(await r.call("PUT", "/a/2", { as: "alice", body: bodyOf(9) }), [
+      "objects",
+      "objectBytes",
+    ]);
   });
 });
 
 describe("ownerQuota: verb writes (ruling 5)", () => {
   const redeploy = (r: Rig, n: number) => putCode(r, VERB, { as: "alice", src: src(n) });
-
-  // Fails on this head: the over-cap writes go through.
   it("a redeploy that grows past the code cap is refused; a shrink and a delete are not", async () => {
     const r = quotaRig({ verbBytes: 30 });
     assert.equal((await deploy(r, ROUTE, { as: "alice", src: src(30) })).status, 201);
-    await refusedQuota(await redeploy(r, 31), 1);
+    await refusedQuota(await redeploy(r, 31), ["verbBytes"]);
     assert.equal(ok(await redeploy(r, 10)), true, "a shrink");
     assert.equal(ok(await redeploy(r, 30)), true, "back to the cap exactly");
     assert.ok(ok(await r.call("DELETE", `${VERB}/code`, { as: "alice" })), "a delete");
@@ -365,7 +461,7 @@ describe("ownerQuota: verb writes (ruling 5)", () => {
     );
     assert.equal(typeof w, "string");
     assert.equal(ok(await putCode(r, "/pets/a:v", { as: "alice", src: src(5) })), true);
-    await refusedQuota(await deploy(r, "pets/c:v", { as: "alice", src: src(5) }), 1);
+    await refusedQuota(await deploy(r, "pets/c:v", { as: "alice", src: src(5) }), ["verbs"]);
   });
 
   // The artifact a wasm deploy builds is larger than its component and is not counted. The refused second deploy in
@@ -382,14 +478,13 @@ describe("ownerQuota: verb writes (ruling 5)", () => {
     });
     assert.equal((await deployWasm(r, "pets/a:v")).status, 201);
     assert.equal(wasm.compiles.length, 1, "the build ran (the intercept fired)");
-    await refusedQuota(await deployWasm(r, "pets/b:v"), 1);
+    await refusedQuota(await deployWasm(r, "pets/b:v"), ["verbBytes"]);
   });
 });
 
 // --- the usage read ----------------------------------------------------------------------------------------------
 
 describe("ownerQuota: the usage read (ruling 8)", () => {
-  // Each fails on this head: usage is never called.
   it("a growing object write reads the charged owner's usage once, with the request's signal", async () => {
     const r = quotaRig({ objects: 10, objectBytes: 10000 });
     assert.equal((await putObj(r, "/pets/a", 20)).status, 201);
@@ -437,16 +532,17 @@ describe("ownerQuota: the usage read (ruling 8)", () => {
     assert.equal(r.verbSeen.length, v);
   });
 
-  // Holds on this head too: with no ownerQuota a store's usage is never asked.
+  // with no ownerQuota a store's usage is never asked.
   it("no ownerQuota reads nothing", async () => {
     const r = quotaRig(undefined);
     await putObj(r, "/pets/a", 20);
     await deploy(r, ROUTE, { as: "alice", src: src(10) });
     assert.equal(r.objSeen.length + r.verbSeen.length, 0);
   });
-
-  // Fails on this head: the write succeeds, as no read is waited for.
-  it("a read that outlives the request deadline is 504 and nothing is written", async () => {
+  // The read settles only when its signal aborts, so the deadline is what ends it and no wall clock is waited on.
+  it("a read that outlives the request deadline is 504 and nothing is written", {
+    timeout: 10000,
+  }, async () => {
     const seen: { signal?: AbortSignal }[] = [];
     const tracked = trackedObjects([]);
     const r = rig({
@@ -459,7 +555,11 @@ describe("ownerQuota: the usage read (ruling 8)", () => {
         return Object.assign(base, {
           usage: (_o: string | null, opts?: { signal?: AbortSignal }) => {
             seen.push({ ...(opts?.signal ? { signal: opts.signal } : {}) });
-            return new Promise((f) => setTimeout(() => f({ objects: 0, bytes: 0 }), 400));
+            return new Promise((_, no) => {
+              opts?.signal?.addEventListener("abort", () => no(opts.signal?.reason), {
+                once: true,
+              });
+            });
           },
         });
       },
@@ -472,16 +572,382 @@ describe("ownerQuota: the usage read (ruling 8)", () => {
   });
 });
 
+// --- deploys under strict binding, and what a refused deploy leaves --------------------------------------------------
+
+const versionOf = async (r: Rig, path: string) => (await r.inner.getObject(path))?.version;
+const codeOf = (rec: { code: Uint8Array } | undefined) => Array.from(rec?.code ?? []);
+
+// Strict binding deploys through putBound, the default once a principal provider is configured.
+for (const strict of [false, true]) {
+  describe(`ownerQuota: deploys under ${strict ? "strict" : "implicit"} binding (ruling 5)`, () => {
+    const mk = (caps: unknown) =>
+      strict ? quotaRig(caps, { objectBinding: "strict", noAnchors: false }) : quotaRig(caps);
+
+    it("a create past the count, a create past the bytes and a growing redeploy are 429 and change nothing", async () => {
+      // the object caps are set too, so a read of the object store would show in objSeen
+      const r = mk({ verbs: 1, verbBytes: 30, objects: 100, objectBytes: 100000 });
+      if (strict) for (const p of ["/pets/a", "/pets/b", "/pets/c"]) await r.plant(p, "alice", {});
+      const a0 = strict ? await versionOf(r, "/pets/a") : undefined;
+      assert.equal((await deploy(r, "pets/a:v", { as: "alice", src: src(10) })).status, 201);
+      if (strict) {
+        assert.notEqual(
+          await versionOf(r, "/pets/a"),
+          a0,
+          "the deploy bumped its anchor (so the anchors are tracked)",
+        );
+      }
+      const held = await r.innerVerbs.get("pets/a", "v");
+      assert.ok(held);
+      const [a1, b1, c1] = await Promise.all(
+        ["/pets/a", "/pets/b", "/pets/c"].map((p) => versionOf(r, p)),
+      );
+
+      await refusedQuota(await deploy(r, "pets/b:v", { as: "alice", src: src(10) }), ["verbs"]);
+      await refusedQuota(await deploy(r, "pets/c:v", { as: "alice", src: src(31) }), [
+        "verbs",
+        "verbBytes",
+      ]);
+      await refusedQuota(await putCode(r, "/pets/a:v", { as: "alice", src: src(31) }), [
+        "verbBytes",
+      ]);
+
+      assert.equal(
+        await r.innerVerbs.get("pets/b", "v"),
+        undefined,
+        "a refused create stores nothing",
+      );
+      assert.equal(await r.innerVerbs.get("pets/c", "v"), undefined);
+      const after = await r.innerVerbs.get("pets/a", "v");
+      assert.equal(after?.version, held.version, "a refused redeploy keeps the record's version");
+      assert.deepEqual(codeOf(after), codeOf(held), "and its code");
+      if (strict) {
+        const now = await Promise.all(
+          ["/pets/a", "/pets/b", "/pets/c"].map((p) => versionOf(r, p)),
+        );
+        assert.deepEqual(now, [a1, b1, c1], "no anchor was bumped by a refused deploy");
+      }
+      assert.equal(r.objSeen.length, 0, "a deploy reads nothing on the object store");
+      assert.ok(r.verbSeen.length >= 3, "the verb store was read (the intercept fired)");
+    });
+
+    it("a redeploy that does not grow, and the first deploy at the exact caps, are allowed", async () => {
+      const r = mk({ verbs: 1, verbBytes: 30 });
+      assert.equal((await deploy(r, "pets/a:v", { as: "alice", src: src(30) })).status, 201);
+      assert.equal(ok(await putCode(r, "/pets/a:v", { as: "alice", src: src(30) })), true);
+      assert.equal(ok(await putCode(r, "/pets/a:v", { as: "alice", src: src(5) })), true);
+    });
+  });
+}
+
+describe("ownerQuota: a redeploy by a write-grantee is charged to the verb's owner", () => {
+  it("is refused on the owner's figure, whichever route it takes, while the grantee's own figure is free", async () => {
+    const r = quotaRig({ verbBytes: 40 });
+    assert.equal((await deploy(r, ROUTE, { as: "alice", src: src(30) })).status, 201);
+    const grant = await r.call("PUT", `${VERB}/policy`, {
+      as: "alice",
+      body: { write: ["sub:bob"] },
+    });
+    assert.ok(ok(grant), "bob may write alice's verb");
+    const held = await r.innerVerbs.get("animals/dogs/fido", "noise");
+    const reads = r.verbSeen.length;
+    // charged to alice, 30 and a growth of 15 is 45, over 40; charged to bob, the growth of 15 fits
+    await refusedQuota(await putCode(r, VERB, { as: "bob", src: src(45) }), ["verbBytes"]);
+    await refusedQuota(await deploy(r, ROUTE, { as: "bob", src: src(45) }), ["verbBytes"]);
+    assert.ok(r.verbSeen.length > reads, "usage was read (the intercept fired)");
+    for (const seen of r.verbSeen.slice(reads)) assert.equal(seen.owner, "alice");
+    const after = await r.innerVerbs.get("animals/dogs/fido", "noise");
+    assert.equal(after?.version, held?.version, "nothing was written");
+    assert.equal(
+      ok(await putCode(r, VERB, { as: "bob", src: src(35) })),
+      true,
+      "within alice's cap it lands",
+    );
+    assert.equal(
+      (await deploy(r, "pets/bob:v", { as: "bob", src: src(40) })).status,
+      201,
+      "bob's own figure was not charged",
+    );
+  });
+});
+
+// --- the verb tier's object writes -------------------------------------------------------------------------------
+
+// An object rig for verbs, with the caps and a usage on the object store.
+function verbRig(ownerQuota: unknown, over: Parameters<typeof objectRig>[0] = {}) {
+  const objSeen: Seen = [];
+  const tracked = trackedObjects(objSeen);
+  const r = objectRig({ ownerQuota, objects: tracked.wrap, ...over });
+  return Object.assign(r, {
+    objSeen,
+    plant: async (
+      path: string,
+      owner: string | null,
+      members: Record<string, unknown>,
+      policy: Record<string, string[]> = PUB,
+    ) => {
+      const v = await tracked.put(r.inner, path, { owner, policy, members });
+      assert.equal(typeof v, "string", "the plant wins");
+    },
+  });
+}
+const caught = (write: (o: Obj) => unknown) => async (o: Obj) =>
+  (await refusal(() => write(o))).code;
+
+describe("ownerQuota: the verb tier's object writes (ruling 7)", () => {
+  const creates: [string, (o: Obj) => unknown][] = [
+    ["setAt", (o) => o.setAt?.("pets/b", "k", text("x"))],
+    ["setAtIf", (o) => o.setAtIf?.("pets/b", "k", text("x"), undefined)],
+  ];
+  for (const [what, write] of creates) {
+    it(
+      what +
+        " that creates at the count cap: the verb sees quota, uncaught it is 429, nothing is stored",
+      async () => {
+        const mk = async (cap: number) => {
+          const r = verbRig({ objects: cap });
+          await r.plant("/a/1", "alice", { n: 1 });
+          await put(r, "a/1:v");
+          return r;
+        };
+        const free = await mk(2);
+        free.use(caught(write));
+        assert.equal((await run(free, "a/1:v")).out, "ok", "control: with room it is written");
+        assert.ok(await free.inner.getObject("/pets/b"));
+
+        const r = await mk(1);
+        r.use(caught(write));
+        const seen = await run(r, "a/1:v");
+        assert.equal(seen.status, 200);
+        assert.equal(seen.out, "quota");
+        assert.equal(await r.inner.getObject("/pets/b"), undefined, "nothing was stored");
+        r.use(async (o) => {
+          await write(o);
+          return "done";
+        });
+        await refusedQuota((await run(r, "a/1:v")).res, ["objects"]);
+        assert.equal(await r.inner.getObject("/pets/b"), undefined);
+        assert.equal(r.imports().length, 2, "the verb ran twice (the intercept fired)");
+      },
+    );
+  }
+
+  it("a held set that grows the bound object past the byte cap is 429 at the commit; earlier paths of the commit stay", async () => {
+    const r = verbRig({ objectBytes: 30 }, { http: true });
+    await r.plant("/a/1", "alice", { n: 1 });
+    await r.plant("/x/y", "alice", { n: 1 });
+    r.use(async (o) => {
+      await o.setAt?.("x/y", "v", jsonVal("1"));
+      await o.set?.("big", text("z".repeat(40)));
+      return "done";
+    });
+    assert.equal((await deploy(r, "a/1:h", { as: "alice", query: "http=true" })).status, 201);
+    const res = await run(r, "a/1:h");
+    await refusedQuota(res.res, ["objectBytes"]);
+    assert.deepEqual(
+      (await r.inner.getObject("/x/y"))?.members,
+      { n: 1, v: 1 },
+      "the earlier path stays",
+    );
+    assert.deepEqual(
+      (await r.inner.getObject("/a/1"))?.members,
+      { n: 1 },
+      "the bound object is not written",
+    );
+    assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+
+  it("a write-grantee's setAt on another owner's object is charged to that owner", async () => {
+    const r = verbRig({ objectBytes: 100 });
+    await r.plant("/pets/a", "alice", { s: "x".repeat(52) }); // 60 bytes
+    const grow = (n: number) => caught((o) => o.setAt?.("pets/a", "t", text("y".repeat(n))));
+    await put(r, "z:v");
+    // a growth of 66 fits a cap of 100 charged to bob, and alice's total of 126 does not
+    r.use(grow(60));
+    assert.equal((await run(r, "z:v", "bob")).out, "quota");
+    assert.deepEqual((await r.inner.getObject("/pets/a"))?.members, { s: "x".repeat(52) });
+    assert.ok(r.objSeen.length >= 1, "usage was read (the intercept fired)");
+    for (const seen of r.objSeen) assert.equal(seen.owner, "alice");
+    r.use(grow(10));
+    assert.equal((await run(r, "z:v", "bob")).out, "ok", "a growth that fits alice's cap lands");
+    r.use(caught((o) => o.setAt?.("pets/bobs", "k", text("q".repeat(80)))));
+    assert.equal((await run(r, "z:v", "bob")).out, "ok", "bob's own figure was not charged");
+  });
+
+  it("a commit of several growing paths reads usage once for each, and none for a path that does not grow", async () => {
+    const r = verbRig({ objects: 100, objectBytes: 10000 }, { http: true });
+    await r.plant("/a/1", "alice", { n: 1 });
+    await r.plant("/x/w", "alice", { k: "a long value to shrink" });
+    r.use(async (o) => {
+      await o.set?.("m", text("1"));
+      await o.setAt?.("x/y", "v", text("1"));
+      await o.setAt?.("x/z", "v", text("1"));
+      await o.setAt?.("x/w", "k", text("s"));
+      return "done";
+    });
+    assert.equal((await deploy(r, "a/1:h", { as: "alice", query: "http=true" })).status, 201);
+    const res = await run(r, "a/1:h");
+    assert.equal(res.status, 200, JSON.stringify(res.out));
+    assert.equal((await r.inner.getObject("/x/z"))?.members?.v, "1", "the commit wrote");
+    assert.equal(
+      r.objSeen.length,
+      3,
+      "the bound set and two creates read once each; the shrink reads none",
+    );
+    for (const seen of r.objSeen) assert.equal(seen.owner, "alice");
+  });
+});
+
+// --- a hidden object and a free path answer alike ----------------------------------------------------------------
+
+describe("ownerQuota: 429 against 404 tells a hidden object from an absent one by nothing (record section 8)", () => {
+  const HIDDEN = { read: ["owner"], write: ["owner"] };
+
+  for (const cap of [1, 0]) {
+    it(
+      "PUT by a caller whose figure is full answers a hidden path and a free path alike, at a cap of " +
+        cap,
+      async () => {
+        const full = quotaRig({ objects: cap });
+        if (cap === 1) await full.plant("/pets/b0", "bob", { n: 1 });
+        await full.plant("/pets/a", "alice", { n: 1 }, HIDDEN);
+        const hidden = await refusedQuota(await putObj(full, "/pets/a", 9, "bob"), ["objects"]);
+        const free = await refusedQuota(await putObj(full, "/pets/zz", 9, "bob"), ["objects"]);
+        assert.deepEqual(hidden.errors, free.errors, "the same details");
+        assert.equal(await full.inner.getObject("/pets/zz"), undefined);
+        assert.deepEqual((await full.inner.getObject("/pets/a"))?.members, { n: 1 });
+
+        // control: below the cap the hidden object is 404 and the free path is created
+        const room = quotaRig({ objects: cap + 5 });
+        await room.plant("/pets/a", "alice", { n: 1 }, HIDDEN);
+        await assertProblem(await putObj(room, "/pets/a", 9, "bob"), 404, "not-found");
+        assert.equal((await putObj(room, "/pets/zz", 9, "bob")).status, 201);
+      },
+    );
+  }
+
+  it("setAt by a caller whose figure is full answers a hidden path and a free path alike", async () => {
+    const both = async (cap: number) => {
+      const r = verbRig({ objects: cap });
+      await r.plant("/pets/b0", "bob", { n: 1 });
+      await r.plant("/pets/a", "alice", { n: 1 }, HIDDEN);
+      r.use(async (o) => [
+        await caught((x) => x.setAt?.("pets/a", "k", text("x")))(o),
+        await caught((x) => x.setAt?.("pets/zz", "k", text("x")))(o),
+      ]);
+      await put(r, "z:v");
+      const res = await run(r, "z:v", "bob");
+      assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+      return res.out;
+    };
+    assert.deepEqual(await both(1), ["quota", "quota"]);
+    assert.deepEqual(
+      await both(5),
+      ["not-found", "ok"],
+      "control: below the cap they differ as before",
+    );
+  });
+});
+
+// --- the order of refusals ---------------------------------------------------------------------------------------
+
+describe("ownerQuota: a 429 never replaces another refusal (record section 8)", () => {
+  // Every dimension is full for everyone, so a write that was not refused earlier would be 429.
+  const FULL = { objects: 0, objectBytes: 0, verbs: 0, verbBytes: 0 };
+  const live = async (r: Rig) =>
+    refusedQuota(await putObj(r, "/pets/live", 9), ["objects", "objectBytes"]);
+
+  it("an anonymous write on an authenticated core is 401", async () => {
+    const r = quotaRig(FULL);
+    await assertProblem(await r.call("PUT", "/pets/a", { body: { n: 1 } }), 401, "unauthorized");
+    await assertProblem(await deploy(r, ROUTE), 401, "unauthorized");
+    await live(r);
+  });
+
+  it("a caller who may not write is 403, for an object and for a verb", async () => {
+    const r = quotaRig(FULL);
+    await r.plant("/pets/a", "alice", { n: 1 }, { read: ["public"], write: ["owner"] });
+    await assertProblem(await putObj(r, "/pets/a", 60, "bob"), 403, "forbidden");
+    await refusedQuota(await putObj(r, "/pets/a", 60, "alice"), ["objectBytes"]);
+    const w = await r.innerVerbs.put?.(
+      {
+        pattern: "pets/a",
+        name: "v",
+        declarations: { kind: "action" },
+        owner: "alice",
+        lang: "text/javascript",
+        code: enc(src(5)),
+      },
+      null,
+    );
+    assert.equal(typeof w, "string");
+    await assertProblem(
+      await putCode(r, "/pets/a:v", { as: "bob", src: src(50) }),
+      403,
+      "forbidden",
+    );
+    await refusedQuota(await putCode(r, "/pets/a:v", { as: "alice", src: src(50) }), ["verbBytes"]);
+  });
+
+  it("a stale If-Match is 412", async () => {
+    const r = quotaRig(FULL);
+    await r.plant("/pets/a", "alice", { n: 1 });
+    const stale = { "if-match": '"stale"' };
+    const res = await r.call("PUT", "/pets/a", { as: "alice", body: bodyOf(60), headers: stale });
+    await assertProblem(res, 412, "precondition-failed");
+    await refusedQuota(await putObj(r, "/pets/a", 60), ["objectBytes"]);
+  });
+
+  it("a body over maxObjectBytes is 413", async () => {
+    const r = quotaRig(FULL, { maxObjectBytes: 50 });
+    await assertProblem(await putObj(r, "/pets/a", 80), 413, "object-too-large");
+    await refusedQuota(await putObj(r, "/pets/a", 40), ["objects", "objectBytes"]);
+  });
+
+  it("a write to a final member is 409 property-final", async () => {
+    const r = quotaRig(FULL, { dataProperties: [{ pattern: "pets", name: "tag", final: true }] });
+    await r.plant("/pets/fido", "alice", { tag: "t" });
+    const grow = (body: Record<string, unknown>) =>
+      r.call("PUT", "/pets/fido", { as: "alice", body });
+    await assertProblem(await grow({ tag: "u", pad: "x".repeat(40) }), 409, "property-final");
+    await refusedQuota(await grow({ pad: "x".repeat(40) }), ["objectBytes"]);
+  });
+
+  it("a create above another principal's object is 409 ancestor-claim", async () => {
+    const r = quotaRig(FULL, { objectBinding: "strict" });
+    await seed(r.inner, "/zoo/rex", { owner: "bob" });
+    await assertProblem(await putObj(r, "/zoo", 9), 409, "ancestor-claim");
+    await live(r);
+  });
+
+  it("a source the runner refuses is 422 invalid-source", async () => {
+    const runner = Object.assign(stubRunner(), {
+      preempts: true,
+      heapCap: true,
+      validate: (code: string) =>
+        Promise.resolve(
+          code === "bad"
+            ? { ok: false, error: { code: "syntax-error", message: "nope", minted: true } }
+            : { ok: true },
+        ),
+    });
+    const r = quotaRig(FULL, { runner: runner as CoreOptions["runner"] });
+    await assertProblem(await deploy(r, ROUTE, { as: "alice", src: "bad" }), 422, "invalid-source");
+    await refusedQuota(await deploy(r, ROUTE, { as: "alice", src: "good" }), [
+      "verbs",
+      "verbBytes",
+    ]);
+  });
+});
+
 // --- discovery ---------------------------------------------------------------------------------------------------
 
 describe("ownerQuota: discovery (ruling 2)", () => {
-  // Fails on this head only on the refused create in the rig with caps; the byte comparison itself holds now.
   it("is byte-identical with and without the caps", async () => {
     const [plain, capped] = [
       quotaRig(undefined),
       quotaRig({ objects: 0, objectBytes: 0, verbs: 0, verbBytes: 0 }),
     ];
-    await refusedQuota(await putObj(capped, "/pets/a", 9), 2);
+    await refusedQuota(await putObj(capped, "/pets/a", 9), ["objects", "objectBytes"]);
     const [a, b] = await Promise.all([discovery(plain, "alice"), discovery(capped, "alice")]);
     assert.equal(a.status, 200);
     assert.equal(await b.text(), await a.text());

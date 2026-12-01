@@ -98,10 +98,10 @@ export const verb = (over: Record<string, unknown> = {}) =>
   }) as never;
 // The two schema refusals every backend reports.
 export const MSG = (prefix = "restact_") =>
-  `@restact/store-sql: schema 1 is not installed under prefix ${prefix}; run the exported schema`;
+  `@restact/store-sql: schema 2 is not installed under prefix ${prefix}; run the exported schema`;
 export const NEWER = (compat: number, prefix = "restact_") =>
   `@restact/store-sql: the tables under prefix ${prefix} need schema ${compat} ` +
-  `or newer and this build is schema 1; upgrade @restact/store-sql`;
+  `or newer and this build is schema 2; upgrade @restact/store-sql`;
 
 // A driver over node:sqlite whose statements matching `fails` throw (or reject) `error`, for pinning which
 // statements consult `lostRace`. `seen` holds every error `lostRace` was asked about; `calls` every statement tried.

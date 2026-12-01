@@ -221,7 +221,7 @@ describe("the statement for Postgres casts the segments through text", () => {
       return Promise.resolve({
         rows: sql.includes("FROM restact_meta")
           ? [
-              { key: "schema", value: 1 },
+              { key: "schema", value: 2 },
               { key: "compat", value: 1 },
             ]
           : [],

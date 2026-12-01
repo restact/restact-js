@@ -10,6 +10,8 @@ import {
   verbStoreContract,
 } from "@restact/core/contract";
 import pg from "pg";
+import { postgresDialect } from "../src/index.ts";
+import { postgresStore } from "../src/postgres.ts";
 import {
   aPath,
   CATALOG,
@@ -30,6 +32,7 @@ import {
   singleIdCatalog,
   verb,
 } from "./helpers.ts";
+import { pgIndexes, schemaTwoCases } from "./schemaTwo.cases.ts";
 
 const URL = process.env.RESTACT_PG_URL;
 
@@ -275,8 +278,21 @@ if (!URL) {
       const { rows } = await pool.query(`SELECT key, value FROM ${prefix}meta ORDER BY key`);
       assert.deepEqual(rows, [
         { key: "compat", value: 1 },
-        { key: "schema", value: 1 },
+        { key: "schema", value: 2 },
       ]);
+    });
+  });
+
+  describe("schema 2", () => {
+    schemaTwoCases(it, {
+      dialect: postgresDialect,
+      fresh: async () => freshPrefix(),
+      exec: async (sql) => {
+        await pool.query(sql);
+      },
+      rows: async (sql) => (await pool.query(sql)).rows,
+      indexes: (table) => pgIndexes(async (s) => (await pool.query(s)).rows, table),
+      store: (prefix) => postgresStore(query, { prefix }) as never,
     });
   });
 
@@ -476,11 +492,11 @@ if (!URL) {
       assert.ok(await objects.getObject("/x"));
     });
 
-    it("compat 2 rejects with the upgrade message, and a failure is not memoized", async () => {
+    it("compat 3 rejects with the upgrade message, and a failure is not memoized", async () => {
       const { prefix, objects, verbs } = await make();
-      await pool.query(`UPDATE ${prefix}meta SET value = 2`);
-      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(2, prefix) });
-      await assert.rejects(async () => verbs.list(), { message: NEWER(2, prefix) });
+      await pool.query(`UPDATE ${prefix}meta SET value = 3`);
+      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(3, prefix) });
+      await assert.rejects(async () => verbs.list(), { message: NEWER(3, prefix) });
       await pool.query(`UPDATE ${prefix}meta SET value = 1 WHERE key = 'compat'`);
       assert.equal(await objects.getObject("/x"), undefined);
     });

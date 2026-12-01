@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { describe, it } from "node:test";
 import type { D1Like } from "../src/d1.ts";
+import { d1Store } from "../src/d1.ts";
 import { schema, sqliteDialect } from "../src/index.ts";
 import { dbP, freshPrefix, install, load, make, spy, storeOn, won } from "./d1.helpers.ts";
 import {
@@ -21,6 +22,7 @@ import {
   seed,
   verb,
 } from "./helpers.ts";
+import { schemaTwoCases } from "./schemaTwo.cases.ts";
 
 describe("the D1 binding from miniflare is a D1Like", () => {
   it("is assignable with no cast", async () => {
@@ -55,7 +57,7 @@ describe("d1Schema", () => {
       .all();
     assert.deepEqual(results, [
       { key: "compat", value: 1 },
-      { key: "schema", value: 1 },
+      { key: "schema", value: 2 },
     ]);
     const { objects } = await storeOn(db, prefix);
     won(await objects.putObject("/a", obj(), null));
@@ -115,6 +117,41 @@ describe("bytes", () => {
     assert.ok(same(got, data), "byte for byte");
     assert.equal(got?.constructor, Uint8Array);
     assert.deepEqual(rowsPerStatement, [1, 1, 1, 1, 1, 1], "six chunk statements, each one row");
+  });
+});
+
+describe("d1 schema 2", () => {
+  const rows = async (sql: string) =>
+    (await (await dbP).prepare(sql).bind().all()).results as Record<string, unknown>[];
+  schemaTwoCases(it, {
+    dialect: sqliteDialect,
+    fresh: async () => freshPrefix(),
+    exec: async (sql) => {
+      await (await dbP).prepare(sql).bind().run();
+    },
+    rows,
+    indexes: async (table) => {
+      const list = await rows(`SELECT name FROM pragma_index_list('${table}')`);
+      return Promise.all(
+        list.map(async (i) =>
+          (await rows(`SELECT name FROM pragma_index_info('${i.name}') ORDER BY seqno`)).map((c) =>
+            String(c.name),
+          ),
+        ),
+      );
+    },
+    store: (prefix) => {
+      // The binding resolves once; the store takes it as a promise-returning prepare.
+      const db: D1Like = {
+        prepare: (sql) => ({
+          bind: (...p) => ({
+            all: async () => (await (await dbP).prepare(sql).bind(...p)).all(),
+            run: async () => (await (await dbP).prepare(sql).bind(...p)).run(),
+          }),
+        }),
+      };
+      return d1Store(db, { prefix }) as never;
+    },
   });
 });
 
@@ -417,7 +454,7 @@ describe("values the binding hands back are checked, not coerced", () => {
     }),
   });
   const META = [
-    { key: "schema", value: 1 },
+    { key: "schema", value: 2 },
     { key: "compat", value: 1 },
   ];
   const withMeta = (sql: string) => (sql.includes("_meta") ? META : []);

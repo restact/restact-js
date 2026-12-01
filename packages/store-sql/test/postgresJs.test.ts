@@ -10,6 +10,8 @@ import {
   verbStoreContract,
 } from "@restact/core/contract";
 import postgres from "postgres";
+import { postgresDialect } from "../src/index.ts";
+import { postgresStore } from "../src/postgres.ts";
 import {
   CATALOG,
   candidatesOf,
@@ -21,6 +23,7 @@ import {
   seed,
   verb,
 } from "./helpers.ts";
+import { pgIndexes, schemaTwoCases } from "./schemaTwo.cases.ts";
 
 const URL = process.env.RESTACT_PG_URL;
 
@@ -70,6 +73,25 @@ if (!URL) {
     for (const s of mod.postgresSchema({ prefix })) await sql.unsafe(s);
     return mod.postgresStore(query, { prefix, ...opts }) as Stores;
   }
+
+  describe("schema 2", () => {
+    let seqTwo = 0;
+    const rows = async (text: string) => (await query(text, [])).rows;
+    schemaTwoCases(it, {
+      dialect: postgresDialect,
+      fresh: async () => {
+        const p = `pgj2_${process.pid.toString(36)}_${(seqTwo++).toString(36)}_${randomBytes(3).toString("hex")}_`;
+        prefixes.push(p);
+        return p;
+      },
+      exec: async (text) => {
+        await query(text, []);
+      },
+      rows,
+      indexes: (table) => pgIndexes(rows, table),
+      store: (prefix) => postgresStore(query, { prefix }) as never,
+    });
+  });
 
   describe("postgres.js serialises a json parameter a second time", () => {
     // ADR 0021: the server describes the parameter as json, and the driver then stringifies the text it was given.

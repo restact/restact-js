@@ -18,10 +18,12 @@ import {
   dep,
   expectComposition,
   expectObject,
+  expectQuery,
   features,
   hostRig,
   NEVER,
   OBJECT_TOKENS,
+  queryTokens,
   RUNNERS,
   refused,
   SECTION2,
@@ -296,7 +298,46 @@ describe("discovery: object and composition tokens by host (ADR 0025)", () => {
       );
       assertImplications(f, name);
     });
+
+    // ADR 0031 section 7: the token is the tier's answer joined with whether the store has `scan`.
+    for (const scan of [true, false]) {
+      it(
+        name +
+          ", " +
+          (scan ? "with" : "without") +
+          " scan: verb-object-query is advertised only where the tier and scan allow",
+        async () => {
+          const f = await features(
+            hostRig(row.runner, row.store, row.verbs, {
+              ...(row.deny ? { grants: { object: "deny" } } : {}),
+              scan,
+            }),
+          );
+          assert.deepEqual(
+            queryTokens(f),
+            expectQuery(row.tier, scan) ? ["verb-object-query"] : [],
+          );
+          assert.deepEqual(
+            objectTokens(f),
+            [...TOKENS[row.tier]].sort(),
+            "scan changes no other object token",
+          );
+          assertImplications(f, name + " scan " + scan);
+        },
+      );
+    }
   }
+
+  it("the control: a store with scan and one without are told apart by the document alone", async () => {
+    const withScan = await features(hostRig("P", "W,c,s", "s"));
+    const without = await features(hostRig("P", "W,c,s", "s", { scan: false }));
+    assert.ok(withScan.includes("verb-object-query"), "memoryStore has scan");
+    assert.deepEqual(
+      withScan.filter((t) => t !== "verb-object-query"),
+      without,
+      "dropping scan removes that token and no other",
+    );
+  });
 
   // Every implication of O l.822-834 holds in every configuration, and path is given where object-self-path is.
   for (const runner of RUNNERS) {
@@ -316,6 +357,17 @@ describe("discovery: object and composition tokens by host (ADR 0025)", () => {
                 assertImplications(f, label);
                 const tier = expectObject(runner, store, verbs, object === "deny");
                 assert.deepEqual(objectTokens(f), [...TOKENS[tier]].sort(), label);
+                for (const scan of [true, false]) {
+                  const g = await features(
+                    hostRig(runner, store, verbs, { grants: { compose, object }, scan }),
+                  );
+                  assert.equal(
+                    g.includes("verb-object-query"),
+                    expectQuery(tier, scan),
+                    label + " scan " + scan + ": verb-object-query",
+                  );
+                  assertImplications(g, label + " scan " + scan);
+                }
                 assert.equal(
                   f.includes("composition"),
                   expectComposition(runner, compose === "deny"),
@@ -359,6 +411,36 @@ describe("discovery: requires and the object tokens (ADR 0025)", () => {
       await refused(
         r,
         await dep(r, "r:v", "requires=object-data-read"),
+        501,
+        "unsupported-feature",
+        "requires",
+      );
+    }
+  });
+
+  // ADR 0031 section 7 (O l.340-343): a verb that needs the token is refused where it is not advertised.
+  it("requires=verb-object-query deploys on a full and on a read-tier host with scan", async () => {
+    for (const mk of [FULL, READ]) {
+      const r = mk();
+      assert.ok((await features(r)).includes("verb-object-query"), "control: advertised");
+      const res = await dep(r, "r:v", "requires=verb-object-query");
+      assert.equal(res.status, 201, await res.clone().text());
+    }
+  });
+
+  it("requires=verb-object-query is 501 naming requires without scan, where object is none or denied, and stores nothing", async () => {
+    const hosts: [string, () => ReturnType<typeof hostRig>][] = [
+      ["a full host without scan", () => hostRig("P", "W,c,s", "s", { scan: false })],
+      ["a read-tier host without scan", () => hostRig("P", "R,s", "s", { scan: false })],
+      ["object none", NONE],
+      ["object denied", DENIED],
+    ];
+    for (const [name, mk] of hosts) {
+      const r = mk();
+      assert.ok(!(await features(r)).includes("verb-object-query"), name + ": not advertised");
+      await refused(
+        r,
+        await dep(r, "r:v", "requires=verb-object-query"),
         501,
         "unsupported-feature",
         "requires",
@@ -461,9 +543,15 @@ describe("discovery: the ceiling drops a kind's tokens (ADR 0025 section 5)", ()
         const f = await features(r);
         for (const t of OBJECT_TOKENS) assert.ok(!f.includes(t), t);
         const base = hostRig("P", label === "a full host" ? "W,c,s" : "R,s", "s");
-        const was = (await features(base)).filter((t) => !OBJECT_TOKENS.includes(t as never));
+        assert.ok(!f.includes("verb-object-query"), "verb-object-query goes with them");
+        assert.ok(
+          (await features(base)).includes("verb-object-query"),
+          "control: it is advertised there without the ceiling",
+        );
+        const gone = (t: string) => OBJECT_TOKENS.includes(t as never) || t === "verb-object-query";
+        const was = (await features(base)).filter((t) => !gone(t));
         assert.deepEqual(
-          f.filter((t) => !OBJECT_TOKENS.includes(t as never)).sort(),
+          f.filter((t) => !gone(t)).sort(),
           was.sort(),
           "the data plane keeps its tokens",
         );

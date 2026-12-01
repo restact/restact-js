@@ -8,6 +8,8 @@ pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second p
 
 Amended by ADR 0025 (2026-11-25): the required features gain `object-data-read`, which discovery advertises wherever a verb can read objects.
 
+Amended by ADR 0031 (2026-11-29), for #132: the required features gain `verb-object-query`, advertised where the object store has `scan`.
+
 ## Context
 
 `restact-conformance --profile core` runs the checks whose defining document is the core draft, and passing it
@@ -267,11 +269,11 @@ The run, in order:
    `RESTACT_BASE_URL=http://127.0.0.1:<port>/restact`, `RESTACT_CONFORMANCE_NO_SETUP=1`,
    `RESTACT_CONFORMANCE_TIMING=1`, the five tokens, the four fixture variables, and
    `RESTACT_CONFORMANCE_REQUIRE_FEATURES` set to the features the core advertises with the pool and a writable
-   `memoryStore()`: `atomic-conditional`, `code-management`, `composition`, `conditional-requests`, `data-plane`,
-   `data-properties`, `object-cas`, `object-data-access`, `object-policy`, `object-remove`, `object-self-path`,
-   `property-inheritance`, `put-null-removes`, `query-input`, `source-languages`, `typed-values` and
-   `verb-reference-deployment` (`REQUIRED_FEATURES` in `packages/hono/test/conformance/expected.ts`; list updated
-   2026-11-20). A server
+   `memoryStore()`: twenty in all: `atomic-conditional`, `code-management`, `composition`, `conditional-requests`, `data-plane`,
+   `data-properties`, `mcp-facet`, `object-cas`, `object-data-access`, `object-data-read`, `object-policy`,
+   `object-remove`, `object-self-path`, `property-inheritance`, `put-null-removes`, `query-input`,
+   `source-languages`, `typed-values`, `verb-object-query` and `verb-reference-deployment` (`REQUIRED_FEATURES` in
+   `packages/hono/test/conformance/expected.ts`; list updated 2026-11-29). A server
    that lost one of them then fails its checks instead of skipping them. Nothing else of the caller's environment
    reaches the binary, `RESTACT_CONFORMANCE_ONLY` and `RESTACT_CONFORMANCE_NORMALIZED_PATHS` in particular. Its
    stdout and stderr are printed as they come.

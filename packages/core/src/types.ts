@@ -328,6 +328,9 @@ export type CoreOptions<H = unknown> = {
   maxPathBytes?: number;
   // Most child keys one `shape` call examines. Default 1000.
   maxShapeChildren?: number;
+  // Most records (objects scanned, reserved keys and ancestors read for inheritance included) one verb `query` call
+  // examines; a call past it ends the invocation 501 (ADR 0031 section 6). Default and minimum 10,000.
+  queryExaminedLimit?: number;
   // #240: one deadline per request, in milliseconds from `fetch` entry, over lookup, body, build and commit. An
   // integer from 1 to 2147483647. Default 45000.
   requestTimeoutMs?: number;

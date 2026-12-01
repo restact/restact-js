@@ -22,6 +22,9 @@ import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts
 import { HEAP } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
+// Default and floor of `queryExaminedLimit` (ADR 0031 section 6).
+const MIN_QUERY_EXAMINED = 10_000;
+
 // RFC 9112 §3.2 Host, with a non-empty host (http and https need one, §3.3). An IP literal must also parse as an
 // IPv6 address; the port is left to the URL parse, as for a name.
 const HOST =
@@ -261,6 +264,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxShapeChildren) || maxShapeChildren < 1) {
     throw new TypeError("createCore: maxShapeChildren must be a positive integer");
   }
+  const queryExaminedLimit =
+    opts.queryExaminedLimit === undefined ? MIN_QUERY_EXAMINED : opts.queryExaminedLimit;
+  if (!Number.isSafeInteger(queryExaminedLimit) || queryExaminedLimit < MIN_QUERY_EXAMINED) {
+    throw new TypeError(
+      `createCore: queryExaminedLimit must be an integer of at least ${MIN_QUERY_EXAMINED}`,
+    );
+  }
   const maxPathBytes = opts.maxPathBytes === undefined ? 1024 : opts.maxPathBytes;
   if (!Number.isSafeInteger(maxPathBytes) || maxPathBytes < 1) {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
@@ -296,6 +306,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     provider,
     maxBytes,
     maxShapeChildren,
+    queryExaminedLimit,
     maxPathBytes,
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable: objectsWritable,
@@ -349,6 +360,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       writable: objectsCtx.writable,
       children: hasWrites(opts.objects, "children"),
       sync: opts.objects.sync === true,
+      // A `scan` that is not a function is absent, as for the store's other optional members.
+      scan: hasWrites(opts.objects, "scan"),
     },
     verbs: { sync: opts.verbs.sync === true },
     http: http !== undefined,
@@ -371,6 +384,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         ]
       : []),
     ...(grants.object === "none" ? [] : ["object-data-read", "object-self-path"]),
+    ...(grants.query ? ["verb-object-query"] : []),
     ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
     ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
     ...(grants.compose === "full" ? ["composition"] : []),

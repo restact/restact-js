@@ -23,6 +23,8 @@ export type ObjectsCtx = {
   provider: PrincipalProvider;
   maxBytes: number;
   maxShapeChildren: number;
+  // Records one verb query call may examine (ADR 0031 section 6).
+  queryExaminedLimit: number;
   maxPathBytes: number;
   props: Props;
   writable: boolean;

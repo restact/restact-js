@@ -16,6 +16,10 @@ Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the fu
 Amended 2026-11-29 for #15 (accepted by Nathan): section 2 and Runtimes, the object imports in process on any store where the
 engine has JSPI. See the amendment before Tests.
 
+Amended by ADR 0031 (2026-11-29), for #132: section 1's `query`, `getBytes` and `getBytesAt` bullet. `getBytes` and
+`getBytesAt` are supplied and answer none. `query` is supplied under `full` where the store has `scan`, and
+`verb-object-query` is advertised there; without `scan` it stays unsupplied and ends the invocation `501`.
+
 ## Context
 
 A verb reaches object data only through the `rest-act:plugin/object` interface (O l.471-601). The runner bridges every
@@ -39,8 +43,9 @@ is trusted.
 ### 1. Functions, tokens and the grant
 
 - The core supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
-- `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the invocation `501`
-  `unsupported-feature`. ADR 0014 supplies `shape` and `shapeAt`.
+- `getBytes` and `getBytesAt` are supplied and answer none, since no object holds a binary value (ADR 0031 section 1).
+  `query` is supplied where the store has `scan`, with the token `verb-object-query` (ADR 0031); without `scan` it stays
+  unsupplied, and its call ends the invocation `501` `unsupported-feature`, since it has no error return. ADR 0014 supplies `shape` and `shapeAt`.
 - ADR 0014 advertises the object tokens. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they
   belong to `object-data-access`, and discovery lists only the tokens a server supports (l.1878). `object-data-access`,
   `object-self-path`, `object-cas` and `object-remove` are advertised together once `shape` and `shapeAt` are supplied

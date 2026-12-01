@@ -3,6 +3,15 @@ import { listedTo } from "./frame.ts";
 import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
+  byCodePoint,
+  drive,
+  type Env,
+  parseQuery,
+  QUERY_REFUSAL,
+  queryPage,
+  type Wire,
+} from "./objectQuery.ts";
+import {
   ATTEMPTS,
   after,
   CLAIM_DETAIL,
@@ -12,6 +21,7 @@ import {
   guard,
   isThenable,
   membersAt,
+  type ObjectsCtx,
   objectsOver,
   readAccess,
   refuseAnon,
@@ -23,7 +33,15 @@ import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
 import type { Settled } from "./settle.ts";
-import type { Json, MaybePromise, Principal, Stored, VerbHeader, VerbRecord } from "./types.ts";
+import type {
+  Json,
+  MaybePromise,
+  ObjectStore,
+  Principal,
+  Stored,
+  VerbHeader,
+  VerbRecord,
+} from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
@@ -118,10 +136,10 @@ export function objectImport(
   // The frame's end, read at each commit step: a component's is set once its build is done.
   until: () => number,
 ) {
-  const refuse = (code: Code) => {
+  const refuse = (code: Code, detail?: string) => {
     const [status, message0] = SAY[code];
     // The request deadline's timeout carries its own detail; SAY.timeout is the verb's wall timeout.
-    const message = code === "timeout" && ctx.dl.expired() ? TIMEOUT_DETAIL : message0;
+    const message = detail ?? (code === "timeout" && ctx.dl.expired() ? TIMEOUT_DETAIL : message0);
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
     return { code, message };
   };
@@ -143,21 +161,21 @@ export function objectImport(
   };
   // A refusal by a property acl or by `final` ends the frame (ADR 0018 section 9): the buffer is dropped and every
   // later write or composed call gets the same code, even if the verb caught the refusal.
-  let ended: Code | undefined;
-  const end = (code: Code) => {
-    ended ??= code;
+  let ended: { code: Code; message: string } | undefined;
+  const end = (code: Code, detail?: string) => {
+    ended ??= { code, message: detail ?? SAY[code][1] };
     buffer.clear();
     held.clear();
     heldBytes = 0;
     boundBytes = 0;
     sbuf.clear();
-    return refuse(code);
+    return refuse(code, detail);
   };
   // No write and no composed call follows a read that failed, since the verb may be acting on what it could not
   // read, nor an acl or `final` refusal, which ends the frame (ADR 0018 section 9).
   const stop = () => {
     if (readLost) throw down();
-    if (ended) throw refuse(ended);
+    if (ended) throw refuse(ended.code, ended.message);
   };
   const denied = eff.withheld.object;
   const path = () => (denied || bound === "" ? undefined : bound);
@@ -192,6 +210,33 @@ export function objectImport(
             return o;
           },
         );
+  // The one value of a shared name: the record is read even for a caller the acl refuses, since any sight of it pins
+  // the version the commit holds. FAIL is a failed read.
+  const sharedValue = (g: Decl): MaybePromise<Json | undefined | typeof FAIL> => {
+    const sk = sharedKey(g);
+    return after(sight(sk), (s) => {
+      if (s === FAIL) return FAIL;
+      if (!admits(g.read, p, NOBODY)) return undefined;
+      const m = view(s, sbuf.get(sk));
+      return m.has(g.name) ? (m.get(g.name) as Json) : undefined;
+    });
+  };
+  // The gate get-at and query share: the authority decision, then the object as this frame sees it, with its buffer
+  // applied (a buffered set on a free path makes it exist). none: nothing here is readable. FAIL: an unparseable
+  // policy, which is never allow and never none.
+  const visible = (at: string, o: Stored | undefined) => {
+    const d = decide(o, p);
+    if (!d) return FAIL;
+    if (o && !d.canRead) return undefined;
+    const held1 = bufOf(at);
+    const seen =
+      held1.size > 0 && (o || hasSets(held1))
+        ? { owner: d.owner, version: "", ...o, members: Object.fromEntries(view(o, held1)) }
+        : held1.size > 0
+          ? undefined
+          : o;
+    return { d, seen };
+  };
   const read = (at: string | undefined, name: unknown) => {
     if (denied || at === undefined || !readable(name)) return undefined;
     const key = `/${at}`;
@@ -199,45 +244,60 @@ export function objectImport(
       guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o))),
       (o) => {
         if (o === FAIL) throw lost();
-        const d = decide(o, p);
-        if (!d) throw lost(); // an unparseable policy is never allow and never none
-        if (o && !d.canRead) return undefined;
+        const v = visible(at, o);
+        if (v === FAIL) throw lost();
+        if (!v) return undefined;
         const g = ctx.props.at(key).get(name);
         if (g?.scope === "shared") {
           // No stored object, no shared read: a free path answers as an unreadable one (ADR 0018 section 8).
           if (!o) return undefined;
-          // The record is read even for a caller the acl refuses: any sight of it pins the version the commit holds.
-          const sk = sharedKey(g);
-          return after(sight(sk), (s) => {
-            if (s === FAIL) throw lost();
-            if (!admits(g.read, p, NOBODY)) return undefined;
-            const m = view(s, sbuf.get(sk));
-            return m.has(name) ? wire(m.get(name) as Json) : undefined;
+          return after(sharedValue(g), (x) => {
+            if (x === FAIL) throw lost();
+            return x === undefined ? undefined : wire(x);
           });
         }
-        // A path is read with the frame's buffer for it applied; a buffered set on a free path makes it exist.
-        let seen: Stored | undefined = o;
-        const held1 = bufOf(at);
-        if (held1.size > 0) {
-          const m = new Map(Object.entries(o?.members ?? {}));
-          for (const [k, v] of held1) {
-            if (v === REMOVED) m.delete(k);
-            else m.set(k, v);
-          }
-          const sets = hasSets(held1);
-          seen =
-            o || sets
-              ? { owner: d.owner, version: "", ...o, members: Object.fromEntries(m) }
-              : undefined;
-        }
-        if (!seen) return undefined;
-        return after(represent(ctx, key, seen, p, d.owner, name), (rep) => {
+        if (!v.seen) return undefined;
+        return after(represent(ctx, key, v.seen, p, v.d.owner, name), (rep) => {
           if (rep === FAIL) throw lost();
           if (!Object.hasOwn(rep.members, name)) return undefined;
           return wire(rep.members[name] as Json);
         });
       },
     );
+  };
+
+  // The readable properties of the object at `at` (ADR 0031 section 4): the names shape-at lists, each with the value
+  // get-at gives, from the same gate. `rctx` reads the ancestors. none: no row.
+  const rowProps = (
+    at: string,
+    o: Stored | undefined,
+    rctx: ObjectsCtx,
+  ): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
+    const key = `/${at}`;
+    const v = visible(at, o);
+    if (v === FAIL) return FAIL;
+    if (!v?.seen) return undefined;
+    return after(represent(rctx, key, v.seen, p, v.d.owner), (rep) => {
+      if (rep === FAIL) return FAIL;
+      const out = new Map<string, Json>();
+      for (const [k, x] of Object.entries(rep.members)) if (readable(k)) out.set(k, x);
+      // The shared names in effect with a set value the caller may read; a free path has no shared record.
+      const sh = o
+        ? [...ctx.props.at(key).values()].filter(
+            (g) => g.scope === "shared" && admits(g.read, p, NOBODY),
+          )
+        : [];
+      const add = (i: number): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
+        const g = sh[i];
+        if (!g) return out.size > 0 ? out : undefined;
+        return after(sharedValue(g), (x) => {
+          if (x === FAIL) return FAIL;
+          if (x !== undefined) out.set(g.name, x);
+          return add(i + 1);
+        });
+      };
+      return add(0);
+    });
   };
 
   // What the same call answers at a path holding no object (core non-reader): the answer a caller who may neither read
@@ -694,6 +754,65 @@ export function objectImport(
   };
   const noShape = () => ({ properties: [], children: [], verbs: [] });
   const noBytes = () => undefined;
+  const noPage = () => ({ objects: [] });
+  // The ancestor reads of one query call: each distinct record is read once and counts once toward the examined bound,
+  // found or not (ADR 0031 section 6).
+  const ancestry = (st: { n: number }): ObjectsCtx => {
+    const cache = new Map<string, MaybePromise<Stored | undefined>>();
+    const store = Object.create(ctx.store, {
+      getObject: {
+        value: (k: string, o?: { signal?: AbortSignal }) => {
+          if (cache.has(k)) return cache.get(k);
+          st.n++;
+          const v = ctx.store.getObject(k, o);
+          cache.set(k, v);
+          return v;
+        },
+      },
+    }) as ObjectStore;
+    return { ...ctx, store };
+  };
+  // ADR 0031 sections 3 to 6. A failed scan or read is a page with no rows and the frame's 503; a call past the
+  // examined bound has no page to give, so it ends the frame like an acl refusal (ADR 0018 section 9).
+  const query = (
+    prefix: unknown,
+    orderBy: unknown,
+    descending: unknown,
+    predicate: unknown,
+    limit: unknown,
+    cursor: unknown,
+  ) => {
+    const q = denied
+      ? undefined
+      : parseQuery([prefix, orderBy, descending, predicate, limit, cursor], ctx.maxPathBytes);
+    if (!q) return noPage();
+    const st = { n: 0 };
+    const rctx = ancestry(st);
+    const scan = ctx.store.scan as NonNullable<typeof ctx.store.scan>;
+    const pending = [...(buffer.size > 0 && bound !== "" ? [bound] : []), ...held.keys()]
+      .map((at) => `/${at}`)
+      .filter((k) => k.startsWith(q.prefix))
+      .sort(byCodePoint);
+    const env: Env = {
+      pending: [...new Set(pending)],
+      st,
+      limit: ctx.queryExaminedLimit,
+      maxPathBytes: ctx.maxPathBytes,
+      scan: (from, n) =>
+        guard(() => ctx.dl.gate((o) => scan.call(ctx.store, q.prefix, from, n, o))),
+      row: (key, o) => rowProps(key.slice(1), o, rctx),
+      wire: (v) => wire(v) as Wire,
+    };
+    return after(drive(queryPage(env, q)), (out) => {
+      if (out.kind === "bound") throw end("unsupported-feature", QUERY_REFUSAL);
+      if (out.kind === "fail") {
+        readLost = true;
+        down();
+        return noPage();
+      }
+      return out.page;
+    });
+  };
   const imports =
     eff.object === "full"
       ? {
@@ -710,6 +829,7 @@ export function objectImport(
           // Binary values are not served (ADR 0031 section 1), so the answer is none whatever the call or grant.
           getBytes: noBytes,
           getBytesAt: noBytes,
+          ...(ctx.grants.query ? { query } : {}),
         }
       : eff.object === "read"
         ? {
@@ -727,7 +847,7 @@ export function objectImport(
             shapeAt: noShape,
             getBytes: noBytes,
             getBytesAt: noBytes,
-            query: () => ({ objects: [] }),
+            query: ctx.grants.query ? query : noPage,
           }
         : {};
   // The frame's answer once a read failed or a refusal ended the frame, whatever the verb did after (checked before
@@ -738,7 +858,7 @@ export function objectImport(
         ? requestTimeout()
         : problem(503, "unavailable", {}, { detail: SAY.unavailable[1] })
       : ended
-        ? problem(SAY[ended][0], ended, {}, { detail: SAY[ended][1] })
+        ? problem(SAY[ended.code][0], ended.code, {}, { detail: ended.message })
         : undefined;
   return {
     imports,

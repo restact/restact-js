@@ -195,7 +195,7 @@ export type VerbLogEntry = {
   // Set only on the "dropped" marker: what the tree's budget refused (ADR 0007).
   dropped?: { lines: number; bytes: number };
 };
-// What a runner hands the frame's sink; the core's "dropped" marker is made after the runner returns.
+// What a runner hands the frame's sink; the core makes the "dropped" marker after the root frame settles.
 export type RunnerLogEntry = Omit<VerbLogEntry, "stream" | "dropped"> & {
   stream: "log" | "stderr";
 };

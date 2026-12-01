@@ -1,6 +1,6 @@
 # 0007. Invocation trees
 
-Status: Accepted, 2026-11-10.
+Status: Accepted, 2026-11-10. Amended 2026-11-30, for #315: a tree-wide log budget (Tree log budget, under Decision).
 
 ## Context
 
@@ -112,11 +112,10 @@ Tree log budget (#315):
   in the log.
 - When the root settles, if anything was dropped, the sink gets one last entry made by the core: stream
   `dropped`, the root's `{ route, depth: 0 }`, and `dropped: { lines, bytes }`. This happens before
-  `core.invoke` or the response resolves. A verb's lines are always `log` or `stderr`, so it cannot forge the
+  `core.invoke` or the response resolves. A late line after that is dropped, with no second marker. The core
+  forwards only `log` and `stderr` entries from a runner, rebuilt field by field, so a verb cannot forge the
   marker. With no sink there is nothing to count.
-- It is a count per tree, not restactd's rate buckets (ADR-0100 D6: a 200/s process ceiling, and 20/s with a burst
-  of 50 per billing account). The core keeps no state between requests, and a process rate means nothing across
-  Workers isolates.
+- It is a count per tree because the core keeps no state between requests.
 - The runner's cap of 64 lines of 4 KiB per frame, and the cut of a long line, are unchanged.
 
 ## Threat model
@@ -131,6 +130,9 @@ it. A verb gains nothing beyond the caller's authority.
 
 ## Alternatives considered
 
+- Rate buckets for logs, as restactd has (ADR-0100 D6: 200 lines/s per process, and 20 lines/s with a burst of 50
+  per billing account): a process rate means nothing across Workers isolates, and the core keeps no state to
+  hold a per-account one.
 - A record of refusals across the whole tree, as restactd's `TreeRefusals`: more state, threaded through every
   `compose` call, to pass through codes a verb was not handed in its own invocation. Settling at each boundary
   answers those as `invalid-input` instead, which §errors permits.

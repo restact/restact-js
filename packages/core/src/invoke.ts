@@ -342,28 +342,43 @@ async function runVerb(
 }
 
 // One budget per invocation tree. The first entry that does not fit closes it, so a short line after a long one
-// cannot slip through and the cut is easy to state (ADR 0007). The sink may throw; that never fails the verb.
+// cannot slip through and the cut is easy to state (ADR 0007). Only "log" and "stderr" pass, rebuilt field by field,
+// so a runner can neither forge the marker nor carry extra fields to the sink.
 function logBudget(sink: VerbLog, maxLines: number, maxBytes: number) {
   let lines = 0;
   let bytes = 0;
   let closed = false;
+  let settled = false;
   let lostLines = 0;
   let lostBytes = 0;
+  const budgeted: VerbLog = (e, f) => {
+    if (settled || (e.stream !== "log" && e.stream !== "stderr")) return;
+    // UTF-8 length without a copy; a lone surrogate counts as U+FFFD, as it is sent.
+    const n = utf8Length(e.line);
+    if (!closed && lines + 1 <= maxLines && bytes + n <= maxBytes) {
+      lines++;
+      bytes += n;
+      sink(
+        {
+          stream: e.stream,
+          ...(typeof e.level === "string" ? { level: e.level } : {}),
+          line: e.line,
+          truncated: e.truncated,
+        },
+        f,
+      );
+      return;
+    }
+    closed = true;
+    lostLines++;
+    lostBytes += n;
+  };
   return {
-    sink: ((e, f) => {
-      // UTF-8 length without a copy; a lone surrogate counts as U+FFFD, as it is sent.
-      const n = utf8Length(e.line);
-      if (!closed && lines + 1 <= maxLines && bytes + n <= maxBytes) {
-        lines++;
-        bytes += n;
-        sink(e, f);
-        return;
-      }
-      closed = true;
-      lostLines++;
-      lostBytes += n;
-    }) as VerbLog,
+    sink: budgeted,
     finish(frame: { route: string; depth: number }) {
+      // A line that arrives after the root settled is dropped and never reported.
+      settled = true;
+      closed = true;
       if (lostLines === 0) return;
       try {
         sink(
@@ -547,7 +562,7 @@ async function runFrame(
   let exec: ReturnType<typeof ctx.executors.begin> | undefined;
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   let threw = false;
-  // A throwing log sink must not fail the verb.
+  // A throwing log sink must not fail the verb; the budget's wrapper sits in front of it and may throw too.
   const onLog = sink
     ? {
         onLog: (e: VerbLogEntry) => {

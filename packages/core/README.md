@@ -913,7 +913,7 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
   writes apply, and a pending path not yet stored is merged in key order. A key with a segment beginning with `@` is
   never a row.
 - **Order.** With no `orderBy` the path orders. With a name, the row's readable value of that name does: strings (an
-  absent, unreadable or `$`/`@` name counts as `""`) first by code point, then numbers numerically, `false` before
+  absent, unreadable, `$`/`@` or JSON null value counts as `""`) first by code point, then numbers numerically, `false` before
   `true`, arrays, then objects (the last two compare equal), and the path breaks every tie by code point.
   `descending` reverses the whole order, ties included. Each row's `orderValue` is the value it was ordered on.
 - **Predicate.** One `[name, literal]` pair. A readable string matches byte for byte; any other readable value matches

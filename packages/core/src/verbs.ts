@@ -596,7 +596,6 @@ const OUTSIDE_TIER = [
   "set-bytes-at",
   "query",
 ];
-// Step 1: the interfaces a component may import at all; `types` has no functions.
 // Where the host answers `query`, it is implemented and inside the tier (ADR 0031 section 7).
 const withQuery = (ctx: Pick<VerbsCtx, "grants">) => {
   if (!ctx.grants.query) return { implemented: IMPLEMENTED, outside: OUTSIDE_TIER };
@@ -604,6 +603,7 @@ const withQuery = (ctx: Pick<VerbsCtx, "grants">) => {
   implemented.set(OBJECT, new Set([...(IMPLEMENTED.get(OBJECT) as ReadonlySet<string>), "query"]));
   return { implemented, outside: OUTSIDE_TIER.filter((n) => n !== "query") };
 };
+// Step 1: the interfaces a component may import at all; `types` has no functions.
 const ALLOWED = new Set([`${PLUGIN}types`, ...HTTP_IFACES, ...IMPLEMENTED.keys()]);
 const httpUndeclared = (name: string) =>
   bad(

@@ -1,5 +1,5 @@
 import { jcs, tooDeep } from "./json.ts";
-import { isThenable } from "./objects.ts";
+import { FAIL, isThenable } from "./objects.ts";
 import { overBytes, storable } from "./path.ts";
 import type { Json, MaybePromise, Stored } from "./types.ts";
 
@@ -11,8 +11,6 @@ const PAGE_MAX = 100;
 const SCAN_PAGE = 256;
 // The guest heap is 24 MiB; a page of rows stays well under it.
 const PAGE_BYTES = 4 * 1024 * 1024;
-
-export const FAILED = Symbol("store failure");
 
 // Code-point order, which is UTF-8 byte order; `<` and the default sort compare UTF-16 units.
 export function byCodePoint(a: string, b: string): number {
@@ -166,12 +164,12 @@ export type Env = {
   st: { n: number };
   limit: number;
   maxPathBytes: number;
-  scan(after: string | undefined, limit: number): MaybePromise<ScanPage | typeof FAILED>;
+  scan(after: string | undefined, limit: number): MaybePromise<ScanPage | typeof FAIL>;
   // What the caller may read of the object at a key, by the gate get-at uses; none for no row.
   row(
     key: string,
     o: Stored | undefined,
-  ): MaybePromise<Map<string, Json> | undefined | typeof FAILED>;
+  ): MaybePromise<Map<string, Json> | undefined | typeof FAIL>;
   wire(v: Json): Wire;
 };
 
@@ -179,12 +177,12 @@ type Cand = { key: string; o: Stored | undefined; scanned: boolean };
 type G<T> = Generator<unknown, T, unknown>;
 
 function checked(
-  p: ScanPage | typeof FAILED,
+  p: ScanPage | typeof FAIL,
   want: number,
   prefix: string,
   prev: string | undefined,
 ) {
-  if (p === FAILED || typeof p !== "object" || p === null) return false;
+  if (p === FAIL || typeof p !== "object" || p === null) return false;
   if (!Array.isArray(p.items) || typeof p.more !== "boolean") return false;
   if (p.items.length > want || (p.more && p.items.length === 0)) return false;
   let last = prev;
@@ -210,8 +208,8 @@ function source(env: Env, prefix: string, start: string | undefined) {
   function* fill(): G<boolean> {
     const n = env.st.n;
     const want = n >= env.limit ? 1 : Math.min(SCAN_PAGE, env.limit - n);
-    const page = (yield env.scan(prev, want)) as ScanPage | typeof FAILED;
-    if (!checked(page, want, prefix, prev) || page === FAILED) return false;
+    const page = (yield env.scan(prev, want)) as ScanPage | typeof FAIL;
+    if (!checked(page, want, prefix, prev) || page === FAIL) return false;
     items = page.items;
     idx = 0;
     more = page.more;
@@ -221,8 +219,8 @@ function source(env: Env, prefix: string, start: string | undefined) {
   return {
     // Nothing remains: the scan reported its end and no pending key is left.
     ended: () => idx >= items.length && !more && pi >= pend.length,
-    *next(): G<Cand | undefined | typeof FAILED> {
-      if (idx >= items.length && more && !(yield* fill())) return FAILED;
+    *next(): G<Cand | undefined | typeof FAIL> {
+      if (idx >= items.length && more && !(yield* fill())) return FAIL;
       const item = items[idx];
       const pk = pend[pi];
       if (pk !== undefined && (item === undefined || byCodePoint(pk, item.path) <= 0)) {
@@ -290,10 +288,12 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
     const rows: Row[] = [];
     let size = 0;
     let last: Cand | undefined;
+    let lastRow: Cand | undefined;
     let cut = false;
+    let overran = false;
     for (;;) {
       const c = yield* src.next();
-      if (c === FAILED) return { kind: "fail" };
+      if (c === FAIL) return { kind: "fail" };
       if (c === undefined) break;
       if (c.scanned) {
         if (env.st.n >= env.limit) {
@@ -305,8 +305,15 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
         env.st.n++;
       }
       if (RESERVED.test(c.key) || !afterCursor(pathKey(c.key.slice(1)), c.key.slice(1))) continue;
-      const props = (yield env.row(c.key, c.o)) as Map<string, Json> | undefined | typeof FAILED;
-      if (props === FAILED) return { kind: "fail" };
+      const props = (yield env.row(c.key, c.o)) as Map<string, Json> | undefined | typeof FAIL;
+      if (props === FAIL) return { kind: "fail" };
+      // This candidate's ancestor reads took the call past the bound, so its row is not returned: a short page at
+      // the last row returned, or nothing to advance to.
+      if (env.st.n > env.limit) {
+        if (rows.length === 0) return { kind: "bound" };
+        overran = true;
+        break;
+      }
       if (!props) continue;
       if (q.match(props)) {
         const row = rowOf({ key: pathKey(c.key), path: c.key, props });
@@ -317,6 +324,7 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
         }
         rows.push(row);
         size += sz;
+        lastRow = c;
       }
       last = c;
       if (rows.length >= q.eff) {
@@ -324,7 +332,8 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
         break;
       }
     }
-    const cursor = cut && last ? posOf({ key: pathKey(last.key), path: last.key }) : undefined;
+    const at = overran ? lastRow : cut ? last : undefined;
+    const cursor = at ? posOf({ key: pathKey(at.key), path: at.key }) : undefined;
     return { kind: "page", page: { objects: rows, ...(cursor ? { cursor } : {}) } };
   }
 
@@ -334,15 +343,15 @@ export function* queryPage(env: Env, q: Q): G<Outcome> {
     dir * (cmpKey(a.key, b.key) || byCodePoint(a.path, b.path));
   for (;;) {
     const c = yield* src.next();
-    if (c === FAILED) return { kind: "fail" };
+    if (c === FAIL) return { kind: "fail" };
     if (c === undefined) break;
     if (c.scanned) {
       if (env.st.n >= env.limit) return { kind: "bound" };
       env.st.n++;
     }
     if (RESERVED.test(c.key)) continue;
-    const props = (yield env.row(c.key, c.o)) as Map<string, Json> | undefined | typeof FAILED;
-    if (props === FAILED) return { kind: "fail" };
+    const props = (yield env.row(c.key, c.o)) as Map<string, Json> | undefined | typeof FAIL;
+    if (props === FAIL) return { kind: "fail" };
     if (!props || !q.match(props)) continue;
     const e: Entry = { key: keyIn(props, c.key.slice(1)), path: c.key, props };
     if (!afterCursor(e.key, e.path.slice(1))) continue;

@@ -799,8 +799,8 @@ export function objectImport(
       limit: ctx.queryExaminedLimit,
       maxPathBytes: ctx.maxPathBytes,
       scan: (from, n) =>
-        guard(() => ctx.dl.gate((o) => scan.call(ctx.store, q.prefix, from, n, o))) as never,
-      row: (key, o) => rowProps(key.slice(1), o, rctx) as never,
+        guard(() => ctx.dl.gate((o) => scan.call(ctx.store, q.prefix, from, n, o))),
+      row: (key, o) => rowProps(key.slice(1), o, rctx),
       wire: (v) => wire(v) as Wire,
     };
     return after(drive(queryPage(env, q)), (out) => {

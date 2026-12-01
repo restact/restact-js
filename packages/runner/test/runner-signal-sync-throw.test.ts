@@ -48,44 +48,49 @@ test("sync import: aborting the call's signal then refusing, rethrown by the ver
   const ctl = new AbortController();
   let hits = 0;
   const e = fail(
-    await r.invoke(verb("try { obj.get('k') } catch (e) { throw e } return 'after'"), bytes(""), {
-      deadlineMs: 20_000,
-      signal: ctl.signal,
-      imports: {
-        object: {
-          get: () => {
-            hits++;
-            ctl.abort();
-            throw refusal;
-          },
-        },
-      },
-    }),
-  );
-  assert.equal(hits, 1, "the import ran");
-  assert.equal(e.code, "timeout");
-});
-
-test("sync import: after an aborting refusal the verb's catch cannot reach another import", async () => {
-  const r = await runner();
-  const ctl = new AbortController();
-  let later = 0;
-  const e = fail(
     await r.invoke(
-      verb("try { obj.get('k') } catch (e) { obj.set('k', 'v') } return 'after'"),
+      verb("try { obj.set('k', 'v') } catch (e) { throw e } return 'after'"),
       bytes(""),
       {
         deadlineMs: 20_000,
         signal: ctl.signal,
         imports: {
           object: {
-            get: () => {
+            set: () => {
+              hits++;
               ctl.abort();
               throw refusal;
             },
+          },
+        },
+      },
+    ),
+  );
+  assert.equal(hits, 1, "the import ran");
+  assert.equal(e.code, "timeout");
+});
+
+// Pins enter()'s signal guard before every embedder call; it holds without the #332 fix too.
+test("sync import: after an aborting refusal the verb's catch reaches no further import", async () => {
+  const r = await runner();
+  const ctl = new AbortController();
+  let later = 0;
+  const e = fail(
+    await r.invoke(
+      verb("try { obj.set('k', 'v') } catch (e) { obj.get('k') } return 'after'"),
+      bytes(""),
+      {
+        deadlineMs: 20_000,
+        signal: ctl.signal,
+        imports: {
+          object: {
             set: () => {
+              ctl.abort();
+              throw refusal;
+            },
+            get: () => {
               later++;
-              return { tag: "ok", val: undefined };
+              return { tag: "text", val: "x" };
             },
           },
         },

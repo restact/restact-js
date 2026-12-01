@@ -148,13 +148,13 @@ export function sweepCases(backend: Backend) {
     const now = () => clock.t;
     const open = (opts: Opts = {}, hooks?: Hooks, namespace = ns) => {
       const s = spy(env.driver, hooks);
-      const a = store.sqlStore(s.driver, env.dialect, {
+      const st = store.sqlStore(s.driver, env.dialect, {
         prefix: env.prefix,
         namespace,
         now,
         ...opts,
-      }).artifacts;
-      return { s, a };
+      });
+      return { s, a: st.artifacts, st };
     };
     // The primitive over a raw driver, scoped to the store's own tables and namespace unless told otherwise.
     const sweep = (o: Record<string, unknown> = {}, driver: store.Driver = env.driver) =>
@@ -482,7 +482,11 @@ export function sweepCases(backend: Backend) {
       const r = await c.sweep({}, s.driver);
       assert.deepEqual(r, { artifacts: 0, chunks: 250, done: true });
       const stmts = s.log.filter((x) => ["headSweep", "chunkSweep"].includes(c.k.kindOf(x.sql)));
-      assert.ok(stmts.length >= 4 && stmts.length <= 16);
+      assert.deepEqual(
+        c.k.sweeps(s.log),
+        ["head", "chunk", "chunk", "chunk"],
+        "a kind that comes up short is not asked again",
+      );
       for (const x of stmts) {
         assert.ok(x.params.length <= 100);
         assert.ok((x.changed ?? 0) <= 100);
@@ -697,6 +701,207 @@ export function sweepCases(backend: Backend) {
       });
       assert.equal((await c.k.chunkIds("mine")).length, 1);
       assert.ok(same(await a.get("k"), next));
+    });
+  });
+  describe(`${backend.name}: the automatic kind follows the clock slot`, () => {
+    it("a process whose first run falls in an odd slot starts with the chunk pass", async () => {
+      const c = await setup();
+      const { a, s } = c.open({ artifactSweep: { intervalMs: 1000 } });
+      await c.k.orphans("mine", 1, T0 - 2 * HOUR);
+      await c.k.head("mine", "old", "go", T0 - EXPIRE - 1, 0);
+      c.clock.t = T0 + 1001;
+      await a.put("live", tiny);
+      assert.deepEqual(c.k.sweeps(s.log), ["chunk"]);
+      assert.deepEqual(await c.k.heads("mine"), ["live", "old"], "no head pass ran");
+      assert.deepEqual(others(await c.k.chunkIds("mine"), "live"), []);
+    });
+
+    it("the kind is the slot's, not the run count's", async () => {
+      const c = await setup();
+      const { a, s } = c.open({ artifactSweep: { intervalMs: 1000 } });
+      for (const dt of [1001, 3002, 4004, 6006]) {
+        c.clock.t = T0 + dt;
+        await a.put("live", tiny);
+      }
+      assert.deepEqual(c.k.sweeps(s.log), ["chunk", "chunk", "head", "head"]);
+    });
+
+    it("a put exactly one interval after the last run runs", async () => {
+      const c = await setup();
+      const { a, s } = c.open({ artifactSweep: { intervalMs: 1000 } });
+      await a.put("live", tiny);
+      c.clock.t = T0 + 999;
+      await a.put("live", tiny);
+      assert.equal(c.k.sweeps(s.log).length, 1);
+      c.clock.t = T0 + 1000;
+      await a.put("live", tiny);
+      assert.deepEqual(c.k.sweeps(s.log), ["head", "chunk"]);
+    });
+  });
+
+  describe(`${backend.name}: a sweep racing a put of the same key`, () => {
+    it("a head sweep between the put's head read and its swap does not lose the put", async () => {
+      const c = await setup();
+      await c.open({ artifactSweep: false }).a.put("k", tiny);
+      c.clock.t = T0 + EXPIRE + HOUR;
+      let swept: unknown;
+      const data = bytesOf(10, 9);
+      const { a } = c.open(
+        { artifactSweep: false },
+        {
+          before: async (sql) => {
+            if (c.k.kindOf(sql) !== "swap" || swept !== undefined) return;
+            swept = await c.sweep();
+          },
+        },
+      );
+      await a.put("k", data);
+      assert.ok(swept, "the sweep ran before the swap");
+      assert.equal((swept as { artifacts: number }).artifacts, 1, "it deleted the expired head");
+      assert.ok(same(await a.get("k"), data), "the put resolved, so its bytes read");
+      assert.deepEqual(await c.k.heads("mine"), ["k"]);
+    });
+
+    it("the automatic head pass of another key's put does the same", async () => {
+      const c = await setup();
+      await c.open({ artifactSweep: false }).a.put("k", tiny);
+      c.clock.t = T0 + EXPIRE + 2 * HOUR;
+      const other = c.open();
+      let fired = false;
+      const data = bytesOf(10, 4);
+      const { a } = c.open(
+        { artifactSweep: false },
+        {
+          before: async (sql) => {
+            if (c.k.kindOf(sql) !== "swap" || fired) return;
+            fired = true;
+            await other.a.put("other", tiny);
+          },
+        },
+      );
+      await a.put("k", data);
+      assert.deepEqual(c.k.sweeps(other.s.log), ["head"], "the other put ran the head pass");
+      assert.ok(same(await a.get("k"), data));
+    });
+
+    it("a head another put changed still wins over the slower put", async () => {
+      const c = await setup();
+      await c.open({ artifactSweep: false }).a.put("k", tiny);
+      const winner = bytesOf(10, 2);
+      let fired = false;
+      const { a } = c.open(
+        { artifactSweep: false },
+        {
+          before: async (sql) => {
+            if (c.k.kindOf(sql) !== "swap" || fired) return;
+            fired = true;
+            await c.open({ artifactSweep: false }).a.put("k", winner);
+          },
+        },
+      );
+      await a.put("k", bytesOf(10, 3));
+      assert.ok(fired);
+      assert.ok(same(await a.get("k"), winner));
+      assert.equal((await c.k.chunkIds("mine")).length, 1, "the loser's chunks are gone");
+    });
+
+    it("a first put that loses to a concurrent first put still loses", async () => {
+      const c = await setup();
+      const winner = bytesOf(10, 2);
+      let fired = false;
+      const { a } = c.open(
+        { artifactSweep: false },
+        {
+          before: async (sql) => {
+            if (c.k.kindOf(sql) !== "swap" || fired) return;
+            fired = true;
+            await c.open({ artifactSweep: false }).a.put("k", winner);
+          },
+        },
+      );
+      await a.put("k", bytesOf(10, 3));
+      assert.ok(fired);
+      assert.ok(same(await a.get("k"), winner));
+      assert.equal((await c.k.chunkIds("mine")).length, 1, "the loser's chunks are gone");
+    });
+  });
+
+  describe(`${backend.name}: the bound sweepArtifacts of a store`, () => {
+    it("sweeps the store's own namespace at the store's clock, with no driver or prefix to pass", async () => {
+      const c = await setup();
+      await c.k.head("mine", "old", "go", T0 - EXPIRE - 1);
+      await c.k.head("other", "old", "go", T0 - EXPIRE - 1);
+      const { st } = c.open({ artifactSweep: false });
+      assert.deepEqual(await st.sweepArtifacts(), { artifacts: 1, chunks: 1, done: true });
+      assert.deepEqual(await c.k.heads("mine"), []);
+      assert.deepEqual(await c.k.heads("other"), ["old"]);
+      assert.deepEqual(await c.k.chunkIds("other"), ["old/go/0"]);
+    });
+
+    it("takes the windows, maxStatements and signal", async () => {
+      const c = await setup();
+      const { st } = c.open({ artifactSweep: false });
+      await c.k.orphans("mine", 250, T0 - 2 * HOUR);
+      await c.k.chunk("mine", "young", "gy", 0, T0 - 1500);
+      const r = await st.sweepArtifacts({ orphanAfterMs: 1000, maxStatements: 2 });
+      assert.equal(r.done, false);
+      assert.equal(r.chunks, 100);
+      const ac = new AbortController();
+      ac.abort(new Error("stop"));
+      await assert.rejects(async () => st.sweepArtifacts({ signal: ac.signal }), /stop/);
+      assert.deepEqual(await st.sweepArtifacts({ orphanAfterMs: 1000 }), {
+        artifacts: 0,
+        chunks: 151,
+        done: true,
+      });
+    });
+  });
+
+  describe(`${backend.name}: the sweep's bounds`, () => {
+    it("keeps rows exactly at a cutoff and deletes the one just past it", async () => {
+      const c = await setup();
+      await c.k.head("mine", "at", "g1", T0 - EXPIRE, 0);
+      await c.k.head("mine", "past", "g2", T0 - EXPIRE - 1, 0);
+      await c.k.chunk("mine", "o-at", "gx", 0, T0 - HOUR);
+      await c.k.chunk("mine", "o-past", "gx", 0, T0 - HOUR - 1);
+      assert.deepEqual(await c.sweep(), { artifacts: 1, chunks: 1, done: true });
+      assert.deepEqual(await c.k.heads("mine"), ["at"]);
+      assert.deepEqual(await c.k.chunkIds("mine"), ["o-at/gx/0"]);
+    });
+
+    it("exactly 100 rows of a kind is one more statement of it, which finds none", async () => {
+      const c = await setup();
+      await c.k.orphans("mine", 100, T0 - 2 * HOUR);
+      const s = spy(c.env.driver);
+      assert.deepEqual(await c.sweep({}, s.driver), { artifacts: 0, chunks: 100, done: true });
+      assert.deepEqual(c.k.sweeps(s.log), ["head", "chunk", "chunk"]);
+    });
+
+    it("150 expired heads take three statements", async () => {
+      const c = await setup();
+      for (let j = 0; j < 150; j++) await c.k.head("mine", `e${j}`, "g", T0 - EXPIRE - 1, 0);
+      const s = spy(c.env.driver);
+      assert.deepEqual(await c.sweep({}, s.driver), { artifacts: 150, chunks: 0, done: true });
+      assert.deepEqual(c.k.sweeps(s.log), ["head", "chunk", "head"]);
+    });
+
+    it("maxStatements is a count of statements: enough is done, one short is not", async () => {
+      const c = await setup();
+      await c.k.orphans("mine", 100, T0 - 2 * HOUR);
+      assert.equal((await c.sweep({ maxStatements: 2 })).done, false);
+      await c.k.orphans("mine", 100, T0 - 2 * HOUR, "p");
+      const enough = await c.sweep({ maxStatements: 3 });
+      assert.equal(enough.done, true);
+      assert.equal(enough.chunks, 100);
+    });
+
+    it("an abort after the first statement stops the loop", async () => {
+      const c = await setup();
+      await c.k.orphans("mine", 250, T0 - 2 * HOUR);
+      const ac = new AbortController();
+      const s = spy(c.env.driver, { after: () => ac.abort(new Error("stop")) });
+      await assert.rejects(async () => c.sweep({ signal: ac.signal }, s.driver), /stop/);
+      assert.equal(c.k.sweeps(s.log).length, 1, "one statement ran");
     });
   });
 }

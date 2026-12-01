@@ -37,9 +37,9 @@ const C = {
 // same tables, it keeps namespaces apart, and the schema step from version 1 is safe on a database in use.
 export function sqlLedgerSuite(env: Env): void {
   const make = async () => ledgerOf(await env.open(env.fresh()));
-  requestLedgerContract({ describe, it }, env.label + " ledger", make);
+  requestLedgerContract({ describe, it }, `${env.label} ledger`, make);
 
-  describe(env.label + " ledger, store-sql specifics", () => {
+  describe(`${env.label} ledger, store-sql specifics`, () => {
     it("is durable", async () => {
       assert.equal((await make()).durable, true);
     });
@@ -104,7 +104,7 @@ export function sqlLedgerSuite(env: Env): void {
     });
   });
 
-  describe(env.label + " ledger on a schema 1 database", () => {
+  describe(`${env.label} ledger on a schema 1 database`, () => {
     it("refuses every ledger call with the schema 2 message while the object store keeps working", async () => {
       const prefix = env.fresh();
       await env.migrate(prefix);
@@ -136,7 +136,7 @@ export function sqlLedgerSuite(env: Env): void {
     });
   });
 
-  describe(env.label + " ledger, the schema step from version 1", () => {
+  describe(`${env.label} ledger, the schema step from version 1`, () => {
     const meta = async (prefix: string) =>
       Object.fromEntries(
         (await env.rows(`SELECT key, value FROM ${prefix}meta`)).map((r) => [

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as store from "../src/index.ts";
+import { sqliteStore } from "../src/sqlite.ts";
 import { driverFor, faulty, freshDb, same } from "./helpers.ts";
 import { type Opts, sweepCases } from "./sweepCases.ts";
 
@@ -98,5 +99,45 @@ describe("the automatic sweep over a sync driver", () => {
     assert.equal(artifacts.put("k", data), undefined);
     assert.ok(f.state.fired > 0, "the sweep statement was attempted");
     assert.ok(same(artifacts.get("k") as Uint8Array, data));
+  });
+});
+
+describe("sweepArtifacts validates its options", () => {
+  for (const name of ["orphanAfterMs", "expireAfterMs", "maxStatements"] as const) {
+    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "5"]) {
+      it(`${name} ${String(value)} is a TypeError`, async () => {
+        const { driver } = open();
+        await assert.rejects(
+          async () => store.sweepArtifacts(driver, store.sqliteDialect, { [name]: value as never }),
+          {
+            name: "TypeError",
+            message: `@restact/store-sql: ${name} must be a positive safe integer`,
+          },
+        );
+      });
+    }
+  }
+});
+
+describe("sqliteStore carries the bound sweepArtifacts", () => {
+  it("sweeps the store's own tables, namespace and clock", async () => {
+    const db = freshDb({ prefix: "bound_" });
+    const ins = db.prepare(
+      "INSERT INTO bound_artifacts (ns, key, gen, chunks, bytes_len, put_at) VALUES (?, 'old', 'g', 0, 0, ?)",
+    );
+    ins.run("bound-a", T0 - EXPIRE - 1);
+    ins.run("bound-b", T0 - EXPIRE - 1);
+    const s = sqliteStore(db, {
+      prefix: "bound_",
+      namespace: "bound-a",
+      now: () => T0,
+      artifactSweep: false,
+    });
+    assert.deepEqual(await s.sweepArtifacts(), { artifacts: 1, chunks: 0, done: true });
+    const left = db.prepare("SELECT ns FROM bound_artifacts").all();
+    assert.deepEqual(
+      left.map((r) => ({ ...r })),
+      [{ ns: "bound-b" }],
+    );
   });
 });

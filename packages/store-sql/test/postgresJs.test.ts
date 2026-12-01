@@ -10,6 +10,8 @@ import {
   verbStoreContract,
 } from "@restact/core/contract";
 import postgres from "postgres";
+import { postgresDialect } from "../src/index.ts";
+import { postgresStore } from "../src/postgres.ts";
 import {
   CATALOG,
   candidatesOf,
@@ -21,6 +23,7 @@ import {
   seed,
   verb,
 } from "./helpers.ts";
+import { pgIndexes, pgPlan, schemaThreeCases } from "./schemaThree.cases.ts";
 
 const URL = process.env.RESTACT_PG_URL;
 
@@ -42,7 +45,15 @@ if (!URL) {
     return { rows: [...rows], rowCount: rows.count };
   };
   const load = () => import("../src/postgres.ts");
-  const TABLES = ["meta", "objects", "verbs", "artifacts", "artifact_chunks"];
+  const TABLES = [
+    "meta",
+    "objects",
+    "verbs",
+    "artifacts",
+    "artifact_chunks",
+    "ledger",
+    "ledger_charge",
+  ];
 
   let seq = 0;
   const prefixes: string[] = [];
@@ -70,6 +81,26 @@ if (!URL) {
     for (const s of mod.postgresSchema({ prefix })) await sql.unsafe(s);
     return mod.postgresStore(query, { prefix, ...opts }) as Stores;
   }
+
+  describe("schema 3", () => {
+    let seqThree = 0;
+    const rows = async (text: string) => (await query(text, [])).rows;
+    schemaThreeCases(it, {
+      dialect: postgresDialect,
+      fresh: async () => {
+        const p = `pgj3_${process.pid.toString(36)}_${(seqThree++).toString(36)}_${randomBytes(3).toString("hex")}_`;
+        prefixes.push(p);
+        return p;
+      },
+      exec: async (text) => {
+        await query(text, []);
+      },
+      rows,
+      indexes: (table) => pgIndexes(rows, table),
+      store: (prefix) => postgresStore(query, { prefix }) as never,
+      plan: pgPlan(query, (q, prefix) => postgresStore(q, { prefix }) as never),
+    });
+  });
 
   describe("postgres.js serialises a json parameter a second time", () => {
     // ADR 0021: the server describes the parameter as json, and the driver then stringifies the text it was given.
@@ -109,6 +140,15 @@ if (!URL) {
       { guard: true },
     );
   }
+
+  // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
+  describe("postgres.js store usage", () => {
+    it("objects and verbs each have a usage method", async () => {
+      const { objects, verbs } = await make();
+      assert.equal(typeof (objects as { usage?: unknown }).usage, "function");
+      assert.equal(typeof (verbs as { usage?: unknown }).usage, "function");
+    });
+  });
 
   describe("verbs.candidates on postgres.js", () => {
     it("returns exactly the matching headers, named and unnamed, for every path", async () => {

@@ -10,6 +10,8 @@ import {
   verbStoreContract,
 } from "@restact/core/contract";
 import pg from "pg";
+import { postgresDialect } from "../src/index.ts";
+import { postgresStore } from "../src/postgres.ts";
 import {
   aPath,
   CATALOG,
@@ -22,6 +24,7 @@ import {
   MSG,
   mixedCatalog,
   NEWER,
+  NOT_INSTALLED,
   obj,
   PATHS,
   prng,
@@ -30,6 +33,7 @@ import {
   singleIdCatalog,
   verb,
 } from "./helpers.ts";
+import { pgIndexes, pgPlan, schemaThreeCases } from "./schemaThree.cases.ts";
 
 const URL = process.env.RESTACT_PG_URL;
 
@@ -52,7 +56,15 @@ if (!URL) {
   const query: Q = (sql, params) => pool.query(sql, params);
   // Loaded lazily, so a missing module fails each test and not the whole file.
   const load = () => import("../src/postgres.ts");
-  const TABLES = ["meta", "objects", "verbs", "artifacts", "artifact_chunks"];
+  const TABLES = [
+    "meta",
+    "objects",
+    "verbs",
+    "artifacts",
+    "artifact_chunks",
+    "ledger",
+    "ledger_charge",
+  ];
 
   let seq = 0;
   const prefixes: string[] = [];
@@ -134,6 +146,29 @@ if (!URL) {
       { guard: true },
     );
   }
+
+  // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
+  describe("postgresStore usage", () => {
+    it("objects and verbs each have a usage method", async () => {
+      const { objects, verbs } = await make();
+      assert.equal(typeof (objects as { usage?: unknown }).usage, "function");
+      assert.equal(typeof (verbs as { usage?: unknown }).usage, "function");
+    });
+
+    it("two namespaces on one table set keep separate figures", async () => {
+      const prefix = freshPrefix();
+      await install(prefix);
+      const a = await storeOn(prefix, query, { namespace: "a" });
+      const b = await storeOn(prefix, query, { namespace: "b" });
+      await a.objects.putObject("/x", { owner: "alice", members: { n: 1 } }, null);
+      await a.objects.putObject("/y", { owner: "alice", members: { n: 1 } }, null);
+      await b.objects.putObject("/x", { owner: "alice", members: { n: 1 } }, null);
+      const count = async (s: object) =>
+        (await (s as { usage(o: string): Promise<{ objects: number }> }).usage("alice")).objects;
+      assert.equal(await count(a.objects), 2);
+      assert.equal(await count(b.objects), 1);
+    });
+  });
 
   // The plain write below commits while putBound waits on the verb row. putBound must then answer false and leave
   // the anchor's version alone: the verb write and the anchor bump are both-or-neither (ADR 0027 section 6).
@@ -252,8 +287,25 @@ if (!URL) {
       const { rows } = await pool.query(`SELECT key, value FROM ${prefix}meta ORDER BY key`);
       assert.deepEqual(rows, [
         { key: "compat", value: 1 },
-        { key: "schema", value: 2 },
+        { key: "schema", value: 3 },
       ]);
+    });
+  });
+
+  describe("schema 3", () => {
+    schemaThreeCases(it, {
+      dialect: postgresDialect,
+      fresh: async () => freshPrefix(),
+      exec: async (sql) => {
+        await pool.query(sql);
+      },
+      rows: async (sql) => (await pool.query(sql)).rows,
+      indexes: (table) => pgIndexes(async (s) => (await pool.query(s)).rows, table),
+      store: (prefix) => postgresStore(query, { prefix }) as never,
+      plan: pgPlan(
+        async (sql, params) => pool.query(sql, params),
+        (q, prefix) => postgresStore(q, { prefix }) as never,
+      ),
     });
   });
 
@@ -446,18 +498,18 @@ if (!URL) {
       await assert.rejects(async () => objects.getObject?.("/x"), m);
       await assert.rejects(async () => objects.putObject?.("/x", obj(), null), m);
       await assert.rejects(async () => verbs.list(), m);
-      await assert.rejects(async () => artifacts.get("k"), m);
+      await assert.rejects(async () => artifacts.get("k"), { message: NOT_INSTALLED(prefix) });
       await install(prefix);
       assert.equal(await objects.getObject("/x"), undefined);
       won(await objects.putObject?.("/x", obj(), null));
       assert.ok(await objects.getObject("/x"));
     });
 
-    it("compat 3 rejects with the upgrade message, and a failure is not memoized", async () => {
+    it("compat 4 rejects with the upgrade message, and a failure is not memoized", async () => {
       const { prefix, objects, verbs } = await make();
-      await pool.query(`UPDATE ${prefix}meta SET value = 3`);
-      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(3, prefix) });
-      await assert.rejects(async () => verbs.list(), { message: NEWER(3, prefix) });
+      await pool.query(`UPDATE ${prefix}meta SET value = 4`);
+      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(4, prefix) });
+      await assert.rejects(async () => verbs.list(), { message: NEWER(4, prefix) });
       await pool.query(`UPDATE ${prefix}meta SET value = 1 WHERE key = 'compat'`);
       assert.equal(await objects.getObject("/x"), undefined);
     });

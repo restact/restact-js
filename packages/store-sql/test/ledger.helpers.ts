@@ -105,12 +105,15 @@ export function sqlLedgerSuite(env: Env): void {
   });
 
   describe(env.label + " ledger on a schema 1 database", () => {
-    it("refuses every ledger call with the schema 2 message while the object store keeps working", async () => {
+    it("refuses every ledger call with the schema 2 message while the artifact store keeps working", async () => {
       const prefix = env.fresh();
       await env.migrate(prefix);
       await env.exec(`UPDATE ${prefix}meta SET value = 1 WHERE key = 'schema'`);
       const s = (await env.openInstalled(prefix)) as {
-        objects: { putObject(p: string, o: unknown, v: null): Promise<unknown> | unknown };
+        artifacts: {
+          put(k: string, b: Uint8Array): Promise<unknown> | unknown;
+          get(k: string): Promise<Uint8Array | undefined> | Uint8Array | undefined;
+        };
       };
       const l = ledgerOf(s);
       const refused = { message: /schema 2 is not installed under prefix/ };
@@ -121,8 +124,8 @@ export function sqlLedgerSuite(env: Env): void {
       );
       await assert.rejects(async () => l.release("idempotency", C.scope, "h", C.now), refused);
       await assert.rejects(async () => l.charge("alice", 1, 1), refused);
-      const won = await s.objects.putObject("/still", { owner: "alice", members: { k: 1 } }, null);
-      assert.equal(typeof won, "string", "the object store is unaffected");
+      await s.artifacts.put("still", new Uint8Array([1, 2, 3]));
+      assert.deepEqual(await s.artifacts.get("still"), new Uint8Array([1, 2, 3]));
     });
 
     it("works again once the schema step has run", async () => {
@@ -157,19 +160,19 @@ export function sqlLedgerSuite(env: Env): void {
       assert.deepEqual(await meta(prefix), { schema: 1, compat: 1 });
     }
 
-    it("a fresh install is schema 2 and compat 1", async () => {
+    it("a fresh install is schema 3 and compat 1", async () => {
       const prefix = env.fresh();
       await env.migrate(prefix);
-      assert.deepEqual(await meta(prefix), { schema: 2, compat: 1 });
+      assert.deepEqual(await meta(prefix), { schema: 3, compat: 1 });
     });
 
-    it("steps a database in use from 1 to 2, creates both ledger tables, keeps compat 1 and the data", async () => {
+    it("steps a database in use from 1 to 3, creates both ledger tables, keeps compat 1 and the data", async () => {
       const prefix = env.fresh();
       await v1(prefix);
       await env.migrate(prefix);
       assert.deepEqual(
         await meta(prefix),
-        { schema: 2, compat: 1 },
+        { schema: 3, compat: 1 },
         "compat stays so an older build still runs",
       );
       assert.deepEqual(await env.rows(`SELECT 1 AS x FROM ${prefix}ledger`), []);
@@ -191,7 +194,7 @@ export function sqlLedgerSuite(env: Env): void {
       await l.charge("alice", 1, 5);
       await env.migrate(prefix);
       await env.migrate(prefix);
-      assert.deepEqual(await meta(prefix), { schema: 2, compat: 1 });
+      assert.deepEqual(await meta(prefix), { schema: 3, compat: 1 });
       const again = ledgerOf(await env.open(prefix));
       assert.equal((await again.claim({ ...C, holder: "other" })).state, "in-flight");
       assert.equal(await again.charge("alice", 1, 1), false, "the one counted charge stayed");
@@ -200,9 +203,9 @@ export function sqlLedgerSuite(env: Env): void {
     it("the step never lowers a schema number that is already higher", async () => {
       const prefix = env.fresh();
       await env.migrate(prefix);
-      await env.exec(`UPDATE ${prefix}meta SET value = 3 WHERE key = 'schema'`);
+      await env.exec(`UPDATE ${prefix}meta SET value = 4 WHERE key = 'schema'`);
       await env.migrate(prefix);
-      assert.equal((await meta(prefix)).schema, 3, "a newer build's number survives an older step");
+      assert.equal((await meta(prefix)).schema, 4, "a newer build's number survives an older step");
     });
   });
 }

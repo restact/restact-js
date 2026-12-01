@@ -175,8 +175,13 @@ function composeImport(
   sink: VerbLog | undefined,
   stop: () => void,
 ) {
-  const refuse = (status: number, code: string, message: string) => {
-    record.set(JSON.stringify([code, message]), { status, code, detail: message });
+  const refuse = (status: number, code: string, message: string, errors?: { detail: string }[]) => {
+    record.set(JSON.stringify([code, message]), {
+      status,
+      code,
+      detail: message,
+      ...(errors === undefined ? {} : { errors }),
+    });
     return { code, message };
   };
   // Built on the first call, so a verb that never composes pays nothing for its edges.
@@ -265,8 +270,22 @@ function composeImport(
         }
         return d.output;
       }
-      const b = (await d.json()) as { restact_code: string; detail?: string };
-      throw refuse(d.status, b.restact_code, b.detail ?? b.restact_code);
+      const b = (await d.json()) as {
+        restact_code: string;
+        detail?: string;
+        errors?: unknown;
+      };
+      // Only the host's own quota refusal carries its dimensions up (ADR 0033 section 6); a verb cannot mint one, since
+      // `settle` never gives a verb's code or detail an `errors`.
+      const dims =
+        d.status === 429 && b.restact_code === "quota" && Array.isArray(b.errors)
+          ? b.errors.flatMap((e: unknown) =>
+              typeof (e as { detail?: unknown })?.detail === "string"
+                ? [{ detail: (e as { detail: string }).detail }]
+                : [],
+            )
+          : undefined;
+      throw refuse(d.status, b.restact_code, b.detail ?? b.restact_code, dims);
     },
   };
 }
@@ -614,7 +633,12 @@ async function runFrame(
       return problem(s.status, s.code, a.headers, { detail: a.detail });
     }
   }
-  return problem(s.status, s.code, {}, { detail: s.detail });
+  return problem(
+    s.status,
+    s.code,
+    {},
+    { detail: s.detail, ...(s.errors === undefined ? {} : { errors: s.errors }) },
+  );
 }
 
 const HARD = new Set([

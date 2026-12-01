@@ -8,6 +8,8 @@ deployment invariants, the failure answers and the audit record to this record. 
 differ, this record holds when accepted: the `WebhookStore` of section 12 becomes ADR 0029's `RequestLedger`, and
 the MCP facet's answer follows H l.1052-1054.
 
+Amended by ADR 0033 (2026-11-30), for #166: section 7's sentence on per-principal quotas.
+
 References: #76, #339, #265, ADR 0011 (sections 8 to 12), ADR 0029 (request ledger), ADR 0030 (secrets mount, drafted
 beside this record), ADR 0023 section 5, ADR 0025 section 7 (the 501 hold), ADR 0027 (deploy order).
 
@@ -201,10 +203,10 @@ claim whose holder ended lapses at the lease, after the request could still be r
 
 Step 8 calls `charge(owner, window, deliveriesPerDay)`, where `window` is the UTC day number of the core's clock. A
 refusal is `429` `quota` with the detail "the verb owner's webhook account is exhausted for today", the claim is
-released, and the audit reason is `quota` (H l.944-945, l.1086-1087). restact-js keeps no per-principal quota of its
-own, so this account is the only account and draws on nothing of the owner's; each delivery is also bounded by its wall
-limit and heap, and its call tree by ADR 0010's bounds (H l.1069-1079). A charge is never refunded: a released delivery
-that is sent again is charged again, which the account bounds (H l.1166-1173).
+released, and the audit reason is `quota` (H l.944-945, l.1086-1087). The account is separate from the `ownerQuota` caps
+on stored objects and verbs (ADR 0033), and the only compute account, drawing on nothing of the owner's; each delivery
+is also bounded by its wall limit and heap, and its call tree by ADR 0010's bounds (H l.1069-1079). A charge is never
+refunded: a released delivery that is sent again is charged again, which the account bounds (H l.1166-1173).
 
 ### 8. The entry gate
 

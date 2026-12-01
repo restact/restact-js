@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { ObjectStore } from "../index.ts";
 import type { TestApi } from "./index.ts";
+import { objectBytes, objectUsage } from "./usage.ts";
 
 type Factory = () => ObjectStore | Promise<ObjectStore>;
 const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
@@ -351,6 +352,182 @@ export function objectStoreContract(
       await s.deleteObject?.("/a/b", v);
       assert.deepEqual(await walk(s, "/a"), ["/a/d"]);
     });
+
+    // Per-owner usage (#166, ADR 0033 section 10). `usage` is optional on the interface, so these return early on a
+    // store without it; each shipped store has its own cell asserting the method exists.
+    const fig = (objects: number, members: Record<string, unknown>[] = []) => ({
+      objects,
+      bytes: members.reduce((n, m) => n + objectBytes(m), 0),
+    });
+
+    t.it("usage: an owner with nothing, and null, hold zero", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      assert.deepEqual(await usage("alice"), { objects: 0, bytes: 0 });
+      assert.deepEqual(await usage(null), { objects: 0, bytes: 0 });
+    });
+
+    t.it("usage: a create adds one object and the UTF-8 bytes of its JSON members", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      const members = { name: "é😀", n: 1 };
+      await s.putObject?.("/a", { owner: "alice", members }, null);
+      assert.deepEqual(await usage("alice"), fig(1, [members]));
+      assert.ok(
+        objectBytes(members) > JSON.stringify(members).length,
+        "the members hold multi-byte text, so UTF-16 units would be fewer",
+      );
+    });
+
+    t.it(
+      "usage: a replace moves the bytes by the difference and a shrink lowers them",
+      async () => {
+        const s = await make();
+        const usage = objectUsage(s);
+        if (!usage) return;
+        const small = { k: "x" };
+        const big = { k: "x".repeat(500) };
+        const v1 = (await s.putObject?.("/a", { owner: "alice", members: small }, null)) as string;
+        const v2 = (await s.putObject?.("/a", { owner: "alice", members: big }, v1)) as string;
+        assert.deepEqual(await usage("alice"), fig(1, [big]));
+        await s.putObject?.("/a", { owner: "alice", members: small }, v2);
+        assert.deepEqual(await usage("alice"), fig(1, [small]));
+      },
+    );
+
+    t.it("usage: a policy change with the same members leaves the bytes alone", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      const members = { k: "v" };
+      const v1 = (await s.putObject?.("/a", { owner: "alice", members }, null)) as string;
+      const policy = { read: ["public"], write: ["alice"] };
+      assert.equal(
+        typeof (await s.putObject?.("/a", { owner: "alice", policy, members }, v1)),
+        "string",
+      );
+      assert.deepEqual(await usage("alice"), fig(1, [members]));
+    });
+
+    t.it(
+      "usage: a delete takes away the object and its bytes, and the last returns to zero",
+      async () => {
+        const s = await make();
+        const usage = objectUsage(s);
+        if (!usage) return;
+        const a = { n: 1 };
+        const b = { n: 22 };
+        const va = (await s.putObject?.("/a", { owner: "alice", members: a }, null)) as string;
+        const vb = (await s.putObject?.("/b", { owner: "alice", members: b }, null)) as string;
+        assert.equal(await s.deleteObject?.("/a", va), true);
+        assert.deepEqual(await usage("alice"), fig(1, [b]));
+        assert.equal(await s.deleteObject?.("/b", vb), true);
+        assert.deepEqual(await usage("alice"), { objects: 0, bytes: 0 });
+      },
+    );
+
+    t.it("usage: a lost create, replace or delete changes nothing", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      const first = { n: 1 };
+      const v1 = (await s.putObject?.("/a", { owner: "alice", members: first }, null)) as string;
+      const second = { n: 2, pad: "y".repeat(40) };
+      const v2 = (await s.putObject?.("/a", { owner: "alice", members: second }, v1)) as string;
+      const held = fig(1, [second]);
+      const big = { n: 3, pad: "z".repeat(80) };
+      assert.equal(
+        await s.putObject?.("/a", { owner: "bob", members: big }, null),
+        false,
+        "create on a present path",
+      );
+      assert.equal(
+        await s.putObject?.("/a", { owner: "alice", members: big }, v1),
+        false,
+        "stale replace",
+      );
+      assert.equal(await s.deleteObject?.("/a", v1), false, "stale delete");
+      assert.deepEqual(await usage("alice"), held);
+      assert.deepEqual(await usage("bob"), { objects: 0, bytes: 0 });
+      assert.equal(typeof v2, "string");
+    });
+
+    t.it("usage: owners are separate, and null is an owner of its own", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      const a = { n: 1 };
+      const b = { n: 22 };
+      const c = { n: 333 };
+      await s.putObject?.("/a", { owner: "alice", members: a }, null);
+      await s.putObject?.("/b", { owner: "bob", members: b }, null);
+      await s.putObject?.("/c", { owner: null, members: c }, null);
+      assert.deepEqual(await usage("alice"), fig(1, [a]));
+      assert.deepEqual(await usage("bob"), fig(1, [b]));
+      assert.deepEqual(await usage(null), fig(1, [c]));
+      const vb = (await s.getObject("/b"))?.version as string;
+      await s.deleteObject?.("/b", vb);
+      assert.deepEqual(await usage("alice"), fig(1, [a]), "bob's delete leaves alice's figure");
+      assert.deepEqual(await usage(null), fig(1, [c]), "and the null owner's");
+    });
+
+    // The core's own /@shared records have no owner to charge (ADR 0033 section 7); a record an owner holds there is hers.
+    t.it(
+      "usage: /@shared records written with owner null are not counted, a null-owned /a and an owned /@shared/b are",
+      async () => {
+        const s = await make();
+        const usage = objectUsage(s);
+        if (!usage) return;
+        await s.putObject?.("/@shared", { owner: null, members: { count: 5 } }, null);
+        await s.putObject?.("/@shared/a/{id}", { owner: null, members: { count: 6 } }, null);
+        assert.deepEqual(await usage(null), { objects: 0, bytes: 0 });
+        const mine = { count: 7 };
+        await s.putObject?.("/a", { owner: null, members: mine }, null);
+        assert.deepEqual(await usage(null), fig(1, [mine]));
+        const hers = { n: 4444 };
+        await s.putObject?.("/@shared/b", { owner: "alice", members: hers }, null);
+        assert.deepEqual(
+          await usage("alice"),
+          fig(1, [hers]),
+          "only the null-owned records are exempt",
+        );
+      },
+    );
+
+    t.it("usage: the figures are of type number", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      for (const owner of ["alice", null]) {
+        const u = await usage(owner);
+        assert.equal(typeof u.objects, "number");
+        assert.equal(typeof u.bytes, "number");
+      }
+      await s.putObject?.("/a", { owner: "alice", members: { n: 1 } }, null);
+      const u = await usage("alice");
+      assert.equal(typeof u.objects, "number");
+      assert.equal(typeof u.bytes, "number");
+    });
+
+    t.it(
+      "usage: sixteen concurrent creates of distinct paths by one owner count exactly sixteen",
+      async () => {
+        const s = await make();
+        const usage = objectUsage(s);
+        if (!usage) return;
+        const members = Array.from({ length: 16 }, (_, i) => ({ n: i, pad: "p".repeat(i) }));
+        const results = await Promise.all(
+          members.map((m, i) => s.putObject?.(`/c/${i}`, { owner: "alice", members: m }, null)),
+        );
+        assert.ok(
+          results.every((r) => typeof r === "string"),
+          "every distinct create wins",
+        );
+        assert.deepEqual(await usage("alice"), fig(16, members));
+      },
+    );
 
     // The request deadline (#240): the core passes the request's `{ signal }` as the last argument, `undefined` for an
     // optional parameter it skips. A store may ignore it; one that honors it answers an unaborted signal as it answers

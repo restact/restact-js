@@ -13,6 +13,8 @@ sweep in "Extension path" are decided: a sweep of orphan chunks and of expired a
 Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
 `<prefix>verbs_pattern`.
 Amended by ADR 0029 (2026-11-30), for #265: section 5's schema 2, the ledger tables and the compat range.
+Amended by ADR 0033 (2026-11-30), for #166: section 5's schema 3, the `(ns, owner)` indexes and the schema each store
+needs, and the extension path.
 
 ## Context
 
@@ -178,12 +180,14 @@ d1Store(db, opts?); d1Schema(opts?);
 ### 5. Schema
 
 ```
-<prefix>meta            (key PK, value)                       rows: schema = 2, compat = 1
+<prefix>meta            (key PK, value)                       rows: schema = 3, compat = 1
 <prefix>objects         (ns, path, parent, leaf, owner, policy, members, version, created_at, updated_at,
                          PK (ns, path))                       index (ns, parent, leaf)
+                                                              index (ns, owner), added by ADR 0033
 <prefix>verbs           (ns, name, pattern, owner, policy, declarations, lang, code, extra, version,
                          created_at, updated_at, PK (ns, name, pattern))
                                                               index (ns, pattern, name), added by ADR 0021
+                                                              index (ns, owner), added by ADR 0033
 <prefix>ledger          (ns, kind, scope, owner, holder, state, ...)   added by ADR 0029
 <prefix>ledger_charge   (ns, owner, win, n)                            added by ADR 0029
 <prefix>artifacts       (ns, key, gen, chunks, bytes_len, put_at, PK (ns, key))
@@ -202,12 +206,13 @@ d1Store(db, opts?); d1Schema(opts?);
   `sqlStore(driver, dialect, { namespace })` (Nathan, 2026-11-17). A later primary-key change would rewrite every
   table, which is why `ns` is in schema 1. Artifacts are namespaced too, so one namespace is one store.
 - `<prefix>meta` holds two rows: `schema`, the schema installed, and `compat`, the lowest code schema that may still
-  use the tables. This code is schema 2. The object, verb and artifact stores run when
-  `compat <= 2 && 1 <= schema`, because they need only the tables of schema 1. The ledger needs `schema >= 2` and
-  rejects its calls on a schema-1 database. An additive change (a new table or a
+  use the tables. This code is schema 3. The object and verb stores run when
+  `compat <= 3 && 3 <= schema`, because they read the owner indexes for the caps (ADR 0033), and refuse a table set
+  without them. The artifact store needs only the tables of schema 1 and runs when `compat <= 3 && 1 <= schema`. The
+  ledger needs `schema >= 2` and rejects its calls on a schema-1 database. An additive change (a new table or a
   nullable column) raises `schema` and leaves `compat`, so instances on the older build keep working while a host
-  rolls out the newer one. A breaking change raises both. Here `schema` is 2 (ADR 0029 added the
-  ledger tables) and `compat` is 1.
+  rolls out the newer one. A breaking change raises both. Here `schema` is 3 (ADR 0029 added the
+  ledger tables, ADR 0033 the owner indexes) and `compat` is 1.
 - The schema check runs before the store's first statement: at construction over a `sync` driver (after
   `sqliteStore` has run the schema), and before the first call over an async driver, where only a passing check is
   kept. It throws unless `meta` allows this code, with an error that names the prefix and the exported schema. An
@@ -489,7 +494,7 @@ restact-js may later add features restactd has: an event log and outbox, idempot
 schedules, webhook replay, binary values, quotas and the `atomic-invocation` level. None is built here. What each
 would need from a store was checked against this design.
 
-- Atomic side records. An event row, a quota count, a blob reference or an idempotency record must commit with the
+- Atomic side records. An event row, a blob reference or an idempotency record must commit with the
   object write. The path is an optional `batch(statements)` on `Driver` that runs its statements atomically and
   returns each one's row count: D1's `batch`, one SQLite transaction, one Postgres transaction. It needs no
   interactive transaction, because the store makes each new `version` itself: a later statement in the batch can be
@@ -510,9 +515,9 @@ would need from a store was checked against this design.
   with rows changed, as a subpath export. It ships when the three contract suites pass on it, the race cases over
   real concurrency, and its README gives its key and row ceilings. Durable Object SQL (#161) is `sqliteDialect` over
   `sql.exec(query, ...params).toArray()`.
-- Not added now: an index on `owner` (a per-owner cap or listing needs it, and an unused index costs every write), a
-  change sequence on objects (an event log starts when the feature does and needs no backfill), and a generic blob
-  table (the artifact chunk code is written so a second table can reuse it).
+- Added later: an index on `(ns, owner)`, added by ADR 0033 for the caps.
+- Not added now: a change sequence on objects (an event log starts when the feature does and needs no backfill), and a
+  generic blob table (the artifact chunk code is written so a second table can reuse it).
 
 ## Scope
 
@@ -524,7 +529,6 @@ Each has an issue, and each fits the seam without changing it. The package READM
 - MySQL as another dialect (#159), after a spike that settles collation, key length and row-count behaviour.
 - A Redis store (#160), after a spike that settles what it can declare about durability.
 - The ETag key kept in the store (#165), so instances on one table set share it without the host handing it out.
-- Per-owner caps on stored objects and bytes (#166).
 
 ### Waiting on other work
 

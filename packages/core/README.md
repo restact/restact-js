@@ -451,6 +451,59 @@ refused before any store call. The data plane, `?verb=`, `calls`, `:code` and a 
 write). The MCP tools `get_object` and `invoke_verb` answer such a path with an `isError` result carrying `400`
 `invalid-input`.
 
+### Owner quota
+
+`ownerQuota` caps what one owner holds: `objects` and `objectBytes` (the UTF-8 bytes of the objects' data, measured as
+`maxObjectBytes` measures it, policies left out), and `verbs` and `verbBytes` (the bytes of the verbs' stored code). Each
+is a whole number from 0 to `Number.MAX_SAFE_INTEGER`, `0` included, and an absent member is no cap. The object is read
+once, so changing it later changes nothing. A member it does not name, or a value that is not a whole number, makes
+`createCore` throw a `TypeError`.
+
+```ts
+const core = createCore({
+  // ...
+  ownerQuota: {
+    objects: 10_000,
+    objectBytes: 256 * 1024 * 1024,
+    verbs: 200,
+    verbBytes: 8 * 1024 * 1024,
+  },
+});
+```
+
+The owner is the one recorded when the object or verb was created: the creator, whoever writes it later. A write that
+would take its owner past a cap is `429` (`quota`) with no `Retry-After`, because stored data does not expire and waiting
+never lets the same write through. The body is the usual Problem Details, and `errors` holds one entry for each cap the
+write would cross, saying what frees room. It carries no figure and no owner. A write that does not grow what the owner
+holds is never refused, so an owner over a cap, because the cap was lowered, can still replace, shrink and delete. A
+`429` never replaces a `401`, `403`, `404`, `409`, `412` or `413`, and a caller who may not read an existing object gets
+the answer a free path would give, which is `429` when its own figure is full.
+
+What is counted:
+
+- A `PUT` that creates an object adds one object and its bytes. A `PUT` that replaces one adds only the growth, charged
+  to the stored owner even when someone else writes it. A policy-only `PUT` and a `DELETE` never read the owner's usage.
+- A verb's `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are charged the same way, the caller owning what it
+  creates. A verb sees a refused one as the code `quota`; one it does not catch reaches the caller as the `429`. Writes a
+  verb holds until it returns are checked at the commit, one at a time, so a refusal stops the commit as any other does.
+- A deploy that creates a verb adds one verb and the length of its code, and a redeploy adds the difference. The built
+  artifact is not counted: its size follows the component's.
+- The core's own `/@shared` records are not counted.
+
+The caps are soft. The core reads the owner's usage before a write that grows it and writes after, so concurrent writes
+for one owner can each pass the check and the owner can end over a cap by up to the number of those writes in flight.
+Exact caps need a store commit that checks and writes together
+([#264](https://github.com/stackumi/restact-js/issues/264)). Each growing write reads once, so a commit of several
+paths reads for each one, and the read goes through the request deadline like any store call.
+
+Without authentication every caller is anonymous, and all of them share one owner's caps, so one caller can use them up
+for everyone. Per-caller caps need a principal provider. The caps are not advertised in discovery.
+
+Each store needs `usage` for the caps set on it: `createCore` throws a `TypeError` when `objects` or `objectBytes` is set
+and a writable object store has none, and the same for `verbs` or `verbBytes` and the verb store. `memoryStore()` has
+both, and `@restact/store-sql` answers from its owner indexes. [ADR 0033](../../docs/decisions/0033-owner-quota.md) has the
+reasoning.
+
 ### The policy profile
 
 Policy is the simple profile: `read`, `write` and `delete`, each a matcher or a list of them (any one admits), set
@@ -848,7 +901,7 @@ What is written, and when, is in [The object import](#the-object-import). In sho
   verb the other held paths after it. A lost race on the bound object is decided again and is `409` only on the third
   loss.
 - The commit stops at the first refusal: a record another request moved (`409` `conflict`), a policy that changed
-  against the caller, a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
+  against the caller, an owner quota (`429` `quota`), a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
   later ones are not attempted, and the caller gets the refusal's status with the verb's own body dropped.
 
 That makes a read-modify-write unsafe to replay. Say a verb adds one to an `adoptions` counter declared `shared` on the
@@ -1309,6 +1362,12 @@ write with atomic conditional checks. A store without atomic conditional writes 
 `VerbStore` declares `atomicConditional: false` and still has write methods, `createCore` logs one warning naming
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
 read-only by intent and gets no warning.
+
+`ObjectStore` and `VerbStore` each have an optional `usage(owner, opts?)` for [`ownerQuota`](#owner-quota). The object
+store's answers `{ objects, bytes }` and the verb store's `{ verbs, bytes }`, for the records whose stored `owner` is
+`owner` (`null` is the anonymous owner): the count, and the UTF-8 bytes of the objects' `JSON.stringify(members)` or of
+the verbs' stored code. The core's `/@shared` records are not counted. The figures are plain numbers, `0` for an owner
+with nothing, and the contract suites hold a store to them.
 
 Every method of `ObjectStore`, `VerbStore` and `ArtifactStore` takes a trailing optional `opts` of
 `{ signal?: AbortSignal }`. The core passes the request's signal, and `undefined` for an optional parameter it skips,

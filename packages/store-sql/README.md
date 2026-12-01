@@ -307,8 +307,7 @@ or the driver's `lostRace` for a failed conditional write, decides it. A driver 
 ## Object binding
 
 Under strict [object binding](../core/README.md#object-binding) the core needs four members that both stores provide
-(`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change: the schema stays
-at 1 and no index or column is added.
+(`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change of its own.
 
 - `putBound` writes a verb and gives its anchor object a new version in one atomic step. On Postgres it is one
   statement, a data-modifying `WITH` that locks the anchor row at the decided version, writes the verb row, and bumps
@@ -334,10 +333,18 @@ concurrently). `sqliteStore` runs it for you. With `sqlStore`, run it in your mi
 `<prefix>meta` before its first statement and throws, or rejects over an async driver, unless the tables are
 installed. Two errors tell an operator what to do:
 
-- `@restact/store-sql: schema 1 is not installed under prefix <prefix>; run the exported schema`: the tables are
-  missing, `meta` cannot be read, or one of its two rows is missing or not a whole number. Run the exported schema.
-- `@restact/store-sql: the tables under prefix <prefix> need schema <n> or newer and this build is schema 2; upgrade
+- `@restact/store-sql: schema 3 is not installed under prefix <prefix>; run the exported schema`: the tables are
+  missing, `meta` cannot be read, one of its two rows is missing or not a whole number, or the tables are older than
+  schema 3 and lack the owner indexes. Run the exported schema. The object and verb stores need schema 3; the artifact
+  store needs 1 and the ledger 2 (their errors name those numbers). A synchronous driver checks schema 3 when the store
+  is constructed, for every store, so one over schema 2 tables throws there.
+- `@restact/store-sql: the tables under prefix <prefix> need schema <n> or newer and this build is schema 3; upgrade
   @restact/store-sql`: a newer build installed the tables. Upgrade the package.
+
+Run the schema before this build rolls out. The schema number is 3: `schema()` ends with an `UPDATE` that raises it
+to 3, after both owner indexes exist, and never lowers a higher number, so a run that stops partway leaves the tables
+refused rather than half-indexed. `compat` stays 1, and this build accepts `compat` up to 3. An older build keeps
+working on schema 3 tables: it ignores the indexes, and the database keeps them right for its writes.
 
 ## The request ledger
 
@@ -349,11 +356,9 @@ with `durable: true`. It keeps its entries in two tables that share the store's 
   text) and `body` (a blob column). An index on (`ns`, `owner`, `retain_until`) serves the owner caps.
 - `<prefix>ledger_charge`, keyed by (`ns`, `owner`, `win`), holds the count of `charge`.
 
-The schema number is 2. `schema()` ends with an `UPDATE` that raises `schema` from 1 to 2 and never lowers a higher
-number; `compat` stays 1, so a host on an older build keeps running against the same tables. This build accepts
-`compat` up to 2. The step is safe to run again. A host on Postgres or D1 runs the exported schema as a migration
-before it uses `ledger`; until then every ledger call rejects with `@restact/store-sql: schema 2 is not installed
-under prefix <prefix>; run the exported schema`, and the other stores are unaffected.
+The tables came with schema 2, and `schema()` raises the number to 2 once they exist. A host on Postgres or D1 runs
+the exported schema as a migration before it uses `ledger`; until then every ledger call rejects with
+`@restact/store-sql: schema 2 is not installed under prefix <prefix>; run the exported schema`.
 
 `claim` is one insert-or-update statement with the cap checks as subqueries, so it needs no interactive transaction.
 SQLite and D1 serialise writers and hold the caps exactly. Postgres runs at `READ COMMITTED`, so several claims racing for
@@ -408,8 +413,39 @@ Limits. The figures are review measurements on this machine; see [ADR 0021](../.
 
 The index is part of `schema()`. A host that ran the schema before it existed, on Postgres or D1, runs the exported
 schema again (the statements are safe to repeat) to create it, and it must: without the index a host can see `shape`
-cost many times the full read of a hostile catalog (171 ms against 5 ms at 1,256 rows on SQLite). The schema number
-stays 1. The index adds one entry to every verb write. See [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
+cost many times the full read of a hostile catalog (171 ms against 5 ms at 1,256 rows on SQLite). The index adds one
+entry to every verb write. See [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
+
+## Per-owner usage
+
+The object and verb stores have `usage(owner)`, which the core reads for its `ownerQuota` caps (see the
+[core README](../core/README.md)). The object store answers `{ objects, bytes }` and the verb store `{ verbs, bytes }`,
+for the namespace of the store. The bytes of an object are the UTF-8 length of the JSON text of its members, which is
+what is stored, and the bytes of a verb are its code. Policies and artifacts are not counted. The `null` owner is one
+owner, so per-caller caps need authentication, and the core's `/@shared` records, written with no owner, are left out of
+its figure.
+
+Nothing is kept as a count. Each read is one aggregate, `count(*)` and `sum(octet_length(...))`, over the owner's
+rows, through the indexes `<prefix>objects_owner` and `<prefix>verbs_owner` on (`ns`, `owner`). `octet_length` gives
+a value's size without reading the value, so a large object adds no page reads beyond its row. That needs SQLite 3.43
+or later (`node:sqlite` bundles one, and D1 allows the function) and a UTF-8 database on Postgres and SQLite. The
+answer is whatever the rows hold at that moment, so a lost race, an older build's write and a restore all count. A
+write that grows a capped dimension reads once; deletes, shrinks and writes to an uncapped dimension read nothing.
+
+What it costs, measured on one machine with 10,000 rows of one owner: about 1 to 2 ms on SQLite and 1.4 ms on
+Postgres. Each index adds one entry to a create and one removal to a delete, and nothing to a replace, since the owner
+does not change. D1 bills the rows a query visits, so one read is 10,000 rows read for an owner of 10,000 objects.
+Filling one owner to 10,000 objects with a cap set therefore reads about 50 million rows, and a held commit of a bound
+object and 64 other paths reads up to 650,000. D1's free plan allows 5 million rows read a day, so a host on D1 sets
+the caps with that in mind. A create costs 4 rows written instead of 3.
+
+Schema 3 adds the two indexes and nothing else. `CREATE INDEX IF NOT EXISTS` holds the database's write lock while it
+builds on SQLite and D1, and writers wait; `sqliteStore` builds them at construction, before its process writes, and D1
+bills the build (about 20,000 rows read and 10,000 written for 10,000 rows). On Postgres the plain statement holds off
+writes to the table while it builds. For a large table, first run `CREATE INDEX CONCURRENTLY IF NOT EXISTS` with the
+same name and columns, outside a transaction block, then the schema, whose statement then does nothing. A failed
+concurrent build leaves an invalid index that `IF NOT EXISTS` skips and the planner ignores: check
+`pg_index.indisvalid`, and drop an invalid index and build it again. No trigger is installed.
 
 ## What the store declares
 
@@ -440,7 +476,6 @@ on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not c
 - MySQL ([#159](https://github.com/stackumi/restact-js/issues/159)).
 - Redis ([#160](https://github.com/stackumi/restact-js/issues/160)).
 - An ETag key kept in the store ([#165](https://github.com/stackumi/restact-js/issues/165)).
-- Per-owner caps on objects and bytes ([#166](https://github.com/stackumi/restact-js/issues/166)).
 
 ### Waiting on other work
 

@@ -17,6 +17,7 @@ import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts
 import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
+import { checkOwnerQuota } from "./quota.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -277,6 +278,18 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if ((k !== undefined && keyBytes === undefined) || (keyBytes && keyBytes.length < 32)) {
     throw new TypeError("createCore: etagKey must be a string or Uint8Array of at least 32 bytes");
   }
+  const objectsWritable =
+    opts.objects.atomicConditional &&
+    hasWrites(opts.objects, "putObject") &&
+    hasWrites(opts.objects, "deleteObject");
+  const verbsWritable =
+    opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
+  const quota = checkOwnerQuota(opts.ownerQuota, {
+    objects: opts.objects,
+    objectsWritable,
+    verbs: opts.verbs,
+    verbsWritable,
+  });
   const objectsCtx: Omit<ObjectsCtx, "dl"> = {
     etag: etagMaker(keyBytes),
     store: opts.objects,
@@ -285,10 +298,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     maxShapeChildren,
     maxPathBytes,
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
-    writable:
-      opts.objects.atomicConditional &&
-      hasWrites(opts.objects, "putObject") &&
-      hasWrites(opts.objects, "deleteObject"),
+    writable: objectsWritable,
+    quota,
     binding,
     // Identity fields a caller-dependent answer varies on, one entry per field name.
     vary: [
@@ -316,8 +327,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
   }
 
-  const verbsWritable =
-    opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
   const m: unknown = opts.mcp;
   if (
     m !== undefined &&

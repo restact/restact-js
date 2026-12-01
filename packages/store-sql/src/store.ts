@@ -163,9 +163,13 @@ export function sqlStore(
     return then(r, (n) => Number(n) === 1);
   };
 
-  const schemaError = (cause?: unknown) =>
+  // The tables are this build's schema 3 (ADR 0033: the owner indexes). The object and verb stores need all of it, the
+  // artifact store schema 1 and the ledger schema 2, so a table set that predates a later table is refused only by the
+  // store that uses it.
+  const SCHEMA = 3;
+  const schemaError = (min: number, cause?: unknown) =>
     new Error(
-      `@restact/store-sql: schema 1 is not installed under prefix ${prefix}; run the exported schema`,
+      `@restact/store-sql: schema ${min} is not installed under prefix ${prefix}; run the exported schema`,
       cause === undefined ? undefined : { cause },
     );
   // A meta value is a whole number, however the driver types it; anything else fails the check, never reads as 0.
@@ -180,50 +184,57 @@ export function sqlStore(
   };
   // Any failure to read `meta` (a missing table included) is the schema error, so a table set that was never
   // created is never read as an absent object.
-  const check = (): MaybePromise<void> => {
+  const check = (min: number): MaybePromise<void> => {
     const verify = (rows: Row[]) => {
       const m = Object.fromEntries(rows.map((r) => [r.key, whole(r.value)]));
-      if (!(m.compat !== undefined && m.schema !== undefined && m.compat <= 2 && 1 <= m.schema)) {
-        if (Number.isInteger(m.compat) && m.compat > 2 && Number.isInteger(m.schema)) {
+      if (
+        !(m.compat !== undefined && m.schema !== undefined && m.compat <= SCHEMA && min <= m.schema)
+      ) {
+        if (Number.isInteger(m.compat) && m.compat > SCHEMA && Number.isInteger(m.schema)) {
           throw new Error(
             `@restact/store-sql: the tables under prefix ${prefix} need schema ${m.compat} or newer ` +
-              "and this build is schema 2; upgrade @restact/store-sql",
+              `and this build is schema ${SCHEMA}; upgrade @restact/store-sql`,
           );
         }
-        throw schemaError();
+        throw schemaError(min);
       }
     };
     let r: MaybePromise<Row[]>;
     try {
       r = driver.all(fix(`SELECT key, value FROM ${meta} WHERE key IN ('schema', 'compat')`), []);
     } catch (e) {
-      throw schemaError(e);
+      throw schemaError(min, e);
     }
     return typeof (r as { then?: unknown }).then === "function"
       ? (r as Promise<Row[]>).then(verify, (e) => {
-          throw schemaError(e);
+          throw schemaError(min, e);
         })
       : verify(r as Row[]);
   };
-  let ok = false;
+  // The highest schema a check has passed for; a lower need is met by it.
+  let okAt = 0;
   if (driver.sync) {
-    check();
-    ok = true;
+    check(SCHEMA);
+    okAt = SCHEMA;
   }
   // #240: the request's signal is checked before each statement; the Driver itself gets none.
   const stop = (signal: AbortSignal | undefined) => {
     if (signal?.aborted) throw signal.reason;
   };
   // Only a pass is kept, so a host that fixes `meta` under a running store recovers.
-  const ready = <T>(f: () => MaybePromise<T>, signal?: AbortSignal): MaybePromise<T> => {
+  const ready = <T>(
+    f: () => MaybePromise<T>,
+    signal?: AbortSignal,
+    min = SCHEMA,
+  ): MaybePromise<T> => {
     if (signal?.aborted) {
       if (driver.sync) throw signal.reason;
       return Promise.reject(signal.reason);
     }
-    return ok
+    return okAt >= min
       ? f()
-      : then(check(), () => {
-          ok = true;
+      : then(check(min), () => {
+          okAt = Math.max(okAt, min);
           stop(signal);
           return f();
         });
@@ -249,6 +260,14 @@ export function sqlStore(
     return rows.length > pageSize && last
       ? { items: items.map(item), next: cursor(last) }
       : { items: items.map(item) };
+  };
+
+  // A count or sum as the driver types it (a bigint, a string on Postgres); anything else is not a figure.
+  const figure = (v: unknown): number => {
+    const n = whole(v);
+    if (Number.isNaN(n))
+      throw new TypeError("@restact/store-sql: a usage figure is not a whole number");
+    return n;
   };
 
   const objects: ObjectStore = {
@@ -358,6 +377,26 @@ export function sqlStore(
             ),
             (rows) =>
               rows.some((r) => r.owner !== who) ? "found" : rows.length > limit ? "bound" : "none",
+          ),
+        o?.signal,
+      );
+    },
+    // ADR 0033 section 1: an aggregate over the owner's rows through the (ns, owner) index, so nothing is kept that
+    // could drift. octet_length reads a value's size without reading the value. Only the null owner leaves out the
+    // core's shared records (exact prefix, so no LIKE case folding); a principal's object counts wherever it sits.
+    usage: (who, o) => {
+      if (who !== null) key(who, "owner");
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(members)), 0) AS b FROM ${objs} WHERE ns = ? AND ` +
+                (who === null
+                  ? "owner IS NULL AND path <> '/@shared' AND substr(path, 1, 9) <> '/@shared/'"
+                  : "owner = ?"),
+              who === null ? [ns] : [ns, who],
+            ),
+            ([r]) => ({ objects: figure(r?.n), bytes: figure(r?.b) }),
           ),
         o?.signal,
       );
@@ -624,6 +663,22 @@ export function sqlStore(
         o?.signal,
       );
     },
+    // The same aggregate over the verbs the owner holds; the code is what is measured (ADR 0033 section 5).
+    usage: (who, o) => {
+      if (who !== null) key(who, "owner");
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(code)), 0) AS b FROM ${verbs} WHERE ns = ? AND ` +
+                (who === null ? "owner IS NULL" : "owner = ?"),
+              who === null ? [ns] : [ns, who],
+            ),
+            ([r]) => ({ verbs: figure(r?.n), bytes: figure(r?.b) }),
+          ),
+        o?.signal,
+      );
+    },
     put: (rec, ifVersion, o) => {
       key(rec.pattern, "pattern");
       key(rec.name, "name");
@@ -780,7 +835,7 @@ export function sqlStore(
     ...syncFlag,
     get: (k, o) => {
       key(k, "artifact key");
-      return ready(() => attempt(k, 1, undefined, o?.signal), o?.signal);
+      return ready(() => attempt(k, 1, undefined, o?.signal), o?.signal, 1);
     },
     put: (k, data, o) => {
       const signal = o?.signal;
@@ -859,6 +914,7 @@ export function sqlStore(
             );
           }),
         o?.signal,
+        1,
       );
     },
   };
@@ -867,20 +923,24 @@ export function sqlStore(
   const [led, chg] = [`${prefix}ledger`, `${prefix}ledger_charge`];
   let ledgerOk = false;
   const ledgerReady = <T>(f: () => MaybePromise<T>, signal?: AbortSignal): MaybePromise<T> =>
-    ready(() => {
-      if (ledgerOk) return f();
-      const verify = (rows: Row[]) => {
-        if (!(rows.length === 1 && whole((rows[0] as Row).value) >= 2)) {
-          throw new Error(
-            `@restact/store-sql: schema 2 is not installed under prefix ${prefix}; run the exported schema`,
-          );
-        }
-        ledgerOk = true;
-        stop(signal);
-        return f();
-      };
-      return then(driver.all(fix(`SELECT value FROM ${meta} WHERE key = 'schema'`), []), verify);
-    }, signal);
+    ready(
+      () => {
+        if (ledgerOk) return f();
+        const verify = (rows: Row[]) => {
+          if (!(rows.length === 1 && whole((rows[0] as Row).value) >= 2)) {
+            throw new Error(
+              `@restact/store-sql: schema 2 is not installed under prefix ${prefix}; run the exported schema`,
+            );
+          }
+          ledgerOk = true;
+          stop(signal);
+          return f();
+        };
+        return then(driver.all(fix(`SELECT value FROM ${meta} WHERE key = 'schema'`), []), verify);
+      },
+      signal,
+      1,
+    );
   // A number the caller computes goes into a CAST; anything else would reach the database as NaN or a string.
   const int = (v: unknown, what: string): number => {
     if (!Number.isSafeInteger(v))

@@ -105,6 +105,63 @@ export interface ArtifactStore {
   put(key: string, bytes: Uint8Array, opts?: CallOpts): MaybePromise<void>;
 }
 
+// ADR 0029: the request ledger, shared by Idempotency-Key and the webhook replay guard. The core passes every time, so a
+// ledger reads no clock.
+export type LedgerKind = "idempotency" | "webhook";
+export type LedgerReplay = { status: number; headers: [string, string][]; body: Uint8Array };
+export type LedgerCaps = {
+  ownerCount: number;
+  ownerBytes: number;
+  totalCount: number;
+  totalBytes: number;
+};
+export type LedgerClaim = {
+  kind: LedgerKind;
+  scope: string;
+  owner: string;
+  holder: string;
+  now: number;
+  leaseUntil: number;
+  retainUntil: number;
+  fingerprint?: string;
+  reserveBytes: number;
+  caps: LedgerCaps;
+};
+export type LedgerAnswer =
+  | { state: "claimed" }
+  | { state: "in-flight" }
+  | { state: "done"; result?: LedgerReplay }
+  | { state: "mismatch" }
+  | { state: "full" };
+export interface RequestLedger {
+  // Keeps its entries across a restart of every process that uses it.
+  readonly durable: boolean;
+  // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent.
+  claim(c: LedgerClaim, opts?: CallOpts): MaybePromise<LedgerAnswer>;
+  // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false otherwise. A result
+  // larger than the claim's reserveBytes can take the owner and the total past their byte caps; the caller bounds it.
+  accept(
+    kind: LedgerKind,
+    scope: string,
+    holder: string,
+    now: number,
+    retainUntil: number,
+    result?: LedgerReplay,
+    opts?: CallOpts,
+  ): MaybePromise<boolean>;
+  release(
+    kind: LedgerKind,
+    scope: string,
+    holder: string,
+    now: number,
+    opts?: CallOpts,
+  ): MaybePromise<boolean>;
+  // Counts one against (owner, window) and answers true while the count is below `bound`; otherwise counts nothing.
+  charge(owner: string, window: number, bound: number, opts?: CallOpts): MaybePromise<boolean>;
+  // Deletes at most `limit` expired entries and older windows. Correctness never depends on it.
+  sweep?(now: number, limit: number, opts?: CallOpts): MaybePromise<number>;
+}
+
 export type Principal = Readonly<{
   sub: string | null;
   roles: readonly string[];

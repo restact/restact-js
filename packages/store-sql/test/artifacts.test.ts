@@ -600,14 +600,14 @@ describe("bytes in and out", () => {
 describe("the schema check covers artifacts", () => {
   const setMeta = (db: DatabaseSync, key: string, value: number) =>
     db.prepare("UPDATE restact_meta SET value = ? WHERE key = ?").run(value, key);
-  it("compat 2: get and put reject with the schema error, not undefined, and write nothing", async () => {
+  it("compat 3: get and put reject with the schema error, not undefined, and write nothing", async () => {
     const db = freshDb();
-    setMeta(db, "schema", 2);
-    setMeta(db, "compat", 2);
+    setMeta(db, "schema", 3);
+    setMeta(db, "compat", 3);
     const a = arts(driverFor(db, "async"));
     assert.ok(a, "the store has artifacts");
-    await assert.rejects(async () => a.get("k"), { message: NEWER(2) });
-    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: NEWER(2) });
+    await assert.rejects(async () => a.get("k"), { message: NEWER(3) });
+    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: NEWER(3) });
     assert.equal(db.prepare("SELECT count(*) AS n FROM restact_artifacts").get()?.n, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM restact_artifact_chunks").get()?.n, 0);
   });

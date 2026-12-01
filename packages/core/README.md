@@ -1322,6 +1322,33 @@ objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1. Durable Objec
 ([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
 ([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
 
+### The request ledger
+
+`RequestLedger` is the store seam that records a request by key so a repeat can be recognised (ADR 0029). It is the
+base of `Idempotency-Key` and of the webhook replay guard. The core does not read it yet: honoring the header over HTTP
+is a later change, so nothing in a core's behaviour depends on a ledger today.
+
+- `claim(c)` is one atomic step per (`kind`, `scope`) and answers `claimed`, `in-flight`, `done` (with the stored result,
+  if any), `mismatch` (both fingerprints present and different) or `full`. An entry past `retainUntil`, and a claim past
+  `leaseUntil`, is absent. A refused claim records and discards nothing.
+- `accept` turns a claim into a done entry with an optional result (`status`, `headers`, `body`); `release` removes a
+  claim. Both take `now`, act only on a live claim held by `holder` and answer `false` otherwise. A result larger than
+  the claim's `reserveBytes` can take the owner and the total past their byte caps, so the caller keeps a result within
+  its reservation.
+- `charge(owner, window, bound)` counts one and answers `true` while the count is below `bound`.
+- `sweep(now, limit)` is optional and deletes expired entries; correctness never depends on it.
+- The caller passes every time (`now`, `leaseUntil`, `retainUntil`), so a ledger reads no clock. The caps
+  (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, and a claim reserves `reserveBytes` until
+  `accept` replaces it with the result's size.
+
+`memoryLedger()` is a ledger in process memory with `durable: false`; it drops dead entries as claims and charges arrive, so
+its size follows the live set. It copies result bytes on the way in and out. The
+durable ledger is `sqlStore(...).ledger` in [`@restact/store-sql`](../store-sql#the-request-ledger). A host on more than
+one instance must give every instance one shared ledger. `requestLedgerContract` in `@restact/core/contract` is the suite
+for any implementation.
+
+### The store contract suites
+
 `@restact/core/contract` ships one suite per store interface. A host runs them against its own store with its test
 runner's `describe` and `it`. The object and verb suites expect a writable store with atomic conditional writes, so a
 store that is read-only by intent does not run them:
@@ -1331,12 +1358,14 @@ import { describe, it } from "node:test";
 import {
   artifactStoreContract,
   objectStoreContract,
+  requestLedgerContract,
   verbStoreContract,
 } from "@restact/core/contract";
 
 objectStoreContract({ describe, it }, "my objects", () => myObjectStore());
 verbStoreContract({ describe, it }, "my verbs", () => myVerbStore());
 artifactStoreContract({ describe, it }, "my artifacts", () => myArtifactStore());
+requestLedgerContract({ describe, it }, "my ledger", () => myRequestLedger());
 ```
 
 `make` returns a fresh, empty store on each call. This repository runs the suites under `node:test`; vitest has the same

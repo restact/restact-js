@@ -18,6 +18,13 @@ describe("publicOrigin is validated at construction", () => {
     "",
     42,
     "null",
+    "https://bücher.example",
+    "https://[0:0:0:0:0:0:0:1]",
+    " https://h.example",
+    "https://h.example ",
+    "https://*.example",
+    "https://h.example..",
+    "https://h.example:0",
   ];
   for (const v of bad) {
     it(`refuses ${JSON.stringify(v)}`, () => {
@@ -29,7 +36,12 @@ describe("publicOrigin is validated at construction", () => {
   }
 
   it("accepts an origin as a browser writes it", () => {
-    for (const v of ["https://h.example", "http://127.0.0.1:8080", "https://[::1]:8443"]) {
+    for (const v of [
+      "https://h.example",
+      "https://h.example.",
+      "http://127.0.0.1:8080",
+      "https://[::1]:8443",
+    ]) {
       assert.doesNotThrow(() => makeCore({ publicOrigin: v } as never), v);
     }
   });
@@ -38,6 +50,18 @@ describe("publicOrigin is validated at construction", () => {
     assert.doesNotThrow(() =>
       makeCore({ publicOrigin: "https://pub.example", hosts: ["upstream"] } as never),
     );
+  });
+});
+
+describe("the hosts check does not admit publicOrigin's name", () => {
+  it("refuses the public name and still admits the listed one", async () => {
+    const core = makeCore({ publicOrigin: "https://pub.example", hosts: ["upstream"] } as never);
+    await assertProblem(
+      await core.fetch(get(DISCOVERY, "pub.example"), {}, null),
+      403,
+      "forbidden",
+    );
+    assert.notEqual((await core.fetch(get(DISCOVERY, "upstream"), {}, null)).status, 403);
   });
 });
 

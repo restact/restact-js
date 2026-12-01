@@ -398,6 +398,7 @@ describe("publicOrigin names the origin of an emitted uri", () => {
     assert.doesNotMatch(item.resource.uri, /upstream|3000/);
   });
 
+  // get_object emits no binary uri today, so this pins only routing and that the result names no upstream authority.
   it("get_object finds the object through the routing URL and names no upstream authority", async () => {
     const r = binRig({ publicOrigin: PUB });
     const made = await r.call("PUT", "/a", { as: "alice", body: { x: 1 } });
@@ -431,7 +432,7 @@ describe("no request field steers the origin of an emitted uri", () => {
     });
   }
 
-  it("a Host field changes the uri only when publicOrigin is unset", async () => {
+  it("the request URL's authority changes the uri only when publicOrigin is unset", async () => {
     const at = "http://localhost:6666/mcp";
     const set = await binaryUri(binRig({ publicOrigin: PUB, hosts: ["localhost"] }), {}, at);
     assert.equal(set, `${PUB}/restact/v1/a:v`);

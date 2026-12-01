@@ -18,8 +18,10 @@ const CALLS = [
   "removeAt",
   "shape",
   "shapeAt",
+  "getBytes",
+  "getBytesAt",
 ] as const;
-const OTHERS = ["query", "getBytes", "getBytesAt"] as const;
+const OTHERS = ["query"] as const;
 
 // The five object tokens a full host advertises (ADR 0013 Q1, ADR 0014, ADR 0025 section 2): `object-data-read` joins
 // the four that shape and shapeAt carried.
@@ -96,7 +98,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
     ["an async store in process", IN_PROCESS, asyncStore, false],
   ] as const;
   for (const [name, flags, objects, full] of cases) {
-    it(`${name}: ${full ? "path, get, getAt, set, setAt, setAtIf, remove, removeAt, shape and shapeAt, and none of the unsupplied" : "no function of the interface"}`, async () => {
+    it(`${name}: ${full ? "path, get, getAt, set, setAt, setAtIf, remove, removeAt, shape, shapeAt, getBytes and getBytesAt, and not query" : "no function of the interface"}`, async () => {
       const r = objectRig({ ...(flags ? { flags } : {}), ...(objects ? { objects } : {}) });
       r.use(() => "ok");
       await put(r, "a/b:v");
@@ -107,7 +109,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
       } else {
         assert.deepEqual(Object.keys(o), []);
       }
-      // query, getBytes and getBytesAt stay refused by the runner (no result type, 501)
+      // query stays refused by the runner (no result type, 501)
       for (const f of OTHERS) assert.equal(o[f], undefined, f);
     });
   }

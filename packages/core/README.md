@@ -206,8 +206,8 @@ Under `read` a verb has the whole `object` interface and no write works:
 | `query`                                                                                                 | a page with no rows and no cursor                         |
 
 A write is refused before any other check of the call, and the store sees none of them. A failed read in the same frame
-still ends the invocation `503`. Under `none` the verb is given no object function, and a call gets the runner's
-`unsupported-feature`.
+still ends the invocation `503`, or `504` once the request deadline has passed (ADR 0022 section 4). Under `none` the
+verb is given no object function, and a call gets the runner's `unsupported-feature`.
 
 A component is judged by its record's `imports`:
 
@@ -834,36 +834,37 @@ list a pin by redeploying while read-only replicas run on another one.
 ### The object import
 
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
-`removeAt`. Every call is decided for the caller's principal by the data plane's policy, so
-a verb never exceeds what
-the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame
-buffer that `get` reads back and that commits as one conditional write, decided again, when the verb returns
-successfully; a `setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a
-compare-and-set of one property that reads committed state and never the buffer, always commits at the call. A caller
-who may write but not read never has `expected` compared: its `setAtIf` is `precondition-failed` whatever `expected`
-is. A write refused returns a catchable `forbidden`, `unauthorized`, `not-found`, `invalid-input`,
-`precondition-failed`, `object-too-large`, `conflict` (the third lost race) or `unavailable`; a function's write is
-`forbidden-side-effect`, a write under `object=deny`, or on the read tier, is `forbidden`, and
-an HTTP verb's `setAtIf` is `unsupported-consistency`. `remove` and `removeAt` delete one property: removing an unset
-property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's own
-object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
-supplied under the full tier of [Grant ceiling](#grant-ceiling): a writable store with `children`, on the pool or, in
-process, a `sync` store beside a `sync` VerbStore. On a store that cannot give it, the verb has the read tier: `path`,
-`get` and `getAt` work and every write is `forbidden`. In process over an async store the verb has no object function. A
-caller who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals
-nothing stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and
-a removal is never refused for size. An HTTP verb's writes, to its bound object and to other paths, are held per path
-and commit only when the status is below `400`, the bound path first and then the others in the order written; `get`
-and `getAt` of a path read its held writes. Two objects do not commit as one: if a later commit is refused, the
-earlier ones stay and the caller gets the refusal's status, not the verb's. A frame holds a bounded amount: held
-writes to other paths share a budget of `maxObjectBytes` (names and values, a removal counting by its name, and every
-entry a fixed 32 bytes more) over at most 64 paths, and the bound path's held removals have a budget of their own; a
-call past a limit is a catchable `object-too-large`. The commit stops at the frame's deadline with `504` and starts
-no further write once the request deadline has passed. In an HTTP
-verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no
-store call. Under the full tier, `query`, `getBytes`, `getBytesAt`, `setSubject` and `setSubjectAt` are not supplied (`501`, the
-runner's); the read tier forbids the two setters and answers the rest as the ceiling section's table says. A component that imports them is refused at upload as `disallowed-import` (H15 on
-the full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)).
+`removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
+the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
+that `get` reads back and that commits as one conditional write, decided again, when the verb returns successfully; a
+`setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a compare-and-set of one
+property that reads committed state and never the buffer, always commits at the call. A caller who may write but not
+read never has `expected` compared: its `setAtIf` is `precondition-failed` whatever `expected` is. A write refused
+returns a catchable `forbidden`, `unauthorized`, `not-found`, `invalid-input`, `precondition-failed`,
+`object-too-large`, `conflict` (the third lost race) or `unavailable`; a function's write is `forbidden-side-effect`, a
+write under `object=deny`, or on the read tier, is `forbidden`, and an HTTP verb's `setAtIf` is
+`unsupported-consistency`. `remove` and `removeAt` delete one property: removing an unset property succeeds and changes
+nothing, a path with no object stored is `not-found`, and a `remove` of the verb's own object is buffered like `set`
+and, with no object stored and only removals left, commits nothing. The writes are supplied under the full tier of
+[Grant ceiling](#grant-ceiling): a writable store with `children`, on the pool or, in process, a `sync` store beside a
+`sync` VerbStore. On a store that cannot give it, the verb has the read tier: `path`, `get` and `getAt` work and every
+write is `forbidden`. In process over an async store the verb has no object function. A caller who may neither read nor
+write gets what the same call gets at a path holding no object, so a refusal reveals nothing stored. The size cap
+`maxObjectBytes` applies to the text a verb sends and to the members after the write, and a removal is never refused for
+size. An HTTP verb's writes, to its bound object and to other paths, are held per path and commit only when the status
+is below `400`, the bound path first and then the others in the order written; `get` and `getAt` of a path read its held
+writes. Two objects do not commit as one: if a later commit is refused, the earlier ones stay and the caller gets the
+refusal's status, not the verb's. A frame holds a bounded amount: held writes to other paths share a budget of
+`maxObjectBytes` (names and values, a removal counting by its name, and every entry a fixed 32 bytes more) over at most
+64 paths, and the bound path's held removals have a budget of their own; a call past a limit is a catchable
+`object-too-large`. The commit stops at the frame's deadline with `504` and starts no further write once the request
+deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is
+`unsupported-feature`, both with no store call. Under the full tier, `getBytes` and `getBytesAt` answer none (no object
+holds a binary value until `binary-values`, #344) and `query`, `setSubject` and `setSubjectAt` are not supplied (`501`,
+the runner's); the read tier forbids the two setters and answers the rest as the ceiling section's table says. A
+component that imports `query`, `get-bytes`, `get-bytes-at`, `set-subject` or `set-subject-at` is refused at upload as
+`disallowed-import` with `403` (H15 on the full tier; on the read tier the ceiling's own rule, see
+[Grant ceiling](#grant-ceiling)).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,
@@ -873,8 +874,9 @@ core examines at most `maxShapeChildren` keys per call, readable
 or not, and lists the readable ones among them. `verbs` are the names of the verbs invokable on the object that
 discovery lists to the caller. A caller who may not read an object gets the shape of a path with none: no properties,
 the same children and verbs. An invalid path, `object=deny` and `shape()` of a verb with no bound path give the empty
-shape. A store failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, even where
-the verb catches it, and no later write or composed call runs.
+shape. A store failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, or `504` once
+the request deadline has passed (ADR 0022 section 4), even where the verb catches it, and no later write or composed
+call runs.
 
 Where a [declared property](#declared-data-properties) governs a name, the imports apply its rules. A write that a
 property `acl` refuses, or that `final` refuses (`property-final`, `409`), ends the frame: later object writes and
@@ -1362,6 +1364,14 @@ write with atomic conditional checks. A store without atomic conditional writes 
 `VerbStore` declares `atomicConditional: false` and still has write methods, `createCore` logs one warning naming
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
 read-only by intent and gets no warning.
+
+`ObjectStore` has an optional `scan(prefix, after, limit, opts?)` for host-store authors: the stored objects whose key
+begins with `prefix` (a key form ending in `/`) and sorts after `after`, in code-point order, at most `limit` of them,
+with `more` true while further items may remain (the next page can be empty). Each item is a copy, and a malformed
+prefix, `after` or `limit` throws a `TypeError`. `memoryStore()` and `@restact/store-sql` implement it. The
+`objectStoreContract` suite checks any store that has `scan` in its plain variant (`guard: true` skips those cases), and
+`{ scan: true }` makes a store without it fail them. A host store without it keeps working but does not get
+`verb-object-query` ([ADR 0031](../../docs/decisions/0031-verb-object-query.md)).
 
 `ObjectStore` and `VerbStore` each have an optional `usage(owner, opts?)` for [`ownerQuota`](#owner-quota). The object
 store's answers `{ objects, bytes }` and the verb store's `{ verbs, bytes }`, for the records whose stored `owner` is

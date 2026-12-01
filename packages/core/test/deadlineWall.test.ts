@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { act, composeRig, post, prog } from "./compose.helpers.ts";
 import {
   answered,
+  answeredAfter,
   callVerb,
   clock,
   DETAIL,
@@ -15,8 +16,10 @@ import {
   optsOf,
   until,
 } from "./deadline.helpers.ts";
+import { deploy, ROUTE } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
+import { COMPONENT, fakeWasm, type RunCall, wasmRig } from "./wasm.helpers.ts";
 
 describe("the request deadline caps a frame's wall", () => {
   it("requestTimeoutMs 10,000 and wall_ms 30,000: the runner's deadlineMs is at most 10,000", async (t) => {
@@ -84,6 +87,34 @@ describe("the signal the runner gets", () => {
     open();
     await flush();
     await p;
+  });
+
+  // ADR 0022 section 6: deadlineMs ends a driver's run in time, and the signal lets the pool drop a queued job or end a
+  // worker once the request has gone.
+  it("a component's driver gets the same: live until the deadline, then aborted with a TimeoutError", async (t) => {
+    const c = clock(t);
+    const w = fakeWasm();
+    const r = wasmRig({ wasm: w, requestTimeoutMs: MS });
+    const d = await deploy(r, ROUTE, { as: "alice", ct: "application/wasm", src: COMPONENT });
+    assert.equal(d.status, 201, "deploying the component");
+    w.invokes.length = 0;
+    // A driver that rejects when its signal aborts, as fetch does, ends in the deadline's 504.
+    w.run = (_i, o) =>
+      new Promise((_ok, no) => {
+        (o as RunCall & { signal?: AbortSignal }).signal?.addEventListener("abort", () =>
+          no(new Error("aborted")),
+        );
+      });
+    const p = r.call("POST", `/${ROUTE}`, { as: "alice", body: "x" });
+    await until(() => w.invokes.length > 0, "the driver call");
+    const sig = (w.invokes[0]?.opts as (RunCall & { signal?: unknown }) | undefined)?.signal;
+    assert.ok(sig instanceof AbortSignal, "the driver call got a signal");
+    await c.advance(MS - 1);
+    assert.equal(sig.aborted, false);
+    await c.advance(1);
+    assert.equal(sig.aborted, true);
+    assert.equal((sig.reason as Error | undefined)?.name, "TimeoutError");
+    await assertProblem(await answeredAfter(p), 504, "timeout");
   });
 });
 

@@ -103,6 +103,12 @@ export function objectRig(
   });
 }
 
+// A store with its write methods left out, so a host serves the read tier over it.
+export const readOnly = (i: ObjectStore): ObjectStore => {
+  const { putObject: _p, deleteObject: _d, ...rest } = i;
+  return rest;
+};
+
 // The object store as an async backend sees it: no `sync` marker, every answer a promise.
 export const asyncStore = (i: ObjectStore): ObjectStore => {
   const o: ObjectStore = {

@@ -114,9 +114,8 @@ describe("the plan check itself", () => {
 });
 
 // The statement's work must not grow with rows no path asks for. node:sqlite reports no page counts, so the work
-// proxy is the time of a batch of lookups at 100,000 rows against 1,000 rows. The two sizes run interleaved and each
-// is judged by its fastest batch: load slows both alike and only adds to a batch, so the minimum is the least noisy
-// reading. A scan of the crowd costs far more than the generous factor and constant allow.
+// proxy is the time of a batch of lookups at 100,000 rows against 1,000 rows, interleaved and judged by each size's
+// fastest batch, since load only adds time. A scan of the crowd costs far more than the factor and constant allow.
 describe("the lookup's time does not grow with unrelated rows", () => {
   const SMALL = 1_000;
   const LARGE = 100_000;

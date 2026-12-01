@@ -60,7 +60,12 @@ automatic path off and calls `sweepArtifacts`:
 
 ```ts
 const { artifacts, chunks, done } = await sweepArtifacts(driver, dialect, {
-  prefix, namespace, orphanAfterMs, expireAfterMs, maxStatements: 16, signal,
+  prefix,
+  namespace,
+  orphanAfterMs,
+  expireAfterMs,
+  maxStatements: 16,
+  signal,
 });
 ```
 

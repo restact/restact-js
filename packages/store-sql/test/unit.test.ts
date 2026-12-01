@@ -605,7 +605,7 @@ describe("the shared definition runs over a sync and an async driver", () => {
 });
 
 describe("schema", () => {
-  it("is idempotent, leaves two meta rows (schema 1, compat 1), and keeps data", () => {
+  it("is idempotent, leaves two meta rows (schema 2, compat 1), and keeps data", () => {
     const db = freshDb();
     const first = sqliteStore(db);
     win(first.objects.putObject?.("/keep", obj({ members: { k: 1 } }), null) as never);
@@ -613,13 +613,13 @@ describe("schema", () => {
     install(db);
     assert.deepEqual(metaRows(db), [
       ["compat", 1],
-      ["schema", 1],
+      ["schema", 2],
     ]);
     const again = sqliteStore(db); // runs the schema a third time on a used database
     assert.deepEqual((again.objects.getObject("/keep") as { members: unknown }).members, { k: 1 });
     assert.deepEqual(metaRows(db), [
       ["compat", 1],
-      ["schema", 1],
+      ["schema", 2],
     ]);
   });
 
@@ -730,6 +730,26 @@ describe("schema", () => {
 });
 
 describe("the schema check", () => {
+  // The build writes schema 2, so a database a later release marked compat 2 is still this build's to use.
+  it("schema 2 with compat 2 runs", async () => {
+    const db = freshDb();
+    setMeta(db, "schema", 2);
+    setMeta(db, "compat", 2);
+    const { objects } = sqlStore(driverFor(db), sqliteDialect);
+    win(objects.putObject?.("/x", obj(), null) as never);
+    const asy = sqlStore(driverFor(db, "async"), sqliteDialect);
+    assert.ok(await asy.objects.getObject("/x"));
+  });
+
+  it("names schema 2 as this build's when a database needs a newer one", () => {
+    const db = freshDb();
+    setMeta(db, "schema", 3);
+    setMeta(db, "compat", 3);
+    assert.throws(() => sqlStore(driverFor(db), sqliteDialect), {
+      message: /need schema 3 or newer and this build is schema 2; upgrade/,
+    });
+  });
+
   it("schema 2 with compat 1 runs", async () => {
     const db = freshDb();
     setMeta(db, "schema", 2);
@@ -740,7 +760,7 @@ describe("the schema check", () => {
   });
 
   for (const [label, schemaV, compatV, message] of [
-    ["compat 2", 2, 2, NEWER(2)],
+    ["compat 3", 3, 3, NEWER(3)],
     ["compat 7", 9, 7, NEWER(7)],
     ["schema 0", 0, 0, MSG()],
   ] as const) {
@@ -763,15 +783,15 @@ describe("the schema check", () => {
     await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(3, "t_") });
   });
 
-  it("compat 2: an async driver rejects the first call, again on the next, then works once the row is 1", async () => {
+  it("compat 3: an async driver rejects the first call, again on the next, then works once the row is 1", async () => {
     const db = freshDb();
-    setMeta(db, "schema", 2);
-    setMeta(db, "compat", 2);
+    setMeta(db, "schema", 3);
+    setMeta(db, "compat", 3);
     const { objects, verbs } = sqlStore(driverFor(db, "async"), sqliteDialect);
-    await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(2) });
+    await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(3) });
     await assert.rejects(
       async () => verbs.list(),
-      { message: NEWER(2) },
+      { message: NEWER(3) },
       "a failure is not memoized",
     );
     setMeta(db, "compat", 1);

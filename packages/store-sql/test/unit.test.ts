@@ -730,6 +730,26 @@ describe("schema", () => {
 });
 
 describe("the schema check", () => {
+  // The build writes schema 2, so a database a later release marked compat 2 is still this build's to use.
+  it("schema 2 with compat 2 runs", async () => {
+    const db = freshDb();
+    setMeta(db, "schema", 2);
+    setMeta(db, "compat", 2);
+    const { objects } = sqlStore(driverFor(db), sqliteDialect);
+    win(objects.putObject?.("/x", obj(), null) as never);
+    const asy = sqlStore(driverFor(db, "async"), sqliteDialect);
+    assert.ok(await asy.objects.getObject("/x"));
+  });
+
+  it("names schema 2 as this build's when a database needs a newer one", () => {
+    const db = freshDb();
+    setMeta(db, "schema", 3);
+    setMeta(db, "compat", 3);
+    assert.throws(() => sqlStore(driverFor(db), sqliteDialect), {
+      message: /need schema 3 or newer and this build is schema 2; upgrade/,
+    });
+  });
+
   it("schema 2 with compat 1 runs", async () => {
     const db = freshDb();
     setMeta(db, "schema", 2);

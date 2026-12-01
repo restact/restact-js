@@ -10,6 +10,7 @@ Amended 2026-11-28, for #308: Consequences' row limit bullet counts an object's 
 policy as capped, and says declarations have no total cap.
 Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
 `<prefix>verbs_pattern`.
+Amended by ADR 0029 (2026-11-30), for #265: section 5's schema 2, the ledger tables and the compat range.
 
 ## Context
 
@@ -175,12 +176,14 @@ d1Store(db, opts?); d1Schema(opts?);
 ### 5. Schema
 
 ```
-<prefix>meta            (key PK, value)                       rows: schema = 1, compat = 1
+<prefix>meta            (key PK, value)                       rows: schema = 2, compat = 1
 <prefix>objects         (ns, path, parent, leaf, owner, policy, members, version, created_at, updated_at,
                          PK (ns, path))                       index (ns, parent, leaf)
 <prefix>verbs           (ns, name, pattern, owner, policy, declarations, lang, code, extra, version,
                          created_at, updated_at, PK (ns, name, pattern))
                                                               index (ns, pattern, name), added by ADR 0021
+<prefix>ledger          (ns, kind, scope, owner, holder, state, ...)   added by ADR 0029
+<prefix>ledger_charge   (ns, owner, win, n)                            added by ADR 0029
 <prefix>artifacts       (ns, key, gen, chunks, bytes_len, put_at, PK (ns, key))
 <prefix>artifact_chunks (ns, key, gen, i, bytes, put_at, PK (ns, key, gen, i))
 ```
@@ -197,9 +200,12 @@ d1Store(db, opts?); d1Schema(opts?);
   `sqlStore(driver, dialect, { namespace })` (Nathan, 2026-11-17). A later primary-key change would rewrite every
   table, which is why `ns` is in schema 1. Artifacts are namespaced too, so one namespace is one store.
 - `<prefix>meta` holds two rows: `schema`, the schema installed, and `compat`, the lowest code schema that may still
-  use the tables. This code is schema 1 and runs when `compat <= 1 <= schema`. An additive change (a new table or a
+  use the tables. This code is schema 2. The object, verb and artifact stores run when
+  `compat <= 2 && 1 <= schema`, because they need only the tables of schema 1. The ledger needs `schema >= 2` and
+  rejects its calls on a schema-1 database. An additive change (a new table or a
   nullable column) raises `schema` and leaves `compat`, so instances on the older build keep working while a host
-  rolls out the newer one. A breaking change raises both. Both are 1 here.
+  rolls out the newer one. A breaking change raises both. Here `schema` is 2 (ADR 0029 added the
+  ledger tables) and `compat` is 1.
 - The schema check runs before the store's first statement: at construction over a `sync` driver (after
   `sqliteStore` has run the schema), and before the first call over an async driver, where only a passing check is
   kept. It throws unless `meta` allows this code, with an error that names the prefix and the exported schema. An

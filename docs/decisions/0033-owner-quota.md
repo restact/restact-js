@@ -208,10 +208,10 @@ The built artifact is not counted:
   caps the same way.
 - The title `Quota exceeded` in the problem table, which has no `quota` entry, so the title would otherwise read
   `quota`.
-- The body is the core's problem body (`type`, `title`, `status`, `restact_code`, `detail`) with `errors`
-  holding one entry `{ detail }` for each dimension the write would cross, in the order objects, objectBytes, verbs,
-  verbBytes. A create past both object caps has two entries. The top-level `detail` is the first entry's, as for the
-  core's other refusals that carry `errors`.
+- The body is the core's problem body (`type`, `title`, `status`, `restact_code`, `detail`, and `restact_verb` on a
+  verb path, draft l.1658-1660) with `errors` holding one entry `{ detail }` for each dimension the write would cross,
+  in the order objects, objectBytes, verbs, verbBytes. A create past both object caps has two entries. The top-level
+  `detail` is the first entry's, as for the core's other refusals that carry `errors`.
 - Each entry's `detail` is one fixed sentence for its dimension, saying what frees room. The sentences are told apart
   by the words "object quota", "object storage quota", "verb quota" and "verb code quota", and none holds another's:
   - objects: `the owner's object quota is full; stored objects do not expire, so only deleting objects frees room`

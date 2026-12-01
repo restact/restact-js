@@ -316,3 +316,126 @@ describe("MCP resource uri is an emitted reference and carries the public base",
   // get_object cannot reach a binary body today: an object read is always JSON text (objects.ts does not advertise
   // binary-values), so there is no resource.uri to pin there.
 });
+
+// #347: behind a proxy that rewrites Host and ends TLS, the uri names the configured public origin.
+const PUB = "https://pub.example";
+const BIN = { query: "produces=application%2Fx-thing" };
+const HTTP_BIN = {
+  requestHeaders: [],
+  produces: ["application/x-thing"],
+  redirects: "same-origin",
+};
+
+async function mcpAt(
+  r: Rig,
+  url: string,
+  name: string,
+  args: Record<string, string>,
+  headers: Record<string, string> = {},
+) {
+  const res = await r.core.fetch(
+    new Request(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-as": "alice", ...headers },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    }),
+    {},
+    null,
+  );
+  assert.equal(res.status, 200);
+  return (await res.json()) as { result?: { content: McpItem[] }; error?: unknown };
+}
+
+const UP = "http://upstream:3000/mcp";
+
+function binRig(over: Parameters<typeof rig>[0] = {}) {
+  const r = rig({
+    mcp: true,
+    basePath: "",
+    publicBasePath: "/restact",
+    hosts: ["upstream", "localhost"],
+    ...over,
+  });
+  return r;
+}
+
+async function binaryUri(r: Rig, headers: Record<string, string> = {}, url = UP) {
+  await put(r, "a:v", BIN);
+  r.stub.handler = () => outOk(new Uint8Array([0xff, 0xfe, 0x89, 0x00]));
+  const out = await mcpAt(r, url, "invoke_verb", { route: "a:v" }, headers);
+  const item = out.result?.content[0];
+  assert.ok(item?.resource, "a binary non-image output is an embedded resource");
+  return item.resource.uri;
+}
+
+describe("publicOrigin names the origin of an emitted uri", () => {
+  it("invoke_verb: the public origin and base, not the upstream authority", async () => {
+    const uri = await binaryUri(binRig({ publicOrigin: PUB }));
+    assert.equal(uri, `${PUB}/restact/v1/a:v`);
+    assert.doesNotMatch(uri, /upstream|3000/);
+  });
+
+  it("an HTTP verb's binary result", async () => {
+    const runner = Object.assign(
+      stubRunner((c) => {
+        const i = c.opts.imports as { response: { setStatus(n: number): void } };
+        i.response.setStatus(200);
+        return outOk(new Uint8Array([0xff, 0xfe, 0x89, 0x00]));
+      }),
+      { asyncImports: true, preempts: true, httpFrames: true },
+    );
+    const r = binRig({ runner, httpVerbs: {}, publicOrigin: PUB });
+    await putRaw(r, "a/b:h", { declarations: { kind: "action", httpVerb: HTTP_BIN } });
+    const out = await mcpAt(r, UP, "invoke_verb", { route: "a/b:h" });
+    const item = out.result?.content.find((c) => c.resource);
+    assert.ok(item?.resource, "the HTTP verb's binary body is an embedded resource");
+    assert.equal(item.resource.uri, `${PUB}/restact/v1/a/b:h`);
+    assert.doesNotMatch(item.resource.uri, /upstream|3000/);
+  });
+
+  it("get_object finds the object through the routing URL and names no upstream authority", async () => {
+    const r = binRig({ publicOrigin: PUB });
+    const made = await r.call("PUT", "/a", { as: "alice", body: { x: 1 } });
+    assert.ok([200, 201].includes(made.status), "the object is stored");
+    const out = await mcpAt(r, UP, "get_object", { path: "/a" });
+    assert.ok(out.result, "get_object answered");
+    assert.notEqual((out.result as { isError?: boolean }).isError, true, "the object was found");
+    assert.doesNotMatch(JSON.stringify(out.result), /upstream|3000/);
+  });
+
+  it("unset keeps the request's own origin", async () => {
+    assert.equal(await binaryUri(binRig()), "http://upstream:3000/restact/v1/a:v");
+  });
+});
+
+describe("no request field steers the origin of an emitted uri", () => {
+  const FIELDS: [string, string][] = [
+    ["forwarded", "proto=https;host=evil.example"],
+    ["x-forwarded-host", "evil.example"],
+    ["x-forwarded-proto", "https"],
+    ["x-forwarded-prefix", "/evil"],
+  ];
+  for (const [name, value] of FIELDS) {
+    it(`${name} changes no uri, set`, async () => {
+      const uri = await binaryUri(binRig({ publicOrigin: PUB }), { [name]: value });
+      assert.equal(uri, `${PUB}/restact/v1/a:v`);
+    });
+    it(`${name} changes no uri, unset`, async () => {
+      const uri = await binaryUri(binRig(), { [name]: value });
+      assert.equal(uri, "http://upstream:3000/restact/v1/a:v");
+    });
+  }
+
+  it("a Host field changes the uri only when publicOrigin is unset", async () => {
+    const at = "http://localhost:6666/mcp";
+    const set = await binaryUri(binRig({ publicOrigin: PUB, hosts: ["localhost"] }), {}, at);
+    assert.equal(set, `${PUB}/restact/v1/a:v`);
+    const unset = await binaryUri(binRig({ hosts: ["localhost"] }), {}, at);
+    assert.equal(unset, "http://localhost:6666/restact/v1/a:v");
+  });
+});

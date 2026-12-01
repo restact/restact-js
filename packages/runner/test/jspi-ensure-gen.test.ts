@@ -15,38 +15,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, type TestContext, test } from "node:test";
-import { PKG } from "./helpers.ts";
+import { type TestContext, test } from "node:test";
+import { PKG, pristineGen } from "./helpers.ts";
 
 const DIR = "js_runner_jspi";
-let template: { root: string; gen: string } | { error: unknown } | undefined;
-let templateRoot: string | undefined;
-function pristine() {
-  if (!template) {
-    try {
-      const root = mkdtempSync(join(tmpdir(), "jspi-ensure-template-"));
-      templateRoot = root;
-      cpSync(join(PKG, "scripts"), join(root, "scripts"), { recursive: true });
-      // transpile.ts builds the child bundle from src/, so a temp root needs it.
-      cpSync(join(PKG, "src"), join(root, "src"), { recursive: true });
-      symlinkSync(join(PKG, "vendor"), join(root, "vendor"));
-      symlinkSync(join(PKG, "node_modules"), join(root, "node_modules"));
-      const built = spawnSync(process.execPath, [join(root, "scripts", "transpile.ts")], {
-        encoding: "utf8",
-      });
-      assert.equal(built.status, 0, built.stderr);
-      template = { root, gen: join(root, "gen") };
-    } catch (error) {
-      template = { error };
-    }
-  }
-  if ("error" in template) throw template.error;
-  return template;
-}
-after(() => {
-  if (templateRoot) rmSync(templateRoot, { recursive: true, force: true });
-});
-
 function fixture(t: TestContext) {
   const pkg = mkdtempSync(join(tmpdir(), "jspi-ensure-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
@@ -56,7 +28,7 @@ function fixture(t: TestContext) {
   symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
   symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
   const gen = join(pkg, "gen");
-  cpSync(pristine().gen, gen, { recursive: true });
+  cpSync(pristineGen().gen, gen, { recursive: true });
   writeFileSync(join(gen, "sentinel.txt"), "x"); // a rebuild clears gen/, so this marks one
   const ensure = () =>
     spawnSync(process.execPath, [join(pkg, "scripts", "ensure-gen.ts")], { encoding: "utf8" });

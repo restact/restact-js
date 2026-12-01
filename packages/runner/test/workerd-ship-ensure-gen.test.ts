@@ -19,43 +19,21 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, type TestContext, test } from "node:test";
-import { PKG } from "./helpers.ts";
+import { type TestContext, test } from "node:test";
+import { PKG, pristineGen } from "./helpers.ts";
 
 const BUNDLE = join("workerd", "js-child.js");
-let pristine: { gen: string } | { error: unknown } | undefined;
-let templateRoot: string | undefined;
-function pristineGen() {
-  if (!pristine) {
-    try {
-      const root = mkdtempSync(join(tmpdir(), "ship-template-"));
-      templateRoot = root; // removed by the after hook even when the build below fails
-      cpSync(join(PKG, "scripts"), join(root, "scripts"), { recursive: true });
-      cpSync(join(PKG, "src"), join(root, "src"), { recursive: true });
-      symlinkSync(join(PKG, "vendor"), join(root, "vendor"));
-      symlinkSync(join(PKG, "node_modules"), join(root, "node_modules"));
-      const built = spawnSync(process.execPath, [join(root, "scripts", "transpile.ts")], {
-        encoding: "utf8",
-      });
-      assert.equal(built.status, 0, built.stderr);
-      assert.ok(
-        existsSync(join(root, "gen", BUNDLE)),
-        "transpile.ts did not emit gen/workerd/js-child.js",
-      );
-      pristine = { gen: join(root, "gen") };
-    } catch (error) {
-      pristine = { error }; // later cases fail fast with this error, not by rebuilding
-    }
-  }
-  if ("error" in pristine) throw pristine.error;
+function pristineWithBundle() {
+  const pristine = pristineGen();
+  assert.ok(
+    existsSync(join(pristine.gen, BUNDLE)),
+    "transpile.ts did not emit gen/workerd/js-child.js",
+  );
   return pristine;
 }
-after(() => {
-  if (templateRoot) rmSync(templateRoot, { recursive: true, force: true });
-});
 
 function fixture(t: TestContext) {
-  const template = pristineGen();
+  const template = pristineWithBundle();
   const pkg = mkdtempSync(join(tmpdir(), "ship-ensure-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });

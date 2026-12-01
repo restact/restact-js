@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildPristine } from "../scripts/pristine.ts";
 
 export const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const GEN = join(PKG, "gen");
@@ -19,6 +20,29 @@ export function ensureGen(): string {
   built = true;
   return GEN;
 }
+
+// One transpile of the unchanged vendor/, which every build test starts from a copy of. scripts/run-tests.ts builds it once
+// for the run and passes its root in RESTACT_PRISTINE_ROOT; a file run alone builds its own and removes it at its end.
+// The rebuilds the tests provoke still run the real ensure-gen.ts and transpile.ts.
+let pristine: { gen: string } | { error: unknown } | undefined;
+let ownRoot: string | undefined;
+export function pristineGen(): { gen: string } {
+  if (!pristine) {
+    try {
+      const shared = process.env.RESTACT_PRISTINE_ROOT;
+      ownRoot = shared ? undefined : buildPristine();
+      pristine = { gen: join(shared ?? (ownRoot as string), "gen") };
+    } catch (error) {
+      pristine = { error }; // later cases fail fast with this error, not by rebuilding
+    }
+  }
+  if ("error" in pristine) throw pristine.error;
+  return pristine;
+}
+// No node:test import here: fixture children import this file and would inherit the runner's reporter mode.
+process.on("exit", () => {
+  if (ownRoot) rmSync(ownRoot, { recursive: true, force: true });
+});
 
 // jco's ComponentError carries {code, message} on .payload; accept a plain {code} too.
 export function codeOf(e: unknown): { code: string; message: string } {

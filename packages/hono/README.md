@@ -98,6 +98,8 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
   IPvFuture literal anyway), an empty value (RFC 9112 §3.3) and the `, `-joined value `@hono/node-server` and
   Bun make from repeated `Host` lines, before the principal provider runs. A request with no `Host` field, such as
   HTTP/2 or `app.request()`, is decided by its URL.
+- `Forwarded` and `X-Forwarded-*` are never read. Behind a proxy that rewrites `Host` or ends TLS, set `publicOrigin` on
+  the core for the origin written into emitted URIs.
 - On Deno 2.9.7 and 2.9.8, an HTTP/1.1 request without `Host` arrives as `http://localhost:<port>` with no `Host` field,
   as an HTTP/2 request does, so it cannot be refused as RFC 9112 §3.2 requires, and the default `hosts` accept it (#56).
   The core's Deno smoke pins this in CI.

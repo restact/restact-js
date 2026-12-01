@@ -186,6 +186,10 @@ change an authorization decision. A caller gains nothing beyond its own authorit
 - The Express URL's authority from `req.host` or `X-Forwarded-Host`, or its scheme from `req.protocol`: under
   `trust proxy` they follow fields the caller may set (`X-Forwarded-Host`, `X-Forwarded-Proto`), and the URL
   would differ from what Hono sees for the same request.
+- The public origin from `Forwarded` or `X-Forwarded-*` behind a configured trusted proxy: the core is never given
+  the peer address, and workerd has none to give, so it cannot tell a trusted proxy's field from a caller's, and an
+  origin taken from a field outside a cache's key would reach other callers.
+- A path-only `uri` on an MCP binary resource: it is not the URI of the equivalent HTTP request (MCP draft, Parity).
 - Refusing an absolute-form target: RFC 9112 §3.2.2 requires a server to accept it, and `@hono/node-server`
   does, so the two frameworks would answer one request differently.
 - The `Host` check in each adapter: a copy of the check and of the core's Problem Details body in every adapter,
@@ -212,7 +216,8 @@ change an authorization decision. A caller gains nothing beyond its own authorit
   its origin"). The Content-Security-Policy on every response whose body is a verb's output is then a MUST,
   and so are the same rules on every response that carries client-supplied content, `GET …:verb/code` among
   them. The core sets both on every such response.
-- Behind a proxy that removes the prefix, `publicBasePath` carries the prefix clients use (see the amendment below).
+- Behind a proxy that removes the prefix, `publicBasePath` carries the prefix clients use; behind
+  one that rewrites `Host` or ends TLS, `publicOrigin` carries the origin (see the amendments below).
 - Host middleware can replace the headers the core sets on verb output (§security "Verb output on the server's origin").
   Express runs earlier middleware first, and the adapter replaces a same-named field it set; middleware that hooks
   `writeHead` (`on-headers`) runs after the adapter and is not covered. Hono runs a middleware's code after
@@ -242,3 +247,25 @@ A second option, `publicBasePath`, covers a proxy that removes the prefix before
 - Like `basePath`, it comes from configuration only, never from a request header field, so a caller cannot choose
   the prefix and a cached response carries no caller's prefix.
 - An HTTP verb's own `Location` is the verb's and is not rewritten.
+
+## Amendment, 2026-12-01 (#347)
+
+A third option, `publicOrigin`, covers a proxy that rewrites `Host` or ends TLS. Accepted, approved by Christopher Byrd, 2026-12-01.
+
+- `publicOrigin` is the scheme and authority written into every absolute URI the core emits, with `publicBasePath`
+  after it. Today that is the `uri` of an MCP binary resource. A future absolute reference must use it too.
+- `createCore` throws a `TypeError` naming `publicOrigin` unless it equals `new URL(value).origin` and the scheme is
+  `http` or `https`: no path, query, fragment, trailing `/`, userinfo, upper case or default port. It also refuses
+  `*` in the host, an empty label and port 0, and accepts a single trailing dot. It is not checked against `hosts`.
+- It defaults to the request URL's origin. Routing, the `hosts` check, the cross-site check and the requests the MCP
+  facet builds for itself keep the request URL.
+- Setting it does not make that origin same-origin for the cross-site check, which compares `Origin` with the request
+  URL. A deployment that serves browsers lists the public origin in `origins`.
+- Like `basePath` and `publicBasePath`, it comes from configuration only. `Forwarded`, `X-Forwarded-Host` and
+  `X-Forwarded-Proto` are never read: the core is never given the peer address, and workerd has none to give, so it
+  cannot tell a trusted proxy's field from a caller's, and an origin taken from a field outside a cache's key would
+  reach other callers.
+- Channel reach: the MCP facet only. The HTTP API writes no absolute URI.
+
+Revisit when a deployment needs a different public origin per request; a function-valued `publicOrigin` is the
+additive path.

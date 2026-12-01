@@ -72,18 +72,37 @@ function checkHosts(hosts: readonly string[]): ReadonlySet<string> | null {
   return out;
 }
 
+function isCanonicalOrigin(o: unknown): o is string {
+  if (typeof o !== "string" || o === "null") return false;
+  let canon: string | undefined;
+  try {
+    canon = new URL(o).origin;
+  } catch {}
+  return canon === o;
+}
+
 // An entry must be exactly what a browser sends in Origin, so matching is a plain string comparison.
 function checkOrigins(origins: readonly string[]): readonly string[] {
   for (const o of origins) {
-    let canon: string | undefined;
-    try {
-      canon = new URL(o).origin;
-    } catch {}
-    if (typeof o !== "string" || o === "null" || canon !== o) {
+    if (!isCanonicalOrigin(o)) {
       throw new TypeError(`createCore: invalid origin entry ${JSON.stringify(o)}`);
     }
   }
   return origins;
+}
+
+// http(s) only because it is written into URIs a client follows; never checked against hosts, which names the
+// upstream, not the proxy (ADR 0004). A wildcard, an empty label or port 0 names no host a client can reach.
+function checkPublicOrigin(v: unknown): string | undefined {
+  if (v === undefined) return undefined;
+  if (isCanonicalOrigin(v) && /^https?:/.test(v)) {
+    const u = new URL(v);
+    const host = u.hostname.replace(/\.$/, "");
+    if (!host.includes("*") && !host.split(".").includes("") && u.port !== "0") return v;
+  }
+  throw new TypeError(
+    `createCore: publicOrigin must be an http or https origin as new URL(value).origin writes it, with no *, empty label or port 0, got ${JSON.stringify(v)}`,
+  );
 }
 
 const SAFE = new Set(["GET", "HEAD", "OPTIONS", "TRACE"]);
@@ -204,6 +223,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   // Written into URI references only; routing keeps `base`. Never taken from a request header field.
   const publicBase =
     opts.publicBasePath === undefined ? base : checkBasePath(opts.publicBasePath, "publicBasePath");
+  const publicOrigin = checkPublicOrigin(opts.publicOrigin);
   const ceiling = checkGrants(opts.grants);
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
   const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
@@ -520,7 +540,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (mcp !== undefined && url.pathname === `${base}/mcp`) {
         // Every method: the check above skips safe ones, and no cross-origin page has business here.
         if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
-        const mctx: McpCtx = { verbs: vctx, maxRequestBytes, origin: url.origin };
+        const mctx: McpCtx = {
+          verbs: vctx,
+          maxRequestBytes,
+          origin: url.origin,
+          publicOrigin: publicOrigin ?? url.origin,
+        };
         return serveMcp(mctx, request, () =>
           authenticate(provider, request, host, objectsCtx.vary, dl),
         );

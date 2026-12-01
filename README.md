@@ -41,7 +41,8 @@ console.log(
 
 `basePath` is the prefix the core routes on. Behind a proxy that removes the prefix, set `basePath: ""` and
 `publicBasePath: "/restact"`: the core routes the stripped path and writes the public prefix into the URI references
-it emits. See the [core README](packages/core/README.md#base-path).
+it emits. Behind a proxy that rewrites `Host` or ends TLS, also set `publicOrigin` to the public scheme and authority.
+See the [core README](packages/core/README.md#base-path).
 
 A verb binds to an object that exists, so create the object, then deploy and call the verb (`$TOKEN` is the token the
 example signs, and `$BASE` is `http://localhost:8787/restact`):

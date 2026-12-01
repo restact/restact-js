@@ -97,6 +97,9 @@ export type VerbsCtx = ObjectsCtx & {
   // Present when `verb-http-handler` is advertised: the request-header ceiling (ADR 0011 section 2).
   http?: HttpConfig;
   log?: VerbLog;
+  // One invocation tree's log budget (ADR 0007).
+  maxTreeLogLines: number;
+  maxTreeLogBytes: number;
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;

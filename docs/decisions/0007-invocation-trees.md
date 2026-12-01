@@ -100,6 +100,25 @@ Per-call logs:
 - A line reaches the sink as a JSON string literal, so a verb cannot write a second line into the host's log,
   and no line ever enters a response.
 
+Tree log budget (#315):
+
+- One budget per invocation tree. The root frame opens it and every composed frame draws on it, so a wide or
+  deep tree cannot send more than the budget however many frames it runs. Two trees never share one.
+- An entry is any `log` or `stderr` line the runner hands the sink. It costs 1 line plus the UTF-8 byte length of
+  `entry.line`. Defaults are 256 lines and 262144 bytes (256 KiB), set by `createCore({ maxTreeLogLines,
+  maxTreeLogBytes })`; each is a positive safe integer or the core throws a `TypeError`.
+- An entry is delivered only if it fits both totals. The first one that does not fit closes the budget, and it and
+  every later entry in that tree are dropped, even a shorter one that would fit. That keeps the cut at one point
+  in the log.
+- When the root settles, if anything was dropped, the sink gets one last entry made by the core: stream
+  `dropped`, the root's `{ route, depth: 0 }`, and `dropped: { lines, bytes }`. This happens before
+  `core.invoke` or the response resolves. A verb's lines are always `log` or `stderr`, so it cannot forge the
+  marker. With no sink there is nothing to count.
+- It is a count per tree, not restactd's rate buckets (ADR-0100 D6: a 200/s process ceiling, and 20/s with a burst
+  of 50 per billing account). The core keeps no state between requests, and a process rate means nothing across
+  Workers isolates.
+- The runner's cap of 64 lines of 4 KiB per frame, and the cut of a long line, are unchanged.
+
 ## Threat model
 
 A verb controls its code, the input it gives each child, the codes it returns and its log lines. It spends CPU up to the

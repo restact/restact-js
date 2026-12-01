@@ -187,10 +187,17 @@ export interface PrincipalProvider<H = unknown> {
 }
 // ADR 0007 and 0009: the runner's entry, with the frame's route and depth bound by the core.
 export type VerbLogEntry = {
-  stream: "log" | "stderr";
+  // "dropped" is the core's own marker at the end of a tree that spent its log budget; a verb never produces it.
+  stream: "log" | "stderr" | "dropped";
   level?: string;
   line: string;
   truncated: boolean;
+  // Set only on the "dropped" marker: what the tree's budget refused (ADR 0007).
+  dropped?: { lines: number; bytes: number };
+};
+// What a runner hands the frame's sink; the core's "dropped" marker is made after the runner returns.
+export type RunnerLogEntry = Omit<VerbLogEntry, "stream" | "dropped"> & {
+  stream: "log" | "stderr";
 };
 export type VerbLog = (entry: VerbLogEntry, frame: { route: string; depth: number }) => void;
 export type InvokeResult =
@@ -228,7 +235,7 @@ export type WasmVerbDriver = {
       memoryBytes: number;
       deadlineMs: number;
       imports?: unknown;
-      onLog?: (e: VerbLogEntry) => void;
+      onLog?: (e: RunnerLogEntry) => void;
       http?: boolean; // run as an HTTP verb (RUN mode 0x03), decided by the record
       // The request deadline's signal (#240); the call resolves `timeout` when it aborts.
       signal?: AbortSignal;
@@ -263,7 +270,7 @@ export type VerbRunner = {
       imports?: unknown;
       // ADR 0011 section 4: frame mode 0x03, set for an HTTP verb's frame only.
       http?: boolean;
-      onLog?: (e: VerbLogEntry) => void;
+      onLog?: (e: RunnerLogEntry) => void;
       // The verb's memory limit in bytes, from its stored `mem_mb`; passed only to a runner with `heapCap`.
       heapBytes?: number;
       // The request deadline's signal (#240): resolve `timeout` when it aborts. A rejection after the deadline is
@@ -309,6 +316,10 @@ export type CoreOptions<H = unknown> = {
   log?: VerbLog;
   // Cap in bytes on one object's data, a verb's code or a policy body (the request body); larger is 413. Default 1 MiB.
   maxObjectBytes?: number;
+  // Most log lines and UTF-8 bytes of them one invocation tree delivers to the sink, composed frames included.
+  // Defaults 256 lines and 262144 bytes (ADR 0007).
+  maxTreeLogLines?: number;
+  maxTreeLogBytes?: number;
   // Cap in UTF-8 bytes on an object path or verb pattern, measured without its leading slash; longer is 400.
   // Default 1024, restactd's cap. A verb name is capped at 256 bytes, not configurable. Raising this past what a
   // store can index makes longer keys a store failure (503).

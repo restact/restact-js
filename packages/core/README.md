@@ -1296,6 +1296,14 @@ every byte outside 0x21-0x7E, and `%`, percent-encoded, so a caller's path canno
 to a log. `depth` is 0 until composition. A sink that throws does not change the answer. Log lines never enter a
 response.
 
+One invocation tree, composed frames included, delivers at most `maxTreeLogLines` lines (default 256) and
+`maxTreeLogBytes` UTF-8 bytes of `entry.line` (default 262144), `log` and `stderr` entries alike. The first entry
+that does not fit closes the budget: it and every later entry of that tree are dropped. If anything was dropped,
+the sink then gets one last entry from the core before `core.invoke` or the response resolves, with
+`stream: "dropped"`, `truncated: false`, the root's `{ route, depth: 0 }` and `dropped: { lines, bytes }`. A verb
+cannot produce that stream. Each option must be a positive integer or `createCore` throws a `TypeError`. The
+runner's cap of 64 lines of 4 KiB per frame still applies. See [ADR 0007](../../docs/decisions/0007-invocation-trees.md).
+
 ## MCP
 
 `mcp: true` serves the [MCP facet](../../docs/decisions/0017-mcp-facet.md) at `<base>/mcp` and adds `mcp-facet` to the

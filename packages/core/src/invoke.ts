@@ -327,8 +327,76 @@ async function runVerb(
   o: Parameters<typeof runFrame>[3],
 ): Promise<Done> {
   const st: Progress = { called: false, done: false };
-  const d = await runFrame(ctx, route, p, o, st);
-  return o.at !== undefined || st.done || !(d instanceof Response) ? d : withKind(d, st.called);
+  if (o.at !== undefined) return runFrame(ctx, route, p, o, st);
+  // The root opens the tree's one log budget; composed frames draw on it through the sink composeImport hands them.
+  const raw = o.onLog ?? ctx.log;
+  const budget = raw ? logBudget(raw, ctx.maxTreeLogLines, ctx.maxTreeLogBytes) : undefined;
+  let d: Done;
+  try {
+    d = await runFrame(ctx, route, p, budget ? { ...o, onLog: budget.sink } : o, st);
+  } finally {
+    // Before the caller sees the outcome, so the sink has the marker when invoke or the response resolves.
+    budget?.finish({ route: logSafe(routeKey(route)), depth: 0 });
+  }
+  return st.done || !(d instanceof Response) ? d : withKind(d, st.called);
+}
+
+// One budget per invocation tree. The first entry that does not fit closes it, so a short line after a long one
+// cannot slip through and the cut is easy to state (ADR 0007). The sink may throw; that never fails the verb.
+function logBudget(sink: VerbLog, maxLines: number, maxBytes: number) {
+  let lines = 0;
+  let bytes = 0;
+  let closed = false;
+  let lostLines = 0;
+  let lostBytes = 0;
+  return {
+    sink: ((e, f) => {
+      // UTF-8 length without a copy; a lone surrogate counts as U+FFFD, as it is sent.
+      const n = utf8Length(e.line);
+      if (!closed && lines + 1 <= maxLines && bytes + n <= maxBytes) {
+        lines++;
+        bytes += n;
+        sink(e, f);
+        return;
+      }
+      closed = true;
+      lostLines++;
+      lostBytes += n;
+    }) as VerbLog,
+    finish(frame: { route: string; depth: number }) {
+      if (lostLines === 0) return;
+      try {
+        sink(
+          {
+            stream: "dropped",
+            line: `tree log budget exhausted: ${lostLines} lines (${lostBytes} bytes) dropped`,
+            truncated: false,
+            dropped: { lines: lostLines, bytes: lostBytes },
+          },
+          frame,
+        );
+      } catch {}
+    },
+  };
+}
+
+function utf8Length(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (
+      c >= 0xd800 &&
+      c < 0xdc00 &&
+      i + 1 < s.length &&
+      (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00
+    ) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
 }
 
 async function runFrame(

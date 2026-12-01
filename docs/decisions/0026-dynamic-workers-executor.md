@@ -418,7 +418,7 @@ polled, the upper end that it is adversarial.
   beyond 1,000 a month.
 - Logs: 64 lines of up to 4 KiB per frame. A 52-frame tree is about 3,300 events, about 13 MB, so about $0.0034 per
   request at the observability pricing that starts on 2026-12-01, which is $3,400 per million hostile trees, far above
-  the compute. The tree-wide log budget matters (#315). Re-read the pricing before quoting.
+  the compute. The tree-wide log budget (ADR 0007, #315) caps what the core sends to the sink at 256 lines and 256 KiB a tree. Re-read the pricing before quoting.
 - A host under about a million fast calls a month stays within the $5 plan.
 
 ## Alternatives considered

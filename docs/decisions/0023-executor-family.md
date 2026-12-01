@@ -440,11 +440,13 @@ Slices 5 to 9 are in ADR 0024.
 - Slices 2 and 4: [#350](https://github.com/stackumi/restact-js/pull/350). One scheduler and one dispatch module outside
   `src/node/`, a thread executor behind the internal seam, `onEvent` and `pool.executors`, section 3's re-checks with
   `protocol-breach`, `compile` that never rejects, the core's client texts, `Retry-After`, `correlationId` and
-  `core.executorContext`. The suite has 29 checks: the 14 signal checks, `p1-compile-never-rejects` and `makeGated`.
+  `core.executorContext`. The suite has 29 checks: slice 1's 14, the 14 signal
+  checks and `p1-compile-never-rejects`; the four cold checks need `makeGated`.
 - Slice 3: [#362](https://github.com/stackumi/restact-js/pull/362), #248's runner half. On `createPool`, `maxQueue`
   counts queued calls and calls waiting on the cold load, and `maxQueuedBytes` counts their bytes. Both are reserved
   before any copy, calls sent in one turn included, as section 8 says. One case is narrower: a call whose executor is
-  taken between its reservation and its submit is refused after its copy, within `maxQueuedBytes`.
+  taken between its reservation and its submit waits in the queue, or, when the queue is full, is refused after its
+  copy, within `maxQueuedBytes`.
 
 What stays for later slices. Promise 5 (a slot is free once the executor's end is observed) and fault injection have no
 black-box check until slice 7. An abort during the run of `validate` or `compile` has no check, since neither takes an
@@ -463,7 +465,9 @@ getter throws), [#351](https://github.com/stackumi/restact-js/issues/351) (cap a
 [#361](https://github.com/stackumi/restact-js/issues/361) (an artifact's size before the reservation),
 [#365](https://github.com/stackumi/restact-js/issues/365) (the operator refusal before the ceilings),
 [#366](https://github.com/stackumi/restact-js/issues/366) (`wouldWait` and the calls holding a place on a cold load),
-[#367](https://github.com/stackumi/restact-js/issues/367) (the `ci` job's time).
+[#367](https://github.com/stackumi/restact-js/issues/367) (the `ci` job's time),
+[#376](https://github.com/stackumi/restact-js/issues/376) (refuse before the copy during a backoff),
+[#377](https://github.com/stackumi/restact-js/issues/377) (no refill to `size` after a crash).
 
 ## Test matrix
 
@@ -574,14 +578,12 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     construction (Nathan Byrd, 2026-11-29).
 29. Self-hosted workerd has no untrusted path at this ruling; an external executor is designed under
     [#319](https://github.com/stackumi/restact-js/issues/319) as a release item (Nathan Byrd, 2026-11-29).
-30. An executor's own `unavailable` claim after it reported ready, which the host did not hand it, is a minted
-    `host-error` (500, "may have written"), since the call may have run. A setup failure before ready is a failed
-    start, `unavailable` with nothing run. The ruling applies to a claim the executor marks `minted`: an unminted
-    `unavailable` is the verb's own code and stays unminted (422), as §errors requires. Amends section 3's "Any other
-    claim becomes `false`" for this code (Nathan Byrd, 2026-11-29).
+30. An executor's own `unavailable` claim after it reported ready is a minted `host-error` (500, "may have
+    written"). A setup failure before ready is a failed start, `unavailable` with nothing run. Amends section 3's
+    "Any other claim becomes `false`" for this code (Nathan Byrd, 2026-11-29).
 31. `Retry-After` seconds come from a new optional `retryAfterMs` on a minted `unavailable` `RunnerError`. The pool sets
-    it on a call it refuses during a failed-start backoff; the core sends the remaining whole seconds, rounded up, from
-    1 to 30, and 1 where the field is absent; it is never set on the operator case or on a code an executor claimed.
+    it on a call it refuses during a failed-start backoff; the core sends the remaining whole seconds, and 1 where the
+    field is absent; it is never set on the operator case or on a code an executor claimed.
     Amends section 5's "with no new driver field", for `Retry-After` only. Over `/mcp` and `core.invoke` the problem
     `detail` is the only signal until [stackumi/restact#208](https://github.com/stackumi/restact/issues/208) (Nathan
     Byrd, 2026-11-29).

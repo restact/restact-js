@@ -662,24 +662,29 @@ describe("artifactOf: the deadline covers the artifact read", () => {
 describe("artifactOf: the flight's lifecycle", () => {
   it("a build no caller outlasts still puts the artifact and lists the pin, so the next call compiles nothing", async () => {
     const f = fake();
+    // The build ends only after the caller has given up, however slow the machine: the caller's deadline is ample for
+    // the build to start and the gate, not a timer, keeps it running past that deadline.
+    const hold = gate();
     f.h.compile = async () => {
-      await settle(80);
+      await hold.p;
       return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
     };
     const out = await artifactOf(
       f.ctx,
       recordOf([{ pin: A, sha256: hashOf(1) }]),
-      performance.now() + 20,
+      performance.now() + 1000,
     );
     assert.ok(out instanceof Response);
     await assertProblem(out, 503, "unavailable");
+    assert.equal(f.s.compiles, 1, "the build had started when the caller left");
+    hold.open();
     await until(() => f.s.written.length === 1, "the abandoned build's record write");
     assert.equal(f.s.artifactPuts, 1);
     assert.deepEqual(f.s.written[0]?.artifactHashes, [
       { pin: A, sha256: hashOf(1) },
       { pin: B, sha256: hashOf(2) },
     ]);
-    const again = await artifactOf(f.ctx, f.s.written[0] as VerbRecord, performance.now() + 1000);
+    const again = await artifactOf(f.ctx, f.s.written[0] as VerbRecord, performance.now() + 30_000);
     assert.ok(!(again instanceof Response));
     assert.equal(f.s.compiles, 1, "the second call read the artifact");
   });

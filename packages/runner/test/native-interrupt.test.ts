@@ -57,8 +57,9 @@ const deadlineOnly: [string, string][] = [
 for (const [name, body] of [...tickBounded, ...singleCall]) {
   test(`in process, ${name} is ended by the tick cap: cpu-budget, minted`, async () => {
     const r = createRunner({ wasm: source(), maxTicks: LOW });
-    await r.invoke(verb("return ''"), bytes(""), { deadlineMs: 30_000 }); // warm
-    const e = fail(await r.invoke(verb(body), bytes(""), { deadlineMs: 60_000 }));
+    // The cap's wall time follows the CPU share, so the deadline stays far past it and only the cap can end the call.
+    await r.invoke(verb("return ''"), bytes(""), { deadlineMs: 300_000 }); // warm
+    const e = fail(await r.invoke(verb(body), bytes(""), { deadlineMs: 600_000 }));
     assert.deepEqual([e.code, e.minted], ["cpu-budget", true]);
   });
 }

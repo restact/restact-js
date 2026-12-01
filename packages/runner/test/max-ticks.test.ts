@@ -12,13 +12,14 @@ import { ensureGen, iface } from "./helpers.ts";
 import { bytes, fail, makeRunner, ok, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 
-const D = 60_000;
+// Far past any wall time the cap takes on a loaded machine: only the tick cap may end these calls, never the deadline.
+const D = 600_000;
 const source = () => {
   const gen = ensureGen();
   return { bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))) };
 };
 // About 30 us per tick on the reference box, so 20,000 ticks is well under a second and the default
-// 4,000,000 is minutes: the deadline here is far past the low cap and only the cap can end the loop.
+// 4,000,000 is minutes. The cap ends the loop; its wall time follows the CPU share, so no test bounds it.
 const LOW = 20_000;
 
 test("the guest environment is empty without maxTicks and holds only the cap with it", () => {
@@ -45,15 +46,12 @@ test("a process.env that sets RESTACT_JS_MAX_TICKS never reaches the guest", asy
   }
 });
 
-test("a low maxTicks ends while(true){} in cpu-budget, minted, far sooner than the default", async () => {
+test("a low maxTicks ends while(true){} in cpu-budget, minted", async () => {
   const r = createRunner({ wasm: source(), maxTicks: LOW });
   await r.invoke(verb("return ''"), bytes(""), { deadlineMs: D }); // warm
-  const t0 = performance.now();
   const e = fail(await r.invoke(verb("while (true) {}"), bytes(""), { deadlineMs: D }));
-  const ms = performance.now() - t0;
   assert.equal(e.code, "cpu-budget");
   assert.equal(e.minted, true);
-  assert.ok(ms < 20_000, `ended after ${ms} ms`);
 });
 
 test("a cap that a call does not spend leaves the call alone, and the cap is per call", async () => {

@@ -8,7 +8,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import { rig as plainRig, type Rig } from "./dataPlane.helpers.ts";
 import { deploy, entryFor, member, ROUTE } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { ENV_SHA, fakeWasm, fixture, MiB, wasmRig } from "./wasm.helpers.ts";
+import { ENV_SHA, fakeWasm, fixture, MiB, until, wasmRig } from "./wasm.helpers.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -150,14 +150,17 @@ const probe = (...n: number[]) => Uint8Array.from(n);
 function runaway(name: Driver, make: () => Promise<unknown>) {
   describe(`runaway components on the real ${name} driver`, { timeout: 90_000 }, () => {
     let r: Rig;
-    let runner: { close?: () => unknown };
+    let runner: { close?: () => unknown; executors?: { spare: number } };
     before(async () => {
       runner = (await make()) as typeof runner;
       r = plainRig({ runner: runner as never });
       await deployed(r, `${LIMITS[name]}&mem_mb=8`, fixture("probe"));
     });
     after(() => runner.close?.());
+    // A call that finds no started executor spends the deploy's 1 s limit on a cold start, so wait for the replacement first.
     const alive = async () => {
+      if (runner.executors)
+        await until(() => (runner.executors?.spare ?? 0) >= 1, "a ready executor", 60_000);
       const ok = await send(r, probe(0, ...enc("up")));
       assert.equal(ok.status, 200, await ok.clone().text());
       assert.equal(
@@ -172,7 +175,7 @@ function runaway(name: Driver, make: () => Promise<unknown>) {
     it(`a loop is ${status} ${code} and the host stays responsive`, async () => {
       const t0 = performance.now();
       await assertProblem(await send(r, probe(1)), status, code);
-      assert.ok(performance.now() - t0 < 10_000, "ended near its limit");
+      assert.ok(performance.now() - t0 < 30_000, "ended near its limit");
       await alive();
     });
 

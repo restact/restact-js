@@ -203,10 +203,10 @@ claim whose holder ended lapses at the lease, after the request could still be r
 
 Step 8 calls `charge(owner, window, deliveriesPerDay)`, where `window` is the UTC day number of the core's clock. A
 refusal is `429` `quota` with the detail "the verb owner's webhook account is exhausted for today", the claim is
-released, and the audit reason is `quota` (H l.944-945, l.1086-1087). the account is separate from the `ownerQuota` caps on stored objects
-and verbs (ADR 0033), and the only compute account, drawing on nothing of the owner's; each delivery is also bounded by its wall
-limit and heap, and its call tree by ADR 0010's bounds (H l.1069-1079). A charge is never refunded: a released delivery
-that is sent again is charged again, which the account bounds (H l.1166-1173).
+released, and the audit reason is `quota` (H l.944-945, l.1086-1087). The account is separate from the `ownerQuota` caps
+on stored objects and verbs (ADR 0033), and the only compute account, drawing on nothing of the owner's; each delivery
+is also bounded by its wall limit and heap, and its call tree by ADR 0010's bounds (H l.1069-1079). A charge is never
+refunded: a released delivery that is sent again is charged again, which the account bounds (H l.1166-1173).
 
 ### 8. The entry gate
 

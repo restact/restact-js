@@ -6,7 +6,8 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
 
-Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, and the code table a `quota` row (`429`).
+Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, section 8's free-path
+answer can be `quota`, and the code table gains a `quota` row (`429`).
 
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
 
@@ -156,10 +157,11 @@ Steps 1 to 6 call no store. Authority comes before every check on stored state (
   below `400`; a status of `400` or more discards them. A trap, a limit, an error return or a host failure discards them
   (O l.605-609, O l.646-647, l.983-985).
 - The commit is one `putObject` of the object as it then stands with the buffer applied, run through steps 7, 9, 11, 13,
-  its quota check and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed child's refusal
-  reaches its parent's `compose` call. Two invocations that write one property race, and the later commit wins (O
-  l.603-605). With no object stored at commit and only removals buffered, nothing is written (O l.886-889); after a set
-  and a remove of one name on a free path the frame sees no object, so a further `remove` is `not-found`.
+  its quota check and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed
+  child's refusal reaches its parent's `compose` call. Two invocations that write one property race, and the later
+  commit wins (O l.603-605). With no object stored at commit and only removals buffered, nothing is written (O
+  l.886-889); after a set and a remove of one name on a free path the frame sees no object, so a further `remove` is
+  `not-found`.
 - Outside an HTTP verb's frame, `setAt` and `removeAt` of any other path, and every `setAtIf`, commit at the call and
   are not rolled back when the verb later fails (O l.605-609, O l.618-621). In an HTTP verb's frame a `setAt` or
   `removeAt` of another path is held (amendment, 2026-11-23). A buffered write of a property a `setAtIf` wrote commits after it and
@@ -186,8 +188,9 @@ The "`forbidden` / `not-found`" above holds only where the same call at a free p
 neither read nor write gets exactly what the call gets at a path holding no object (core §non-reader, l.952-967; O
 l.657-661), computed from the call's own arguments on empty state with no stored read: `precondition-failed` for a
 `setAtIf` whose `expected` is not none (a free path's empty state never matches it), `object-too-large` where the new
-object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), else `not-found`. The size counts
-the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling of Nathan,
+object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), `quota` where `ownerQuota` is set
+and the caller's own figure is already at a cap the write would grow (ADR 0033 section 8), else `not-found`. The size
+counts the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling of Nathan,
 2026-11-15, under "Rulings".
 
 An `expected` whose raw text is over the cap is never parsed and never matches, even where its compact form would equal

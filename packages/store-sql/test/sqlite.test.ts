@@ -44,7 +44,6 @@ for (const [label, opts] of [
   );
 }
 
-// #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
 describe("sqliteStore scan", () => {
   it("defines scan, so the core can serve verb-object-query on it (ADR 0031)", () => {
     const { objects } = sqliteStore(new DatabaseSync(":memory:"));
@@ -52,6 +51,7 @@ describe("sqliteStore scan", () => {
   });
 });
 
+// #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
 describe("sqliteStore usage", () => {
   it("objects and verbs each have a usage method", () => {
     const { objects, verbs } = sqliteStore(new DatabaseSync(":memory:"));

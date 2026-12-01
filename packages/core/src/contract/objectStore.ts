@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { ObjectStore, Stored } from "../index.ts";
+import type { ObjectStore } from "../index.ts";
 import type { TestApi } from "./index.ts";
 import { objectBytes, objectUsage } from "./usage.ts";
 
@@ -18,7 +18,8 @@ export function objectStoreContract(
   opts: { guard?: boolean; scan?: boolean } = {},
 ) {
   if (opts.guard) foreignBelowCases(t, name, make);
-  scanCases(t, name, make, opts.scan === true);
+  // The guard variants repeat a store's suite, so the scan cases run once, in the plain one.
+  if (!opts.guard) scanCases(t, name, make, opts.scan === true);
   t.describe(`ObjectStore contract: ${name}`, () => {
     t.it("declares what it guarantees", async () => {
       const s = await make();
@@ -572,21 +573,15 @@ export function objectStoreContract(
   });
 }
 
-type ScanItem = { path: string; object: Stored };
-type ScanPage = { items: ScanItem[]; more: boolean };
-type Scan = (
-  prefix: string,
-  after: string | undefined,
-  limit: number,
-  opts?: { signal?: AbortSignal },
-) => ScanPage | Promise<ScanPage>;
+type Scan = NonNullable<ObjectStore["scan"]>;
+type ScanPage = Awaited<ReturnType<Scan>>;
 
 // ADR 0031 section 2. Walks by the previous page's last key, as the core does.
 function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
   t.describe(`ObjectStore scan contract: ${name}`, () => {
     async function setup(keys: string[]) {
       const s = await make();
-      const scan = (s as ObjectStore & { scan?: Scan }).scan?.bind(s);
+      const scan = s.scan?.bind(s);
       if (required) assert.equal(typeof scan, "function", "the store has scan");
       assert.ok(s.putObject, "a writable store has putObject");
       for (const k of keys)
@@ -757,13 +752,18 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
         seen.push(...paths(p));
         if (!p.more) break;
         after = p.items[p.items.length - 1]?.path;
-        // Churn: a key before the cursor, one after it, and a delete of one already returned and one ahead.
+        // Churn: insert a key behind the cursor and one ahead of it; on odd rounds delete the previous round's key
+        // behind the cursor (already returned or passed) and this round's key ahead (never returned).
         const before = `/a/s${String(n).padStart(2, "0")}-x`;
         const ahead = `/a/t${n}`;
         await s.putObject(before, body("bob"), null);
         await s.putObject(ahead, body("bob"), null);
-        const gone = await s.getObject(before);
-        if (n % 2 === 1 && gone) await s.deleteObject(before, gone.version);
+        if (n % 2 === 1) {
+          for (const k of [`/a/s${String(n - 1).padStart(2, "0")}-x`, ahead]) {
+            const gone = await s.getObject(k);
+            if (gone) await s.deleteObject(k, gone.version);
+          }
+        }
         n++;
       }
       assert.deepEqual([...seen].sort(), [...new Set(seen)].sort(), "no key twice");
@@ -805,6 +805,33 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
       assert.deepEqual(
         (r as ScanPage).items.map((i) => i.path),
         ["/a/1"],
+      );
+    });
+
+    // The core never sends these; a store that answered them would hide a core bug or serve a wrong range.
+    t.it("refuses malformed input with a TypeError", async () => {
+      const { scan } = await setup(["/a/1", "/a/2"]);
+      if (!scan) return;
+      const bad = (label: string, call: () => unknown) =>
+        assert.rejects(
+          async () => call(),
+          (e) => e instanceof TypeError,
+          `${label} is a TypeError`,
+        );
+      const any = scan as (...a: unknown[]) => unknown;
+      for (const prefix of ["", "/a", "/a/\u0000", "/a/\uD800", "/a/\uDC00x/"]) {
+        await bad(`prefix ${JSON.stringify(prefix)}`, () => any(prefix, undefined, 5));
+      }
+      for (const after of ["/a/\u0000", "/a/\uD800", "\uDC00"]) {
+        await bad(`after ${JSON.stringify(after)}`, () => any("/a/", after, 5));
+      }
+      for (const limit of [0, -1, 1.5, Number.NaN, "3", undefined, null]) {
+        await bad(`limit ${String(limit)}`, () => any("/a/", undefined, limit));
+      }
+      assert.deepEqual(
+        paths(await scan("/a/", undefined, 5)),
+        ["/a/1", "/a/2"],
+        "valid calls still answer",
       );
     });
 

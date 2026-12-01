@@ -232,19 +232,19 @@ Conformance can pin the status, the code and the absent `Retry-After`, not the d
 
 The charged owner is the record's stored `owner`, which is fixed when the record is created.
 
-| Write                                                                      | Count       | Bytes          | Charged to                                     | Refused when                 |
-| -------------------------------------------------------------------------- | ----------- | -------------- | ---------------------------------------------- | ---------------------------- |
-| Data-plane `PUT` that creates                                              | +1          | + its size     | the caller, who becomes the owner              | either would pass its cap    |
-| Data-plane `PUT` that replaces and grows                                   | 0           | + the growth   | the stored owner, whoever writes               | the bytes would pass the cap |
-| A replace that keeps or shrinks; a policy-only or removal-only `PUT`       | 0           | 0 or less      | the stored owner                               | never                        |
-| Data-plane `DELETE`                                                        | -1          | - its size     | the stored owner                               | never                        |
-| Object import: `set`, `setAt`, `setAtIf`, `remove`, `removeAt`             | as above    | as above       | the stored owner, or the caller at a free path | as above                     |
-| The core's `/@shared/<pattern>` records                                    | not counted | not counted    | nobody                                         | never                        |
-| Deploy that creates a record (`POST /v1/modules`, `PUT :verb/code`)        | +1          | + code length  | the caller, who becomes the owner              | either would pass its cap    |
-| Redeploy that replaces the code                                            | 0           | the difference | the stored owner                               | the bytes would pass the cap |
-| `PUT :verb/policy`; `DELETE :verb/code`                                    | 0; -1       | 0; - code      | the stored owner                               | never                        |
-| Strict binding's `DELETE` cascade of bound and anchored verbs              | -1 each     | - code each    | each verb's stored owner                       | never                        |
-| Artifact build, and `enlist`'s rewrite of a record's pins                  | not counted | not counted    | nobody (section 5)                             | never                        |
+| Write                                                                | Count       | Bytes          | Charged to                                     | Refused when                 |
+| -------------------------------------------------------------------- | ----------- | -------------- | ---------------------------------------------- | ---------------------------- |
+| Data-plane `PUT` that creates                                        | +1          | + its size     | the caller, who becomes the owner              | either would pass its cap    |
+| Data-plane `PUT` that replaces and grows                             | 0           | + the growth   | the stored owner, whoever writes               | the bytes would pass the cap |
+| A replace that keeps or shrinks; a policy-only or removal-only `PUT` | 0           | 0 or less      | the stored owner                               | never                        |
+| Data-plane `DELETE`                                                  | -1          | - its size     | the stored owner                               | never                        |
+| Object import: `set`, `setAt`, `setAtIf`, `remove`, `removeAt`       | as above    | as above       | the stored owner, or the caller at a free path | as above                     |
+| The core's `/@shared/<pattern>` records                              | not counted | not counted    | nobody                                         | never                        |
+| Deploy that creates a record (`POST /v1/modules`, `PUT :verb/code`)  | +1          | + code length  | the caller, who becomes the owner              | either would pass its cap    |
+| Redeploy that replaces the code                                      | 0           | the difference | the stored owner                               | the bytes would pass the cap |
+| `PUT :verb/policy`; `DELETE :verb/code`                              | 0; -1       | 0; - code      | the stored owner                               | never                        |
+| Strict binding's `DELETE` cascade of bound and anchored verbs        | -1 each     | - code each    | each verb's stored owner                       | never                        |
+| Artifact build, and `enlist`'s rewrite of a record's pins            | not counted | not counted    | nobody (section 5)                             | never                        |
 
 - A write is refused only on a dimension it grows. An owner over a cap, because the operator lowered it or after an
   overshoot, can still replace, shrink and delete. A growth that would still leave the owner over is refused.

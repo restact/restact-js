@@ -827,9 +827,9 @@ list a pin by redeploying while read-only replicas run on another one.
   that pin runs the verb.
 - A custom `VerbStore` must keep `artifactHashes` through `put` and `get` and leave it off the headers `list` returns;
   `@restact/core/contract`'s verb store suite checks both. A store that drops it makes every call compile and write.
-- The `ArtifactStore` has no delete, so entries for an old pin stay until the host expires them
-  ([#182](https://github.com/stackumi/restact-js/issues/182),
-  [#173](https://github.com/stackumi/restact-js/issues/173)).
+- The `ArtifactStore` has no delete, so entries for an old pin stay until the store drops them. `memoryStore` drops
+  the least recently used once its total passes `maxArtifactBytes` ([Stores](#stores)); the SQL store's sweep is
+  [#173](https://github.com/stackumi/restact-js/issues/173).
 
 ### The object import
 
@@ -1374,6 +1374,12 @@ Every method of `ObjectStore`, `VerbStore` and `ArtifactStore` takes a trailing 
 such as a cursor. A store written with fewer parameters still type-checks, a store that ignores the signal stays
 correct, and one that honors it may reject once the signal aborts. `memoryStore()` ignores it. A shared build's
 bookkeeping writes get none ([Upgrading the runner](#upgrading-the-runner)).
+
+`memoryStore({ maxArtifactBytes })` caps the total bytes of its artifact cache, 64 MiB by default; it is the total,
+not a per-artifact limit. When a put takes the total over the cap, the least recently used artifacts are dropped
+(a get or a put makes one most recently used). A dropped artifact costs one recompile on the next call. An artifact
+larger than the cap is not cached and is rebuilt on every call, so keep the cap above the largest artifact. A value
+that is not a positive integer throws a `TypeError` when the store is made.
 
 `memoryStore()` keeps nothing across restarts. [`@restact/store-sql`](../store-sql) is the persistent store, with
 objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1. Durable Object SQL

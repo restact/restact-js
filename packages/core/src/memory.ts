@@ -11,13 +11,20 @@ import type {
 // How many segments of a pattern the trie indexes; see the trie below.
 const TRIE_DEPTH = 8;
 
+// Compiled artifacts are rebuilt on a miss, so the cache may drop them; this bounds what an unbounded run of deploys
+// can pin.
+const DEFAULT_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
+
 // Every call checks and writes in one synchronous step on one thread, so the conditional write is
 // atomic without a lock. Values are cloned on the way in and out so a caller cannot edit a stored one.
-export function memoryStore(): {
+export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   objects: ObjectStore;
   verbs: VerbStore;
   artifacts: ArtifactStore;
 } {
+  const maxArtifactBytes = opts.maxArtifactBytes ?? DEFAULT_MAX_ARTIFACT_BYTES;
+  if (!Number.isSafeInteger(maxArtifactBytes) || maxArtifactBytes < 1)
+    throw new TypeError("memoryStore: maxArtifactBytes must be a positive integer");
   let counter = 0;
   const nextVersion = () => `v${++counter}`;
 
@@ -307,11 +314,31 @@ export function memoryStore(): {
   };
 
   const blobs = new Map<string, Uint8Array>();
+  let blobBytes = 0;
   const artifacts: ArtifactStore = {
     sync: true,
-    get: (k) => ((b) => b && new Uint8Array(b))(blobs.get(k)),
+    get: (k) => {
+      const b = blobs.get(k);
+      if (!b) return undefined;
+      // Map order is recency: a hit moves the key to the back, eviction takes from the front.
+      blobs.delete(k);
+      blobs.set(k, b);
+      return new Uint8Array(b);
+    },
     put: (k, bytes) => {
+      const old = blobs.get(k);
+      if (old) {
+        blobs.delete(k);
+        blobBytes -= old.byteLength;
+      }
+      if (bytes.byteLength > maxArtifactBytes) return;
       blobs.set(k, new Uint8Array(bytes));
+      blobBytes += bytes.byteLength;
+      for (const [oldest, b] of blobs) {
+        if (blobBytes <= maxArtifactBytes) break;
+        blobs.delete(oldest);
+        blobBytes -= b.byteLength;
+      }
     },
   };
 

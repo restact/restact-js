@@ -681,7 +681,7 @@ export function objectImport(
     );
   };
 
-  // Under `full` the ten functions of ADR 0013 and ADR 0014 act. Under `read` all seventeen of the interface are
+  // Under `full` the functions of ADR 0013, 0014 and 0031 act. Under `read` all seventeen of the interface are
   // supplied, so no call reaches the runner's stand-in: reads answer as under `full`, every other function answers
   // the same for every argument and reaches no store (ADR 0025 section 3). Under `none` nothing is supplied.
   const reads = {

@@ -14,6 +14,9 @@ Amended 2026-11-24 (Nathan), for #242: a record keeps one artifact hash per runn
 Amended by ADR 0022 (2026-11-25): every store method takes a trailing optional `opts?: { signal?: AbortSignal }`; see
 the note under the interfaces.
 
+Amended by ADR 0033 (2026-11-30), for #166: `ObjectStore` and `VerbStore` gain an optional `usage(owner, opts?)`, which the
+core's `ownerQuota` caps read.
+
 ## Context
 
 The core keeps object data and a registry of deployed verbs, and each host brings its own storage: a

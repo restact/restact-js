@@ -5,7 +5,16 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { type Driver, type StoreOptions, sqliteDialect, sqlStore } from "../src/index.ts";
 import { type SqliteLike, sqliteStore } from "../src/sqlite.ts";
-import { type Call, driverFor, faulty, freshDb, MSG, NEWER, recorder, same } from "./helpers.ts";
+import {
+  type Call,
+  driverFor,
+  faulty,
+  freshDb,
+  NEWER,
+  NOT_INSTALLED,
+  recorder,
+  same,
+} from "./helpers.ts";
 
 const CHUNK = 1048576;
 const MiB = CHUNK;
@@ -600,22 +609,22 @@ describe("bytes in and out", () => {
 describe("the schema check covers artifacts", () => {
   const setMeta = (db: DatabaseSync, key: string, value: number) =>
     db.prepare("UPDATE restact_meta SET value = ? WHERE key = ?").run(value, key);
-  it("compat 3: get and put reject with the schema error, not undefined, and write nothing", async () => {
+  it("compat 4: get and put reject with the schema error, not undefined, and write nothing", async () => {
     const db = freshDb();
-    setMeta(db, "schema", 3);
-    setMeta(db, "compat", 3);
+    setMeta(db, "schema", 4);
+    setMeta(db, "compat", 4);
     const a = arts(driverFor(db, "async"));
     assert.ok(a, "the store has artifacts");
-    await assert.rejects(async () => a.get("k"), { message: NEWER(3) });
-    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: NEWER(3) });
+    await assert.rejects(async () => a.get("k"), { message: NEWER(4) });
+    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: NEWER(4) });
     assert.equal(db.prepare("SELECT count(*) AS n FROM restact_artifacts").get()?.n, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM restact_artifact_chunks").get()?.n, 0);
   });
   it("a table set that was never created: get and put reject with the schema error", async () => {
     const a = arts(driverFor(freshDb({ schema: false }), "async"));
     assert.ok(a, "the store has artifacts");
-    await assert.rejects(async () => a.get("k"), { message: MSG() });
-    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: MSG() });
+    await assert.rejects(async () => a.get("k"), { message: NOT_INSTALLED() });
+    await assert.rejects(async () => a.put("k", new Uint8Array([1])), { message: NOT_INSTALLED() });
   });
   it("a missing artifact table is a rejection, never a miss", async () => {
     const { db, a } = fresh();

@@ -5,7 +5,7 @@ import {
   objectStoreContract,
   verbStoreContract,
 } from "../src/contract/index.ts";
-import { memoryStore, type ObjectStore } from "../src/index.ts";
+import { memoryStore, type ObjectStore, type VerbStore } from "../src/index.ts";
 import { syncVerbs } from "./candidates.helpers.ts";
 
 objectStoreContract({ describe, it }, "memoryStore().objects", () => memoryStore().objects);
@@ -535,6 +535,115 @@ describe("memoryStore().verbs.candidates named lookup of deep patterns", () => {
       ["want"],
     );
     assert.ok(steps <= 64, `${steps} map entries visited for one named lookup`);
+  });
+});
+
+// memoryStore keeps per-owner figures, so a host can cap on it (ADR 0033).
+describe("memoryStore() usage", () => {
+  it("objects and verbs each have a usage method", () => {
+    const { objects, verbs } = memoryStore();
+    assert.equal(typeof (objects as { usage?: unknown }).usage, "function");
+    assert.equal(typeof (verbs as { usage?: unknown }).usage, "function");
+  });
+});
+
+// The usage contract cases are held to the measure by a reference store that counts as ADR 0033 says, and a store
+// that counts UTF-16 units must fail them, so the cases do not pass whatever a store reports.
+describe("the usage contract cases", () => {
+  type Bytes = (s: string) => number;
+  const utf8: Bytes = (s) => new TextEncoder().encode(s).length;
+  const units: Bytes = (s) => s.length;
+  const SHARED = (k: string) => k === "/@shared" || k.startsWith("/@shared/");
+
+  function objectsWithUsage(measure: Bytes): ObjectStore {
+    const inner = memoryStore().objects;
+    const held = new Map<string, { owner: string | null; bytes: number }>();
+    return Object.assign(Object.create(inner), {
+      putObject: async (
+        k: string,
+        b: { owner: string | null; members: object },
+        v: string | null,
+      ) => {
+        const r = await inner.putObject?.(k, b as never, v);
+        if (r !== false && !(b.owner === null && SHARED(k))) {
+          held.set(k, { owner: b.owner, bytes: measure(JSON.stringify(b.members)) });
+        }
+        return r;
+      },
+      deleteObject: async (k: string, v: string) => {
+        const r = await inner.deleteObject?.(k, v);
+        if (r === true) held.delete(k);
+        return r;
+      },
+      usage: async (owner: string | null) => {
+        const mine = [...held.values()].filter((h) => h.owner === owner);
+        return { objects: mine.length, bytes: mine.reduce((n, h) => n + h.bytes, 0) };
+      },
+    });
+  }
+  function verbsWithUsage(base = memoryStore().verbs): VerbStore {
+    const inner = base;
+    const held = new Map<string, { owner: string | null; bytes: number }>();
+    type R = { pattern: string; name: string; owner: string | null; code: Uint8Array };
+    const note = (r: R) =>
+      held.set(`${r.pattern}:${r.name}`, { owner: r.owner, bytes: r.code.length });
+    return Object.assign(Object.create(inner), {
+      put: async (r: R, v: string | null) => {
+        const out = await inner.put?.(r as never, v);
+        if (out !== false) note(r);
+        return out;
+      },
+      putBound: async (r: R, v: string | null, a: { path: string; version: string }) => {
+        const out = await inner.putBound?.(r as never, v, a);
+        if (out !== false) note(r);
+        return out;
+      },
+      delete: async (pattern: string, name: string, v: string) => {
+        const out = await inner.delete?.(pattern, name, v);
+        if (out === true) held.delete(`${pattern}:${name}`);
+        return out;
+      },
+      usage: async (owner: string | null) => {
+        const mine = [...held.values()].filter((h) => h.owner === owner);
+        return { verbs: mine.length, bytes: mine.reduce((n, h) => n + h.bytes, 0) };
+      },
+    });
+  }
+
+  const collect = (run: (t: Parameters<typeof objectStoreContract>[0]) => void, min = 10) => {
+    const cases = new Map<string, () => Promise<void>>();
+    run({ describe: (_n, fn) => fn(), it: (n, fn) => cases.set(n, fn) });
+    const usage = [...cases].filter(([n]) => n.startsWith("usage:"));
+    assert.ok(usage.length >= min, "the suite has the usage cases");
+    return usage;
+  };
+
+  it("the object cases pass for a store that counts UTF-8 bytes of the members", async () => {
+    for (const [n, f] of collect((t) =>
+      objectStoreContract(t, "ref", () => objectsWithUsage(utf8)),
+    )) {
+      await f().catch((e) => assert.fail(`${n}: ${e instanceof Error ? e.message : e}`));
+    }
+  });
+
+  it("the object bytes case fails for a store that counts UTF-16 units", async () => {
+    const cases = collect((t) => objectStoreContract(t, "units", () => objectsWithUsage(units)));
+    const c = cases.find(([n]) => n.includes("UTF-8 bytes"));
+    assert.ok(c, "the suite has the UTF-8 bytes case");
+    await assert.rejects(async () => c[1]());
+  });
+
+  it("the verb cases pass for a store that counts the code length", async () => {
+    const pair = () => {
+      const { verbs, objects } = memoryStore();
+      return { verbs: verbsWithUsage(verbs), objects };
+    };
+    for (const [n, f] of collect(
+      (t) => verbStoreContract(t, "ref", () => verbsWithUsage(), pair),
+      9,
+    )) {
+      await f().catch((e) => assert.fail(`${n}: ${e instanceof Error ? e.message : e}`));
+    }
   });
 });
 

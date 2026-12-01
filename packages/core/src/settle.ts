@@ -2,7 +2,13 @@
 // is its, not a code the verb returned.
 import { FAILED, INTEGRITY, isIntegrity, isOperator, OPERATOR, UNAVAILABLE } from "./texts.ts";
 
-export type Settled = { status: number; code: string; detail: string };
+export type Settled = {
+  status: number;
+  code: string;
+  detail: string;
+  // A refusal that names several causes, one entry each (the owner quota's dimensions).
+  errors?: { detail: string }[];
+};
 
 export const TOKEN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 // The codes only the server attests (draft §errors, plus the ones restact-js uses for its own conditions).

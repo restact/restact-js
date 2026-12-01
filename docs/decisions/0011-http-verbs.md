@@ -12,6 +12,8 @@ rulings keep their words and are marked. See "Amendment, 2026-11-15" before the 
 
 Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discovery and `meta` is the parse the frame enforces; a stored record whose `httpVerb` has a `verify` member is held `501` and left out of discovery; and the hold of section 9, "at the `requires` step", comes after authority and before the `requires` check.
 
+Amended by ADR 0033 (2026-11-30), for #166: section 12's cost bullet says the webhook account is separate from the `ownerQuota` caps.
+
 ## Context
 
 The HTTP Verbs extension lets a verb deployed with `http=true` read the request header fields it declared and set its
@@ -395,10 +397,10 @@ store is configured (H§http-features). The decisions the program starts from:
   computed MAC (H§http-replay), so the raw MAC is never stored. Retention is the timestamp plus 360 seconds for a
   scheme with one and 72 hours from acceptance for `github`, the reference defaults. A claim's lease is the tree's wall
   limit plus a margin, after which a crashed holder's claim lapses.
-- Cost (E13, H§http-webhook-cost): restact-js keeps no per-principal quota, so the webhook account is the only account
-  and cannot draw on the owner's own. Its bound is a count of deliveries per owner per day, 65536 by default, held by
-  `charge`; each delivery is also bounded by its wall limit and heap. Exhaustion is `429` `quota` with a detail naming
-  the webhook account, and the claim is released.
+- Cost (E13, H§http-webhook-cost): the webhook account is its own account, separate from the `ownerQuota` caps on stored
+  objects and verbs (ADR 0033), and it cannot draw on the owner's own compute. Its bound is a count of deliveries per
+  owner per day, 65536 by default, held by `charge`; each delivery is also bounded by its wall limit and heap.
+  Exhaustion is `429` `quota` with a detail naming the webhook account, and the claim is released.
 - Authority: restact-js has no `runs-as-owner`, so a verified delivery runs as the anonymous principal
   (§exec-identity).
 - The owner's `read` on the reference is evaluated for a principal holding only the owner's subject, since restact-js

@@ -98,10 +98,13 @@ export const verb = (over: Record<string, unknown> = {}) =>
   }) as never;
 // The two schema refusals every backend reports.
 export const MSG = (prefix = "restact_") =>
-  `@restact/store-sql: schema 1 is not installed under prefix ${prefix}; run the exported schema`;
+  `@restact/store-sql: schema 3 is not installed under prefix ${prefix}; run the exported schema`;
+// The artifact store needs only schema 1, so a table set it refuses is one that was never created.
+export const NOT_INSTALLED = (prefix = "restact_") =>
+  new RegExp(`schema \\d is not installed under prefix ${prefix}; run the exported schema`);
 export const NEWER = (compat: number, prefix = "restact_") =>
   `@restact/store-sql: the tables under prefix ${prefix} need schema ${compat} ` +
-  `or newer and this build is schema 2; upgrade @restact/store-sql`;
+  `or newer and this build is schema 3; upgrade @restact/store-sql`;
 
 // A driver over node:sqlite whose statements matching `fails` throw (or reject) `error`, for pinning which
 // statements consult `lostRace`. `seen` holds every error `lostRace` was asked about; `calls` every statement tried.

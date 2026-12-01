@@ -12,6 +12,7 @@ import {
   guard,
   isThenable,
   membersAt,
+  objectsOver,
   readAccess,
   refuseAnon,
   represent,
@@ -20,6 +21,7 @@ import { bestHead, checkedHeaders, overBytes, storable } from "./path.ts";
 import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
+import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
 import type { Settled } from "./settle.ts";
 import type { Json, MaybePromise, Principal, Stored, VerbHeader, VerbRecord } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
@@ -94,6 +96,8 @@ const SAY = {
   "precondition-failed": [412, "the precondition failed"],
   "object-too-large": [413, "the object would be too large"],
   conflict: [409, "the object changed during the write"],
+  // The detail is the crossed dimensions' (ADR 0033 section 6); this is the code's place in the table.
+  quota: [429, "the owner's quota is full"],
   "property-final": [409, "a final property is already set"],
   "ancestor-claim": [409, CLAIM_DETAIL],
   unavailable: [503, "the object store is unavailable"],
@@ -120,6 +124,13 @@ export function objectImport(
     const message = code === "timeout" && ctx.dl.expired() ? TIMEOUT_DETAIL : message0;
     record.set(JSON.stringify([code, message]), { status, code, detail: message });
     return { code, message };
+  };
+  // The owner's quota, which carries its crossed dimensions: the verb sees the first sentence as the message, and a
+  // refusal it lets out reaches the caller as the whole body.
+  const refuseQuota = (dims: readonly Dim[]) => {
+    const { detail, errors } = quotaBody(dims);
+    record.set(JSON.stringify(["quota", detail]), { status: 429, code: "quota", detail, errors });
+    return { code: "quota" as const, message: detail, dims };
   };
   // A store call that failed: a timeout once the request deadline has passed (#240), else unavailable.
   const down = () => refuse(ctx.dl.expired() ? "timeout" : "unavailable");
@@ -234,9 +245,9 @@ export function objectImport(
   const freePathCode = (
     at: string,
     add: ReadonlyMap<string, Held>,
-    { big, cas, remove }: Opts,
+    { big, cas, remove, hold }: Opts,
     aclRefuses: boolean,
-  ): Code => {
+  ): MaybePromise<Code | readonly Dim[]> => {
     // A removal carries no value and a free path holds nothing to remove.
     if (remove) return "not-found";
     // The property's write acl with the caller as owner, as at a free path (ADR 0018 section 7 step 9).
@@ -245,7 +256,17 @@ export function objectImport(
     if (big) return "object-too-large";
     const all = !cas ? [...bufOf(at), ...add] : [...add];
     const size = new TextEncoder().encode(JSON.stringify(Object.fromEntries(all))).length;
-    return size > ctx.maxBytes ? "object-too-large" : "not-found";
+    if (size > ctx.maxBytes) return "object-too-large";
+    // A free path is a create by the caller, so where it would succeed and the caller's figure is full the answer is
+    // the quota's (ADR 0033 section 8). A held write is checked at its commit.
+    if (hold) return "not-found";
+    return after(
+      objectsOver(ctx, p.sub, 1, () => size),
+      (dims) => {
+        if (dims === FAIL) throw down();
+        return dims.length > 0 ? dims : "not-found";
+      },
+    );
   };
 
   // Steps 7 to 14 of section 6 for the object at `at`: its stored members, the frame's buffer for `at`, and
@@ -285,14 +306,21 @@ export function objectImport(
         });
       // The free path's answer, judged with the caller as owner; its `forbidden` is the property acl's, which ends
       // the frame.
-      const asFree = () => {
-        const c = freePathCode(at, add, o, aclRefuses(p.sub));
-        return c === "forbidden" ? end(c) : refuse(c);
-      };
+      const asFree = (): MaybePromise<never> =>
+        after(freePathCode(at, add, o, aclRefuses(p.sub)), (c): never => {
+          if (typeof c !== "string") throw refuseQuota(c);
+          throw c === "forbidden" ? end(c) : refuse(c);
+        });
       // Authority comes before any read of stored state; a non-reader gets the answer a free path would give.
       // The object's own policy refusal stays catchable; a property acl refusal does not.
-      if (acc && !d.canWrite) throw d.canRead ? refuse("forbidden") : asFree();
-      if (aclRefuses(d.owner)) throw !acc || d.canRead ? end("forbidden") : asFree();
+      if (acc && !d.canWrite) {
+        if (d.canRead) throw refuse("forbidden");
+        return asFree();
+      }
+      if (aclRefuses(d.owner)) {
+        if (!acc || d.canRead) throw end("forbidden");
+        return asFree();
+      }
       // A non-reader's `expected` is never compared, so a mismatch cannot reveal the stored value. Decided on this
       // access read, before the members are read at its version.
       // The member's own read acl is the same rule (ADR 0018 section 7 step 10); an inherited value is never compared.
@@ -368,15 +396,27 @@ export function objectImport(
         return after(acc ? "clear" : foreignCheck(ctx, p, key), (c) => {
           if (c === "lost") throw down();
           if (c === "claimed") throw refuse("ancestor-claim");
+          // Charged to the stored owner, or to the caller at a free path (ADR 0033 section 7).
+          const size = (m: Record<string, Json>) => enc.encode(JSON.stringify(m)).length;
           return after(
-            guard(
-              () =>
-                ctx.dl.gate((o) => ctx.store.putObject?.(key, body, acc ? acc.version : null, o)) ??
-                false,
+            objectsOver(ctx, d.owner, acc ? 0 : 1, () =>
+              acc ? size(next) - size(stored) : size(next),
             ),
-            (v) => {
-              if (v === FAIL) throw down();
-              if (v === false) return again();
+            (dims) => {
+              if (dims === FAIL) throw down();
+              if (dims.length > 0) throw refuseQuota(dims);
+              return after(
+                guard(
+                  () =>
+                    ctx.dl.gate((o) =>
+                      ctx.store.putObject?.(key, body, acc ? acc.version : null, o),
+                    ) ?? false,
+                ),
+                (v) => {
+                  if (v === FAIL) throw down();
+                  if (v === false) return again();
+                },
+              );
             },
           );
         });
@@ -517,6 +557,7 @@ export function objectImport(
       const code = (e as { code?: unknown }).code;
       const c: Code =
         typeof code === "string" && Object.hasOwn(SAY, code) ? (code as Code) : "unavailable";
+      if (c === "quota") return quotaProblem((e as { dims: readonly Dim[] }).dims);
       // The request deadline's 504 has the one detail; a verb's own wall timeout keeps SAY's.
       if (c === "timeout" && ctx.dl.expired()) return requestTimeout();
       return problem(SAY[c][0], c, {}, { detail: SAY[c][1] });

@@ -6,6 +6,8 @@ keys), ADR 0013 (the order of checks for an object write) and ADR 0014 (`propert
 
 Amended by ADR 0025 (2026-11-25): section 7 step 3 changes as ADR 0013 section 6 does.
 
+Amended by ADR 0033 (2026-11-30), for #166: section 7 step 14 gains the owner quota check.
+
 Amended 2026-11-29 by [ADR 0027](0027-object-binding.md): that record settles #185 (object-binding modes and the
 root-scope gate) before the release. Where this record places #185 after the release (the follow-up line under
 "Consequences" and ruling Q1), read it as settled by ADR 0027. #186 (multi-tenant verb authors and `props`) stays after
@@ -242,6 +244,8 @@ the error of the first step that fails.
     stored members with the frame's buffer for the bound path, or the declaration's state with the frame's shared
     buffer): `property-final` (409). A removal of an unset `final` property passes.
 14. Size: `object-too-large`, as ADR 0013 step 13.
+
+    Then the owner's quota, as ADR 0013 step 13 states it (ADR 0033): `quota`. Skipped for a removal.
 15. The write: into the frame's buffer for the bound path, into the frame's shared buffer for a `shared` name, else
     `putObject` at the version read. A lost race goes back to step 7; the third is `conflict`.
 

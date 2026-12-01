@@ -61,7 +61,8 @@ works within the same bound. Middleware before the adapter that listens for `dat
 ## Host and target
 
 - The URL is the scheme, the `Host` field and `req.originalUrl`. The scheme is `https` when the socket is TLS.
-  `req.protocol`, `req.host` and `X-Forwarded-*` are never read.
+  `req.protocol`, `req.host` and `X-Forwarded-*` are never read. Behind a proxy that rewrites `Host` or ends TLS, set
+  `publicOrigin` on the core for the origin written into emitted URIs.
 - An absolute-form target (`GET http://host/path`) is the URL itself, matched case-insensitively. The core checks
   the target's host against `hosts`, not against the `Host` field, so a target host outside `hosts` is `403`.
 - The core gets `req.originalUrl` as `target`, so it sees dot segments and refuses them.

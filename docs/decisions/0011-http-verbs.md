@@ -12,7 +12,7 @@ rulings keep their words and are marked. See "Amendment, 2026-11-15" before the 
 
 Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discovery and `meta` is the parse the frame enforces; a stored record whose `httpVerb` has a `verify` member is held `501` and left out of discovery; and the hold of section 9, "at the `requires` step", comes after authority and before the `requires` check.
 
-Amended by ADR 0033 (2026-11-30), for #166: section 12's cost bullet no longer says restact-js keeps no per-principal quota; the webhook account is separate from `ownerQuota`.
+Amended by ADR 0033 (2026-11-30), for #166: section 12's cost bullet says the webhook account is separate from the `ownerQuota` caps.
 
 ## Context
 

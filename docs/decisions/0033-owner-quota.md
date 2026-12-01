@@ -1,7 +1,7 @@
 # 0033. Owner quota
 
 Status: Accepted, 2026-11-28, for #166. Rulings under "Rulings" (Nathan, 2026-11-24 and 2026-11-28; Christopher Byrd,
-2026-11-30, on the two choices they left open). It amends ADRs 0005, 0011, 0013, 0016 and 0032.
+2026-11-30, on the two choices they left open). It amends ADRs 0005, 0011, 0013, 0016, 0018, 0027 and 0032.
 
 Code references are to main at a504c99.
 
@@ -349,10 +349,11 @@ ADR 0016:
   `compat <= 3 && 3 <= schema`, the artifact store keeps `1 <= schema` and the ledger `schema >= 2`.
 - Its status line records the amendment.
 
-ADR 0005's status line records that the object and verb stores gain the optional `usage`. ADR 0013 section 6 gains
-the quota check between steps 13 and 14, and section 9's code table a `quota` row (`429`). ADR 0011's "restact-js
-keeps no per-principal quota, so the webhook account is the only account" and the same sentence in ADR 0032 section 7
-read "no per-principal compute quota" and "the only compute account".
+ADR 0005's status line records that the object and verb stores gain the optional `usage`. ADR 0013 section 6 gains the
+quota check within step 13, section 8 the `quota` free-path answer, and section 9's code table a `quota` row (`429`).
+ADR 0018 section 7 gains the same check in step 14, and ADR 0027's ancestor claim is followed by it. ADR 0011's cost
+bullet and ADR 0032 section 7, which said restact-js keeps no per-principal quota, say the webhook account is separate
+from the `ownerQuota` caps.
 
 ### 10. The store contract cases
 
@@ -560,7 +561,8 @@ An attacker can control requests, the object values it writes and the code of th
   deploy tool, so it gains nothing else. restactd's `restact mcp` bridge and its plugins see a `429` with no
   `Retry-After` as they see restactd's. restact-js ships no plugins.
 - It amends ADR 0005 (the store interfaces), ADR 0011 and ADR 0032 section 7 (their sentence on quotas), ADR 0013
-  (sections 6 and 9) and ADR 0016 (section 5, "Extension path" and "Scope"), each with the code.
+  (sections 6, 8 and 9), ADR 0018 (section 7), ADR 0027 (the ancestor
+  claim's place in the order) and ADR 0016 (section 5, "Extension path" and "Scope"), each with the code.
 
 ## Rulings
 

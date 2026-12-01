@@ -66,14 +66,20 @@ describe("the automatic sweep over a sync driver", () => {
   it("runs inside the put, which still returns without a promise", () => {
     const { db, driver } = open();
     const ins = db.prepare(
-      "INSERT INTO restact_artifacts (ns, key, gen, chunks, bytes_len, put_at) VALUES ('', 'old', 'g', 0, 0, ?)",
+      "INSERT INTO restact_artifacts (ns, key, gen, chunks, bytes_len, put_at) VALUES ('sync-a', 'old', 'g', 0, 0, ?)",
     );
     ins.run(T0 - EXPIRE - 1);
-    const { artifacts } = store.sqlStore(driver, store.sqliteDialect, { now: () => T0 });
+    const { artifacts } = store.sqlStore(driver, store.sqliteDialect, {
+      namespace: "sync-a",
+      now: () => T0,
+    });
     const r = artifacts.put("k", new Uint8Array([1, 2]));
     assert.equal(r, undefined, "no promise");
     const keys = db.prepare("SELECT key FROM restact_artifacts ORDER BY key").all();
-    assert.deepEqual(keys, [{ key: "k" }]);
+    assert.deepEqual(
+      keys.map((r) => ({ ...r })),
+      [{ key: "k" }],
+    );
   });
 
   it("swallows a sweep error thrown synchronously", () => {
@@ -84,7 +90,10 @@ describe("the automatic sweep over a sync driver", () => {
       (sql) => /^\s*DELETE FROM restact_artifacts\b/.test(sql),
       new Error("boom"),
     );
-    const { artifacts } = store.sqlStore(f.driver, store.sqliteDialect, { now: () => T0 });
+    const { artifacts } = store.sqlStore(f.driver, store.sqliteDialect, {
+      namespace: "sync-b",
+      now: () => T0,
+    });
     const data = new Uint8Array([4, 5, 6]);
     assert.equal(artifacts.put("k", data), undefined);
     assert.ok(f.state.fired > 0, "the sweep statement was attempted");

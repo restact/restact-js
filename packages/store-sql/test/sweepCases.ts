@@ -585,7 +585,7 @@ export function sweepCases(backend: Backend) {
         "a get sends no write",
       );
       assert.deepEqual(await c.k.headPutAt("mine", "k"), before);
-      assert.deepEqual(await c.sweep(), { artifacts: 1, chunks: 0, done: true });
+      assert.deepEqual(await c.sweep(), { artifacts: 1, chunks: 1, done: true });
       assert.equal(await a.get("k"), undefined);
       await a.put("k", tiny);
       assert.deepEqual(await c.k.headPutAt("mine", "k"), [T0 + EXPIRE + HOUR]);

@@ -2,8 +2,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { memoryStore } from "../src/index.ts";
-import { deploy } from "./deploy.helpers.ts";
-import { COMPONENT, COMPONENT2, envelope, MiB, steerStore, wasmRig } from "./wasm.helpers.ts";
+import {
+  COMPONENT,
+  COMPONENT2,
+  deployWasm,
+  envelope,
+  MiB,
+  steerStore,
+  wasmRig,
+} from "./wasm.helpers.ts";
 
 // The default-cap cases compare lengths: a failed assertion would print 40 MiB.
 const len = (b: unknown) => (b as Uint8Array | undefined)?.byteLength;
@@ -124,11 +131,31 @@ describe("memoryStore artifact cache: total-bytes cap", () => {
     c.put("a", sized(4, 1));
     c.put("b", sized(4, 2));
     c.put("a", sized(4, 9));
-    // Counted twice, a would be 12 bytes and b would be evicted here.
+    // Counted twice, the total would be 12 and b would be evicted here.
     assert.deepEqual(c.get("a"), sized(4, 9));
     assert.deepEqual(c.get("b"), sized(4, 2));
     c.put("c", sized(4));
     assert.equal(c.get("a"), undefined, "a's re-put was before b's get, then b was read last");
+  });
+
+  it("a re-put marks the key most recently used", () => {
+    const c = cache(8);
+    c.put("a", sized(4, 1));
+    c.put("b", sized(4, 2));
+    c.put("a", sized(4, 9));
+    c.put("c", sized(4));
+    assert.equal(c.get("b"), undefined, "b is now the least recently used");
+    assert.deepEqual(c.get("a"), sized(4, 9));
+  });
+
+  it("an oversized re-put takes the old entry's bytes out of the total", () => {
+    const c = cache(8);
+    c.put("a", sized(4));
+    c.put("a", sized(9));
+    c.put("b", sized(4));
+    c.put("c", sized(4));
+    assert.deepEqual(c.get("b"), sized(4));
+    assert.deepEqual(c.get("c"), sized(4));
   });
 
   it("a re-put with a different size replaces the size in the total", () => {
@@ -198,7 +225,7 @@ describe("a core on a small artifact cache rebuilds what the cache dropped", () 
     return r;
   };
   const dep = async (r: ReturnType<typeof rigOn>, route: string, src: Uint8Array) => {
-    const res = await deploy(r, route, { as: "alice", ct: "application/wasm", src });
+    const res = await deployWasm(r, route, { src });
     assert.equal(res.status, 201, await res.clone().text());
   };
   const call = (r: ReturnType<typeof rigOn>, route: string) =>
@@ -233,7 +260,7 @@ describe("a core on a small artifact cache rebuilds what the cache dropped", () 
     assert.equal(r.wasm.compiles.at(-1)?.recompile, true);
   });
 
-  it("a plain call on an unbounded-enough cache does not rebuild (the check above is not vacuous)", async () => {
+  it("a call on a cache that holds the artifact does not rebuild", async () => {
     const r = rigOn(1024);
     await dep(r, "k:v", COMPONENT);
     const compiles = r.wasm.compiles.length;

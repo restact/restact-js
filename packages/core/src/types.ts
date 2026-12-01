@@ -10,6 +10,8 @@ export type Access = { owner: string | null; policy?: ObjectPolicy; version: str
 export type Stored = Access & { members: Record<string, Json> };
 // The request's cancellation (#240): a store may stop early when it aborts, and one that ignores it stays correct.
 type CallOpts = { signal?: AbortSignal };
+// `descending` walks a scan from the top of its range down (#395).
+export type ScanOpts = CallOpts & { descending?: boolean };
 
 export interface ObjectStore {
   readonly sync?: true;
@@ -50,7 +52,7 @@ export interface ObjectStore {
     prefix: string,
     after: string | undefined,
     limit: number,
-    opts?: CallOpts,
+    opts?: ScanOpts,
   ): MaybePromise<{ items: { path: string; object: Stored }[]; more: boolean }>;
   // What `owner` holds: its objects, and the UTF-8 bytes of their data as `JSON.stringify(members)`. `null` is the
   // anonymous owner, and the core's `/@shared` records are not counted. Optional: without it `ownerQuota` cannot cap

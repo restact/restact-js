@@ -1032,13 +1032,15 @@ export function sqlStore(
             const left = n - Number(gone);
             if (left <= 0) return Number(gone);
             stop(o?.signal);
-            // A window with two newer ones is refused by charge, so removing it changes no answer.
+            // Charge refuses a window with two newer ones, but a Postgres charge that read its count before a newer
+            // window committed may still insert after a sweep. Deleting only windows with three newer ones keeps the
+            // row such a charge needs, so a sweep never changes an answer.
             return then(
               driver.run(
                 fix(
-                  `DELETE FROM ${chg} WHERE (ns, owner, win) IN (SELECT a.ns, a.owner, a.win FROM ${chg} a ` +
-                    "WHERE a.ns = ? AND (SELECT COUNT(*) FROM " +
-                    `${chg} b WHERE b.ns = a.ns AND b.owner = a.owner AND b.win > a.win) >= 2 LIMIT ?)`,
+                  `DELETE FROM ${chg} WHERE (ns, owner, win) IN (SELECT ns, owner, win FROM (SELECT ns, owner, win, ` +
+                    `LEAD(win, 3) OVER (PARTITION BY owner ORDER BY win) AS w3 FROM ${chg} WHERE ns = ?) s ` +
+                    "WHERE w3 IS NOT NULL LIMIT ?)",
                 ),
                 [ns, left],
               ),

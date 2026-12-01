@@ -1011,8 +1011,9 @@ export function sqlStore(
         () =>
           wrote(
             `INSERT INTO ${chg} (ns, owner, win, n) SELECT ?, ?, CAST(? AS BIGINT), 1 WHERE CAST(? AS BIGINT) > 0 ` +
+              `AND (SELECT COUNT(*) FROM ${chg} WHERE ns = ? AND owner = ? AND win > CAST(? AS BIGINT)) < 2 ` +
               `ON CONFLICT (ns, owner, win) DO UPDATE SET n = ${chg}.n + 1 WHERE ${chg}.n < CAST(? AS BIGINT)`,
-            [ns, owner, int(window, "window"), int(bound, "bound"), bound],
+            [ns, owner, int(window, "window"), int(bound, "bound"), ns, owner, window, bound],
           ),
         o?.signal,
       ),
@@ -1031,13 +1032,13 @@ export function sqlStore(
             const left = n - Number(gone);
             if (left <= 0) return Number(gone);
             stop(o?.signal);
-            // A window older than the owner's newest is never charged again.
+            // A window with two newer ones is refused by charge, so removing it changes no answer.
             return then(
               driver.run(
                 fix(
                   `DELETE FROM ${chg} WHERE (ns, owner, win) IN (SELECT a.ns, a.owner, a.win FROM ${chg} a ` +
-                    "WHERE a.ns = ? AND EXISTS (SELECT 1 FROM " +
-                    `${chg} b WHERE b.ns = a.ns AND b.owner = a.owner AND b.win > a.win) LIMIT ?)`,
+                    "WHERE a.ns = ? AND (SELECT COUNT(*) FROM " +
+                    `${chg} b WHERE b.ns = a.ns AND b.owner = a.owner AND b.win > a.win) >= 2 LIMIT ?)`,
                 ),
                 [ns, left],
               ),

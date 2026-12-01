@@ -35,7 +35,7 @@ const copy = (r: LedgerReplay): LedgerReplay => ({
 // restart, and a second instance has its own.
 export function memoryLedger(): RequestLedger {
   const entries = new Map<string, Entry>();
-  // owner -> window -> count. Only the owner's newest window can still be charged, so older ones go on each charge.
+  // owner -> window -> count. A window with two newer ones is closed (charge refuses it), so only those are dropped.
   const charges = new Map<string, Map<number, number>>();
   const at = (kind: LedgerKind, scope: string) => `${kind}\0${scope}`;
 
@@ -132,9 +132,14 @@ export function memoryLedger(): RequestLedger {
         w = new Map();
         charges.set(owner, w);
       }
-      let newest = window;
-      for (const k of w.keys()) if (k > newest) newest = k;
-      for (const k of [...w.keys()]) if (k < newest && k !== window) w.delete(k);
+      // The newest two windows stay open, so a clock that lags by under one window still charges the shared window.
+      const closed = (k: number) => {
+        let newer = 0;
+        for (const j of w.keys()) if (j > k) newer++;
+        return newer >= 2;
+      };
+      for (const k of [...w.keys()]) if (closed(k)) w.delete(k);
+      if (closed(window)) return false;
       const n = w.get(window) ?? 0;
       if (!(n < bound)) return false;
       w.set(window, n + 1);
@@ -144,14 +149,11 @@ export function memoryLedger(): RequestLedger {
       let n = sweepEntries(now, limit);
       for (const [owner, w] of charges) {
         if (n >= limit) break;
-        let newest = -Infinity;
-        for (const k of w.keys()) if (k > newest) newest = k;
-        for (const k of [...w.keys()]) {
+        const keys = [...w.keys()].sort((a, b) => b - a);
+        for (const k of keys.slice(2)) {
           if (n >= limit) break;
-          if (k < newest) {
-            w.delete(k);
-            n++;
-          }
+          w.delete(k);
+          n++;
         }
         if (w.size === 0) charges.delete(owner);
       }

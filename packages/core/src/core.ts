@@ -98,7 +98,7 @@ function checkPublicOrigin(v: unknown): string | undefined {
     if (!host.includes("*") && !host.split(".").includes("") && u.port !== "0") return v;
   }
   throw new TypeError(
-    `createCore: publicOrigin must equal new URL(value).origin with an http or https scheme, got ${JSON.stringify(v)}`,
+    `createCore: publicOrigin must be an http or https origin as new URL(value).origin writes it, with no *, empty label or port 0, got ${JSON.stringify(v)}`,
   );
 }
 

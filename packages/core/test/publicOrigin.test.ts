@@ -24,6 +24,8 @@ describe("publicOrigin is validated at construction", () => {
     "https://h.example ",
     "https://*.example",
     "https://h.example..",
+    "https://.example",
+    "https://h..example",
     "https://h.example:0",
   ];
   for (const v of bad) {

@@ -3,7 +3,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { act, type CRig, composeRig, post, prog, put, type Step } from "./compose.helpers.ts";
+import { clock, MS } from "./deadline.helpers.ts";
+import { outErr, outOk } from "./helpers.ts";
 import { who } from "./invoke.helpers.ts";
+
+const ASTRAL = String.fromCodePoint(0x1f600); // 4 bytes
+const LONE = String.fromCharCode(0xd800); // 3 bytes, as TextEncoder counts it
 
 type Entry = {
   stream: string;
@@ -327,5 +332,223 @@ describe("a throwing sink", () => {
     });
     assert.ok(out.ok, "the verb still succeeds");
     assert.equal(calls, 3, "two lines and the marker were each offered to the sink");
+  });
+});
+
+describe("the MCP facet's entry", () => {
+  it("a tree started by tools/call invoke_verb gets the budget and one marker at depth 0", async () => {
+    const seen: Seen[] = [];
+    const r = composeRig({
+      mcp: true,
+      maxTreeLogLines: 3,
+      log: (e, f) => seen.push({ e: e as Entry, f }),
+    });
+    await tree(r, lines("r", 2), [{ name: "c:v", steps: lines("c", 3) }]);
+    const res = await r.core.fetch(
+      new Request("http://localhost/restact/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-as": "alice" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "invoke_verb", arguments: { route: "t:v" } },
+        }),
+      }),
+      {},
+      null,
+    );
+    const body = (await res.json()) as { result?: { isError?: boolean } };
+    assert.notEqual(body.result?.isError, true, "the tool call succeeded");
+    assert.deepEqual(
+      verbLines(seen).map((s) => s.e.line),
+      ["r-0", "r-1", "c-0"],
+    );
+    assert.equal(seen.length, 4);
+    const last = seen[3] as Seen;
+    assert.equal(last.e.stream, "dropped");
+    assert.deepEqual(last.e.dropped, { lines: 2, bytes: 6 });
+    assert.deepEqual(last.f, { route: "t:v", depth: 0 });
+  });
+});
+
+type Raw = { opts: { onLog?: (e: unknown) => void } };
+
+describe("every way the root settles sends the marker last, before the call resolves", () => {
+  const logs = (c: Raw) => {
+    for (let i = 0; i < 4; i++) c.opts.onLog?.({ stream: "log", line: `l${i}`, truncated: false });
+  };
+  const settles: [string, () => unknown, (o: { status?: number }) => void][] = [
+    [
+      "a verb error (422)",
+      () => outErr("bad-thing", "m", false),
+      (o) => assert.equal(o.status, 422),
+    ],
+    ["a trap (500)", () => outErr("host-error", "m", true), (o) => assert.equal(o.status, 500)],
+    ["a runner whose invoke rejects", () => Promise.reject(new Error("boom")), () => {}],
+    [
+      "a runner whose invoke throws",
+      () => {
+        throw new Error("boom");
+      },
+      () => {},
+    ],
+  ];
+  for (const [name, behave, check] of settles) {
+    it(name, async () => {
+      const r = composeRig({ maxTreeLogLines: 2 });
+      await tree(r, [], []);
+      r.stub.handler = ((c: Raw) => {
+        logs(c);
+        return behave();
+      }) as never;
+      const { out, seen } = await run(r);
+      assert.equal(out.ok, false, "the invocation did not succeed");
+      check(out as { status?: number });
+      assert.deepEqual(
+        verbLines(seen).map((s) => s.e.line),
+        ["l0", "l1"],
+      );
+      assert.equal(seen.length, 3);
+      const last = seen[2] as Seen;
+      assert.equal(last.e.stream, "dropped");
+      assert.deepEqual(last.e.dropped, { lines: 2, bytes: 4 });
+      assert.deepEqual(last.f, { route: "t:v", depth: 0 });
+    });
+  }
+
+  it("a 504 at the request deadline", async (t) => {
+    const c = clock(t);
+    const r = composeRig({ maxTreeLogLines: 2, requestTimeoutMs: MS });
+    await tree(r, [], []);
+    r.stub.handler = (async (call: Raw) => {
+      logs(call);
+      await c.skew(MS);
+      return outErr("timeout", "m", true);
+    }) as never;
+    const { out, seen } = await run(r);
+    assert.equal(out.ok, false);
+    assert.equal((out as { status?: number }).status, 504);
+    assert.deepEqual(
+      verbLines(seen).map((s) => s.e.line),
+      ["l0", "l1"],
+    );
+    assert.equal(seen.length, 3);
+    assert.equal((seen[2] as Seen).e.stream, "dropped");
+    assert.deepEqual((seen[2] as Seen).e.dropped, { lines: 2, bytes: 4 });
+  });
+});
+
+describe("UTF-8 counting at an exact fit", () => {
+  it("an astral character is 4 bytes", async () => {
+    const r = composeRig({ maxTreeLogBytes: 4 });
+    await tree(
+      r,
+      [
+        ["log", ASTRAL],
+        ["log", "a"],
+      ],
+      [],
+    );
+    const { seen } = await run(r);
+    assert.deepEqual(
+      verbLines(seen).map((s) => s.e.line),
+      [ASTRAL],
+    );
+    assert.equal(seen.length, 2);
+    assert.deepEqual((seen[1] as Seen).e.dropped, { lines: 1, bytes: 1 });
+  });
+
+  it("a lone surrogate is 3 bytes, as TextEncoder counts it", async () => {
+    assert.equal(new TextEncoder().encode(LONE).length, 3);
+    const r = composeRig({ maxTreeLogBytes: 3 });
+    await tree(
+      r,
+      [
+        ["log", LONE],
+        ["log", "a"],
+      ],
+      [],
+    );
+    const { seen } = await run(r);
+    assert.deepEqual(
+      verbLines(seen).map((s) => s.e.line),
+      [LONE],
+    );
+    assert.equal(seen.length, 2);
+    assert.deepEqual((seen[1] as Seen).e.dropped, { lines: 1, bytes: 1 });
+  });
+});
+
+describe("after the root has settled", () => {
+  async function late(limit: number | undefined, n: number) {
+    let held: ((e: unknown) => void) | undefined;
+    const r = composeRig(limit === undefined ? {} : { maxTreeLogLines: limit });
+    await tree(r, lines("r", n), []);
+    const orig = r.stub.handler;
+    r.stub.handler = ((c: Raw) => {
+      held = c.opts.onLog;
+      return orig(c as never);
+    }) as never;
+    const { out, seen } = await run(r);
+    assert.ok(out.ok);
+    const before = seen.length;
+    assert.ok(held, "the runner kept the frame's onLog");
+    held({ stream: "log", line: "late", truncated: false });
+    await new Promise<void>((f) => setImmediate(f));
+    return { seen, before };
+  }
+
+  it("a late line is dropped when the budget was never exhausted", async () => {
+    const { seen, before } = await late(undefined, 1);
+    assert.equal(before, 1);
+    assert.deepEqual(
+      seen.map((s) => s.e.line),
+      ["r-0"],
+    );
+  });
+
+  it("a late line is dropped when the budget was exactly full, with no second marker", async () => {
+    const { seen, before } = await late(2, 2);
+    assert.equal(before, 2);
+    assert.equal(seen.length, 2);
+    assert.equal(markers(seen).length, 0);
+  });
+
+  it("a late line after a marker adds no second marker", async () => {
+    const { seen, before } = await late(1, 2);
+    assert.equal(before, 2);
+    assert.equal(seen.length, 2);
+    assert.equal(markers(seen).length, 1);
+  });
+});
+
+describe("what the core forwards from a runner", () => {
+  it("only log and stderr, rebuilt without extra fields; others neither arrive nor count", async () => {
+    const r = composeRig({ maxTreeLogLines: 2 });
+    await tree(r, [], []);
+    r.stub.handler = ((c: Raw) => {
+      const send = c.opts.onLog as (e: unknown) => void;
+      send({ stream: "dropped", dropped: { lines: 9, bytes: 9 }, line: "x", truncated: false });
+      send({ stream: "weird", line: "y", truncated: false });
+      send({
+        stream: "log",
+        line: "ok",
+        truncated: false,
+        dropped: { lines: 1, bytes: 1 },
+        extra: 1,
+      });
+      send({ stream: "stderr", level: "warn", line: "e", truncated: true });
+      return outOk("done");
+    }) as never;
+    const { out, seen } = await run(r);
+    assert.ok(out.ok);
+    assert.deepEqual(
+      seen.map((s) => s.e),
+      [
+        { stream: "log", line: "ok", truncated: false },
+        { stream: "stderr", level: "warn", line: "e", truncated: true },
+      ],
+    );
   });
 });

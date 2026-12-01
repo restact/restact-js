@@ -2,8 +2,9 @@
 // bind at most 100 parameters.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { d1Store } from "../src/d1.ts";
 import { type Driver, sqliteDialect } from "../src/index.ts";
-import { dbP, freshPrefix, install, storeOn } from "./d1.helpers.ts";
+import { dbP, freshPrefix, install } from "./d1.helpers.ts";
 import { sweepCases } from "./sweepCases.ts";
 
 // The driver d1Store builds, so the store and the sweep run the statements a D1 host runs.
@@ -51,13 +52,7 @@ describe("d1Store carries the bound sweepArtifacts, so a scheduled handler needs
         .bind(ns, T0 - 30 * 86_400_000 - 1)
         .run();
     }
-    const s = (await storeOn(db, prefix, {
-      namespace: "a",
-      now: () => T0,
-      artifactSweep: false,
-    } as never)) as unknown as {
-      sweepArtifacts(): Promise<unknown>;
-    };
+    const s = d1Store(db, { prefix, namespace: "a", now: () => T0, artifactSweep: false });
     assert.deepEqual(await s.sweepArtifacts(), { artifacts: 1, chunks: 0, done: true });
     const left = await db.prepare(`SELECT ns FROM ${prefix}artifacts`).all();
     assert.deepEqual(

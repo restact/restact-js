@@ -80,7 +80,7 @@ if (!URL) {
       namespace: "a",
       now: () => T0,
       artifactSweep: false,
-    } as never) as unknown as { sweepArtifacts(): Promise<unknown> };
+    });
     assert.deepEqual(await s.sweepArtifacts(), { artifacts: 1, chunks: 0, done: true });
     const left = await pool.query(`SELECT ns FROM ${prefix}artifacts`);
     assert.deepEqual(
@@ -123,6 +123,8 @@ if (!URL) {
       const left = await pool.query(`SELECT key, gen FROM ${prefix}artifacts`);
       assert.deepEqual(left.rows, [{ key: "k", gen: "g1" }]);
     } finally {
+      // A failed assertion must not leave the writer's transaction open: it would hold the lock the cleanup needs.
+      await writer.query("ROLLBACK").catch(() => undefined);
       writer.release();
       sweeper.release();
     }

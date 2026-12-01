@@ -266,7 +266,7 @@ pass a count, so its caps can be exceeded by the number of claims racing for the
 (section 1). `accept` and `release` are updates and deletes conditioned on `holder` and a live lease. `charge` is an
 upsert conditioned on `count < bound` and on fewer than two newer windows of the owner, in the same statement. The SQL
 sweep deletes only windows with three newer windows, one more than `charge` refuses: at `READ COMMITTED` a charge's
-snapshot can predate the newer window that closed it, so the row it conflicts on must still exist. No statement needs an interactive transaction, so ADR 0016's single-statement
+snapshot can predate the newer window that closed it, so the row it conflicts on must still exist. No statement
 needs an interactive transaction, so ADR 0016's single-statement driver is enough.
 
 ### 8. Discovery and conformance

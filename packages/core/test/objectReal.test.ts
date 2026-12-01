@@ -144,8 +144,9 @@ function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
       assert.equal((await run(r, "ok:v")).out, "up");
     });
 
-    for (const f of ["query({})", "getBytes()", "getBytesAt('/p')"]) {
-      // These refuse until their own record (ADR 0013 section 1); shape and shapeAt are supplied (ADR 0014).
+    for (const f of ["query({})"]) {
+      // query refuses until its own record (ADR 0013 section 1); shape and shapeAt are supplied (ADR 0014), and
+      // getBytes and getBytesAt answer none (ADR 0031 section 1).
       it(`obj.${f} still ends 501 unsupported-feature`, async () => {
         const r = rig({ runner: mk().runner() as never });
         await put(r, "a/b:v", { src: verb(`try { obj.${f}; } catch (e) {} return 'x'`) });

@@ -707,6 +707,9 @@ export function objectImport(
           removeAt: (at: unknown, name: unknown) => unset(pathOf(at, ctx.maxPathBytes), name),
           shape: () => shapeOf(path()),
           shapeAt: (at: unknown) => shapeOf(denied ? undefined : pathOf(at, ctx.maxPathBytes)),
+          // Binary values are not served (ADR 0031 section 1), so the answer is none whatever the call or grant.
+          getBytes: noBytes,
+          getBytesAt: noBytes,
         }
       : eff.object === "read"
         ? {

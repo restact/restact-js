@@ -17,6 +17,7 @@ import {
   type Obj,
   type ORig,
   objectRig,
+  readOnly,
   refusal,
   run,
   seed,
@@ -27,10 +28,6 @@ const OBJECT = "rest-act:plugin/object";
 const code = (v: unknown) => (v as { code: string }).code;
 const EMPTY = { properties: [], children: [], verbs: [] };
 
-const readOnly = (i: ObjectStore): ObjectStore => {
-  const { putObject: _p, deleteObject: _d, ...rest } = i;
-  return rest;
-};
 const noChildren = (i: ObjectStore): ObjectStore => {
   const { children: _c, ...rest } = i;
   return rest;

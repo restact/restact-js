@@ -1,7 +1,8 @@
 # 0025. Effective grants
 
 Status: Accepted, 2026-11-25, for #245. Rulings 1 to 7 and the two on the open questions: Nathan, 2026-11-24 (#245). Accepted
-by Nathan, 2026-11-25. Amended 2026-11-29 for #291 and #293: see the note at the end of section 7.
+by Nathan, 2026-11-25. Amended 2026-11-29 for #291 and #293: see the note at the end of section 7. Amended 2026-11-30
+for #296: a failed read is `504`, not `503`, once the request deadline has passed.
 
 ## Context
 
@@ -215,7 +216,8 @@ runner's stand-in, for a script and for a component alike (O l.845-858):
 
 The last four rows look at nothing: no argument, no kind of verb or frame, no principal, no earlier failed read, no
 store. A write is refused before `forbidden-side-effect`, `unsupported-consistency`, `unauthorized` and every check of
-a name, a path or a value. A failed read in the same frame still makes the frame's answer `503` (ADR 0013 section 5).
+a name, a path or a value. A failed read in the same frame still makes the frame's answer `503`, or `504` once the
+request deadline has passed (ADR 0013 section 5, ADR 0022 section 4).
 The runner needs no change: both drivers already bridge the seventeen names (`pluginFunctions` in `load.ts`). The
 pinned `js_runner.wasm` imports fifteen of them, all but `setBytes` and `setBytesAt`.
 
@@ -596,7 +598,8 @@ without `children`, and a `sync` writable store beside an async VerbStore in pro
 - `shape` and `shapeAt` give three empty lists, `getBytes` and `getBytesAt` none and `query` an empty page, for the
   bound object, another readable one, a missing one, one the caller may not read and an invalid path, with no store
   call.
-- A caught failed `get` followed by a refused write is still `503`, and no composed call runs.
+- A caught failed `get` followed by a refused write is still `503`, and no composed call runs. The `504` past the
+  request deadline is pinned in `deadlineObjectRead.test.ts`.
 - Under `object=deny` the reads are none with no store call and the verb does not list `object`.
 
 Deploy and the ceiling: on a compose-denied pool, `compose=allow` is `201`, stores no `grants` and lists no compose,

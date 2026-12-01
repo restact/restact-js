@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { artifactOf, type WasmCtx } from "../src/artifact.ts";
 import { createExecutors } from "../src/executors.ts";
 import type { VerbRecord } from "../src/index.ts";
-import { NO_DEADLINE } from "./deadline.helpers.ts";
+import { NO_DEADLINE, until as reaches } from "./deadline.helpers.ts";
 import { deploy, ROUTE, VERB } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import {
@@ -440,15 +440,15 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
 
   // t.mock restores the timers when the test ends, a timeout included.
   it("a caller with no until stops waiting after 30 s with 503, drops the flight, and the next call builds again", {
-    timeout: 5000,
+    timeout: 60_000,
   }, async (t) => {
     const { r, w } = await tree();
     w.next = () => new Promise(() => {});
     t.mock.timers.enable({ apis: ["setTimeout"] });
     try {
       const first = rootCall(r, "c:v");
-      for (let i = 0; i < 200 && w.compiles.length < 1; i++)
-        await new Promise((f) => setImmediate(f));
+      // Real time, not a count of turns: the build starts behind crypto.subtle work on libuv's thread pool.
+      await reaches(() => w.compiles.length >= 1, "the build to start");
       assert.equal(w.compiles.length, 1, "the build started");
       for (let i = 0; i < 20; i++) await new Promise((f) => setImmediate(f)); // the wait timer is set
       let done = false;

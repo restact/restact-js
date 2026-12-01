@@ -485,9 +485,9 @@ would need from a store was checked against this design.
   with rows changed, as a subpath export. It ships when the three contract suites pass on it, the race cases over
   real concurrency, and its README gives its key and row ceilings. Durable Object SQL (#161) is `sqliteDialect` over
   `sql.exec(query, ...params).toArray()`.
-- Not added now: an index on `owner` (a per-owner cap or listing needs it, and an unused index costs every write), a
-  change sequence on objects (an event log starts when the feature does and needs no backfill), and a generic blob
-  table (the artifact chunk code is written so a second table can reuse it).
+- Added later: an index on `(ns, owner)`, added by ADR 0033 for the caps.
+- Not added now: a change sequence on objects (an event log starts when the feature does and needs no backfill), and a
+  generic blob table (the artifact chunk code is written so a second table can reuse it).
 
 ## Scope
 

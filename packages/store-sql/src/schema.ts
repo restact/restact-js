@@ -2,7 +2,7 @@ import type { Dialect } from "./dialect.ts";
 import { prefixOf } from "./text.ts";
 
 // One statement per entry, every one safe to run again, though not concurrently on Postgres. `meta` holds the
-// schema installed (2: the ledger tables) and the lowest code schema (`compat`) that may still use the tables.
+// schema installed (3: the owner indexes) and the lowest code schema (`compat`) that may still use the tables.
 export function schema(dialect: Dialect, opts: { prefix?: string } = {}): string[] {
   const p = prefixOf(opts.prefix);
   const { keyText: k, blob: b } = dialect;
@@ -14,11 +14,14 @@ export function schema(dialect: Dialect, opts: { prefix?: string } = {}): string
       `leaf ${k} NOT NULL, owner ${k}, policy TEXT, members TEXT NOT NULL, version TEXT NOT NULL, ` +
       `created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (ns, path))`,
     `CREATE INDEX IF NOT EXISTS ${p}objects_children ON ${p}objects (ns, parent, leaf)`,
+    // The per-owner caps read an aggregate through these (ADR 0033).
+    `CREATE INDEX IF NOT EXISTS ${p}objects_owner ON ${p}objects (ns, owner)`,
     `CREATE TABLE IF NOT EXISTS ${p}verbs (ns ${k} NOT NULL, name ${k} NOT NULL, pattern ${k} NOT NULL, ` +
       `owner ${k}, policy TEXT, declarations TEXT NOT NULL, lang TEXT NOT NULL, code ${b} NOT NULL, ` +
       `extra TEXT NOT NULL, version TEXT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, ` +
       `PRIMARY KEY (ns, name, pattern))`,
     `CREATE INDEX IF NOT EXISTS ${p}verbs_pattern ON ${p}verbs (ns, pattern, name)`,
+    `CREATE INDEX IF NOT EXISTS ${p}verbs_owner ON ${p}verbs (ns, owner)`,
     `CREATE TABLE IF NOT EXISTS ${p}artifacts (ns ${k} NOT NULL, key ${k} NOT NULL, gen TEXT NOT NULL, ` +
       `chunks INTEGER NOT NULL, bytes_len BIGINT NOT NULL, put_at BIGINT NOT NULL, PRIMARY KEY (ns, key))`,
     `CREATE TABLE IF NOT EXISTS ${p}artifact_chunks (ns ${k} NOT NULL, key ${k} NOT NULL, gen TEXT NOT NULL, ` +
@@ -31,8 +34,11 @@ export function schema(dialect: Dialect, opts: { prefix?: string } = {}): string
     `CREATE INDEX IF NOT EXISTS ${p}ledger_owner ON ${p}ledger (ns, owner, retain_until)`,
     `CREATE TABLE IF NOT EXISTS ${p}ledger_charge (ns ${k} NOT NULL, owner ${k} NOT NULL, win BIGINT NOT NULL, ` +
       `n INTEGER NOT NULL, PRIMARY KEY (ns, owner, win))`,
-    // Last, so a step that stops early leaves schema 1. An UPDATE because the insert above keeps an existing row, and
-    // never lowers a number a newer build set. `compat` stays 1: the new tables are additive.
+    // The ledger tables stand, so the ledger may run. An UPDATE because the insert above keeps an existing row, and
+    // it never lowers a number a newer build set.
     `UPDATE ${p}meta SET value = 2 WHERE key = 'schema' AND value < 2`,
+    // Last, after both owner indexes, so a step that stops early leaves the lower number and the object and verb stores
+    // refuse the table set. `compat` stays 1: the tables and indexes are additive, and an older build runs on them.
+    `UPDATE ${p}meta SET value = 3 WHERE key = 'schema' AND value < 3`,
   ];
 }

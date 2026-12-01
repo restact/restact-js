@@ -27,7 +27,7 @@ sqlLedgerSuite({
     return (dbs.get(p) as DatabaseSync).prepare(sql).all() as Record<string, unknown>[];
   },
   open: async (p, opts) => sqliteStore(dbs.get(p) as DatabaseSync, { prefix: p, ...opts }),
-  // sqliteStore runs the schema on construction, so this builds the store over the driver alone.
+  // sqliteStore runs the schema on construction, so this builds the store over the driver alone; async, because a sync driver checks the schema at construction.
   openInstalled: async (p) =>
-    sqlStore(driverFor(dbs.get(p) as DatabaseSync), sqliteDialect, { prefix: p }),
+    sqlStore(driverFor(dbs.get(p) as DatabaseSync, "async"), sqliteDialect, { prefix: p }),
 });

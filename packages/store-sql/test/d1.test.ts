@@ -16,6 +16,7 @@ import {
   expectedFor,
   idsOf,
   MSG,
+  NOT_INSTALLED,
   obj,
   PATHS,
   same,
@@ -190,7 +191,7 @@ describe("the schema check", () => {
     await assert.rejects(async () => objects.getObject("/x"), m);
     await assert.rejects(async () => objects.putObject("/x", obj(), null), m);
     await assert.rejects(async () => verbs.list(), m);
-    await assert.rejects(async () => artifacts.get("k"), m);
+    await assert.rejects(async () => artifacts.get("k"), { message: NOT_INSTALLED(prefix) });
     await install(prefix);
     assert.equal(await objects.getObject("/x"), undefined);
     won(await objects.putObject("/x", obj(), null));

@@ -110,7 +110,10 @@ export function sqlLedgerSuite(env: Env): void {
       await env.migrate(prefix);
       await env.exec(`UPDATE ${prefix}meta SET value = 1 WHERE key = 'schema'`);
       const s = (await env.openInstalled(prefix)) as {
-        artifacts: { put(k: string, b: Uint8Array): Promise<unknown> | unknown };
+        artifacts: {
+          put(k: string, b: Uint8Array): Promise<unknown> | unknown;
+          get(k: string): Promise<Uint8Array | undefined> | Uint8Array | undefined;
+        };
       };
       const l = ledgerOf(s);
       const refused = { message: /schema 2 is not installed under prefix/ };
@@ -122,6 +125,7 @@ export function sqlLedgerSuite(env: Env): void {
       await assert.rejects(async () => l.release("idempotency", C.scope, "h", C.now), refused);
       await assert.rejects(async () => l.charge("alice", 1, 1), refused);
       await s.artifacts.put("still", new Uint8Array([1, 2, 3]));
+      assert.deepEqual(await s.artifacts.get("still"), new Uint8Array([1, 2, 3]));
     });
 
     it("works again once the schema step has run", async () => {

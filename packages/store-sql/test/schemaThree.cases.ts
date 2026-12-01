@@ -91,7 +91,10 @@ export async function pgIndexes(
 // The `plan` hook for a Postgres driver: seeds both tables with many owners and runs ANALYZE, so a sequential scan is
 // the planner's worse choice, and explains with the server's JSON plan.
 export function pgPlan(
-  query: (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>,
+  query: (
+    sql: string,
+    params: unknown[],
+  ) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>,
   open: (q: typeof query, prefix: string) => Stores,
 ): NonNullable<SchemaEnv["plan"]> {
   return async (p) => {

@@ -16,23 +16,16 @@ import { bodyOf, ok, type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, discovery, putCode, ROUTE, VERB } from "./deploy.helpers.ts";
 import { assertProblem, makeCore, stubRunner } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
-import {
-  asyncStore,
-  json as jsonVal,
-  type Obj,
-  objectRig,
-  refusal,
-  run,
-  text,
-} from "./object.helpers.ts";
+import { asyncStore, type Obj, objectRig, refusal, run, text } from "./object.helpers.ts";
 import { COMPONENT, deployWasm, envelope, fakeWasm, wasmRig } from "./wasm.helpers.ts";
 
 const PUB = { read: ["public"], write: ["public"] };
 const enc = (s: string) => new TextEncoder().encode(s);
 
 // The refusal's per-dimension details are the `errors[].detail` strings, the shape `bad` gives other refusals, and the
-// body carries nothing else beyond the RFC 9457 members. Each detail is one fixed sentence, told apart by these words.
-const BODY_KEYS = ["type", "title", "status", "restact_code", "detail", "errors"];
+// body carries nothing else beyond the RFC 9457 members, plus `restact_verb` on a verb path. Each detail is one fixed
+// sentence, told apart by these words.
+const BODY_KEYS = ["type", "title", "status", "restact_code", "restact_verb", "detail", "errors"];
 const detailsOf = (b: Record<string, unknown>) =>
   ((b.errors ?? []) as { detail?: unknown }[]).map((e) => String(e.detail));
 
@@ -736,22 +729,22 @@ describe("ownerQuota: the verb tier's object writes (ruling 7)", () => {
     await r.plant("/a/1", "alice", { n: 1 });
     await r.plant("/x/y", "alice", { n: 1 });
     r.use(async (o) => {
-      await o.setAt?.("x/y", "v", jsonVal("1"));
-      await o.set?.("big", text("z".repeat(40)));
+      await o.set?.("m", text("1"));
+      await o.setAt?.("x/y", "v", text("z".repeat(40)));
       return "done";
     });
     assert.equal((await deploy(r, "a/1:h", { as: "alice", query: "http=true" })).status, 201);
     const res = await run(r, "a/1:h");
     await refusedQuota(res.res, ["objectBytes"]);
     assert.deepEqual(
-      (await r.inner.getObject("/x/y"))?.members,
-      { n: 1, v: 1 },
+      (await r.inner.getObject("/a/1"))?.members,
+      { n: 1, m: "1" },
       "the earlier path stays",
     );
     assert.deepEqual(
-      (await r.inner.getObject("/a/1"))?.members,
+      (await r.inner.getObject("/x/y"))?.members,
       { n: 1 },
-      "the bound object is not written",
+      "the refused path is not written",
     );
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
   });
@@ -761,7 +754,7 @@ describe("ownerQuota: the verb tier's object writes (ruling 7)", () => {
     await r.plant("/pets/a", "alice", { s: "x".repeat(52) }); // 60 bytes
     const grow = (n: number) => caught((o) => o.setAt?.("pets/a", "t", text("y".repeat(n))));
     await put(r, "z:v");
-    // a growth of 66 fits a cap of 100 charged to bob, and alice's total of 126 does not
+    // a growth of 67 fits a cap of 100 charged to bob, and alice's total of 127 does not
     r.use(grow(60));
     assert.equal((await run(r, "z:v", "bob")).out, "quota");
     assert.deepEqual((await r.inner.getObject("/pets/a"))?.members, { s: "x".repeat(52) });

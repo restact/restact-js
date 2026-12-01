@@ -16,10 +16,13 @@ import { type Dialect, HEADER_COLS } from "./dialect.ts";
 
 import {
   type ArtifactSweepOptions,
+  type BoundSweepOptions,
   EXPIRE_AFTER_MS,
   ORPHAN_AFTER_MS,
   positive,
   SWEEP_INTERVAL_MS,
+  type SweepArtifactsResult,
+  sweepArtifacts,
   sweepRun,
 } from "./sweep.ts";
 import { key, namespaceOf, pageSizeOf, prefixOf } from "./text.ts";
@@ -46,9 +49,9 @@ export type StoreOptions = {
   artifactSweep?: false | ArtifactSweepOptions;
 };
 
-// When the automatic sweep last ran and which kind is next, per table prefix and namespace and per process: stores
-// built over one prefix and namespace share one interval.
-const sweepState = new Map<string, { at: number | undefined; runs: number }>();
+// When the automatic sweep last ran, per table prefix and namespace and per process. The key holds nothing of the
+// database, so stores over different databases that share both share one interval.
+const sweepState = new Map<string, number>();
 const CHUNK = 1_048_576;
 type Row = Record<string, unknown>;
 
@@ -98,7 +101,13 @@ export function sqlStore(
   driver: Driver,
   dialect: Dialect,
   opts: StoreOptions = {},
-): { objects: ObjectStore; verbs: VerbStore; artifacts: ArtifactStore; ledger: RequestLedger } {
+): {
+  objects: ObjectStore;
+  verbs: VerbStore;
+  artifacts: ArtifactStore;
+  ledger: RequestLedger;
+  sweepArtifacts(opts?: BoundSweepOptions): Promise<SweepArtifactsResult>;
+} {
   const prefix = prefixOf(opts.prefix);
   const ns = namespaceOf(opts.namespace);
   const pageSize = pageSizeOf(opts.pageSize);
@@ -737,17 +746,17 @@ export function sqlStore(
         : undefined;
     });
 
-  // One bounded statement, expired heads and orphan chunks in turn, at most once per interval. It runs after the
-  // put's own write, and its failure never fails the put (the next run tries again).
+  // One bounded statement at most once per interval: expired heads in an even clock slot, orphan chunks in an odd
+  // one, so a short-lived process still reaches both. It runs after the put's own write, and its failure never fails
+  // the put (the next run tries again).
   const sweepOnce = (signal?: AbortSignal): MaybePromise<void> => {
     if (!sweepOpts || signal?.aborted) return undefined;
     const t = now();
     const sk = `${prefix}\0${ns}`;
-    const st = sweepState.get(sk) ?? { at: undefined, runs: 0 };
-    sweepState.set(sk, st);
-    if (st.at !== undefined && t - st.at < sweepOpts.intervalMs) return undefined;
-    st.at = t;
-    const heads = st.runs++ % 2 === 0;
+    const last = sweepState.get(sk);
+    if (last !== undefined && t - last < sweepOpts.intervalMs) return undefined;
+    sweepState.set(sk, t);
+    const heads = Math.floor(t / sweepOpts.intervalMs) % 2 === 0;
     try {
       const r = sweepRun(
         driver,
@@ -829,9 +838,12 @@ export function sqlStore(
                           "ON CONFLICT DO NOTHING",
                         [...row, ns, k],
                       )
-                    : wrote(
-                        `UPDATE ${arts} SET gen = ?, chunks = ?, bytes_len = ?, put_at = ? ` +
-                          "WHERE ns = ? AND key = ? AND gen = ?",
+                    : // An upsert, so a head a sweep deleted after the read above gets a fresh one, while a head
+                      // another put changed (gen is no longer g0) still wins over this put.
+                      wrote(
+                        `INSERT INTO ${arts} (gen, chunks, bytes_len, put_at, ns, key) VALUES (?, ?, ?, ?, ?, ?) ` +
+                          "ON CONFLICT (ns, key) DO UPDATE SET gen = excluded.gen, chunks = excluded.chunks, " +
+                          `bytes_len = excluded.bytes_len, put_at = excluded.put_at WHERE ${arts}.gen = ?`,
                         [...row, ns, k, g0],
                       ),
                   // The winner removes the generation it replaced; a loser removes its own.
@@ -1044,5 +1056,12 @@ export function sqlStore(
       }, o?.signal),
   };
 
-  return { objects, verbs: verbStore, artifacts, ledger };
+  return {
+    objects,
+    verbs: verbStore,
+    artifacts,
+    ledger,
+    sweepArtifacts: (o = {}) =>
+      sweepArtifacts(driver, dialect, { ...o, prefix, namespace: ns, now }),
+  };
 }

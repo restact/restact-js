@@ -3,11 +3,11 @@ import type { Dialect } from "./dialect.ts";
 import type { Driver } from "./store.ts";
 import { namespaceOf, prefixOf } from "./text.ts";
 
-// Rows one sweep statement may delete. It keeps a statement short, and under D1's 100 bound-parameter cap the two
-// parameters each statement binds never come near it.
-export const SWEEP_ROWS = 100;
-export const HOUR_MS = 3_600_000;
-export const DAY_MS = 86_400_000;
+// Rows one sweep statement may delete: a statement stays short, and a call stays inside a D1 invocation's query limit.
+// The statements bind at most four parameters, far under D1's cap of 100.
+const SWEEP_ROWS = 100;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
 export const ORPHAN_AFTER_MS = HOUR_MS;
 export const EXPIRE_AFTER_MS = 30 * DAY_MS;
 export const SWEEP_INTERVAL_MS = HOUR_MS;
@@ -27,17 +27,21 @@ export function positive(name: string, v: unknown): number {
 
 export type SweepKind = "heads" | "chunks";
 
-// One statement per kind, bound as (namespace, cutoff). A chunk row is an orphan when no head names its generation;
-// a put in progress is spared by its age, not by the statement.
-export function sweepStatement(dialect: Dialect, prefix: string, kind: SweepKind): string {
+// One statement per kind. A head is deleted by its age, and the outer WHERE repeats the test so that a head rewritten
+// after the subselect read it survives a recheck under Postgres READ COMMITTED. A chunk row is an orphan when no head
+// names its generation: the inner NOT EXISTS filters first, so the age test never reads a blob that a head names, and
+// a put in progress is spared by its age.
+function sweepStatement(dialect: Dialect, prefix: string, kind: SweepKind): string {
   const [arts, chunks] = [`${prefix}artifacts`, `${prefix}artifact_chunks`];
   const sql =
     kind === "heads"
-      ? `DELETE FROM ${arts} WHERE (ns, key) IN ` +
+      ? `DELETE FROM ${arts} WHERE ns = ? AND put_at < ? AND (ns, key) IN ` +
         `(SELECT ns, key FROM ${arts} WHERE ns = ? AND put_at < ? LIMIT ${SWEEP_ROWS})`
       : `DELETE FROM ${chunks} WHERE (ns, key, gen, i) IN ` +
-        `(SELECT c.ns, c.key, c.gen, c.i FROM ${chunks} c WHERE c.ns = ? AND c.put_at < ? AND NOT EXISTS ` +
-        `(SELECT 1 FROM ${arts} a WHERE a.ns = c.ns AND a.key = c.key AND a.gen = c.gen) LIMIT ${SWEEP_ROWS})`;
+        `(SELECT ns, key, gen, i FROM ${chunks} WHERE (ns, key, gen, i) IN ` +
+        `(SELECT c.ns, c.key, c.gen, c.i FROM ${chunks} c WHERE c.ns = ? AND NOT EXISTS ` +
+        `(SELECT 1 FROM ${arts} a WHERE a.ns = c.ns AND a.key = c.key AND a.gen = c.gen)) ` +
+        `AND put_at < ? LIMIT ${SWEEP_ROWS})`;
   let i = 0;
   return sql.replace(/\?/g, () => dialect.param(++i));
 }
@@ -49,7 +53,14 @@ export const sweepRun = (
   ns: string,
   kind: SweepKind,
   cutoff: number,
-): MaybePromise<number> => driver.run(sweepStatement(dialect, prefix, kind), [ns, cutoff]);
+): MaybePromise<number> =>
+  driver.run(
+    sweepStatement(dialect, prefix, kind),
+    kind === "heads" ? [ns, cutoff, ns, cutoff] : [ns, cutoff],
+  );
+
+// The sweep a store runs on its own tables: the store's driver, dialect, prefix, namespace and clock.
+export type BoundSweepOptions = Omit<SweepArtifactsOptions, "prefix" | "namespace" | "now">;
 
 export type SweepArtifactsOptions = {
   prefix?: string | undefined;

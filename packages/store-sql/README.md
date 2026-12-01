@@ -34,7 +34,7 @@ Only `node:sqlite` is tested; `better-sqlite3` and `bun:sqlite` fit that shape. 
 file, use WAL and a busy timeout. One file serves one machine.
 
 Artifacts are stored in chunks of 1 MiB. A `put` that stops part-way can leave unreferenced chunk rows, and an
-artifact nobody reads again stays as it is, so a sweep deletes both ([#173](https://github.com/stackumi/restact-js/issues/173)):
+artifact stays until it is put again, so a sweep deletes both ([#173](https://github.com/stackumi/restact-js/issues/173)):
 
 - Orphan chunk rows: rows of a generation no head names, once their `put_at` is older than `orphanAfterMs` (default 1
   hour). The rows of the generation a head names are never swept, however old, and a `put` in progress is newer than
@@ -44,7 +44,9 @@ artifact nobody reads again stays as it is, so a sweep deletes both ([#173](http
   a deleted head are orphans after that, and the next chunk pass removes them.
 
 A `put` runs the sweep by itself, after its own write settles and at most once per `intervalMs` (default 1 hour) per
-process and per prefix and namespace; stores built over one prefix and namespace share the interval. Each run is one
+process and per prefix and namespace. The interval state is keyed by those two alone, so stores over different
+databases that share both share one interval. The kind of a run follows the clock: expired heads in an even slot of
+`intervalMs`, orphan chunks in an odd one, so a short-lived process reaches both. Each run is one
 statement that deletes at most 100 rows of one namespace, and the runs alternate: expired heads, then orphan chunks,
 then heads again. An error in the sweep is swallowed, and a `put` whose signal has aborted skips it.
 
@@ -55,8 +57,36 @@ sqlStore(driver, dialect, {
 sqlStore(driver, dialect, { artifactSweep: false }); // off: the host schedules the sweep
 ```
 
+Set `orphanAfterMs` longer than the longest `put` you allow. The core's own artifact `put` runs without a deadline,
+and a put that is still writing chunks when they pass `orphanAfterMs` loses them: its head then names missing rows,
+and a `get` of that key misses until the key is put again. The default of 1 hour suits any put that finishes within it.
+
 Each value is a positive safe integer, else `sqlStore` throws a `TypeError`. A host that schedules the sweep switches the
-automatic path off and calls `sweepArtifacts`:
+automatic path off and calls `sweepArtifacts`. The store `sqliteStore`, `d1Store`, `postgresStore` and `sqlStore`
+return carries it bound to its own driver, tables, namespace and clock, so the host passes no driver:
+
+```ts
+// On D1: a Cron Trigger (triggers.crons in wrangler.jsonc), with the store built with artifactSweep: false.
+export default {
+  fetch: handle, // serves the core
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    const store = d1Store(env.DB, { artifactSweep: false });
+    ctx.waitUntil(
+      (async () => {
+        let r = await store.sweepArtifacts();
+        while (!r.done) r = await store.sweepArtifacts();
+      })(),
+    );
+  },
+};
+```
+
+```ts
+const store = sqliteStore(db, { artifactSweep: false });
+const { artifacts, chunks, done } = await store.sweepArtifacts({ maxStatements: 16 });
+```
+
+The function `sweepArtifacts(driver, dialect, opts)` is exported too, for a host that owns the driver:
 
 ```ts
 const { artifacts, chunks, done } = await sweepArtifacts(driver, dialect, {
@@ -197,7 +227,8 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   8,000,000 bytes and refused 8,500,000 bytes and every larger size tried (`SQLITE_TOOBIG`); two 6,000,000-byte BLOBs in
   one row were refused, so the limit is on the row. That is about four times the documented figure, on one plan and one
   date. Cloudflare may enforce the documented limit, and 2,000,000 bytes stays the bound to plan for.
-- Artifacts cost one query per MiB to write and one per MiB to read. D1 documents a limit of 50 queries per Worker
+- Artifacts cost one query per MiB to write, plus one sweep statement on the put that runs the sweep (at most once per
+  interval), and one per MiB to read. D1 documents a limit of 50 queries per Worker
   invocation on the free plan and 1,000 on the paid plan, so a large artifact uses a large share of that. The first call
   on a store instance adds the `meta` read. After a torn read, `get` repeats the head and chunk queries once, and again
   only while the head's generation keeps changing, for at most 4 head reads in all. On an undamaged store each retry
@@ -238,6 +269,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
   configuration, never from request input.
 - `pageSize`: the most rows one `list` or `children` page holds, default 500, an integer from 1 to 10000.
 - `now`: a clock returning integer milliseconds, for tests. Default `Date.now`.
+- `artifactSweep`: `false`, or `{ intervalMs, orphanAfterMs, expireAfterMs }` (defaults 1 hour, 1 hour, 30 days), each a
+  positive safe integer. See the sweep under Artifacts above.
 
 ## Your own backend
 

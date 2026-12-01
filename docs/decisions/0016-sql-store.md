@@ -6,10 +6,10 @@ Amended 2026-11-28, for #285 and #302: the Runtimes "Tested" bullet and Conseque
 against real D1.
 Amended 2026-11-28, for #187: section 6's chunk size reason and Consequences' D1 limits and row limit bullets record
 the measured row limit and the `maxObjectBytes` guidance; the core adds no check.
-Amended 2026-11-30, for #173: section 6's eviction item, Consequences' eviction and orphan items and the sweep in
-"Extension path" are decided: a sweep of orphan chunks and of expired artifacts.
 Amended 2026-11-28, for #308: Consequences' row limit bullet counts an object's policy as stored and a verb's code and
 policy as capped, and says declarations have no total cap.
+Amended 2026-11-30, for #173: section 6's eviction item and head swap, Consequences' eviction and orphan items and the
+sweep in "Extension path" are decided: a sweep of orphan chunks and of expired artifacts.
 Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
 `<prefix>verbs_pattern`.
 Amended by ADR 0029 (2026-11-30), for #265: section 5's schema 2, the ledger tables and the compat range.
@@ -231,7 +231,7 @@ d1Store(db, opts?); d1Schema(opts?);
   32 chunks of 1 MiB kills the local runtime, and reading costs about 0.3 s per MiB whatever the group size. The D1
   driver therefore reads one chunk per query (`chunksPerRead: 1`): a `get` of n MiB is n + 1 queries, the head and n
   chunks.
-  A `put` is one query per MiB plus the head statements. The first call on a store instance adds the `meta` read, and a
+  A `put` is one query per MiB plus the head statements, plus one sweep statement when it runs the sweep. The first call on a store instance adds the `meta` read, and a
   torn read repeats the head and chunk queries, up to three times. On the 50-query free plan a large artifact's `put`
   and `get` in one invocation use a large share of the limit, and a `get` that retries can reach it, where the
   driver's error propagates.
@@ -239,13 +239,16 @@ d1Store(db, opts?); d1Schema(opts?);
   chunk inserts are one statement per chunk:
   1. Read the head's generation `g0`, if the key has a head.
   2. Insert each chunk under a fresh random generation `g1`, with `put_at` from the store's clock.
-  3. Swap the head: an `UPDATE` that sets `gen = g1`, `chunks`, `bytes_len` and `put_at` where the key's `gen` is
-     `g0`, or, when step 1 found no head, an insert-if-absent of the head. One row changed wins; none loses, as for
-     an object write.
+  3. Swap the head: when step 1 found a head, an upsert that inserts the head with `gen = g1`, `chunks`, `bytes_len`
+     and `put_at`, and on conflict updates the row where the key's `gen` is still `g0`; when it found none, an
+     insert-if-absent. One row changed wins; none loses, as for an object write. The upsert means a head the sweep
+     deleted between steps 1 and 3 gets a fresh head, so such a put wins, while a head another put changed still
+     beats this put.
   4. The winner deletes the chunks of `g0`, the generation it replaced, and nothing else. A loser deletes its own
      chunks of `g1` unless a head row names `g1`, in the same statement. Both puts resolve, except that a cleanup
-     delete that fails rejects its `put` (section 2). The losing put is ordered before the winning one, as if it had
-     been written and then replaced.
+     delete that fails rejects its `put` (section 2). Of two puts that both found the same head, the loser is ordered
+     before the winner, as if it had been written and then replaced. A put whose head the sweep deleted has no rival
+     and writes the head fresh.
 - Generations are random and never reused, so a head that moved away cannot come back to `g0` and let a stale swap
   win. A generation becomes the head only after all its chunks are written, and only the put that replaces it
   deletes them, so the head's chunks are always present. After any interleaving of two puts of one key, `get`
@@ -270,12 +273,17 @@ d1Store(db, opts?); d1Schema(opts?);
   `orphanAfterMs` (1 hour by default), and whole artifacts whose head `put_at` is older than `expireAfterMs` (30 days).
   It never deletes the rows a head names, and a put in progress is younger than the window. Expiry dates from the
   head's write, a `get` never writes, and a put after expiry writes a fresh head. A `put` runs it opportunistically:
-  one statement per run, at most once per `intervalMs` (1 hour) per process, keyed by prefix and namespace, the runs
-  alternating between expired heads and orphan chunks, each deleting at most 100 rows through
-  `(ns, key) IN (SELECT ... LIMIT 100)` or `(ns, key, gen, i) IN (SELECT ... LIMIT 100)`. The sweep follows the
-  put's own write, its error is swallowed, and an aborted signal skips it. Hosts that schedule it call the exported
-  `sweepArtifacts` and set `artifactSweep: false`; it runs the two statements alternately until each deletes fewer
-  than 100 rows or `maxStatements` (16) is reached. A statement binds 2 parameters, inside D1's cap of 100. The chunks
+  one statement per run, at most once per `intervalMs` (1 hour) per process, keyed by prefix and namespace alone (stores
+  over different databases that share both share an interval), expired heads in an even slot of `intervalMs` and
+  orphan chunks in an odd one, so a short-lived process reaches both. Each deletes at most 100 rows through
+  `(ns, key) IN (SELECT ... LIMIT 100)` or `(ns, key, gen, i) IN (SELECT ... LIMIT 100)`. The head statement repeats
+  the age test in its outer WHERE, so a head rewritten after the subselect read it survives Postgres's recheck. The
+  chunk statement nests the age test inside a `NOT EXISTS` selection, so SQLite and D1 never read the bytes of a
+  chunk a head names. The sweep follows the
+  put's own write, its error is swallowed, and an aborted signal skips it. Hosts that schedule it set `artifactSweep: false` and call
+  `sweepArtifacts`, exported and also carried by the object `sqlStore` and the three store functions return, bound to
+  their own driver, tables, namespace and clock; it runs the two statements alternately until each deletes fewer
+  than 100 rows or `maxStatements` (16) is reached. A statement binds at most 4 parameters, inside D1's cap of 100. The chunks
   of an expired head are orphans afterwards and the next chunk pass removes them. The prune helper that waits on #27
   is a different thing: a cache keyed by artifact key.
 
@@ -450,7 +458,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   so #27's size options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR
   0015.
 - A `get` costs two queries, the head and then all its chunks in one `SELECT`; a concurrent put that forces the re-read
-  repeats both, up to four head reads in all. A `put` costs one query per MiB plus three. On D1 a `get` costs the head
+  repeats both, up to four head reads in all. A `put` costs one query per MiB plus three, and one more on the put that runs the sweep. On D1 a `get` costs the head
   plus one query per chunk (section 6).
 - Artifacts are evicted by the sweep (section 6): after `expireAfterMs` without a put, and a deleted artifact is a
   miss that the core recompiles. A host that switches the automatic sweep off and never calls `sweepArtifacts` sees the
@@ -492,7 +500,9 @@ would need from a store was checked against this design.
   used now.
 - A schema change follows the `meta` numbers (section 5).
 - `KEY` is a reserved word in MySQL, so a MySQL dialect quotes identifiers through an optional `Dialect` field (#159).
-- The sweep needs no schema change, since every chunk row carries `put_at` (section 6). A sweep without that age would
+- The sweep needs no schema change, since every chunk row carries `put_at` (section 6). The orphan window must exceed the longest put: the core's own artifact put runs without a deadline, and a put still
+  writing chunks when they pass `orphanAfterMs` loses them, so its head names missing rows and a `get` of the key
+  misses until the next put of it. There is no floor on `orphanAfterMs` and no check at swap time. A sweep without that age would
   delete the chunks of a put still in flight, whose swap could then win with chunks missing.
 - A new backend is a dialect, or one of the two shipped, and glue that maps the host's connection to `all` and `run`
   with rows changed, as a subpath export. It ships when the three contract suites pass on it, the race cases over

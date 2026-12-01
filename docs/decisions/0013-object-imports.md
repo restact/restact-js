@@ -9,6 +9,8 @@ Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are 
 Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, section 8's free-path
 answer can be `quota`, and the code table gains a `quota` row (`429`).
 
+Amended by ADR 0022 (2026-11-25), section 4: a failed read is `504`, not `503`, once the request deadline has passed.
+
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
 
 Amended 2026-11-29 for #15 (accepted by Nathan): section 2 and Runtimes, the object imports in process on any store where the
@@ -59,7 +61,8 @@ is trusted.
 - One implementation serves both. It never awaits a value that is not a promise, so a `sync` store gives a synchronous
   import. A synchronous throw and a rejection both count as a store failure. A `sync` store that returns a promise
   makes the import return one, which the in-process runner fails as `host-error`, answered `500` (ADR 0005); when that
-  promise rejects before the frame is settled, the failed read answers `503` (section 5).
+  promise rejects before the frame is settled, the failed read answers `503`, or `504` past the request deadline
+  (section 5).
 
 ### 3. Authority
 
@@ -104,14 +107,16 @@ is trusted.
 ### 5. Reads
 
 `get` and `getAt` read with `getObject`, as the data-plane `GET` does (ADR 0005). A store failure or an unparseable
-stored policy ends the invocation `503` `unavailable`, out of reach of the verb's `catch`, since neither function has a
+stored policy ends the invocation `503` `unavailable`, or `504` once the request deadline has passed (ADR 0022 section 4),
+out of reach of the verb's `catch`, since neither function has a
 result type: a failed read is never none (ADR 0006). A read of the bound path applies the frame's buffer (section 7) to
 the stored members, and it is still gated by the `read` decision on what is stored: a principal who may not read the
 stored object reads none, even for a property it set. With nothing stored, the buffer is the frame's own creation and
 reads back.
 
 Once a read fails, every later write and composed call is refused `unavailable` at its first store step, and the
-frame answers `503` over any other outcome, a trap, a limit failure and a refused setter included. `shape` and
+frame answers `503` (`504` past the request deadline) over any other outcome, a trap, a limit failure and a refused
+setter included. `shape` and
 `shapeAt` follow the same rule (ADR 0014).
 
 ### 6. Writes: the order of checks

@@ -246,9 +246,9 @@ this record. An admission limit (#248) waits on the signal and needs no clock of
 - The real-pool depth tests (the chain of 8, and the parity table's chain of 9 that answers `508`) depend on timing.
   They set `requestTimeoutMs` explicitly and live apart from the stub-runner test that pins the depth limit.
 - This record amends ADR 0003 ("Composition and deadlines"), ADR 0005 (the store method signatures), ADR 0009
-  section 4, ADR 0010 section 3 (a root's tree deadline) and ADR 0015 section 6 (a root's build wait), and the
-  core README sections "Creating a core", "Partial commits and retries", "Composition" and "Verbs: resolution and
-  invocation", and the build-wait list under "Upgrading the runner".
+  section 4, ADR 0010 section 3 (a root's tree deadline), ADR 0013 section 5 and ADR 0014 section 3 (a failed read past
+  the deadline), and ADR 0015 section 6 (a root's build wait), and the core README sections "Creating a core", "Partial commits and retries", "Composition" and "Verbs:
+  resolution and invocation", and the build-wait list under "Upgrading the runner".
 
 ## Rulings
 

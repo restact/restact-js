@@ -9,7 +9,7 @@ the measured row limit and the `maxObjectBytes` guidance; the core adds no check
 Amended 2026-11-28, for #308: Consequences' row limit bullet counts an object's policy as stored and a verb's code and
 policy as capped, and says declarations have no total cap.
 Amended 2026-11-30, for #173: section 6's eviction item and head swap, Consequences' eviction and orphan items and the
-sweep in "Extension path" are decided: a sweep of orphan chunks and of expired artifacts.
+sweep in "Extension path" are decided: a sweep of orphan chunks and of expired artifacts. Accepted, approved by Christopher Byrd, 2026-12-01.
 Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
 `<prefix>verbs_pattern`.
 Amended by ADR 0029 (2026-11-30), for #265: section 5's schema 2, the ledger tables and the compat range.

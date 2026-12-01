@@ -6,7 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { verb } from "../../runner/test/invoke-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { IN_PROCESS } from "./compose.helpers.ts";
-import { rig, seed } from "./dataPlane.helpers.ts";
+import { aliceOperator, rig, seed } from "./dataPlane.helpers.ts";
 import { discovery } from "./deploy.helpers.ts";
 import { put, putFn } from "./invoke.helpers.ts";
 import {
@@ -30,11 +30,17 @@ const PUB = { read: ["public"] };
 const PATHS = ["other", "nope", "a//b", "", "/a/b", "hidden", "a/b/../other"];
 const NAMES = ["n", "", "$policy", "@x", "a/b"];
 
-// getBytes and getBytesAt over every odd argument; bob may not read /hidden, and none of it may differ.
-const probe = (o: Obj) => ({
-  bytes: [o.getBytes?.(), ...NAMES.map((n) => o.getBytes?.(n))],
-  bytesAt: PATHS.flatMap((p) => [o.getBytesAt?.(p), ...NAMES.map((n) => o.getBytesAt?.(p, n))]),
-});
+// getBytes and getBytesAt over every odd argument. The extra arguments are deliberate: the WIT declares get-bytes()
+// and get-bytes-at(path), and neither may look at what it is given. A missing function throws in the strict stub, so
+// there is no optional call here. bob may not read /hidden, and none of it may differ.
+type Bytes = { getBytes(...a: unknown[]): unknown; getBytesAt(...a: unknown[]): unknown };
+const probe = (obj: Obj) => {
+  const o = obj as unknown as Bytes;
+  return {
+    bytes: [o.getBytes(), ...NAMES.map((n) => o.getBytes(n))],
+    bytesAt: PATHS.flatMap((p) => [o.getBytesAt(p), ...NAMES.map((n) => o.getBytesAt(p, n))]),
+  };
+};
 const ALL_NONE = (out: { bytes: unknown[]; bytesAt: unknown[] }) => {
   assert.ok(out.bytes.length > 0 && out.bytesAt.length > 0, "the probe made calls");
   assert.deepEqual(
@@ -69,11 +75,14 @@ const HOSTS: Host[] = [
   },
 ];
 
-// A deployed verb of each shape: an action, a function, an unbound one (a pattern route), and a withheld grant.
+// A deployed verb of each shape: an action, a function, a root verb (bound to no object), a pattern route with no
+// object stored, and a withheld grant.
 const SHAPES: { name: string; route: string; fn?: boolean; query?: string; method?: string }[] = [
   { name: "an action", route: "a/b:v" },
   { name: "a function", route: "a/b:f", fn: true, method: "GET" },
-  { name: "an unbound verb (a pattern with no object)", route: "p/{id}:v" },
+  { name: "an unbound root verb", route: ":v" },
+  { name: "an unbound root function", route: ":f", fn: true, method: "GET" },
+  { name: "a pattern route with no object stored", route: "p/{id}:v" },
   { name: "a withheld object grant", route: "a/b:d", query: "object=deny" },
   {
     name: "a function with a withheld object grant",
@@ -174,7 +183,7 @@ function real(name: string, mk: () => Pool | Runner) {
     for (const [tier, over] of tiers) {
       for (const s of SHAPES) {
         it(`${tier}, ${s.name}: none, not 501`, async () => {
-          const r = rig({ runner: mk() as never, ...over });
+          const r = rig({ runner: mk() as never, operator: aliceOperator, ...over });
           await seed(r.inner, "/p", { owner: "alice", policy: PUB, members: { k: "v" } });
           await seed(r.inner, "/hidden", { owner: "alice", policy: { read: ["owner"] } });
           const o = { src: PROBE, ...(s.query ? { query: s.query } : {}) };

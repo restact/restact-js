@@ -272,7 +272,7 @@ describe("what the runner is handed", () => {
       "request",
       "response",
     ]);
-    // ADR 0013 and 0014: the object import carries the reads and shape, and the two byte reads, and not query
+    // ADR 0013 and 0014 give the reads and shape, ADR 0031 the two byte reads; query is not supplied
     const obj = Object.keys((imports?.object as object) ?? {});
     for (const f of ["path", "get", "getAt", "shape", "shapeAt", "getBytes", "getBytesAt"])
       assert.ok(obj.includes(f), f);

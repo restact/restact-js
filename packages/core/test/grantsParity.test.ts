@@ -376,7 +376,7 @@ describe("shipped runners: object, row by row (ADR 0025 B1 to B12)", () => {
         "object is listed exactly when get and getAt work",
       );
       assert.equal(listed, row.tier !== "none" && row.record !== "deny");
-      // Under the full tier every one of the ten works, under read exactly path, get and getAt.
+      // Under the full tier every one of the twelve works, under read exactly path, get, getAt, getBytes and getBytesAt.
       const working = Object.keys(got).filter((k) => got[k] === "working");
       if (!row.record) {
         assert.deepEqual(

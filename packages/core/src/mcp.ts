@@ -7,7 +7,14 @@ import { problem } from "./problem.ts";
 import type { Json, Principal } from "./types.ts";
 import { serveModules, type VerbsCtx, verbEntries } from "./verbs.ts";
 
-export type McpCtx = { verbs: VerbsCtx; maxRequestBytes: number; origin: string };
+export type McpCtx = {
+  verbs: VerbsCtx;
+  maxRequestBytes: number;
+  // The request URL's origin, for the facet's own internal Request.
+  origin: string;
+  // The origin written into emitted URIs: the configured publicOrigin, else `origin`.
+  publicOrigin: string;
+};
 
 const VERSIONS = ["2025-06-18", "2025-11-25", "2026-07-28"] as const;
 // The @restact/core package version, reported as serverInfo.version.
@@ -70,7 +77,7 @@ function schemaOk(schema: ReturnType<typeof obj>, args: Record<string, Json>): b
 // Percent-encode only what a URL path cannot carry; `:` and `/` stay, so the URL reads as the route does.
 // An emitted reference, so it carries the public base a client uses, not the routing base.
 const pathUri = (ctx: McpCtx, path: string) =>
-  `${ctx.origin}${ctx.verbs.publicBase}/v1/${path
+  `${ctx.publicOrigin}${ctx.verbs.publicBase}/v1/${path
     .replace(/^\//, "")
     .replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@/]/gu, encodeURIComponent)}`;
 

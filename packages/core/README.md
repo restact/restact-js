@@ -1365,6 +1365,14 @@ write with atomic conditional checks. A store without atomic conditional writes 
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
 read-only by intent and gets no warning.
 
+`ObjectStore` has an optional `scan(prefix, after, limit, opts?)` for host-store authors: the stored objects whose key
+begins with `prefix` (a key form ending in `/`) and sorts after `after`, in code-point order, at most `limit` of them,
+with `more` true while further items may remain (the next page can be empty). Each item is a copy, and a malformed
+prefix, `after` or `limit` throws a `TypeError`. `memoryStore()` and `@restact/store-sql` implement it. The
+`objectStoreContract` suite checks any store that has `scan` in its plain variant (`guard: true` skips those cases), and
+`{ scan: true }` makes a store without it fail them. A host store without it keeps working but does not get
+`verb-object-query` ([ADR 0031](../../docs/decisions/0031-verb-object-query.md)).
+
 `ObjectStore` and `VerbStore` each have an optional `usage(owner, opts?)` for [`ownerQuota`](#owner-quota). The object
 store's answers `{ objects, bytes }` and the verb store's `{ verbs, bytes }`, for the records whose stored `owner` is
 `owner` (`null` is the anonymous owner): the count, and the UTF-8 bytes of the objects' `JSON.stringify(members)` or of

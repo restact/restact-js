@@ -33,15 +33,82 @@ Only `node:sqlite` is tested; `better-sqlite3` and `bun:sqlite` fit that shape. 
 `readBigInts` works. `node:sqlite` prints an experimental warning on Node 22. For more than one process on one
 file, use WAL and a busy timeout. One file serves one machine.
 
-Artifacts are stored in chunks of 1 MiB and are never evicted. A `put` that stops part-way can leave unreferenced
-chunk rows, which stay until a sweep removes them. The sweep is planned
-([#173](https://github.com/stackumi/restact-js/issues/173)).
+Artifacts are stored in chunks of 1 MiB. A `put` that stops part-way can leave unreferenced chunk rows, and an
+artifact stays until it is put again, so a sweep deletes both ([#173](https://github.com/stackumi/restact-js/issues/173)):
+
+- Orphan chunk rows: rows of a generation no head names, once their `put_at` is older than `orphanAfterMs` (default 1
+  hour). The rows of the generation a head names are never swept, however old, and a `put` in progress is newer than
+  the window.
+- Whole artifacts whose head `put_at`, the time it was written, is older than `expireAfterMs` (default 30 days). A
+  `get` never writes, so reading an artifact does not keep it. A `put` after expiry writes a fresh head. The chunks of
+  a deleted head are orphans after that, and the next chunk pass removes them.
+
+A `put` runs the sweep by itself, after its own write settles and at most once per `intervalMs` (default 1 hour) per
+process and per prefix and namespace. The interval state is keyed by those two alone, so stores over different
+databases that share both share one interval. Each run is one statement that deletes at most 100 rows of one
+namespace. Its kind follows the clock: expired heads in an even slot of `intervalMs`, orphan chunks in an odd one. Runs
+in adjacent slots alternate, but a process whose puts always land on the same parity (one put a day at a fixed time,
+with a 1 hour interval) only ever runs one kind. A host with such a pattern schedules `sweepArtifacts` instead. An
+error in the sweep is swallowed, and a `put` whose signal has aborted skips it.
+
+```ts
+sqlStore(driver, dialect, {
+  artifactSweep: { intervalMs: 600_000, orphanAfterMs: 3_600_000, expireAfterMs: 604_800_000 },
+});
+sqlStore(driver, dialect, { artifactSweep: false }); // off: the host schedules the sweep
+```
+
+Set `orphanAfterMs` longer than the longest `put` you allow. The core's own artifact `put` runs without a deadline,
+and a put that is still writing chunks when they pass `orphanAfterMs` loses them: its head then names missing rows,
+and a `get` of that key misses until the key is put again. The default of 1 hour suits any put that finishes within it.
+
+Each value is a positive safe integer, else `sqlStore` throws a `TypeError`. A host that schedules the sweep switches the
+automatic path off and calls `sweepArtifacts`. The store `sqliteStore`, `d1Store`, `postgresStore` and `sqlStore`
+return carries it bound to its own driver, tables, namespace and clock, so the host passes no driver:
+
+```ts
+// On D1: a Cron Trigger (triggers.crons in wrangler.jsonc), with the store built with artifactSweep: false.
+export default {
+  fetch: handle, // serves the core
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    const store = d1Store(env.DB, { artifactSweep: false });
+    // One bounded call per firing keeps the invocation inside D1's query limit; done: false is picked up by the next.
+    ctx.waitUntil(store.sweepArtifacts());
+  },
+};
+```
+
+```ts
+const store = sqliteStore(db, { artifactSweep: false });
+const { artifacts, chunks, done } = await store.sweepArtifacts({ maxStatements: 16 });
+```
+
+The function `sweepArtifacts(driver, dialect, opts)` is exported too, for a host that owns the driver:
+
+```ts
+const { artifacts, chunks, done } = await sweepArtifacts(driver, dialect, {
+  prefix,
+  namespace,
+  orphanAfterMs,
+  expireAfterMs,
+  maxStatements: 16,
+  signal,
+});
+```
+
+It runs the head statement and the chunk statement alternately, each bounded at 100 rows, until each kind has deleted
+fewer than 100 rows (`done: true`) or `maxStatements` (default 16) statements have run. `done: false` means rows may
+remain: call it again. The counts are rows deleted. It rejects when `signal` has already aborted. The 100-row bound and
+`maxStatements` keep one call inside each backend's limits: a statement binds 2 parameters, far under D1's cap of 100
+bound parameters, and a call sends at most `maxStatements` statements, so a D1 invocation's query limit is never
+reached by the sweep alone. Postgres and SQLite run the same statements. A `get` that races a head's delete reads
+nothing, never partial bytes.
 
 Every method of the three stores takes the trailing `{ signal }` that `@restact/core` passes for its request deadline.
 A call checks the signal before each statement it issues, so one that has not reached the database stops, and an
 artifact `put` stops between its chunk inserts, before the head swap and before the drop of the replaced generation.
 A statement already issued finishes and is not undone. A `put` that replaces a value and is aborted after its head swap
-rejects although the swap landed, and the replaced generation's chunks stay for the sweep above. The first `put` of a
+rejects although the swap landed, and the replaced generation's chunks stay for the sweep. The first `put` of a
 key has nothing to drop, so it resolves.
 The driver's own query gets no signal, so a statement already running at the database is not cancelled.
 
@@ -157,7 +224,8 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   8,000,000 bytes and refused 8,500,000 bytes and every larger size tried (`SQLITE_TOOBIG`); two 6,000,000-byte BLOBs in
   one row were refused, so the limit is on the row. That is about four times the documented figure, on one plan and one
   date. Cloudflare may enforce the documented limit, and 2,000,000 bytes stays the bound to plan for.
-- Artifacts cost one query per MiB to write and one per MiB to read. D1 documents a limit of 50 queries per Worker
+- Artifacts cost one query per MiB to write, plus one sweep statement on the put that runs the sweep (at most once per
+  interval), and one per MiB to read. D1 documents a limit of 50 queries per Worker
   invocation on the free plan and 1,000 on the paid plan, so a large artifact uses a large share of that. The first call
   on a store instance adds the `meta` read. After a torn read, `get` repeats the head and chunk queries once, and again
   only while the head's generation keeps changing, for at most 4 head reads in all. On an undamaged store each retry
@@ -198,6 +266,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
   configuration, never from request input.
 - `pageSize`: the most rows one `list` or `children` page holds, default 500, an integer from 1 to 10000.
 - `now`: a clock returning integer milliseconds, for tests. Default `Date.now`.
+- `artifactSweep`: `false`, or `{ intervalMs, orphanAfterMs, expireAfterMs }` (defaults 1 hour, 1 hour, 30 days), each a
+  positive safe integer. See the sweep under Artifacts above.
 
 ## Your own backend
 
@@ -407,7 +477,6 @@ on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not c
 
 ### Planned for after the first release
 
-- A sweep of orphan artifact chunks ([#173](https://github.com/stackumi/restact-js/issues/173)).
 - Durable Object SQL ([#161](https://github.com/stackumi/restact-js/issues/161)).
 - MySQL ([#159](https://github.com/stackumi/restact-js/issues/159)).
 - Redis ([#160](https://github.com/stackumi/restact-js/issues/160)).
@@ -416,7 +485,7 @@ on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not c
 ### Waiting on other work
 
 - `query`, which the store interface does not have yet.
-- The artifact prune helper ([#27](https://github.com/stackumi/restact-js/issues/27)).
+- A cache in front of the artifact store, and the artifact key format ([#27](https://github.com/stackumi/restact-js/issues/27)).
 - Publishing to npm, which is blocked on stackumi/restactd#476.
 
 ### Not planned

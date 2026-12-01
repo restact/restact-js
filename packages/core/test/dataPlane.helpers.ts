@@ -140,6 +140,10 @@ export function rig(
     // The routing base and the base that references carry (#37); both default to the rig's BASE.
     basePath?: string;
     publicBasePath?: unknown;
+    // The origin references carry, the Host allowlist and the cross-site allowlist (#347).
+    publicOrigin?: unknown;
+    hosts?: string[];
+    origins?: string[];
     // ADR 0033: the per-owner caps. Passed through a cast so the rig typechecks before CoreOptions names it.
     ownerQuota?: unknown;
     // ADR 0031 section 6: the objects one query call may examine; passed through a cast so the rig typechecks before CoreOptions names it.
@@ -170,6 +174,11 @@ export function rig(
     ...((over.publicBasePath === undefined
       ? {}
       : { publicBasePath: over.publicBasePath }) as Partial<CoreOptions>),
+    ...((over.publicOrigin === undefined
+      ? {}
+      : { publicOrigin: over.publicOrigin }) as Partial<CoreOptions>),
+    ...(over.hosts ? { hosts: over.hosts } : {}),
+    ...(over.origins ? { origins: over.origins } : {}),
     runner,
     ...(preempts ? {} : { trustedVerbs: true }),
     ...(over.log ? { log: over.log } : {}),

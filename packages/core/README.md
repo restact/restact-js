@@ -268,6 +268,17 @@ with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/v1/a
 `basePath`, it is configuration only and is never read from a request header field. An HTTP verb's own `Location` is
 the verb's and does not change.
 
+`publicOrigin` is the scheme and authority written into every absolute URI the core emits, ahead of
+`publicBasePath`; today that is the `uri` of an MCP binary resource. It is the origin alone: `http` or `https`, and
+equal to `new URL(value).origin`, so no path, query, fragment, trailing `/`, userinfo, upper case or default port. It
+also refuses `*` in the host, an empty label and port 0, and accepts a single trailing dot. `createCore` throws a
+`TypeError` naming it otherwise. It is not checked against `hosts` and defaults to the request URL's origin. Set it
+when a proxy rewrites `Host` or ends TLS. Behind a proxy that also strips the prefix, set both: with
+`publicOrigin: "https://api.example.com"` and `publicBasePath: "/restact"`, the `uri` starts
+`https://api.example.com/restact/`. When the path is unchanged, `publicOrigin` alone suffices. Routing, the `hosts`
+check, the cross-site check and the requests the MCP facet builds for itself keep the request URL. It is configuration
+only; `Forwarded`, `X-Forwarded-Host` and `X-Forwarded-Proto` are never read.
+
 ## Dot segments
 
 URL parsing removes `.` and `..` segments, `%2e` forms included, so a parsed `Request` cannot show them. The third
@@ -311,7 +322,7 @@ an `Authorization` field proves nothing. `origins` lists origins whose requests 
 default. Each entry must equal `new URL(entry).origin` (scheme and host lowercase, no path, no trailing slash, no
 default port) and is not `"null"`; `createCore` throws otherwise. Behind a proxy that ends TLS, the request URL
 is `http:` while a browser's `Origin` is `https:`, so a browser that sends no `Sec-Fetch-Site` is refused on a
-same-origin write unless the public origin is listed in `origins`.
+same-origin write unless the public origin is listed in `origins`. Setting `publicOrigin` does not change this check.
 
 The application that mounts the core is trusted. Under a base path its pages share the core's origin, so this check
 does not apply to them: script injected into a host page can call the mount with the user's credential. A host that

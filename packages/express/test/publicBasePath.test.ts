@@ -108,3 +108,74 @@ for (const [label, ex] of MAJORS) {
     });
   });
 }
+
+// #347: the uri names the configured public origin whatever the proxy's forwarding fields say.
+for (const [label, ex] of MAJORS) {
+  describe(`${label} publicOrigin`, () => {
+    it("an MCP binary uri names publicOrigin and ignores a forged X-Forwarded-Host", async () => {
+      const m = memoryStore();
+      const core = createCore({
+        basePath: "",
+        publicBasePath: PUBLIC,
+        publicOrigin: "https://pub.example",
+        mcp: true,
+        runner: {
+          preempts: true,
+          invoke: () =>
+            Promise.resolve({ ok: true as const, value: new Uint8Array([0xff, 0xfe, 0x89]) }),
+        },
+        etagKey: "k".repeat(32),
+        objects: m.objects,
+        verbs: m.verbs,
+        artifacts: m.artifacts,
+        principal: {
+          configured: true,
+          identityFields: ["authorization"],
+          challenge: 'Bearer realm="restact"',
+          authenticate: () => Promise.resolve({ principal: ALICE }),
+        },
+      } as Parameters<typeof createCore>[0]);
+      const express = ex();
+      express.use(restact(core));
+      const srv = await listen(express);
+      try {
+        const send = (path: string, init: RequestInit = {}) =>
+          fetch(`${srv.origin}${path}`, {
+            ...init,
+            headers: {
+              "x-forwarded-host": "evil.example",
+              "x-forwarded-proto": "https",
+              ...init.headers,
+            },
+          });
+        await ensureAnchor(send, "a:v");
+        const dep = await send(
+          "/v1/modules?verb=a%3Av&kind=action&produces=application%2Fx-thing",
+          {
+            method: "POST",
+            headers: { "content-type": "text/javascript" },
+            body: "export default () => 1",
+          },
+        );
+        assert.ok([200, 201].includes(dep.status), await dep.clone().text());
+        const res = await send("/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "invoke_verb", arguments: { route: "a:v" } },
+          }),
+        });
+        const out = (await res.json()) as {
+          result?: { content: { resource?: { uri: string } }[] };
+        };
+        const uri = out.result?.content[0]?.resource?.uri;
+        assert.equal(uri, `https://pub.example${PUBLIC}/v1/a:v`);
+      } finally {
+        await srv.close();
+      }
+    });
+  });
+}

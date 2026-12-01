@@ -859,10 +859,12 @@ refusal's status, not the verb's. A frame holds a bounded amount: held writes to
 64 paths, and the bound path's held removals have a budget of their own; a call past a limit is a catchable
 `object-too-large`. The commit stops at the frame's deadline with `504` and starts no further write once the request
 deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is
-`unsupported-feature`, both with no store call. Under the full tier, `query`, `getBytes`, `getBytesAt`, `setSubject` and
-`setSubjectAt` are not supplied (`501`, the runner's); the read tier forbids the two setters and answers the rest as the
-ceiling section's table says. A component that imports them is refused at upload as `disallowed-import` (H15 on the full
-tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)).
+`unsupported-feature`, both with no store call. Under the full tier, `getBytes` and `getBytesAt` answer none (no object
+holds a binary value until `binary-values`, #344) and `query`, `setSubject` and `setSubjectAt` are not supplied (`501`,
+the runner's); the read tier forbids the two setters and answers the rest as the ceiling section's table says. A
+component that imports `query`, `get-bytes`, `get-bytes-at`, `set-subject` or `set-subject-at` is refused at upload as
+`disallowed-import` with `403` (H15 on the full tier; on the read tier the ceiling's own rule, see
+[Grant ceiling](#grant-ceiling)).
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,
@@ -1362,6 +1364,14 @@ write with atomic conditional checks. A store without atomic conditional writes 
 `VerbStore` declares `atomicConditional: false` and still has write methods, `createCore` logs one warning naming
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
 read-only by intent and gets no warning.
+
+`ObjectStore` has an optional `scan(prefix, after, limit, opts?)` for host-store authors: the stored objects whose key
+begins with `prefix` (a key form ending in `/`) and sorts after `after`, in code-point order, at most `limit` of them,
+with `more` true while further items may remain (the next page can be empty). Each item is a copy, and a malformed
+prefix, `after` or `limit` throws a `TypeError`. `memoryStore()` and `@restact/store-sql` implement it. The
+`objectStoreContract` suite checks any store that has `scan` in its plain variant (`guard: true` skips those cases), and
+`{ scan: true }` makes a store without it fail them. A host store without it keeps working but does not get
+`verb-object-query` ([ADR 0031](../../docs/decisions/0031-verb-object-query.md)).
 
 `ObjectStore` and `VerbStore` each have an optional `usage(owner, opts?)` for [`ownerQuota`](#owner-quota). The object
 store's answers `{ objects, bytes }` and the verb store's `{ verbs, bytes }`, for the records whose stored `owner` is

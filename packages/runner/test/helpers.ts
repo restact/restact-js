@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildPristine } from "../scripts/pristine.ts";
 
 export const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const GEN = join(PKG, "gen");
@@ -19,6 +20,29 @@ export function ensureGen(): string {
   built = true;
   return GEN;
 }
+
+// One transpile of the unchanged vendor/. The ensure-gen tests start each fixture from a copy of its gen/ and the jspi-build
+// tests read it in place, so no test may write to it (scripts/run-tests.ts checks that after the run). run-tests.ts builds
+// it once and passes its root in RESTACT_PRISTINE_ROOT; a file run alone builds its own and removes it at its end.
+let pristine: { gen: string } | { error: unknown } | undefined;
+let ownRoot: string | undefined;
+export function pristineGen(): { gen: string } {
+  if (!pristine) {
+    try {
+      const shared = process.env.RESTACT_PRISTINE_ROOT;
+      ownRoot = shared ? undefined : buildPristine();
+      pristine = { gen: join(shared ?? (ownRoot as string), "gen") };
+    } catch (error) {
+      pristine = { error }; // later cases fail fast with this error, not by rebuilding
+    }
+  }
+  if ("error" in pristine) throw pristine.error;
+  return pristine;
+}
+// No node:test import here: fixture children import this file and would inherit the runner's reporter mode.
+process.on("exit", () => {
+  if (ownRoot) rmSync(ownRoot, { recursive: true, force: true });
+});
 
 // jco's ComponentError carries {code, message} on .payload; accept a plain {code} too.
 export function codeOf(e: unknown): { code: string; message: string } {
@@ -56,3 +80,22 @@ export function iface(stubs: Record<string, unknown>, name: string): Wasi {
 }
 
 export const enc = (s: string) => new TextEncoder().encode(s);
+
+// cpuMs of CPU at this process's present share, capped at 10 minutes: an in-process call blocks the event loop, so
+// only this deadline can end a cap that never fires.
+export function deadlineFor(cpuMs: number): number {
+  const c0 = process.cpuUsage();
+  const t0 = performance.now();
+  while (performance.now() - t0 < 200);
+  const u = process.cpuUsage(c0);
+  const share = (u.user + u.system) / 1000 / (performance.now() - t0);
+  return Math.min(600_000, Math.ceil(cpuMs / Math.min(1, Math.max(0.01, share))));
+}
+
+// CPU milliseconds this process (pool worker threads included) spends in fn.
+export async function cpuMsOf<T>(fn: () => Promise<T>): Promise<[T, number]> {
+  const c0 = process.cpuUsage();
+  const v = await fn();
+  const u = process.cpuUsage(c0);
+  return [v, (u.user + u.system) / 1000];
+}

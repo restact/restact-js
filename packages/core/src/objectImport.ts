@@ -798,8 +798,13 @@ export function objectImport(
       st,
       limit: ctx.queryExaminedLimit,
       maxPathBytes: ctx.maxPathBytes,
-      scan: (from, n) =>
-        guard(() => ctx.dl.gate((o) => scan.call(ctx.store, q.prefix, from, n, o))),
+      scanDescending: ctx.store.scanDescending === true,
+      scan: (from, n, descending) =>
+        guard(() =>
+          ctx.dl.gate((o) =>
+            scan.call(ctx.store, q.prefix, from, n, descending ? { ...o, descending } : o),
+          ),
+        ),
       row: (key, o) => rowProps(key.slice(1), o, rctx),
       wire: (v) => wire(v) as Wire,
     };

@@ -48,12 +48,20 @@ export interface ObjectStore {
   // exactly once. Each item is a copy. A malformed prefix, `after` or `limit` (text with U+0000 or a lone surrogate, a
   // limit that is not a positive integer) throws a TypeError. Optional: a host store without it does not get
   // `verb-object-query` (ADR 0031).
+  //
+  // `opts.descending` (only a store that sets `scanDescending` is ever passed it) reverses the walk: the keys below
+  // `after` (undefined starts at the top of the prefix), in descending code-point order, at most `limit`; `more`
+  // says whether further, lower keys may remain. A store that ignores the option would answer ascending rows, so it
+  // must not set the flag.
   scan?(
     prefix: string,
     after: string | undefined,
     limit: number,
     opts?: ScanOpts,
   ): MaybePromise<{ items: { path: string; object: Stored }[]; more: boolean }>;
+  // Declares that `scan` honours `opts.descending`. Without it the core never passes the option and answers a
+  // descending path order by bounded selection (ADR 0031 section 6).
+  readonly scanDescending?: true;
   // What `owner` holds: its objects, and the UTF-8 bytes of their data as `JSON.stringify(members)`. `null` is the
   // anonymous owner, and the core's `/@shared` records are not counted. Optional: without it `ownerQuota` cannot cap
   // objects (ADR 0033).

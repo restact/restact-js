@@ -845,6 +845,11 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
 
     // #395: { descending: true } walks the same range from the top down. `after` is then exclusive from above: the
     // keys below it, highest first, so a walk continues from the last key of the previous page.
+    // A store that does not declare scanDescending does not get these cases, as it is never passed the option.
+    async function setupDown(keys: string[]) {
+      const r = await setup(keys);
+      return r.s.scanDescending === true ? r : { ...r, scan: undefined };
+    }
     const DOWN = { descending: true };
     const down = (scan: Scan, prefix: string, after: string | undefined, limit: number) =>
       scan(prefix, after, limit, DOWN);
@@ -865,13 +870,13 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     t.it("descending: orders by code point, highest first, not by UTF-16 code unit", async () => {
       const hi = "/k/\u{1F600}";
       const lo = "/k/\u{E000}";
-      const { scan } = await setup([hi, lo, "/k/z", "/k/é"]);
+      const { scan } = await setupDown([hi, lo, "/k/z", "/k/é"]);
       if (!scan) return;
       assert.deepEqual(paths(await down(scan, "/k/", undefined, 10)), [hi, lo, "/k/é", "/k/z"]);
     });
 
     t.it("descending: returns only keys under the prefix, treating _ and % as plain", async () => {
-      const { scan } = await setup([
+      const { scan } = await setupDown([
         "/a",
         "/ab",
         "/ab/c",
@@ -892,7 +897,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     });
 
     t.it("descending: the root prefix / returns every object, highest first", async () => {
-      const { scan } = await setup(["/b", "/a/c", "/a", "/@shared/a/{id}", "/c/d/e"]);
+      const { scan } = await setupDown(["/b", "/a/c", "/a", "/@shared/a/{id}", "/c/d/e"]);
       if (!scan) return;
       const p = await down(scan, "/", undefined, 10);
       assert.deepEqual(paths(p), ["/c/d/e", "/b", "/a/c", "/a", "/@shared/a/{id}"]);
@@ -900,13 +905,13 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     });
 
     t.it("descending: returns reserved keys like any other", async () => {
-      const { scan } = await setup(["/a/x", "/a/@y", "/a/@y/z"]);
+      const { scan } = await setupDown(["/a/x", "/a/@y", "/a/@y/z"]);
       if (!scan) return;
       assert.deepEqual(paths(await down(scan, "/a/", undefined, 10)), ["/a/x", "/a/@y/z", "/a/@y"]);
     });
 
     t.it("descending: each item carries the stored object as getObject reads it", async () => {
-      const { s, scan } = await setup([]);
+      const { s, scan } = await setupDown([]);
       await s.putObject?.(
         "/a/b",
         { owner: "alice", policy: { read: ["public"] }, members: { n: 3 } },
@@ -921,7 +926,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     });
 
     t.it("descending: after is exclusive from above, and need not be a stored key", async () => {
-      const { scan } = await setup(["/a/1", "/a/2", "/a/3"]);
+      const { scan } = await setupDown(["/a/1", "/a/2", "/a/3"]);
       if (!scan) return;
       assert.deepEqual(paths(await down(scan, "/a/", "/a/3", 10)), ["/a/2", "/a/1"]);
       assert.deepEqual(paths(await down(scan, "/a/", "/a/1", 10)), []);
@@ -938,7 +943,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     t.it(
       "descending: never returns a key at or after after, nor outside the prefix, whatever after is",
       async () => {
-        const { scan } = await setup(["/a", "/a/1", "/a/2", "/ab", "/b"]);
+        const { scan } = await setupDown(["/a", "/a/1", "/a/2", "/ab", "/b"]);
         if (!scan) return;
         assert.deepEqual(paths(await down(scan, "/a/", "/ab", 10)), ["/a/2", "/a/1"]);
         assert.deepEqual(paths(await down(scan, "/", "/a/2", 10)), ["/a/1", "/a"]);
@@ -946,7 +951,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     );
 
     t.it("descending: respects limit: 1, equal to the count, and above it", async () => {
-      const { scan } = await setup(["/a/1", "/a/2", "/a/3"]);
+      const { scan } = await setupDown(["/a/1", "/a/2", "/a/3"]);
       if (!scan) return;
       const one = await down(scan, "/a/", undefined, 1);
       assert.deepEqual(paths(one), ["/a/3"]);
@@ -960,14 +965,14 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     });
 
     t.it("descending: an empty range is an empty page with more false", async () => {
-      const { scan } = await setup(["/b/1"]);
+      const { scan } = await setupDown(["/b/1"]);
       if (!scan) return;
       assert.deepEqual(await down(scan, "/a/", undefined, 5), { items: [], more: false });
     });
 
     t.it("descending: pages with every limit visit each key once, in reverse", async () => {
       const keys = Array.from({ length: 10 }, (_, i) => `/a/${String.fromCharCode(97 + i)}`);
-      const { scan } = await setup(keys);
+      const { scan } = await setupDown(keys);
       if (!scan) return;
       for (const limit of [1, 2, 3, 4, 9, 10, 11]) {
         assert.deepEqual(await walkDown(scan, "/a/", limit), reversed(keys), `limit ${limit}`);
@@ -976,7 +981,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
 
     t.it("descending: pages across code-point order with no skip or repeat", async () => {
       const keys = ["/k/z", "/k/é", "/k/\u{E000}", "/k/\u{FFFD}", "/k/\u{10000}", "/k/\u{1F600}"];
-      const { scan } = await setup(keys);
+      const { scan } = await setupDown(keys);
       if (!scan) return;
       assert.deepEqual(await walkDown(scan, "/k/", 2), reversed(keys));
     });
@@ -985,7 +990,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
       "descending: no skip or repeat while keys are inserted and deleted between calls",
       async () => {
         const stable = Array.from({ length: 12 }, (_, i) => `/a/s${String(i).padStart(2, "0")}`);
-        const { s, scan } = await setup(stable);
+        const { s, scan } = await setupDown(stable);
         if (!scan) return;
         assert.ok(s.putObject && s.deleteObject);
         const seen: string[] = [];
@@ -1012,7 +1017,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     );
 
     t.it("descending: a sync store answers synchronously, with no promise", async () => {
-      const { s, scan } = await setup(["/a/1"]);
+      const { s, scan } = await setupDown(["/a/1"]);
       if (!scan || s.sync !== true) return;
       const r = down(scan, "/a/", undefined, 10);
       assert.equal(r instanceof Promise, false);
@@ -1023,7 +1028,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     });
 
     t.it("descending: refuses malformed input with a TypeError", async () => {
-      const { scan } = await setup(["/a/1", "/a/2"]);
+      const { scan } = await setupDown(["/a/1", "/a/2"]);
       if (!scan) return;
       const any = scan as (...a: unknown[]) => unknown;
       const bad = (label: string, call: () => unknown) =>
@@ -1041,7 +1046,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
     t.it(
       "descending: accepts { signal } beside descending, and false means ascending",
       async () => {
-        const { scan } = await setup(["/a/1", "/a/2"]);
+        const { scan } = await setupDown(["/a/1", "/a/2"]);
         if (!scan) return;
         const signal = new AbortController().signal;
         assert.deepEqual(paths(await scan("/a/", undefined, 10, { signal, descending: true })), [

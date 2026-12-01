@@ -275,9 +275,37 @@ describe("pending writes over a prefix past the bound (#395)", () => {
   }
 });
 
-// The core does not trust the store's order (as for ascending): a store that ignores the option answers ascending
-// rows, and the call fails as a malformed page does, a 503 and a page with no rows.
-describe("a store whose scan ignores descending (#395)", () => {
+// A store with `scan` but no `scanDescending` flag keeps bounded selection and is never passed the option.
+describe("a store without the scanDescending flag (#395)", () => {
+  for (const h of HOSTS) {
+    it(`${h.name}: is never passed descending, answers by bounded selection, and refuses 501 past the bound`, async () => {
+      const spy = spyScan();
+      const r = await mk(h, {
+        objects: (i) => {
+          const { scanDescending: _flag, ...rest } = spy.wrap(i);
+          return rest;
+        },
+      });
+      for (const k of ["a", "b", "c"])
+        await seed(r.inner, `/nf/${k}`, { owner: "alice", policy: PUB, members: { n: 1 } });
+      const page = await as<Page>(r, "bob", (o) => ask(o, { prefix: "nf/", descending: true }));
+      assert.deepEqual(paths(page), ["nf/c", "nf/b", "nf/a"]);
+      assert.ok(spy.calls.length > 0);
+      assert.ok(
+        spy.calls.every((c) => c.descending === undefined),
+        "descending is never passed",
+      );
+      await bulk(r.inner, LIMIT + 1, (i) => `/nb/${num(i)}`);
+      const res = await answer(r, "bob", (o) => ask(o, { prefix: "nb/", descending: true }));
+      const body = await assertProblem(res, 501, "unsupported-feature");
+      assert.equal(body.detail, REFUSAL);
+    });
+  }
+});
+
+// A store that sets the flag but answers ascending rows fails as a malformed page does (a 503 and a page with no rows)
+// when the page shows it: two or more rows, or a row not below the cursor. A one-row page cannot show it.
+describe("a store that declares scanDescending but ignores it (#395)", () => {
   const ignores = (real: Raw, call: ScanCall): Raw => {
     // Re-answer as an ascending scan would: the same range, the other end.
     return call.descending === true ? { items: reversed(real.items), more: real.more } : real;

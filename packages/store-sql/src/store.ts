@@ -360,9 +360,12 @@ export function sqlStore(
         o?.signal,
       );
     },
-    // One keyset range over the primary key (ADR 0031 section 2). prefix ends in "/", so replacing that with "0" is the
-    // exact upper bound under byte order; limit + 1 rows say whether more remain.
+    // One keyset range over the primary key (ADR 0031 section 2), walked either way: after is exclusive in the walk's
+    // direction. prefix ends in "/", so replacing that with "0" is the exact upper bound under byte order; limit + 1
+    // rows say whether more remain.
+    scanDescending: true,
     scan: (prefix, after, limit, o) => {
+      const down = o?.descending === true;
       key(prefix, "scan prefix");
       if (!prefix.startsWith("/") || !prefix.endsWith("/"))
         throw new TypeError('@restact/store-sql: scan prefix must start and end with "/"');
@@ -376,7 +379,7 @@ export function sqlStore(
           then(
             all(
               `SELECT path, owner, policy, members, version FROM ${objs} WHERE ns = ? AND path >= ? AND path < ? ` +
-                `${after === undefined ? "" : "AND path > ? "}ORDER BY path LIMIT ?`,
+                `${after === undefined ? "" : `AND path ${down ? "<" : ">"} ? `}ORDER BY path${down ? " DESC" : ""} LIMIT ?`,
               [ns, prefix, upper, ...(after === undefined ? [] : [after]), limit + 1],
             ),
             (rows) => ({

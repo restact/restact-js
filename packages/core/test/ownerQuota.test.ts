@@ -750,13 +750,7 @@ describe("ownerQuota: the verb tier's object writes (ruling 7)", () => {
       });
       const res = await run(r, "a/1:parent");
       assert.equal(child, 1, "the child ran and wrote (the intercept fired)");
-      if (dims.length === 1) {
-        // The control: the answer is the quota refusal naming the dimension, whatever the errors member carries.
-        const b = await assertProblem(res.res, 429, "quota");
-        assert.match(String(b.detail), WORDS.objectBytes);
-      } else {
-        await refusedQuota(res.res, [...dims]);
-      }
+      await refusedQuota(res.res, [...dims]);
       assert.equal(await r.inner.getObject("/pets/b"), undefined, "nothing was stored");
     });
   }

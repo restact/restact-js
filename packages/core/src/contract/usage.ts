@@ -1,4 +1,4 @@
-// The optional `usage` method of ADR 0026 (#166), declared here until it joins ObjectStore and VerbStore in types.ts.
+// The optional `usage` method of ADR 0033 (#166), declared here until it joins ObjectStore and VerbStore in types.ts.
 // Every assumption the contract cases make about its shape lives in this file.
 import type { ObjectStore, VerbStore } from "../index.ts";
 
@@ -19,6 +19,6 @@ export function verbUsage(s: VerbStore) {
   return f === undefined ? undefined : async (o: string | null) => await f.call(s, o);
 }
 
-// The measure of `maxObjectBytes`: UTF-8 bytes of JSON.stringify(members) (ADR 0026 section 11).
+// The measure of `maxObjectBytes`: UTF-8 bytes of JSON.stringify(members) (ADR 0033 section 11).
 export const objectBytes = (members: Record<string, unknown>) =>
   new TextEncoder().encode(JSON.stringify(members)).length;

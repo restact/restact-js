@@ -741,7 +741,7 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       },
     );
 
-    // Per-owner usage (#166, ADR 0026 sections 5 and 10): a verb count and the byte length of the stored code. `usage`
+    // Per-owner usage (#166, ADR 0033 sections 5 and 10): a verb count and the byte length of the stored code. `usage`
     // is optional, so these return early on a store without it; each shipped store has a cell asserting it exists.
     t.it("usage: an owner with nothing, and null, hold zero", async () => {
       const s = await make();

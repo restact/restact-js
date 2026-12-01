@@ -1,4 +1,4 @@
-# 0026. Owner quota
+# 0033. Owner quota
 
 Status: Proposed, 2026-11-25, for #166. It would amend ADRs 0005, 0011 and 0016.
 
@@ -456,11 +456,11 @@ ADR 0016:
 
 - "Planned for after the first release" drops `- Per-owner caps on stored objects and bytes (#166).`
 - "Extension path": "Not added now: an index on `owner` (a per-owner cap or listing needs it, and an unused index
-  costs every write)" becomes "The index on `(ns, owner)` that the per-owner caps read (ADR 0026) also serves a
+  costs every write)" becomes "The index on `(ns, owner)` that the per-owner caps read (ADR 0033) also serves a
   per-owner listing".
 - "Atomic side records": "An event row, a quota count, a blob reference or an idempotency record" drops "a quota
   count", and the bullet adds: "The per-owner caps keep no count: they read an aggregate over the owner index
-  (ADR 0026)."
+  (ADR 0033)."
 - Section 5: the schema block gains the two indexes, `meta` reads `schema = 2, compat = 1`, and "This code is schema 1
   and runs when `compat <= 1 <= schema`" becomes schema 2 with `compat <= 2 <= schema`.
 - Its status line records the amendment.

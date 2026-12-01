@@ -1,4 +1,4 @@
-// Per-owner usage at the SQL store that no tracking choice changes (#166, ADR 0026): tenants on one table set keep
+// Per-owner usage at the SQL store that no tracking choice changes (#166, ADR 0033): tenants on one table set keep
 // separate figures, and an aborted request deadline stops `usage` the way it stops every other method.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

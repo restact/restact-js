@@ -353,7 +353,7 @@ export function objectStoreContract(
       assert.deepEqual(await walk(s, "/a"), ["/a/d"]);
     });
 
-    // Per-owner usage (#166, ADR 0026 section 10). `usage` is optional on the interface, so these return early on a
+    // Per-owner usage (#166, ADR 0033 section 10). `usage` is optional on the interface, so these return early on a
     // store without it; each shipped store has its own cell asserting the method exists.
     const fig = (objects: number, members: Record<string, unknown>[] = []) => ({
       objects,
@@ -473,7 +473,7 @@ export function objectStoreContract(
       assert.deepEqual(await usage(null), fig(1, [c]), "and the null owner's");
     });
 
-    // The core's own /@shared records have no owner to charge (ADR 0026 section 7).
+    // The core's own /@shared records have no owner to charge (ADR 0033 section 7).
     t.it(
       "usage: /@shared records written with owner null are not counted, a null-owned /a is",
       async () => {

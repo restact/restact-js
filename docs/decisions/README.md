@@ -34,4 +34,4 @@ reused; a reversed decision gets a new record that supersedes the old one.
 - [0030](0030-secrets-mount.md) The mediated secrets mount (accepted)
 - [0031](0031-verb-object-query.md) Verb object query, getBytes and getBytesAt (accepted)
 - [0032](0032-webhook-verification.md) Webhook verification (accepted)
-- [0033](0026-owner-quota.md) Owner quota (proposed)
+- [0033](0033-owner-quota.md) Owner quota (proposed)

@@ -547,7 +547,7 @@ describe("memoryStore() usage", () => {
   });
 });
 
-// The usage contract cases are held to the measure by a reference store that counts as ADR 0026 says, and a store
+// The usage contract cases are held to the measure by a reference store that counts as ADR 0033 says, and a store
 // that counts UTF-16 units must fail them, so the cases do not pass whatever a store reports.
 describe("the usage contract cases", () => {
   type Bytes = (s: string) => number;

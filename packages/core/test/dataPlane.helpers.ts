@@ -120,6 +120,9 @@ export function rig(
     maxObjectBytes?: number;
     maxShapeChildren?: number;
     maxPathBytes?: number;
+    // The tree-wide log budget; unknown so a test can pass a value the type refuses.
+    maxTreeLogLines?: unknown;
+    maxTreeLogBytes?: unknown;
     // The request deadline (#240).
     requestTimeoutMs?: number;
     // ADR 0018 declarations; unknown because the bobSees and tree fixtures build them untyped.
@@ -182,6 +185,12 @@ export function rig(
     ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
     ...(over.maxShapeChildren === undefined ? {} : { maxShapeChildren: over.maxShapeChildren }),
     ...(over.maxPathBytes === undefined ? {} : { maxPathBytes: over.maxPathBytes }),
+    ...((over.maxTreeLogLines === undefined
+      ? {}
+      : { maxTreeLogLines: over.maxTreeLogLines }) as Partial<CoreOptions>),
+    ...((over.maxTreeLogBytes === undefined
+      ? {}
+      : { maxTreeLogBytes: over.maxTreeLogBytes }) as Partial<CoreOptions>),
     ...((over.requestTimeoutMs === undefined
       ? {}
       : { requestTimeoutMs: over.requestTimeoutMs }) as Partial<CoreOptions>),

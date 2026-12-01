@@ -10,7 +10,8 @@ const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
 // interface, so its cases return early on a store without it.
 // `opts.guard` opts in to foreignBelow: TestApi has no skip, so a store that omits it does not register those cases,
 // and one that sets it without the member fails them by name. `scan` is optional too, and its cases return early on
-// a store without it unless `opts.scan` says the store must have it, which then fails each case by name.
+// a store without it unless `opts.scan` says the store must have it, which then fails each case by name. The guard
+// variants skip them, since they repeat a store the plain variant already covers.
 export function objectStoreContract(
   t: TestApi,
   name: string,
@@ -753,7 +754,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
         if (!p.more) break;
         after = p.items[p.items.length - 1]?.path;
         // Churn: insert a key behind the cursor and one ahead of it; on odd rounds delete the previous round's key
-        // behind the cursor (already returned or passed) and this round's key ahead (never returned).
+        // behind the cursor and this round's key ahead (never returned).
         const before = `/a/s${String(n).padStart(2, "0")}-x`;
         const ahead = `/a/t${n}`;
         await s.putObject(before, body("bob"), null);
@@ -819,7 +820,7 @@ function scanCases(t: TestApi, name: string, make: Factory, required: boolean) {
           `${label} is a TypeError`,
         );
       const any = scan as (...a: unknown[]) => unknown;
-      for (const prefix of ["", "/a", "/a/\u0000", "/a/\uD800", "/a/\uDC00x/"]) {
+      for (const prefix of ["", "/a", "a/", "a/b/", "/a/\u0000", "/a/\uD800", "/a/\uDC00x/"]) {
         await bad(`prefix ${JSON.stringify(prefix)}`, () => any(prefix, undefined, 5));
       }
       for (const after of ["/a/\u0000", "/a/\uD800", "\uDC00"]) {

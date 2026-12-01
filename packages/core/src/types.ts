@@ -43,7 +43,9 @@ export interface ObjectStore {
   // (exclusive; undefined starts at the prefix), in ascending code-point order of the key (equal to UTF-8 byte order),
   // at most `limit` of them. `more` is true while further items may remain, and a page with `more` true is never
   // empty, but the next page may be. No snapshot: a key present and unchanged for a whole walk by the last key appears
-  // exactly once. Each item is a copy. Optional: a host store without it does not get `verb-object-query` (ADR 0031).
+  // exactly once. Each item is a copy. A malformed prefix, `after` or `limit` (text with U+0000 or a lone surrogate, a
+  // limit that is not a positive integer) throws a TypeError. Optional: a host store without it does not get
+  // `verb-object-query` (ADR 0031).
   scan?(
     prefix: string,
     after: string | undefined,

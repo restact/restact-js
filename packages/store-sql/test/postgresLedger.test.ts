@@ -63,7 +63,7 @@ if (!URL) {
       for (let k = 0; k < 5; k++) {
         const r = await Promise.all(
           Array.from({ length: 32 }, (_, i) =>
-            Promise.resolve(l.claim(claim(sc(k), `h${i}`, BIG))),
+            Promise.resolve(l.claim(claim(sc(k), "h" + i, BIG))),
           ),
         );
         const states = r.map((a) => a.state);
@@ -78,12 +78,12 @@ if (!URL) {
       const racers = 12;
       const r = await Promise.all(
         Array.from({ length: racers }, (_, i) =>
-          Promise.resolve(l.claim(claim(sc(100 + i), `h${i}`, caps))),
+          Promise.resolve(l.claim(claim(sc(100 + i), "h" + i, caps))),
         ),
       );
       const claimed = r.filter((a) => a.state === "claimed").length;
-      assert.ok(claimed >= 3, `the cap's places are all given, got ${claimed}`);
-      assert.ok(claimed <= racers, `no more places than racers, got ${claimed}`);
+      assert.ok(claimed >= 3, "the cap's places are all given, got " + claimed);
+      assert.ok(claimed <= racers, "no more places than racers, got " + claimed);
       assert.equal(
         (await l.claim(claim(sc(999), "late", caps))).state,
         "full",

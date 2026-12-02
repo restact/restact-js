@@ -407,7 +407,8 @@ describe("owner-only birth (section 5)", () => {
     const r = mounted();
     await withValue(r);
     const res = await PUT(r, "bob", { value: "bob's own" });
-    assert.ok([403, 404].includes(res.status), `refused, not ${res.status}`);
+    // bob may not read alice's owner-only reference, so he gets what a free path gives a value write: 404, never 403.
+    assert.equal(res.status, 404);
     assert.deepEqual(r.b.ops, []);
     assert.deepEqual(r.writes, []);
   });

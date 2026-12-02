@@ -80,6 +80,7 @@ export function mounted(
     mcp?: true;
     dataProperties?: unknown;
     maxObjectBytes?: number;
+    ownerQuota?: unknown;
     // Records "verb.delete" in `order`, so a test can pin the cascade before the backend delete.
     trackVerbs?: true;
   } = {},
@@ -116,6 +117,7 @@ export function mounted(
     ...(o.mcp ? { mcp: true as const } : {}),
     ...(o.dataProperties === undefined ? {} : { dataProperties: o.dataProperties }),
     ...(o.maxObjectBytes === undefined ? {} : { maxObjectBytes: o.maxObjectBytes }),
+    ...(o.ownerQuota === undefined ? {} : { ownerQuota: o.ownerQuota }),
   });
   return Object.assign(r, { b, seen: [] as string[], writes, order });
 }

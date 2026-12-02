@@ -23,7 +23,7 @@ const who = (sub: string | null): Principal => ({
   claims: new Map(),
 });
 
-async function start(t: TestContext, mount: Mount) {
+async function start(t: TestContext, mount: Mount, extra: Record<string, unknown> = {}) {
   const m = memoryStore();
   const backend = backendOf();
   const core = createCore({
@@ -34,6 +34,7 @@ async function start(t: TestContext, mount: Mount) {
     verbs: m.verbs,
     artifacts: m.artifacts,
     secrets: { mounts: ["vault/{id}"], backend },
+    ...extra,
     principal: {
       configured: true,
       identityFields: ["authorization"],
@@ -179,6 +180,23 @@ export function secretsHttpSuite(label: string, mount: Mount) {
       assert.equal((await s.send("alice", "DELETE", REF)).status, 204);
       assert.equal(s.backend.kept.size, 0);
       assert.equal(await s.m.objects.getObject(REF), undefined);
+    });
+
+    // A non-reader must not tell an existing reference from a free path by the answer to a body the free path refuses.
+    it("a non-reader's wide $policy at an existing reference is the free path's 400, not 404", async (t) => {
+      const s = await start(t, mount);
+      await s.send("alice", "PUT", REF, J({ value: VALUE }));
+      s.backend.ops.length = 0;
+      const wide = J({ $policy: { read: ["public"] }, a: 2 });
+      const hidden = await s.send("bob", "PUT", REF, wide);
+      const free = await s.send("bob", "PUT", "/vault/other", wide);
+      assert.equal(free.status, 400);
+      assert.equal(hidden.status, 400);
+      assert.equal(
+        ((await hidden.json()) as { restact_code?: string }).restact_code,
+        "invalid-input",
+      );
+      assert.deepEqual(s.backend.ops, []);
     });
 
     it("discovery advertises secrets-management", async (t) => {

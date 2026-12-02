@@ -644,3 +644,59 @@ test("5.39 under a 1 KiB cap, a done with the largest output that fits decodes a
     why: "over-cap",
   });
 });
+
+test("5.71 encodeResult never throws: a throwing getter, a revoked proxy and an id that is not a u32 give the host frame", () => {
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  const fine = { tag: "text", val: "v" };
+  const cases: [string, number, unknown, string][] = [
+    [
+      "a getter that throws",
+      4,
+      {
+        get tag(): string {
+          throw new Error("boom");
+        },
+      },
+      hostResultHex(4),
+    ],
+    ["a revoked proxy", 4, revoked.proxy, hostResultHex(4)],
+    // The id is written as 0 when it does not fit a u32.
+    ["id -1", -1, fine, hostResultHex(0)],
+    ["id 2 ** 32", 2 ** 32, fine, hostResultHex(0)],
+    ["id 1.5", 1.5, fine, hostResultHex(0)],
+  ];
+  for (const [name, id, v, want] of cases) {
+    let e: ReturnType<typeof encodeResult> | undefined;
+    assert.doesNotThrow(() => {
+      e = encodeResult(id, { k: "ok", v }, "object", "get");
+    }, name);
+    assert.equal(e?.fellBack, "type", name);
+    assert.equal(toHex(e?.bytes as Uint8Array), toHex(hex(want)), name);
+  }
+});
+
+test("5.72 a done whose minted byte is 2 is bad-outcome", () => {
+  assert.deepEqual(
+    plain(decodeFromChild(raw(0x05, 0, "03" + strh("trap") + strh("m") + "02"))),
+    breach("bad-outcome"),
+  );
+  // The control: the same frame with minted 1 decodes.
+  assert.equal(decodeFromChild(raw(0x05, 0, "03" + strh("trap") + strh("m") + "01")).k, "message");
+});
+
+test("5.73 a log whose level option byte is 2 is bad-log-field", () => {
+  assert.deepEqual(
+    plain(decodeFromChild(raw(0x04, 0, "00" + "02" + "00" + strh("x")))),
+    breach("bad-log-field"),
+  );
+  // The control: option byte 1 with a level reads.
+  assert.equal(decodeFromChild(raw(0x04, 0, "00" + "01" + "00" + strh("x"))).k, "message");
+});
+
+test("5.74 decodeFromHost refuses a tag that belongs to the child's direction as bad-frame-type", () => {
+  for (const type of [0x01, 0x02, 0x03, 0x04, 0x05]) {
+    const d = decodeFromHost(raw(type, 0, ""), { k: "job" });
+    assert.deepEqual(plain(d), breach("bad-frame-type"), "tag " + type);
+  }
+});

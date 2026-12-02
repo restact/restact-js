@@ -241,7 +241,7 @@ export function arrayBufferGrowth(work: () => void): number {
   return process.memoryUsage().arrayBuffers - before;
 }
 
-// Added for tests 5.40 to 5.63.
+// Constants and byte builders the reader, channel and fuzz tests share.
 export const PIN = "pin-1";
 export const DIGEST = "ab".repeat(32);
 export const cat = (...parts: Uint8Array[]): Uint8Array => {

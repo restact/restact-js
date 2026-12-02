@@ -3,6 +3,7 @@
 // surface of src/dispatch.ts and the raw message shapes.
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
+import { createDispatch } from "../src/dispatch.ts";
 import { RUNNER_CODES } from "../src/runner.ts";
 import { escapeAndCut } from "../src/stubs.ts";
 import { WASM_CODES } from "../src/wasm.ts";
@@ -940,4 +941,31 @@ test("dispatch: a good outcome passes through with its bytes", async () => {
   assert.equal(o?.ok, true);
   assert.equal(new TextDecoder().decode((w.value as { value: Uint8Array }).value), "kept");
   await r.finish();
+});
+
+// A done frame's error message is whatever the executor wrote, up to the frame cap. The host looks a message up
+// against the pairs it handed over without serializing it: serializing 1 MiB of a three-byte character and control
+// characters cost about 20 ms and 12 MiB of heap on the machine this was written on. The heap bound (4 MiB) fails the serializing
+// lookup by 3x; the time bound (100 ms) only guards against a slower regression and stays loose for a loaded machine. The handed-pair behaviour is covered by
+// the tests above that name a handed pair (a pair the host handed over stays minted, a composed child's handed timeout,
+// the unsupported-feature pair, and a handed pair not carrying over to the next job).
+test("5.75 dispatch: a done error message of 1 MiB is checked in under 100 ms and under 4 MiB of heap", () => {
+  const message = "€".repeat(349_525) + "\x01".repeat(699_051); // 1 MiB of UTF-16 units
+  assert.equal(message.length, 1_048_576);
+  const d = createDispatch();
+  d.begin("bytes");
+  assert.equal(d.accept({ t: "ready" }, false).k, "ignore");
+  const done = {
+    t: "done",
+    outcome: { ok: false, error: { code: "trap", message, minted: true } },
+    stray: false,
+  };
+  const heap = process.memoryUsage().heapUsed;
+  const t0 = performance.now();
+  const v = d.accept(done, true);
+  const ms = performance.now() - t0;
+  const grew = process.memoryUsage().heapUsed - heap;
+  assert.equal(v.k, "done", JSON.stringify(v).slice(0, 200));
+  assert.ok(ms < 100, "accept took " + ms.toFixed(1) + " ms");
+  assert.ok(grew < 4 * 1024 * 1024, "heapUsed grew by " + grew + " bytes");
 });

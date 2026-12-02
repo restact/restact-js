@@ -1,12 +1,13 @@
 // Slice 5, tests 5.49 to 5.57: the host and child channels in src/process/channel.ts (ADR 0024 section 3, the interface
 // note's sections 3 and 5). Every byte is hand-built from the layout. Messages the host channel yields go through
-// dispatch.accept the way slice 7's executor hands them over.
+// dispatch.accept, the way a message from a child reaches the scheduler.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDispatch, type Verdict } from "../src/dispatch.ts";
 import { createChildChannel, createHostChannel } from "../src/process/channel.ts";
 import { MAX_LIST_ITEMS, OVER_CAP_TEXT } from "../src/process/frames.ts";
 import {
+  arrayBufferGrowth,
   cat,
   DIGEST,
   doneBytes,
@@ -34,7 +35,7 @@ function ready() {
   assert.deepEqual(res(ch.next()), { k: "ready", pid: 1234 });
   return ch;
 }
-// A dispatch in the state slice 7 leaves it in after the hello: the ready taken, a job handed over.
+// A dispatch that has taken the child's ready and been handed a job.
 function withJob() {
   const d = createDispatch();
   d.begin("bytes");
@@ -320,5 +321,119 @@ test("5.57 the 65th log after a hello and a job is dispatch's log-flood: the cha
     const v = d.accept(messageOf(ch.next()), true);
     if (i <= 64) assert.equal(v.k, "log", "log " + i);
     else assert.deepEqual(kindOf(v), { k: "breach", why: "log-flood" });
+  }
+});
+
+// 5.68 and 5.69: a session that has faulted or been capped holds nothing more. The channels expose no byte count, so
+// the bytes are measured by process.memoryUsage().arrayBuffers (no gc): the chunks are made before the measure, and a
+// reader that copies the pushed bytes grows by about the total pushed, 512 KiB here.
+const CHUNKS = 64; // a fixed count
+const CHUNK = 8 * 1024;
+const LIMIT = 256 * 1024;
+const junk = (size = CHUNK) =>
+  Array.from({ length: CHUNKS }, () => new Uint8Array(size).fill(0x41));
+
+test("5.68 the host channel holds nothing pushed after a pin mismatch, a bad-utf8 breach or an over-cap done, and next repeats its result", () => {
+  const overItems = () => {
+    const n = MAX_LIST_ITEMS + 1;
+    const messages = new Uint8Array(4 + n * 8);
+    new DataView(messages.buffer).setUint32(0, n, true);
+    const body = cat(
+      hex(strh("llm") + strh("complete") + strh("c") + "00"),
+      messages,
+      hex("000000"),
+    );
+    return cat(hex(u32h(5 + body.length) + "03" + u32h(1)), body);
+  };
+  // The last case has already filled a reader buffer of about 1 MiB with its frame, so it is pushed 2 MiB to outgrow it.
+  const cases: [string, () => ReturnType<typeof host>, Uint8Array, Res, number][] = [
+    [
+      "a hello with the wrong pin",
+      host,
+      helloFrame({ pin: "pin-2" }),
+      { k: "not-started", why: "runner-pin" },
+      CHUNK,
+    ],
+    [
+      "a log line that is not UTF-8, after the hello",
+      ready,
+      frameBytes(0x04, 0, "00" + "00" + "02000000 c080"),
+      { k: "breach", why: "bad-utf8" },
+      CHUNK,
+    ],
+    // After the done message nothing more is a message; the channel reports more.
+    ["more list items than the channel carries", ready, overItems(), more, 4 * CHUNK],
+  ];
+  // Every case runs, so one failure does not hide the others.
+  const problems: string[] = [];
+  for (const [name, make, bytes, terminal, size] of cases) {
+    const ch = make();
+    ch.push(bytes);
+    const first = ch.next();
+    if (terminal.k !== "more") assert.deepEqual(res(first), terminal, name);
+    else assert.equal(res(first).k, "message", name + ": the done message");
+    const chunks = junk(size);
+    const grew = arrayBufferGrowth(() => {
+      for (const c of chunks) ch.push(c);
+    });
+    if (grew >= LIMIT) problems.push(name + ": arrayBuffers grew by " + grew);
+    for (let i = 0; i < 3; i++) assert.deepEqual(res(ch.next()), terminal, name + ", repeat " + i);
+  }
+  assert.deepEqual(
+    problems,
+    [],
+    "bytes pushed after the fault were kept (" + CHUNKS * CHUNK + " pushed each)",
+  );
+});
+
+test("5.69 the child channel holds nothing pushed after an unexpected frame, and next repeats it", () => {
+  const ch = createChildChannel();
+  ch.push(frameBytes(0x82, 8, "00" + "01" + "00" + strh("v")));
+  const want = { k: "fail", why: "unexpected" };
+  assert.deepEqual(res(ch.next({ k: "result", id: 7, iface: "object", fn: "get" })), want);
+  const chunks = junk();
+  const grew = arrayBufferGrowth(() => {
+    for (const c of chunks) ch.push(c);
+  });
+  assert.ok(
+    grew < LIMIT,
+    "arrayBuffers grew by " + grew + " for " + CHUNKS * CHUNK + " bytes pushed",
+  );
+  for (let i = 0; i < 3; i++) assert.deepEqual(res(ch.next({ k: "job" })), want, "repeat " + i);
+});
+
+test("5.70 reply never throws: a throwing getter or a revoked proxy is the host frame, and an id that is not a u32 is written as 0", () => {
+  const ch = ready();
+  ch.push(getCall("a", 1));
+  assert.equal(res(ch.next()).k, "message");
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  const values: [string, unknown][] = [
+    [
+      "a getter that throws",
+      {
+        get tag(): string {
+          throw new Error("boom");
+        },
+      },
+    ],
+    ["a revoked proxy", revoked.proxy],
+  ];
+  for (const [name, v] of values) {
+    let r: ReturnType<typeof ch.reply> | undefined;
+    assert.doesNotThrow(() => {
+      r = ch.reply(1, { k: "ok", v });
+    }, name);
+    assert.equal(r?.fellBack, "type", name);
+    assert.equal(toHex(r?.bytes as Uint8Array), toHex(hex(hostResultHex(1))), name);
+  }
+  // An id the channel has not seen is "no-call", and it is written as 0.
+  for (const id of [-1, 2 ** 32]) {
+    let r: ReturnType<typeof ch.reply> | undefined;
+    assert.doesNotThrow(() => {
+      r = ch.reply(id, { k: "ok", v: { tag: "text", val: "v" } });
+    }, "id " + id);
+    assert.equal(r?.fellBack, "no-call", "id " + id);
+    assert.equal(toHex(r?.bytes as Uint8Array), toHex(hex(hostResultHex(0))), "id " + id);
   }
 });

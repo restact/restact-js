@@ -14,6 +14,9 @@ import {
   getCall,
   hex,
   logFrame,
+  prng,
+  splitRandom,
+  toHex,
   u32h,
 } from "./process-helpers.ts";
 
@@ -199,4 +202,113 @@ test("5.48 a frame that arrived in one chunk is a copy: changing the chunk after
   slab.fill(0xee);
   assert.deepEqual(Array.from(f.body), before, "the body changed with the chunk");
   assert.deepEqual(decoded(), bytes, "the decoded bytes changed with the chunk");
+});
+
+// 5.64 to 5.67 pin what the interface note's section 3 says of memory: the reader keeps what has arrived, copies a
+// frame's body once into a buffer of its own length, and keeps nothing of a frame it has returned.
+const KiB = 1024;
+
+test("5.64 a frame completed by a chunk that also carries one byte of the next leaves one byte held and no buffer sized to the frame", () => {
+  // A 200 KiB frame under a 256 KiB cap, in 4 KiB chunks. The total is 4096 * 50 + 2 bytes, so the last chunk is the
+  // frame's final byte and the first byte of the next frame. The pushed chunks are made before the measure, so the
+  // growth is the reader's own: the frame's body once, never a second copy of it or a doubling buffer.
+  const bodyLength = 204_792;
+  const frame = new Uint8Array(9 + bodyLength);
+  new DataView(frame.buffer).setUint32(0, 5 + bodyLength, true);
+  frame[4] = 0x05;
+  for (let i = 9; i < frame.length; i++) frame[i] = i & 0xff;
+  const stream = cat(frame, new Uint8Array([0x07]));
+  const chunks: Uint8Array[] = [];
+  for (let at = 0; at < stream.length; at += 4096) chunks.push(stream.slice(at, at + 4096));
+  assert.equal(chunks.at(-1)?.length, 2, "the fixture's last chunk is two bytes");
+
+  const r = createFrameReader({ maxFrameBytes: 256 * KiB });
+  let result: unknown;
+  const grew = arrayBufferGrowth(() => {
+    for (const [i, c] of chunks.entries()) {
+      r.push(c);
+      const x = res(r.next());
+      if (i < chunks.length - 1) assert.deepEqual(x, { k: "more" }, "chunk " + i);
+      else result = x;
+    }
+  });
+  const got = res(result);
+  assert.equal(got.k, "frame");
+  const f = got.frame as { type: number; id: number; body: Uint8Array };
+  assert.equal(f.body.length, bodyLength);
+  // A body owns a buffer of exactly its length (5.20), not a slab or a grown buffer.
+  assert.equal(f.body.buffer.byteLength, f.body.byteLength);
+  assert.equal(r.buffered, 1, "the next frame's first byte is the only byte held");
+  assert.ok(
+    grew < bodyLength + 64 * KiB,
+    "arrayBuffers grew by " +
+      grew +
+      " for a " +
+      bodyLength +
+      " byte body: the reader holds a buffer larger than the frame",
+  );
+});
+
+test("5.65 across random pushes and next calls, buffered never exceeds the bytes pushed and not yet returned (seed 0x5EED0565, 500 sequences)", () => {
+  const rng = prng(0x5eed0565);
+  for (let seq = 0; seq < 500; seq++) {
+    const frames: Uint8Array[] = [];
+    for (let n = 1 + rng.int(8); n > 0; n--) {
+      const body = Array.from({ length: rng.int(41) }, () => rng.int(256));
+      frames.push(frameBytes(1 + rng.int(5), rng.int(1000), toHex(Uint8Array.from(body))));
+    }
+    const stream = cat(...frames);
+    const r = createFrameReader();
+    let pushed = 0;
+    let returned = 0;
+    const check = (where: string) =>
+      assert.ok(
+        r.buffered <= pushed - returned,
+        "sequence " + seq + " " + where + ": buffered " + r.buffered + " > " + (pushed - returned),
+      );
+    for (const chunk of splitRandom(stream, rng, 64)) {
+      r.push(chunk);
+      pushed += chunk.length;
+      check("after push");
+      // Sometimes the caller lets bytes pile up before it drains.
+      if (rng.bool()) continue;
+      for (let x = res(r.next()); x.k === "frame"; x = res(r.next())) {
+        returned += 9 + (x.frame as { body: Uint8Array }).body.length;
+        check("after a frame");
+      }
+      check("after next");
+    }
+    for (let x = res(r.next()); x.k === "frame"; x = res(r.next()))
+      returned += 9 + (x.frame as { body: Uint8Array }).body.length;
+    assert.equal(returned, stream.length, "sequence " + seq + ": every frame came back");
+    assert.equal(r.buffered, 0, "sequence " + seq + ": nothing is held after the last frame");
+  }
+});
+
+test("5.66 end() with a complete frame held returns that frame", () => {
+  const whole = getCall("held");
+  const r = createFrameReader();
+  r.push(whole);
+  // No next() first: end() takes what is held.
+  const got = res(r.end());
+  assert.deepEqual(shape(got), {
+    k: "frame",
+    type: 0x03,
+    id: 1,
+    body: Array.from(whole.slice(9)),
+  });
+  assert.deepEqual(res(r.end()), { k: "more" }, "the frame was taken once");
+});
+
+test("5.67 end() with a partial frame held is bad-frame, and that stays the result when the rest arrives", () => {
+  const frame = getCall("partial");
+  const r = createFrameReader();
+  r.push(frame.slice(0, frame.length - 1));
+  const want = { k: "breach", why: "bad-frame" };
+  assert.deepEqual(res(r.end()), want);
+  assert.deepEqual(res(r.end()), want, "end() repeats");
+  // The stream ended mid-frame, so a late byte does not turn it into a frame.
+  r.push(frame.slice(frame.length - 1));
+  assert.deepEqual(res(r.next()), want, "next() after the late byte");
+  assert.deepEqual(res(r.end()), want, "end() after the late byte");
 });

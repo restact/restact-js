@@ -303,6 +303,11 @@ test("the child entry and the src files it takes have no node: import and no top
     // code.ts and digest.ts run in the executor, also on workerd.
     "workerd/code.ts",
     "workerd/digest.ts",
+    // The wr and cc bundles ship these too.
+    "workerd/cores.ts",
+    "workerd/logs.ts",
+    "workerd/wire.ts",
+    "wasmCodes.ts",
     "call.ts",
     "plugin.ts",
     "stubs.ts",

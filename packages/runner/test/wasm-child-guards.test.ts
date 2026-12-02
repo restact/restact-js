@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { pluginFunctions } from "../src/plugin.ts";
-import { encodeRun } from "../src/wasmFrame.ts";
+import { encodeRun, encodeValidate } from "../src/wasmFrame.ts";
 import {
   b,
   emptyModule,
@@ -276,4 +276,44 @@ test("a log line is received by the front before the outcome returns", async () 
   const out = await child.run(frame(), fwd, { kind: "wr" });
   assert.deepEqual(okValue(out), utf8("ok"));
   assert.equal(received, true, "the outcome returned before the log line was received");
+});
+
+// A failed call must be silent on both channels: a half-written stderr line is flushed on teardown, and fwd.log would carry
+// it to a front that already has its outcome.
+test("a partial stderr line left at a host failure never reaches fwd.log", async () => {
+  const g = fakeGlue((imports) => ({
+    invoke: async () => {
+      const k = Object.keys(imports).find((x) => x.startsWith("wasi:cli/stderr")) as string;
+      (imports[k] as { getStderr(): { blockingWriteAndFlush(b: Uint8Array): void } })
+        .getStderr()
+        .blockingWriteAndFlush(utf8("partial-no-newline"));
+      await (imports["rest-act:plugin/object"] as { get(n: string): Promise<unknown> }).get("p");
+      return utf8("unreached");
+    },
+  }));
+  const child = await loadWasmChild({ instantiate: g.instantiate, modules: {} });
+  const f = wrFwd({
+    object: {
+      get: () => {
+        throw new Error("front exploded");
+      },
+    },
+  });
+  const out = await child.run(frame(), f.fwd, { kind: "wr" });
+  assert.equal(out.ok, false);
+  assert.equal(errorOf(out).code, "host-error");
+  assert.deepEqual(f.logs, [], "a log line reached the front after the failure");
+});
+
+// The wr child runs RUN and HTTP only; a VALIDATE frame is the compiler's, so it must not reach the runner at all.
+test("a VALIDATE frame is refused before the wasm runner is instantiated", async () => {
+  const g = fakeGlue();
+  const child = await loadWasmChild({ instantiate: g.instantiate, modules: {} });
+  const out = await child.run(
+    encodeValidate(b(0, 97, 115, 109, 13, 0, 1, 0), 1 << 20),
+    wrFwd().fwd,
+    { kind: "wr" },
+  );
+  assert.equal(out.ok, false);
+  assert.equal(g.rec.instantiated, 0, "the runner was instantiated for a VALIDATE frame");
 });

@@ -76,9 +76,9 @@ present, taken in the fixed order js, wr, cc, so a changed bundle of any kind st
   artifact hash before the core's checks, so the child's output is never trusted as an outcome. A trap is classified by
   what the compiler wrote to stderr (`mapValidateTrap`).
 
-Both children take the kind from the executor's options and refuse a frame of another kind with `host-error`. A compile that exhausts memory (ADR 0015 section 8: nested
-`br_table`s reach 148 MiB) kills one child; M21 measured that only that child died. In process the same compile kills
-the front isolate.
+Both children take the kind from the executor's options and refuse a frame of another kind with `host-error`. A compile
+that exhausts memory (ADR 0015 section 8: nested `br_table`s reach 148 MiB) kills one child; M21 measured that only that
+child died. In process the same compile kills the front isolate.
 
 ### 2. Call path for one verb
 
@@ -144,7 +144,8 @@ The runner calls `wasi:clocks/monotonic-clock.now` on every interrupt tick, abou
 Restactd documents this so that an embedder without fuel or epochs can end a runaway script by trapping in its clock
 import at a deadline (by reading, `lib.rs` at the pin). In jco 1.41.0's JSPI glue, `monotonic-clock.now` and
 `compose.invoke` are already async imports, so M13's 90 microseconds per tick probably already includes one suspension
-per tick (by reading the glue). M22a measured 43 to 254 microseconds per tick for `while(true){}` with the poll in place. The JSPI build adds every `rest-act:plugin` import to the async list.
+per tick (by reading the glue). M22a measured 43 to 254 microseconds per tick for `while(true){}` with the poll in
+place. The JSPI build adds every `rest-act:plugin` import to the async list.
 
 In the child, the stubs' hook counts every tick site: the clock, random, log and stream writes. When the count reaches K,
 the hook returns a promise for `fwd.poll(seq)`, sent child to executor to front. The front answers
@@ -187,7 +188,8 @@ Whether a stop inside `Error.prepareStackTrace` is honoured (restactd#1470) gets
 
 **Needs no restactd change.** M3 stopped a looping verb through an async clock import under local workerd (measured,
 local), and M8 stopped a hosted JS child at its next poll against the front's clock (measured). The hosted runner with
-this poll stopped 0 to 42 ms after a 300 ms limit in 9 of 9 runs across three verbs (M22a, measured). The restactd asks (R1, R2) are about coverage, not mechanism.
+this poll stopped 0 to 42 ms after a 300 ms limit in 9 of 9 runs across three verbs (M22a, measured). The restactd asks
+(R1, R2) are about coverage, not mechanism.
 
 **Variant, M22b.** The front pushes `stop(frame)` to the executor at the deadline, and the child polls the executor's
 flag instead of the front. If a poll from child to executor costs under about 0.5 ms (M2 measured 0.06 to 0.09 ms
@@ -219,13 +221,12 @@ the wall. Today `invoke.ts:74` clamps only when `preempts !== true`, so W6 chang
 
 ### 7. Isolate ids and reuse
 
-Ids come from a fixed, slot-scoped set, `${kind}:${childBuild}:${slotName}:${k}` with k < 10, leased lowest free first. `childBuild` is the first 16 hex
-characters of SHA-256 over the child digests in `gen/integrity.js` (`jsChild` now), so changed child code never
-re-enters an old isolate.
-Each id has one call in flight, because workerd#7814 says a CPU kill fails every request in flight in an isolate (M13 did
-not reproduce it). An id is free when the executor observes its child's end. `load()` and per-call ids are never used:
-each is a new Dynamic Worker at $0.002 (by reading), which is $2,000 per million frames. A quiet tenant mostly uses
-k = 0, about one creation per kind per day.
+Ids come from a fixed, slot-scoped set, `${kind}:${childBuild}:${slotName}:${k}` with k < 10, leased lowest free first.
+`childBuild` is the first 16 hex characters of SHA-256 over the child digests present in `gen/integrity.js` (`jsChild`,
+`wrChild`, `ccChild`), so changed child code never re-enters an old isolate. Each id has one call in flight, because
+workerd#7814 says a CPU kill fails every request in flight in an isolate (M13 did not reproduce it). An id is free when
+the executor observes its child's end. `load()` and per-call ids are never used: each is a new Dynamic Worker at $0.002
+(by reading), which is $2,000 per million frames. A quiet tenant mostly uses k = 0, about one creation per kind per day.
 
 Every reuse level gives each call a fresh component instance and so a fresh QuickJS heap. Ruling 26 sets the level: reuse
 only within one tenant's slots (L2). A fresh isolate per call (L1) retires the isolate after each call with a deferred

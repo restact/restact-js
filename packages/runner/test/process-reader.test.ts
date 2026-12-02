@@ -654,3 +654,48 @@ test("5.89 two empty-body frames give two different body objects, and a transfer
   // A DataView over a detached buffer throws TypeError, which is how the decoders would fail.
   assert.doesNotThrow(() => new DataView(body.buffer, body.byteOffset, body.byteLength));
 });
+
+// 5.93 the tail stays within the cap: with a 256-byte cap, random chunk sizes and next() calls interleaved over 200 seeded
+// streams, allocated never passes 2 * 256 (tail at the cap + one frame at the cap; the 9-byte header buffer and a body buffer
+// of at most 55 bytes fit inside the second 256). Seed 0x5EED0593, 200 streams of 300 frames of 9 to 64 bytes.
+test("5.93 with a 256-byte cap, allocated stays at most 2 * 256 across 200 seeded streams of interleaved pushes and next calls (seed 0x5EED0593)", () => {
+  const CAP = 256;
+  const rng = prng(0x5eed0593);
+  for (let s = 0; s < 200; s++) {
+    const want: { id: number; body: string }[] = [];
+    const parts: Uint8Array[] = [];
+    for (let i = 0; i < 300; i++) {
+      const body = Uint8Array.from({ length: rng.int(56) }, () => rng.int(256));
+      want.push({ id: i, body: toHex(body) });
+      parts.push(frameBytes(0x05, i, toHex(body)));
+    }
+    const all = cat(...parts);
+    const r = createFrameReader({ maxFrameBytes: CAP });
+    const got: { id: number; body: string }[] = [];
+    let over = false;
+    const check = (where: string, result: ReturnType<typeof r.next>) => {
+      assert.ok(owned(r) <= 2 * CAP, "stream " + s + " " + where + ": allocated " + owned(r));
+      assert.ok(r.buffered >= 0, "stream " + s + " " + where + ": buffered " + r.buffered);
+      if (result.k === "over-cap") over = true;
+      else if (result.k === "frame") {
+        const f = result.frame;
+        got.push({ id: f.id, body: toHex(f.body) });
+      } else assert.equal(result.k, "more", "stream " + s + " " + where);
+    };
+    for (let p = 0; p < all.length && !over; ) {
+      const n = Math.min(1 + rng.int(48), all.length - p);
+      r.push(all.subarray(p, p + n));
+      p += n;
+      check("after push", { k: "more" });
+      for (let c = rng.int(3); c > 0 && !over; c--) check("after next", r.next());
+    }
+    for (let guard = 0; !over && got.length < 300 && guard < 400; guard++) {
+      const before = got.length;
+      check("while draining", r.next());
+      if (got.length === before) break;
+    }
+    // A frame that came out is the next one in order, whether or not the stream ended in over-cap.
+    assert.deepEqual(got, want.slice(0, got.length), "stream " + s + ": frames out of order");
+    if (!over) assert.equal(got.length, 300, "stream " + s + ": every frame came out");
+  }
+});

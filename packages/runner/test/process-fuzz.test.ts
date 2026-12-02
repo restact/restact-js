@@ -549,7 +549,7 @@ test("5.63 splitting a stream at random boundaries gives the frame sequence push
       "stream " + i + ", every chunk pushed before the first next()",
     );
     // Pushes with 0 to 2 next() calls between them reach the tail's compaction, which whole pushes and full drains
-    // skip. The tail only compacts once it holds more than a few KiB, so this stream is about 9 KiB of small frames.
+    // skip. The stream is 300 small frames, about 9 KiB, so the tail compacts and grows many times.
     const bigFrames = Array.from({ length: 300 }, () =>
       frameBytes(r.int(256), r.int(2 ** 32), toHex(genBytes(r).slice(0, r.int(40)))),
     );

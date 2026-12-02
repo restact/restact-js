@@ -18,7 +18,8 @@ export type FrameReader = {
   // frame the chunk completes; the bytes behind it wait in one owned tail, which next() parses one frame at a time.
   push(chunk: Uint8Array): void;
   next(): ReadResult;
-  // At end of file: returns a held frame first (as next() does); then more when no partial frame is held, bad-frame (and final) when one is.
+  // At end of file: returns a held frame first, as next() does; then more when no partial frame is held, and bad-frame
+  // (final) when one is.
   end(): ReadResult;
   // Drops everything held and every later push. The channels call it when a session is over.
   close(): void;
@@ -82,7 +83,7 @@ export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameRead
     dropPartial();
   };
 
-  // Reads src[p..n) into the frame being collected until one completes or the input ends. Returns the new position; a
+  // Reads src[start..n) into the frame being collected until one completes or the input ends. Returns the new position; a
   // fault ends the session and consumes the rest.
   const feed = (src: Uint8Array, start: number, n: number): number => {
     let p = start;

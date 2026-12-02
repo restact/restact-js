@@ -231,7 +231,8 @@ describe("6a.O12 values and the raw line are escaped", () => {
     const t = refusalText({ code: "shell-usage", values: { reason: "x" }, raw });
     assert.ok(allowed(raw).includes(rawLine(t)), rawLine(t));
     assert.equal(hasControl(t), false);
-    assert.ok(t.isWellFormed());
+    // isWellFormed is ES2024 and the tsconfig lib is older; Node 22 has it.
+    assert.ok((t as string & { isWellFormed(): boolean }).isWellFormed());
   });
   test("10 KiB is cut where escapeAndCut cuts it", () => {
     const raw = "a".repeat(10 * 1024);

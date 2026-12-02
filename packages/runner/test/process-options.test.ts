@@ -312,3 +312,32 @@ describe("6a.O07 one error names every bad option", () => {
     assert.ok(at("taskLimit") < at("memoryLimitBytes"), a);
   });
 });
+
+test("an inherited property sets no option, an opt-out least of all", () => {
+  const proto = Object.prototype as Record<string, unknown>;
+  const keys = [
+    "uncontained",
+    "trustedLauncher",
+    "launcher",
+    "uidBase",
+    "taskLimit",
+    "memoryLimitBytes",
+  ];
+  try {
+    proto.uncontained = true;
+    proto.trustedLauncher = true;
+    proto.launcher = "uid";
+    proto.uidBase = 1;
+    proto.taskLimit = 99;
+    proto.memoryLimitBytes = 400 * MIB;
+    const r = check({});
+    assert.equal(r.uncontained, false);
+    assert.equal(r.trustedLauncher, false);
+    assert.equal(r.reach, "test");
+    assert.deepEqual(r.wrapper, { k: "bubblewrap" });
+    assert.equal(r.taskLimit, 32);
+    assert.equal(r.memoryLimitBytes, 512 * MIB);
+  } finally {
+    for (const k of keys) delete proto[k];
+  }
+});

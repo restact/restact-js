@@ -3,7 +3,7 @@
     "values": {
       "platform": "darwin"
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (not-linux).\nCause: process.platform is \"darwin\", and the process pool runs on Linux only.\nFix: run the pool on Linux; on macOS, createPool serves local testing.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#not-linux"
   },
   "mem-available": {
     "values": {
@@ -11,27 +11,27 @@
       "limit": 536870912,
       "needed": 1342177280
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (mem-available).\nCause: MemAvailable is 1073741824 bytes (1024 MiB), below 2.5 times memoryLimitBytes (536870912 bytes (512 MiB)), which is 1342177280 bytes (1280 MiB).\nFix: free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 384 MiB.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#mem-available"
   },
   "host-pid-namespace": {
     "values": {
       "nspid": "4242 1",
       "hostPid": 4242
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (host-pid-namespace).\nCause: the NSpid line of /proc/self/status reads \"4242 1\", where the host's own pid 4242 has to be its only entry.\nFix: give the host a /proc of its own pid namespace; do not bind a parent's /proc into the container.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-pid-namespace"
   },
   "host-file-unreadable": {
     "values": {
       "path": "/proc/self/status",
       "reason": "EACCES"
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (host-file-unreadable).\nCause: the host cannot read \"/proc/self/status\": \"EACCES\".\nFix: let the host's uid read that file.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-file-unreadable"
   },
   "path-chars": {
     "values": {
       "path": "/opt/my app/node"
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (path-chars).\nCause: \"/opt/my app/node\" holds white space or a backslash.\nFix: install Node and the package under paths without white space or a backslash, since the limit shell matches mountinfo as text.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#path-chars"
   },
   "cgroup-pids": {
     "values": {
@@ -40,7 +40,7 @@
       "pidsCurrent": 7,
       "needed": 297
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (cgroup-pids).\nCause: the cgroup \"/system.slice/restact.service\" allows 64 pids and holds 7, and maxProcesses times (taskLimit + 1) needs 297.\nFix: raise the pod's or unit's pids limit first (`--pids-limit`, `TasksMax=`), then lower maxProcesses or taskLimit.\nOpt-out: `uncontained: true` with no `launcher`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#cgroup-pids"
   },
   "cgroup-oom-group": {
     "values": {
@@ -51,7 +51,7 @@
       "memAvailable": 7123456789,
       "room": 3456789012
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (cgroup-oom-group).\nCause: the cgroup \"/kubepods/pod-a\" has memory.oom.group 1, so one over-limit process ends every process in it, and the worst case, maxProcesses times (memoryLimitBytes plus 64 MiB) plus maxQueuedBytes 8388608, is 6012345678 bytes (5733.8 MiB), more than MemAvailable of 7123456789 bytes (6793.5 MiB) or the room of 3456789012 bytes (3296.7 MiB) that memory.max leaves.\nFix: use a host cgroup with memory.oom.group 0 first (the kubelet's singleProcessOOMKill), then lower maxProcesses or memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#cgroup-oom-group"
   },
   "reach-self-signal": {
     "values": {
@@ -59,7 +59,7 @@
       "pid": 4711
     },
     "raw": "restact-limit: reach-self-signal: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-self-signal).\nCause: the control \"self-signal\" failed: signal 0 to the shell's own pid 4711 did not succeed.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-self-signal\nRaw: \"restact-limit: reach-self-signal: attempt failed (see Cause)\""
   },
   "reach-self-environ": {
     "values": {
@@ -67,7 +67,7 @@
       "pid": 4711
     },
     "raw": "restact-limit: reach-self-environ: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-self-environ).\nCause: the control \"self-environ\" failed: the shell could not read the environ of its own pid 4711.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-self-environ\nRaw: \"restact-limit: reach-self-environ: attempt failed (see Cause)\""
   },
   "reach-dev-null-write": {
     "values": {
@@ -75,7 +75,7 @@
       "path": "/dev/null"
     },
     "raw": "restact-limit: reach-dev-null-write: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-dev-null-write).\nCause: the control \"dev-null-write\" failed: the shell could not open \"/dev/null\" to write.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-dev-null-write\nRaw: \"restact-limit: reach-dev-null-write: attempt failed (see Cause)\""
   },
   "reach-self-proc-owner": {
     "values": {
@@ -83,7 +83,7 @@
       "path": "/proc/self"
     },
     "raw": "restact-limit: reach-self-proc-owner: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-self-proc-owner).\nCause: the control \"self-proc-owner\" failed: the shell does not own \"/proc/self\", its own /proc entry.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-self-proc-owner\nRaw: \"restact-limit: reach-self-proc-owner: attempt failed (see Cause)\""
   },
   "reach-mountinfo-read": {
     "values": {
@@ -91,7 +91,7 @@
       "path": "/proc/self/mountinfo"
     },
     "raw": "restact-limit: reach-mountinfo-read: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-mountinfo-read).\nCause: the control \"mountinfo-read\" failed: the shell could not read \"/proc/self/mountinfo\".\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-mountinfo-read\nRaw: \"restact-limit: reach-mountinfo-read: attempt failed (see Cause)\""
   },
   "reach-package-read": {
     "values": {
@@ -99,7 +99,7 @@
       "path": "/srv/app/node_modules/@restact/runner/dist/index.js"
     },
     "raw": "restact-limit: reach-package-read: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-package-read).\nCause: the control \"package-read\" failed: the shell could not open the package file \"/srv/app/node_modules/@restact/runner/dist/index.js\" to read.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-package-read\nRaw: \"restact-limit: reach-package-read: attempt failed (see Cause)\""
   },
   "reach-nspid-self": {
     "values": {
@@ -107,7 +107,7 @@
       "pid": 4711
     },
     "raw": "restact-limit: reach-nspid-self: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-nspid-self).\nCause: the control \"nspid-self\" failed: the NSpid line of /proc/self/status is not the shell's own pid 4711 alone.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-nspid-self\nRaw: \"restact-limit: reach-nspid-self: attempt failed (see Cause)\""
   },
   "reach-root-mount": {
     "values": {
@@ -115,7 +115,7 @@
       "path": "/"
     },
     "raw": "restact-limit: reach-root-mount: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-root-mount).\nCause: the control \"root-mount\" failed: the mount id of a descriptor open on \"/\" is not in mountinfo.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-root-mount\nRaw: \"restact-limit: reach-root-mount: attempt failed (see Cause)\""
   },
   "reach-pidns-read": {
     "values": {
@@ -123,7 +123,7 @@
       "path": "/proc/1"
     },
     "raw": "restact-limit: reach-pidns-read: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-pidns-read).\nCause: the control \"pidns-read\" failed: the pid namespace link under \"/proc/1\" did not read as pid:[N].\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-pidns-read\nRaw: \"restact-limit: reach-pidns-read: attempt failed (see Cause)\""
   },
   "reach-cap-prm": {
     "values": {
@@ -131,7 +131,7 @@
       "value": "0000000000000400"
     },
     "raw": "restact-limit: reach-cap-prm: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-cap-prm).\nCause: the child holds capabilities: its \"CapPrm\" is \"0000000000000400\", where 0 is required.\nFix: use a launcher that sets NoNewPrivs and drops every capability: the bubblewrap preset or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-cap-prm\nRaw: \"restact-limit: reach-cap-prm: attempt failed (see Cause)\""
   },
   "reach-no-new-privs": {
     "values": {
@@ -139,7 +139,7 @@
       "value": 0
     },
     "raw": "restact-limit: reach-no-new-privs: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-no-new-privs).\nCause: the child can gain privileges: its \"NoNewPrivs\" is 0, where 1 is required.\nFix: use a launcher that sets NoNewPrivs and drops every capability: the bubblewrap preset or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-no-new-privs\nRaw: \"restact-limit: reach-no-new-privs: attempt failed (see Cause)\""
   },
   "reach-core-pattern": {
     "values": {
@@ -147,7 +147,7 @@
       "uid": 1000
     },
     "raw": "restact-limit: reach-core-pattern: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-core-pattern).\nCause: the child, running as uid 1000, could open \"/proc/sys/kernel/core_pattern\" to append.\nFix: run the host as a uid of its own (a service with `User=`) or use the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-core-pattern\nRaw: \"restact-limit: reach-core-pattern: attempt failed (see Cause)\""
   },
   "reach-dev-null-owner": {
     "values": {
@@ -155,7 +155,7 @@
       "uid": 0
     },
     "raw": "restact-limit: reach-dev-null-owner: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-dev-null-owner).\nCause: the child owns \"/dev/null\": it runs as uid 0, the uid that owns the machine's device nodes.\nFix: run the host as a uid of its own (a service with `User=`) or use the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-dev-null-owner\nRaw: \"restact-limit: reach-dev-null-owner: attempt failed (see Cause)\""
   },
   "reach-host-signal": {
     "values": {
@@ -163,7 +163,7 @@
       "pid": 4711
     },
     "raw": "restact-limit: reach-host-signal: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-host-signal).\nCause: the attempt \"host-signal\" worked: signal 0 reached the host's pid 4711.\nFix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-host-signal\nRaw: \"restact-limit: reach-host-signal: attempt failed (see Cause)\""
   },
   "reach-host-environ": {
     "values": {
@@ -171,7 +171,7 @@
       "pid": 4711
     },
     "raw": "restact-limit: reach-host-environ: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-host-environ).\nCause: the attempt \"host-environ\" worked: the child opened the environ of the host's pid 4711 to read.\nFix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-host-environ\nRaw: \"restact-limit: reach-host-environ: attempt failed (see Cause)\""
   },
   "reach-helper-signal": {
     "values": {
@@ -179,7 +179,7 @@
       "pid": 4711
     },
     "raw": "restact-limit: reach-helper-signal: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-helper-signal).\nCause: the attempt \"helper-signal\" worked: signal 0 reached the helper's pid 4711.\nFix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-helper-signal\nRaw: \"restact-limit: reach-helper-signal: attempt failed (see Cause)\""
   },
   "reach-helper-environ": {
     "values": {
@@ -187,49 +187,49 @@
       "pid": 4711
     },
     "raw": "restact-limit: reach-helper-environ: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-helper-environ).\nCause: the attempt \"helper-environ\" worked: the child opened the environ of the helper's pid 4711 to read.\nFix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-helper-environ\nRaw: \"restact-limit: reach-helper-environ: attempt failed (see Cause)\""
   },
   "reach-package-append": {
     "values": {
       "path": "/srv/app/node_modules/@restact/runner/dist/index.js"
     },
     "raw": "restact-limit: reach-package-append: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-package-append).\nCause: the child could open the package file \"/srv/app/node_modules/@restact/runner/dist/index.js\" to append.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-package-append\nRaw: \"restact-limit: reach-package-append: attempt failed (see Cause)\""
   },
   "reach-path-symlink": {
     "values": {
       "path": "/srv/app/node_modules/@restact/runner"
     },
     "raw": "restact-limit: reach-path-symlink: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-path-symlink).\nCause: \"/srv/app/node_modules/@restact/runner\" is a symbolic link, so the child can reach the package or Node by another name.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-path-symlink\nRaw: \"restact-limit: reach-path-symlink: attempt failed (see Cause)\""
   },
   "reach-package-mount": {
     "values": {
       "path": "/srv/app/node_modules/@restact/runner"
     },
     "raw": "restact-limit: reach-package-mount: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-package-mount).\nCause: a mount point lies inside the package root at \"/srv/app/node_modules/@restact/runner\".\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-package-mount\nRaw: \"restact-limit: reach-package-mount: attempt failed (see Cause)\""
   },
   "reach-path-writable": {
     "values": {
       "path": "/srv/app"
     },
     "raw": "restact-limit: reach-path-writable: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-path-writable).\nCause: the child can write \"/srv/app\", which holds or leads to the package or Node.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-path-writable\nRaw: \"restact-limit: reach-path-writable: attempt failed (see Cause)\""
   },
   "reach-owned-mount": {
     "values": {
       "path": "/srv"
     },
     "raw": "restact-limit: reach-owned-mount: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-owned-mount).\nCause: the child owns \"/srv\", which has no read-only mount of its own, or its device has a writable mount.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-owned-mount\nRaw: \"restact-limit: reach-owned-mount: attempt failed (see Cause)\""
   },
   "reach-secret-readable": {
     "values": {
       "path": "/run/secrets/db-password"
     },
     "raw": "restact-limit: reach-secret-readable: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (reach-secret-readable).\nCause: the child can open \"/run/secrets/db-password\", a file under /run/secrets or /var/run/secrets, to read.\nFix: mount that secret where the child cannot read it, or use the bubblewrap preset, which binds no /run.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-secret-readable\nRaw: \"restact-limit: reach-secret-readable: attempt failed (see Cause)\""
   },
   "shell-ulimit": {
     "values": {
@@ -237,7 +237,7 @@
       "value": "393216"
     },
     "raw": "restact-limit: shell-ulimit: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set ulimit \"-d\" to \"393216\".\nFix: use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); a hard limit below the value is raised where the host starts.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit: shell-ulimit: attempt failed (see Cause)\""
   },
   "shell-limits": {
     "values": {
@@ -247,19 +247,19 @@
       "hard": 60
     },
     "raw": "restact-limit: shell-limits: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (shell-limits).\nCause: /proc/self/limits shows \"-t\" at soft 60 and hard 60, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); a hard limit below the value is raised where the host starts.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit: shell-limits: attempt failed (see Cause)\""
   },
   "shell-cd": {
     "values": {},
     "raw": "restact-limit: shell-cd: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (shell-cd).\nCause: the limit shell could not change directory to /.\nFix: the launcher must provide / as a directory the child can enter.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-cd\nRaw: \"restact-limit: shell-cd: attempt failed (see Cause)\""
   },
   "shell-usage": {
     "values": {
       "reason": "missing argument"
     },
     "raw": "restact-limit: shell-usage: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (shell-usage).\nCause: the limit shell refused its own arguments (\"missing argument\"), which is an internal fault: report it with this text.\nFix: none known that keeps containment.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-usage\nRaw: \"restact-limit: shell-usage: attempt failed (see Cause)\""
   },
   "canary-start": {
     "values": {
@@ -267,7 +267,7 @@
       "step": "hello"
     },
     "raw": "restact-limit: canary-start: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (canary-start).\nCause: the first child ended before its hello: \"exit 127\" at step \"hello\".\nFix: the launcher must provide /bin/sh, /usr/bin/env, readlink, Node and the package; the child's stderr follows in the Raw line when it wrote any.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-start\nRaw: \"restact-limit: canary-start: attempt failed (see Cause)\""
   },
   "task-limit": {
     "values": {
@@ -275,14 +275,14 @@
       "status": "signal SIGKILL",
       "ownUserNamespace": "no"
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (task-limit).\nCause: Node did not run under a taskLimit of 32: the child ended with \"signal SIGKILL\", and the host has a user namespace of its own: \"no\".\nFix: raise taskLimit, up to 1024; without a user namespace of its own, another container on this kernel may use the same uids and share the count.\nOpt-out: `uncontained: true` with no `launcher`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#task-limit"
   },
   "canary-hello": {
     "values": {
       "reason": "runner-pin"
     },
     "raw": "restact-limit: canary-hello: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (canary-hello).\nCause: the child's hello was refused: \"runner-pin\".\nFix: reinstall the package, so that host and child are one build; a codec reason means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-hello\nRaw: \"restact-limit: canary-hello: attempt failed (see Cause)\""
   },
   "canary-breach": {
     "values": {
@@ -290,7 +290,7 @@
       "probe": "stdout"
     },
     "raw": "restact-limit: canary-breach: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (canary-breach).\nCause: the child broke the protocol on the probe \"stdout\": \"frame-too-large\".\nFix: reinstall the package, so that host and child are one build; a codec reason means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-breach\nRaw: \"restact-limit: canary-breach: attempt failed (see Cause)\""
   },
   "canary-timeout": {
     "values": {
@@ -299,7 +299,7 @@
       "waitMs": 10000
     },
     "raw": "restact-limit: canary-timeout: attempt failed (see Cause)",
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (canary-timeout).\nCause: the child did not answer the probe \"hello\" at step \"hello\" within 10000 ms.\nFix: use a host with CPU to spare at startup.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-timeout\nRaw: \"restact-limit: canary-timeout: attempt failed (see Cause)\""
   },
   "proof-control": {
     "values": {
@@ -307,7 +307,7 @@
       "controlBytes": 671088640,
       "died": "no"
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (proof-control).\nCause: the control child, with no data limit, reached 402653184 bytes (384 MiB) where 1.25 times the limit is 671088640 bytes (640 MiB) (died: \"no\").\nFix: leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-control"
   },
   "proof-memory-low": {
     "values": {
@@ -315,7 +315,7 @@
       "bandLow": 201326592,
       "bandHigh": 402653184
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (proof-memory-low).\nCause: a canary stopped growing at 100663296 bytes (96 MiB), below the band 201326592 bytes (192 MiB) to 402653184 bytes (384 MiB) (0.5 to 1 times the limit).\nFix: find what else counts in the data limit: a preloaded library or a lower hard limit in the launcher.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-low"
   },
   "proof-memory-unlimited": {
     "values": {
@@ -323,14 +323,14 @@
       "stop": 1073741824,
       "limit": 536870912
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 1073741824 bytes (1024 MiB) and was stopped at 1073741824 bytes (1024 MiB), above the limit of 536870912 bytes (512 MiB), so no data limit held.\nFix: the launcher must leave the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
   },
   "proof-canary-lost": {
     "values": {
       "canary": "grow",
       "status": "signal SIGKILL"
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (proof-canary-lost).\nCause: the canary \"grow\" ended with \"signal SIGKILL\" while another held its memory.\nFix: one cgroup around every child with less than two limits of room ends them together: raise its memory.max or lower memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-canary-lost"
   },
   "proof-identity": {
     "values": {
@@ -338,7 +338,7 @@
       "matches": 0,
       "nspid": "7731 1"
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (proof-identity).\nCause: the host found 0 processes for the child \"canary-2\" in its own /proc, where one is needed, and the child's NSpid line reads \"7731 1\".\nFix: run the children in the host's pid namespace or one below it, under a /proc the host reads.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-identity"
   },
   "proof-end": {
     "values": {
@@ -346,20 +346,20 @@
       "check": "gone",
       "waitMs": 1000
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (proof-end).\nCause: the process 7733 was not ended within 1000 ms: the check \"gone\" failed.\nFix: use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an end.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-end"
   },
   "proof-descriptors": {
     "values": {
       "descriptor": "3"
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (proof-descriptors).\nCause: the child reports descriptor \"3\" open, where the one given too many has to be closed.\nFix: use a launcher that opens no descriptor after the shell.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-descriptors"
   },
   "proof-environment": {
     "values": {
       "count": 2,
       "names": "HOME,PATH"
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (proof-environment).\nCause: the child's environment holds 2 names (\"HOME,PATH\"), where none is allowed.\nFix: use a launcher that runs nothing between env -i and Node.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-environment"
   },
   "proof-limits": {
     "values": {
@@ -368,6 +368,6 @@
       "soft": 1048576,
       "hard": 1048576
     },
-    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"-c\" at soft 1048576 and hard 1048576, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force, and use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); a hard limit below the value is raised where the host starts.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
   }
 }

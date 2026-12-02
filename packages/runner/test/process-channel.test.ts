@@ -324,9 +324,9 @@ test("5.57 the 65th log after a hello and a job is dispatch's log-flood: the cha
   }
 });
 
-// 5.68 and 5.69: a session that has faulted or been capped holds nothing more. The channels expose no byte count, so
-// the bytes are measured by process.memoryUsage().arrayBuffers (no gc): the chunks are made before the measure, and a
-// reader that copies the pushed bytes grows by about the total pushed, 512 KiB here.
+// 5.68 and 5.69: a session that has faulted or been capped holds nothing more. `buffered` must be 0, and
+// process.memoryUsage().arrayBuffers (no gc) must not grow by the bytes pushed: the chunks are made before the measure,
+// and a reader that copies the pushed bytes grows by about the total pushed, 512 KiB here.
 const CHUNKS = 64; // a fixed count
 const CHUNK = 8 * 1024;
 const LIMIT = 256 * 1024;
@@ -377,6 +377,7 @@ test("5.68 the host channel holds nothing pushed after a pin mismatch, a bad-utf
       for (const c of chunks) ch.push(c);
     });
     if (grew >= LIMIT) problems.push(name + ": arrayBuffers grew by " + grew);
+    if (ch.buffered !== 0) problems.push(name + ": buffered is " + ch.buffered);
     for (let i = 0; i < 3; i++) assert.deepEqual(res(ch.next()), terminal, name + ", repeat " + i);
   }
   assert.deepEqual(
@@ -399,6 +400,7 @@ test("5.69 the child channel holds nothing pushed after an unexpected frame, and
     grew < LIMIT,
     "arrayBuffers grew by " + grew + " for " + CHUNKS * CHUNK + " bytes pushed",
   );
+  assert.equal(ch.buffered, 0, "the child channel holds nothing after the fault");
   for (let i = 0; i < 3; i++) assert.deepEqual(res(ch.next({ k: "job" })), want, "repeat " + i);
 });
 

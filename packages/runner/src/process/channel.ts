@@ -10,6 +10,7 @@ import {
   type Encoded,
   encodeJob,
   encodeResult,
+  FROM_CHILD,
   type Limits,
   OVER_CAP_TEXT,
   PROTOCOL_VERSION,
@@ -40,10 +41,9 @@ export type HostChannel = {
     id: number,
     r: Reply,
   ): { bytes: Uint8Array; fellBack: null | "type" | "over-cap" | "no-call" };
+  // Bytes held: 0 once the session is final or capped.
+  readonly buffered: number;
 };
-
-const HELLO = 0x01;
-const START_ERROR = 0x02;
 
 // The one message an oversize frame becomes: dispatch takes it by its state (memory-limit with a job and no request out,
 // a breach otherwise).
@@ -73,16 +73,23 @@ export function createHostChannel(o: { pin: string; integrity: string } & Limits
   let capped = false;
   let last: { id: number; iface: string; fn: string } | undefined;
 
-  const fail = (why: CodecBreach | "over-cap"): FromChild => {
-    final = started
-      ? { k: "breach", why: why === "over-cap" ? "bad-frame" : why }
-      : { k: "not-started", why };
-    return final;
+  // A session that is final or capped reads nothing more, so what the reader holds is released with it.
+  const end = (r: FromChild): FromChild => {
+    final = r;
+    reader.close();
+    return r;
+  };
+  const fail = (why: CodecBreach): FromChild =>
+    end(started ? { k: "breach", why } : { k: "not-started", why });
+  const cap = (): FromChild => {
+    capped = true;
+    reader.close();
+    return { k: "message", m: overCapDone() };
   };
 
   const first = (f: RawFrame): FromChild => {
     // Only a hello or an error opens a session; the type decides before any field is read.
-    if (f.type !== HELLO && f.type !== START_ERROR) return fail("bad-frame-type");
+    if (f.type !== FROM_CHILD.hello && f.type !== FROM_CHILD.error) return fail("bad-frame-type");
     const d = decodeFromChild(f, limits);
     switch (d.k) {
       case "hello": {
@@ -90,23 +97,19 @@ export function createHostChannel(o: { pin: string; integrity: string } & Limits
         if (d.version !== PROTOCOL_VERSION) why = "protocol-version";
         else if (d.pin !== o.pin) why = "runner-pin";
         else if (d.integrity !== o.integrity) why = "integrity-digest";
-        if (why !== undefined) {
-          final = { k: "not-started", why };
-          return final;
-        }
+        if (why !== undefined) return end({ k: "not-started", why });
         started = true;
         return { k: "ready", pid: d.pid as number };
       }
       case "start-error":
-        final = {
+        return end({
           k: "not-started",
           why: d.reason === "integrity" ? "gen-hash" : "child-setup",
-        };
-        return final;
+        });
       case "breach":
         return fail(d.why);
       case "over-cap":
-        return fail("over-cap");
+        return end({ k: "not-started", why: "over-cap" });
       default:
         return fail("bad-frame-type");
     }
@@ -121,8 +124,7 @@ export function createHostChannel(o: { pin: string; integrity: string } & Limits
       case "breach":
         return fail(d.why);
       case "over-cap":
-        capped = true;
-        return { k: "message", m: overCapDone() };
+        return cap();
       // A second hello or an error frame is out of place.
       default:
         return fail("bad-frame-type");
@@ -130,7 +132,9 @@ export function createHostChannel(o: { pin: string; integrity: string } & Limits
   };
 
   return {
-    push: (chunk) => reader.push(chunk),
+    push(chunk) {
+      if (final === undefined && !capped) reader.push(chunk);
+    },
     next(): FromChild {
       if (final !== undefined) return final;
       if (capped) return { k: "more" };
@@ -139,9 +143,7 @@ export function createHostChannel(o: { pin: string; integrity: string } & Limits
         case "more":
           return r;
         case "over-cap":
-          if (!started) return fail("over-cap");
-          capped = true;
-          return { k: "message", m: overCapDone() };
+          return started ? cap() : end({ k: "not-started", why: "over-cap" });
         case "breach":
           return fail(r.why);
         default:
@@ -149,6 +151,9 @@ export function createHostChannel(o: { pin: string; integrity: string } & Limits
       }
     },
     job: (j) => encodeJob(j, limits),
+    get buffered(): number {
+      return final === undefined && !capped ? reader.buffered : 0;
+    },
     reply(id, r) {
       if (last === undefined || last.id !== id) {
         // A frame with a valid id for the host result; any other id is not one this channel has seen.
@@ -168,6 +173,8 @@ export type FromHost =
 export type ChildChannel = {
   push(chunk: Uint8Array): void;
   next(expect: { k: "job" } | { k: "result"; id: number; iface: string; fn: string }): FromHost;
+  // Bytes held: 0 once the session is final.
+  readonly buffered: number;
 };
 
 // The host is trusted, so there is no item cap; the frame cap and the order checks stay.
@@ -178,10 +185,16 @@ export function createChildChannel(l: Limits = {}): ChildChannel {
   let final: FromHost | undefined;
   const stop = (why: CodecBreach | "over-cap" | "unexpected"): FromHost => {
     final = { k: "fail", why };
+    reader.close();
     return final;
   };
   return {
-    push: (chunk) => reader.push(chunk),
+    push(chunk) {
+      if (final === undefined) reader.push(chunk);
+    },
+    get buffered(): number {
+      return final === undefined ? reader.buffered : 0;
+    },
     next(expect): FromHost {
       if (final !== undefined) return final;
       const r = reader.next();

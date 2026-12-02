@@ -209,7 +209,7 @@ const cutDetail = (text: string) => escapeAndCut(text).line.slice(1, -1);
 // (a retryAfterMs among it) is kept.
 function checkOutcome(
   claim: unknown,
-  handed: ReadonlySet<string>,
+  handed: ReadonlyMap<string, ReadonlySet<string>>,
   expect: Expect,
 ): Outcome<Uint8Array> | undefined {
   if (!isObj(claim)) return undefined;
@@ -229,7 +229,8 @@ function checkOutcome(
   const minted = own(e, "minted");
   if (typeof code !== "string" || typeof message !== "string" || typeof minted !== "boolean")
     return undefined;
-  const given = handed.has(JSON.stringify([code, message]));
+  // A map by code, so a message of any length is hashed once and never serialized.
+  const given = handed.get(code)?.has(message) === true;
   // Only a minted claim is the host's word; a verb's own unminted `unavailable` is the verb's and passes through.
   if (code === "unavailable" && minted && !given)
     return { ok: false, error: { code: "host-error", message: WORKER_FAILED, minted: true } };
@@ -263,9 +264,14 @@ export function createDispatch(): Dispatch {
   let first = true;
   let outstanding = false;
   let lines = 0;
-  let handed = new Set<string>();
+  let handed = new Map<string, Set<string>>();
   let expect: Expect = "bytes";
   const breach = (why: Breach): Verdict => ({ k: "breach", why });
+  const hand = (code: string, message: string): void => {
+    const messages = handed.get(code);
+    if (messages) messages.add(message);
+    else handed.set(code, new Set([message]));
+  };
 
   const log = (e: unknown): Verdict => {
     if (lines++ >= MAX_LINES) return breach("log-flood");
@@ -308,7 +314,7 @@ export function createDispatch(): Dispatch {
   return {
     begin(e) {
       lines = 0;
-      handed = new Set();
+      handed = new Map();
       expect = e;
     },
     accept(raw, hasJob) {
@@ -335,9 +341,8 @@ export function createDispatch(): Dispatch {
     },
     replied(r, iface, fn) {
       outstanding = false;
-      if (r.k === "refuse") handed.add(JSON.stringify([r.code, r.message]));
-      else if (r.k === "unsupported")
-        handed.add(JSON.stringify(["unsupported-feature", `${iface}.${fn} is not supplied`]));
+      if (r.k === "refuse") hand(r.code, r.message);
+      else if (r.k === "unsupported") hand("unsupported-feature", `${iface}.${fn} is not supplied`);
     },
   };
 }

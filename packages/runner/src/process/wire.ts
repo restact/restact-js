@@ -172,8 +172,8 @@ export function readField(c: Cursor, t: FieldType): unknown {
     }
     case "variant": {
       const i = u8(c);
-      const k = t.cases[i];
-      if (!k) throw new WireFault("bad-frame");
+      if (i >= t.cases.length) throw new WireFault("bad-frame");
+      const k = t.cases[i] as (typeof t.cases)[number];
       const out = Object.create(null) as Record<string, unknown>;
       out.tag = k.tag;
       if (k.type) out.val = readField(c, k.type);

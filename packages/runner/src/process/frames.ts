@@ -132,15 +132,16 @@ type Part = readonly [FieldType, unknown];
 
 // One frame from its parts. The cap is checked on the sizes, before any byte is allocated.
 function build(type: number, id: number, parts: readonly Part[], l: Limits = {}): Encoded {
-  if (fieldSize(U32, id) === undefined) return { ok: false, why: "type" };
-  let total = HEADER_BYTES;
-  for (const [t, v] of parts) {
-    const n = fieldSize(t, v);
-    if (n === undefined) return { ok: false, why: "type" };
-    total += n;
-  }
-  if (total > (l.maxFrameBytes ?? MAX_FRAME_BYTES)) return { ok: false, why: "over-cap" };
+  // Sizing reads the caller's value, and a getter or a revoked proxy in it throws, so it is inside the try.
   try {
+    if (fieldSize(U32, id) === undefined) return { ok: false, why: "type" };
+    let total = HEADER_BYTES;
+    for (const [t, v] of parts) {
+      const n = fieldSize(t, v);
+      if (n === undefined) return { ok: false, why: "type" };
+      total += n;
+    }
+    if (total > (l.maxFrameBytes ?? MAX_FRAME_BYTES)) return { ok: false, why: "over-cap" };
     const w = writer(total);
     w.view.setUint32(0, total - 4, true);
     w.bytes[4] = type;
@@ -270,10 +271,29 @@ export function encodeResult(
   fn: string,
   l?: Limits,
 ): { bytes: Uint8Array; fellBack: null | "type" | "over-cap" } {
+  // An id that is not a u32 is written as 0, so the host frame itself always fits.
+  const wire = fieldSize(U32, id) === undefined ? 0 : id;
   const host = (why: "type" | "over-cap") => ({
-    bytes: fixed(FROM_HOST.result, id, [[U8, 3]]),
+    bytes: fixed(FROM_HOST.result, wire, [[U8, 3]]),
     fellBack: why,
   });
+  if (wire !== id) return host("type");
+  try {
+    return encodeResultParts(id, r, iface, fn, l, host);
+  } catch {
+    // A reply object with a throwing getter or a revoked proxy.
+    return host("type");
+  }
+}
+
+function encodeResultParts(
+  id: number,
+  r: Reply,
+  iface: string,
+  fn: string,
+  l: Limits | undefined,
+  host: (why: "type" | "over-cap") => { bytes: Uint8Array; fellBack: "type" | "over-cap" },
+): { bytes: Uint8Array; fellBack: null | "type" | "over-cap" } {
   let parts: Part[];
   switch (r.k) {
     case "ok": {

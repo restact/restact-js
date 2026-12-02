@@ -63,12 +63,38 @@ const script = (): string => {
 };
 
 type Run = {
+  // The descriptors above 2 the child inherited from this process, read just before the spawn.
+  inherited: number[];
   code: number | null;
   signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
 };
+
+const O_CLOEXEC = 0o2000000;
+
+// The descriptors above 2 that a spawned child inherits from this process: open and not close-on-exec. A CI runner
+// can pass some down, and the limit shell lists every one of them. A descriptor that is gone by the time its flags are
+// read (the directory listing's own) is left out.
+function inheritedFds(): number[] {
+  const out: number[] = [];
+  for (const name of readdirSync("/proc/self/fd")) {
+    const n = Number(name);
+    if (!Number.isInteger(n) || n <= 2) continue;
+    let info: string;
+    try {
+      info = readFileSync("/proc/self/fdinfo/" + n, "utf8");
+    } catch {
+      continue;
+    }
+    const m = /^flags:\s*([0-7]+)$/m.exec(info);
+    if (m?.[1] && (Number.parseInt(m[1], 8) & O_CLOEXEC) === 0) out.push(n);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+const fdList = (fds: Iterable<number>): string => [...new Set(fds)].sort((a, b) => a - b).join(",");
 
 function groupKill(pid: number | undefined): void {
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1) return;
@@ -95,6 +121,7 @@ async function run(
       opened.push(openSync("/dev/null", "r"), openSync("/dev/null", "r"));
       stdio.push(opened[0] as number, "ignore", opened[1] as number);
     }
+    const inherited = inheritedFds();
     child = spawn(cmd, args, {
       cwd: o.cwd ?? "/",
       env: o.env ?? {},
@@ -124,6 +151,7 @@ async function run(
       c.on("close", (code, signal) => {
         clearTimeout(timer);
         resolve({
+          inherited,
           code,
           signal,
           stdout: Buffer.concat(out).toString("utf8"),
@@ -233,7 +261,7 @@ for (const sh of SHELLS) {
       assert.equal(s.oom, "1000");
       assert.equal(s.stdin, "0");
       // The arguments reach the child as given, with no expansion or splitting, and the list comes last.
-      assert.deepEqual(s.args, ["a b", "$HOME", "*", "--restact-fds="]);
+      assert.deepEqual(s.args, ["a b", "$HOME", "*", "--restact-fds=" + fdList(r.inherited)]);
     },
   );
 
@@ -294,7 +322,8 @@ test(
   async () => {
     const r = await run(argvFor(["/bin/sh"], [], skipInput(), CHILD), { fds3and5: true });
     const s = assertStarted(r);
-    assert.equal(s.args.at(-1), "--restact-fds=3,5");
+    // Descriptors the runner passed down are listed too; a parent descriptor 3 or 5 is replaced by the test's own.
+    assert.equal(s.args.at(-1), "--restact-fds=" + fdList([...r.inherited, 3, 5]));
     assert.ok(s.fds.includes("3") && s.fds.includes("5"), "both stay open: " + s.fds.join(","));
   },
 );

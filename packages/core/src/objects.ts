@@ -749,7 +749,7 @@ async function put(
     headers.etag = t;
     shown = rep.members;
   }
-  if (!acc) {
+  if (absent) {
     const c = await foreignCheck(ctx, p, path);
     if (c === "lost") return unavailable(ctx.dl);
     if (c === "claimed") return claimed();

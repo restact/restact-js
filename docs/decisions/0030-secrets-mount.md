@@ -125,11 +125,13 @@ The mount rules add steps to `readPut` and `put`; every existing step keeps its 
 2. The existing authorization unchanged: the anonymous `401`, the `write` gate, the owner-only `$policy` and
    `$owner` rules, the non-reader answers, preconditions, `final` and the size caps. The `value` member counts
    toward the body cap as any member does. The non-reader answer at an existing mount path is the free path's, as the
-   draft's non-reader rule requires: the section 5 birth refusal, then the size cap, then the owner quota, measured over
-   the members a create would write (`version` included when the body carries `value`), and only then not-found. A
-   caller who may not read an existing object therefore learns nothing from the refusal that an absent path would not tell.
+   draft's non-reader rule requires: the section 5 birth refusal, then the size cap, then the ancestor-creation guard
+   (`409` `ancestor-claim`) where it is on, then the owner quota, measured over the members a create would write
+   (`version` included when the body carries `value`), and only then not-found. A caller who may not read an existing
+   object therefore learns nothing from the refusal that an absent path would not tell.
 3. The birth policy of section 5 for a creating write.
-4. When the body carries `value`, after the owner quota check: the core mints a version and calls `backend.put({ path, version }, value)`. A throw
+4. When the body carries `value`: the core mints a version and calls `backend.put({ path, version }, value)` after the
+   owner quota check. A throw
    or a rejection is `503` `unavailable` (`504` past the request deadline, as `unavailable` answers), and nothing
    is written to the store.
 5. The metadata write through the existing compare-and-set: the merged members without `value`, with `version` set

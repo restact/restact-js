@@ -1,7 +1,8 @@
 // The two sessions of the process executor's channel (ADR 0024 section 3). The host's reads a child's frames: the hello
 // first, then calls, logs and the outcome as the messages dispatch.accept takes, and writes the replies. The child's
 // reads the job and the replies. Every bad input is a result value, never a throw; once a session has faulted it repeats
-// that result and reads nothing more.
+// that result and reads nothing more. The caller's rule: after each push, call next() until it returns more or a terminal
+// result; a terminal result closes the reader, so buffered and allocated read 0 and later pushes are dropped.
 import type { Reply } from "../dispatch.ts";
 import {
   type ChildMessage,
@@ -41,8 +42,9 @@ export type HostChannel = {
     id: number,
     r: Reply,
   ): { bytes: Uint8Array; fellBack: null | "type" | "over-cap" | "no-call" };
-  // Bytes held: 0 once the session is final or capped.
+  // The reader's own counts: bytes pushed and not returned in a frame, and the bytes of the buffers it owns.
   readonly buffered: number;
+  readonly allocated: number;
 };
 
 // The one message an oversize frame becomes: dispatch takes it by its state (memory-limit with a job and no request out,
@@ -152,7 +154,10 @@ export function createHostChannel(o: { pin: string; integrity: string } & Limits
     },
     job: (j) => encodeJob(j, limits),
     get buffered(): number {
-      return final === undefined && !capped ? reader.buffered : 0;
+      return reader.buffered;
+    },
+    get allocated(): number {
+      return reader.allocated;
     },
     reply(id, r) {
       if (last === undefined || last.id !== id) {
@@ -173,11 +178,12 @@ export type FromHost =
 export type ChildChannel = {
   push(chunk: Uint8Array): void;
   next(expect: { k: "job" } | { k: "result"; id: number; iface: string; fn: string }): FromHost;
-  // Bytes held: 0 once the session is final.
   readonly buffered: number;
+  readonly allocated: number;
 };
 
-// The host is trusted, so there is no item cap; the frame cap and the order checks stay.
+// The host is trusted, so there is no item cap; the frame cap and the order checks stay. The caller's rule: after each
+// push, call next() until it returns more or a terminal result.
 export function createChildChannel(l: Limits = {}): ChildChannel {
   const reader = createFrameReader(
     l.maxFrameBytes === undefined ? {} : { maxFrameBytes: l.maxFrameBytes },
@@ -193,7 +199,10 @@ export function createChildChannel(l: Limits = {}): ChildChannel {
       if (final === undefined) reader.push(chunk);
     },
     get buffered(): number {
-      return final === undefined ? reader.buffered : 0;
+      return reader.buffered;
+    },
+    get allocated(): number {
+      return reader.allocated;
     },
     next(expect): FromHost {
       if (final !== undefined) return final;

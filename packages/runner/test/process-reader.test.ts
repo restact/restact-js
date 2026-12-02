@@ -341,9 +341,9 @@ const header = (n: number): Uint8Array => {
 // The amendment's bound: 9 header bytes, at most twice the body bytes that arrived, and one initial buffer of slack.
 const bound = (arrived: number) => HDR + 2 * arrived + 4 * KiB;
 
-test("5.76 the reader's owned bytes follow the 256 bytes that arrived in 256 chunks, not the 64 KiB buffers under them: at most 9 + 2 * 256 + 4 KiB", () => {
-  // A reader that keeps the chunks would pin 256 * 64 KiB = 16 MiB; this count would not show it, so 5.79 and 5.81 pin
-  // the copy by behaviour.
+test("5.76 after 256 one-byte pushes the reader's allocated count is at most 9 + 2 * 256 + 4 KiB", () => {
+  // allocated sums the byteLength of the reader's own buffers; a one-byte view has byteLength 1 even when it pins 64 KiB,
+  // so this test checks the count only, and 5.79 and 5.81 pin the copy by behaviour.
   const r = createFrameReader();
   r.push(header(MiB));
   for (let i = 0; i < 256; i++) r.push(new Uint8Array(64 * KiB).subarray(0, 1));
@@ -352,9 +352,8 @@ test("5.76 the reader's owned bytes follow the 256 bytes that arrived in 256 chu
   assert.ok(owned(r) <= bound(256), "the reader owns " + owned(r) + " bytes for 256 body bytes");
 });
 
-test("5.77 the reader's owned bytes follow the 100,000 bytes that arrived in 100,000 chunks, not the chunk count: at most 9 + 2 * 100,000 + 4 KiB, checked every 10,000th push", () => {
-  // 100,000 is a fixed count. The count is the reader's own sum of buffer lengths, so it bounds what the reader reports
-  // owning, not process heap.
+test("5.77 after 100,000 one-byte pushes the reader's allocated count is at most 9 + 2 * 100,000 + 4 KiB, checked every 10,000th push", () => {
+  // 100,000 is a fixed count. The count is the reader's own sum of buffer lengths, not process heap.
   const r = createFrameReader();
   r.push(header(256 * KiB));
   for (let i = 1; i <= 100_000; i++) {

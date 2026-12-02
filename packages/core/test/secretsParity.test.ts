@@ -1,6 +1,7 @@
 // ADR 0030 and the protocol draft's non-reader rule: at a mount path, a caller who may not read an existing object gets
-// the answer the same request gets at a free path (birth refusal, then size cap, then owner quota, measured over the
-// members a create would write). The quota check runs before the backend put, so a refused write stores nothing.
+// the answer the same request gets at a free path (birth refusal, then size cap, then the ancestor-creation guard, then
+// owner quota, measured over the members a create would write). The quota check runs before the backend put, so a
+// refused write stores nothing.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { seed } from "./dataPlane.helpers.ts";

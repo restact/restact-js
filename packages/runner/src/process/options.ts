@@ -22,8 +22,9 @@ export type CheckedProcessOptions = Readonly<{
 
 type Problem = { option: string; kind: "type" | "range"; message: string };
 
-// The one place that turns the problems found into an error. Every bad option is named, in the order the options
-// were checked; any type error makes the whole a TypeError, else a RangeError.
+// The one place that turns the problems found into an error. Every bad option is named, in ORDER (ADR 0024 section 4's
+// columns, then memoryLimitBytes), whatever order the keys were written or read in; any type error makes the whole a
+// TypeError, else a RangeError.
 function assemble(problems: readonly Problem[]): TypeError | RangeError {
   const text = `restact: invalid process options: ${problems.map((p) => `${p.option}: ${p.message}`).join("; ")}.`;
   return problems.some((p) => p.kind === "type") ? new TypeError(text) : new RangeError(text);
@@ -33,6 +34,7 @@ type Read = { present: false } | { present: true; value: unknown };
 const MISSING: Read = { present: false };
 
 // Own properties only, each read once: a polluted Object.prototype must not set an option, an opt-out least of all.
+// An option inherited from a prototype, a class accessor included, is not read.
 function readOwn(o: object, key: string, problems: Problem[]): Read {
   try {
     if (!Object.hasOwn(o, key)) return MISSING;
@@ -43,8 +45,15 @@ function readOwn(o: object, key: string, problems: Problem[]): Read {
   }
 }
 
-const kindOf = (v: unknown): string =>
-  v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
+// Array.isArray throws on a revoked Proxy; such a value is not an array here, and its reads fail inside the guard.
+const isArr = (v: unknown): v is unknown[] => {
+  try {
+    return Array.isArray(v);
+  } catch {
+    return false;
+  }
+};
+const kindOf = (v: unknown): string => (v === null ? "null" : isArr(v) ? "array" : typeof v);
 
 function readBoolean(o: object, key: string, problems: Problem[]): boolean {
   const r = readOwn(o, key, problems);
@@ -82,14 +91,8 @@ function readLauncher(o: object, trusted: boolean, problems: Problem[]): Launche
       });
     return v;
   }
-  if (typeof v === "object" && v !== null && !Array.isArray(v)) {
-    let argv: unknown;
-    try {
-      argv = Object.hasOwn(v, "argv") ? (v as Record<string, unknown>).argv : undefined;
-    } catch {
-      argv = undefined;
-    }
-    if (Array.isArray(argv) && argv.length > 0) {
+  if (typeof v === "object" && v !== null && !isArr(v)) {
+    if (argvShape(v)) {
       if (!trusted) {
         problems.push({
           option: "launcher",
@@ -104,9 +107,27 @@ function readLauncher(o: object, trusted: boolean, problems: Problem[]): Launche
   problems.push({
     option: "launcher",
     kind: "type",
-    message: `must be "bubblewrap", "uid" or an object with a non-empty argv array, not ${kindOf(v)}`,
+    message: `must be "bubblewrap", "uid" or an object with a non-empty argv array of strings, not ${kindOf(v)}`,
   });
   return "invalid";
+}
+
+// The basic shape of an operator's argv: a non-empty array whose every entry is a string. What an argv may contain
+// is slice 6d's. Every read, the length and the entries included, is guarded: a hostile object fails closed.
+function argvShape(launcher: object): boolean {
+  try {
+    if (!Object.hasOwn(launcher, "argv")) return false;
+    const argv = (launcher as Record<string, unknown>).argv;
+    if (!isArr(argv)) return false;
+    const n = argv.length;
+    if (n === 0) return false;
+    for (let i = 0; i < n; i++) {
+      if (!Object.hasOwn(argv, i) || typeof argv[i] !== "string") return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readUidBase(o: object, launcher: Launcher, problems: Problem[]): number {
@@ -168,11 +189,12 @@ function readWhole(
 }
 
 export function checkProcessOptions(o: unknown): CheckedProcessOptions {
-  if (typeof o !== "object" || o === null || Array.isArray(o)) {
+  if (typeof o !== "object" || o === null || isArr(o)) {
     throw new TypeError(`restact: process options must be an object, not ${kindOf(o)}.`);
   }
   const problems: Problem[] = [];
-  // The order here is the order problems are named in: section 4's columns, then memoryLimitBytes.
+  // The order here is the order the options are read in (the launcher first, since uidBase and trustedLauncher
+  // depend on it); the problems are named in ORDER.
   const trusted = readBoolean(o, "trustedLauncher", problems);
   const uncontained = readBoolean(o, "uncontained", problems);
   const launcher = readLauncher(o, trusted, problems);
@@ -225,10 +247,10 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
 
 const ORDER = [
   "launcher",
-  "uidBase",
   "trustedLauncher",
   "uncontained",
   "taskLimit",
+  "uidBase",
   "memoryLimitBytes",
 ];
 function sortByOption(problems: readonly Problem[]): Problem[] {

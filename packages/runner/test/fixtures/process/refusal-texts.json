@@ -57,7 +57,7 @@
       "fitMaxProcesses": 4,
       "fitMemoryLimitBytes": 402653184
     },
-    "text": "PENDING: M6 prose, operands and fit keys"
+    "text": "restact: the process pool did not start (cgroup-oom-group).\nCause: the cgroup \"/kubepods/pod-a\" has memory.oom.group 1, so an OOM kill of any process in it ends them all, the host included; the worst case, maxProcesses 9 times memoryLimitBytes 536870912 bytes (512 MiB) plus 64 MiB each, plus maxQueuedBytes 8388608 bytes (8 MiB), is 6012345678 bytes (5733.8 MiB), more than MemAvailable of 7123456789 bytes (6793.5 MiB) or the room of 3456789012 bytes (3296.7 MiB) that memory.max leaves.\nFix: use a host cgroup with memory.oom.group 0 first (the kubelet's `singleProcessOOMKill: true`), then lower maxProcesses (at most 4 fits) or memoryLimitBytes (at most 402653184 bytes (384 MiB) fits).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#cgroup-oom-group"
   },
   "reach-self-signal": {
     "values": {
@@ -136,12 +136,12 @@
       "cap": "0000000000000400"
     },
     "raw": "restact-limit/1 refuse cap-prm cap=0000000000000400",
-    "text": "PENDING: key cap replaces set and value"
+    "text": "restact: the process pool did not start (reach-cap-prm).\nCause: the child holds capabilities: its CapPrm is \"0000000000000400\", where all zeros are required.\nFix: use a launcher that sets NoNewPrivs and drops every capability: the bubblewrap preset or the uid preset.\nOpt-out: `uncontained: true` with no `launcher` or a preset. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-cap-prm\nRaw: \"restact-limit/1 refuse cap-prm cap=0000000000000400\""
   },
   "reach-no-new-privs": {
     "values": {},
     "raw": "restact-limit/1 refuse no-new-privs",
-    "text": "PENDING: no keys"
+    "text": "restact: the process pool did not start (reach-no-new-privs).\nCause: the child can gain privileges: its NoNewPrivs flag is not 1.\nFix: use a launcher that sets NoNewPrivs and drops every capability: the bubblewrap preset or the uid preset.\nOpt-out: `uncontained: true` with no `launcher` or a preset. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-no-new-privs\nRaw: \"restact-limit/1 refuse no-new-privs\""
   },
   "reach-core-pattern": {
     "values": {
@@ -239,7 +239,7 @@
       "value": "393216"
     },
     "raw": "restact-limit/1 refuse shell-ulimit limit=data value=393216",
-    "text": "PENDING: ulimit fix and limit token"
+    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to \"393216\".\nFix: use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
   },
   "shell-limits": {
     "values": {
@@ -249,7 +249,7 @@
       "hard": 120
     },
     "raw": "restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120",
-    "text": "PENDING: ulimit fix, want key, differing soft and hard"
+    "text": "restact: the process pool did not start (shell-limits).\nCause: /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a launcher that leaves the shell's limits in force, and use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
   },
   "shell-cd": {
     "values": {},
@@ -277,7 +277,7 @@
       "status": "signal SIGKILL",
       "ownUserNamespace": "no"
     },
-    "text": "PENDING: plain statement for ownUserNamespace"
+    "text": "restact: the process pool did not start (task-limit).\nCause: Node did not run under a taskLimit of 32: the child ended with \"signal SIGKILL\", and the host has no user namespace of its own.\nFix: raise taskLimit, up to 1024; without a user namespace of its own, another container on this kernel may use the same uids and share the count.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#task-limit"
   },
   "canary-hello": {
     "values": {
@@ -306,7 +306,7 @@
       "controlBytes": 671088640,
       "died": "no"
     },
-    "text": "PENDING: plain statement for died"
+    "text": "restact: the process pool did not start (proof-control).\nCause: the control child, with no data limit, reached 402653184 bytes (384 MiB) where it had to reach 1.25 times the limit, 671088640 bytes (640 MiB); it did not die.\nFix: leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-control"
   },
   "proof-memory-low": {
     "values": {
@@ -351,7 +351,7 @@
     "values": {
       "descriptor": "3"
     },
-    "text": "PENDING: plain statement for the descriptor"
+    "text": "restact: the process pool did not start (proof-descriptors).\nCause: the child reports descriptor \"3\" open, where only descriptors 0 to 2 may be open.\nFix: use a launcher that opens no descriptor after the shell.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-descriptors"
   },
   "proof-environment": {
     "values": {
@@ -367,6 +367,6 @@
       "soft": 1048576,
       "hard": 2097152
     },
-    "text": "PENDING: ulimit fix, differing soft and hard"
+    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"-c\" at soft 1048576 and hard 2097152, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force, and use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
   }
 }

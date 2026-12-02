@@ -80,7 +80,8 @@ const PENDING = "PENDING:";
 const refusalOf = (code: string, over: Partial<Refusal> = {}): Refusal => {
   const g = golden[code] as Golden;
   const base = { code: code as RefusalCode, values: { ...g.values } };
-  return { ...base, ...(g.raw === undefined ? {} : { raw: g.raw }), ...over };
+  // The golden file is loose JSON; the cast stands in for the per-code value types.
+  return { ...base, ...(g.raw === undefined ? {} : { raw: g.raw }), ...over } as Refusal;
 };
 const textOf = (code: string) => refusalText(refusalOf(code));
 // A value as the Cause line shows it: a string through escapeAndCut (quotes or not), a number as decimal digits.
@@ -132,10 +133,11 @@ const FIX: Record<string, string[]> = {
   "reach-dev-null-owner": ["User=", "uid preset"],
   "reach-host-signal": ["bubblewrap", "uid preset"],
   "reach-host-environ": ["bubblewrap", "uid preset"],
-  "reach-helper-signal": ["bubblewrap", "uid preset"],
-  "reach-helper-environ": ["bubblewrap", "uid preset"],
+  // The corrected texts (finding I3) name the bubblewrap preset and the helper's uid; O17 pins them exactly.
+  "reach-helper-signal": ["bubblewrap", "uidBase"],
+  "reach-helper-environ": ["bubblewrap", "uidBase"],
   "reach-package-append": ["read-only"],
-  "reach-path-symlink": ["read-only"],
+  "reach-path-symlink": ["symbolic link"],
   "reach-package-mount": ["read-only"],
   "reach-path-writable": ["read-only"],
   "reach-owned-mount": ["read-only"],
@@ -242,7 +244,7 @@ describe("6a.O11 each text has the note's parts in order", () => {
   test("a bigint value is named in the Cause as decimal digits", () => {
     const t = refusalText({
       code: "mem-available",
-      values: { memAvailable: 123456789012345678901n },
+      values: { memAvailable: 123456789012345678901n, limit: 536870912, needed: 1342177280 },
     });
     assert.ok(t.includes("123456789012345678901"));
   });
@@ -514,7 +516,7 @@ describe("6a.O18 a missing value is an error, never the word unknown (decision D
       for (const key of keys) {
         const values = Object.fromEntries(Object.entries(g.values).filter(([k]) => k !== key));
         assert.throws(
-          () => refusalText({ code: code as RefusalCode, values }),
+          () => refusalText({ code, values } as unknown as Refusal),
           restactTypeError,
           `${code} without ${key}`,
         );
@@ -524,9 +526,9 @@ describe("6a.O18 a missing value is an error, never the word unknown (decision D
   test("the fit keys stay optional and add the Fix's figures when present", () => {
     const values = (golden["cgroup-pids"] as Golden).values;
     const bare = Object.fromEntries(Object.entries(values).filter(([k]) => !isFitKey(k)));
-    const without = refusalText({ code: "cgroup-pids", values: bare });
+    const without = refusalText({ code: "cgroup-pids", values: bare } as unknown as Refusal);
     assert.ok(!without.includes("fits)"));
-    const withFit = refusalText({ code: "cgroup-pids", values });
+    const withFit = refusalText({ code: "cgroup-pids", values } as unknown as Refusal);
     assert.ok(withFit.includes("maxProcesses (at most 1 fits)"), withFit);
     assert.ok(withFit.includes("taskLimit (at most 5 fits)"), withFit);
   });

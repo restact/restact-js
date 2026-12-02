@@ -32,7 +32,7 @@ export function jcoPartFresh(pkg: string, genDir = join(pkg, "gen")): boolean {
     // Core module paths and hashes come from the integrity maps themselves.
     const cores = [
       ...src.matchAll(
-        /"((?:js_runner|wasm_\w+\/wasm_\w+)\.core[^"]*\.wasm|js_runner_jspi\/[^"]+\.wasm)":\s*"([0-9a-f]+)"/g,
+        /"((?:js_runner|wasm_\w+\/wasm_\w+)\.core[^"]*\.wasm|js_runner_jspi\/[^"]+\.wasm|wasm_runner_jspi\/[^"]+\.wasm)":\s*"([0-9a-f]+)"/g,
       ),
     ];
     return (
@@ -46,16 +46,23 @@ export function jcoPartFresh(pkg: string, genDir = join(pkg, "gen")): boolean {
       field("wasmRunnerGlue") === sha256(readFileSync(gen("wasm_runner", "wasm_runner.js"))) &&
       field("jspiRunnerGlue") ===
         sha256(readFileSync(gen("js_runner_jspi", "js_runner_jspi.js"))) &&
+      field("wasmRunnerJspiGlue") ===
+        sha256(readFileSync(gen("wasm_runner_jspi", "wasm_runner_jspi.js"))) &&
       // Nor a corrupted or missing core module, from any of the four builds.
-      ["js_runner.core", "wasm_compiler/", "wasm_runner/", "js_runner_jspi/"].every((p) =>
-        cores.some((m) => (m[1] as string).startsWith(p)),
-      ) &&
+      [
+        "js_runner.core",
+        "wasm_compiler/",
+        "wasm_runner/",
+        "js_runner_jspi/",
+        "wasm_runner_jspi/",
+      ].every((p) => cores.some((m) => (m[1] as string).startsWith(p))) &&
       cores.every((m) => sha256(readFileSync(gen(m[1] as string))) === m[2]) &&
       [
         "js_runner.d.ts",
         "wasm_compiler/wasm_compiler.d.ts",
         "wasm_runner/wasm_runner.d.ts",
         "js_runner_jspi/js_runner_jspi.d.ts",
+        "wasm_runner_jspi/wasm_runner_jspi.d.ts",
         "integrity.d.ts",
       ].every((f) => existsSync(gen(f)))
     );

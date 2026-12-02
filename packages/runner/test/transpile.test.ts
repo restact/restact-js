@@ -205,8 +205,8 @@ test("gen/integrity.js holds the pair's core module hashes and the pin, apart fr
   const emitted = all(out)
     .filter((f) => f.endsWith(".wasm"))
     .sort();
-  const mapped = ["default", "wasmCompiler", "wasmRunner", "jspiRunner"].flatMap((k) =>
-    Object.keys(m[k] as object),
+  const mapped = ["default", "wasmCompiler", "wasmRunner", "jspiRunner", "wasmRunnerJspi"].flatMap(
+    (k) => Object.keys(m[k] as object),
   );
   assert.deepEqual(mapped.sort(), emitted);
 });

@@ -91,7 +91,7 @@ What exists: the runner (Node in process and pool; Deno, Bun and workerd in proc
 on any `ObjectStore`, `VerbStore` and principal provider (`memoryStore()` and a JWT bearer provider ship), with HTTP
 verbs (`verb-http-handler`) when `createCore` gets `httpVerbs`, uploaded WebAssembly components when the runner has
 `wasmVerbs` and `createCore` gets an `artifacts` store (deployed and invoked, including as HTTP verbs, in mode `0x03`), an MCP endpoint
-(`mcp-facet`) when `createCore` gets `mcp`, the Hono and Express adapters, `@restact/store-sql` (objects, verbs and
+(`mcp-facet`) when `createCore` gets `mcp`, a write-only secrets mount (`secrets-management`) when it gets `secrets`, the Hono and Express adapters, `@restact/store-sql` (objects, verbs and
 artifacts in SQLite, Postgres and Cloudflare D1), and `pnpm conformance`, which runs restactd's
 `restact-conformance` against the core in CI, once with `--profile core` and once for the HTTP Verbs checks.
 The expected-red list is in [ADR 0008](docs/decisions/0008-conformance-ci.md).

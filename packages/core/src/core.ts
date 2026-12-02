@@ -19,6 +19,7 @@ import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
+import { checkSecrets } from "./secrets.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
@@ -305,6 +306,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxPathBytes) || maxPathBytes < 1) {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
   }
+  const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
   const k = opts.etagKey;
   // Copied once, so zeroing or detaching the caller's buffer later cannot change the key. A short key is
@@ -338,6 +340,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     maxShapeChildren,
     queryExaminedLimit,
     maxPathBytes,
+    ...(secrets ? { secrets } : {}),
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable: objectsWritable,
     quota,
@@ -425,6 +428,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(binding.guard ? ["ancestor-creation-guard"] : []),
     ...identityTokens(identity),
     ...(identity && grants.object === "full" ? ["object-set-subject"] : []),
+    ...(secrets ? ["secrets-management"] : []),
   ];
   const executors = createExecutors();
   const verbsCtx: Omit<VerbsCtx, "dl"> = {

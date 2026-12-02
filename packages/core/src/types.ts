@@ -328,6 +328,18 @@ export type IdentityOptions = {
   // Claim names verbs may read in pairwise mode; default none. Never `sub` or `act`.
   claims?: readonly string[];
 };
+// A secret's key: the object's concrete path and the version the core minted for one write.
+export type SecretRef = { path: string; version: string };
+// The host's secrets store (ADR 0030). The mount hands it a string and never reads one back.
+export interface SecretsBackend {
+  put(ref: SecretRef, value: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  // Core-internal consumers only; no route and no import reaches it.
+  resolve(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<string | undefined>;
+  // Idempotent: an absent ref counts as deleted.
+  delete(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<void>;
+}
+// Mounts are route patterns without a leading slash, in the object grammar: concrete segments and `{id}`.
+export type SecretsOptions = { mounts: readonly string[]; backend: SecretsBackend };
 
 export type CoreOptions<H = unknown> = {
   // The prefix the server is mounted at, as the core receives it: empty, or `/segment`s. Routes requests, discovery and /mcp.
@@ -392,6 +404,8 @@ export type CoreOptions<H = unknown> = {
   // ADR 0027 section 2: who may define or replace a verb at root scope under authentication. It receives a copy of the
   // principal with its subject alone, and only `true` counts. Absent: nobody may.
   operator?: (principal: Principal) => boolean;
+  // ADR 0030: absent, `secrets-management` is neither advertised nor served and `value` is ordinary data.
+  secrets?: SecretsOptions;
   // ADR 0033: a soft cap on what one owner holds, the owner being the one recorded when the object or verb was
   // created. Each member is a whole number from 0 (a cap of zero); an absent member is no cap. A write that would
   // grow a capped dimension past its cap is 429 `quota`. `objects` and `objectBytes` need `ObjectStore.usage`,

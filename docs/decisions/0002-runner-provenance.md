@@ -36,19 +36,21 @@ from, and the comment is the lasting record.
 
 The bytes are checked twice:
 
-- At transpile. `scripts/transpile.ts` (run by `build`; `prepack` runs `ensure-gen`, which transpiles only
-  when `gen/` is stale) hashes `vendor/js_runner.wasm` and refuses to run jco when the hash differs from
-  `js_runner.json`. It then clears `gen/` and writes each core module's sha256, the component's, the glue's
-  (`gen/js_runner.js`) and the jco version's, to `gen/integrity.js`, a module the loader imports.
-  `scripts/ensure-gen.ts`, which runs before typecheck, test and pack, first refuses a vendored wasm that fails its
-  pin, then rebuilds `gen/` when the component hash, the glue hash, a core module's hash or the jco version
-  differs (a hand-edited glue among them) or a listed file is missing, or when the `generator` digest (SHA-256 of
-  `scripts/transpile.ts` and `scripts/pair.ts`, where the jco flags live) differs. The Dynamic Workers child bundle
-  (`gen/workerd/js-child.js`, [ADR 0026](0026-dynamic-workers-executor.md)) has its own entries, `jsChild` and
-  `childBuild`; `ensure-gen` regenerates it on its own with `transpile.ts --child`, which leaves the jco part of `gen/`
-  as it is and refuses to run if that part is missing or stale. The expected
-  hashes therefore ship with the glue and never come through the byte source; `bytes(name)` serves `.wasm` files
-  only.
+- At transpile. `scripts/transpile.ts` (run by `build`; `prepack` runs `ensure-gen`, which transpiles only when `gen/`
+  is stale) hashes `vendor/js_runner.wasm` and refuses to run jco when the hash differs from `js_runner.json`. It then
+  clears `gen/` and writes each core module's sha256, the component's, the glue's (`gen/js_runner.js`) and the jco
+  version's, to `gen/integrity.js`, a module the loader imports. `scripts/ensure-gen.ts`, which runs before typecheck,
+  test and pack, first refuses a vendored wasm that fails its pin, then rebuilds `gen/` when the component hash, the
+  glue hash, a core module's hash or the jco version differs (a hand-edited glue among them) or a listed file is
+  missing, or when the `generator` digest (SHA-256 of `scripts/transpile.ts` and `scripts/pair.ts`, where the jco flags
+  live) differs. The Dynamic Workers child bundle (`gen/workerd/js-child.js`, [ADR
+  0026](0026-dynamic-workers-executor.md)) has its own entries, `jsChild` and `childBuild`, and so do the wr and cc
+  bundles (`wrChild`, `ccChild`; `childBuild` is taken over every digest present). The wr kind runs a second JSPI build
+  of the pinned `wasm_runner`, `gen/wasm_runner_jspi/`, made by `transpile.ts` from the same pinned bytes, with entries
+  `wasmRunnerJspi` and `wasmRunnerJspiGlue`; the cc kind reuses the sync compiler glue (`wasmCompiler`,
+  `wasmCompilerGlue`). `ensure-gen` regenerates the three child bundles on their own with `transpile.ts --child`, which
+  leaves the jco part of `gen/` as it is and refuses to run if that part is missing or stale. The expected hashes
+  therefore ship with the glue and never come through the byte source; `bytes(name)` serves `.wasm` files only.
 - At load, in one of two forms. With bytes (`{bytes(name)}`, by default fetched next to the module through
   `import.meta.url`), each core module is hashed with `crypto.subtle` and compared with `gen/integrity.js`
   before it is compiled, on a fresh copy of the bytes; a mismatch throws `RunnerIntegrityError` and nothing is

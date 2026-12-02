@@ -11,6 +11,11 @@ import { join } from "node:path";
 const targets = (x: unknown): string[] =>
   typeof x === "string" ? [x] : x && typeof x === "object" ? Object.values(x).flatMap(targets) : [];
 
+// Files that scripts/copy-assets.ts copies into dist, with their sources.
+const copied = [
+  { dir: "runner", packed: "dist/node/process/limit.sh", source: "src/node/process/limit.sh" },
+];
+
 const root = join(import.meta.dirname, "..");
 const out = mkdtempSync(join(tmpdir(), "restact-pack-"));
 const failures: string[] = [];
@@ -50,6 +55,17 @@ try {
       if (f) need.add(`package/${f.replace(/^\.\//, "")}`);
     for (const f of need) if (!files.has(f)) missing.push(f);
     for (const f of missing) failures.push(`${pkg.name}: tarball lacks ${f}`);
+    // A file the build copies beside tsc's output has to arrive unchanged.
+    for (const a of copied.filter((c) => c.dir === dir)) {
+      const packed = spawnSync("tar", ["-xzOf", tarball, `package/${a.packed}`], {
+        encoding: "buffer",
+      });
+      const source = readFileSync(join(cwd, a.source));
+      if (packed.status !== 0 || !packed.stdout.equals(source))
+        failures.push(
+          `${pkg.name}: ${a.packed} is missing from the tarball or differs from ${a.source}`,
+        );
+    }
     console.log(`${pkg.name}: ${files.size} files${missing.length > 0 ? ", incomplete" : ""}`);
   }
 } finally {

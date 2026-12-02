@@ -297,9 +297,17 @@ test("the child entry and the src files it takes have no node: import and no top
   for (const rel of [
     "workerd/child.ts",
     "workerd/entry.ts",
+    // The wr and cc children ship in their own bundles and hold to the same rule.
+    "workerd/wasm-child.ts",
+    "workerd/compile-child.ts",
     // code.ts and digest.ts run in the executor, also on workerd.
     "workerd/code.ts",
     "workerd/digest.ts",
+    // The wr and cc bundles ship these too.
+    "workerd/cores.ts",
+    "workerd/logs.ts",
+    "workerd/wire.ts",
+    "wasmCodes.ts",
     "call.ts",
     "plugin.ts",
     "stubs.ts",

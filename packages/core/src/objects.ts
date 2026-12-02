@@ -6,6 +6,7 @@ import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "
 import { problem } from "./problem.ts";
 import type { Props } from "./props.ts";
 import { type Dim, type Quota, quotaProblem, usageOf } from "./quota.ts";
+import { mintVersion, OWNER_ONLY, ownerOnlyOrNarrower, type Secrets } from "./secrets.ts";
 import type {
   Access,
   Json,
@@ -26,6 +27,8 @@ export type ObjectsCtx = {
   // Records one verb query call may examine (ADR 0031 section 6).
   queryExaminedLimit: number;
   maxPathBytes: number;
+  // ADR 0030: present only while the host configured a mount.
+  secrets?: Secrets;
   props: Props;
   writable: boolean;
   vary: string;
@@ -124,7 +127,7 @@ export async function serveObject(
     const anon = refuseAnon(ctx, principal);
     if (anon) return anon;
     if (m === "DELETE") return retrying(() => del(ctx, request, principal, path));
-    const body = await readPut(ctx, request, ctx.maxBytes);
+    const body = await readPut(ctx, request, ctx.maxBytes, !!ctx.secrets?.isMount(path));
     if (body instanceof Response) return body;
     // A shared name depends on configuration alone, so it is refused before any store call, readable or not.
     const gov = ctx.props.at(path);
@@ -289,6 +292,33 @@ export function represent(
   owner: string | null,
   only?: string,
 ): MaybePromise<{ members: Record<string, Json>; declared: boolean } | typeof FAIL> {
+  if (!ctx.secrets?.isMount(path)) return representMembers(ctx, path, o, p, owner, only);
+  // At a mount path `value` is never shown, even one stored before the mount existed, and `version` comes from
+  // the stored member alone: a declaration of either would let an inherited or default value pose as the version.
+  const props: Props = {
+    at: (at) => new Map([...ctx.props.at(at)].filter(([n]) => n !== "value" && n !== "version")),
+  };
+  const members = Object.fromEntries(Object.entries(o.members).filter(([k]) => k !== "value"));
+  return after(
+    representMembers({ ...ctx, props }, path, { ...o, members }, p, owner, only),
+    (r) => {
+      if (r === FAIL) return r;
+      return {
+        ...r,
+        members: Object.fromEntries(Object.entries(r.members).filter(([k]) => k !== "value")),
+      };
+    },
+  );
+}
+
+function representMembers(
+  ctx: ObjectsCtx,
+  path: string,
+  o: Stored,
+  p: Principal,
+  owner: string | null,
+  only?: string,
+): MaybePromise<{ members: Record<string, Json>; declared: boolean } | typeof FAIL> {
   const gov = ctx.props.at(path);
   if (gov.size === 0) return { members: o.members, declared: false };
   const out = Object.entries(o.members).filter(([k]) => {
@@ -383,6 +413,8 @@ type PutBody =
       policy?: ObjectPolicy;
       removePolicy: boolean;
       owners: unknown[];
+      // A mount path's `value`: kept apart from the members, which are what the store holds.
+      value?: string;
     };
 
 export const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
@@ -470,7 +502,12 @@ export async function readBytes(
   return out;
 }
 
-async function readPut(ctx: ObjectsCtx, req: Request, cap: number): Promise<Response | PutBody> {
+async function readPut(
+  ctx: ObjectsCtx,
+  req: Request,
+  cap: number,
+  mount: boolean,
+): Promise<Response | PutBody> {
   const json = isJsonType(req.headers.get("content-type"));
   // An unlabeled or non-JSON body is refused as soon as it is known to be non-empty (415 depends on nothing stored).
   const bytes = await readBytes(req, cap, ctx.dl, (c) =>
@@ -492,6 +529,7 @@ async function readPut(ctx: ObjectsCtx, req: Request, cap: number): Promise<Resp
   const removes: string[] = [];
   let policy: ObjectPolicy | undefined;
   let removePolicy = false;
+  let value: string | undefined;
   for (const [k, v] of Object.entries(obj)) {
     if (k === "$policy") {
       removePolicy = v === null;
@@ -503,7 +541,13 @@ async function readPut(ctx: ObjectsCtx, req: Request, cap: number): Promise<Resp
       if (v === null) return bad;
       owners.push(v); // a non-string never matches, so it is a 403 once authority is known
     } else if (k.startsWith("$") || k.startsWith("@")) return bad;
-    else if (v === null) removes.push(k);
+    else if (mount && k === "version")
+      return bad; // mediation-owned, refused on every client write
+    else if (mount && k === "value") {
+      // A string only; null, and any other type, never reaches the backend.
+      if (typeof v !== "string") return bad;
+      value = v;
+    } else if (v === null) removes.push(k);
     else
       Object.defineProperty(members, k, {
         value: v,
@@ -512,7 +556,20 @@ async function readPut(ctx: ObjectsCtx, req: Request, cap: number): Promise<Resp
         configurable: true,
       });
   }
-  return { tooLarge: false, members, removes, ...(policy ? { policy } : {}), removePolicy, owners };
+  if (mount) {
+    // A value write with a null member, or a policy removal beside no value, is refused before any store read.
+    if (value !== undefined && (removes.length > 0 || removePolicy)) return bad;
+    if (value === undefined && removePolicy) return problem(422, "invalid-input");
+  }
+  return {
+    tooLarge: false,
+    members,
+    removes,
+    ...(policy ? { policy } : {}),
+    removePolicy,
+    owners,
+    ...(value === undefined ? {} : { value }),
+  };
 }
 
 // The stored members at the access read's version; null when the object moved since.
@@ -595,6 +652,7 @@ async function put(
     !body.tooLarge &&
     claimsPolicy &&
     names.length === 0 &&
+    body.value === undefined &&
     body.owners.length === 0;
   if (acc && canRead && !canWrite && !policyOnly) return problem(403, "forbidden");
   // A refused non-reader gets what a free path gives; where that is success, not-found.
@@ -626,12 +684,22 @@ async function put(
     return problem(412, "precondition-failed");
   }
   if (body.tooLarge) return problem(413, "object-too-large");
-  if (asFree && acc) {
+  const mount = ctx.secrets?.isMount(path) === true;
+  if (asFree && acc && !mount) {
     // A free path would be a create by the caller, so a caller at a cap gets its 429, not a 404 that tells an existing
     // object from an absent one (ADR 0033 section 8). The read is of the caller's own figure.
     const dims = await objectsOver(ctx, p.sub, 1, () => sizeOf(body.members));
     if (dims === FAIL) return unavailable(ctx.dl);
     return dims.length > 0 ? quotaProblem(dims) : notFound(ctx);
+  }
+  // At a mount path a refused non-reader runs the free path's checks below as the creator, so no refusal tells an
+  // existing object from an absent one; it ends in not-found where a create would succeed.
+  const phantom = asFree && !!acc;
+  const absent = !acc || phantom;
+  // A creating policy lets nobody but the owner in: a reference is never born more widely readable than its owner
+  // chose (ADR 0030 section 5). An object that exists was born under this rule or predates the mount.
+  if (mount && absent && body.policy && !ownerOnlyOrNarrower(body.policy)) {
+    return problem(400, "invalid-input");
   }
   if (live && !needTag) {
     const m = await load();
@@ -643,12 +711,17 @@ async function put(
   }
   // fromEntries defines own properties, so a member named `__proto__` stays data.
   const gone = new Set(removes);
+  // Each write at a mount path drops a `value` the store already holds and names the version this write minted.
+  const minted = mount && body.value !== undefined ? mintVersion() : undefined;
   const members = Object.fromEntries([
-    ...Object.entries(kept).filter(([k]) => !gone.has(k)),
+    ...Object.entries(kept).filter(([k]) => !gone.has(k) && !(mount && k === "value")),
     ...Object.entries(body.members),
+    ...(minted === undefined ? [] : [["version", minted] as [string, Json]]),
   ]);
+  const previous = mount && typeof kept.version === "string" ? kept.version : undefined;
   // A body that only removes shrinks the object, so it is never refused for size (as an import's removal is not).
-  const sets = Object.keys(body.members).length > 0;
+  // A value write adds `version`, so it is measured too.
+  const sets = Object.keys(body.members).length > 0 || minted !== undefined;
   if (sets && new TextEncoder().encode(JSON.stringify(members)).length > ctx.maxBytes) {
     return problem(413, "object-too-large");
   }
@@ -656,14 +729,19 @@ async function put(
   if (!removePolicy && body.policy && policyBytes(body.policy) > ctx.maxBytes) {
     return problem(413, "object-too-large");
   }
-  const policy = removePolicy ? undefined : (body.policy ?? acc?.policy);
-  const next = { owner, members, ...(policy ? { policy } : {}) };
+  // A value write onto an object with no policy of its own is the owner's (write is the owner's by default), and
+  // writes owner-only with it, so a planted object never holds a value under a policy its owner did not choose.
+  const born = mount && (absent || (body.value !== undefined && !acc.policy));
+  const policy = removePolicy
+    ? undefined
+    : (body.policy ?? (phantom ? undefined : acc?.policy) ?? (born ? OWNER_ONLY : undefined));
+  const next = { owner: phantom ? p.sub : owner, members, ...(policy ? { policy } : {}) };
   // Representation and tag come before the write: a failure answers 503 for a write that did not land. Judged
   // against the policy about to be written: an owner who removes their own read access gets no tag (§non-reader).
   const headers: Record<string, string> = { "content-type": "application/json" };
   let shown = body.members;
   const written = parseStored(next.policy);
-  if (!policyOnly && written && admits(written.read, p, next.owner)) {
+  if (!phantom && !policyOnly && written && admits(written.read, p, next.owner)) {
     const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
     if (rep === FAIL) return unavailable(ctx.dl);
     const t = await tagOf(ctx, path, rep.members, next.owner, next.policy);
@@ -671,27 +749,57 @@ async function put(
     headers.etag = t;
     shown = rep.members;
   }
-  if (!acc) {
+  if (absent) {
     const c = await foreignCheck(ctx, p, path);
     if (c === "lost") return unavailable(ctx.dl);
     if (c === "claimed") return claimed();
   }
-  const over = await objectsOver(ctx, next.owner, acc ? 0 : 1, () =>
-    acc ? sizeOf(members) - sizeOf(kept) : sizeOf(members),
+  const over = await objectsOver(ctx, next.owner, absent ? 1 : 0, () =>
+    absent ? sizeOf(members) : sizeOf(members) - sizeOf(kept),
   );
   if (over === FAIL) return unavailable(ctx.dl);
   if (over.length > 0) return quotaProblem(over);
+  if (phantom) return notFound(ctx);
+  const secrets = ctx.secrets as Secrets;
+  const ref = { path, version: minted as string };
+  // The backend first: a failure stores nothing and never falls back to the object store.
+  if (minted !== undefined) {
+    try {
+      await ctx.dl.gate((o) => secrets.backend.put(ref, body.value as string, o));
+    } catch {
+      return unavailable(ctx.dl);
+    }
+  }
   let v: string | false;
   try {
     v =
       (await ctx.dl.gate((o) => ctx.store.putObject?.(path, next, acc ? acc.version : null, o))) ??
       false;
   } catch {
+    // The outcome is unknown: the row may name the minted ref, so it stays. A lost compare-and-set below is certain.
     return unavailable(ctx.dl);
   }
-  if (v === false) return null;
+  if (v === false) {
+    if (minted !== undefined) await discard(ctx, ref);
+    return null;
+  }
+  // The rotation has committed; the old value's ref goes best effort and never changes the answer.
+  if (minted !== undefined && previous !== undefined)
+    await discard(ctx, { path, version: previous });
   if (policyOnly) return new Response(null, { status: 204 });
   return new Response(JSON.stringify(shown), { status: acc ? 200 : 201, headers });
+}
+
+// Best effort: a failure is dropped, so a backend's message never reaches a response or a log. Past the deadline the
+// call is made without the aborted signal and not awaited.
+async function discard(ctx: ObjectsCtx, ref: { path: string; version: string }) {
+  const backend = (ctx.secrets as Secrets).backend;
+  try {
+    if (ctx.dl.expired()) void Promise.resolve(backend.delete(ref)).catch(() => {});
+    else await ctx.dl.gate((o) => backend.delete(ref, o));
+  } catch {
+    // dropped on purpose
+  }
 }
 
 async function del(
@@ -744,6 +852,21 @@ async function del(
     );
     if (gone === FAIL) return unavailable(ctx.dl);
     if (gone !== true) return null;
+  }
+  // A mounted reference's value goes first: a backend failure is 503 with nothing removed, and a retry finishes
+  // because deleting an absent ref succeeds.
+  if (ctx.secrets?.isMount(path)) {
+    const m = await membersAt(ctx, path, acc);
+    if (m === FAIL) return unavailable(ctx.dl);
+    if (m === null) return null;
+    const version = m.version;
+    if (typeof version === "string") {
+      try {
+        await ctx.dl.gate((o) => (ctx.secrets as Secrets).backend.delete({ path, version }, o));
+      } catch {
+        return unavailable(ctx.dl);
+      }
+    }
   }
   let done: boolean;
   try {

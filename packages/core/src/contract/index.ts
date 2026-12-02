@@ -5,6 +5,7 @@
 export { artifactStoreContract } from "./artifactStore.ts";
 export { requestLedgerContract } from "./ledger.ts";
 export { objectStoreContract } from "./objectStore.ts";
+export { secretsBackendContract } from "./secretsBackend.ts";
 export { verbStoreContract } from "./verbStore.ts";
 
 // The two functions of a runner such as node:test, which this repository tests with.

@@ -83,8 +83,8 @@ test("gen/integrity.js has the JSPI build's own map and glue hash, apart from ev
   const emitted = files(out)
     .filter((f) => f.endsWith(".wasm"))
     .sort();
-  const mapped = ["default", "wasmCompiler", "wasmRunner", "jspiRunner"].flatMap((k) =>
-    Object.keys((m[k] as object | undefined) ?? {}),
+  const mapped = ["default", "wasmCompiler", "wasmRunner", "jspiRunner", "wasmRunnerJspi"].flatMap(
+    (k) => Object.keys((m[k] as object | undefined) ?? {}),
   );
   assert.deepEqual(mapped.sort(), emitted);
 });

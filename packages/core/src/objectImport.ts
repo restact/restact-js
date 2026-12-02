@@ -33,6 +33,7 @@ import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
+import { OWNER_ONLY } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
 import type {
   Json,
@@ -409,7 +410,10 @@ export function objectImport(
         };
         if (names.some((n) => gov.get(n)?.final && isSet(n))) throw end("property-final");
         if (big) throw refuse("object-too-large");
+        const mount = ctx.secrets?.isMount(key) === true;
         const next: Record<string, Json> = { ...stored };
+        // A `value` already stored at a mount path is dropped by every write there.
+        if (mount) delete next.value;
         for (const [k, v] of !cas ? [...buf, ...add] : add) {
           if (v === REMOVED) {
             delete next[k];
@@ -459,7 +463,7 @@ export function objectImport(
         const body = {
           owner: d.owner,
           members: next,
-          ...(acc?.policy ? { policy: acc.policy } : {}),
+          ...(acc?.policy ? { policy: acc.policy } : mount && !acc ? { policy: OWNER_ONLY } : {}),
         };
         // A create is checked against the objects below it right before it is written (ADR 0027 section 8).
         return after(acc ? "clear" : foreignCheck(ctx, p, key), (c) => {
@@ -524,6 +528,10 @@ export function objectImport(
     }
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
     if (at === undefined || !readable(name)) throw refuse("forbidden");
+    // Decided from the path and the configuration alone, so it is the same whether or not an object exists.
+    if (ctx.secrets?.isMount(`/${at}`) && (name === "value" || name === "version")) {
+      throw refuse("forbidden");
+    }
     return { at, name };
   };
 

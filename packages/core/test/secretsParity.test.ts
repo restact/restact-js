@@ -55,6 +55,22 @@ describe("a non-reader at a mount path gets the free path's answer", () => {
     });
   });
 
+  it("the ancestor-creation guard is 409 at both (ADR 0027 section 8, strict binding with a provider)", async () => {
+    // Another principal owns a descendant of each path, so a create there claims an ancestor it may not.
+    const hiddenRig = mounted();
+    await seed(hiddenRig.inner, REF, { policy: OWNER_ONLY, members: { label: "keep" } });
+    await seed(hiddenRig.inner, `${REF}/x`, {});
+    const freeRig = mounted();
+    await seed(freeRig.inner, `${FREE}/x`, {});
+    const body = { label: "b" };
+    const free = await problemOf(await PUT(freeRig, "bob", body, FREE), 409, "ancestor-claim");
+    const hidden = await problemOf(await PUT(hiddenRig, "bob", body, REF), 409, "ancestor-claim");
+    assert.deepEqual(hidden, free, "the hidden object's answer is the free path's answer");
+    assert.deepEqual((await hiddenRig.inner.getObject(REF))?.members, { label: "keep" });
+    assert.deepEqual(hiddenRig.b.ops, []);
+    assert.deepEqual(hiddenRig.writes, []);
+  });
+
   it("a body that succeeds at a free path is 404 at the existing object and changes nothing", async () => {
     const { hiddenRig, freeRig, hidden, free } = await pair({ label: "mine" });
     assert.equal(free.status, 201, "the same body creates at a free path");

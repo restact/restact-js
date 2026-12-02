@@ -265,6 +265,20 @@ for (const sh of SHELLS) {
 }
 
 test(
+  "6a.L09 skip mode: an exported function named cd does not stand in for the shell's cd (it bites where /bin/sh is bash; elsewhere no function is imported and the test passes)",
+  OPTS,
+  async () => {
+    // The function is in the spawned shell's environment only, never in the test process's.
+    const r = await run(argvFor(["/bin/sh"], [], skipInput(), CHILD), {
+      env: { RESTACT_TEST_MARKER: "1", "BASH_FUNC_cd%%": "() { return 0; }" },
+      cwd: scratchDir(),
+    });
+    const s = assertStarted(r);
+    assert.equal(s.cwd, "/", "the shell's own cd ran, so the function was unset");
+  },
+);
+
+test(
   "6a.L09 skip mode reads no package file and checks nothing: a root that does not exist starts",
   OPTS,
   async () => {
@@ -839,6 +853,33 @@ test(
     assert.deepEqual(
       observed(r.stderr).filter(([id]) => id === "path-symlink"),
       [["path-symlink", holder]],
+    );
+  },
+);
+
+test(
+  "6a.L22 a code directory that is a symbolic link, as a package entry: path-symlink names it, not package-read",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const dist = join(t.root, "dist");
+    // The real directory moves out of the tested names; the files under dist still read through the link.
+    renameSync(dist, join(t.base, "dist-real"));
+    symlinkSync(join(t.base, "dist-real"), dist);
+    const r = await run(
+      argvFor(["/bin/sh"], [], reachInput(t, { packageFiles: [...t.files, dist] }), CHILD),
+    );
+    assert.equal(r.timedOut, false, "timed out");
+    assert.equal(r.code, 3, r.stderr);
+    const got = observed(r.stderr);
+    assert.ok(
+      got.some(([id, p]) => id === "path-symlink" && p === dist),
+      "path-symlink names " + dist + ": " + r.stderr,
+    );
+    assert.deepEqual(
+      got.filter(([id]) => id === "package-read"),
+      [],
+      "no package-read refusal for the link",
     );
   },
 );

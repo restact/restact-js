@@ -9,10 +9,9 @@
 #   restact-limit/1 usage <reason>
 #   restact-limit/1 end <number of refuse lines>
 # Exit status: 2 for a usage line, 3 for a refusal. A wrapper can change it, so the host reads the lines.
-# An exported function from a bash parent could stand in for any name this script calls (bash runs functions before
-# builtins); unset -f on a name that is not a function succeeds in dash, bash and busybox. The empty quotes in ex""ec keep
-# the word exec for the one real exec below.
-unset -f unset set : '[' break cd ex""ec exit kill printf read readlink return shift test true ulimit 2>/dev/null || :
+# A function exported by a bash parent stands in for a regular builtin or utility of its name (special builtins are
+# found first; dash and busybox import no function). unset -f on a name that is not a function succeeds in all three.
+unset -f '[' cd kill printf read readlink test true ulimit 2>/dev/null || :
 # +C: a noclobber inherited through SHELLOPTS would silently skip the oom_score_adj write.
 set -f -u +e +x +v +C
 NL='
@@ -220,7 +219,7 @@ mount_scan() {
 }
 
 ctl_read() {
-  { [ -f "$1" ] && true 3<"$1"; } 2>/dev/null || refuse package-read "file=$idx"
+  { { [ -L "$1" ] && [ -d "$1" ]; } || { [ -f "$1" ] && true 3<"$1"; }; } 2>/dev/null || refuse package-read "file=$idx"
   idx=$((idx + 1))
 }
 

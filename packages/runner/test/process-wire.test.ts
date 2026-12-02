@@ -1,4 +1,4 @@
-// Slice 5, tests 5.09 to 5.23: the field encodings in src/process/wire.ts (ADR 0024 section 3, the interface note's
+// The field encodings in src/process/wire.ts (ADR 0024 section 3, the interface note's
 // section 2). Golden bytes are written out by hand from the layout. The attacker controls every byte a child writes, so
 // the negative cases (bad UTF-8, counts that outrun the body, out-of-range bytes) carry as much weight as the round trips.
 import assert from "node:assert/strict";

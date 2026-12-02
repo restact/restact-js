@@ -1,4 +1,4 @@
-// Slice 5, tests 5.58 to 5.63: seeded, bounded fuzzing of the codec, the reader and the channels (ADR 0024 section 3).
+// Seeded, bounded fuzzing of the codec, the reader and the channels (ADR 0024 section 3).
 // Each test states its seed and iteration count, so a failure replays. Generated frames stay under 4 KiB.
 import assert from "node:assert/strict";
 import { test } from "node:test";

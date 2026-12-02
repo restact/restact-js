@@ -3,8 +3,6 @@
 // cap and the length checks use declared lengths and a few bytes, and the memory tests use small fixed counts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import v8 from "node:v8";
-import vm from "node:vm";
 import { decodeFromChild } from "../src/process/frames.ts";
 import { createFrameReader } from "../src/process/reader.ts";
 import {
@@ -93,6 +91,7 @@ test("5.42 a declared length of 67,108,861 is over-cap once the 4 length bytes a
   });
   assert.deepEqual(res(result), { k: "over-cap", declared });
   assert.ok(r.buffered <= 20, "buffered " + r.buffered);
+  assert.ok(owned(r) <= HDR + 4 * KiB, "owned " + owned(r));
   assert.ok(grew < MiB, "arrayBuffers grew by " + grew);
 });
 
@@ -113,6 +112,7 @@ test("5.44 a declared length of 67,108,860 with 16 bytes pushed waits for more a
   });
   assert.deepEqual(res(result), { k: "more" });
   assert.equal(r.buffered, 20);
+  assert.ok(owned(r) <= HDR + 4 * KiB, "owned " + owned(r));
   assert.ok(grew < MiB, "arrayBuffers grew by " + grew);
 });
 
@@ -209,11 +209,11 @@ test("5.48 a frame that arrived in one chunk is a copy: changing the chunk after
 // 5.64 to 5.67 pin what the interface note's section 3 says of memory: the reader keeps what has arrived, copies a
 // frame's body once into a buffer of its own length, and keeps nothing of a frame it has returned.
 const KiB = 1024;
+const HDR = 9; // the reader's fixed header buffer
 
 test("5.64 a frame completed by a chunk that also carries one byte of the next leaves one byte held and no buffer sized to the frame", () => {
   // A 200 KiB frame under a 256 KiB cap, in 4 KiB chunks. The total is 4096 * 50 + 2 bytes, so the last chunk is the
-  // frame's final byte and the first byte of the next frame. The pushed chunks are made before the measure, so the
-  // growth is the reader's own: the frame's body once, never a second copy of it or a doubling buffer.
+  // frame's final byte and the first byte of the next frame. Readings are the reader's own counters, not the process's.
   const bodyLength = 204_792;
   const frame = new Uint8Array(9 + bodyLength);
   new DataView(frame.buffer).setUint32(0, 5 + bodyLength, true);
@@ -226,14 +226,12 @@ test("5.64 a frame completed by a chunk that also carries one byte of the next l
 
   const r = createFrameReader({ maxFrameBytes: 256 * KiB });
   let result: unknown;
-  const grew = arrayBufferGrowth(() => {
-    for (const [i, c] of chunks.entries()) {
-      r.push(c);
-      const x = res(r.next());
-      if (i < chunks.length - 1) assert.deepEqual(x, { k: "more" }, "chunk " + i);
-      else result = x;
-    }
-  });
+  for (const [i, c] of chunks.entries()) {
+    r.push(c);
+    const x = res(r.next());
+    if (i < chunks.length - 1) assert.deepEqual(x, { k: "more" }, "chunk " + i);
+    else result = x;
+  }
   const got = res(result);
   assert.equal(got.k, "frame");
   const f = got.frame as { type: number; id: number; body: Uint8Array };
@@ -242,12 +240,10 @@ test("5.64 a frame completed by a chunk that also carries one byte of the next l
   assert.equal(f.body.buffer.byteLength, f.body.byteLength);
   assert.equal(r.buffered, 1, "the next frame's first byte is the only byte held");
   assert.ok(
-    grew < bodyLength + 64 * KiB,
-    "arrayBuffers grew by " +
-      grew +
-      " for a " +
-      bodyLength +
-      " byte body: the reader holds a buffer larger than the frame",
+    owned(r) <= HDR + 4 * KiB,
+    "the reader owns " +
+      owned(r) +
+      " bytes after the frame was returned: a buffer sized to the frame is still held",
   );
 });
 
@@ -317,14 +313,12 @@ test("5.67 end() with a partial frame held is bad-frame, and that stays the resu
 
 // 5.76 to 5.81 pin the copy-on-push rule of the interface note's section 3 (amendment of 2026-12-02): the reader copies
 // each chunk's bytes into memory it owns and keeps no reference to the chunk or its ArrayBuffer.
-// A reading that counts what the reader retains needs a collection first, because dropped chunks stay counted in
-// arrayBuffers and heapUsed until one runs; a reader that keeps its chunks still shows them afterwards.
-v8.setFlagsFromString("--expose-gc");
-const gc = vm.runInNewContext("gc") as () => void;
-const live = () => {
-  gc();
-  const m = process.memoryUsage();
-  return { buffers: m.arrayBuffers, heap: m.heapUsed };
+// The reader's `allocated`: the byteLength of every buffer it owns now. The counter is exact, so these tests read no
+// process memory and run no collection.
+const owned = (r: unknown): number => {
+  const a = (r as { allocated?: number }).allocated;
+  assert.equal(typeof a, "number", "the reader has no numeric allocated property");
+  return a as number;
 };
 // The header of a frame whose body is n bytes (type 0x05, id 0).
 const header = (n: number): Uint8Array => {
@@ -333,55 +327,53 @@ const header = (n: number): Uint8Array => {
   h[4] = 0x05;
   return h;
 };
+// The amendment's bound: 9 header bytes, at most twice the body bytes that arrived, and one initial buffer of slack.
+const bound = (arrived: number) => HDR + 2 * arrived + 4 * KiB;
 
-test("5.76 256 one-byte views on fresh 64 KiB buffers leave the reader holding well under the buffers they pin", () => {
-  // A reader that keeps the chunks pins 256 * 64 KiB = 16 MiB; one that copies holds about 256 bytes.
+test("5.76 256 one-byte views on fresh 64 KiB buffers leave the reader owning at most 9 + 2 * 256 + 4 KiB", () => {
+  // A reader that keeps the chunks pins 256 * 64 KiB = 16 MiB; one that copies owns about 4 KiB.
   const r = createFrameReader();
   r.push(header(MiB));
-  const before = live();
   for (let i = 0; i < 256; i++) r.push(new Uint8Array(64 * KiB).subarray(0, 1));
-  const after = live();
   assert.equal(r.buffered, 9 + 256);
   assert.deepEqual(res(r.next()), { k: "more" });
-  const grew = after.buffers - before.buffers;
-  assert.ok(grew < MiB, "arrayBuffers grew by " + grew + " after 256 one-byte chunks");
+  assert.ok(owned(r) <= bound(256), "the reader owns " + owned(r) + " bytes for 256 body bytes");
 });
 
-test("5.77 100,000 one-byte chunks leave the reader holding well under what the chunks cost", () => {
-  // 100,000 is a fixed count. A reader that keeps one Uint8Array per chunk holds about 12 MiB here.
+test("5.77 100,000 one-byte chunks leave the reader owning at most 9 + 2 * 100,000 + 4 KiB, checked every 10,000th push", () => {
+  // 100,000 is a fixed count. A reader that keeps one Uint8Array per chunk owns more than that in views alone.
   const r = createFrameReader();
   r.push(header(256 * KiB));
-  const before = live();
-  for (let i = 0; i < 100_000; i++) r.push(Uint8Array.of(i & 0xff));
-  const after = live();
+  for (let i = 1; i <= 100_000; i++) {
+    r.push(Uint8Array.of(i & 0xff));
+    if (i % 10_000 === 0)
+      assert.ok(owned(r) <= bound(i), "after " + i + " bytes the reader owns " + owned(r));
+  }
   assert.equal(r.buffered, 9 + 100_000);
-  const grew = after.buffers + after.heap - (before.buffers + before.heap);
-  assert.ok(grew < 2 * MiB, "heapUsed + arrayBuffers grew by " + grew + " after 100,000 chunks");
+  assert.ok(owned(r) <= HDR + 2 * 100_000 + 4 * KiB, "the reader owns " + owned(r));
 });
 
 test("5.78 while a 200 KiB body arrives in 4 KiB chunks the reader owns at most twice the bytes that arrived, then the body alone", () => {
   const body = 200 * KiB;
   const r = createFrameReader();
   r.push(header(body));
-  // One chunk reused for every push: the reader copies, so no pushed chunk adds to the readings.
+  assert.ok(owned(r) <= bound(0), "after the header the reader owns " + owned(r));
+  // One chunk reused for every push: the reader copies, so the chunk is never the reader's memory.
   const chunk = new Uint8Array(4 * KiB);
   for (let i = 0; i < chunk.length; i++) chunk[i] = i & 0xff;
-  const base = live().buffers;
-  const slack = 64 * KiB;
   let pushed = 0;
-  let peak = 0;
   for (let i = 0; i < body / chunk.length; i++) {
     r.push(chunk);
     pushed += chunk.length;
-    const grew = live().buffers - base;
-    peak = Math.max(peak, grew);
+    const a = owned(r);
+    assert.ok(a <= bound(pushed), "after " + pushed + " body bytes the reader owns " + a);
+    // Growth is capped at the declared length, so no step owns more than the header and the body.
     assert.ok(
-      grew <= 2 * pushed + slack,
-      "after " + pushed + " body bytes arrayBuffers grew by " + grew,
+      a <= HDR + body,
+      "after " + pushed + " body bytes the reader owns " + a + ", over the frame",
     );
     if (pushed < body) assert.deepEqual(res(r.next()), { k: "more" });
   }
-  assert.ok(peak <= 1.5 * body + slack, "peak growth " + peak + " for a " + body + " byte body");
   const got = res(r.next());
   assert.equal(got.k, "frame");
   const f = got.frame as { body: Uint8Array };
@@ -392,12 +384,52 @@ test("5.78 while a 200 KiB body arrives in 4 KiB chunks the reader owns at most 
     "the body owns a buffer of exactly its length",
   );
   assert.deepEqual(Array.from(f.body.subarray(0, 8)), [0, 1, 2, 3, 4, 5, 6, 7]);
-  const grew = live().buffers - base;
-  assert.ok(
-    grew <= body + slack,
-    "after the frame arrayBuffers grew by " + grew + ", the body is " + body,
-  );
+  // No trailing bytes: nothing but the header buffer is left.
+  assert.ok(owned(r) <= HDR, "after next() the reader owns " + owned(r));
   assert.equal(r.buffered, 0);
+});
+
+test("5.78b trailing bytes after a returned frame cost the reader only what they need", () => {
+  const r = createFrameReader();
+  r.push(cat(doneBytes([1, 2, 3]), new Uint8Array([0x07, 0, 0])));
+  assert.equal(res(r.next()).k, "frame");
+  assert.equal(r.buffered, 3);
+  assert.ok(owned(r) <= HDR, "the reader owns " + owned(r) + " for 3 header bytes");
+});
+
+test("5.82 a declared length allocates nothing: after the 4 length bytes and after 16 more the reader owns at most 9 + 4 KiB", () => {
+  const declared = 67_108_860; // the largest length the cap allows
+  const r = createFrameReader();
+  r.push(lengthOnly(declared));
+  assert.ok(owned(r) <= HDR + 4 * KiB, "after the length the reader owns " + owned(r));
+  r.push(new Uint8Array(16));
+  assert.deepEqual(res(r.next()), { k: "more" });
+  assert.ok(owned(r) <= HDR + 4 * KiB, "after 16 more bytes the reader owns " + owned(r));
+});
+
+test("5.83 after close() and after a terminal result the reader owns at most its 9 header bytes, and later pushes add nothing", () => {
+  // The amendment says close() releases everything and names the 9-byte header buffer as fixed, so 0 and 9 both pass.
+  const mid = createFrameReader();
+  mid.push(header(100 * KiB));
+  mid.push(new Uint8Array(50 * KiB));
+  assert.ok(owned(mid) > HDR, "the fixture holds a body buffer before close");
+  mid.close();
+  assert.ok(owned(mid) <= HDR, "after close the reader owns " + owned(mid));
+  mid.push(new Uint8Array(50 * KiB));
+  assert.ok(owned(mid) <= HDR, "a push after close left the reader owning " + owned(mid));
+
+  const capped = createFrameReader();
+  capped.push(lengthOnly(0xffffffff));
+  assert.equal(res(capped.next()).k, "over-cap");
+  capped.push(new Uint8Array(50 * KiB));
+  assert.ok(owned(capped) <= HDR, "after over-cap the reader owns " + owned(capped));
+
+  const bad = createFrameReader();
+  bad.push(header(100 * KiB));
+  bad.push(new Uint8Array(10 * KiB));
+  bad.end();
+  assert.equal(res(bad.next()).k, "breach");
+  assert.ok(owned(bad) <= HDR, "after bad-frame the reader owns " + owned(bad));
 });
 
 test("5.79 a pushed chunk changed after push returns, before next(), leaves the frame alone", () => {
@@ -419,7 +451,7 @@ test("5.79 a pushed chunk changed after push returns, before next(), leaves the 
 test("5.80 a zero-length chunk and a detached chunk pushed mid-frame are ignored and the frame still decodes", () => {
   const wire = getCall("mid-frame");
   const detached = new Uint8Array(8);
-  detached.buffer.transfer();
+  (detached.buffer as ArrayBuffer & { transfer(): ArrayBuffer }).transfer(); // transfer is ES2024; the lib target is older
   assert.equal(detached.length, 0, "a detached view has length 0");
   const r = createFrameReader();
   r.push(wire.slice(0, 6));
@@ -440,7 +472,7 @@ test("5.81 a chunk the host detaches after push does not change the frame or mak
   const r = createFrameReader();
   const first = wire.slice(0, 12);
   r.push(first);
-  first.buffer.transfer();
+  (first.buffer as ArrayBuffer & { transfer(): ArrayBuffer }).transfer(); // transfer is ES2024; the lib target is older
   r.push(wire.slice(12));
   const got = res(r.next());
   assert.equal(got.k, "frame", "next() gave " + JSON.stringify(got));

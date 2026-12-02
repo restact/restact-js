@@ -327,7 +327,7 @@ test("5.57 the 65th log after a hello and a job is dispatch's log-flood: the cha
 
 // 5.68 and 5.69: a session that has faulted or been capped holds nothing more. `buffered` must be 0, and
 // process.memoryUsage().arrayBuffers (no gc) must not grow by the bytes pushed: the chunks are made before the measure,
-// and a reader that copies the pushed bytes grows by about the total pushed, 512 KiB here.
+// and a channel that kept copying bytes pushed after its terminal result grows by about the total pushed, 512 KiB here.
 const CHUNKS = 64; // a fixed count
 const CHUNK = 8 * 1024;
 const LIMIT = 256 * 1024;

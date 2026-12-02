@@ -16,9 +16,9 @@
   "host-pid-namespace": {
     "values": {
       "nspid": "4242 1",
-      "hostPid": 4242
+      "hostPid": 1
     },
-    "text": "restact: the process pool did not start (host-pid-namespace).\nCause: the NSpid line of /proc/self/status reads \"4242 1\", where the host's own pid 4242 has to be its only entry.\nFix: give the host a /proc of its own pid namespace; do not bind a parent's /proc into the container.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-pid-namespace"
+    "text": "restact: the process pool did not start (host-pid-namespace).\nCause: the NSpid line of /proc/self/status reads \"4242 1\", where the host's own pid 1 has to be its only entry.\nFix: give the host a /proc of its own pid namespace; do not bind a parent's /proc into the container.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-pid-namespace"
   },
   "host-file-unreadable": {
     "values": {
@@ -36,44 +36,44 @@
   "cgroup-pids": {
     "values": {
       "cgroup": "/system.slice/restact.service",
-      "pidsMax": 64,
+      "pidsMax": 256,
       "pidsCurrent": 7,
+      "maxProcesses": 9,
+      "taskLimit": 32,
       "needed": 297,
-      "fitMaxProcesses": 1,
-      "fitTaskLimit": 5
+      "fitMaxProcesses": 7,
+      "fitTaskLimit": 26
     },
-    "text": "restact: the process pool did not start (cgroup-pids).\nCause: the cgroup \"/system.slice/restact.service\" allows 64 pids and holds 7, and maxProcesses times (taskLimit + 1) needs 297.\nFix: raise the pod's or unit's pids limit first (`--pids-limit`, `TasksMax=`), then lower maxProcesses (at most 1 fits) or taskLimit (at most 5 fits).\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#cgroup-pids"
+    "text": "restact: the process pool did not start (cgroup-pids).\nCause: the cgroup \"/system.slice/restact.service\" allows 256 pids and holds 7, and maxProcesses 9 times (taskLimit 32 + 1) needs 297.\nFix: raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower maxProcesses (at most 7 fits) or taskLimit (at most 26 fits).\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#cgroup-pids"
   },
   "cgroup-oom-group": {
     "values": {
       "cgroup": "/kubepods/pod-a",
       "oomGroup": 1,
-      "worstCase": 6012345678,
+      "worstCase": 5444206592,
       "maxQueuedBytes": 8388608,
       "memAvailable": 7123456789,
-      "room": 3456789012,
+      "room": 4294967296,
       "maxProcesses": 9,
       "memoryLimitBytes": 536870912,
-      "fitMaxProcesses": 4,
-      "fitMemoryLimitBytes": 402653184
+      "fitMaxProcesses": 7,
+      "fitMemoryLimitBytes": 409177088
     },
-    "text": "restact: the process pool did not start (cgroup-oom-group).\nCause: the cgroup \"/kubepods/pod-a\" has memory.oom.group 1, so an OOM kill of any process in it ends them all, the host included; the worst case, maxProcesses 9 times memoryLimitBytes 536870912 bytes (512 MiB) plus 64 MiB each, plus maxQueuedBytes 8388608 bytes (8 MiB), is 6012345678 bytes (5733.8 MiB), more than MemAvailable of 7123456789 bytes (6793.5 MiB) or the room of 3456789012 bytes (3296.7 MiB) that memory.max leaves.\nFix: use a host cgroup with memory.oom.group 0 first (the kubelet's `singleProcessOOMKill: true`), then lower maxProcesses (at most 4 fits) or memoryLimitBytes (at most 402653184 bytes (384 MiB) fits).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#cgroup-oom-group"
+    "text": "restact: the process pool did not start (cgroup-oom-group).\nCause: the cgroup \"/kubepods/pod-a\" has memory.oom.group 1, so an OOM kill of any process in it ends them all, the host included; the worst case, maxProcesses 9 times memoryLimitBytes 536870912 bytes (512 MiB) plus 64 MiB each, plus maxQueuedBytes 8388608 bytes (8 MiB), is 5444206592 bytes (5192 MiB), more than the smaller of MemAvailable, 7123456789 bytes (6793.5 MiB), and the room that memory.max leaves, 4294967296 bytes (4096 MiB).\nFix: use a host cgroup with memory.oom.group 0 (the kubelet's `singleProcessOOMKill: true`); failing that, lower maxProcesses (at most 7 fits) or memoryLimitBytes (at most 409177088 bytes (390.2 MiB) fits).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#cgroup-oom-group"
   },
   "reach-self-signal": {
     "values": {
-      "control": "self-signal",
-      "pid": 4711
+      "control": "self-signal"
     },
     "raw": "restact-limit/1 refuse self-signal",
-    "text": "restact: the process pool did not start (reach-self-signal).\nCause: the control \"self-signal\" failed: signal 0 to the shell's own pid 4711 did not succeed.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-self-signal\nRaw: \"restact-limit/1 refuse self-signal\""
+    "text": "restact: the process pool did not start (reach-self-signal).\nCause: the control \"self-signal\" failed: signal 0 to the shell's own pid did not succeed.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-self-signal\nRaw: \"restact-limit/1 refuse self-signal\""
   },
   "reach-self-environ": {
     "values": {
-      "control": "self-environ",
-      "pid": 4711
+      "control": "self-environ"
     },
     "raw": "restact-limit/1 refuse self-environ",
-    "text": "restact: the process pool did not start (reach-self-environ).\nCause: the control \"self-environ\" failed: the shell could not read the environ of its own pid 4711.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-self-environ\nRaw: \"restact-limit/1 refuse self-environ\""
+    "text": "restact: the process pool did not start (reach-self-environ).\nCause: the control \"self-environ\" failed: the shell could not read the environ of its own pid.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-self-environ\nRaw: \"restact-limit/1 refuse self-environ\""
   },
   "reach-dev-null-write": {
     "values": {
@@ -109,11 +109,10 @@
   },
   "reach-nspid-self": {
     "values": {
-      "control": "nspid-self",
-      "pid": 4711
+      "control": "nspid-self"
     },
     "raw": "restact-limit/1 refuse nspid-self",
-    "text": "restact: the process pool did not start (reach-nspid-self).\nCause: the control \"nspid-self\" failed: the NSpid line of /proc/self/status is not the shell's own pid 4711 alone.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-nspid-self\nRaw: \"restact-limit/1 refuse nspid-self\""
+    "text": "restact: the process pool did not start (reach-nspid-self).\nCause: the control \"nspid-self\" failed: the NSpid line of /proc/self/status is not the shell's own pid alone.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-nspid-self\nRaw: \"restact-limit/1 refuse nspid-self\""
   },
   "reach-root-mount": {
     "values": {
@@ -126,10 +125,10 @@
   "reach-pidns-read": {
     "values": {
       "control": "pidns-read",
-      "path": "/proc/1"
+      "path": "/proc/self/ns/pid"
     },
     "raw": "restact-limit/1 refuse pidns-read",
-    "text": "restact: the process pool did not start (reach-pidns-read).\nCause: the control \"pidns-read\" failed: the pid namespace link under \"/proc/1\" did not read as pid:[N].\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-pidns-read\nRaw: \"restact-limit/1 refuse pidns-read\""
+    "text": "restact: the process pool did not start (reach-pidns-read).\nCause: the control \"pidns-read\" failed: the link \"/proc/self/ns/pid\" did not read as pid:[N].\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-pidns-read\nRaw: \"restact-limit/1 refuse pidns-read\""
   },
   "reach-cap-prm": {
     "values": {
@@ -145,11 +144,10 @@
   },
   "reach-core-pattern": {
     "values": {
-      "path": "/proc/sys/kernel/core_pattern",
-      "uid": 0
+      "path": "/proc/sys/kernel/core_pattern"
     },
     "raw": "restact-limit/1 refuse core-pattern",
-    "text": "restact: the process pool did not start (reach-core-pattern).\nCause: the child, running as uid 0, could open \"/proc/sys/kernel/core_pattern\" to append.\nFix: run the host as a uid of its own (a service with `User=`) or use the uid preset.\nOpt-out: `uncontained: true` with no `launcher` or a preset. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. Here the host's uid is root: an escape can make the kernel run its program as root outside every namespace (`core_pattern`, `modprobe`).\nDocs: docs/process-executor.md#reach-core-pattern\nRaw: \"restact-limit/1 refuse core-pattern\""
+    "text": "restact: the process pool did not start (reach-core-pattern).\nCause: the child could open \"/proc/sys/kernel/core_pattern\" to append.\nFix: run the host as a uid of its own (a service with `User=`) or use the uid preset.\nOpt-out: `uncontained: true` with no `launcher` or a preset. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. Here the host's uid is root: an escape can make the kernel run its program as root outside every namespace (`core_pattern`, `modprobe`).\nDocs: docs/process-executor.md#reach-core-pattern\nRaw: \"restact-limit/1 refuse core-pattern\""
   },
   "reach-dev-null-owner": {
     "values": {
@@ -239,7 +237,7 @@
       "value": "393216"
     },
     "raw": "restact-limit/1 refuse shell-ulimit limit=data value=393216",
-    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to \"393216\".\nFix: use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
+    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to \"393216\".\nFix: use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
   },
   "shell-limits": {
     "values": {
@@ -249,7 +247,7 @@
       "hard": 120
     },
     "raw": "restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120",
-    "text": "restact: the process pool did not start (shell-limits).\nCause: /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a launcher that leaves the shell's limits in force, and use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
+    "text": "restact: the process pool did not start (shell-limits).\nCause: /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
   },
   "shell-cd": {
     "values": {},
@@ -283,22 +281,22 @@
     "values": {
       "reason": "runner-pin"
     },
-    "text": "restact: the process pool did not start (canary-hello).\nCause: the child's hello was refused: \"runner-pin\".\nFix: reinstall the package, so that host and child are one build; a codec reason means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-hello"
+    "text": "restact: the process pool did not start (canary-hello).\nCause: the child's hello was refused: \"runner-pin\".\nFix: reinstall the package, so that host and child are one build; a codec fault means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-hello"
   },
   "canary-breach": {
     "values": {
       "fault": "frame-too-large",
       "probe": "stdout"
     },
-    "text": "restact: the process pool did not start (canary-breach).\nCause: the child broke the protocol on the probe \"stdout\": \"frame-too-large\".\nFix: reinstall the package, so that host and child are one build; a codec reason means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-breach"
+    "text": "restact: the process pool did not start (canary-breach).\nCause: the child broke the protocol on the probe \"stdout\": \"frame-too-large\".\nFix: reinstall the package, so that host and child are one build; a codec fault means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-breach"
   },
   "canary-timeout": {
     "values": {
-      "step": "hello",
-      "probe": "hello",
+      "step": "growers",
+      "probe": "grow",
       "waitMs": 10000
     },
-    "text": "restact: the process pool did not start (canary-timeout).\nCause: the child did not answer the probe \"hello\" at step \"hello\" within 10000 ms.\nFix: use a host with CPU to spare at startup.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-timeout"
+    "text": "restact: the process pool did not start (canary-timeout).\nCause: the child did not answer the probe \"grow\" at step \"growers\" within 10000 ms.\nFix: use a host with CPU to spare at startup.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-timeout"
   },
   "proof-control": {
     "values": {
@@ -349,9 +347,9 @@
   },
   "proof-descriptors": {
     "values": {
-      "descriptor": "3"
+      "descriptor": 3
     },
-    "text": "restact: the process pool did not start (proof-descriptors).\nCause: the child reports descriptor \"3\" open, where only descriptors 0 to 2 may be open.\nFix: use a launcher that opens no descriptor after the shell.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-descriptors"
+    "text": "restact: the process pool did not start (proof-descriptors).\nCause: the child reports descriptor 3 open, where only descriptors 0 to 2 may be open.\nFix: use a launcher under which the limit shell can read /proc/self/fdinfo for every descriptor it inherits: a descriptor the shell cannot list stays open in the child.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-descriptors"
   },
   "proof-environment": {
     "values": {
@@ -362,11 +360,11 @@
   },
   "proof-limits": {
     "values": {
-      "limit": "-c",
+      "limit": "core",
       "wanted": 0,
       "soft": 1048576,
       "hard": 2097152
     },
-    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"-c\" at soft 1048576 and hard 2097152, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force, and use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
+    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"core\" at soft 1048576 and hard 2097152, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
   }
 }

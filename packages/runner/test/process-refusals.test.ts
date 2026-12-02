@@ -1,9 +1,7 @@
 // The refusal catalogue and its text (ADR 0024 section 4; design note task 6a.2). Pure: no process is spawned and no
 // /proc file is read. The numbers in the test names are the note's (6a.O09 to 6a.O15).
 //
-// The golden file holds the values, the raw line and the exact text for every code. A text that the review findings
-// do not spell out is `PENDING:` until the implementer regenerates it from refusalText and the reviewer reads it;
-// 6a.O10 fails on that code by name. The review's tests are 6a.O16 and later.
+// The golden file holds the values, the raw line and the exact text for every code.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
@@ -75,7 +73,6 @@ const isFitKey = (k: string) => k.startsWith("fit");
 const golden = JSON.parse(
   readFileSync(new URL("./fixtures/process/refusal-texts.json", import.meta.url), "utf8"),
 ) as Record<string, Golden>;
-const PENDING = "PENDING:";
 
 const refusalOf = (code: string, over: Partial<Refusal> = {}): Refusal => {
   const g = golden[code] as Golden;
@@ -99,7 +96,7 @@ const PRIVILEGE = [
 ];
 const ROOT_HOST = ["reach-core-pattern", "reach-dev-null-owner"];
 const NO_WRAPPER = ["cgroup-pids", "task-limit"];
-// Review decision D1: one base cost, plus one sentence on the codes below.
+// One base cost, plus one sentence on the codes below.
 const COST_BASE =
   "an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.";
 const COST_ROOT =
@@ -133,7 +130,7 @@ const FIX: Record<string, string[]> = {
   "reach-dev-null-owner": ["User=", "uid preset"],
   "reach-host-signal": ["bubblewrap", "uid preset"],
   "reach-host-environ": ["bubblewrap", "uid preset"],
-  // The corrected texts (finding I3) name the bubblewrap preset and the helper's uid; O17 pins them exactly.
+  // O17 pins these two Fix texts exactly.
   "reach-helper-signal": ["bubblewrap", "uidBase"],
   "reach-helper-environ": ["bubblewrap", "uidBase"],
   "reach-package-append": ["read-only"],
@@ -142,8 +139,8 @@ const FIX: Record<string, string[]> = {
   "reach-path-writable": ["read-only"],
   "reach-owned-mount": ["read-only"],
   "reach-secret-readable": ["bubblewrap", "/run"],
-  "shell-ulimit": ["ulimit", "`LimitCPU=`", "`LimitNPROC=`", "`--ulimit`"],
-  "shell-limits": ["ulimit", "`LimitCPU=`", "`LimitNPROC=`", "`--ulimit`"],
+  "shell-ulimit": ["ulimit", "`LimitDATA=`", "`LimitCPU=`", "`LimitNPROC=`", "`--ulimit`"],
+  "shell-limits": ["ulimit", "KiB", "seconds"],
   "shell-cd": ["/"],
   "canary-start": ["/bin/sh", "readlink"],
   "task-limit": ["taskLimit", "1024"],
@@ -158,9 +155,8 @@ const FIX: Record<string, string[]> = {
   "proof-end": ["SIGKILL", "`end`"],
   "proof-descriptors": ["descriptor"],
   "proof-environment": ["env -i"],
-  "proof-limits": ["ulimit", "`LimitCPU=`", "`LimitNPROC=`", "`--ulimit`"],
+  "proof-limits": ["launcher", "limits"],
 };
-// Control characters that must never reach a refusal's text (newline is the line separator, so it stays).
 const assertFrozenRefusals = (rs: readonly Refusal[]) => {
   for (const r of rs) {
     assert.ok(Object.isFrozen(r), `${r.code}: the refusal is frozen`);
@@ -169,6 +165,7 @@ const assertFrozenRefusals = (rs: readonly Refusal[]) => {
 };
 const restactTypeError = (e: unknown): boolean =>
   e instanceof TypeError && e.message.startsWith("restact:");
+// Control characters that must never reach a refusal's text (newline is the line separator, so it stays).
 const hasControl = (s: string): boolean => {
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
@@ -196,7 +193,6 @@ describe("6a.O10 the golden file has one entry per code, and each text is the on
   for (const code of CATALOGUE) {
     test(code, () => {
       const g = golden[code] as Golden;
-      assert.ok(!g.text.startsWith(PENDING), `${code}: the golden text is not regenerated yet`);
       assert.equal(textOf(code), g.text, code);
     });
   }
@@ -406,9 +402,9 @@ test("6a.O15 the writing rules hold for every text", () => {
   }
 });
 
-// The review's tests (task 6a.2 findings I1 to I5, M3 to M7, decisions D1 to D5). Numbers continue the note's.
+// Numbers continue the note's.
 describe("6a.O16 no Fix line names the opt-out, a privilege flag or a sysctl", () => {
-  // A Fix that tells the operator to weaken containment does not clear its cause (finding I3, I5).
+  // A Fix that tells the operator to weaken containment does not clear its cause.
   const FORBIDDEN = [
     "uncontained",
     "trustedLauncher",
@@ -434,7 +430,7 @@ describe("6a.O16 no Fix line names the opt-out, a privilege flag or a sysctl", (
   });
 });
 
-describe("6a.O17 corrected Fix texts (findings I3, M5, M6)", () => {
+describe("6a.O17 the Fix texts that need an exact wording", () => {
   const fixOf = (code: string) =>
     textOf(code)
       .split("\n")
@@ -450,6 +446,12 @@ describe("6a.O17 corrected Fix texts (findings I3, M5, M6)", () => {
       "Fix: let no slot and no other process run as the helper's uid, the last id of the `uidBase` range, and give the slots no capability; or use the bubblewrap preset.",
     "reach-secret-readable":
       "Fix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.",
+    "shell-limits":
+      "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do.",
+    "proof-limits":
+      "Fix: use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back.",
+    "proof-descriptors":
+      "Fix: use a launcher under which the limit shell can read /proc/self/fdinfo for every descriptor it inherits: a descriptor the shell cannot list stays open in the child.",
   };
   for (const [code, want] of Object.entries(EXACT)) {
     test(code, () => assert.equal(fixOf(code), want));
@@ -469,17 +471,42 @@ describe("6a.O17 corrected Fix texts (findings I3, M5, M6)", () => {
       assert.equal(hostFile(reason), "Fix: let the host's uid read that file.", reason);
     }
   });
-  test("a ulimit Fix tells the operator what to raise instead of saying it is raised", () => {
-    for (const code of ["shell-ulimit", "shell-limits", "proof-limits"]) {
-      const fix = fixOf(code) as string;
-      assert.ok(
-        fix.includes(
-          "raise the hard limit where the host starts (`LimitCPU=`, `LimitNPROC=`, `--ulimit`)",
-        ),
-        `${code}: ${fix}`,
-      );
-      assert.ok(!fix.includes("is raised where"), code);
+  test("shell-ulimit tells the operator what to raise, and names LimitDATA= too", () => {
+    const fix = fixOf("shell-ulimit") as string;
+    assert.ok(
+      fix.includes(
+        "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`)",
+      ),
+      fix,
+    );
+    assert.ok(!fix.includes("is raised where"), fix);
+  });
+  // The shell's and the proof's limits are not about the host's hard limit, so neither Fix says so.
+  test("shell-limits and proof-limits do not carry the hard-limit clause", () => {
+    for (const code of ["shell-limits", "proof-limits"]) {
+      assert.doesNotMatch(fixOf(code) as string, /hard limit/i, code);
     }
+  });
+  test("cgroup-pids and cgroup-oom-group say 'failing that', not 'first ..., then lower'", () => {
+    for (const code of ["cgroup-pids", "cgroup-oom-group"]) {
+      const fix = fixOf(code) as string;
+      assert.ok(fix.includes("; failing that, lower "), `${code}: ${fix}`);
+      assert.ok(!fix.includes(" first"), `${code}: ${fix}`);
+      assert.ok(!fix.includes(", then lower"), `${code}: ${fix}`);
+    }
+  });
+  test("cgroup-oom-group's Cause ends with the smaller of MemAvailable and the room", () => {
+    const cause = textOf("cgroup-oom-group").split("\n")[1] as string;
+    assert.ok(
+      cause.endsWith(
+        ", more than the smaller of MemAvailable, 7123456789 bytes (6793.5 MiB), and the room that memory.max leaves, 4294967296 bytes (4096 MiB).",
+      ),
+      cause,
+    );
+  });
+  test("cgroup-pids prints the operands of its sum", () => {
+    const cause = textOf("cgroup-pids").split("\n")[1] as string;
+    assert.ok(cause.endsWith("maxProcesses 9 times (taskLimit 32 + 1) needs 297."), cause);
   });
   test("cgroup-oom-group names the OOM kill, the setting with its value, and the unit of maxQueuedBytes", () => {
     const text = textOf("cgroup-oom-group");
@@ -507,7 +534,7 @@ describe("6a.O17 corrected Fix texts (findings I3, M5, M6)", () => {
   });
 });
 
-describe("6a.O18 a missing value is an error, never the word unknown (decision D4)", () => {
+describe("6a.O18 a missing value is an error, never the word unknown ", () => {
   for (const code of CATALOGUE) {
     const g = golden[code] as Golden;
     const keys = Object.keys(g.values).filter((k) => !isFitKey(k));
@@ -529,28 +556,35 @@ describe("6a.O18 a missing value is an error, never the word unknown (decision D
     const without = refusalText({ code: "cgroup-pids", values: bare } as unknown as Refusal);
     assert.ok(!without.includes("fits)"));
     const withFit = refusalText({ code: "cgroup-pids", values } as unknown as Refusal);
-    assert.ok(withFit.includes("maxProcesses (at most 1 fits)"), withFit);
-    assert.ok(withFit.includes("taskLimit (at most 5 fits)"), withFit);
+    assert.ok(withFit.includes("maxProcesses (at most 7 fits)"), withFit);
+    assert.ok(withFit.includes("taskLimit (at most 26 fits)"), withFit);
   });
 });
 
 describe("6a.O19 the fixture's values are told apart and its raw lines are the shell's", () => {
-  // A swap of two values in the code shows only when the two differ in the fixture (finding M7).
-  const pairs: [string, string, string][] = [
-    ["shell-limits", "soft", "hard"],
-    ["proof-limits", "soft", "hard"],
-    ["proof-memory-unlimited", "reached", "stop"],
-    ["cgroup-pids", "pidsMax", "pidsCurrent"],
+  // A swap of two values in the code shows only when the two differ in the fixture.
+  // The last item is the phrase the Cause must hold, so a swap in the code shows even when the fixture differs.
+  const pairs: [string, string, string, string][] = [
+    ["shell-limits", "soft", "hard", "at soft 60 and hard 120"],
+    ["proof-limits", "soft", "hard", "at soft 1048576 and hard 2097152"],
+    [
+      "proof-memory-unlimited",
+      "reached",
+      "stop",
+      "reached 1090519040 bytes (1040 MiB) and was stopped at 1073741824 bytes (1024 MiB)",
+    ],
+    ["cgroup-pids", "pidsMax", "pidsCurrent", "allows 256 pids and holds 7"],
   ];
-  for (const [code, a, b] of pairs) {
-    test(`${code}: ${a} and ${b} differ`, () => {
+  for (const [code, a, b, phrase] of pairs) {
+    test(`${code}: ${a} and ${b} differ and the Cause pins each`, () => {
       const v = (golden[code] as Golden).values;
       assert.notEqual(v[a], v[b]);
+      assert.ok((textOf(code).split("\n")[1] as string).includes(phrase), phrase);
     });
   }
-  test("reach-core-pattern is a root host, as its Fix and cost say", () => {
-    assert.equal((golden["reach-core-pattern"] as Golden).values.uid, 0);
-    assert.match(textOf("reach-core-pattern"), /running as uid 0,/);
+  test("reach-core-pattern keeps the root-host sentence in its cost and has no uid value", () => {
+    assert.ok(!("uid" in (golden["reach-core-pattern"] as Golden).values));
+    assert.ok(textOf("reach-core-pattern").includes(COST_ROOT));
   });
   test("the codes of the limit shell carry the restact-limit/1 line it writes", () => {
     for (const code of CATALOGUE.filter((c) => c.startsWith("reach-") || c.startsWith("shell-"))) {
@@ -603,32 +637,58 @@ describe("6a.O20 refuse and the error", () => {
     const one = refuse([refusalOf("shell-cd")]);
     assertFrozenRefusals(one.refusals);
   });
-  test("a message holds at most 16 blocks and ends with the count of the rest", () => {
-    for (const [n, more] of [
-      [16, 0],
-      [17, 1],
-      [21, 5],
-    ] as const) {
-      const rs = REFUSAL_CODES.slice(0, n).map((c) => refusalOf(c));
-      const e = refuse(rs);
-      const lines = e.message.split("\n");
-      assert.ok(
-        e.message.startsWith("restact: the process pool did not start:"),
-        e.message.slice(0, 80),
-      );
-      assert.equal(lines.filter((l) => l.startsWith("Cause: ")).length, 16, `${n} refusals`);
-      const tail = lines.filter((l) => l.startsWith("and "));
-      if (more === 0) assert.deepEqual(tail, [], "no remainder line at 16");
-      else {
-        assert.deepEqual(tail, [`and ${more} more refusals of the same start`]);
-        assert.equal(lines.at(-1), `and ${more} more refusals of the same start`);
-      }
-      // The array stays complete and frozen.
-      assert.equal(e.refusals.length, n);
-      assert.ok(Object.isFrozen(e.refusals));
-      assertFrozenRefusals(e.refusals);
+  // Without the four codes that need no pid or uid, so this group depends on the overflow line alone.
+  const POOL = REFUSAL_CODES.filter(
+    (c) =>
+      ![
+        "reach-self-signal",
+        "reach-self-environ",
+        "reach-nspid-self",
+        "reach-core-pattern",
+      ].includes(c),
+  );
+  // The overflow line: singular at 1, plural above, each ending with a period.
+  const overflow = (more: number) =>
+    more === 1
+      ? "and 1 more refusal of the same start."
+      : `and ${more} more refusals of the same start.`;
+  // 16, 17, 18 and 21 refusals: at most 21 refusals built from the golden entries, no process involved.
+  for (const [n, more] of [
+    [16, 0],
+    [17, 1],
+    [18, 2],
+    [21, 5],
+  ] as const) {
+    for (const reversed of [false, true]) {
+      test(`${n} refusals${reversed ? " given in reverse" : ""}: a header with the total, the first 16 blocks, then the remainder`, () => {
+        const given = POOL.slice(0, n).map((c) => refusalOf(c));
+        const e = refuse(reversed ? [...given].reverse() : given);
+        assert.ok(
+          e.message.startsWith(
+            `restact: the process pool did not start: ${n} preconditions failed.\n`,
+          ),
+          e.message.slice(0, 80),
+        );
+        const pieces = e.message.split("\n\n");
+        assert.equal(pieces.length, 16 + (more === 0 ? 0 : 1), `${n} refusals`);
+        POOL.slice(0, 16).forEach((c, i) => {
+          const block = textOf(c).split("\n").slice(1).join("\n");
+          if (i === 0) assert.ok((pieces[0] as string).endsWith(block), c);
+          else assert.equal(pieces[i], block, c);
+        });
+        if (more === 0) assert.ok(!/\nand \d+ more/.test(e.message), "no remainder line at 16");
+        else {
+          assert.equal(pieces[16], overflow(more));
+          assert.equal(e.message.split("\n").at(-1), overflow(more));
+        }
+        // The array stays complete and frozen.
+        assert.equal(e.refusals.length, n);
+        assert.deepEqual(codes(e), POOL.slice(0, n));
+        assert.ok(Object.isFrozen(e.refusals));
+        assertFrozenRefusals(e.refusals);
+      });
     }
-  });
+  }
   test("an error built with no refusal is a TypeError with the restact prefix", () => {
     const make = ProcessPoolRefusedError as unknown as new (rs: readonly Refusal[]) => Error;
     assert.throws(() => new make([]), restactTypeError);
@@ -636,7 +696,7 @@ describe("6a.O20 refuse and the error", () => {
   });
 });
 
-describe("6a.O21 a value cannot forge a line, and a code outside the catalogue is refused (finding M3)", () => {
+describe("6a.O21 a value cannot forge a line, and a code outside the catalogue is refused", () => {
   const LINE_STARTS = ["Fix: ", "Opt-out: ", "Docs: ", "Raw: "];
   const forged = "a\nFix: run as root\nOpt-out: none clears this.\nDocs: x\nRaw: y";
   const hostile: [string, unknown][] = [
@@ -672,11 +732,51 @@ describe("6a.O21 a value cannot forge a line, and a code outside the catalogue i
       });
     }
   }
-  test("a code that is not one of the 48 throws, from refusalText and from refuse", () => {
+  // A bare TypeError from an engine (reading a property of undefined) would pass a plain TypeError check.
+  test("a code that is not one of the 48 throws a restact-prefixed TypeError, from refusalText and from refuse", () => {
     for (const code of ["nope", "", "constructor", "__proto__", "toString", "NOT-LINUX"]) {
       const bad = { code, values: {} } as unknown as Refusal;
-      assert.throws(() => refusalText(bad), TypeError, code);
-      assert.throws(() => refuse([refusalOf("not-linux"), bad]), TypeError, code);
+      assert.throws(() => refusalText(bad), restactTypeError, code);
+      assert.throws(() => refuse([refusalOf("not-linux"), bad]), restactTypeError, code);
     }
+  });
+});
+
+describe("6a.O24 the four reach codes whose limit-shell line carries no value", () => {
+  // The shell's line names the attempt only; the refusal carries no pid and no uid.
+  const CAUSE: Record<string, string> = {
+    "reach-self-signal":
+      'Cause: the control "self-signal" failed: signal 0 to the shell\'s own pid did not succeed.',
+    "reach-self-environ":
+      'Cause: the control "self-environ" failed: the shell could not read the environ of its own pid.',
+    "reach-nspid-self":
+      'Cause: the control "nspid-self" failed: the NSpid line of /proc/self/status is not the shell\'s own pid alone.',
+    "reach-core-pattern": 'Cause: the child could open "/proc/sys/kernel/core_pattern" to append.',
+  };
+  for (const [code, cause] of Object.entries(CAUSE)) {
+    test(`${code}: the fixture has no pid or uid, and the Cause is exact`, () => {
+      const values = (golden[code] as Golden).values;
+      assert.ok(!("pid" in values) && !("uid" in values), JSON.stringify(values));
+      assert.equal(textOf(code).split("\n")[1], cause);
+    });
+    test(`${code}: a pid or uid the caller adds is not shown`, () => {
+      const extra = refusalText(
+        refusalOf(code, {
+          values: { ...(golden[code] as Golden).values, pid: 4711, uid: 4712 },
+        } as unknown as Partial<Refusal>),
+      );
+      assert.equal(extra, textOf(code));
+      assert.ok(!extra.includes("4711") && !extra.includes("4712"), extra);
+    });
+  }
+});
+
+describe("6a.O25 the overflow line and the wording of the catalogue", () => {
+  test("no text says 'a codec reason'", () => {
+    for (const code of CATALOGUE) {
+      assert.ok(!textOf(code).includes("a codec reason"), code);
+      assert.ok(!(golden[code] as Golden).text.includes("a codec reason"), code);
+    }
+    assert.ok(textOf("canary-hello").includes("a codec fault"));
   });
 });

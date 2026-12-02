@@ -550,7 +550,15 @@ test("5.36 results round-trip for each reply kind and each function's result typ
         const e = encodeResult(id, { k: "ok", v }, iface, fn);
         assert.equal(e.fellBack, null, iface + "." + fn + " iteration " + i);
         const d = decode(e.bytes, iface, fn);
-        assert.equal(d.k, "result", iface + "." + fn + ": " + JSON.stringify(d));
+        assert.equal(
+          d.k,
+          "result",
+          iface +
+            "." +
+            fn +
+            ": " +
+            JSON.stringify(d, (_k, x) => (typeof x === "bigint" ? String(x) : x)),
+        );
         if (d.k !== "result") continue;
         assert.equal(d.reply.k, "ok");
         assert.deepEqual(

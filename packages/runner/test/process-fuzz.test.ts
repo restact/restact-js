@@ -169,7 +169,11 @@ test("5.59 random results survive encodeResult and the child channel in random c
         if (n < chunks.length - 1)
           assert.deepEqual(last, { k: "more" }, label + ": early at chunk " + n);
       });
-      assert.equal(last.k, "result", label + ": " + JSON.stringify(last));
+      assert.equal(
+        last.k,
+        "result",
+        label + ": " + JSON.stringify(last, (_k, x) => (typeof x === "bigint" ? String(x) : x)),
+      );
       const reply = last.reply as Res;
       assert.equal(reply.k, "ok", label);
       if (text !== "void") {

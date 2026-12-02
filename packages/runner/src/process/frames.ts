@@ -6,6 +6,7 @@
 import type { Breach, Expect, Reply } from "../dispatch.ts";
 import type { Outcome } from "../runner.ts";
 import { LOG_LEVELS, LOG_STREAMS, WIT_ARG_TYPES, WIT_RESULT_TYPES, WIT_TYPES } from "../wit.ts";
+import type { RawFrame } from "./reader.ts";
 import {
   type CodecBreach,
   type Cursor,
@@ -64,8 +65,7 @@ export type ChildMessage =
 export type Encoded = { ok: true; bytes: Uint8Array } | { ok: false; why: "over-cap" | "type" };
 // Tests only: the driver passes none.
 export type Limits = { maxFrameBytes?: number; maxItems?: number };
-// What the reader hands over: the body is a copy of exactly its length.
-export type RawFrame = { readonly type: number; readonly id: number; readonly body: Uint8Array };
+export type { RawFrame };
 
 export type FromChildFrame =
   | { k: "hello"; version: number; pid?: number; pin?: string; integrity?: string } // only the version when it differs

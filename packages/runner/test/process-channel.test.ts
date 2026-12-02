@@ -70,7 +70,8 @@ test("5.49 a hello with the host's version, pin and digest is ready, and the cal
   ch.push(logFrame("hello log"));
   const v2 = d.accept(messageOf(ch.next()), true);
   assert.equal(v2.k, "log");
-  if (v2.k === "log") assert.equal(v2.entry.line, "hello log");
+  // Dispatch escapes each line once, so the host sees it quoted.
+  if (v2.k === "log") assert.equal(v2.entry.line, JSON.stringify("hello log"));
 
   ch.push(doneBytes([5, 6]));
   const v3 = d.accept(messageOf(ch.next()), true);

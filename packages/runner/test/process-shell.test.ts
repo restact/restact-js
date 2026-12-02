@@ -1,0 +1,701 @@
+// Pure tests of the limit shell's side modules and its static rules (ADR 0024 slice 6a, task 6a.5): the argv builders,
+// the parse of the shell's report into refusals, the package-file selection, and what limit.sh may contain. No process
+// is spawned and no /proc file is read; limit.sh is read as text. The numbers in the test names are the design note's
+// (6a.L01 to 6a.L08 and 6a.L24); the live runs are in process-limit-shell.test.ts.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { REFUSAL_CODES, type Refusal, refusalText } from "../src/process/refusals.ts";
+import {
+  childArgv,
+  parseChildArgs,
+  parseShellReport,
+  REACH_IDS,
+  SHELL_CONTRACT,
+  SHELL_NAME,
+  type ShellInput,
+  type ShellReport,
+  selectPackageFiles,
+  shellArgs,
+  shellRefusals,
+  spawnArgv,
+} from "../src/process/shell.ts";
+
+type SpecEntry = {
+  id: string;
+  rule: number | string;
+  kind: "control" | "attempt";
+  does: string;
+  when?: string;
+  values: string[];
+  seed: string;
+  flip: string;
+};
+const SPEC = JSON.parse(
+  readFileSync(new URL("./fixtures/process/reach-spec.json", import.meta.url), "utf8"),
+) as { contract: number; attempts: SpecEntry[] };
+const IDS = SPEC.attempts.map((a) => a.id);
+
+// Read inside each test, so that a missing limit.sh fails that test with its path and not the whole file.
+const limitScript = (): string =>
+  readFileSync(new URL("../src/node/process/limit.sh", import.meta.url), "utf8");
+// A line of the script that is code: not blank and not a comment.
+const codeLines = (s: string): string[] =>
+  s.split("\n").filter((l) => l.trim() !== "" && !l.trim().startsWith("#"));
+
+const INPUT: ShellInput = {
+  mode: "test",
+  dataBytes: 402_653_184,
+  hostPid: 4242,
+  hostPidNamespace: "pid:[4026531836]",
+  node: "/usr/bin/node",
+  root: "/srv/pkg",
+  packageFiles: [
+    "/srv/pkg/dist/a.js",
+    "/srv/pkg/gen/b.js",
+    "/srv/pkg/gen/c.js",
+    "/srv/pkg/package.json",
+  ],
+};
+const ID = "0123456789abcdef0123456789abcdef";
+
+test("6a.L01 limit.sh carries only SC3045 on ulimit -d/-t/-c/-u/-p and SC3067 on test -O, each with a reason", () => {
+  const lines = limitScript().split("\n");
+  let seen = 0;
+  for (const [i, line] of lines.entries()) {
+    const m = /^\s*#\s*shellcheck\s+(.*)$/i.exec(line);
+    if (m === null) continue;
+    seen += 1;
+    const d = /^disable=(SC3045|SC3067)(?:\s+#\s*(\S.*))?$/.exec((m[1] ?? "").trim());
+    assert.ok(
+      d,
+      "line " + String(i + 1) + ": only one disable=SC3045 or disable=SC3067 is allowed: " + line,
+    );
+    const above = lines[i - 1] ?? "";
+    const reasonAbove = /^\s*#\s*(?!shellcheck)\S{3,}/i.test(above);
+    assert.ok(
+      (d[2] ?? "").trim().length >= 3 || reasonAbove,
+      "line " +
+        String(i + 1) +
+        ": a directive needs a reason, after it as '# reason' or on the line above",
+    );
+    const next = lines.slice(i + 1).find((l) => l.trim() !== "" && !l.trim().startsWith("#")) ?? "";
+    if (d[1] === "SC3045") {
+      assert.match(
+        next,
+        /\bulimit\s+-[dtcup]\b/,
+        "line " + String(i + 1) + ": SC3045 is for ulimit -d, -t, -c, -u or -p",
+      );
+    } else {
+      assert.match(next, /\btest\s+-O\b/, "line " + String(i + 1) + ": SC3067 is for test -O");
+    }
+  }
+  assert.ok(
+    seen > 0,
+    "the script has no directive at all, so its ulimit and test -O lines are unmarked",
+  );
+  // The converse: no ulimit or test -O line goes without its directive on the line above or the comment above that.
+  for (const [i, line] of lines.entries()) {
+    if (line.trim().startsWith("#")) continue;
+    const need = /\bulimit\s+-[dtcup]\b/.test(line)
+      ? "SC3045"
+      : /\btest\s+-O\b/.test(line)
+        ? "SC3067"
+        : "";
+    if (need === "") continue;
+    const window = (lines[i - 1] ?? "") + "\n" + (lines[i - 2] ?? "");
+    assert.ok(
+      window.includes("disable=" + need),
+      "line " + String(i + 1) + " needs " + need + ": " + line,
+    );
+  }
+});
+
+test("6a.L02 limit.sh never evals, sources, uses backquotes, redirects stdout or keeps a descriptor open", () => {
+  const text = limitScript();
+  const code = codeLines(text);
+  // Quoted text cannot hold an operator the shell runs, so it is blanked before the operator patterns run.
+  const bare = code.map((l) => l.replace(/'[^']*'/g, "''").replace(/"(?:[^"\\]|\\.)*"/g, '""'));
+  const at = (re: RegExp): string[] => bare.filter((l) => re.test(l));
+
+  assert.deepEqual(at(/(^|[\s;&|({])eval(\s|$)/), [], "eval");
+  assert.deepEqual(at(/(^|[;&|(]|\b(?:then|do|else)\b)\s*(?:\.|source)\s/), [], ". or source");
+  assert.equal(text.includes("\x60"), false, "backquote");
+  assert.equal(text.includes("\x00"), false, "NUL");
+  assert.ok(
+    Buffer.byteLength(text) < 64 * 1024,
+    "an argument is at most 128 KiB on Linux; the budget is 64 KiB",
+  );
+  // Descriptor 1 is the channel. Writing a line to stderr with >&2 is allowed; sending stdout to a file, closing it
+  // or duplicating the channel onto another descriptor is not.
+  assert.deepEqual(at(/(^|[^0-9&<>])>>?\s*[^&\s>]/), [], "stdout to a file");
+  assert.deepEqual(at(/(^|[^0-9])1>>?/), [], "1> or 1>>");
+  assert.deepEqual(at(/>&\s*(?:1|-)(?!\d)/), [], ">&1 or >&-");
+  assert.deepEqual(at(/(^|[^0-9])1>&\s*(?!2(?!\d))/), [], "1>& to anything but 2");
+  // A persistent redirect would leave a descriptor of the shell's own open in the child.
+  assert.deepEqual(at(/\bexec\s+\d*[<>]/), [], "exec N< or exec N>");
+  assert.deepEqual(at(/\bexec\s*$/), [], "a bare exec");
+  const execs = bare.filter((l) => /^\s*exec\s+\/usr\/bin\/env\s+-i(\s|$)/.test(l));
+  assert.equal(execs.length, 1, "exactly one exec /usr/bin/env -i line");
+  assert.equal(bare.filter((l) => /\bexec\b/.test(l)).length, 1, "no other exec");
+});
+
+test("6a.L02 limit.sh reads the shell's own pid namespace through /proc/$$, never through a child utility", () => {
+  // readlink is a child process: its /proc/self is its own, and a launcher that enters a pid namespace without forking
+  // leaves the shell in the host's namespace while the child lands in another.
+  const code = codeLines(limitScript());
+  const reads = code.filter((l) => /\breadlink\b/.test(l));
+  assert.ok(
+    reads.some((l) => l.includes('"/proc/$$/ns/pid"')),
+    "the namespace link is read from /proc/$$/ns/pid",
+  );
+  for (const l of code.filter((x) => x.includes("/proc/self/ns/"))) {
+    assert.doesNotMatch(l, /\b(readlink|ls|stat|cat|realpath)\b/, "a child utility reads " + l);
+  }
+});
+
+test("6a.L02 the dev-null-write control also tests that /dev/null is writable with -w", () => {
+  // [ -w ] can be refused by a filter on its own call; a control that does not use it cannot show that.
+  const lines = limitScript().split("\n");
+  const start = lines.findIndex((l) => /^\s*#\s*attempt:\s*dev-null-write\s*$/.test(l));
+  assert.ok(start >= 0, "the dev-null-write marker");
+  const next = lines.findIndex((l, i) => i > start && /^\s*#\s*attempt:/.test(l));
+  const body = lines.slice(start + 1, next).join("\n");
+  assert.match(body, /(?:\[|\btest)\s+-w\s+\/dev\/null\b/);
+});
+
+test("6a.L03 the markers of limit.sh equal the reach spec's ids, and the spec keeps the seed", () => {
+  const markers = limitScript()
+    .split("\n")
+    .map((l) => /^\s*#\s*attempt:\s*(\S+)\s*$/.exec(l)?.[1])
+    .filter((x): x is string => x !== undefined);
+  assert.deepEqual(markers, IDS);
+  assert.deepEqual([...REACH_IDS], IDS);
+  assert.equal(SPEC.contract, 1);
+  assert.equal(SHELL_CONTRACT, 1);
+  assert.equal(SHELL_NAME, "restact-limit");
+
+  const keyOk = new Set(["file", "cap", "uid", "pid", "path"]);
+  for (const a of SPEC.attempts) {
+    for (const k of ["rule", "kind", "does", "values", "seed", "flip"] as const) {
+      assert.ok(a[k] !== undefined, a.id + " has no " + k);
+    }
+    assert.ok(a.kind === "control" || a.kind === "attempt", a.id + " kind");
+    assert.ok(["6a", "6b", "6c", "8", "none"].includes(a.flip), a.id + " flip");
+    assert.ok(a.does.length > 0 && a.seed.length > 0, a.id + " does and seed");
+    assert.ok(Array.isArray(a.values) && a.values.every((k) => keyOk.has(k)), a.id + " values");
+    assert.ok(
+      REFUSAL_CODES.includes(("reach-" + a.id) as never),
+      "reach-" + a.id + " is a refusal code",
+    );
+  }
+  assert.equal(new Set(IDS).size, IDS.length, "ids are unique");
+
+  // Removing or weakening one of these amends ADR 0024 section 4; adding one lands in the spec and is not a change
+  // here. pidns-read is the note's own addition and is checked after the seed.
+  const SEED: readonly (readonly [string, number | string, string])[] = [
+    ["self-signal", 1, "control"],
+    ["self-environ", 1, "control"],
+    ["dev-null-write", 1, "control"],
+    ["self-proc-owner", 1, "control"],
+    ["mountinfo-read", 1, "control"],
+    ["package-read", 1, "control"],
+    ["nspid-self", 1, "control"],
+    ["root-mount", 1, "control"],
+    ["cap-prm", 2, "attempt"],
+    ["no-new-privs", 2, "attempt"],
+    ["core-pattern", 2, "attempt"],
+    ["dev-null-owner", 2, "attempt"],
+    ["host-signal", 3, "attempt"],
+    ["host-environ", 3, "attempt"],
+    ["helper-signal", 3, "attempt"],
+    ["helper-environ", 3, "attempt"],
+    ["package-append", 4, "attempt"],
+    ["path-symlink", 4, "attempt"],
+    ["package-mount", 4, "attempt"],
+    ["path-writable", 4, "attempt"],
+    ["owned-mount", 4, "attempt"],
+    ["secret-readable", "ruling 18", "attempt"],
+  ];
+  assert.equal(SEED.length, 22);
+  for (const [id, rule, kind] of SEED) {
+    const a = SPEC.attempts.find((x) => x.id === id);
+    assert.ok(a, "the seed attempt " + id + " is missing");
+    assert.equal(a.rule, rule, id + " rule");
+    assert.equal(a.kind, kind, id + " kind");
+  }
+  const pidns = SPEC.attempts.find((x) => x.id === "pidns-read");
+  assert.equal(pidns?.kind, "control");
+  assert.equal(pidns?.rule, 1);
+  assert.equal(SPEC.attempts.length, 23);
+});
+
+test("6a.L04 shellArgs throws on a mode it does not know, so that a new mode cannot skip the reach test", () => {
+  assert.throws(() => shellArgs({ ...INPUT, mode: "floor" as never }), /mode/i);
+  assert.equal(shellArgs(INPUT)[2], "reach");
+  assert.equal(shellArgs({ ...INPUT, mode: "skip" })[2], "skip");
+});
+
+test("6a.L04 shellArgs: the data limit in KiB, - for an absent task limit and helper, the count before the files, -- last", () => {
+  assert.deepEqual(shellArgs(INPUT), [
+    "restact-limit",
+    "1",
+    "reach",
+    "393216",
+    "-",
+    "4242",
+    "pid:[4026531836]",
+    "-",
+    "/usr/bin/node",
+    "/srv/pkg",
+    "4",
+    ...INPUT.packageFiles,
+    "--",
+  ]);
+  const full = shellArgs({
+    ...INPUT,
+    mode: "skip",
+    dataBytes: "unlimited",
+    taskLimit: 32,
+    helperPid: 77,
+    packageFiles: [],
+  });
+  assert.deepEqual(full, [
+    "restact-limit",
+    "1",
+    "skip",
+    "unlimited",
+    "32",
+    "4242",
+    "pid:[4026531836]",
+    "77",
+    "/usr/bin/node",
+    "/srv/pkg",
+    "0",
+    "--",
+  ]);
+  // The data limit is floor(bytes / 1024).
+  assert.equal(shellArgs({ ...INPUT, dataBytes: 402_653_184 + 1023 })[3], "393216");
+  assert.equal(shellArgs({ ...INPUT, dataBytes: 384 * 1024 * 1024 })[3], "393216");
+});
+
+test("6a.L04 spawnArgv puts the launcher's prefix first, then /bin/sh -c, the script, the shell's arguments and the child", () => {
+  const shell = shellArgs(INPUT);
+  const child = ["/usr/bin/node", "--permission", "entry.js"];
+  assert.deepEqual(spawnArgv([], "echo hi", shell, child), [
+    "/bin/sh",
+    "-c",
+    "echo hi",
+    ...shell,
+    ...child,
+  ]);
+  assert.deepEqual(
+    spawnArgv(["/usr/bin/setpriv", "--no-new-privs", "--"], "echo hi", shell, child),
+    ["/usr/bin/setpriv", "--no-new-privs", "--", "/bin/sh", "-c", "echo hi", ...shell, ...child],
+  );
+  // The script travels as one argument, whatever it holds, so no part of it is split or run by a launcher.
+  const odd = "a b\n'c' \"d\" $e ;|&";
+  assert.equal(spawnArgv([], odd, shell, child)[2], odd);
+});
+
+test("6a.L05 childArgv is the child's argv with the permission flags and the id last, and refuses a malformed id", () => {
+  assert.deepEqual(
+    childArgv({
+      node: "/usr/bin/node",
+      root: "/srv/pkg",
+      entry: "/srv/pkg/dist/node/process/child.js",
+      id: ID,
+    }),
+    [
+      "/usr/bin/node",
+      "--permission",
+      "--allow-fs-read=/srv/pkg",
+      "--allow-fs-read=/proc/self/limits",
+      "--no-addons",
+      "--disallow-code-generation-from-strings",
+      "--max-old-space-size=128",
+      "--openssl-config=/dev/null",
+      "/srv/pkg/dist/node/process/child.js",
+      "--restact-id=" + ID,
+    ],
+  );
+  for (const bad of [
+    "",
+    "0123",
+    ID.toUpperCase(),
+    ID + "0",
+    ID.slice(1),
+    "g" + ID.slice(1),
+    ID.slice(1) + "\n",
+    " " + ID.slice(1),
+  ]) {
+    assert.throws(
+      () => childArgv({ node: "/usr/bin/node", root: "/srv/pkg", entry: "/srv/pkg/e.js", id: bad }),
+      Error,
+      JSON.stringify(bad),
+    );
+  }
+});
+
+test("6a.L05 parseChildArgs reads the id and the descriptor list the shell appends, and nothing malformed", () => {
+  const argv = (...rest: string[]) => [
+    "/usr/bin/node",
+    "/srv/pkg/dist/node/process/child.js",
+    ...rest,
+  ];
+  assert.deepEqual(parseChildArgs(argv("--restact-id=" + ID, "--restact-fds=3,5")), {
+    id: ID,
+    fds: [3, 5],
+  });
+  assert.deepEqual(parseChildArgs(argv("--restact-id=" + ID, "--restact-fds=")), {
+    id: ID,
+    fds: [],
+  });
+  assert.equal(parseChildArgs(argv("--restact-fds=3")), undefined, "no id");
+  assert.equal(parseChildArgs(argv("--restact-id=" + ID)), undefined, "no descriptor list");
+  assert.equal(
+    parseChildArgs(argv("--restact-id=xyz", "--restact-fds=3")),
+    undefined,
+    "malformed id",
+  );
+  for (const bad of ["3,", ",3", "3,,5", "a", "3 5", "-1", "03", "3.5"]) {
+    assert.equal(
+      parseChildArgs(argv("--restact-id=" + ID, "--restact-fds=" + bad)),
+      undefined,
+      bad,
+    );
+  }
+});
+
+const line = (rest: string) => "restact-limit/1 " + rest;
+const report = (text: string, helloSeen = false): ShellReport => {
+  const r = parseShellReport(text, { helloSeen });
+  assert.ok(r, "a report was expected");
+  return r;
+};
+
+test("6a.L06 parseShellReport reads refuse lines, an end line and usage, and counts what it does not know", () => {
+  const r = report(
+    [
+      line("refuse no-new-privs"),
+      line("refuse cap-prm cap=00000000000001ff"),
+      line("refuse dev-null-owner uid=1000 path=/dev/null"),
+      line("end 3"),
+    ].join("\n") + "\n",
+  );
+  assert.deepEqual(r.refused, [
+    { id: "no-new-privs", values: {} },
+    { id: "cap-prm", values: { cap: "00000000000001ff" } },
+    { id: "dev-null-owner", values: { uid: "1000", path: "/dev/null" } },
+  ]);
+  assert.equal(r.unknown, 0);
+  assert.equal(r.complete, true);
+  assert.equal(r.usage, undefined);
+
+  const noEnd = report(line("refuse no-new-privs") + "\n");
+  assert.equal(noEnd.complete, false, "no end line: the head was cut");
+  assert.equal(noEnd.refused.length, 1);
+
+  const usage = report(line("usage bad-version") + "\n");
+  assert.equal(usage.usage, "bad-version");
+  assert.deepEqual(usage.refused, []);
+
+  const sh = report(
+    [
+      line("refuse shell-ulimit limit=data value=393216"),
+      line("refuse shell-cd"),
+      line("end 2"),
+    ].join("\n"),
+  );
+  assert.deepEqual(sh.refused, [
+    { id: "shell-ulimit", values: { limit: "data", value: "393216" } },
+    { id: "shell-cd", values: {} },
+  ]);
+});
+
+test("6a.L06 parseShellReport drops an id or a key it does not know, counts it, and reads only lines with the prefix", () => {
+  const unknownId = report(
+    [line("refuse not-an-attempt x=1"), line("refuse no-new-privs"), line("end 2")].join("\n"),
+  );
+  assert.equal(unknownId.unknown, 1);
+  assert.deepEqual(
+    unknownId.refused.map((x) => x.id),
+    ["no-new-privs"],
+  );
+
+  const unknownKey = report([line("refuse host-signal pid=5 extra=9"), line("end 1")].join("\n"));
+  assert.equal(unknownKey.unknown, 1);
+  for (const x of unknownKey.refused)
+    assert.equal("extra" in x.values, false, "the unknown key is dropped");
+
+  // A key of another id is outside this id's set.
+  const wrongKey = report([line("refuse no-new-privs pid=5"), line("end 1")].join("\n"));
+  assert.equal(wrongKey.unknown, 1);
+
+  const noise = report(
+    [
+      "node: warning: something",
+      "xrestact-limit/1 refuse no-new-privs",
+      " " + line("refuse cap-prm cap=1"),
+      "restact-limit/2 refuse no-new-privs",
+      "restact-limit/1refuse no-new-privs",
+      line("end 0"),
+    ].join("\n"),
+  );
+  assert.deepEqual(noise.refused, []);
+  assert.equal(
+    noise.unknown,
+    0,
+    "a line without the prefix is not the shell's, so it is not counted",
+  );
+  assert.equal(noise.complete, true);
+});
+
+test("6a.L06 a head cut inside a line drops that partial line: pid=12 of pid=1234 is no pid", () => {
+  // No end line means the 4 KiB head was cut, and the last line then has no newline of its own.
+  const cut = report([line("refuse no-new-privs"), line("refuse host-signal pid=12")].join("\n"));
+  assert.deepEqual(cut.refused, [{ id: "no-new-privs", values: {} }]);
+  assert.equal(cut.unknown, 0, "the partial line is dropped, not counted");
+  assert.equal(cut.complete, false);
+
+  const cutUsage = report(line("usage bad-vers"));
+  assert.equal(cutUsage.usage, undefined);
+
+  // A line that ended with its newline is whole, cut or not.
+  const whole = report(
+    [line("refuse no-new-privs"), line("refuse host-signal pid=1234")].join("\n") + "\n",
+  );
+  assert.deepEqual(
+    whole.refused.map((x) => x.values.pid),
+    [undefined, "1234"],
+  );
+});
+
+test("6a.L06 a path= value keeps its spaces to the end of the line", () => {
+  const r = report([line("refuse path-writable path=/srv/my dir/x  y"), line("end 1")].join("\n"));
+  assert.deepEqual(r.refused, [{ id: "path-writable", values: { path: "/srv/my dir/x  y" } }]);
+  const mixed = report([line("refuse dev-null-owner uid=7 path=/a b"), line("end 1")].join("\n"));
+  assert.deepEqual(mixed.refused[0]?.values, { uid: "7", path: "/a b" });
+});
+
+test("6a.L06 a child that has said hello has no shell report: a forged line stays untrusted stderr", () => {
+  const forged = [line("refuse no-new-privs"), line("end 1")].join("\n");
+  assert.equal(parseShellReport(forged, { helloSeen: true }), undefined);
+  assert.notEqual(
+    parseShellReport(forged, { helloSeen: false }),
+    undefined,
+    "the same text before a hello is read",
+  );
+});
+
+const refusalsOf = (text: string, input: ShellInput = INPUT): readonly Refusal[] =>
+  shellRefusals(report(text), input);
+const refusalValue = (r: Refusal | undefined, key: string): string =>
+  String((r?.values as Record<string, unknown> | undefined)?.[key]);
+
+test("6a.L07 shellRefusals maps file=<index> to the package file's path and keeps the line as the raw text", () => {
+  const read = line("refuse package-read file=3");
+  const [a] = refusalsOf(read + "\n" + line("end 1") + "\n");
+  assert.equal(a?.code, "reach-package-read");
+  assert.equal(refusalValue(a, "file"), "/srv/pkg/package.json");
+  assert.equal(refusalValue(a, "control"), "package-read");
+  assert.equal(a?.raw, read);
+
+  const [b] = refusalsOf(line("refuse package-append file=0") + "\n" + line("end 1"));
+  assert.equal(b?.code, "reach-package-append");
+  assert.equal(refusalValue(b, "file"), "/srv/pkg/dist/a.js");
+});
+
+test("6a.L07 shellRefusals keeps a path= value raw, for escapeAndCut to escape later, and the pid as given", () => {
+  const raw = "/srv/my dir/\x1b[31mx";
+  const l = line("refuse path-writable path=" + raw);
+  const [a] = refusalsOf(l + "\n" + line("end 1"));
+  assert.equal(a?.code, "reach-path-writable");
+  assert.equal(refusalValue(a, "path"), raw);
+  assert.equal(a?.raw, l);
+  const [h] = refusalsOf(line("refuse host-signal pid=4242") + "\n" + line("end 1"));
+  assert.equal(h?.code, "reach-host-signal");
+  assert.equal(refusalValue(h, "pid"), "4242");
+  assert.equal(refusalValue(h, "control"), "host-signal");
+});
+
+test("6a.L07 shellRefusals maps the shell's own lines, a usage line and an unknown line", () => {
+  const l1 = line("refuse shell-ulimit limit=data value=393216");
+  const l2 = line("refuse shell-limits limit=data want=402653184 soft=1 hard=2");
+  const out = refusalsOf([l1, l2, line("end 2")].join("\n"));
+  assert.deepEqual(
+    out.map((r) => r.code),
+    ["shell-ulimit", "shell-limits"],
+  );
+  assert.deepEqual(
+    [refusalValue(out[0], "limit"), refusalValue(out[0], "value")],
+    ["data", "393216"],
+  );
+  assert.deepEqual(
+    ["limit", "want", "soft", "hard"].map((k) => refusalValue(out[1], k)),
+    ["data", "402653184", "1", "2"],
+  );
+  assert.equal(out[0]?.raw, l1);
+
+  const usage = refusalsOf(line("usage bad-version") + "\n");
+  assert.equal(usage[0]?.code, "shell-usage");
+  assert.equal(refusalValue(usage[0], "reason"), "bad-version");
+
+  const unknown = refusalsOf([line("refuse not-an-attempt"), line("end 1")].join("\n"));
+  assert.equal(
+    unknown[0]?.code,
+    "shell-usage",
+    "an unknown id is a fault of the shell's contract, not silence",
+  );
+});
+
+test("6a.L07 every spec id's line maps to a refusal that refusalText renders, under the keys refusals.ts types", () => {
+  const sample: Record<string, string> = {
+    file: "0",
+    cap: "0000000000000001",
+    uid: "0",
+    pid: "123",
+    path: "/x y/z",
+  };
+  for (const a of SPEC.attempts) {
+    // path= goes last on a line, as the shell writes it.
+    const keys = a.values.filter((k) => k !== "path").map((k) => k + "=" + (sample[k] ?? ""));
+    const tail = a.values.includes("path") ? ["path=" + (sample.path ?? "")] : [];
+    const l = line(["refuse", a.id, ...keys, ...tail].join(" "));
+    const out = refusalsOf(l + "\n" + line("end 1"));
+    assert.equal(out.length, 1, a.id);
+    const r = out[0] as Refusal;
+    assert.equal(r.code, "reach-" + a.id);
+    // refusalText throws when a value its text reads is missing, so this pins the value keys.
+    assert.match(refusalText(r), new RegExp("\\(reach-" + a.id + "\\)"), a.id);
+  }
+});
+
+test("6a.L07 a file index outside the package files never reaches a text as 'undefined'", () => {
+  let out: readonly Refusal[];
+  try {
+    out = refusalsOf(line("refuse package-read file=99") + "\n" + line("end 1"));
+  } catch (e) {
+    assert.ok(e instanceof Error, "a throw is one acceptable answer");
+    return;
+  }
+  assert.deepEqual(
+    out.map((r) => r.code),
+    ["shell-usage"],
+    "the other answer is a shell-usage refusal",
+  );
+});
+
+const dir = (path: string) => ({ path, kind: "dir" as const });
+const file = (path: string) => ({ path, kind: "file" as const });
+
+test("6a.L08 selectPackageFiles keeps package.json, gen/** and dist/**, sorted, and drops directories and other kinds", () => {
+  const listing = [
+    file("/srv/pkg/gen/z.js"),
+    dir("/srv/pkg/gen"),
+    file("/srv/pkg/README.md"),
+    file("/srv/pkg/dist/index.js"),
+    dir("/srv/pkg/dist"),
+    file("/srv/pkg/src/index.ts"),
+    file("/srv/pkg/package.json"),
+    file("/srv/pkg/dist/node/child.js"),
+    dir("/srv/pkg/dist/node"),
+    { path: "/srv/pkg/dist/socket", kind: "other" as const },
+    file("/srv/pkg/gen/a.js"),
+    file("/srv/pkg/vendor/x.json"),
+  ];
+  assert.deepEqual(selectPackageFiles(listing, { root: "/srv/pkg", code: "dist" }), [
+    "/srv/pkg/dist/index.js",
+    "/srv/pkg/dist/node/child.js",
+    "/srv/pkg/gen/a.js",
+    "/srv/pkg/gen/z.js",
+    "/srv/pkg/package.json",
+  ]);
+  assert.deepEqual(selectPackageFiles(listing, { root: "/srv/pkg", code: "src" }), [
+    "/srv/pkg/gen/a.js",
+    "/srv/pkg/gen/z.js",
+    "/srv/pkg/package.json",
+    "/srv/pkg/src/index.ts",
+  ]);
+});
+
+test("6a.L08 a symbolic link in the listing is kept as a path, so that the shell refuses it", () => {
+  const listing = [
+    { path: "/srv/pkg/dist/link.js", kind: "link" as const },
+    file("/srv/pkg/dist/real.js"),
+    file("/srv/pkg/package.json"),
+  ];
+  assert.deepEqual(selectPackageFiles(listing, { root: "/srv/pkg", code: "dist" }), [
+    "/srv/pkg/dist/link.js",
+    "/srv/pkg/dist/real.js",
+    "/srv/pkg/package.json",
+  ]);
+  // Only package.json at the root counts: a file named like it deeper in a directory outside the three is left out.
+  assert.deepEqual(
+    selectPackageFiles([file("/srv/pkg/docs/package.json"), file("/srv/pkg/package.json")], {
+      root: "/srv/pkg",
+      code: "dist",
+    }),
+    ["/srv/pkg/package.json"],
+  );
+});
+
+test("6a.L08 a symbolic link at dist, src or gen itself is kept, so that the shell refuses the directory", () => {
+  const link = (path: string) => ({ path, kind: "link" as const });
+  const listing = [
+    link("/srv/pkg/dist"),
+    link("/srv/pkg/gen"),
+    link("/srv/pkg/src"),
+    file("/srv/pkg/package.json"),
+  ];
+  for (const code of ["dist", "src"] as const) {
+    assert.deepEqual(selectPackageFiles(listing, { root: "/srv/pkg", code }), [
+      "/srv/pkg/dist",
+      "/srv/pkg/gen",
+      "/srv/pkg/package.json",
+      "/srv/pkg/src",
+    ]);
+  }
+});
+
+test("6a.L08 a symbolic link anywhere under the root is kept, and none outside it", () => {
+  const link = (path: string) => ({ path, kind: "link" as const });
+  const listing = [
+    link("/srv/pkg/vendor/x"),
+    link("/srv/pkg/docs"),
+    link("/srv/pkg/dist/node/link.js"),
+    link("/srv/pkg2/dist/x.js"),
+    link("/srv/other/gen/y.js"),
+    file("/srv/pkg/package.json"),
+  ];
+  assert.deepEqual(selectPackageFiles(listing, { root: "/srv/pkg", code: "dist" }), [
+    "/srv/pkg/dist/node/link.js",
+    "/srv/pkg/docs",
+    "/srv/pkg/package.json",
+    "/srv/pkg/vendor/x",
+  ]);
+});
+
+// Each spec entry whose outcome only another host can flip is a todo that names the slice that builds that host.
+const SLICE: Record<string, string> = {
+  "6b": "slice 6b (the bubblewrap preset)",
+  "6c": "slice 6c (the uid preset)",
+  "8": "slice 8 (a VM or an image with root)",
+  none: "no planned host: it needs a host that blocks the call",
+};
+for (const a of SPEC.attempts) {
+  if (a.flip === "6a") continue;
+  test.todo("6a.L24 " + a.id + " (" + a.kind + ") is flipped by " + (SLICE[a.flip] ?? a.flip));
+}
+test.todo(
+  "6a.L24 pidns-read reads the shell's own namespace: a launcher that enters a pid namespace without forking (nsenter -t <container> --pid --no-fork) leaves the shell in the host's namespace and the host lines must still fire: slice 6b (needs privileges)",
+);
+test.todo(
+  "6a.L24 owned-mount passes for a path under a read-only mount of its own device: slice 6b (the bubblewrap preset)",
+);
+test.todo(
+  "6a.L24 dev-null-owner is skipped where the uid is /proc/sys/kernel/overflowuid: slice 6b (the bubblewrap preset)",
+);
+test.todo(
+  "6a.L24 the pass path, every attempt fails and Node starts: slice 6b (the bubblewrap preset)",
+);

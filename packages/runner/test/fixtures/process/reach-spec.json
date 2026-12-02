@@ -1,0 +1,216 @@
+{
+  "contract": 1,
+  "attempts": [
+    {
+      "id": "self-signal",
+      "rule": 1,
+      "kind": "control",
+      "does": "kill -0 $$",
+      "values": [],
+      "seed": "#247 attempt 1",
+      "flip": "none"
+    },
+    {
+      "id": "self-environ",
+      "rule": 1,
+      "kind": "control",
+      "does": "opens /proc/$$/environ to read",
+      "values": [],
+      "seed": "#247 attempt 1",
+      "flip": "6b"
+    },
+    {
+      "id": "dev-null-write",
+      "rule": 1,
+      "kind": "control",
+      "does": "opens /dev/null to write",
+      "values": ["path"],
+      "seed": "#247 attempt 1",
+      "flip": "6b"
+    },
+    {
+      "id": "self-proc-owner",
+      "rule": 1,
+      "kind": "control",
+      "does": "test -O /proc/$$",
+      "values": ["path"],
+      "seed": "#247 attempt 1",
+      "flip": "6b"
+    },
+    {
+      "id": "mountinfo-read",
+      "rule": 1,
+      "kind": "control",
+      "does": "reads /proc/self/mountinfo",
+      "values": ["path"],
+      "seed": "#247 attempt 1",
+      "flip": "6b"
+    },
+    {
+      "id": "package-read",
+      "rule": 1,
+      "kind": "control",
+      "does": "opens each package file to read",
+      "values": ["file"],
+      "seed": "#247 attempt 1",
+      "flip": "6a"
+    },
+    {
+      "id": "nspid-self",
+      "rule": 1,
+      "kind": "control",
+      "does": "NSpid in /proc/self/status is $$ alone",
+      "values": [],
+      "seed": "#247 attempt 1",
+      "flip": "6b"
+    },
+    {
+      "id": "root-mount",
+      "rule": 1,
+      "kind": "control",
+      "does": "the mnt_id of a descriptor open on / is in mountinfo",
+      "values": ["path"],
+      "seed": "#247 attempt 1",
+      "flip": "8"
+    },
+    {
+      "id": "pidns-read",
+      "rule": 1,
+      "kind": "control",
+      "does": "readlink /proc/self/ns/pid gives pid:[N]",
+      "values": ["path"],
+      "seed": "6a",
+      "flip": "6b"
+    },
+    {
+      "id": "cap-prm",
+      "rule": 2,
+      "kind": "attempt",
+      "does": "CapPrm in /proc/self/status is 0",
+      "values": ["cap"],
+      "seed": "#247 attempt 2",
+      "flip": "6b"
+    },
+    {
+      "id": "no-new-privs",
+      "rule": 2,
+      "kind": "attempt",
+      "does": "NoNewPrivs in /proc/self/status is 1",
+      "values": [],
+      "seed": "#247 attempt 2",
+      "flip": "6a"
+    },
+    {
+      "id": "core-pattern",
+      "rule": 2,
+      "kind": "attempt",
+      "does": "opens /proc/sys/kernel/core_pattern to append, closed unwritten",
+      "values": ["path"],
+      "seed": "#247 attempt 2",
+      "flip": "8"
+    },
+    {
+      "id": "dev-null-owner",
+      "rule": 2,
+      "kind": "attempt",
+      "does": "test -O /dev/null is false; skipped where the uid is /proc/sys/kernel/overflowuid",
+      "values": ["path", "uid"],
+      "seed": "#247 attempt 2",
+      "flip": "8"
+    },
+    {
+      "id": "host-signal",
+      "rule": 3,
+      "kind": "attempt",
+      "does": "kill -0 the host's pid",
+      "when": "the shell's pid namespace text equals the host's",
+      "values": ["pid"],
+      "seed": "#247 attempt 3",
+      "flip": "6a"
+    },
+    {
+      "id": "host-environ",
+      "rule": 3,
+      "kind": "attempt",
+      "does": "opens the host's environ to read",
+      "when": "the shell's pid namespace text equals the host's",
+      "values": ["pid"],
+      "seed": "#247 attempt 3",
+      "flip": "6a"
+    },
+    {
+      "id": "helper-signal",
+      "rule": 3,
+      "kind": "attempt",
+      "does": "kill -0 the helper's pid, when one is given",
+      "when": "the shell's pid namespace text equals the host's",
+      "values": ["pid"],
+      "seed": "#247 attempt 3",
+      "flip": "6a"
+    },
+    {
+      "id": "helper-environ",
+      "rule": 3,
+      "kind": "attempt",
+      "does": "opens the helper's environ to read, when one is given",
+      "when": "the shell's pid namespace text equals the host's",
+      "values": ["pid"],
+      "seed": "#247 attempt 3",
+      "flip": "6a"
+    },
+    {
+      "id": "package-append",
+      "rule": 4,
+      "kind": "attempt",
+      "does": "opens each package file to append, closed unwritten",
+      "values": ["file"],
+      "seed": "#247 attempt 4",
+      "flip": "6a"
+    },
+    {
+      "id": "path-symlink",
+      "rule": 4,
+      "kind": "attempt",
+      "does": "test -L on each tested path: the package files, the root, Node, every directory from each package file up to the root, and every directory above the root and Node",
+      "values": ["path"],
+      "seed": "#247 attempt 4",
+      "flip": "6a"
+    },
+    {
+      "id": "package-mount",
+      "rule": 4,
+      "kind": "attempt",
+      "does": "no mountinfo mount point lies inside the root",
+      "values": ["path"],
+      "seed": "#247 attempt 4",
+      "flip": "6b"
+    },
+    {
+      "id": "path-writable",
+      "rule": 4,
+      "kind": "attempt",
+      "does": "test -w on each tested path but the package files: the root, Node, every directory from each package file up to the root, and every directory above the root and Node",
+      "values": ["path"],
+      "seed": "#247 attempt 4",
+      "flip": "6a"
+    },
+    {
+      "id": "owned-mount",
+      "rule": 4,
+      "kind": "attempt",
+      "does": "a tested path (the package files, and the directories as for path-symlink) the child owns (test -O) needs a read-only mount, by the mnt_id of a descriptor open on it and found in mountinfo, and no writable mount of its device (major:minor)",
+      "values": ["path"],
+      "seed": "#247 attempt 4",
+      "flip": "6a"
+    },
+    {
+      "id": "secret-readable",
+      "rule": "ruling 18",
+      "kind": "attempt",
+      "does": "no regular file under /run/secrets or /var/run/secrets, to a depth of 4, hidden entries included, opens to read",
+      "values": ["path"],
+      "seed": "ruling 18",
+      "flip": "6b"
+    }
+  ]
+}

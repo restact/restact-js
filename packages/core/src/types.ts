@@ -10,6 +10,8 @@ export type Access = { owner: string | null; policy?: ObjectPolicy; version: str
 export type Stored = Access & { members: Record<string, Json> };
 // The request's cancellation (#240): a store may stop early when it aborts, and one that ignores it stays correct.
 type CallOpts = { signal?: AbortSignal };
+// `descending` walks a scan from the top of its range down (#395).
+export type ScanOpts = CallOpts & { descending?: boolean };
 
 export interface ObjectStore {
   readonly sync?: true;
@@ -39,6 +41,31 @@ export interface ObjectStore {
     limit: number,
     opts?: CallOpts,
   ): MaybePromise<"none" | "found" | "bound">;
+  // Every stored object whose key begins with `prefix` (a key form that always ends in "/") and sorts after `after`
+  // (exclusive; undefined starts at the prefix), in ascending code-point order of the key (equal to UTF-8 byte order),
+  // at most `limit` of them. `more` is true while further items may remain, and a page with `more` true is never
+  // empty, but the next page may be. No snapshot: a key present and unchanged for a whole walk by the last key appears
+  // exactly once. Each item is a copy. A malformed prefix, `after` or `limit` (text with U+0000 or a lone surrogate, a
+  // limit that is not a positive integer) throws a TypeError. Optional: a host store without it does not get
+  // `verb-object-query` (ADR 0031).
+  //
+  // `opts.descending` (only a store that sets `scanDescending` is ever passed it) reverses the walk: the keys below
+  // `after` (undefined starts at the top of the prefix), in descending code-point order, at most `limit`; `more`
+  // says whether further, lower keys may remain. A store that ignores the option would answer ascending rows, so it
+  // must not set the flag.
+  scan?(
+    prefix: string,
+    after: string | undefined,
+    limit: number,
+    opts?: ScanOpts,
+  ): MaybePromise<{ items: { path: string; object: Stored }[]; more: boolean }>;
+  // Declares that `scan` honours `opts.descending`. Without it the core never passes the option and answers a
+  // descending path order by bounded selection (ADR 0031 section 6).
+  readonly scanDescending?: true;
+  // What `owner` holds: its objects, and the UTF-8 bytes of their data as `JSON.stringify(members)`. `null` is the
+  // anonymous owner, and the core's `/@shared` records are not counted. Optional: without it `ownerQuota` cannot cap
+  // objects (ADR 0033).
+  usage?(owner: string | null, opts?: CallOpts): MaybePromise<{ objects: number; bytes: number }>;
 }
 
 export type VerbHeader = {
@@ -97,12 +124,72 @@ export interface VerbStore {
   // `path` and `path/{id}...`. Paged and headers-only like `list`. Required for a writable ObjectStore under strict
   // object binding (the cascading delete, ADR 0027 section 7).
   anchored?(path: string, cursor?: string, opts?: CallOpts): MaybePromise<Page<VerbHeader>>;
+  // What `owner` holds: its verb records, and the bytes of their stored `code`. `null` is the anonymous owner.
+  // Optional: without it `ownerQuota` cannot cap verbs (ADR 0033).
+  usage?(owner: string | null, opts?: CallOpts): MaybePromise<{ verbs: number; bytes: number }>;
 }
 export interface ArtifactStore {
   readonly sync?: true;
   get(key: string, opts?: CallOpts): MaybePromise<Uint8Array | undefined>;
   // Must not mutate or transfer `bytes`: the same buffer is returned to the caller that runs it.
   put(key: string, bytes: Uint8Array, opts?: CallOpts): MaybePromise<void>;
+}
+
+// ADR 0029: the request ledger, shared by Idempotency-Key and the webhook replay guard. The core passes every time, so a
+// ledger reads no clock.
+export type LedgerKind = "idempotency" | "webhook";
+export type LedgerReplay = { status: number; headers: [string, string][]; body: Uint8Array };
+export type LedgerCaps = {
+  ownerCount: number;
+  ownerBytes: number;
+  totalCount: number;
+  totalBytes: number;
+};
+export type LedgerClaim = {
+  kind: LedgerKind;
+  scope: string;
+  owner: string;
+  holder: string;
+  now: number;
+  leaseUntil: number;
+  retainUntil: number;
+  fingerprint?: string;
+  reserveBytes: number;
+  caps: LedgerCaps;
+};
+export type LedgerAnswer =
+  | { state: "claimed" }
+  | { state: "in-flight" }
+  | { state: "done"; result?: LedgerReplay }
+  | { state: "mismatch" }
+  | { state: "full" };
+export interface RequestLedger {
+  // Keeps its entries across a restart of every process that uses it.
+  readonly durable: boolean;
+  // One atomic step per (kind, scope). An entry past retainUntil, or a claim past leaseUntil, is absent.
+  claim(c: LedgerClaim, opts?: CallOpts): MaybePromise<LedgerAnswer>;
+  // Act only on a live claim held by `holder` (unexpired, `leaseUntil` after `now`), and answer false otherwise. A result
+  // larger than the claim's reserveBytes can take the owner and the total past their byte caps; the caller bounds it.
+  accept(
+    kind: LedgerKind,
+    scope: string,
+    holder: string,
+    now: number,
+    retainUntil: number,
+    result?: LedgerReplay,
+    opts?: CallOpts,
+  ): MaybePromise<boolean>;
+  release(
+    kind: LedgerKind,
+    scope: string,
+    holder: string,
+    now: number,
+    opts?: CallOpts,
+  ): MaybePromise<boolean>;
+  // Counts one against (owner, window) and answers true while the count is below `bound`; otherwise counts nothing.
+  charge(owner: string, window: number, bound: number, opts?: CallOpts): MaybePromise<boolean>;
+  // Deletes at most `limit` expired entries and older windows. Correctness never depends on it.
+  sweep?(now: number, limit: number, opts?: CallOpts): MaybePromise<number>;
 }
 
 export type Principal = Readonly<{
@@ -123,10 +210,17 @@ export interface PrincipalProvider<H = unknown> {
 }
 // ADR 0007 and 0009: the runner's entry, with the frame's route and depth bound by the core.
 export type VerbLogEntry = {
-  stream: "log" | "stderr";
+  // "dropped" is the core's own marker at the end of a tree that spent its log budget; a verb never produces it.
+  stream: "log" | "stderr" | "dropped";
   level?: string;
   line: string;
   truncated: boolean;
+  // Set only on the "dropped" marker: what the tree's budget refused (ADR 0007).
+  dropped?: { lines: number; bytes: number };
+};
+// What a runner hands the frame's sink; the core makes the "dropped" marker after the root frame settles.
+export type RunnerLogEntry = Omit<VerbLogEntry, "stream" | "dropped"> & {
+  stream: "log" | "stderr";
 };
 export type VerbLog = (entry: VerbLogEntry, frame: { route: string; depth: number }) => void;
 export type InvokeResult =
@@ -164,7 +258,7 @@ export type WasmVerbDriver = {
       memoryBytes: number;
       deadlineMs: number;
       imports?: unknown;
-      onLog?: (e: VerbLogEntry) => void;
+      onLog?: (e: RunnerLogEntry) => void;
       http?: boolean; // run as an HTTP verb (RUN mode 0x03), decided by the record
       // The request deadline's signal (#240); the call resolves `timeout` when it aborts.
       signal?: AbortSignal;
@@ -199,7 +293,7 @@ export type VerbRunner = {
       imports?: unknown;
       // ADR 0011 section 4: frame mode 0x03, set for an HTTP verb's frame only.
       http?: boolean;
-      onLog?: (e: VerbLogEntry) => void;
+      onLog?: (e: RunnerLogEntry) => void;
       // The verb's memory limit in bytes, from its stored `mem_mb`; passed only to a runner with `heapCap`.
       heapBytes?: number;
       // The request deadline's signal (#240): resolve `timeout` when it aborts. A rejection after the deadline is
@@ -244,6 +338,10 @@ export type CoreOptions<H = unknown> = {
   // Same grammar as basePath; defaults to basePath. Set it when a proxy strips the prefix before the request arrives.
   // Configuration only, never read from a request header field.
   publicBasePath?: string;
+  // The scheme and authority clients use, written before publicBasePath in each absolute URI the core emits.
+  // Defaults to the request URL's origin. Set it when a proxy rewrites Host or ends TLS. An http or https origin;
+  // configuration only, never read from a request header field, and not counted as same-origin by the cross-site check.
+  publicOrigin?: string;
   runner: VerbRunner;
   objects: ObjectStore;
   verbs: VerbStore;
@@ -258,12 +356,19 @@ export type CoreOptions<H = unknown> = {
   log?: VerbLog;
   // Cap in bytes on one object's data, a verb's code or a policy body (the request body); larger is 413. Default 1 MiB.
   maxObjectBytes?: number;
+  // Most log lines and UTF-8 bytes of them one invocation tree delivers to the sink, composed frames included.
+  // Defaults 256 lines and 262144 bytes (ADR 0007).
+  maxTreeLogLines?: number;
+  maxTreeLogBytes?: number;
   // Cap in UTF-8 bytes on an object path or verb pattern, measured without its leading slash; longer is 400.
   // Default 1024, restactd's cap. A verb name is capped at 256 bytes, not configurable. Raising this past what a
   // store can index makes longer keys a store failure (503).
   maxPathBytes?: number;
   // Most child keys one `shape` call examines. Default 1000.
   maxShapeChildren?: number;
+  // Most records (objects scanned, reserved keys and ancestors read for inheritance included) one verb `query` call
+  // examines; a call past it ends the invocation 501 (ADR 0031 section 6). Default and minimum 10,000.
+  queryExaminedLimit?: number;
   // #240: one deadline per request, in milliseconds from `fetch` entry, over lookup, body, build and commit. An
   // integer from 1 to 2147483647. Default 45000.
   requestTimeoutMs?: number;
@@ -289,6 +394,11 @@ export type CoreOptions<H = unknown> = {
   operator?: (principal: Principal) => boolean;
   // ADR 0030: absent, `secrets-management` is neither advertised nor served and `value` is ordinary data.
   secrets?: SecretsOptions;
+  // ADR 0033: a soft cap on what one owner holds, the owner being the one recorded when the object or verb was
+  // created. Each member is a whole number from 0 (a cap of zero); an absent member is no cap. A write that would
+  // grow a capped dimension past its cap is 429 `quota`. `objects` and `objectBytes` need `ObjectStore.usage`,
+  // `verbs` and `verbBytes` need `VerbStore.usage`.
+  ownerQuota?: { objects?: number; objectBytes?: number; verbs?: number; verbBytes?: number };
 };
 export interface Core<H = unknown> {
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a

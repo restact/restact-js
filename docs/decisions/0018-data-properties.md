@@ -4,7 +4,12 @@ Status: Accepted, 2026-11-19, for #131. Implemented in P1 to P5, 2026-11-20.
 Rulings on Q1 to Q9 under "Rulings" (Nathan, 2026-11-19). It amends ADR 0005 (`PUT` semantics, core-owned store
 keys), ADR 0013 (the order of checks for an object write) and ADR 0014 (`properties`).
 
+Amended by ADR 0022 (2026-11-25), section 4: section 6's failed read is `504`, not `503`, once the request deadline has
+passed.
+
 Amended by ADR 0025 (2026-11-25): section 7 step 3 changes as ADR 0013 section 6 does.
+
+Amended by ADR 0033 (2026-11-30), for #166: section 7 step 14 gains the owner quota check.
 
 Amended 2026-11-29 by [ADR 0027](0027-object-binding.md): that record settles #185 (object-binding modes and the
 root-scope gate) before the release. Where this record places #185 after the release (the follow-up line under
@@ -202,8 +207,9 @@ or of its removal alone, answers `204` with no body. The size and the tag now de
 property's `read`, then, for an unstored `inherit` property of an existing object, the ancestor walk and the default.
 A refused read, an absent value and a non-existent object all return none (O l.515-517, O l.527-529). A read of the
 bound path applies the frame's buffer, and a buffered set on a free path counts toward existence, so the frame's reads
-of its own new object inherit (O l.1014-1016). A failure on any read, an ancestor's included, is the frame's `503`
-whatever the verb does (ADR 0013 section 5). A `shared` name reads the declaration's state (section 8).
+of its own new object inherit (O l.1014-1016). A failure on any read, an ancestor's included, is the frame's `503`,
+or `504` once the request deadline has passed (ADR 0022 section 4), whatever the verb does (ADR 0013 section 5). A
+`shared` name reads the declaration's state (section 8).
 
 `shape` and `shapeAt` list in `properties` exactly the names a `getAt` of the path by the caller would return a value
 for, from committed state: the representation of section 4 and the `shared` names in effect with a set value the
@@ -242,6 +248,8 @@ the error of the first step that fails.
     stored members with the frame's buffer for the bound path, or the declaration's state with the frame's shared
     buffer): `property-final` (409). A removal of an unset `final` property passes.
 14. Size: `object-too-large`, as ADR 0013 step 13.
+
+    Then the owner's quota, as ADR 0013 step 13 states it (ADR 0033): `quota`. Skipped for a removal.
 15. The write: into the frame's buffer for the bound path, into the frame's shared buffer for a `shared` name, else
     `putObject` at the version read. A lost race goes back to step 7; the third is `conflict`.
 

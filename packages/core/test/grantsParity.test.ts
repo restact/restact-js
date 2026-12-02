@@ -10,7 +10,7 @@ import { calls } from "./compose.helpers.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { deploy, entryFor, member } from "./deploy.helpers.ts";
 import {
-  BINDING_FUNCTIONS,
+  bindingFunctions,
   expectComposition,
   expectObject,
   grantsRig,
@@ -21,8 +21,8 @@ import {
   STORE_KINDS,
   STORES,
   type StoreKind,
-  TEN,
   type Tier,
+  TWELVE,
   VERBS,
   VERBS_KINDS,
   type VerbsKind,
@@ -92,9 +92,15 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
         for (const mode of MODES) {
           it(runner + ", " + store + ", verbs " + verbs + ", httpVerbs " + mode, async () => {
             let runs = 0;
-            for (const cc of ["allow", "deny"] as const) {
+            for (const [cc, scan] of [
+              ["allow", true],
+              ["allow", false],
+              ["deny", true],
+              ["deny", false],
+            ] as const) {
               for (const co of ["allow", "deny"] as const) {
                 const r = hostRig(runner, store, verbs, {
+                  scan,
                   grants: { compose: cc, object: co },
                   ...(mode === "absent" ? {} : { http: true }),
                 });
@@ -108,6 +114,7 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                       store,
                       verbs,
                       mode,
+                      scan ? "scan" : "no scan",
                       "ceiling",
                       cc,
                       co,
@@ -161,7 +168,7 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                     const given = r.cap.seen[before] ?? {};
                     const expected: Record<string, string[]> = {};
                     if (composeFull) expected.compose = ["invoke"];
-                    if (tier !== "none") expected.object = [...BINDING_FUNCTIONS[tier]].sort();
+                    if (tier !== "none") expected.object = bindingFunctions(tier, scan);
                     // A verb that is not an HTTP verb is given the trapping pair where the host has httpVerbs.
                     if (mode !== "absent") {
                       expected.request = ["header", "method"];
@@ -182,7 +189,7 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                 }
               }
             }
-            assert.equal(runs, 16, "every combination ran");
+            assert.equal(runs, 32, "every combination ran");
           });
         }
       }
@@ -256,9 +263,14 @@ const OBJECT_FNS: { fn: string; call: string; working: (v: unknown) => boolean }
     call: "obj.shapeAt('/p')",
     working: (v) => ((v as { properties?: string[] })?.properties ?? []).includes("k"),
   },
-  { fn: "getBytes", call: "obj.getBytes('k')", working: () => false },
-  { fn: "getBytesAt", call: "obj.getBytesAt('/p', 'k')", working: () => false },
-  { fn: "query", call: "obj.query({})", working: () => false },
+  { fn: "getBytes", call: "obj.getBytes('k')", working: (v) => v === "<none>" },
+  { fn: "getBytesAt", call: "obj.getBytesAt('/p', 'k')", working: (v) => v === "<none>" },
+  // A page with a row in it; a page with none is the withheld and the no-scan answer (ADR 0031 section 7).
+  {
+    fn: "query",
+    call: "obj.query({})",
+    working: (v) => ((v as { objects?: unknown[] })?.objects?.length ?? 0) > 0,
+  },
 ];
 const READ_FNS = ["path", "get", "getAt"];
 
@@ -279,7 +291,11 @@ describe("the probed object functions are exactly the pinned runner's object imp
 // Section 3: what each binding gives a function, and what a record that withholds the kind changes.
 function expectClass(tier: Tier, withheld: boolean, fn: string): Class {
   if (tier === "none") return "unsupported";
-  if (tier === "full" && !TEN.includes(fn)) return "unsupported";
+  // The two byte reads answer none under both tiers, a withheld grant included (ADR 0031 section 1).
+  if (fn === "getBytes" || fn === "getBytesAt") return "working";
+  // These rigs' stores have scan, so query is supplied under both tiers; a withheld grant answers an empty page.
+  if (fn === "query") return withheld ? "denied" : "working";
+  if (tier === "full" && !TWELVE.includes(fn)) return "unsupported";
   if (withheld) return "denied";
   if (tier === "full") return "working";
   return READ_FNS.includes(fn) ? "working" : "denied";
@@ -374,12 +390,19 @@ describe("shipped runners: object, row by row (ADR 0025 B1 to B12)", () => {
         "object is listed exactly when get and getAt work",
       );
       assert.equal(listed, row.tier !== "none" && row.record !== "deny");
-      // Under the full tier every one of the ten works, under read exactly path, get and getAt.
+      // Under the full tier the twelve and query work, under read exactly path, get, getAt, the byte reads and query.
       const working = Object.keys(got).filter((k) => got[k] === "working");
       if (!row.record) {
         assert.deepEqual(
           working.sort(),
-          (row.tier === "full" ? TEN : row.tier === "read" ? READ_FNS : []).slice().sort(),
+          (row.tier === "full"
+            ? [...TWELVE, "query"]
+            : row.tier === "read"
+              ? [...READ_FNS, "getBytes", "getBytesAt", "query"]
+              : []
+          )
+            .slice()
+            .sort(),
         );
       }
     });

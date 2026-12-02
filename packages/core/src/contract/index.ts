@@ -3,6 +3,7 @@
 // rows fit in one page passes without sending a cursor. A store without `children` passes the `children` cases
 // without running them, because TestApi has no skip.
 export { artifactStoreContract } from "./artifactStore.ts";
+export { requestLedgerContract } from "./ledger.ts";
 export { objectStoreContract } from "./objectStore.ts";
 export { secretsBackendContract } from "./secretsBackend.ts";
 export { verbStoreContract } from "./verbStore.ts";

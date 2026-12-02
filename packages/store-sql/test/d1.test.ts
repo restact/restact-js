@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { describe, it } from "node:test";
 import type { D1Like } from "../src/d1.ts";
+import { d1Store } from "../src/d1.ts";
 import { schema, sqliteDialect } from "../src/index.ts";
 import { dbP, freshPrefix, install, load, make, spy, storeOn, won } from "./d1.helpers.ts";
 import {
@@ -15,12 +16,14 @@ import {
   expectedFor,
   idsOf,
   MSG,
+  NOT_INSTALLED,
   obj,
   PATHS,
   same,
   seed,
   verb,
 } from "./helpers.ts";
+import { schemaThreeCases } from "./schemaThree.cases.ts";
 
 describe("the D1 binding from miniflare is a D1Like", () => {
   it("is assignable with no cast", async () => {
@@ -55,7 +58,7 @@ describe("d1Schema", () => {
       .all();
     assert.deepEqual(results, [
       { key: "compat", value: 1 },
-      { key: "schema", value: 1 },
+      { key: "schema", value: 3 },
     ]);
     const { objects } = await storeOn(db, prefix);
     won(await objects.putObject("/a", obj(), null));
@@ -118,6 +121,68 @@ describe("bytes", () => {
   });
 });
 
+describe("d1 schema 3", () => {
+  const rows = async (sql: string, params: unknown[] = []) =>
+    (
+      await (
+        await dbP
+      )
+        .prepare(sql)
+        .bind(...params)
+        .all()
+    ).results as Record<string, unknown>[];
+  schemaThreeCases(it, {
+    dialect: sqliteDialect,
+    fresh: async () => freshPrefix(),
+    exec: async (sql) => {
+      await (await dbP).prepare(sql).bind().run();
+    },
+    rows,
+    indexes: async (table) => {
+      const list = await rows(`SELECT name FROM pragma_index_list('${table}')`);
+      return Promise.all(
+        list.map(async (i) =>
+          (await rows(`SELECT name FROM pragma_index_info('${i.name}') ORDER BY seqno`)).map((c) =>
+            String(c.name),
+          ),
+        ),
+      );
+    },
+    store: (prefix) => {
+      // The binding resolves once; the store takes it as a promise-returning prepare.
+      const db: D1Like = {
+        prepare: (sql) => ({
+          bind: (...p) => ({
+            all: async () => (await (await dbP).prepare(sql).bind(...p)).all(),
+            run: async () => (await (await dbP).prepare(sql).bind(...p)).run(),
+          }),
+        }),
+      };
+      return d1Store(db, { prefix }) as never;
+    },
+    plan: async (prefix) => {
+      const seen: { sql: string; params: unknown[] }[] = [];
+      const db: D1Like = {
+        prepare: (sql) => ({
+          bind: (...p) => {
+            seen.push({ sql, params: p });
+            return {
+              all: async () => (await (await dbP).prepare(sql).bind(...p)).all(),
+              run: async () => (await (await dbP).prepare(sql).bind(...p)).run(),
+            };
+          },
+        }),
+      };
+      return {
+        stores: d1Store(db, { prefix }) as never,
+        sent: () => seen,
+        explain: async (sql, params) =>
+          (await rows(`EXPLAIN QUERY PLAN ${sql}`, params)).map((r) => String(r.detail)).join("\n"),
+      };
+    },
+  });
+});
+
 describe("the schema check", () => {
   it("a prefix whose schema was never run rejects every store, then works once it is run", async () => {
     const prefix = freshPrefix();
@@ -126,7 +191,7 @@ describe("the schema check", () => {
     await assert.rejects(async () => objects.getObject("/x"), m);
     await assert.rejects(async () => objects.putObject("/x", obj(), null), m);
     await assert.rejects(async () => verbs.list(), m);
-    await assert.rejects(async () => artifacts.get("k"), m);
+    await assert.rejects(async () => artifacts.get("k"), { message: NOT_INSTALLED(prefix) });
     await install(prefix);
     assert.equal(await objects.getObject("/x"), undefined);
     won(await objects.putObject("/x", obj(), null));
@@ -417,7 +482,7 @@ describe("values the binding hands back are checked, not coerced", () => {
     }),
   });
   const META = [
-    { key: "schema", value: 1 },
+    { key: "schema", value: 3 },
     { key: "compat", value: 1 },
   ];
   const withMeta = (sql: string) => (sql.includes("_meta") ? META : []);

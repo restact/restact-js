@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { ObjectStore } from "../index.ts";
 import type { TestApi } from "./index.ts";
+import { objectBytes, objectUsage } from "./usage.ts";
 
 type Factory = () => ObjectStore | Promise<ObjectStore>;
 const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
@@ -8,14 +9,19 @@ const body = (owner: string | null, n = 0) => ({ owner, members: { n } });
 // Runs against any ObjectStore so a host's store (#6) is held to the same contract. `children` is optional on the
 // interface, so its cases return early on a store without it.
 // `opts.guard` opts in to foreignBelow: TestApi has no skip, so a store that omits it does not register those cases,
-// and one that sets it without the member fails them by name.
+// and one that sets it without the member fails them by name. `scan` is optional too, and its cases return early on
+// a store without it unless `opts.scan` says the store must have it, which then fails each case by name.
+// `opts.scanDescending` does the same for the scanDescending flag and the descending cases. The guard variants skip
+// them, since they repeat a store the plain variant already covers.
 export function objectStoreContract(
   t: TestApi,
   name: string,
   make: Factory,
-  opts: { guard?: boolean } = {},
+  opts: { guard?: boolean; scan?: boolean; scanDescending?: boolean } = {},
 ) {
   if (opts.guard) foreignBelowCases(t, name, make);
+  // The guard variants repeat a store's suite, so the scan cases run once, in the plain one.
+  if (!opts.guard) scanCases(t, name, make, opts.scan === true, opts.scanDescending === true);
   t.describe(`ObjectStore contract: ${name}`, () => {
     t.it("declares what it guarantees", async () => {
       const s = await make();
@@ -352,6 +358,182 @@ export function objectStoreContract(
       assert.deepEqual(await walk(s, "/a"), ["/a/d"]);
     });
 
+    // Per-owner usage (#166, ADR 0033 section 10). `usage` is optional on the interface, so these return early on a
+    // store without it; each shipped store has its own cell asserting the method exists.
+    const fig = (objects: number, members: Record<string, unknown>[] = []) => ({
+      objects,
+      bytes: members.reduce((n, m) => n + objectBytes(m), 0),
+    });
+
+    t.it("usage: an owner with nothing, and null, hold zero", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      assert.deepEqual(await usage("alice"), { objects: 0, bytes: 0 });
+      assert.deepEqual(await usage(null), { objects: 0, bytes: 0 });
+    });
+
+    t.it("usage: a create adds one object and the UTF-8 bytes of its JSON members", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      const members = { name: "é😀", n: 1 };
+      await s.putObject?.("/a", { owner: "alice", members }, null);
+      assert.deepEqual(await usage("alice"), fig(1, [members]));
+      assert.ok(
+        objectBytes(members) > JSON.stringify(members).length,
+        "the members hold multi-byte text, so UTF-16 units would be fewer",
+      );
+    });
+
+    t.it(
+      "usage: a replace moves the bytes by the difference and a shrink lowers them",
+      async () => {
+        const s = await make();
+        const usage = objectUsage(s);
+        if (!usage) return;
+        const small = { k: "x" };
+        const big = { k: "x".repeat(500) };
+        const v1 = (await s.putObject?.("/a", { owner: "alice", members: small }, null)) as string;
+        const v2 = (await s.putObject?.("/a", { owner: "alice", members: big }, v1)) as string;
+        assert.deepEqual(await usage("alice"), fig(1, [big]));
+        await s.putObject?.("/a", { owner: "alice", members: small }, v2);
+        assert.deepEqual(await usage("alice"), fig(1, [small]));
+      },
+    );
+
+    t.it("usage: a policy change with the same members leaves the bytes alone", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      const members = { k: "v" };
+      const v1 = (await s.putObject?.("/a", { owner: "alice", members }, null)) as string;
+      const policy = { read: ["public"], write: ["alice"] };
+      assert.equal(
+        typeof (await s.putObject?.("/a", { owner: "alice", policy, members }, v1)),
+        "string",
+      );
+      assert.deepEqual(await usage("alice"), fig(1, [members]));
+    });
+
+    t.it(
+      "usage: a delete takes away the object and its bytes, and the last returns to zero",
+      async () => {
+        const s = await make();
+        const usage = objectUsage(s);
+        if (!usage) return;
+        const a = { n: 1 };
+        const b = { n: 22 };
+        const va = (await s.putObject?.("/a", { owner: "alice", members: a }, null)) as string;
+        const vb = (await s.putObject?.("/b", { owner: "alice", members: b }, null)) as string;
+        assert.equal(await s.deleteObject?.("/a", va), true);
+        assert.deepEqual(await usage("alice"), fig(1, [b]));
+        assert.equal(await s.deleteObject?.("/b", vb), true);
+        assert.deepEqual(await usage("alice"), { objects: 0, bytes: 0 });
+      },
+    );
+
+    t.it("usage: a lost create, replace or delete changes nothing", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      const first = { n: 1 };
+      const v1 = (await s.putObject?.("/a", { owner: "alice", members: first }, null)) as string;
+      const second = { n: 2, pad: "y".repeat(40) };
+      const v2 = (await s.putObject?.("/a", { owner: "alice", members: second }, v1)) as string;
+      const held = fig(1, [second]);
+      const big = { n: 3, pad: "z".repeat(80) };
+      assert.equal(
+        await s.putObject?.("/a", { owner: "bob", members: big }, null),
+        false,
+        "create on a present path",
+      );
+      assert.equal(
+        await s.putObject?.("/a", { owner: "alice", members: big }, v1),
+        false,
+        "stale replace",
+      );
+      assert.equal(await s.deleteObject?.("/a", v1), false, "stale delete");
+      assert.deepEqual(await usage("alice"), held);
+      assert.deepEqual(await usage("bob"), { objects: 0, bytes: 0 });
+      assert.equal(typeof v2, "string");
+    });
+
+    t.it("usage: owners are separate, and null is an owner of its own", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      const a = { n: 1 };
+      const b = { n: 22 };
+      const c = { n: 333 };
+      await s.putObject?.("/a", { owner: "alice", members: a }, null);
+      await s.putObject?.("/b", { owner: "bob", members: b }, null);
+      await s.putObject?.("/c", { owner: null, members: c }, null);
+      assert.deepEqual(await usage("alice"), fig(1, [a]));
+      assert.deepEqual(await usage("bob"), fig(1, [b]));
+      assert.deepEqual(await usage(null), fig(1, [c]));
+      const vb = (await s.getObject("/b"))?.version as string;
+      await s.deleteObject?.("/b", vb);
+      assert.deepEqual(await usage("alice"), fig(1, [a]), "bob's delete leaves alice's figure");
+      assert.deepEqual(await usage(null), fig(1, [c]), "and the null owner's");
+    });
+
+    // The core's own /@shared records have no owner to charge (ADR 0033 section 7); a record an owner holds there is hers.
+    t.it(
+      "usage: /@shared records written with owner null are not counted, a null-owned /a and an owned /@shared/b are",
+      async () => {
+        const s = await make();
+        const usage = objectUsage(s);
+        if (!usage) return;
+        await s.putObject?.("/@shared", { owner: null, members: { count: 5 } }, null);
+        await s.putObject?.("/@shared/a/{id}", { owner: null, members: { count: 6 } }, null);
+        assert.deepEqual(await usage(null), { objects: 0, bytes: 0 });
+        const mine = { count: 7 };
+        await s.putObject?.("/a", { owner: null, members: mine }, null);
+        assert.deepEqual(await usage(null), fig(1, [mine]));
+        const hers = { n: 4444 };
+        await s.putObject?.("/@shared/b", { owner: "alice", members: hers }, null);
+        assert.deepEqual(
+          await usage("alice"),
+          fig(1, [hers]),
+          "only the null-owned records are exempt",
+        );
+      },
+    );
+
+    t.it("usage: the figures are of type number", async () => {
+      const s = await make();
+      const usage = objectUsage(s);
+      if (!usage) return;
+      for (const owner of ["alice", null]) {
+        const u = await usage(owner);
+        assert.equal(typeof u.objects, "number");
+        assert.equal(typeof u.bytes, "number");
+      }
+      await s.putObject?.("/a", { owner: "alice", members: { n: 1 } }, null);
+      const u = await usage("alice");
+      assert.equal(typeof u.objects, "number");
+      assert.equal(typeof u.bytes, "number");
+    });
+
+    t.it(
+      "usage: sixteen concurrent creates of distinct paths by one owner count exactly sixteen",
+      async () => {
+        const s = await make();
+        const usage = objectUsage(s);
+        if (!usage) return;
+        const members = Array.from({ length: 16 }, (_, i) => ({ n: i, pad: "p".repeat(i) }));
+        const results = await Promise.all(
+          members.map((m, i) => s.putObject?.(`/c/${i}`, { owner: "alice", members: m }, null)),
+        );
+        assert.ok(
+          results.every((r) => typeof r === "string"),
+          "every distinct create wins",
+        );
+        assert.deepEqual(await usage("alice"), fig(16, members));
+      },
+    );
+
     // The request deadline (#240): the core passes the request's `{ signal }` as the last argument, `undefined` for an
     // optional parameter it skips. A store may ignore it; one that honors it answers an unaborted signal as it answers
     // none.
@@ -388,6 +570,508 @@ export function objectStoreContract(
         );
         assert.equal(await s.deleteObject("/a", v2 as string, o), true);
         assert.equal(await s.getObject("/a", o), undefined);
+      },
+    );
+  });
+}
+
+type Scan = NonNullable<ObjectStore["scan"]>;
+type ScanPage = Awaited<ReturnType<Scan>>;
+
+// ADR 0031 section 2. Walks by the previous page's last key, as the core does.
+function scanCases(
+  t: TestApi,
+  name: string,
+  make: Factory,
+  required: boolean,
+  requiredDown: boolean,
+) {
+  t.describe(`ObjectStore scan contract: ${name}`, () => {
+    async function setup(keys: string[]) {
+      const s = await make();
+      const scan = s.scan?.bind(s);
+      if (required) assert.equal(typeof scan, "function", "the store has scan");
+      assert.ok(s.putObject, "a writable store has putObject");
+      for (const k of keys)
+        assert.equal(typeof (await s.putObject(k, body("alice"), null)), "string");
+      return { s, scan };
+    }
+    const paths = (p: ScanPage) => p.items.map((i) => i.path);
+    async function walkScan(scan: Scan, prefix: string, limit: number) {
+      const out: string[] = [];
+      let after: string | undefined;
+      for (let i = 0; i < 1000; i++) {
+        const p = await scan(prefix, after, limit, undefined);
+        if (p.more) assert.ok(p.items.length > 0, "a page with more true is never empty");
+        out.push(...paths(p));
+        if (!p.more) return out;
+        after = p.items[p.items.length - 1]?.path;
+      }
+      throw new Error("the walk did not end");
+    }
+
+    t.it("orders by code point, not by UTF-16 code unit", async () => {
+      // U+1F600 is the surrogate pair D83D DE00, so UTF-16 order puts it before U+E000; code point order after.
+      const hi = "/k/\u{1F600}";
+      const lo = "/k/";
+      const { scan } = await setup([hi, lo, "/k/z", "/k/é"]);
+      if (!scan) return;
+      assert.deepEqual(paths(await scan("/k/", undefined, 10)), ["/k/z", "/k/é", lo, hi]);
+    });
+
+    t.it("returns only keys under the prefix: /a/ is not /a, /ab, /a0 or /a-x", async () => {
+      const { scan } = await setup(["/a", "/ab", "/ab/c", "/a0", "/a-x", "/a/b", "/a/b/c", "/b/a"]);
+      if (!scan) return;
+      const p = await scan("/a/", undefined, 10);
+      assert.deepEqual(paths(p), ["/a/b", "/a/b/c"]);
+      assert.equal(p.more, false);
+    });
+
+    t.it("treats _ and % in the prefix as plain characters", async () => {
+      const { scan } = await setup(["/a_/x", "/ab/x", "/a%/x", "/a/x"]);
+      if (!scan) return;
+      assert.deepEqual(paths(await scan("/a_/", undefined, 10)), ["/a_/x"]);
+      assert.deepEqual(paths(await scan("/a%/", undefined, 10)), ["/a%/x"]);
+    });
+
+    t.it("the root prefix / returns every object in order", async () => {
+      const { scan } = await setup(["/b", "/a/c", "/a", "/@shared/a/{id}", "/c/d/e"]);
+      if (!scan) return;
+      const p = await scan("/", undefined, 10);
+      assert.deepEqual(paths(p), ["/@shared/a/{id}", "/a", "/a/c", "/b", "/c/d/e"]);
+      assert.equal(p.more, false);
+    });
+
+    t.it("returns reserved keys like any other", async () => {
+      const { scan } = await setup(["/a/x", "/a/@y", "/a/@y/z"]);
+      if (!scan) return;
+      assert.deepEqual(paths(await scan("/a/", undefined, 10)), ["/a/@y", "/a/@y/z", "/a/x"]);
+    });
+
+    t.it("each item carries the stored object as getObject reads it", async () => {
+      const { s, scan } = await setup([]);
+      const v = await s.putObject?.(
+        "/a/b",
+        { owner: "alice", policy: { read: ["public"] }, members: { n: 3 } },
+        null,
+      );
+      if (!scan) return;
+      const p = await scan("/a/", undefined, 10);
+      assert.deepEqual(
+        p.items.map((i) => [i.path, i.object]),
+        [["/a/b", await s.getObject("/a/b")]],
+      );
+      assert.equal(p.items[0]?.object.version, v);
+    });
+
+    t.it("after is exclusive, and need not be a stored key", async () => {
+      const { scan } = await setup(["/a/1", "/a/2", "/a/3"]);
+      if (!scan) return;
+      assert.deepEqual(paths(await scan("/a/", "/a/1", 10)), ["/a/2", "/a/3"]);
+      assert.deepEqual(paths(await scan("/a/", "/a/3", 10)), []);
+      assert.deepEqual(paths(await scan("/a/", "/a/15", 10)), ["/a/2", "/a/3"]);
+      assert.deepEqual(paths(await scan("/a/", "/a/zzz", 10)), []);
+      assert.deepEqual(
+        paths(await scan("/a/", "/0", 10)),
+        ["/a/1", "/a/2", "/a/3"],
+        "after below the prefix",
+      );
+      assert.deepEqual(paths(await scan("/a/", "/b", 10)), [], "after beyond the prefix");
+    });
+
+    t.it(
+      "never returns a key at or before after, nor outside the prefix, whatever after is",
+      async () => {
+        const { scan } = await setup(["/a", "/a/1", "/a/2", "/ab", "/b"]);
+        if (!scan) return;
+        assert.deepEqual(paths(await scan("/a/", "/a", 10)), ["/a/1", "/a/2"]);
+        assert.deepEqual(paths(await scan("/", "/a/1", 10)), ["/a/2", "/ab", "/b"]);
+      },
+    );
+
+    t.it("respects limit: 1, equal to the count, and above it", async () => {
+      const { scan } = await setup(["/a/1", "/a/2", "/a/3"]);
+      if (!scan) return;
+      const one = await scan("/a/", undefined, 1);
+      assert.deepEqual(paths(one), ["/a/1"]);
+      assert.equal(one.more, true, "two more remain");
+      const all = await scan("/a/", undefined, 3);
+      assert.deepEqual(paths(all), ["/a/1", "/a/2", "/a/3"]);
+      const over = await scan("/a/", undefined, 256);
+      assert.deepEqual(paths(over), ["/a/1", "/a/2", "/a/3"]);
+      assert.equal(
+        over.more,
+        false,
+        "nothing can remain after a page that fell short of its limit",
+      );
+    });
+
+    t.it("an empty range is an empty page with more false", async () => {
+      const { scan } = await setup(["/b/1"]);
+      if (!scan) return;
+      assert.deepEqual(await scan("/a/", undefined, 5), { items: [], more: false });
+    });
+
+    t.it("more is true on a non-empty page and false at the end of a walk", async () => {
+      const keys = Array.from({ length: 7 }, (_, i) => `/a/${i}`);
+      const { scan } = await setup(keys);
+      if (!scan) return;
+      let after: string | undefined;
+      const seen: string[] = [];
+      let last: ScanPage | undefined;
+      for (let i = 0; i < 20; i++) {
+        last = await scan("/a/", after, 3);
+        if (last.more) assert.ok(last.items.length > 0, "a page with more true is never empty");
+        seen.push(...paths(last));
+        if (!last.more) break;
+        after = last.items[last.items.length - 1]?.path;
+      }
+      assert.equal(last?.more, false);
+      assert.deepEqual(seen, keys);
+    });
+
+    t.it("pages with every limit visit each key once", async () => {
+      const keys = Array.from({ length: 10 }, (_, i) => `/a/${String.fromCharCode(97 + i)}`);
+      const { scan } = await setup(keys);
+      if (!scan) return;
+      for (const limit of [1, 2, 3, 4, 9, 10, 11]) {
+        assert.deepEqual(await walkScan(scan, "/a/", limit), keys, `limit ${limit}`);
+      }
+    });
+
+    t.it("pages across code-point order with no skip or repeat", async () => {
+      const keys = ["/k/z", "/k/é", "/k/", "/k/�", "/k/\u{10000}", "/k/\u{1F600}"];
+      const { scan } = await setup(keys);
+      if (!scan) return;
+      assert.deepEqual(await walkScan(scan, "/k/", 2), keys);
+    });
+
+    t.it("no skip or repeat while other keys are inserted and deleted between calls", async () => {
+      const stable = Array.from({ length: 12 }, (_, i) => `/a/s${String(i).padStart(2, "0")}`);
+      const { s, scan } = await setup(stable);
+      if (!scan) return;
+      assert.ok(s.putObject && s.deleteObject);
+      const seen: string[] = [];
+      let after: string | undefined;
+      let n = 0;
+      for (let i = 0; i < 100; i++) {
+        const p = await scan("/a/", after, 2);
+        if (p.more) assert.ok(p.items.length > 0, "a page with more true is never empty");
+        seen.push(...paths(p));
+        if (!p.more) break;
+        after = p.items[p.items.length - 1]?.path;
+        // Churn: insert a key behind the cursor and one ahead of it; on odd rounds delete the previous round's key
+        // behind the cursor and this round's key ahead (never returned).
+        const before = `/a/s${String(n).padStart(2, "0")}-x`;
+        const ahead = `/a/t${n}`;
+        await s.putObject(before, body("bob"), null);
+        await s.putObject(ahead, body("bob"), null);
+        if (n % 2 === 1) {
+          for (const k of [`/a/s${String(n - 1).padStart(2, "0")}-x`, ahead]) {
+            const gone = await s.getObject(k);
+            if (gone) await s.deleteObject(k, gone.version);
+          }
+        }
+        n++;
+      }
+      assert.deepEqual([...seen].sort(), [...new Set(seen)].sort(), "no key twice");
+      assert.deepEqual(seen, [...seen].sort(), "ascending across pages");
+      for (const k of stable)
+        assert.equal(seen.filter((x) => x === k).length, 1, `${k} appears once`);
+    });
+
+    t.it("returns copies: changing an item changes nothing stored", async () => {
+      const { s, scan } = await setup([]);
+      await s.putObject?.(
+        "/a/b",
+        { owner: "alice", policy: { read: ["public"] }, members: { n: 1, deep: { x: [1, 2] } } },
+        null,
+      );
+      if (!scan) return;
+      const before = await s.getObject("/a/b");
+      const p = await scan("/a/", undefined, 10);
+      const item = p.items[0];
+      assert.ok(item);
+      item.object.members.n = 99;
+      (item.object.members.deep as { x: number[] }).x.push(3);
+      item.object.owner = "mallory";
+      (item.object.policy?.read as string[] | undefined)?.push("mallory");
+      item.path = "/changed";
+      p.items.length = 0;
+      assert.deepEqual(await s.getObject("/a/b"), before);
+      const again = await scan("/a/", undefined, 10);
+      assert.deepEqual(paths(again), ["/a/b"]);
+      assert.deepEqual(again.items[0]?.object, before);
+    });
+
+    t.it("a sync store answers synchronously, with no promise", async () => {
+      const { s, scan } = await setup(["/a/1"]);
+      if (!scan || s.sync !== true) return;
+      const r = scan("/a/", undefined, 10);
+      assert.equal(r instanceof Promise, false);
+      assert.equal(typeof (r as { then?: unknown }).then, "undefined");
+      assert.deepEqual(
+        (r as ScanPage).items.map((i) => i.path),
+        ["/a/1"],
+      );
+    });
+
+    // The core never sends these; a store that answered them would hide a core bug or serve a wrong range.
+    t.it("refuses malformed input with a TypeError", async () => {
+      const { scan } = await setup(["/a/1", "/a/2"]);
+      if (!scan) return;
+      const bad = (label: string, call: () => unknown) =>
+        assert.rejects(
+          async () => call(),
+          (e) => e instanceof TypeError,
+          `${label} is a TypeError`,
+        );
+      const any = scan as (...a: unknown[]) => unknown;
+      for (const prefix of ["", "/a", "a/", "a/b/", "/a/\u0000", "/a/\uD800", "/a/\uDC00x/"]) {
+        await bad(`prefix ${JSON.stringify(prefix)}`, () => any(prefix, undefined, 5));
+      }
+      for (const after of ["/a/\u0000", "/a/\uD800", "\uDC00"]) {
+        await bad(`after ${JSON.stringify(after)}`, () => any("/a/", after, 5));
+      }
+      for (const limit of [0, -1, 1.5, Number.NaN, "3", undefined, null]) {
+        await bad(`limit ${String(limit)}`, () => any("/a/", undefined, limit));
+      }
+      assert.deepEqual(
+        paths(await scan("/a/", undefined, 5)),
+        ["/a/1", "/a/2"],
+        "valid calls still answer",
+      );
+    });
+
+    t.it("accepts a trailing unaborted { signal } and answers as without one", async () => {
+      const { scan } = await setup(["/a/1"]);
+      if (!scan) return;
+      const o = { signal: new AbortController().signal };
+      assert.deepEqual(paths(await scan("/a/", undefined, 10, o)), ["/a/1"]);
+    });
+
+    // #395: { descending: true } walks the same range from the top down. `after` is then exclusive from above: the
+    // keys below it, highest first, so a walk continues from the last key of the previous page.
+    // A store that does not declare scanDescending does not get these cases, as it is never passed the option.
+    async function setupDown(keys: string[]) {
+      const r = await setup(keys);
+      if (requiredDown) assert.equal(r.s.scanDescending, true, "the store declares scanDescending");
+      return r.s.scanDescending === true ? r : { ...r, scan: undefined };
+    }
+    const DOWN = { descending: true };
+    const down = (scan: Scan, prefix: string, after: string | undefined, limit: number) =>
+      scan(prefix, after, limit, DOWN);
+    const reversed = (keys: string[]) => [...keys].reverse();
+    async function walkDown(scan: Scan, prefix: string, limit: number) {
+      const out: string[] = [];
+      let after: string | undefined;
+      for (let i = 0; i < 1000; i++) {
+        const p = await down(scan, prefix, after, limit);
+        if (p.more) assert.ok(p.items.length > 0, "a page with more true is never empty");
+        out.push(...paths(p));
+        if (!p.more) return out;
+        after = p.items[p.items.length - 1]?.path;
+      }
+      throw new Error("the walk did not end");
+    }
+
+    t.it("descending: orders by code point, highest first, not by UTF-16 code unit", async () => {
+      const hi = "/k/\u{1F600}";
+      const lo = "/k/\u{E000}";
+      const { scan } = await setupDown([hi, lo, "/k/z", "/k/é"]);
+      if (!scan) return;
+      assert.deepEqual(paths(await down(scan, "/k/", undefined, 10)), [hi, lo, "/k/é", "/k/z"]);
+    });
+
+    t.it("descending: returns only keys under the prefix, treating _ and % as plain", async () => {
+      const { scan } = await setupDown([
+        "/a",
+        "/ab",
+        "/ab/c",
+        "/a0",
+        "/a-x",
+        "/a/b",
+        "/a/b/c",
+        "/b/a",
+        "/a_/x",
+        "/a%/x",
+      ]);
+      if (!scan) return;
+      const p = await down(scan, "/a/", undefined, 10);
+      assert.deepEqual(paths(p), ["/a/b/c", "/a/b"]);
+      assert.equal(p.more, false);
+      assert.deepEqual(paths(await down(scan, "/a_/", undefined, 10)), ["/a_/x"]);
+      assert.deepEqual(paths(await down(scan, "/a%/", undefined, 10)), ["/a%/x"]);
+    });
+
+    t.it("descending: the root prefix / returns every object, highest first", async () => {
+      const { scan } = await setupDown(["/b", "/a/c", "/a", "/@shared/a/{id}", "/c/d/e"]);
+      if (!scan) return;
+      const p = await down(scan, "/", undefined, 10);
+      assert.deepEqual(paths(p), ["/c/d/e", "/b", "/a/c", "/a", "/@shared/a/{id}"]);
+      assert.equal(p.more, false);
+    });
+
+    t.it("descending: returns reserved keys like any other", async () => {
+      const { scan } = await setupDown(["/a/x", "/a/@y", "/a/@y/z"]);
+      if (!scan) return;
+      assert.deepEqual(paths(await down(scan, "/a/", undefined, 10)), ["/a/x", "/a/@y/z", "/a/@y"]);
+    });
+
+    t.it("descending: each item carries the stored object as getObject reads it", async () => {
+      const { s, scan } = await setupDown([]);
+      await s.putObject?.(
+        "/a/b",
+        { owner: "alice", policy: { read: ["public"] }, members: { n: 3 } },
+        null,
+      );
+      if (!scan) return;
+      const p = await down(scan, "/a/", undefined, 10);
+      assert.deepEqual(
+        p.items.map((i) => [i.path, i.object]),
+        [["/a/b", await s.getObject("/a/b")]],
+      );
+    });
+
+    t.it("descending: after is exclusive from above, and need not be a stored key", async () => {
+      const { scan } = await setupDown(["/a/1", "/a/2", "/a/3"]);
+      if (!scan) return;
+      assert.deepEqual(paths(await down(scan, "/a/", "/a/3", 10)), ["/a/2", "/a/1"]);
+      assert.deepEqual(paths(await down(scan, "/a/", "/a/1", 10)), []);
+      assert.deepEqual(paths(await down(scan, "/a/", "/a/25", 10)), ["/a/2", "/a/1"]);
+      assert.deepEqual(paths(await down(scan, "/a/", "/a/0", 10)), []);
+      assert.deepEqual(
+        paths(await down(scan, "/a/", "/b", 10)),
+        ["/a/3", "/a/2", "/a/1"],
+        "after above the prefix",
+      );
+      assert.deepEqual(paths(await down(scan, "/a/", "/0", 10)), [], "after below the prefix");
+    });
+
+    t.it(
+      "descending: never returns a key at or after after, nor outside the prefix, whatever after is",
+      async () => {
+        const { scan } = await setupDown(["/a", "/a/1", "/a/2", "/ab", "/b"]);
+        if (!scan) return;
+        assert.deepEqual(paths(await down(scan, "/a/", "/ab", 10)), ["/a/2", "/a/1"]);
+        assert.deepEqual(paths(await down(scan, "/", "/a/2", 10)), ["/a/1", "/a"]);
+      },
+    );
+
+    t.it("descending: respects limit: 1, equal to the count, and above it", async () => {
+      const { scan } = await setupDown(["/a/1", "/a/2", "/a/3"]);
+      if (!scan) return;
+      const one = await down(scan, "/a/", undefined, 1);
+      assert.deepEqual(paths(one), ["/a/3"]);
+      assert.equal(one.more, true, "two more remain");
+      const all = await down(scan, "/a/", undefined, 3);
+      assert.deepEqual(paths(all), ["/a/3", "/a/2", "/a/1"]);
+      assert.equal(all.more, false, "a page that took the last key has no more");
+      const over = await down(scan, "/a/", undefined, 256);
+      assert.deepEqual(paths(over), ["/a/3", "/a/2", "/a/1"]);
+      assert.equal(over.more, false);
+    });
+
+    t.it("descending: an empty range is an empty page with more false", async () => {
+      const { scan } = await setupDown(["/b/1"]);
+      if (!scan) return;
+      assert.deepEqual(await down(scan, "/a/", undefined, 5), { items: [], more: false });
+    });
+
+    t.it("descending: pages with every limit visit each key once, in reverse", async () => {
+      const keys = Array.from({ length: 10 }, (_, i) => `/a/${String.fromCharCode(97 + i)}`);
+      const { scan } = await setupDown(keys);
+      if (!scan) return;
+      for (const limit of [1, 2, 3, 4, 9, 10, 11]) {
+        assert.deepEqual(await walkDown(scan, "/a/", limit), reversed(keys), `limit ${limit}`);
+      }
+    });
+
+    t.it("descending: pages across code-point order with no skip or repeat", async () => {
+      const keys = ["/k/z", "/k/é", "/k/\u{E000}", "/k/\u{FFFD}", "/k/\u{10000}", "/k/\u{1F600}"];
+      const { scan } = await setupDown(keys);
+      if (!scan) return;
+      assert.deepEqual(await walkDown(scan, "/k/", 2), reversed(keys));
+    });
+
+    t.it(
+      "descending: no skip or repeat while keys are inserted and deleted between calls",
+      async () => {
+        const stable = Array.from({ length: 12 }, (_, i) => `/a/s${String(i).padStart(2, "0")}`);
+        const { s, scan } = await setupDown(stable);
+        if (!scan) return;
+        assert.ok(s.putObject && s.deleteObject);
+        const seen: string[] = [];
+        let after: string | undefined;
+        for (let n = 0; n < 100; n++) {
+          const p = await down(scan, "/a/", after, 2);
+          if (p.more) assert.ok(p.items.length > 0, "a page with more true is never empty");
+          seen.push(...paths(p));
+          if (!p.more) break;
+          after = p.items[p.items.length - 1]?.path;
+          // Churn behind the cursor (higher keys, already passed) and ahead of it (lower keys, still to come).
+          await s.putObject(`/a/t${n}`, body("bob"), null);
+          await s.putObject(`/a/${String(n).padStart(2, "0")}-low`, body("bob"), null);
+          if (n % 2 === 1) {
+            const gone = await s.getObject(`/a/t${n - 1}`);
+            if (gone) await s.deleteObject(`/a/t${n - 1}`, gone.version);
+          }
+        }
+        assert.deepEqual([...seen].sort(), [...new Set(seen)].sort(), "no key twice");
+        assert.deepEqual(seen, [...seen].sort().reverse(), "descending across pages");
+        for (const k of stable)
+          assert.equal(seen.filter((x) => x === k).length, 1, `${k} appears once`);
+      },
+    );
+
+    t.it("descending: a sync store answers synchronously, with no promise", async () => {
+      const { s, scan } = await setupDown(["/a/1"]);
+      if (!scan || s.sync !== true) return;
+      const r = down(scan, "/a/", undefined, 10);
+      assert.equal(r instanceof Promise, false);
+      assert.deepEqual(
+        (r as ScanPage).items.map((i) => i.path),
+        ["/a/1"],
+      );
+    });
+
+    t.it("descending: refuses malformed input with a TypeError", async () => {
+      const { scan } = await setupDown(["/a/1", "/a/2"]);
+      if (!scan) return;
+      const any = scan as (...a: unknown[]) => unknown;
+      const bad = (label: string, call: () => unknown) =>
+        assert.rejects(
+          async () => call(),
+          (e) => e instanceof TypeError,
+          `${label} is a TypeError`,
+        );
+      for (const prefix of ["", "/a", "a/", "a/b/", "/a/\u0000", "/a/\uD800", "/a/\uDC00x/"]) {
+        await bad(`prefix ${JSON.stringify(prefix)}`, () => any(prefix, undefined, 5, DOWN));
+      }
+      for (const after of ["/a/\u0000", "/a/\uD800", "\uDC00"]) {
+        await bad(`after ${JSON.stringify(after)}`, () => any("/a/", after, 5, DOWN));
+      }
+      for (const limit of [0, -1, 1.5, Number.NaN, "3", undefined, null]) {
+        await bad(`limit ${String(limit)}`, () => any("/a/", undefined, limit, DOWN));
+      }
+      assert.deepEqual(paths(await down(scan, "/a/", undefined, 5)), ["/a/2", "/a/1"]);
+    });
+
+    t.it(
+      "descending: accepts { signal } beside descending, and false means ascending",
+      async () => {
+        const { scan } = await setupDown(["/a/1", "/a/2"]);
+        if (!scan) return;
+        const signal = new AbortController().signal;
+        assert.deepEqual(paths(await scan("/a/", undefined, 10, { signal, descending: true })), [
+          "/a/2",
+          "/a/1",
+        ]);
+        assert.deepEqual(paths(await scan("/a/", undefined, 10, { signal, descending: false })), [
+          "/a/1",
+          "/a/2",
+        ]);
+        assert.deepEqual(paths(await scan("/a/", "/a/1", 10, { descending: false })), ["/a/2"]);
       },
     );
   });

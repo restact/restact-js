@@ -8,8 +8,13 @@ Amended 2026-11-28, for #187: section 6's chunk size reason and Consequences' D1
 the measured row limit and the `maxObjectBytes` guidance; the core adds no check.
 Amended 2026-11-28, for #308: Consequences' row limit bullet counts an object's policy as stored and a verb's code and
 policy as capped, and says declarations have no total cap.
+Amended 2026-11-30, for #173: section 6's eviction item and head swap, Consequences' eviction and orphan items and the
+sweep in "Extension path" are decided: a sweep of orphan chunks and of expired artifacts. Accepted, approved by Christopher Byrd, 2026-12-01.
 Amended by ADR 0021 (2026-11-24): the route lookup is the `candidates` statement, and the schema has the index
 `<prefix>verbs_pattern`.
+Amended by ADR 0029 (2026-11-30), for #265: section 5's schema 2, the ledger tables and the compat range.
+Amended by ADR 0033 (2026-11-30), for #166: section 5's schema 3, the `(ns, owner)` indexes and the schema each store
+needs, and the extension path.
 
 ## Context
 
@@ -175,12 +180,16 @@ d1Store(db, opts?); d1Schema(opts?);
 ### 5. Schema
 
 ```
-<prefix>meta            (key PK, value)                       rows: schema = 1, compat = 1
+<prefix>meta            (key PK, value)                       rows: schema = 3, compat = 1
 <prefix>objects         (ns, path, parent, leaf, owner, policy, members, version, created_at, updated_at,
                          PK (ns, path))                       index (ns, parent, leaf)
+                                                              index (ns, owner), added by ADR 0033
 <prefix>verbs           (ns, name, pattern, owner, policy, declarations, lang, code, extra, version,
                          created_at, updated_at, PK (ns, name, pattern))
                                                               index (ns, pattern, name), added by ADR 0021
+                                                              index (ns, owner), added by ADR 0033
+<prefix>ledger          (ns, kind, scope, owner, holder, state, ...)   added by ADR 0029
+<prefix>ledger_charge   (ns, owner, win, n)                            added by ADR 0029
 <prefix>artifacts       (ns, key, gen, chunks, bytes_len, put_at, PK (ns, key))
 <prefix>artifact_chunks (ns, key, gen, i, bytes, put_at, PK (ns, key, gen, i))
 ```
@@ -197,9 +206,13 @@ d1Store(db, opts?); d1Schema(opts?);
   `sqlStore(driver, dialect, { namespace })` (Nathan, 2026-11-17). A later primary-key change would rewrite every
   table, which is why `ns` is in schema 1. Artifacts are namespaced too, so one namespace is one store.
 - `<prefix>meta` holds two rows: `schema`, the schema installed, and `compat`, the lowest code schema that may still
-  use the tables. This code is schema 1 and runs when `compat <= 1 <= schema`. An additive change (a new table or a
+  use the tables. This code is schema 3. The object and verb stores run when
+  `compat <= 3 && 3 <= schema`, because they read the owner indexes for the caps (ADR 0033), and refuse a table set
+  without them. The artifact store needs only the tables of schema 1 and runs when `compat <= 3 && 1 <= schema`. The
+  ledger needs `schema >= 2` and rejects its calls on a schema-1 database. An additive change (a new table or a
   nullable column) raises `schema` and leaves `compat`, so instances on the older build keep working while a host
-  rolls out the newer one. A breaking change raises both. Both are 1 here.
+  rolls out the newer one. A breaking change raises both. Here `schema` is 3 (ADR 0029 added the
+  ledger tables, ADR 0033 the owner indexes) and `compat` is 1.
 - The schema check runs before the store's first statement: at construction over a `sync` driver (after
   `sqliteStore` has run the schema), and before the first call over an async driver, where only a passing check is
   kept. It throws unless `meta` allows this code, with an error that names the prefix and the exported schema. An
@@ -223,21 +236,24 @@ d1Store(db, opts?); d1Schema(opts?);
   32 chunks of 1 MiB kills the local runtime, and reading costs about 0.3 s per MiB whatever the group size. The D1
   driver therefore reads one chunk per query (`chunksPerRead: 1`): a `get` of n MiB is n + 1 queries, the head and n
   chunks.
-  A `put` is one query per MiB plus the head statements. The first call on a store instance adds the `meta` read, and a
-  torn read repeats the head and chunk queries, up to three times. On the 50-query free plan a large artifact's `put`
-  and `get` in one invocation use a large share of the limit, and a `get` that retries can reach it, where the
-  driver's error propagates.
+  A `put` is one query per MiB plus the head statements, plus one sweep statement when it runs the sweep. The first
+  call on a store instance adds the `meta` read, and a torn read repeats the head and chunk queries, up to three
+  times. On the 50-query free plan a large artifact's `put` and `get` in one invocation use a large share of the
+  limit, and a `get` that retries can reach it, where the driver's error propagates.
 - `put(key, bytes)` moves the head row by compare-and-swap on its generation. Each step is one statement, and the
   chunk inserts are one statement per chunk:
   1. Read the head's generation `g0`, if the key has a head.
   2. Insert each chunk under a fresh random generation `g1`, with `put_at` from the store's clock.
-  3. Swap the head: an `UPDATE` that sets `gen = g1`, `chunks`, `bytes_len` and `put_at` where the key's `gen` is
-     `g0`, or, when step 1 found no head, an insert-if-absent of the head. One row changed wins; none loses, as for
-     an object write.
+  3. Swap the head: when step 1 found a head, an upsert that inserts the head with `gen = g1`, `chunks`, `bytes_len`
+     and `put_at`, and on conflict updates the row where the key's `gen` is still `g0`; when it found none, an
+     insert-if-absent. One row changed wins; none loses, as for an object write. The upsert means a head the sweep
+     deleted between steps 1 and 3 gets a fresh head, so such a put wins, while a head another put changed still
+     beats this put.
   4. The winner deletes the chunks of `g0`, the generation it replaced, and nothing else. A loser deletes its own
      chunks of `g1` unless a head row names `g1`, in the same statement. Both puts resolve, except that a cleanup
-     delete that fails rejects its `put` (section 2). The losing put is ordered before the winning one, as if it had
-     been written and then replaced.
+     delete that fails rejects its `put` (section 2). Of two puts that both found the same head, the loser is ordered
+     before the winner, as if it had been written and then replaced. A put whose head the sweep deleted finds no
+     head to beat and writes it fresh, unless a concurrent first put wrote one first, which it then loses to.
 - Generations are random and never reused, so a head that moved away cannot come back to `g0` and let a stale swap
   win. A generation becomes the head only after all its chunks are written, and only the put that replaces it
   deletes them, so the head's chunks are always present. After any interleaving of two puts of one key, `get`
@@ -257,8 +273,25 @@ d1Store(db, opts?); d1Schema(opts?);
 - The core hashes every artifact before use, so nothing a torn write could leave is ever run.
 - `put_at` is integer milliseconds from the store's clock: on the head, the time of the swap, and on every chunk
   row, the time of its insert. An orphan generation has no head, so its chunks' `put_at` is what dates it.
-- Nothing evicts. Draft ADR 0015 leaves eviction to the store, and a runner re-pin orphans every old key. A prune
-  helper waits until #27 fixes the key format.
+- A sweep evicts (#173; Nathan, 2026-11-24). Draft ADR 0015 leaves eviction to the store, and a runner re-pin orphans
+  every old key. It deletes orphan chunk rows, those of a generation no head names once their `put_at` is older than
+  `orphanAfterMs` (1 hour by default), and whole artifacts whose head `put_at` is older than `expireAfterMs` (30 days).
+  It never deletes the rows a head names, and a put in progress is younger than the window. Expiry dates from the
+  head's write, a `get` never writes, and a put after expiry writes a fresh head. A `put` runs it opportunistically:
+  one statement per run, at most once per `intervalMs` (1 hour) per process, keyed by prefix and namespace alone (stores
+  over different databases that share both share an interval), expired heads in an even slot of `intervalMs` and
+  orphan chunks in an odd one. Runs in adjacent slots alternate; a host whose puts always land on one parity runs one
+  kind only and schedules `sweepArtifacts` instead. Each deletes at most 100 rows through
+  `(ns, key) IN (SELECT ... LIMIT 100)` or `(ns, key, gen, i) IN (SELECT ... LIMIT 100)`. The head statement repeats
+  the age test in its outer WHERE, so a head rewritten after the subselect read it survives Postgres's recheck. The
+  chunk statement puts `NOT EXISTS` in the inner select and the age test outside it, so SQLite and D1 never read the
+  bytes of a chunk a head names. The sweep follows the put's own write, its error is swallowed, and an aborted signal
+  skips it. Hosts that schedule it set `artifactSweep: false` and call `sweepArtifacts`, exported and also carried by
+  the object `sqlStore` and the three store functions return, bound to their own driver, tables, namespace and clock.
+  It runs the two statements alternately until each deletes fewer than 100 rows or `maxStatements` (16) is reached.
+  A statement binds at most 4 parameters, inside D1's cap of 100. The chunks of an expired head are orphans afterwards
+  and the next chunk pass removes them. The prune helper that waits on #27
+  is a different thing: a cache keyed by artifact key.
 
 ### 7. Key lengths
 
@@ -431,13 +464,18 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
   so #27's size options must fit under the row. Draft ADR 0015 allows components up to 10 MiB; that figure follows ADR
   0015.
 - A `get` costs two queries, the head and then all its chunks in one `SELECT`; a concurrent put that forces the re-read
-  repeats both, up to four head reads in all. A `put` costs one query per MiB plus three. On D1 a `get` costs the head
-  plus one query per chunk (section 6).
-- Artifacts are never evicted. The tables grow with every re-pin until a prune helper exists, and on D1 the database
-  size limit bounds them.
+  repeats both, up to four head reads in all. A `put` costs one query per MiB plus three, and one more on the put that
+  runs the sweep. On D1 a `get` costs the head plus one query per chunk (section 6).
+- The orphan window must exceed the longest put. The core's own artifact put runs without a deadline, and a put still
+  writing chunks when they pass `orphanAfterMs` loses them, so its head names missing rows and a `get` of the key
+  misses until the next put of it. There is no floor on `orphanAfterMs` and no check at swap time.
+- Artifacts are evicted by the sweep (section 6): after `expireAfterMs` without a put, and a deleted artifact is a
+  miss that the core recompiles. A host that switches the automatic sweep off and never calls `sweepArtifacts` sees the
+  tables grow with every re-pin, and on D1 the database size limit bounds them.
 - A put that stops part-way leaves orphan chunks: its own generation when it stops before the swap, or after a lost
-  swap before deleting them, and the replaced generation when it stops after a winning swap. A later put of the key
-  deletes only the generation it replaces, so orphans stay until a sweep removes them ("Extension path").
+  swap before deleting them, and the replaced generation when it stops after a winning swap, or when a driver reports
+  0 rows for a swap that landed. A later put of the key deletes only the generation it replaces, so the sweep removes
+  the orphans once they are older than `orphanAfterMs`, and not before.
 - `extra` holds JSON values only. A binary field added to `VerbRecord` needs its own column and a schema change.
 - Tenants with the same component compile it once per namespace.
 - `atomic-invocation` and `transactional` are not available on this store. The core advertises neither on any store
@@ -445,7 +483,7 @@ None of these gives a verb, a value or a caller authority beyond the caller's.
 
 Revisit when:
 
-- #27's record fixes the artifact key format: the prune helper, and a cache in front of the `ArtifactStore`, since a
+- #27's record fixes the artifact key format: a cache in front of the `ArtifactStore`, since a
   SQL store moves the whole artifact over the connection on every read.
 - The core gains a store `query` method, or the store interface changes for #41 or #134.
 - A backend or capability planned below lands.
@@ -456,7 +494,7 @@ restact-js may later add features restactd has: an event log and outbox, idempot
 schedules, webhook replay, binary values, quotas and the `atomic-invocation` level. None is built here. What each
 would need from a store was checked against this design.
 
-- Atomic side records. An event row, a quota count, a blob reference or an idempotency record must commit with the
+- Atomic side records. An event row, a blob reference or an idempotency record must commit with the
   object write. The path is an optional `batch(statements)` on `Driver` that runs its statements atomically and
   returns each one's row count: D1's `batch`, one SQLite transaction, one Postgres transaction. It needs no
   interactive transaction, because the store makes each new `version` itself: a later statement in the batch can be
@@ -471,17 +509,15 @@ would need from a store was checked against this design.
   used now.
 - A schema change follows the `meta` numbers (section 5).
 - `KEY` is a reserved word in MySQL, so a MySQL dialect quotes identifiers through an optional `Dialect` field (#159).
-- A sweep of orphan chunks ([#173](https://github.com/stackumi/restact-js/issues/173)) deletes the chunk rows of a
-  generation that no head names once their `put_at` is older than any put can run. It needs no schema change, since
-  every chunk row carries `put_at` (section 6). A sweep without that age would delete the chunks of a put still in
-  flight, whose swap could then win with chunks missing.
+- The sweep needs no schema change, since every chunk row carries `put_at` (section 6). Without `put_at` it would
+  delete the chunks of a put still in flight, whose swap could then win with chunks missing.
 - A new backend is a dialect, or one of the two shipped, and glue that maps the host's connection to `all` and `run`
   with rows changed, as a subpath export. It ships when the three contract suites pass on it, the race cases over
   real concurrency, and its README gives its key and row ceilings. Durable Object SQL (#161) is `sqliteDialect` over
   `sql.exec(query, ...params).toArray()`.
-- Not added now: an index on `owner` (a per-owner cap or listing needs it, and an unused index costs every write), a
-  change sequence on objects (an event log starts when the feature does and needs no backfill), and a generic blob
-  table (the artifact chunk code is written so a second table can reuse it).
+- Added later: an index on `(ns, owner)`, added by ADR 0033 for the caps.
+- Not added now: a change sequence on objects (an event log starts when the feature does and needs no backfill), and a
+  generic blob table (the artifact chunk code is written so a second table can reuse it).
 
 ## Scope
 
@@ -489,17 +525,15 @@ would need from a store was checked against this design.
 
 Each has an issue, and each fits the seam without changing it. The package README lists them the same way.
 
-- A sweep of orphan artifact chunks (#173).
 - A Durable Object SQL adapter (#161): the one `sync` store on Workers.
 - MySQL as another dialect (#159), after a spike that settles collation, key length and row-count behaviour.
 - A Redis store (#160), after a spike that settles what it can declare about durability.
 - The ETag key kept in the store (#165), so instances on one table set share it without the host handing it out.
-- Per-owner caps on stored objects and bytes (#166).
 
 ### Waiting on other work
 
 - `query` on the SQL store: added with the store interface method, when the core serves the Objects query.
-- An R2 or KV `ArtifactStore`, a cache in front of the `ArtifactStore`, and the artifact prune helper: #27 decides.
+- An R2 or KV `ArtifactStore`, a cache in front of the `ArtifactStore`, and the artifact key format: #27 decides.
 - Storing the ETag (#41) and fewer reads per write (#134): each changes the store interface.
 - Publishing to npm: blocked on stackumi/restactd#476.
 

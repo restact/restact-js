@@ -8,6 +8,7 @@ const TITLES: Record<string, string> = {
   unavailable: "Service unavailable",
   "method-not-allowed": "Method not allowed",
   conflict: "Conflict",
+  quota: "Quota exceeded",
   "precondition-failed": "Precondition failed",
   "object-too-large": "Object too large",
   "payload-too-large": "Payload too large",

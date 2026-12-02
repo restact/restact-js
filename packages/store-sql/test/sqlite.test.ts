@@ -1,5 +1,6 @@
 // The contract suites exactly as a host runs them (the core README's "Stores"), over node:sqlite.
 
+import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import {
@@ -19,9 +20,14 @@ for (const [label, opts] of [
   ["default page size", {}],
   ["pageSize 1", { pageSize: 1 }],
 ] as const) {
-  objectStoreContract({ describe, it }, `sqliteStore, ${label}`, () => {
-    return sqliteStore(new DatabaseSync(":memory:"), opts).objects;
-  });
+  objectStoreContract(
+    { describe, it },
+    `sqliteStore, ${label}`,
+    () => {
+      return sqliteStore(new DatabaseSync(":memory:"), opts).objects;
+    },
+    { scan: true, scanDescending: true },
+  );
   objectStoreContract(
     { describe, it },
     `sqliteStore, ${label}, guard`,
@@ -37,3 +43,19 @@ for (const [label, opts] of [
     () => sqliteStore(new DatabaseSync(":memory:"), opts),
   );
 }
+
+describe("sqliteStore scan", () => {
+  it("defines scan, so the core can serve verb-object-query on it (ADR 0031)", () => {
+    const { objects } = sqliteStore(new DatabaseSync(":memory:"));
+    assert.equal(typeof (objects as { scan?: unknown }).scan, "function");
+  });
+});
+
+// #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
+describe("sqliteStore usage", () => {
+  it("objects and verbs each have a usage method", () => {
+    const { objects, verbs } = sqliteStore(new DatabaseSync(":memory:"));
+    assert.equal(typeof (objects as { usage?: unknown }).usage, "function");
+    assert.equal(typeof (verbs as { usage?: unknown }).usage, "function");
+  });
+});

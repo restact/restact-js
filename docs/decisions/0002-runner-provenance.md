@@ -45,7 +45,10 @@ The bytes are checked twice:
   differs (a hand-edited glue among them) or a listed file is missing, or when the `generator` digest (SHA-256 of
   `scripts/transpile.ts` and `scripts/pair.ts`, where the jco flags live) differs. The Dynamic Workers child bundle
   (`gen/workerd/js-child.js`, [ADR 0026](0026-dynamic-workers-executor.md)) has its own entries, `jsChild` and
-  `childBuild`; `ensure-gen` regenerates it on its own with `transpile.ts --child`, which leaves the jco part of `gen/`
+  `childBuild`, and so do the wr and cc bundles (`wrChild`, `ccChild`; `childBuild` is taken over every digest present).
+  The wr kind runs a second JSPI build of the pinned `wasm_runner`, `gen/wasm_runner_jspi/`, made by `transpile.ts` from
+  the same pinned bytes, with entries `wasmRunnerJspi` and `wasmRunnerJspiGlue`; the cc kind reuses the sync compiler
+  glue (`wasmCompiler`, `wasmCompilerGlue`). `ensure-gen` regenerates it on its own with `transpile.ts --child`, which leaves the jco part of `gen/`
   as it is and refuses to run if that part is missing or stale. The expected
   hashes therefore ship with the glue and never come through the byte source; `bytes(name)` serves `.wasm` files
   only.

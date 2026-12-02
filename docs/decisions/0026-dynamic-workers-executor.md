@@ -10,6 +10,12 @@ Amendment, 2026-11-29 (Nathan Byrd, #314 W3b): sections 1 and 7, Slices and Cons
 source strings (`gen/workerd/<kind>-child.js`), the `childBuild` id part and the W3 split into W3a, W3b and W3c; section 2
 records the child's bounded wait for its log acks.
 
+Amendment, 2026-12-01 (Nathan Byrd approved the design on 2026-11-29, #314 W3c): section 1 now describes the `wr` and
+`cc` kinds as built, with their bundles `gen/workerd/wr-child.js` and `gen/workerd/cc-child.js`, and the `childBuild`
+id part taken over every present bundle digest. Cost and "Remaining unknowns and M22 results" now carry the billing
+read-back posted on [#16](https://github.com/stackumi/restact-js/issues/16#issuecomment-7335301666); the figures there
+are measured totals for the spike, not list-price reading alone.
+
 ## Context
 
 ADR 0023 section 6 left the Dynamic Workers driver to a spike (#16) and gave question 1: what the driver reports if the
@@ -52,7 +58,25 @@ never through `env` or `WorkerCode`: the frame, `heapBytes`, `maxTicks` (which t
 child sets per instantiate), the bridge stub, and `cpuMs` through `getEntrypoint(..., { limits })`.
 
 There are three child kinds, each with its own code and id prefix, to keep each isolate small: `js:` runs the QuickJS
-runner, `wr:` the wasm runner and `cc:` the compiler. A compile that exhausts memory (ADR 0015 section 8: nested
+runner, `wr:` the wasm runner and `cc:` the compiler. Each has its own bundle, `gen/workerd/{js,wr,cc}-child.js`, and its
+own digest in `gen/integrity.js` (`jsChild`, `wrChild`, `ccChild`). `childBuild` is a hash over every digest that is
+present, taken in the fixed order js, wr, cc, so a changed bundle of any kind starts new isolate ids.
+
+- **`wr`** (`createWasmChild`, `src/workerd/wasm-child.ts`) runs a RUN or HTTP frame on a JSPI transpile of the pinned
+  `wasm_runner`, `gen/wasm_runner_jspi/`. `scripts/transpile.ts` builds it from the pinned bytes, with async imports
+  equal to every `rest-act:plugin/` function the sync glue names plus `restactd:wasm-runner/fuel#compose`, and `invoke`
+  as the async export. Its core modules and glue have the entries `wasmRunnerJspi` and `wasmRunnerJspiGlue`. The
+  runner reads no clock during a run, so there is no poll: fuel (section 6) and `cpuMs` end it. `compose` goes through
+  the same call as every import, so its checks and the caller's authority apply, and the `lent` fuel comes back
+  unchanged as `back`. The runtime's attested codes are `WASM_CODES`, in the leaf `src/wasmCodes.ts` with
+  `mapValidateTrap` and `composeRefusal`, so the child ships them without `wasm.ts`.
+- **`cc`** (`createCompileChild`, `src/workerd/compile-child.ts`) runs VALIDATE on the sync compiler glue
+  (`gen/wasm_compiler/`, entries `wasmCompiler` and `wasmCompilerGlue`). The compiler imports WASI only, so it needs no
+  JSPI build and never calls `fwd`. It returns the envelope bytes, and the front decodes them and recomputes the
+  artifact hash before the core's checks, so the child's output is never trusted as an outcome. A trap is classified by
+  what the compiler wrote to stderr (`mapValidateTrap`).
+
+Both children take the kind from the executor's options and refuse a frame of another kind with `host-error`. A compile that exhausts memory (ADR 0015 section 8: nested
 `br_table`s reach 148 MiB) kills one child; M21 measured that only that child died. In process the same compile kills
 the front isolate.
 
@@ -385,8 +409,34 @@ ADR 0023 section 6 listed these assumptions before the spike. The table keeps th
 
 Unit prices, by reading on 2026-11-29: a Workers request $0.30 per million, CPU $0.02 per million ms, a Durable Object
 request $0.15 per million, Durable Object duration $1.5625 per million seconds at 128 MB, Dynamic Worker creation $0.002
-beyond 1,000 a month. **All figures here are list price, unverified.** M18's dashboard read-back (due 2026-11-30)
-checks creations per id, requests per call, whether overrun CPU is billed and the idle tail, and may move them.
+beyond 1,000 a month. The unit prices and the profile table are list price by reading. The read-back below, posted on
+[#16](https://github.com/stackumi/restact-js/issues/16#issuecomment-7335301666), is the account's Workers & Pages
+overview and Billable Usage for the spike. Every hosted run was on 2026-11-29, the first day of the billing period, so
+the totals cover the spike and nothing else, and all of it fell inside the included amounts ($0.00).
+
+| Item                                | Total for the spike                                             |
+| ----------------------------------- | --------------------------------------------------------------- |
+| Dynamic Workers                     | 332                                                             |
+| Workers requests                    | 1.81k                                                           |
+| Workers CPU                         | 173.25k ms                                                      |
+| Durable Objects requests            | 1.72k                                                           |
+| Durable Objects duration            | 27.59 GB-s                                                      |
+| Durable Objects rows written / read | 783 / 548 (the spike's log object; the executor stores nothing) |
+
+- **Creations (M18 confirmed).** 1,000 calls through one slot and one `get()` id did not bill 1,000 creations; the whole
+  spike shows 332. A tally of the spike scripts gives about 330 unique children (about 264 `load()` children in the
+  first hosted run, about 50 in M1 to M7, about 20 fixed ids in batch 2 and 4 in M22), within the tally's error of about
+  15. So a creation is billed once per unique id (or `load()`) per day, not per isolate. This is strong evidence by
+  tally, not proof.
+- **L1 retires.** M22c's 40 deferred `abortIsolate()` retires, M16's retires and the CPU-kill re-creations apparently
+  added no creations, so L1 stays the anonymous default at about 37 ms per call.
+- **Requests per verb.** 1.81k Workers requests fits one per front request plus one per call into a child (M18 alone is
+  1,000), and 1.72k Durable Object requests is mostly M18's 1,000 executor calls: about one front request, one executor
+  request and one child request per verb, as the design assumed.
+- **Overrun CPU is still unmeasured.** The 173 s mixes deliberate burns with about 30 to 40 kills and cannot be split from
+  a per-day total. It stays "assumed billed" below; W8 can measure it with a dedicated run.
+- **No long Durable Object idle tail.** 27.6 GB-s is about 220 s at 128 MB, close to the executors' active time across
+  the runs.
 
 Assumptions: front CPU 2 ms per call (unmeasured); runner instantiation 5 ms CPU (unmeasured); 20 ms of executor wall per
 warm call (derived); a poll costs 14 ms (M8); the overrun is 2.2 s and billed as CPU (unmeasured); reuse level L2. A
@@ -450,9 +500,10 @@ polled, the upper end that it is adversarial.
 
 | Unknown                                               | Matters for                             | How to settle it                                                   |
 | ----------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------ |
-| Whether `abortIsolate()` re-creation bills a creation | L1 as a default or host option          | The dashboard after M22c                                           |
+| Whether `abortIsolate()` re-creation bills a creation | L1 as a default or host option          | Resolved by the read-back: apparently not (tally, not proof)       |
 | Hosted fuel rate against the 1e8 per second clamp     | Wasm verbs ending `429` before the wall | The hosted CI job (M22d was skipped: the spike had no wasm runner) |
-| M18's read-back, due 2026-11-30                       | Every cost figure                       | Nathan reads the dashboard                                         |
+| M18's read-back                                       | Every cost figure                       | Resolved: confirmed, see Cost                                      |
+| Whether overrun CPU is billed                         | The overrun rows of the cost table      | A dedicated run in W8 (#360)                                       |
 | An executor reset with children in flight             | The promise 4 corner (#320)             | Cloudflare                                                         |
 | The overrun's maximum                                 | Promise 2's second part                 | Cloudflare only                                                    |
 
@@ -467,7 +518,7 @@ bound from the front by `script_name` (M22e: the shape works, and the executor's
   after the limit in 20 of 20 runs.
 - M22c, a fresh isolate per call by deferred `abortIsolate()`: 40 calls on 40 isolates at p50 59 ms and p95 88 ms,
   against p50 22 ms and p95 34 ms on one reused isolate. L1 adds about 37 ms per call; whether each retire bills a
-  creation waits on the dashboard.
+  creation was read back on 2026-11-29: it apparently does not (see Cost).
 - M22d was skipped: the spike carried no wasm verb runner.
 
 Questions for Cloudflare, most important first: the size and maximum of `cpuMs`'s "built-in flexibility" and a strict
@@ -490,9 +541,9 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   unchanged.
 - W2: `gen/js_runner_jspi/` built from the pinned bytes by `scripts/transpile.ts`; the async-import list; the integrity entry.
 - W3: the child entry, the tick-hook poll, a fresh instance per call, optional retire. After M22a. Split as W3a (#343,
-  done: the child), W3b (ships the js child as source strings, with the Runner wrapper and `retire`) and W3c (the wr
+  done: the child), W3b (ships the js child as source strings, with the Runner wrapper and `retire`) and W3c (done: the wr
   kind on a JSPI transpile of the pinned `wasm_runner`, regenerated from the pinned bytes by the repo's script, and the
-  cc kind on the sync compiler glue).
+  cc kind on the sync compiler glue, each with its own bundle and digest; #314).
 - W4: the executor Durable Object (env check, sessions, T = 1, id leases, queue, `cpuMs`, observed-end freeing).
 - W5: the front half `createWorkerdDriver` (refusals, the probe, `FrameBridge`, timers, the adaptive K rule, outcome
   re-derivation, slot choice). After ADR 0023 slice 2, W1 and W4.
@@ -521,10 +572,11 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 - A host deploys two scripts and binds the executor by `script_name`. The package grows by about 1.7 MB (the JSPI glue plus a
   second, byte-identical copy of the core written by jco; W9 could serve the duplicate from the sync file); the executor
   script is about 1.7 MB uncompressed for the JS kind, under the paid plan's 10 MB compressed. W3b adds about 2 MB
-  unpacked for the js bundle until W9 drops `gen/js_runner_jspi/` from the package; the wr bundle will be about 2.4 MB
-  and the cc bundle about 9.1 MB as base64 (W3c). All three are estimated near 4 MB compressed, under 10 MB; W8 (#360)
+  unpacked for the js bundle until W9 drops `gen/js_runner_jspi/` from the package; the wr bundle is about 2.5 MB
+  and the cc bundle about 9.2 MB as base64 (W3c). All three are estimated near 4 MB compressed, under 10 MB; W8 (#360)
   measures Dynamic Worker code-size acceptance. No new npm
   dependency; jco 1.41.0 is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
   imports every entry (ADR 0023 slice 11).
 - Self-hosted `workerd` has no untrusted path until #319 lands.
-- Every dollar figure is list price and unverified until M18's read-back.
+- The unit prices are list price by reading. The creation, request and idle-tail assumptions are checked by the read-back
+  in Cost; the overrun CPU billing is still unmeasured until W8.

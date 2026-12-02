@@ -25,15 +25,17 @@ import {
 } from "./runner.ts";
 import { isAborted, notSignal } from "./signal.ts";
 import { createWasiStubs } from "./stubs.ts";
+import { composeRefusal, mapValidateTrap, WASM_CODES } from "./wasmCodes.ts";
 import {
   decodeEnvelope,
   encodeRun,
   encodeValidate,
   FUEL_IMPORT,
   MAX_MEMORY,
-  VALIDATE_TRAP,
   WasmFrameError,
 } from "./wasmFrame.ts";
+
+export { mapValidateTrap, WASM_CODES };
 
 export type Envelope = {
   artifactSha256: string;
@@ -52,13 +54,7 @@ export function fuelImport(invoke: (verb: string, input: Uint8Array) => unknown)
       try {
         return { reply: invoke(verb, input) as { tag: "ok"; val: Uint8Array }, back: lent };
       } catch (e) {
-        // Only a refusal carrying its own payload is the verb's err; a host failure ends the run.
-        const p = Object.hasOwn(e ?? {}, "payload")
-          ? (e as { payload: unknown }).payload
-          : undefined;
-        const { code, message } = (p ?? {}) as { code?: unknown; message?: unknown };
-        if (typeof code !== "string" || typeof message !== "string") throw e;
-        return { reply: { tag: "err" as const, val: { code, message } }, back: lent };
+        return { reply: composeRefusal(e), back: lent };
       }
     },
     settle(_left: bigint): void {},
@@ -83,14 +79,6 @@ export type WasmVerbs = {
   invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
 };
 
-// The runtime build mints these four (H7); a verb's own forgery of one is invalid-input, not minted.
-export const WASM_CODES: ReadonlySet<string> = new Set([
-  "cpu-budget",
-  "memory-limit",
-  "trap",
-  "internal",
-]);
-
 // What the js driver shares with the wasm one: the per-call imports wiring and the one outcome mapper.
 export type WasmHost = {
   wire(): { slot: Spare["slot"]; plugin: PluginImports } & NonNullable<
@@ -113,17 +101,6 @@ const fail = (code: string, message: string): { ok: false; error: RunnerError } 
   ok: false,
   error: { code, message, minted: true },
 });
-
-// H14: a trapped VALIDATE is classified by what the compiler wrote to stderr before it died.
-export function mapValidateTrap(o: { capture: Uint8Array; recompile: boolean }): RunnerError {
-  const text = new TextDecoder().decode(o.capture);
-  const t = o.recompile
-    ? VALIDATE_TRAP.recompile
-    : VALIDATE_TRAP.markers.some((m) => text.includes(m))
-      ? VALIDATE_TRAP.outOfMemory
-      : VALIDATE_TRAP.other;
-  return { code: t.code, message: t.message, minted: true };
-}
 
 // maxTicks is the js runner's variable; a wasm verb's guest gets no environment.
 export const withoutEnv = <T extends { env?: unknown }>({

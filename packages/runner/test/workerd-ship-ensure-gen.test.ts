@@ -81,7 +81,7 @@ async function integrityOf(gen: string): Promise<Record<string, unknown>> {
   )) as Record<string, unknown>;
 }
 const withoutChild = (i: Record<string, unknown>) => {
-  const { jsChild: _a, childBuild: _b, ...rest } = i;
+  const { jsChild: _a, childBuild: _b, wrChild: _c, ccChild: _d, ...rest } = i;
   return rest;
 };
 

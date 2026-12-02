@@ -1,0 +1,299 @@
+// The host side of the limit shell (ADR 0024 section 2, slice 6a): the argument lists the host builds, the parse of the
+// shell's lines on stderr, and their mapping to refusals. Pure: no node: import, so the file loads on any runtime. The
+// child imports parseChildArgs only; Refusal is a type import, so refusals.ts never loads in a child.
+import type { Refusal } from "./refusals.ts";
+
+export const SHELL_NAME = "restact-limit";
+export const SHELL_CONTRACT = 1;
+
+const PREFIX = SHELL_NAME + "/" + String(SHELL_CONTRACT) + " ";
+
+// The value keys of each id's line, in the order the shell writes them (path last). The ids are the reach spec's, in
+// the order the shell makes its attempts (test/fixtures/process/reach-spec.json).
+const REACH_KEYS = {
+  "self-signal": [],
+  "self-environ": [],
+  "dev-null-write": ["path"],
+  "self-proc-owner": ["path"],
+  "mountinfo-read": ["path"],
+  "package-read": ["file"],
+  "nspid-self": [],
+  "root-mount": ["path"],
+  "pidns-read": ["path"],
+  "cap-prm": ["cap"],
+  "no-new-privs": [],
+  "core-pattern": ["path"],
+  "dev-null-owner": ["uid", "path"],
+  "host-signal": ["pid"],
+  "host-environ": ["pid"],
+  "helper-signal": ["pid"],
+  "helper-environ": ["pid"],
+  "package-append": ["file"],
+  "path-symlink": ["path"],
+  "package-mount": ["path"],
+  "path-writable": ["path"],
+  "owned-mount": ["path"],
+  "secret-readable": ["path"],
+} as const satisfies Record<string, readonly string[]>;
+
+const SHELL_KEYS = {
+  "shell-ulimit": ["limit", "value"],
+  "shell-limits": ["limit", "want", "soft", "hard"],
+  "shell-cd": [],
+} as const satisfies Record<string, readonly string[]>;
+
+const KEYS: Readonly<Record<string, readonly string[]>> = { ...REACH_KEYS, ...SHELL_KEYS };
+
+export const REACH_IDS: readonly string[] = Object.freeze(Object.keys(REACH_KEYS));
+
+// The reach ids whose refusal carries the spec id as "control": the controls, and the attempts whose text names the
+// control that makes them mean something.
+const WITH_CONTROL: ReadonlySet<string> = new Set([
+  "self-signal",
+  "self-environ",
+  "dev-null-write",
+  "self-proc-owner",
+  "mountinfo-read",
+  "package-read",
+  "nspid-self",
+  "root-mount",
+  "pidns-read",
+  "host-signal",
+  "host-environ",
+  "helper-signal",
+  "helper-environ",
+]);
+
+export type ShellInput = Readonly<{
+  mode: "test" | "skip";
+  dataBytes: number | "unlimited";
+  taskLimit?: number;
+  hostPid: number;
+  hostPidNamespace: string;
+  helperPid?: number;
+  node: string;
+  root: string;
+  packageFiles: readonly string[];
+}>;
+
+function positive(n: number, what: string): string {
+  if (!Number.isSafeInteger(n) || n < 1) {
+    throw new Error(
+      "restact: internal error: the limit shell's " + what + " is not a positive integer",
+    );
+  }
+  return String(n);
+}
+
+// From the shell's name through "--": the host appends the child's argv.
+export function shellArgs(i: ShellInput): readonly string[] {
+  const data =
+    i.dataBytes === "unlimited"
+      ? "unlimited"
+      : positive(Math.floor(i.dataBytes / 1024), "data limit");
+  return [
+    SHELL_NAME,
+    String(SHELL_CONTRACT),
+    i.mode === "test" ? "reach" : "skip",
+    data,
+    i.taskLimit === undefined ? "-" : positive(i.taskLimit, "task limit"),
+    positive(i.hostPid, "host pid"),
+    i.hostPidNamespace,
+    i.helperPid === undefined ? "-" : positive(i.helperPid, "helper pid"),
+    i.node,
+    i.root,
+    String(i.packageFiles.length),
+    ...i.packageFiles,
+    "--",
+  ];
+}
+
+const CHILD_ID = /^[0-9a-f]{32}$/;
+
+// Node's flags: the package tree and /proc/self/limits are the only reads the permission model grants. The shell
+// appends --restact-fds, so the child's command line begins with this list.
+export function childArgv(c: {
+  node: string;
+  root: string;
+  entry: string;
+  id: string;
+}): readonly string[] {
+  if (!CHILD_ID.test(c.id)) {
+    throw new Error("restact: internal error: a child id is 32 lowercase hexadecimal characters");
+  }
+  return [
+    c.node,
+    "--permission",
+    "--allow-fs-read=" + c.root,
+    "--allow-fs-read=/proc/self/limits",
+    "--no-addons",
+    "--disallow-code-generation-from-strings",
+    "--max-old-space-size=128",
+    "--openssl-config=/dev/null",
+    c.entry,
+    "--restact-id=" + c.id,
+  ];
+}
+
+// The script is one argument, so no launcher splits or runs any part of it.
+export function spawnArgv(
+  prefix: readonly string[],
+  script: string,
+  shell: readonly string[],
+  child: readonly string[],
+): readonly string[] {
+  return [...prefix, "/bin/sh", "-c", script, ...shell, ...child];
+}
+
+export type ShellLine = Readonly<{ id: string; values: Readonly<Record<string, string>> }>;
+export type ShellReport = Readonly<{
+  usage?: string;
+  refused: readonly ShellLine[];
+  unknown: number;
+  complete: boolean;
+}>;
+
+// Reads the shell's lines from the head of a child's stderr. A child that has said hello is the verb's, and a line it
+// prints is its own text, so there is no report.
+export function parseShellReport(
+  stderrHead: string,
+  o: { helloSeen: boolean },
+): ShellReport | undefined {
+  if (o.helloSeen) return undefined;
+  const refused: ShellLine[] = [];
+  let usage: string | undefined;
+  let unknown = 0;
+  let complete = false;
+  for (const line of stderrHead.split("\n")) {
+    if (!line.startsWith(PREFIX)) continue;
+    const body = line.slice(PREFIX.length);
+    const sp = body.indexOf(" ");
+    const verb = sp < 0 ? body : body.slice(0, sp);
+    const rest = sp < 0 ? "" : body.slice(sp + 1);
+    if (verb === "end") {
+      complete = true;
+    } else if (verb === "usage") {
+      usage ??= rest === "" ? "unspecified" : rest;
+    } else if (verb === "refuse") {
+      const parsed = parseRefuse(rest);
+      unknown += parsed.unknown;
+      if (parsed.line !== undefined) refused.push(parsed.line);
+    } else {
+      unknown += 1;
+    }
+  }
+  return usage === undefined
+    ? { refused, unknown, complete }
+    : { usage, refused, unknown, complete };
+}
+
+function parseRefuse(rest: string): { line?: ShellLine; unknown: number } {
+  const sp = rest.indexOf(" ");
+  const id = sp < 0 ? rest : rest.slice(0, sp);
+  const keys = Object.hasOwn(KEYS, id) ? KEYS[id] : undefined;
+  if (keys === undefined) return { unknown: 1 };
+  const values: Record<string, string> = {};
+  let unknown = 0;
+  let tail = sp < 0 ? "" : rest.slice(sp + 1);
+  while (tail !== "") {
+    // path= takes the rest of the line, spaces included: it is the only value that can hold them.
+    if (tail.startsWith("path=")) {
+      if (keys.includes("path") && !Object.hasOwn(values, "path")) values.path = tail.slice(5);
+      else unknown += 1;
+      break;
+    }
+    const next = tail.indexOf(" ");
+    const token = next < 0 ? tail : tail.slice(0, next);
+    tail = next < 0 ? "" : tail.slice(next + 1);
+    const eq = token.indexOf("=");
+    const key = eq < 0 ? token : token.slice(0, eq);
+    if (eq < 0 || !keys.includes(key) || Object.hasOwn(values, key)) unknown += 1;
+    else values[key] = token.slice(eq + 1);
+  }
+  return { line: { id, values }, unknown };
+}
+
+const FILE_INDEX = /^(?:0|[1-9][0-9]{0,8})$/;
+
+function usageRefusal(reason: string): Refusal {
+  return { code: "shell-usage", values: { reason }, raw: PREFIX + "usage " + reason };
+}
+
+// A line as the shell wrote it, rebuilt from its parsed values, which keep the order they came in.
+function rawOf(l: ShellLine): string {
+  let s = PREFIX + "refuse " + l.id;
+  for (const [k, v] of Object.entries(l.values)) s += " " + k + "=" + v;
+  return s;
+}
+
+// The refusals of a report. A file=<index> becomes the host's own path; a path= value stays raw for escapeAndCut. A
+// line the host cannot map, or a value a text needs and the line lacks, is a shell-usage refusal: never silence.
+export function shellRefusals(r: ShellReport, i: ShellInput): readonly Refusal[] {
+  const out: Refusal[] = [];
+  if (r.usage !== undefined) out.push(usageRefusal(r.usage));
+  for (const l of r.refused) {
+    const keys = KEYS[l.id] ?? [];
+    if (!keys.every((k) => Object.hasOwn(l.values, k))) {
+      out.push(usageRefusal("missing-value"));
+      continue;
+    }
+    const values: Record<string, string> = {};
+    if (WITH_CONTROL.has(l.id)) values.control = l.id;
+    let ok = true;
+    for (const k of keys) {
+      const v = l.values[k] ?? "";
+      if (k === "file") {
+        const path = FILE_INDEX.test(v) ? i.packageFiles[Number(v)] : undefined;
+        if (path === undefined) ok = false;
+        else values.file = path;
+      } else {
+        values[k] = v;
+      }
+    }
+    if (!ok) {
+      out.push(usageRefusal("bad-file-index"));
+      continue;
+    }
+    const code = l.id.startsWith("shell-") ? l.id : "reach-" + l.id;
+    // The code and its value keys come from the tables above, which mirror refusals.ts's ValuesByCode.
+    out.push({ code, values, raw: rawOf(l) } as Refusal);
+  }
+  if (r.unknown > 0) out.push(usageRefusal("unknown-line"));
+  return out;
+}
+
+const FDS = /^(?:|[1-9][0-9]*(?:,[1-9][0-9]*)*)$/;
+
+// The child's id and the descriptor list the shell appended, from process.argv: undefined when either is missing,
+// repeated or malformed.
+export function parseChildArgs(
+  argv: readonly string[],
+): { id: string; fds: readonly number[] } | undefined {
+  const ids = argv.slice(2).filter((a) => a.startsWith("--restact-id="));
+  const lists = argv.slice(2).filter((a) => a.startsWith("--restact-fds="));
+  const id = ids[0]?.slice("--restact-id=".length);
+  const list = lists[0]?.slice("--restact-fds=".length);
+  if (ids.length !== 1 || lists.length !== 1 || id === undefined || list === undefined) {
+    return undefined;
+  }
+  if (!CHILD_ID.test(id) || !FDS.test(list)) return undefined;
+  return { id, fds: list === "" ? [] : list.split(",").map(Number) };
+}
+
+// The files the shell tests: package.json at the root and everything under gen/ and under dist/ (or src/), sorted. A
+// symbolic link stays in the list so the shell refuses it; directories and other kinds do not.
+export function selectPackageFiles(
+  listing: readonly { path: string; kind: "file" | "dir" | "link" | "other" }[],
+  o: { root: string; code: "dist" | "src" },
+): readonly string[] {
+  const base = o.root + "/";
+  return listing
+    .filter((e) => e.kind === "file" || e.kind === "link")
+    .map((e) => e.path)
+    .filter((p) => {
+      if (!p.startsWith(base)) return false;
+      const rel = p.slice(base.length);
+      return rel === "package.json" || rel.startsWith("gen/") || rel.startsWith(o.code + "/");
+    })
+    .sort();
+}

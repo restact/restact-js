@@ -1,4 +1,4 @@
-// Slice 5, tests 5.01 to 5.08: the WIT tables in src/wit.ts (ADR 0023 section 3, ADR 0024 section 3). The tables are
+// Tests 5.01 to 5.08: the WIT tables in src/wit.ts (ADR 0023 section 3, ADR 0024 section 3). The tables are
 // compared with jco's typings in gen/, so a drift in either is caught here and not by a child's first call.
 // 5.07 needs no test of its own: dispatch.test.ts, pool-dispatch.test.ts and pool-bridge.test.ts pass unedited once
 // DECODERS is derived from WIT_TYPES, and the repo's test command runs them.

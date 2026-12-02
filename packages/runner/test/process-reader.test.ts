@@ -91,7 +91,8 @@ test("5.42 a declared length of 67,108,861 is over-cap once the 4 length bytes a
   });
   assert.deepEqual(res(result), { k: "over-cap", declared });
   assert.ok(r.buffered <= 20, "buffered " + r.buffered);
-  assert.ok(owned(r) <= HDR + 4 * KiB, "owned " + owned(r));
+  // The cap check runs on the length alone, so nothing is held after the result.
+  assert.ok(owned(r) <= HDR, "owned " + owned(r));
   assert.ok(grew < MiB, "arrayBuffers grew by " + grew);
 });
 
@@ -112,8 +113,18 @@ test("5.44 a declared length of 67,108,860 with 16 bytes pushed waits for more a
   });
   assert.deepEqual(res(result), { k: "more" });
   assert.equal(r.buffered, 20);
+  // 11 body bytes arrived, so a body buffer of up to 4 KiB is allowed.
   assert.ok(owned(r) <= HDR + 4 * KiB, "owned " + owned(r));
   assert.ok(grew < MiB, "arrayBuffers grew by " + grew);
+  // With only the 9 header bytes in, no body byte has arrived and nothing is allocated for the declared length.
+  const headerOnly = createFrameReader();
+  headerOnly.push(lengthAnd(67_108_860, 5));
+  assert.deepEqual(res(headerOnly.next()), { k: "more" });
+  assert.equal(headerOnly.buffered, 9);
+  assert.ok(
+    owned(headerOnly) <= HDR,
+    "after the header alone the reader owns " + owned(headerOnly),
+  );
 });
 
 test("5.45 declared lengths 0 to 4 are bad-frame, and 5 is the smallest frame", () => {
@@ -330,8 +341,9 @@ const header = (n: number): Uint8Array => {
 // The amendment's bound: 9 header bytes, at most twice the body bytes that arrived, and one initial buffer of slack.
 const bound = (arrived: number) => HDR + 2 * arrived + 4 * KiB;
 
-test("5.76 256 one-byte views on fresh 64 KiB buffers leave the reader owning at most 9 + 2 * 256 + 4 KiB", () => {
-  // A reader that keeps the chunks pins 256 * 64 KiB = 16 MiB; one that copies owns about 4 KiB.
+test("5.76 the reader's owned bytes follow the 256 bytes that arrived in 256 chunks, not the 64 KiB buffers under them: at most 9 + 2 * 256 + 4 KiB", () => {
+  // A reader that keeps the chunks would pin 256 * 64 KiB = 16 MiB; this count would not show it, so 5.79 and 5.81 pin
+  // the copy by behaviour.
   const r = createFrameReader();
   r.push(header(MiB));
   for (let i = 0; i < 256; i++) r.push(new Uint8Array(64 * KiB).subarray(0, 1));
@@ -340,8 +352,9 @@ test("5.76 256 one-byte views on fresh 64 KiB buffers leave the reader owning at
   assert.ok(owned(r) <= bound(256), "the reader owns " + owned(r) + " bytes for 256 body bytes");
 });
 
-test("5.77 100,000 one-byte chunks leave the reader owning at most 9 + 2 * 100,000 + 4 KiB, checked every 10,000th push", () => {
-  // 100,000 is a fixed count. A reader that keeps one Uint8Array per chunk owns more than that in views alone.
+test("5.77 the reader's owned bytes follow the 100,000 bytes that arrived in 100,000 chunks, not the chunk count: at most 9 + 2 * 100,000 + 4 KiB, checked every 10,000th push", () => {
+  // 100,000 is a fixed count. The count is the reader's own sum of buffer lengths, so it bounds what the reader reports
+  // owning, not process heap.
   const r = createFrameReader();
   r.push(header(256 * KiB));
   for (let i = 1; i <= 100_000; i++) {
@@ -397,14 +410,17 @@ test("5.78b trailing bytes after a returned frame cost the reader only what they
   assert.ok(owned(r) <= HDR, "the reader owns " + owned(r) + " for 3 header bytes");
 });
 
-test("5.82 a declared length allocates nothing: after the 4 length bytes and after 16 more the reader owns at most 9 + 4 KiB", () => {
+test("5.82 a declared length allocates nothing before a body byte: the reader owns at most 9 bytes after the length and after the full header, and at most 9 + 4 KiB once a body byte is in", () => {
   const declared = 67_108_860; // the largest length the cap allows
   const r = createFrameReader();
   r.push(lengthOnly(declared));
-  assert.ok(owned(r) <= HDR + 4 * KiB, "after the length the reader owns " + owned(r));
+  assert.ok(owned(r) <= HDR, "after the length the reader owns " + owned(r));
+  r.push(new Uint8Array(5)); // type and id complete the 9-byte header
+  assert.deepEqual(res(r.next()), { k: "more" });
+  assert.ok(owned(r) <= HDR, "after the whole header the reader owns " + owned(r));
   r.push(new Uint8Array(16));
   assert.deepEqual(res(r.next()), { k: "more" });
-  assert.ok(owned(r) <= HDR + 4 * KiB, "after 16 more bytes the reader owns " + owned(r));
+  assert.ok(owned(r) <= HDR + 4 * KiB, "after 16 body bytes the reader owns " + owned(r));
 });
 
 test("5.83 after close() and after a terminal result the reader owns at most its 9 header bytes, and later pushes add nothing", () => {
@@ -482,4 +498,102 @@ test("5.81 a chunk the host detaches after push does not change the frame or mak
     id: 1,
     body: Array.from(wire.slice(9)),
   });
+});
+
+// 5.84 to 5.87: frames queued by push are held as bytes in one tail, not as an object per frame (second amendment).
+// A minimal frame is 9 bytes: length 5, a type, and an id. Ids count up so the order can be checked.
+const minimal = (id: number): Uint8Array => {
+  const h = header(0);
+  new DataView(h.buffer).setUint32(5, id, true);
+  return h;
+};
+const minimals = (from: number, n: number): Uint8Array => {
+  const b = new Uint8Array(9 * n);
+  for (let i = 0; i < n; i++) b.set(minimal(from + i), 9 * i);
+  return b;
+};
+// The wire bytes held must show up in the owned bytes: all but one completed frame's 9 header fields are in buffers.
+const holdsWhatItBuffers = (r: ReturnType<typeof createFrameReader>, what: string) =>
+  assert.ok(
+    owned(r) >= r.buffered - 9,
+    what + ": buffered " + r.buffered + " but the reader owns only " + owned(r),
+  );
+
+test("5.84 one push of 1,000 minimal frames returns them in order and then more, and owns about one byte per wire byte before the first next()", () => {
+  const r = createFrameReader();
+  r.push(minimals(0, 1000));
+  assert.equal(r.buffered, 9000);
+  assert.ok(owned(r) <= HDR + 2 * 9000 + 4 * KiB, "the reader owns " + owned(r));
+  // The 245 bytes of heap per queued frame are invisible to a sum over bodies, so the count must also cover the tail.
+  holdsWhatItBuffers(r, "after one push");
+  for (let i = 0; i < 1000; i++) {
+    const got = res(r.next());
+    assert.equal(got.k, "frame", "frame " + i);
+    assert.equal((got.frame as { id: number }).id, i, "id at " + i);
+  }
+  assert.deepEqual(res(r.next()), { k: "more" });
+  assert.equal(r.buffered, 0);
+});
+
+test("5.85 8 pushes of 9,000 bytes with no next() hold 72,000 bytes in at most 9 + 2 * 72,000 + 4 KiB, then 8,000 frames drain in order", () => {
+  const r = createFrameReader();
+  for (let p = 0; p < 8; p++) r.push(minimals(p * 1000, 1000));
+  assert.equal(r.buffered, 72_000);
+  assert.ok(owned(r) <= HDR + 2 * 72_000 + 4 * KiB, "the reader owns " + owned(r));
+  holdsWhatItBuffers(r, "after 8 pushes");
+  for (let i = 0; i < 8000; i++) {
+    const got = res(r.next());
+    assert.equal(got.k, "frame", "frame " + i);
+    assert.equal((got.frame as { id: number }).id, i, "id at " + i);
+  }
+  assert.deepEqual(res(r.next()), { k: "more" });
+});
+
+test("5.86 pushes without next() past maxFrameBytes 4,096 make the result over-cap, final, and the reader releases what it holds", () => {
+  const r = createFrameReader({ maxFrameBytes: 4096 });
+  r.push(minimal(0)); // one completed frame, left undrained
+  // 500 pushes of 9 bytes (a fixed count) are 4,500 bytes, over the cap.
+  for (let i = 1; i <= 500; i++) r.push(minimal(i));
+  assert.ok(owned(r) <= HDR, "after the cap the reader owns " + owned(r));
+  assert.ok(r.buffered <= HDR, "after the cap the reader holds " + r.buffered);
+  // The amendment says the result becomes over-cap and the reader releases what it holds; it does not say whether the
+  // pending frame is still returned, so one leading frame is allowed.
+  let x = res(r.next());
+  if (x.k === "frame") x = res(r.next());
+  assert.equal(x.k, "over-cap", "the sequence ends in over-cap, got " + JSON.stringify(x.k));
+  assert.ok((x.declared as number) > 4096 - 4, "declared " + x.declared + " is the tail's size");
+  assert.deepEqual(res(r.next()), x, "over-cap repeats");
+  r.push(minimals(1000, 100));
+  assert.ok(owned(r) <= HDR, "a later push left the reader owning " + owned(r));
+  assert.deepEqual(res(r.next()), x, "over-cap stays after a later push");
+});
+
+test("5.87 a frame completed mid-chunk, a whole frame behind it and a third split across two pushes come out in order", () => {
+  const A = frameBytes(0x05, 1, "aabbcc");
+  const B = frameBytes(0x05, 2, "dd ee");
+  const C = frameBytes(0x05, 3, "010203040506");
+  const r = createFrameReader();
+  r.push(cat(A, B, C.slice(0, 4)));
+  const ids: unknown[] = [];
+  const bodies: number[][] = [];
+  for (let i = 0; i < 2; i++) {
+    const got = res(r.next());
+    assert.equal(got.k, "frame", "frame " + i);
+    ids.push((got.frame as { id: number }).id);
+    bodies.push(Array.from((got.frame as { body: Uint8Array }).body));
+  }
+  assert.deepEqual(ids, [1, 2]);
+  assert.deepEqual(bodies, [
+    [0xaa, 0xbb, 0xcc],
+    [0xdd, 0xee],
+  ]);
+  assert.deepEqual(res(r.next()), { k: "more" });
+  r.push(C.slice(4));
+  assert.deepEqual(shape(res(r.next())), {
+    k: "frame",
+    type: 0x05,
+    id: 3,
+    body: [1, 2, 3, 4, 5, 6],
+  });
+  assert.deepEqual(res(r.next()), { k: "more" });
 });

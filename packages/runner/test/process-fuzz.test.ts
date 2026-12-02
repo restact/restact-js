@@ -520,11 +520,20 @@ test("5.63 splitting a stream at random boundaries gives the frame sequence push
 
     const split = createFrameReader();
     const got: string[] = [];
-    for (const c of splitRandom(stream, r, 97)) {
+    const chunks = splitRandom(stream, r, 97);
+    for (const c of chunks) {
       split.push(c);
       got.push(...drain(split));
     }
     assert.deepEqual(got, want, "stream " + i);
+    // A caller that pushes every chunk before it drains (streams here are far under the cap) gets the same frames.
+    const late = createFrameReader();
+    for (const c of chunks) late.push(c);
+    assert.deepEqual(
+      drain(late),
+      want,
+      "stream " + i + ", every chunk pushed before the first next()",
+    );
     assert.deepEqual(
       out(split.end()),
       { k: "more" },

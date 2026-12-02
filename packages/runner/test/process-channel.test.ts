@@ -8,7 +8,6 @@ import { createDispatch, type Verdict } from "../src/dispatch.ts";
 import { createChildChannel, createHostChannel } from "../src/process/channel.ts";
 import { MAX_LIST_ITEMS, OVER_CAP_TEXT } from "../src/process/frames.ts";
 import {
-  arrayBufferGrowth,
   cat,
   DIGEST,
   doneBytes,
@@ -325,14 +324,12 @@ test("5.57 the 65th log after a hello and a job is dispatch's log-flood: the cha
   }
 });
 
-// 5.68 and 5.69: a session that has faulted or been capped holds nothing more. `buffered` must be 0, and
-// process.memoryUsage().arrayBuffers (no gc) must not grow by the bytes pushed: the chunks are made before the measure,
-// and a channel that kept copying bytes pushed after its terminal result grows by about the total pushed, 512 KiB here.
-const CHUNKS = 64; // a fixed count
+// 5.68 and 5.69: a session that has faulted or been capped holds nothing more. The bytes pushed afterwards are valid
+// frames (a hostile child keeps writing well-formed log frames), so only a channel that closes its reader and drops
+// later pushes reports 0 for both counts. Fixed count: 64 frames of about 8 KiB, built before the pushes.
+const CHUNKS = 64;
 const CHUNK = 8 * 1024;
-const LIMIT = 256 * 1024;
-const junk = (size = CHUNK) =>
-  Array.from({ length: CHUNKS }, () => new Uint8Array(size).fill(0x41));
+const validFrames = () => Array.from({ length: CHUNKS }, () => logFrame("x".repeat(CHUNK - 16)));
 
 test("5.68 the host channel holds nothing pushed after a pin mismatch, a bad-utf8 breach or an over-cap done, and next repeats its result", () => {
   const overItems = () => {
@@ -346,46 +343,39 @@ test("5.68 the host channel holds nothing pushed after a pin mismatch, a bad-utf
     );
     return cat(hex(u32h(5 + body.length) + "03" + u32h(1)), body);
   };
-  // The over-list-items case pushes 4 * CHUNK so that a channel that copied the bytes pushed after its terminal result
-  // would show growth above the limit.
-  const cases: [string, () => ReturnType<typeof host>, Uint8Array, Res, number][] = [
+  const cases: [string, () => ReturnType<typeof host>, Uint8Array, Res][] = [
     [
       "a hello with the wrong pin",
       host,
       helloFrame({ pin: "pin-2" }),
       { k: "not-started", why: "runner-pin" },
-      CHUNK,
     ],
     [
       "a log line that is not UTF-8, after the hello",
       ready,
       frameBytes(0x04, 0, "00" + "00" + "02000000 c080"),
       { k: "breach", why: "bad-utf8" },
-      CHUNK,
     ],
     // After the done message nothing more is a message; the channel reports more.
-    ["more list items than the channel carries", ready, overItems(), more, 4 * CHUNK],
+    ["more list items than the channel carries", ready, overItems(), more],
   ];
   // Every case runs, so one failure does not hide the others.
   const problems: string[] = [];
-  for (const [name, make, bytes, terminal, size] of cases) {
+  for (const [name, make, bytes, terminal] of cases) {
     const ch = make();
     ch.push(bytes);
     const first = ch.next();
     if (terminal.k !== "more") assert.deepEqual(res(first), terminal, name);
     else assert.equal(res(first).k, "message", name + ": the done message");
-    const chunks = junk(size);
-    const grew = arrayBufferGrowth(() => {
-      for (const c of chunks) ch.push(c);
-    });
-    if (grew >= LIMIT) problems.push(name + ": arrayBuffers grew by " + grew);
+    for (const c of validFrames()) ch.push(c);
     if (ch.buffered !== 0) problems.push(name + ": buffered is " + ch.buffered);
+    if (ch.allocated !== 0) problems.push(name + ": allocated is " + ch.allocated);
     for (let i = 0; i < 3; i++) assert.deepEqual(res(ch.next()), terminal, name + ", repeat " + i);
   }
   assert.deepEqual(
     problems,
     [],
-    "bytes pushed after the fault were kept (" + CHUNKS * CHUNK + " pushed each)",
+    "valid frames pushed after the terminal result were kept (" + CHUNKS * CHUNK + " bytes each)",
   );
 });
 
@@ -394,15 +384,9 @@ test("5.69 the child channel holds nothing pushed after an unexpected frame, and
   ch.push(frameBytes(0x82, 8, "00" + "01" + "00" + strh("v")));
   const want = { k: "fail", why: "unexpected" };
   assert.deepEqual(res(ch.next({ k: "result", id: 7, iface: "object", fn: "get" })), want);
-  const chunks = junk();
-  const grew = arrayBufferGrowth(() => {
-    for (const c of chunks) ch.push(c);
-  });
-  assert.ok(
-    grew < LIMIT,
-    "arrayBuffers grew by " + grew + " for " + CHUNKS * CHUNK + " bytes pushed",
-  );
+  for (const c of validFrames()) ch.push(c);
   assert.equal(ch.buffered, 0, "the child channel holds nothing after the fault");
+  assert.equal(ch.allocated, 0, "the child channel owns no buffer after the fault");
   for (let i = 0; i < 3; i++) assert.deepEqual(res(ch.next({ k: "job" })), want, "repeat " + i);
 });
 

@@ -193,7 +193,8 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     throw new TypeError(`restact: process options must be an object, not ${kindOf(o)}.`);
   }
   const problems: Problem[] = [];
-  // Read order: trustedLauncher and uncontained, then launcher, which needs trustedLauncher, then uidBase and taskLimit; the problems are named in ORDER.
+  // Read order: trustedLauncher and uncontained, then launcher, which needs trustedLauncher, then uidBase, taskLimit
+  // and memoryLimitBytes; the problems are named in ORDER.
   const trusted = readBoolean(o, "trustedLauncher", problems);
   const uncontained = readBoolean(o, "uncontained", problems);
   const launcher = readLauncher(o, trusted, problems);

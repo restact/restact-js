@@ -534,7 +534,7 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
   });
 });
 
-describe("6a.O18 a missing value is an error, never the word unknown ", () => {
+describe("6a.O18 a missing value is an error, never the word unknown", () => {
   for (const code of CATALOGUE) {
     const g = golden[code] as Golden;
     const keys = Object.keys(g.values).filter((k) => !isFitKey(k));
@@ -637,16 +637,6 @@ describe("6a.O20 refuse and the error", () => {
     const one = refuse([refusalOf("shell-cd")]);
     assertFrozenRefusals(one.refusals);
   });
-  // Without the four codes that need no pid or uid, so this group depends on the overflow line alone.
-  const POOL = REFUSAL_CODES.filter(
-    (c) =>
-      ![
-        "reach-self-signal",
-        "reach-self-environ",
-        "reach-nspid-self",
-        "reach-core-pattern",
-      ].includes(c),
-  );
   // The overflow line: singular at 1, plural above, each ending with a period.
   const overflow = (more: number) =>
     more === 1
@@ -661,7 +651,7 @@ describe("6a.O20 refuse and the error", () => {
   ] as const) {
     for (const reversed of [false, true]) {
       test(`${n} refusals${reversed ? " given in reverse" : ""}: a header with the total, the first 16 blocks, then the remainder`, () => {
-        const given = POOL.slice(0, n).map((c) => refusalOf(c));
+        const given = REFUSAL_CODES.slice(0, n).map((c) => refusalOf(c));
         const e = refuse(reversed ? [...given].reverse() : given);
         assert.ok(
           e.message.startsWith(
@@ -671,7 +661,7 @@ describe("6a.O20 refuse and the error", () => {
         );
         const pieces = e.message.split("\n\n");
         assert.equal(pieces.length, 16 + (more === 0 ? 0 : 1), `${n} refusals`);
-        POOL.slice(0, 16).forEach((c, i) => {
+        REFUSAL_CODES.slice(0, 16).forEach((c, i) => {
           const block = textOf(c).split("\n").slice(1).join("\n");
           if (i === 0) assert.ok((pieces[0] as string).endsWith(block), c);
           else assert.equal(pieces[i], block, c);
@@ -683,7 +673,7 @@ describe("6a.O20 refuse and the error", () => {
         }
         // The array stays complete and frozen.
         assert.equal(e.refusals.length, n);
-        assert.deepEqual(codes(e), POOL.slice(0, n));
+        assert.deepEqual(codes(e), REFUSAL_CODES.slice(0, n));
         assert.ok(Object.isFrozen(e.refusals));
         assertFrozenRefusals(e.refusals);
       });
@@ -772,7 +762,7 @@ describe("6a.O24 the four reach codes whose limit-shell line carries no value", 
 });
 
 describe("6a.O25 the overflow line and the wording of the catalogue", () => {
-  test("no text says 'a codec reason'", () => {
+  test("6a.O25 no text says 'a codec reason'", () => {
     for (const code of CATALOGUE) {
       assert.ok(!textOf(code).includes("a codec reason"), code);
       assert.ok(!(golden[code] as Golden).text.includes("a codec reason"), code);

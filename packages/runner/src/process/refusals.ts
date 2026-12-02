@@ -210,7 +210,7 @@ const WRITE_FIX =
   "make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; " +
   "in the uid preset, use files the slot uid neither owns nor can write";
 const ULIMIT_FIX =
-  "use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); if the host's hard limit is below the value, " +
+  "use a /bin/sh whose ulimit sets -d, -t, -c, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, " +
   "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`)";
 const SHELL_LIMITS_FIX =
   "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do";
@@ -240,9 +240,9 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     cause: (v) =>
       "MemAvailable is " +
       bytes(v, "memAvailable") +
-      ", below 2.5 times memoryLimitBytes (" +
+      ", below 2.5 times memoryLimitBytes " +
       bytes(v, "limit") +
-      "), which is " +
+      ", which is " +
       bytes(v, "needed"),
     fix: () =>
       "free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 384 MiB",
@@ -452,7 +452,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "reach-secret-readable": {
     cause: (v) =>
-      "the child can open " +
+      "the child could open " +
       val(v, "path") +
       ", a file under /run/secrets or /var/run/secrets, to read",
     fix: () =>
@@ -467,7 +467,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "shell-limits": {
     cause: (v) =>
-      "/proc/self/limits shows " +
+      "the limit shell's /proc/self/limits shows " +
       val(v, "limit") +
       " at soft " +
       val(v, "soft") +
@@ -551,11 +551,10 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     cause: (v) =>
       "a canary stopped growing at " +
       bytes(v, "reached") +
-      ", below the band " +
+      ", below the band of 0.5 to 1 times the limit, " +
       bytes(v, "bandLow") +
       " to " +
-      bytes(v, "bandHigh") +
-      " (0.5 to 1 times the limit)",
+      bytes(v, "bandHigh"),
     fix: () =>
       "find what else counts in the data limit: a preloaded library or a lower hard limit in the launcher",
     optOut: "none",
@@ -570,7 +569,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       bytes(v, "limit") +
       ", so no data limit held",
     fix: () =>
-      "the launcher must leave the shell's limits in force: the shell runs inside the wrapper, last",
+      "use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last",
     optOut: "none",
   },
   "proof-canary-lost": {

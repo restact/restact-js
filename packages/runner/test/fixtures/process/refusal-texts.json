@@ -11,7 +11,7 @@
       "limit": 536870912,
       "needed": 1342177280
     },
-    "text": "restact: the process pool did not start (mem-available).\nCause: MemAvailable is 1073741824 bytes (1024 MiB), below 2.5 times memoryLimitBytes (536870912 bytes (512 MiB)), which is 1342177280 bytes (1280 MiB).\nFix: free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 384 MiB.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#mem-available"
+    "text": "restact: the process pool did not start (mem-available).\nCause: MemAvailable is 1073741824 bytes (1024 MiB), below 2.5 times memoryLimitBytes 536870912 bytes (512 MiB), which is 1342177280 bytes (1280 MiB).\nFix: free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 384 MiB.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#mem-available"
   },
   "host-pid-namespace": {
     "values": {
@@ -229,15 +229,15 @@
       "path": "/run/secrets/db-password"
     },
     "raw": "restact-limit/1 refuse secret-readable path=/run/secrets/db-password",
-    "text": "restact: the process pool did not start (reach-secret-readable).\nCause: the child can open \"/run/secrets/db-password\", a file under /run/secrets or /var/run/secrets, to read.\nFix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-secret-readable\nRaw: \"restact-limit/1 refuse secret-readable path=/run/secrets/db-password\""
+    "text": "restact: the process pool did not start (reach-secret-readable).\nCause: the child could open \"/run/secrets/db-password\", a file under /run/secrets or /var/run/secrets, to read.\nFix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-secret-readable\nRaw: \"restact-limit/1 refuse secret-readable path=/run/secrets/db-password\""
   },
   "shell-ulimit": {
     "values": {
       "limit": "data",
-      "value": "393216"
+      "value": 393216
     },
     "raw": "restact-limit/1 refuse shell-ulimit limit=data value=393216",
-    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to \"393216\".\nFix: use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
+    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to 393216.\nFix: use a /bin/sh whose ulimit sets -d, -t, -c, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
   },
   "shell-limits": {
     "values": {
@@ -247,7 +247,7 @@
       "hard": 120
     },
     "raw": "restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120",
-    "text": "restact: the process pool did not start (shell-limits).\nCause: /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
+    "text": "restact: the process pool did not start (shell-limits).\nCause: the limit shell's /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
   },
   "shell-cd": {
     "values": {},
@@ -312,7 +312,7 @@
       "bandLow": 201326592,
       "bandHigh": 402653184
     },
-    "text": "restact: the process pool did not start (proof-memory-low).\nCause: a canary stopped growing at 100663296 bytes (96 MiB), below the band 201326592 bytes (192 MiB) to 402653184 bytes (384 MiB) (0.5 to 1 times the limit).\nFix: find what else counts in the data limit: a preloaded library or a lower hard limit in the launcher.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-low"
+    "text": "restact: the process pool did not start (proof-memory-low).\nCause: a canary stopped growing at 100663296 bytes (96 MiB), below the band of 0.5 to 1 times the limit, 201326592 bytes (192 MiB) to 402653184 bytes (384 MiB).\nFix: find what else counts in the data limit: a preloaded library or a lower hard limit in the launcher.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-low"
   },
   "proof-memory-unlimited": {
     "values": {
@@ -320,7 +320,7 @@
       "stop": 1073741824,
       "limit": 536870912
     },
-    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 1090519040 bytes (1040 MiB) and was stopped at 1073741824 bytes (1024 MiB), above the limit of 536870912 bytes (512 MiB), so no data limit held.\nFix: the launcher must leave the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
+    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 1090519040 bytes (1040 MiB) and was stopped at 1073741824 bytes (1024 MiB), above the limit of 536870912 bytes (512 MiB), so no data limit held.\nFix: use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
   },
   "proof-canary-lost": {
     "values": {

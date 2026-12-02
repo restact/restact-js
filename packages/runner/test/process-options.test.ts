@@ -1,0 +1,457 @@
+// Process executor options (ADR 0024 sections 1, 4 and 5; design note task 6a.2). Pure: no process is spawned and no
+// /proc file is read. The numbers in the test names are the note's (6a.O01 to 6a.O08).
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { checkProcessOptions, MEMORY_LIMIT, MIB, TASK_LIMIT } from "../src/process/options.ts";
+
+const OPERATOR = { argv: ["/usr/local/bin/operator-launch"] };
+const check = (o: unknown) => checkProcessOptions(o);
+const messageOf = (o: unknown): string => {
+  try {
+    check(o);
+  } catch (e) {
+    return (e as Error).message;
+  }
+  assert.fail("checkProcessOptions did not throw");
+};
+const isType = (e: unknown) => e instanceof TypeError && !(e instanceof RangeError);
+const isRange = (e: unknown) => e instanceof RangeError;
+
+test("the limits are section 5's, in bytes", () => {
+  assert.equal(MIB, 1_048_576);
+  assert.deepEqual(MEMORY_LIMIT, { min: 384 * MIB, max: 2176 * MIB, default: 512 * MIB });
+  assert.deepEqual(TASK_LIMIT, { min: 16, max: 1024, default: 32 });
+});
+
+test("6a.O01 section 4's table gives each row its wrapper, reach mode and task limit", () => {
+  const d = check({});
+  assert.deepEqual(d.wrapper, { k: "bubblewrap" });
+  assert.equal(d.reach, "test");
+  assert.equal(d.uncontained, false);
+  assert.equal(d.trustedLauncher, false);
+  assert.equal(d.taskLimit, 32);
+  assert.equal(d.memoryLimitBytes, 512 * MIB);
+
+  const bare = check({ uncontained: true });
+  assert.deepEqual(bare.wrapper, { k: "none" });
+  assert.equal(bare.reach, "skip");
+  assert.equal(bare.uncontained, true);
+  assert.equal(bare.taskLimit, undefined, "no task limit without a preset");
+
+  const bwrap = check({ launcher: "bubblewrap" });
+  assert.deepEqual(bwrap.wrapper, { k: "bubblewrap" });
+  assert.equal(bwrap.reach, "test");
+  assert.equal(bwrap.taskLimit, 32);
+  const bwrapSkip = check({ launcher: "bubblewrap", uncontained: true });
+  assert.deepEqual(bwrapSkip.wrapper, { k: "bubblewrap" });
+  assert.equal(bwrapSkip.reach, "skip");
+  assert.equal(bwrapSkip.taskLimit, 32, "a preset applies, so the task limit stays");
+
+  const uid = check({ launcher: "uid", uidBase: 100000 });
+  assert.deepEqual(uid.wrapper, { k: "uid", uidBase: 100000 });
+  assert.equal(uid.reach, "test");
+  assert.equal(uid.taskLimit, 32);
+  assert.equal(check({ launcher: "uid", uidBase: 100000, uncontained: true }).reach, "skip");
+
+  const op = check({ launcher: OPERATOR, trustedLauncher: true });
+  assert.equal(op.wrapper.k, "operator");
+  assert.equal(typeof (op.wrapper as { launcher: unknown }).launcher, "object");
+  assert.equal(op.reach, "test");
+  assert.equal(op.trustedLauncher, true);
+  assert.equal(op.taskLimit, undefined, "the operator's argv sets its own limits");
+  const floor = check({ launcher: OPERATOR, trustedLauncher: true, uncontained: true });
+  assert.equal(floor.wrapper.k, "operator");
+  assert.equal(floor.reach, "floor");
+});
+
+test("6a.O02 any other combination is a TypeError", () => {
+  const bad: [string, unknown][] = [
+    ["an argv without trustedLauncher", { launcher: OPERATOR }],
+    ["an argv with trustedLauncher false", { launcher: OPERATOR, trustedLauncher: false }],
+    ["trustedLauncher without an argv", { trustedLauncher: true }],
+    ["trustedLauncher with bubblewrap", { launcher: "bubblewrap", trustedLauncher: true }],
+    ["trustedLauncher with uid", { launcher: "uid", uidBase: 1, trustedLauncher: true }],
+    ["launcher null", { launcher: null }],
+    ["launcher []", { launcher: [] }],
+    ["launcher {}", { launcher: {}, trustedLauncher: true }],
+    ["an empty argv", { launcher: { argv: [] }, trustedLauncher: true }],
+    ["a string argv", { launcher: { argv: "x" }, trustedLauncher: true }],
+    ["an unknown name", { launcher: "other" }],
+    ["a preset name in another case", { launcher: "Bubblewrap" }],
+  ];
+  for (const [name, o] of bad) assert.throws(() => check(o), isType, name);
+});
+
+test("6a.O03 uncontained and trustedLauncher take a boolean or undefined", () => {
+  for (const key of ["uncontained", "trustedLauncher"]) {
+    for (const v of [0, 1, "true", "", null, {}, []]) {
+      // A truthy string must never turn a check off: only a boolean does.
+      const o = key === "trustedLauncher" ? { launcher: OPERATOR, [key]: v } : { [key]: v };
+      assert.throws(() => check(o), isType, `${key}: ${JSON.stringify(v)}`);
+    }
+  }
+  const u = check({ uncontained: undefined, trustedLauncher: undefined });
+  assert.equal(u.uncontained, false);
+  assert.equal(u.trustedLauncher, false);
+  assert.equal(u.reach, "test");
+});
+
+test("6a.O04 taskLimit is a whole number from 16 to 1024, with a preset only", () => {
+  assert.equal(check({ taskLimit: 16 }).taskLimit, 16);
+  assert.equal(check({ taskLimit: 1024 }).taskLimit, 1024);
+  assert.equal(check({ taskLimit: undefined }).taskLimit, 32);
+  assert.equal(check({ launcher: "uid", uidBase: 5, taskLimit: 100 }).taskLimit, 100);
+  for (const v of [15, 1025, 16.5, Number.NaN, Number.POSITIVE_INFINITY, -1, 0]) {
+    assert.throws(() => check({ taskLimit: v }), isRange, String(v));
+  }
+  for (const v of ["32", 32n, null, {}, true]) {
+    assert.throws(() => check({ taskLimit: v }), isType, String(v));
+  }
+  // Without a preset no task limit exists, so any value is a TypeError, a valid one too.
+  for (const v of [16, 32, 1024, 0, "x"]) {
+    assert.throws(() => check({ uncontained: true, taskLimit: v }), isType, `bare ${v}`);
+    assert.throws(
+      () => check({ launcher: OPERATOR, trustedLauncher: true, taskLimit: v }),
+      isType,
+      `operator ${v}`,
+    );
+    assert.throws(
+      () => check({ launcher: OPERATOR, trustedLauncher: true, uncontained: true, taskLimit: v }),
+      isType,
+      `floor ${v}`,
+    );
+  }
+});
+
+test("6a.O05 memoryLimitBytes is a whole number from 384 to 2176 MiB, 512 by default", () => {
+  assert.equal(check({}).memoryLimitBytes, 512 * MIB);
+  assert.equal(check({ memoryLimitBytes: 384 * MIB }).memoryLimitBytes, 384 * MIB);
+  assert.equal(check({ memoryLimitBytes: 2176 * MIB }).memoryLimitBytes, 2176 * MIB);
+  assert.equal(
+    check({ uncontained: true, memoryLimitBytes: 600 * MIB }).memoryLimitBytes,
+    600 * MIB,
+  );
+  for (const v of [
+    384 * MIB - 1,
+    2176 * MIB + 1,
+    1.5,
+    0,
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ]) {
+    assert.throws(() => check({ memoryLimitBytes: v }), isRange, String(v));
+  }
+  for (const v of ["512", null, 512n * BigInt(MIB), {}]) {
+    assert.throws(() => check({ memoryLimitBytes: v }), isType, String(v));
+  }
+});
+
+test("6a.O06 uidBase is required by uid and a TypeError elsewhere", () => {
+  const without: [string, object][] = [
+    ["absent", {}],
+    ["bubblewrap", { launcher: "bubblewrap" }],
+    ["bare uncontained", { uncontained: true }],
+    ["operator", { launcher: OPERATOR, trustedLauncher: true }],
+  ];
+  for (const [name, o] of without) {
+    for (const v of [100000, 0, null]) {
+      assert.throws(() => check({ ...o, uidBase: v }), isType, `${name} ${v}`);
+    }
+  }
+  assert.throws(() => check({ launcher: "uid" }), isType, "uid without uidBase");
+  assert.throws(() => check({ launcher: "uid", uidBase: "100000" }), isType, "a string");
+  for (const v of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(() => check({ launcher: "uid", uidBase: v }), isRange, String(v));
+  }
+  assert.equal(check({ launcher: "uid", uidBase: 1 }).wrapper.k, "uid");
+});
+
+test("6a.O08 a getter runs once, a throwing getter is a TypeError naming it, and only the two classes leave", () => {
+  const reads: Record<string, number> = {};
+  const o: Record<string, unknown> = {};
+  const values: Record<string, unknown> = {
+    launcher: "uid",
+    uidBase: 100000,
+    trustedLauncher: false,
+    uncontained: false,
+    taskLimit: 20,
+    memoryLimitBytes: 400 * MIB,
+  };
+  for (const [k, v] of Object.entries(values)) {
+    Object.defineProperty(o, k, {
+      enumerable: true,
+      get() {
+        reads[k] = (reads[k] ?? 0) + 1;
+        return v;
+      },
+    });
+  }
+  const r = check(o);
+  assert.deepEqual(reads, {
+    launcher: 1,
+    uidBase: 1,
+    trustedLauncher: 1,
+    uncontained: 1,
+    taskLimit: 1,
+    memoryLimitBytes: 1,
+  });
+  assert.equal(r.taskLimit, 20);
+  assert.equal(r.memoryLimitBytes, 400 * MIB);
+
+  for (const k of Object.keys(values)) {
+    for (const thrown of [new Error("boom"), "boom", { weird: true }]) {
+      const bad = { ...values };
+      Object.defineProperty(bad, k, {
+        enumerable: true,
+        get() {
+          throw thrown;
+        },
+      });
+      assert.throws(
+        () => check(bad),
+        (e: unknown) => isType(e) && (e as Error).message.includes(k),
+        `a throwing ${k}`,
+      );
+    }
+  }
+
+  // Unknown keys, slice 7's among them, are ignored: a getter on one that throws is never an error here.
+  const noisy: Record<string, unknown> = {};
+  for (const k of [
+    "size",
+    "maxProcesses",
+    "maxQueue",
+    "maxQueuedBytes",
+    "maxTicks",
+    "onLog",
+    "extra",
+  ]) {
+    Object.defineProperty(noisy, k, {
+      enumerable: true,
+      get() {
+        throw new Error(`read ${k}`);
+      },
+    });
+  }
+  assert.deepEqual(check(noisy), check({}));
+
+  const hostile: unknown[] = [
+    "options",
+    42,
+    Symbol("o"),
+    () => 1,
+    [],
+    new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("trap");
+        },
+        ownKeys() {
+          throw new Error("trap");
+        },
+        has() {
+          throw new Error("trap");
+        },
+      },
+    ),
+    { launcher: Symbol("l") },
+    { memoryLimitBytes: Symbol("m") },
+    { taskLimit: Object.create(null) },
+  ];
+  for (const h of hostile) {
+    try {
+      check(h);
+    } catch (e) {
+      assert.ok(isType(e) || isRange(e), `only TypeError or RangeError leave: ${String(e)}`);
+    }
+  }
+  assert.throws(() => check(null), isType);
+  assert.throws(() => check("options"), isType);
+});
+
+// How the errors are put together follows question 1's recommendation: options first, every bad option named in
+// one error. A different ruling changes this group only.
+describe("6a.O07 one error names every bad option", () => {
+  test("a type error anywhere makes the error a TypeError, and it names each bad option", () => {
+    const m = messageOf({ taskLimit: 15, memoryLimitBytes: "512" });
+    assert.ok(m.includes("taskLimit"), m);
+    assert.ok(m.includes("memoryLimitBytes"), m);
+    assert.throws(() => check({ taskLimit: 15, memoryLimitBytes: "512" }), isType);
+    assert.throws(() => check({ uncontained: "yes", taskLimit: 15 }), isType);
+  });
+
+  test("range errors alone make a RangeError that names each bad option", () => {
+    const o = { taskLimit: 15, memoryLimitBytes: 1 };
+    assert.throws(() => check(o), isRange);
+    const m = messageOf(o);
+    assert.ok(m.includes("taskLimit") && m.includes("memoryLimitBytes"), m);
+    assert.ok(!m.includes("uidBase"), "a good option is not named");
+  });
+
+  test("the names come in one fixed order, whatever order the keys were written in", () => {
+    const a = messageOf({
+      memoryLimitBytes: 1,
+      taskLimit: 15,
+      uncontained: "x",
+      trustedLauncher: 1,
+    });
+    const b = messageOf({
+      trustedLauncher: 1,
+      uncontained: "x",
+      taskLimit: 15,
+      memoryLimitBytes: 1,
+    });
+    assert.equal(a, b);
+    // Section 4's column order, then memoryLimitBytes.
+    const at = (s: string) => a.indexOf(s);
+    assert.ok(at("trustedLauncher") >= 0 && at("uncontained") >= 0 && at("taskLimit") >= 0, a);
+    assert.ok(at("trustedLauncher") < at("uncontained"), a);
+    assert.ok(at("uncontained") < at("taskLimit"), a);
+    assert.ok(at("taskLimit") < at("memoryLimitBytes"), a);
+  });
+});
+
+test("an inherited property sets no option, an opt-out least of all", () => {
+  const proto = Object.prototype as Record<string, unknown>;
+  const keys = [
+    "uncontained",
+    "trustedLauncher",
+    "launcher",
+    "uidBase",
+    "taskLimit",
+    "memoryLimitBytes",
+  ];
+  try {
+    proto.uncontained = true;
+    proto.trustedLauncher = true;
+    proto.launcher = "uid";
+    proto.uidBase = 1;
+    proto.taskLimit = 99;
+    proto.memoryLimitBytes = 400 * MIB;
+    const r = check({});
+    assert.equal(r.uncontained, false);
+    assert.equal(r.trustedLauncher, false);
+    assert.equal(r.reach, "test");
+    assert.deepEqual(r.wrapper, { k: "bubblewrap" });
+    assert.equal(r.taskLimit, 32);
+    assert.equal(r.memoryLimitBytes, 512 * MIB);
+  } finally {
+    for (const k of keys) delete proto[k];
+  }
+});
+
+// Section 4's column order is launcher, trustedLauncher, uncontained, taskLimit, uidBase; memoryLimitBytes follows.
+test("6a.O07b every bad option is named in section 4's order, whatever order the keys were written in", () => {
+  const bad = {
+    launcher: "other",
+    uidBase: 5,
+    trustedLauncher: 1,
+    uncontained: "x",
+    taskLimit: 15,
+    memoryLimitBytes: 1,
+  };
+  const reversed = Object.fromEntries(Object.entries(bad).reverse());
+  const m = messageOf(bad);
+  assert.equal(messageOf(reversed), m);
+  const order = [
+    "launcher",
+    "trustedLauncher",
+    "uncontained",
+    "taskLimit",
+    "uidBase",
+    "memoryLimitBytes",
+  ];
+  const at = order.map((k) => m.search(new RegExp(`(^|[ ;])${k}: `)));
+  for (const [i, k] of order.entries()) assert.ok((at[i] as number) >= 0, `${k} is named: ${m}`);
+  assert.deepEqual(
+    [...at].sort((a, b) => a - b),
+    at,
+    `the names come in section 4's order: ${m}`,
+  );
+});
+
+describe("6a.O22 a hostile launcher.argv is a TypeError naming launcher, and nothing else leaves", () => {
+  const revoked = (target: object) => {
+    const { proxy, revoke } = Proxy.revocable(target, {});
+    revoke();
+    return proxy;
+  };
+  const lengthThrows = new Proxy(["/usr/local/bin/operator-launch"], {
+    get(t, k, r) {
+      if (k === "length") throw new Error("length trap");
+      return Reflect.get(t, k, r);
+    },
+  });
+  const entryGetter = ["/usr/local/bin/operator-launch"];
+  Object.defineProperty(entryGetter, 0, {
+    get() {
+      throw new Error("entry trap");
+    },
+  });
+  const argvGetter = {};
+  Object.defineProperty(argvGetter, "argv", {
+    enumerable: true,
+    get() {
+      throw new Error("argv trap");
+    },
+  });
+  // A hole is not an entry: the array is sparse (index 1 was never set).
+  // biome-ignore lint/suspicious/noSparseArray: the hole is the point
+  const hole = ["/usr/local/bin/operator-launch", , "--flag"];
+  const cases: [string, unknown][] = [
+    ["a Proxy whose length getter throws", { argv: lengthThrows }],
+    ["a revoked Proxy as argv", { argv: revoked([]) }],
+    ["a revoked Proxy as the launcher", revoked({ argv: ["x"] })],
+    ["an array with a hole", { argv: hole }],
+    ["a non-array with length", { argv: { length: 1, 0: "/usr/local/bin/operator-launch" } }],
+    ["an entry that is not a string", { argv: ["/usr/local/bin/operator-launch", 7] }],
+    ["an entry that is null", { argv: [null] }],
+    ["an entry that is an object", { argv: [{}] }],
+    ["an entry whose getter throws", { argv: entryGetter }],
+    ["an argv getter that throws", argvGetter],
+  ];
+  for (const [name, launcher] of cases) {
+    for (const trusted of [true, false]) {
+      test(`${name}, trustedLauncher ${trusted}`, () => {
+        let thrown: unknown;
+        try {
+          check({ launcher, trustedLauncher: trusted });
+        } catch (e) {
+          thrown = e;
+        }
+        assert.ok(thrown !== undefined, "checkProcessOptions did not throw");
+        assert.ok(isType(thrown), `a TypeError, not ${Object.prototype.toString.call(thrown)}`);
+        const m = (thrown as Error).message;
+        assert.ok(m.startsWith("restact:"), m);
+        assert.ok(m.includes("launcher"), m);
+      });
+    }
+  }
+});
+
+describe("6a.O23 the checked options are frozen", () => {
+  const variants: [string, unknown][] = [
+    ["bubblewrap", {}],
+    ["uid", { launcher: "uid", uidBase: 100000 }],
+    ["none", { uncontained: true }],
+    ["operator", { launcher: OPERATOR, trustedLauncher: true }],
+  ];
+  for (const [name, o] of variants) {
+    test(name, () => {
+      const r = check(o);
+      assert.ok(Object.isFrozen(r));
+      assert.ok(Object.isFrozen(r.wrapper));
+      // A write must fail loudly (modules are strict) and leave the value as it was.
+      const before = JSON.stringify(r.wrapper);
+      assert.throws(() => {
+        (r as { uncontained: boolean }).uncontained = !r.uncontained;
+      }, TypeError);
+      assert.throws(() => {
+        (r.wrapper as { k: string }).k = "none";
+      }, TypeError);
+      assert.equal(JSON.stringify(r.wrapper), before);
+    });
+  }
+});

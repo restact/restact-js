@@ -1,5 +1,5 @@
 // Turns the pinned js_runner.wasm and the wasm-runner pair into gen/ (jco output, the pair's halves in
-// gen/wasm_compiler/ and gen/wasm_runner/, the JSPI build in gen/js_runner_jspi/, plus per-core-module
+// gen/wasm_compiler/ and gen/wasm_runner/, the JSPI builds in gen/js_runner_jspi/ and gen/wasm_runner_jspi/, plus per-core-module
 // and glue hashes). The pin checks run first
 // and write nothing on a mismatch: the runners are vendored bytes, never rebuilt or patched here.
 import { spawnSync } from "node:child_process";
@@ -8,7 +8,7 @@ import { readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { writeJsChild } from "./child-bundle.ts";
+import { writeChildren } from "./child-bundle.ts";
 import { generatorDigest, jcoPartFresh } from "./fresh.ts";
 import { checkPair } from "./pair.ts";
 
@@ -64,7 +64,7 @@ if (values.child) {
     process.exit(1);
   }
   try {
-    await writeJsChild(pkg, out);
+    await writeChildren(pkg, out);
   } catch (e) {
     console.error(`child bundle not written: ${e instanceof Error ? e.message : "failed"}`);
     process.exit(1);
@@ -136,6 +136,27 @@ transpile(wasmPath, "js_runner_jspi", join(out, "js_runner_jspi"), [
 for (const name of ["wasm_compiler", "wasm_runner"]) {
   transpile(join(pairDir, `${name}.wasm`), name, join(out, name));
 }
+// The wasm runner's JSPI build, from the pinned pair bytes. Its async imports are every rest-act:plugin function the
+// sync glue names plus the fuel import's compose, which reaches the front; settle stays sync. The runner reads no clock
+// during a run, so there is no clock import to suspend. invoke is the async export.
+const wrGlue = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
+const FUEL_COMPOSE = "restactd:wasm-runner/fuel@0.1.0#compose";
+const wrNamed = [
+  ...new Set([...wrGlue.matchAll(/fnName = '([^']+)'/g)].map((m) => m[1] as string)),
+];
+const wrAsync = [...wrNamed.filter((n) => n.startsWith("rest-act:plugin/")), FUEL_COMPOSE].sort();
+if (wrAsync.length < 2 || !wrNamed.includes(FUEL_COMPOSE)) {
+  console.error("found no rest-act:plugin or fuel imports in the wasm runner glue");
+  process.exit(1);
+}
+transpile(join(pairDir, "wasm_runner.wasm"), "wasm_runner_jspi", join(out, "wasm_runner_jspi"), [
+  "--async-mode",
+  "jspi",
+  "--async-imports",
+  ...wrAsync,
+  "--async-exports",
+  "invoke",
+]);
 
 // Keys are URL paths under gen/ (always "/", never the OS separator), so the loader can fetch them as is.
 const cores = (dir: string, prefix: string) =>
@@ -154,11 +175,11 @@ const jcoVersion = (
 ).version;
 writeFileSync(
   join(out, "integrity.js"),
-  `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(cores(".", "js_runner"), null, 2)};\nexport const wasmCompiler = ${JSON.stringify(cores("wasm_compiler", "wasm_compiler"), null, 2)};\nexport const wasmRunner = ${JSON.stringify(cores("wasm_runner", "wasm_runner"), null, 2)};\nexport const wasmCompilerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_compiler", "wasm_compiler.js"))))};\nexport const wasmRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner", "wasm_runner.js"))))};\nexport const jspiRunner = ${JSON.stringify(cores("js_runner_jspi", "js_runner_jspi"), null, 2)};\nexport const jspiRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner_jspi", "js_runner_jspi.js"))))};\nexport const pin = ${JSON.stringify(pair.pin)};\nexport const generator = ${JSON.stringify(generatorDigest(pkg))};\n`,
+  `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(cores(".", "js_runner"), null, 2)};\nexport const wasmCompiler = ${JSON.stringify(cores("wasm_compiler", "wasm_compiler"), null, 2)};\nexport const wasmRunner = ${JSON.stringify(cores("wasm_runner", "wasm_runner"), null, 2)};\nexport const wasmCompilerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_compiler", "wasm_compiler.js"))))};\nexport const wasmRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner", "wasm_runner.js"))))};\nexport const jspiRunner = ${JSON.stringify(cores("js_runner_jspi", "js_runner_jspi"), null, 2)};\nexport const jspiRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner_jspi", "js_runner_jspi.js"))))};\nexport const wasmRunnerJspi = ${JSON.stringify(cores("wasm_runner_jspi", "wasm_runner_jspi"), null, 2)};\nexport const wasmRunnerJspiGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner_jspi", "wasm_runner_jspi.js"))))};\nexport const pin = ${JSON.stringify(pair.pin)};\nexport const generator = ${JSON.stringify(generatorDigest(pkg))};\n`,
 );
 writeFileSync(
   join(out, "integrity.d.ts"),
-  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const jspiRunner: Record<string, string>;\nexport const jspiRunnerGlue: string;\nexport const pin: string;\nexport const generator: string;\nexport const jsChild: string;\nexport const childBuild: string;\n",
+  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const jspiRunner: Record<string, string>;\nexport const jspiRunnerGlue: string;\nexport const wasmRunnerJspi: Record<string, string>;\nexport const wasmRunnerJspiGlue: string;\nexport const pin: string;\nexport const generator: string;\nexport const jsChild: string;\nexport const wrChild: string;\nexport const ccChild: string;\nexport const childBuild: string;\n",
 );
-// The child bundle reads the integrity map just written, so it follows the jco part and its digests join the file.
-await writeJsChild(pkg, out);
+// The child bundles read the integrity maps just written, so they follow the jco part and their digests join the file.
+await writeChildren(pkg, out);

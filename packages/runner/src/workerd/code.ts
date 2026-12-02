@@ -1,7 +1,18 @@
 // The getCode callback of ADR 0026 section 1: childCode(bundles).code(kind) is what LOADER.get takes. Each bundle is
 // checked against gen/integrity.js, never against its own claims (ADR 0002), once, before any isolate loads it.
 // No node: imports.
-import { childBuild, jsChild, jspiRunner, jspiRunnerGlue } from "../../gen/integrity.js";
+import {
+  ccChild,
+  childBuild,
+  jsChild,
+  jspiRunner,
+  jspiRunnerGlue,
+  wasmCompiler,
+  wasmCompilerGlue,
+  wasmRunnerJspi,
+  wasmRunnerJspiGlue,
+  wrChild,
+} from "../../gen/integrity.js";
 import { RunnerIntegrityError } from "../load.ts";
 import { bundleDigest, type DigestBundle, sha256Hex } from "./digest.ts";
 
@@ -18,15 +29,33 @@ export type WorkerCode = {
   globalOutbound: null;
 };
 
-const GLUE = "gen/js_runner_jspi/js_runner_jspi.js";
-// Only the js kind has a bundle; any other kind is refused before anything runs.
+const gen = (map: Readonly<Record<string, string>>) =>
+  Object.fromEntries(Object.entries(map).map(([k, v]) => [`gen/${k}`, v]));
+// Each kind is checked against its own digest, cores and glue; a kind with no entry here, or no bundle, is refused
+// before anything runs. cc ships the sync compiler build, so its glue is the in-process driver's.
 const EXPECTED: Readonly<
-  Record<string, { digest: string; cores: Readonly<Record<string, string>>; glue: string }>
+  Record<
+    string,
+    { digest: string; cores: Readonly<Record<string, string>>; glue: string; gluePath: string }
+  >
 > = {
   js: {
     digest: jsChild,
-    cores: Object.fromEntries(Object.entries(jspiRunner).map(([k, v]) => [`gen/${k}`, v])),
+    cores: gen(jspiRunner),
     glue: jspiRunnerGlue,
+    gluePath: "gen/js_runner_jspi/js_runner_jspi.js",
+  },
+  wr: {
+    digest: wrChild,
+    cores: gen(wasmRunnerJspi),
+    glue: wasmRunnerJspiGlue,
+    gluePath: "gen/wasm_runner_jspi/wasm_runner_jspi.js",
+  },
+  cc: {
+    digest: ccChild,
+    cores: gen(wasmCompiler),
+    glue: wasmCompilerGlue,
+    gluePath: "gen/wasm_compiler/wasm_compiler.js",
   },
 };
 
@@ -68,8 +97,8 @@ async function verifyBundle(kind: string, source: ChildBundle): Promise<Verified
       hashes[name] = await sha256Hex(bytes);
     }
     if (!wanted.every((k) => hashes[k] === want.cores[k])) return refuse();
-    if (typeof modules[GLUE] !== "string" || (await sha256Hex(modules[GLUE])) !== want.glue)
-      return refuse();
+    const glue = modules[want.gluePath];
+    if (typeof glue !== "string" || (await sha256Hex(glue)) !== want.glue) return refuse();
     if ((await bundleDigest({ mainModule, compatibilityDate, modules }, hashes)) !== want.digest)
       return refuse();
     return { compatibilityDate, mainModule, modules, cores: decoded };

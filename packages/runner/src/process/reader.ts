@@ -18,7 +18,7 @@ export type FrameReader = {
   // frame the chunk completes; the bytes behind it wait in one owned tail, which next() parses one frame at a time.
   push(chunk: Uint8Array): void;
   next(): ReadResult;
-  // At end of file: more when no partial frame is held, bad-frame (and final) when one is.
+  // At end of file: returns a held frame first (as next() does); then more when no partial frame is held, bad-frame (and final) when one is.
   end(): ReadResult;
   // Drops everything held and every later push. The channels call it when a session is over.
   close(): void;
@@ -32,7 +32,11 @@ export type FrameReader = {
 const LENGTH_BYTES = 4;
 const MIN_LENGTH = 5; // a type and an id
 const HEADER = LENGTH_BYTES + MIN_LENGTH;
-const FIRST_BODY_BUFFER = 4096; // a body buffer starts at the larger of this and the bytes at hand (never past the declared length) and doubles
+// A body buffer starts at the larger of this and the bytes at hand (never past the declared length) and doubles.
+const FIRST_BODY_BUFFER = 4096;
+// The tail's smallest allocation: small so many tiny undrained chunks stay cheap.
+const MIN_TAIL = 16;
+// Holds no bytes, so sharing it is safe; a frame body is never this object.
 const EMPTY = new Uint8Array(0);
 
 export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameReader {
@@ -100,7 +104,7 @@ export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameRead
         if (hn < HEADER) continue;
         bodyLen = u32(0) - MIN_LENGTH;
         if (bodyLen === 0) {
-          complete(EMPTY);
+          complete(new Uint8Array(0)); // its own buffer: a consumer may transfer it
           return p;
         }
         continue;
@@ -139,9 +143,7 @@ export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameRead
       if (need <= tail.length / 2) {
         tail.copyWithin(0, tailStart, tailEnd);
       } else {
-        const grown = new Uint8Array(
-          Math.max(need, Math.min(tail.length * 2, maxFrame), FIRST_BODY_BUFFER),
-        );
+        const grown = new Uint8Array(Math.max(need, Math.min(tail.length * 2, maxFrame), MIN_TAIL));
         grown.set(tail.subarray(tailStart, tailEnd));
         tail = grown;
       }
@@ -168,10 +170,14 @@ export function createFrameReader(l: { maxFrameBytes?: number } = {}): FrameRead
     if (frame === undefined) return final ?? { k: "more" };
     pending = undefined;
     if (tailEnd > tailStart) {
-      tailStart = feed(tail, tailStart, tailEnd);
-      if (tailStart === tailEnd) {
-        tail = EMPTY;
-        tailStart = tailEnd = 0;
+      const at = feed(tail, tailStart, tailEnd);
+      // A fault inside feed already released the reader; assigning offsets after it would make the counts negative.
+      if (final === undefined) {
+        tailStart = at;
+        if (tailStart === tailEnd) {
+          tail = EMPTY;
+          tailStart = tailEnd = 0;
+        }
       }
     }
     return { k: "frame", frame };

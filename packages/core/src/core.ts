@@ -280,6 +280,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
     throw new TypeError("createCore: maxObjectBytes must be a positive integer");
   }
+  const maxTreeLogLines = opts.maxTreeLogLines === undefined ? 256 : opts.maxTreeLogLines;
+  if (!Number.isSafeInteger(maxTreeLogLines) || maxTreeLogLines < 1) {
+    throw new TypeError("createCore: maxTreeLogLines must be a positive integer");
+  }
+  const maxTreeLogBytes = opts.maxTreeLogBytes === undefined ? 262144 : opts.maxTreeLogBytes;
+  if (!Number.isSafeInteger(maxTreeLogBytes) || maxTreeLogBytes < 1) {
+    throw new TypeError("createCore: maxTreeLogBytes must be a positive integer");
+  }
   const maxShapeChildren = opts.maxShapeChildren ?? 1000;
   if (!Number.isSafeInteger(maxShapeChildren) || maxShapeChildren < 1) {
     throw new TypeError("createCore: maxShapeChildren must be a positive integer");
@@ -436,6 +444,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       : {}),
     ...(http ? { http } : {}),
     ...(opts.log ? { log: opts.log } : {}),
+    maxTreeLogLines,
+    maxTreeLogBytes,
   };
 
   const service = {

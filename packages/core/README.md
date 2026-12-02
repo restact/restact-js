@@ -1065,9 +1065,8 @@ The parent receives the child's output, or a refusal `{ code, message }` settled
 own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
 child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
-stackumi/restact#147). Child log lines reach the sink with
-`{ route, depth }` of the child, and `core.invoke`'s `onLog` receives every frame's lines. A full pool queues the
-child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` at about 8 per
+stackumi/restact#147). Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
+receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` at about 8 per
 concurrent tree.
 
 `core.invoke` of a route with an unescaped brace (`a/{id}:v`) is `400`.
@@ -1355,6 +1354,14 @@ A verb's log lines go to `createCore`'s `log` option, or to `onLog` for one `cor
 every byte outside 0x21-0x7E, and `%`, percent-encoded, so a caller's path cannot add a line or a terminal escape
 to a log. `depth` is 0 until composition. A sink that throws does not change the answer. Log lines never enter a
 response.
+
+One invocation tree, composed frames included, delivers at most `maxTreeLogLines` lines (default 256) and
+`maxTreeLogBytes` UTF-8 bytes of `entry.line` (default 262144), `log` and `stderr` entries alike. The first entry
+that does not fit closes the budget: it and every later entry of that tree are dropped. If anything was dropped,
+the sink then gets one last entry from the core before `core.invoke` or the response resolves, with
+`stream: "dropped"`, `truncated: false`, the root's `{ route, depth: 0 }` and `dropped: { lines, bytes }`. A verb
+cannot produce that stream. Each option must be a positive integer or `createCore` throws a `TypeError`. The
+runner's cap of 64 lines of 4 KiB per frame still applies. See [ADR 0007](../../docs/decisions/0007-invocation-trees.md).
 
 ## MCP
 

@@ -240,3 +240,44 @@ export function arrayBufferGrowth(work: () => void): number {
   work();
   return process.memoryUsage().arrayBuffers - before;
 }
+
+// Added for tests 5.40 to 5.63.
+export const PIN = "pin-1";
+export const DIGEST = "ab".repeat(32);
+export const cat = (...parts: Uint8Array[]): Uint8Array => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+};
+// Fresh copies, one buffer each, so a later chunk cannot share bytes with an earlier one.
+export function splitRandom(b: Uint8Array, r: Rng, max: number): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  for (let at = 0; at < b.length; ) {
+    const n = Math.min(b.length - at, 1 + r.int(max));
+    out.push(b.slice(at, at + n));
+    at += n;
+  }
+  return out;
+}
+// A hello frame written by hand: version, pid, pin, integrity.
+export function helloFrame(
+  o: { version?: number; pid?: number; pin?: string; integrity?: string; id?: number } = {},
+): Uint8Array {
+  return frameBytes(
+    0x01,
+    o.id ?? 0,
+    u32h(o.version ?? 1) + u32h(o.pid ?? 1234) + strh(o.pin ?? PIN) + strh(o.integrity ?? DIGEST),
+  );
+}
+// A call frame for object.get(name), id 1 unless given.
+export const getCall = (name = "a", id = 1): Uint8Array =>
+  frameBytes(0x03, id, strh("object") + strh("get") + strh(name));
+// A log frame with no level.
+export const logFrame = (line = "x"): Uint8Array => frameBytes(0x04, 0, "00" + "00" + strh(line));
+// A done frame carrying ok-bytes.
+export const doneBytes = (b: ArrayLike<number> = [1, 2, 3]): Uint8Array =>
+  frameBytes(0x05, 0, "01" + bytesh(b));

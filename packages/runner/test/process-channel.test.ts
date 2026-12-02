@@ -1,5 +1,6 @@
-// Slice 5, tests 5.49 to 5.57: the host and child channels in src/process/channel.ts (ADR 0024 section 3, the interface
-// note's sections 3 and 5). Every byte is hand-built from the layout. Messages the host channel yields go through
+// The host and child channels in src/process/channel.ts (ADR 0024 section 3, the interface note's sections 3 and 5):
+// hello and pin handling, messages through dispatch, and what a channel holds after a terminal result. Every byte is
+// hand-built from the layout. Messages the host channel yields go through
 // dispatch.accept, the way a message from a child reaches the scheduler.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -345,7 +346,8 @@ test("5.68 the host channel holds nothing pushed after a pin mismatch, a bad-utf
     );
     return cat(hex(u32h(5 + body.length) + "03" + u32h(1)), body);
   };
-  // The last case has already filled a reader buffer of about 1 MiB with its frame, so it is pushed 2 MiB to outgrow it.
+  // The over-list-items case pushes 4 * CHUNK so that a channel that copied the bytes pushed after its terminal result
+  // would show growth above the limit.
   const cases: [string, () => ReturnType<typeof host>, Uint8Array, Res, number][] = [
     [
       "a hello with the wrong pin",

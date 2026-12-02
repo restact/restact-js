@@ -1,8 +1,10 @@
-// Slice 5, tests 5.40 to 5.48: the incremental frame reader in src/process/reader.ts (ADR 0024 section 3, the interface
-// note's section 3). The child's bytes are hostile, so the cap and the length checks are tested with declared lengths and
-// a few bytes, never by filling memory.
+// The incremental frame reader in src/process/reader.ts (ADR 0024 section 3, the interface note's section 3): framing
+// across chunk boundaries, the cap and length checks, and what the reader retains. The child's bytes are hostile, so the
+// cap and the length checks use declared lengths and a few bytes, and the memory tests use small fixed counts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import v8 from "node:v8";
+import vm from "node:vm";
 import { decodeFromChild } from "../src/process/frames.ts";
 import { createFrameReader } from "../src/process/reader.ts";
 import {
@@ -311,4 +313,141 @@ test("5.67 end() with a partial frame held is bad-frame, and that stays the resu
   r.push(frame.slice(frame.length - 1));
   assert.deepEqual(res(r.next()), want, "next() after the late byte");
   assert.deepEqual(res(r.end()), want, "end() after the late byte");
+});
+
+// 5.76 to 5.81 pin the copy-on-push rule of the interface note's section 3 (amendment of 2026-12-02): the reader copies
+// each chunk's bytes into memory it owns and keeps no reference to the chunk or its ArrayBuffer.
+// A reading that counts what the reader retains needs a collection first, because dropped chunks stay counted in
+// arrayBuffers and heapUsed until one runs; a reader that keeps its chunks still shows them afterwards.
+v8.setFlagsFromString("--expose-gc");
+const gc = vm.runInNewContext("gc") as () => void;
+const live = () => {
+  gc();
+  const m = process.memoryUsage();
+  return { buffers: m.arrayBuffers, heap: m.heapUsed };
+};
+// The header of a frame whose body is n bytes (type 0x05, id 0).
+const header = (n: number): Uint8Array => {
+  const h = new Uint8Array(9);
+  new DataView(h.buffer).setUint32(0, 5 + n, true);
+  h[4] = 0x05;
+  return h;
+};
+
+test("5.76 256 one-byte views on fresh 64 KiB buffers leave the reader holding well under the buffers they pin", () => {
+  // A reader that keeps the chunks pins 256 * 64 KiB = 16 MiB; one that copies holds about 256 bytes.
+  const r = createFrameReader();
+  r.push(header(MiB));
+  const before = live();
+  for (let i = 0; i < 256; i++) r.push(new Uint8Array(64 * KiB).subarray(0, 1));
+  const after = live();
+  assert.equal(r.buffered, 9 + 256);
+  assert.deepEqual(res(r.next()), { k: "more" });
+  const grew = after.buffers - before.buffers;
+  assert.ok(grew < MiB, "arrayBuffers grew by " + grew + " after 256 one-byte chunks");
+});
+
+test("5.77 100,000 one-byte chunks leave the reader holding well under what the chunks cost", () => {
+  // 100,000 is a fixed count. A reader that keeps one Uint8Array per chunk holds about 12 MiB here.
+  const r = createFrameReader();
+  r.push(header(256 * KiB));
+  const before = live();
+  for (let i = 0; i < 100_000; i++) r.push(Uint8Array.of(i & 0xff));
+  const after = live();
+  assert.equal(r.buffered, 9 + 100_000);
+  const grew = after.buffers + after.heap - (before.buffers + before.heap);
+  assert.ok(grew < 2 * MiB, "heapUsed + arrayBuffers grew by " + grew + " after 100,000 chunks");
+});
+
+test("5.78 while a 200 KiB body arrives in 4 KiB chunks the reader owns at most twice the bytes that arrived, then the body alone", () => {
+  const body = 200 * KiB;
+  const r = createFrameReader();
+  r.push(header(body));
+  // One chunk reused for every push: the reader copies, so no pushed chunk adds to the readings.
+  const chunk = new Uint8Array(4 * KiB);
+  for (let i = 0; i < chunk.length; i++) chunk[i] = i & 0xff;
+  const base = live().buffers;
+  const slack = 64 * KiB;
+  let pushed = 0;
+  let peak = 0;
+  for (let i = 0; i < body / chunk.length; i++) {
+    r.push(chunk);
+    pushed += chunk.length;
+    const grew = live().buffers - base;
+    peak = Math.max(peak, grew);
+    assert.ok(
+      grew <= 2 * pushed + slack,
+      "after " + pushed + " body bytes arrayBuffers grew by " + grew,
+    );
+    if (pushed < body) assert.deepEqual(res(r.next()), { k: "more" });
+  }
+  assert.ok(peak <= 1.5 * body + slack, "peak growth " + peak + " for a " + body + " byte body");
+  const got = res(r.next());
+  assert.equal(got.k, "frame");
+  const f = got.frame as { body: Uint8Array };
+  assert.equal(f.body.length, body);
+  assert.equal(
+    f.body.buffer.byteLength,
+    f.body.length,
+    "the body owns a buffer of exactly its length",
+  );
+  assert.deepEqual(Array.from(f.body.subarray(0, 8)), [0, 1, 2, 3, 4, 5, 6, 7]);
+  const grew = live().buffers - base;
+  assert.ok(
+    grew <= body + slack,
+    "after the frame arrayBuffers grew by " + grew + ", the body is " + body,
+  );
+  assert.equal(r.buffered, 0);
+});
+
+test("5.79 a pushed chunk changed after push returns, before next(), leaves the frame alone", () => {
+  const bytes = [1, 2, 3, 4];
+  const wire = doneBytes(bytes);
+  const r = createFrameReader();
+  // The first chunk is part of the header, the second the rest; both are overwritten before next().
+  const a = wire.slice(0, 6);
+  const b = wire.slice(6);
+  r.push(a);
+  r.push(b);
+  a.fill(0xff);
+  b.fill(0xff);
+  const got = res(r.next());
+  assert.equal(got.k, "frame", "a changed chunk changed the length field the reader read");
+  assert.deepEqual(shape(got), { k: "frame", type: 0x05, id: 0, body: Array.from(wire.slice(9)) });
+});
+
+test("5.80 a zero-length chunk and a detached chunk pushed mid-frame are ignored and the frame still decodes", () => {
+  const wire = getCall("mid-frame");
+  const detached = new Uint8Array(8);
+  detached.buffer.transfer();
+  assert.equal(detached.length, 0, "a detached view has length 0");
+  const r = createFrameReader();
+  r.push(wire.slice(0, 6));
+  assert.doesNotThrow(() => r.push(new Uint8Array(0)));
+  assert.doesNotThrow(() => r.push(detached));
+  assert.deepEqual(res(r.next()), { k: "more" });
+  r.push(wire.slice(6));
+  assert.deepEqual(shape(res(r.next())), {
+    k: "frame",
+    type: 0x03,
+    id: 1,
+    body: Array.from(wire.slice(9)),
+  });
+});
+
+test("5.81 a chunk the host detaches after push does not change the frame or make next() throw", () => {
+  const wire = getCall("detached");
+  const r = createFrameReader();
+  const first = wire.slice(0, 12);
+  r.push(first);
+  first.buffer.transfer();
+  r.push(wire.slice(12));
+  const got = res(r.next());
+  assert.equal(got.k, "frame", "next() gave " + JSON.stringify(got));
+  assert.deepEqual(shape(got), {
+    k: "frame",
+    type: 0x03,
+    id: 1,
+    body: Array.from(wire.slice(9)),
+  });
 });

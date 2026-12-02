@@ -1,4 +1,4 @@
-// Shared helpers for the process executor's slice 5 tests (ADR 0024 section 3, tests 5.01 to 5.63): a seeded PRNG, hex
+// Shared helpers for the process executor's frame, reader, channel and fuzz tests (ADR 0024 section 3): a seeded PRNG, hex
 // builders, a random-value generator over the WIT type shapes, and the hand-written frame builders the golden bytes use.
 // Nothing here calls the encoders under test, so a golden never agrees with the encoder by construction.
 import assert from "node:assert/strict";

@@ -1,4 +1,5 @@
-// Slice 5, tests 5.24 to 5.39: the frames in src/process/frames.ts (ADR 0024 section 3, the interface note's section 2).
+// The frames in src/process/frames.ts (ADR 0024 section 3, the interface note's section 2): encode and decode of each
+// frame type, and the refusals for hostile frames.
 // The golden bytes are written out by hand from the layout, field by field ("|" separates fields), and no golden is
 // made by calling an encoder. Frames from a child are hostile, so most decode tests are about what must be refused.
 import assert from "node:assert/strict";

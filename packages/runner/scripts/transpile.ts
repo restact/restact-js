@@ -137,8 +137,8 @@ for (const name of ["wasm_compiler", "wasm_runner"]) {
   transpile(join(pairDir, `${name}.wasm`), name, join(out, name));
 }
 // The wasm runner's JSPI build, from the pinned pair bytes. Its async imports are every rest-act:plugin function the
-// sync glue names plus the fuel import's compose, which reaches the front; settle stays sync. The runner reads no clock
-// during a run, so there is no clock import to suspend. invoke is the async export.
+// sync glue names plus the fuel import's compose, which reaches the front; settle stays sync. The runner glue does import
+// monotonic-clock#now, but it stays sync because nothing polls in the wr child. invoke is the async export.
 const wrGlue = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
 const FUEL_COMPOSE = "restactd:wasm-runner/fuel@0.1.0#compose";
 const wrNamed = [

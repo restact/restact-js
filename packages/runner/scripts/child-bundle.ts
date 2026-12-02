@@ -74,12 +74,7 @@ const dirOf = (glue: string) => `${glue.slice(0, glue.lastIndexOf("/"))}/`;
 function mustNot(kind: Kind) {
   const others = KIND_LIST.filter((k) => k !== kind);
   return {
-    files: new Set([
-      ...MUST_NOT,
-      ...others.flatMap((k) => KINDS[k].entries.slice(1)),
-      // cc runs no js, so it needs neither the js child nor its suspending clock.
-      ...(kind === "cc" ? ["src/workerd/child.ts"] : []),
-    ]),
+    files: new Set([...MUST_NOT, ...others.flatMap((k) => KINDS[k].entries.slice(1))]),
     prefixes: [
       "src/node/",
       "src/contract/",
@@ -227,11 +222,6 @@ export async function renderChild(kind: Kind, pkg: string, gen: string, integrit
     "export const mainModule: string;\nexport const compatibilityDate: string;\nexport const modules: Record<string, string>;\nexport const cores: Record<string, string>;\n";
   return { js, dts, digest };
 }
-
-export const renderJsChild = async (pkg: string, gen: string, integrity: Integrity) => {
-  const r = await renderChild("js", pkg, gen, integrity);
-  return { js: r.js, dts: r.dts, jsChild: r.digest };
-};
 
 export async function readIntegrity(gen: string) {
   const text = readFileSync(join(gen, "integrity.js"), "utf8");

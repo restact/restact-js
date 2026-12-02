@@ -7,7 +7,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { rig as plainRig, type Rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, entryFor, member, ROUTE, stored } from "./deploy.helpers.ts";
-import { grantWasmRig, SEVENTEEN, TEN } from "./grants.helpers.ts";
+import { bindingFunctions, grantWasmRig, noScan, SEVENTEEN, TWELVE } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
@@ -415,11 +415,18 @@ describe("invoking a stored component: the host's grants decide what it is hande
     }
   });
 
-  it("the control: on a full host the same record is handed the ten functions", async () => {
+  it("the control: on a full host the same record is handed the twelve functions and query", async () => {
     const r = wasmRig({ composes: true });
     await putWasmRaw(r, ROUTE);
     assert.equal((await send(r)).status, 200);
-    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), TEN);
+    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), bindingFunctions("full", true));
+  });
+
+  it("on a full host whose store has no scan the same record is handed the twelve, and no query", async () => {
+    const r = wasmRig({ composes: true, objects: noScan });
+    await putWasmRaw(r, ROUTE);
+    assert.equal((await send(r)).status, 200);
+    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), TWELVE);
   });
 });
 

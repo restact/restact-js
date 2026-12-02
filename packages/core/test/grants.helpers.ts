@@ -48,13 +48,25 @@ const readOnly = (i: ObjectStore): ObjectStore => {
   const { putObject: _p, deleteObject: _d, ...rest } = i;
   return rest;
 };
+// The store with no `scan`, as a host store written before ADR 0031 has none.
+export const noScan = (i: ObjectStore): ObjectStore => {
+  const { scan: _s, ...rest } = i;
+  return rest;
+};
+// asyncStore (object.helpers.ts) leaves `scan` out; this keeps the inner store's, answering as a promise.
+const asyncKeepingScan = (i: ObjectStore): ObjectStore => {
+  const out = asyncStore(i);
+  const scan = i.scan?.bind(i);
+  if (scan) out.scan = (...a) => Promise.resolve(scan(...a));
+  return out;
+};
 export const STORES: Record<StoreKind, (i: ObjectStore) => ObjectStore> = {
   "W,c,s": (i) => i,
-  "W,c,a": asyncStore,
+  "W,c,a": asyncKeepingScan,
   "W,s": noChildren,
-  "W,a": (i) => noChildren(asyncStore(i)),
+  "W,a": (i) => noChildren(asyncKeepingScan(i)),
   "R,s": readOnly,
-  "R,a": (i) => readOnly(asyncStore(i)),
+  "R,a": (i) => readOnly(asyncKeepingScan(i)),
 };
 const INFO: Record<StoreKind, { writable: boolean; children: boolean; sync: boolean }> = {
   "W,c,s": { writable: true, children: true, sync: true },
@@ -147,16 +159,16 @@ export const TOKENS: Record<Tier, readonly string[]> = {
   read: ["object-data-read", "object-self-path"],
   none: [],
 };
-// The tokens restact-js never advertises (section 2).
-export const NEVER = [
-  "object-binary",
-  "object-binary-write",
-  "object-set-subject",
-  "verb-object-query",
-];
+// The tokens restact-js never advertises (section 2). verb-object-query is not among them: ADR 0031 section 7.
+export const NEVER = ["object-binary", "object-binary-write", "object-set-subject"];
 
-// ADR 0013 and 0014: the ten functions of the full tier, and the seventeen of the interface (O l.693-754).
-export const TEN = [
+// ADR 0031 section 7: verb-object-query is advertised where object is full or read and the store has `scan`.
+export const expectQuery = (tier: Tier, scan: boolean) => tier !== "none" && scan;
+// What a features list holds of the one token (the five object tokens are in TOKENS).
+export const queryTokens = (f: string[]) => f.filter((t) => t === "verb-object-query");
+
+// ADR 0013, 0014 and 0031: the twelve functions of the full tier, and the seventeen of the interface (O l.693-754).
+export const TWELVE = [
   "get",
   "getAt",
   "path",
@@ -167,18 +179,27 @@ export const TEN = [
   "setAtIf",
   "shape",
   "shapeAt",
-];
-export const SEVENTEEN = [
-  ...TEN,
   "getBytes",
   "getBytesAt",
+].sort();
+export const SEVENTEEN = [
+  ...TWELVE,
   "query",
   "setBytes",
   "setBytesAt",
   "setSubject",
   "setSubjectAt",
 ].sort();
-export const BINDING_FUNCTIONS: Record<Tier, string[]> = { full: TEN, read: SEVENTEEN, none: [] };
+// The functions a binding supplies (ADR 0031 section 7): under full, `query` joins the twelve where the store has
+// `scan`; under read all seventeen are supplied either way (query answers an empty page without `scan`).
+export const bindingFunctions = (tier: Tier, scan: boolean): string[] =>
+  tier === "full"
+    ? scan
+      ? [...TWELVE, "query"].sort()
+      : TWELVE
+    : tier === "read"
+      ? SEVENTEEN
+      : [];
 
 // What the core hands the runner: interface name ("object", "compose", ...) to its supplied function names, sorted.
 export type Handed = Record<string, string[]>;
@@ -353,13 +374,14 @@ export function hostRig(
   runner: RunnerKind,
   store: StoreKind,
   verbs: VerbsKind,
-  extra: Partial<GrantsRigOpts> & { http?: boolean } = {},
+  // `scan: false` drops `scan` from the object store; by default it keeps the memoryStore's.
+  extra: Partial<GrantsRigOpts> & { http?: boolean; scan?: boolean } = {},
 ) {
-  const { http, ...rest } = extra;
+  const { http, scan, ...rest } = extra;
   const cap = captureRunner({ ...flagsOf(runner), ...(http ? { httpFrames: true } : {}) });
   const r = grantsRig({
     runner: cap,
-    objects: STORES[store],
+    objects: (i) => STORES[store](scan === false ? noScan(i) : i),
     verbs: VERBS[verbs],
     ...(http ? { httpVerbs: {} } : {}),
     ...rest,

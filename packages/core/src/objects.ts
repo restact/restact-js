@@ -5,6 +5,7 @@ import { checkedHeaders } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Props } from "./props.ts";
+import { type Dim, type Quota, quotaProblem, usageOf } from "./quota.ts";
 import type {
   Access,
   Json,
@@ -22,12 +23,16 @@ export type ObjectsCtx = {
   provider: PrincipalProvider;
   maxBytes: number;
   maxShapeChildren: number;
+  // Records one verb query call may examine (ADR 0031 section 6).
+  queryExaminedLimit: number;
   maxPathBytes: number;
   props: Props;
   writable: boolean;
   vary: string;
   etag: ReturnType<typeof etagMaker>;
   binding: BindingConfig;
+  // ADR 0033: the owner caps, frozen at construction.
+  quota: Quota;
   // The request's deadline (#240); every store call goes through its gate.
   dl: Deadline;
 };
@@ -59,6 +64,39 @@ export function decide(acc: Pick<Access, "owner" | "policy"> | undefined, p: Pri
     canRead: !acc || admits(rules.read, p, owner),
     canWrite: !acc || admits(rules.write, p, owner),
   };
+}
+
+const sizeOf = (members: Record<string, Json>) =>
+  new TextEncoder().encode(JSON.stringify(members)).length;
+
+// The capped dimensions a write for `owner` would take past their caps (ADR 0033): `n` objects and `bytes` more than it
+// holds. It reads the owner's usage once, and only when the write grows a dimension that has a cap. FAIL is a store
+// failure.
+export function objectsOver(
+  ctx: ObjectsCtx,
+  owner: string | null,
+  n: number,
+  bytes: () => number,
+): MaybePromise<Dim[] | typeof FAIL> {
+  const q = ctx.quota;
+  const countCap = n > 0 ? q.objects : undefined;
+  if (countCap === undefined && q.objectBytes === undefined) return [];
+  const growth = bytes();
+  const byteCap = growth > 0 ? q.objectBytes : undefined;
+  if (countCap === undefined && byteCap === undefined) return [];
+  return after(
+    guard(() =>
+      ctx.dl.gate((o) => (ctx.store.usage as NonNullable<typeof ctx.store.usage>)(owner, o)),
+    ),
+    (raw) => {
+      const u = raw === FAIL ? undefined : usageOf(raw, "objects");
+      if (!u) return FAIL;
+      const out: Dim[] = [];
+      if (countCap !== undefined && u.n + n > countCap) out.push("objects");
+      if (byteCap !== undefined && u.bytes + growth > byteCap) out.push("objectBytes");
+      return out;
+    },
+  );
 }
 
 // A tag that cannot be computed (key import failed) is a 503 like a store failure, never a partial answer.
@@ -588,7 +626,13 @@ async function put(
     return problem(412, "precondition-failed");
   }
   if (body.tooLarge) return problem(413, "object-too-large");
-  if (asFree && acc) return notFound(ctx);
+  if (asFree && acc) {
+    // A free path would be a create by the caller, so a caller at a cap gets its 429, not a 404 that tells an existing
+    // object from an absent one (ADR 0033 section 8). The read is of the caller's own figure.
+    const dims = await objectsOver(ctx, p.sub, 1, () => sizeOf(body.members));
+    if (dims === FAIL) return unavailable(ctx.dl);
+    return dims.length > 0 ? quotaProblem(dims) : notFound(ctx);
+  }
   if (live && !needTag) {
     const m = await load();
     if (m === FAIL) return unavailable(ctx.dl);
@@ -632,6 +676,11 @@ async function put(
     if (c === "lost") return unavailable(ctx.dl);
     if (c === "claimed") return claimed();
   }
+  const over = await objectsOver(ctx, next.owner, acc ? 0 : 1, () =>
+    acc ? sizeOf(members) - sizeOf(kept) : sizeOf(members),
+  );
+  if (over === FAIL) return unavailable(ctx.dl);
+  if (over.length > 0) return quotaProblem(over);
   let v: string | false;
   try {
     v =

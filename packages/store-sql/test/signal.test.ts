@@ -77,6 +77,7 @@ for (const kind of ["sync", "async"] as const) {
       ["objects", "putObject", ["/a", obj(), null]],
       ["objects", "deleteObject", ["/a", "v"]],
       ["objects", "children", ["/a", undefined]],
+      ["objects", "scan", ["/a/", undefined, 5]],
       ["verbs", "list", [undefined, undefined]],
       ["verbs", "candidates", ["animals/dogs", undefined]],
       ["verbs", "get", ["animals/dogs", "noise"]],

@@ -1,7 +1,9 @@
 # 0025. Effective grants
 
 Status: Accepted, 2026-11-25, for #245. Rulings 1 to 7 and the two on the open questions: Nathan, 2026-11-24 (#245). Accepted
-by Nathan, 2026-11-25. Amended 2026-11-29 for #291 and #293: see the note at the end of section 7. Amended 2026-11-30 by ADR 0028: sections 2 and 3
+by Nathan, 2026-11-25. Amended 2026-11-29 for #291 and #293: see the note at the end of section 7. Amended 2026-11-30
+for #296: a failed read is `504`, not `503`, once the request deadline has passed. Amended 2026-11-29 by ADR 0031, for
+#132: sections 2 and 3 for `query`, `getBytes` and `getBytesAt`. Amended 2026-11-30 by ADR 0028: sections 2 and 3
 add an `identity` grant and list `rest-act:plugin/identity`, and `object-set-subject` is advertised with `object-data-access`
 while the `identity` option is configured.
 
@@ -138,17 +140,19 @@ bind. The writes that worked there on main without a token are refused (O l.838-
 
 The features list reads this answer:
 
-| Token                                               | Advertised when            |
-| --------------------------------------------------- | -------------------------- |
-| `composition`                                       | compose is `full`          |
-| `object-data-read`, `object-self-path`              | object is `full` or `read` |
-| `object-data-access`, `object-cas`, `object-remove` | object is `full`           |
+| Token                                               | Advertised when                                      |
+| --------------------------------------------------- | ---------------------------------------------------- |
+| `composition`                                       | compose is `full`                                    |
+| `object-data-read`, `object-self-path`              | object is `full` or `read`                           |
+| `object-data-access`, `object-cas`, `object-remove` | object is `full`                                     |
+| `verb-object-query`                                 | object is `full` or `read`, and the store has `scan` |
 
 `path` is therefore offered exactly where `object-self-path` is advertised (O l.830-831), and every implication of
 O l.822-834 holds in every configuration: access implies read, self-path implies read, and cas and remove imply access.
-restact-js advertises none of `object-binary`, `object-binary-write` and `verb-object-query`. It advertises
-`object-set-subject` exactly when it advertises `object-data-access` and the `identity` option is configured (ADR 0028
-section 2).
+restact-js advertises neither `object-binary` nor `object-binary-write`. Amended 2026-11-29
+(ADR 0031, #132): `verb-object-query` is advertised where object is `full` or `read` and the store has `scan`, and it
+implies `object-data-read` in every configuration. It advertises `object-set-subject` exactly when it advertises
+`object-data-access` and the `identity` option is configured (ADR 0028 section 2).
 
 A kind that is not granted drops its tokens, so `requires` refuses a verb that needs one (l.340-343), `calls` is
 unrecognized where `composition` is not advertised (ADR 0010 section 7), and a token never says more than a binding
@@ -220,11 +224,17 @@ runner's stand-in, for a script and for a component alike (O l.845-858):
 | `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt` | `forbidden`, recorded as every refusal is, so the frame answers `403` when the verb lets it out |
 | `shape`, `shapeAt`                                                                                      | an `object-shape` with three empty lists                                                        |
 | `getBytes`, `getBytesAt`                                                                                | none                                                                                            |
-| `query`                                                                                                 | a page with no rows and no cursor                                                               |
+| `query`                                                                                                 | as under `full` where the token is advertised, else no rows                                     |
 
-The last four rows look at nothing: no argument, no kind of verb or frame, no principal, no earlier failed read, no
-store. A write is refused before `forbidden-side-effect`, `unsupported-consistency`, `unauthorized` and every check of
-a name, a path or a value. A failed read in the same frame still makes the frame's answer `503` (ADR 0013 section 5).
+Amended 2026-11-29 (ADR 0031, #132). `getBytes` and `getBytesAt` answer none under `full` as well. `query` is supplied
+under `full` and `read` where the store has `scan`; without `scan`, `read` answers an empty page as the table says and
+`full` ends the invocation `501`. A component or envelope importing `query` is accepted where `verb-object-query` is
+advertised and `403` `disallowed-import` elsewhere, and `getBytes` and `getBytesAt` stay refused at upload.
+
+The last four rows look at nothing (the `query` row only where `verb-object-query` is not advertised): no argument, no
+kind of verb or frame, no principal, no earlier failed read, no store. A write is refused before `forbidden-side-effect`, `unsupported-consistency`, `unauthorized` and every check of
+a name, a path or a value. A failed read in the same frame still makes the frame's answer `503`, or `504` once the
+request deadline has passed (ADR 0013 section 5, ADR 0022 section 4).
 The runner needs no change: both drivers already bridge the seventeen names (`pluginFunctions` in `load.ts`). The
 pinned `js_runner.wasm` imports fifteen of them, all but `setBytes` and `setBytesAt`.
 
@@ -613,7 +623,8 @@ without `children`, and a `sync` writable store beside an async VerbStore in pro
 - `shape` and `shapeAt` give three empty lists, `getBytes` and `getBytesAt` none and `query` an empty page, for the
   bound object, another readable one, a missing one, one the caller may not read and an invalid path, with no store
   call.
-- A caught failed `get` followed by a refused write is still `503`, and no composed call runs.
+- A caught failed `get` followed by a refused write is still `503`, and no composed call runs. The `504` past the
+  request deadline is pinned in `deadlineObjectRead.test.ts`.
 - Under `object=deny` the reads are none with no store call and the verb does not list `object`.
 
 Deploy and the ceiling: on a compose-denied pool, `compose=allow` is `201`, stores no `grants` and lists no compose,

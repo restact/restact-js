@@ -11,17 +11,51 @@ import type {
 // How many segments of a pattern the trie indexes; see the trie below.
 const TRIE_DEPTH = 8;
 
+// Compiled artifacts are rebuilt on a miss, so the cache may drop them; this bounds what an unbounded run of deploys
+// can pin.
+const DEFAULT_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
+
+// Code-point order, which is UTF-8 byte order; the default sort and `<` compare UTF-16 code units.
+const byCodePoint = (a: string, b: string) => {
+  const x = a[Symbol.iterator]();
+  const y = b[Symbol.iterator]();
+  for (;;) {
+    const p = x.next();
+    const q = y.next();
+    if (p.done || q.done) return p.done === q.done ? 0 : p.done ? -1 : 1;
+    const d = (p.value.codePointAt(0) as number) - (q.value.codePointAt(0) as number);
+    if (d !== 0) return d;
+  }
+};
+
 // Every call checks and writes in one synchronous step on one thread, so the conditional write is
 // atomic without a lock. Values are cloned on the way in and out so a caller cannot edit a stored one.
-export function memoryStore(): {
+export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   objects: ObjectStore;
   verbs: VerbStore;
   artifacts: ArtifactStore;
 } {
+  const maxArtifactBytes = opts.maxArtifactBytes ?? DEFAULT_MAX_ARTIFACT_BYTES;
+  if (!Number.isSafeInteger(maxArtifactBytes) || maxArtifactBytes < 1)
+    throw new TypeError("memoryStore: maxArtifactBytes must be a positive integer");
   let counter = 0;
   const nextVersion = () => `v${++counter}`;
 
   const objs = new Map<string, Stored>();
+  // Each owner's figures, moved in the same synchronous step as the write (ADR 0033). The core's own /@shared records
+  // have no owner to charge, so an ownerless one stays out of the tally.
+  const held = new Map<string | null, { n: number; bytes: number }>();
+  const shared = (path: string, owner: string | null) =>
+    owner === null && (path === "/@shared" || path.startsWith("/@shared/"));
+  const move = (owner: string | null, n: number, bytes: number) => {
+    const f = held.get(owner) ?? { n: 0, bytes: 0 };
+    f.n += n;
+    f.bytes += bytes;
+    if (f.n === 0 && f.bytes === 0) held.delete(owner);
+    else held.set(owner, f);
+  };
+  const sizeOf = (o: Stored | Omit<Stored, "version">) =>
+    new TextEncoder().encode(JSON.stringify(o.members)).length;
   const objects: ObjectStore = {
     sync: true,
     consistency: "conditional",
@@ -41,12 +75,51 @@ export function memoryStore(): {
     putObject: (path, next, ifVersion) => {
       if ((objs.get(path)?.version ?? null) !== ifVersion) return false;
       const version = nextVersion();
+      const was = objs.get(path);
+      if (was && !shared(path, was.owner)) move(was.owner, -1, -sizeOf(was));
       objs.set(path, { ...structuredClone(next), version });
+      if (!shared(path, next.owner)) move(next.owner, 1, sizeOf(next));
       return version;
     },
     deleteObject: (path, ifVersion) => {
-      if (objs.get(path)?.version !== ifVersion) return false;
+      const was = objs.get(path);
+      if (was?.version !== ifVersion) return false;
+      if (!shared(path, was.owner)) move(was.owner, -1, -sizeOf(was));
       return objs.delete(path);
+    },
+    usage: (owner) => {
+      const f = held.get(owner);
+      return { objects: f?.n ?? 0, bytes: f?.bytes ?? 0 };
+    },
+    scanDescending: true,
+    // A pass over every key per call (#304 tracks a prefix index); fine for the in-memory store. Malformed input throws
+    // as store-sql's scan does.
+    scan: (prefix, after, limit, o) => {
+      for (const [v, what] of [
+        [prefix, "scan prefix"],
+        [after, "scan after"],
+      ] as const) {
+        if (v !== undefined && /[\0\p{Surrogate}]/u.test(v))
+          throw new TypeError(`memoryStore: ${what} holds U+0000 or ill-formed text`);
+      }
+      if (!prefix.startsWith("/") || !prefix.endsWith("/"))
+        throw new TypeError('memoryStore: scan prefix must start and end with "/"');
+      if (!Number.isSafeInteger(limit) || limit < 1)
+        throw new TypeError("memoryStore: limit must be a positive safe integer");
+      const down = o?.descending === true;
+      const keys = [...objs.keys()]
+        .filter(
+          (k) =>
+            k.startsWith(prefix) &&
+            (after === undefined || (down ? byCodePoint(k, after) < 0 : byCodePoint(k, after) > 0)),
+        )
+        .sort(down ? (a, b) => byCodePoint(b, a) : byCodePoint);
+      return {
+        items: keys
+          .slice(0, limit)
+          .map((k) => ({ path: k, object: structuredClone(objs.get(k) as Stored) })),
+        more: keys.length > limit,
+      };
     },
     // A scan of every key (#304 tracks a prefix index); fine for the in-memory store.
     foreignBelow: (path, owner, limit) => {
@@ -66,6 +139,14 @@ export function memoryStore(): {
   };
 
   const recs = new Map<string, VerbRecord>();
+  const verbHeld = new Map<string | null, { n: number; bytes: number }>();
+  const moveVerb = (owner: string | null, n: number, bytes: number) => {
+    const f = verbHeld.get(owner) ?? { n: 0, bytes: 0 };
+    f.n += n;
+    f.bytes += bytes;
+    if (f.n === 0 && f.bytes === 0) verbHeld.delete(owner);
+    else verbHeld.set(owner, f);
+  };
   const key = (pattern: string, name: string) => `${pattern}\0${name}`;
   const headerOf = ({
     lang: _l,
@@ -182,6 +263,9 @@ export function memoryStore(): {
     const k = key(rec.pattern, rec.name);
     if ((recs.get(k)?.version ?? null) !== ifVersion) return false;
     const version = nextVersion();
+    const was = recs.get(k);
+    if (was) moveVerb(was.owner, -1, -was.code.length);
+    moveVerb(rec.owner, 1, rec.code.length);
     const stored: VerbRecord = {
       ...structuredClone({ ...rec, code: undefined }),
       code: new Uint8Array(rec.code),
@@ -261,17 +345,43 @@ export function memoryStore(): {
     delete: (pattern, name, ifVersion) => {
       const k = key(pattern, name);
       if (recs.get(k)?.version !== ifVersion) return false;
+      const was = recs.get(k) as VerbRecord;
+      moveVerb(was.owner, -1, -was.code.length);
       remove(pattern, name);
       return recs.delete(k);
+    },
+    usage: (owner) => {
+      const f = verbHeld.get(owner);
+      return { verbs: f?.n ?? 0, bytes: f?.bytes ?? 0 };
     },
   };
 
   const blobs = new Map<string, Uint8Array>();
+  let blobBytes = 0;
   const artifacts: ArtifactStore = {
     sync: true,
-    get: (k) => ((b) => b && new Uint8Array(b))(blobs.get(k)),
+    get: (k) => {
+      const b = blobs.get(k);
+      if (!b) return undefined;
+      // Map order is recency: a hit moves the key to the back, eviction takes from the front.
+      blobs.delete(k);
+      blobs.set(k, b);
+      return new Uint8Array(b);
+    },
     put: (k, bytes) => {
+      const old = blobs.get(k);
+      if (old) {
+        blobs.delete(k);
+        blobBytes -= old.byteLength;
+      }
+      if (bytes.byteLength > maxArtifactBytes) return;
       blobs.set(k, new Uint8Array(bytes));
+      blobBytes += bytes.byteLength;
+      for (const [oldest, b] of blobs) {
+        if (blobBytes <= maxArtifactBytes) break;
+        blobs.delete(oldest);
+        blobBytes -= b.byteLength;
+      }
     },
   };
 

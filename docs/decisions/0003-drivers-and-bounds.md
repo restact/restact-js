@@ -116,7 +116,7 @@ glue, memory outside the heap, the spare), sized with a 12 MiB input. That bound
 runner's is the tree-depth one above.
 
 Amended by ADR 0023 (2026-11-29, slice 3): `maxQueue` also counts calls waiting on the pool's cold load of the
-runner, so `maxQueue: 0` on a pool that has not loaded yet refuses every call until it has. A new `maxQueuedBytes`
+runner or of a wasm build, so `maxQueue: 0` on a pool that has not loaded yet refuses every call until it has. A new `maxQueuedBytes`
 (default 268,435,456, from 16,777,216 up) counts the input, component or artifact, and twice the source length of each
 call queued or waiting on the cold load; it is reserved before any copy and released at hand-over, where the pool drops
 its references. Over either ceiling a call is `unavailable` ("the pool is at capacity") before it starts, a composed
@@ -192,8 +192,8 @@ ready, or it is not ready in 10 s; a worker is ready once its spare instance is 
 that needed it is `unavailable` with nothing run, where it was `host-error`. The pool then starts no worker for 1 s,
 doubling per failed start to 30 s, starts none while idle, and resets after a worker comes up. A call that finds a
 spare worker is not affected, and one that needs a new worker during the backoff is `unavailable` at once. A crash of
-a worker that was up is still `host-error`, and the replacement starts when a slot is free, which is when the crashed
-worker's exit is observed. `close()` refuses later calls and queued calls with `unavailable`, lets in-flight calls end
+a worker that was up is still `host-error`; its slot is free once the exit is observed, and a worker starts there when
+a call needs one. `close()` refuses later calls and queued calls with `unavailable`, lets in-flight calls end
 at their own deadlines, ends the workers, and waits for each exit for at most 1 s, so an end that never comes leaves a
 lost slot and does not hang `close()`. With every slot lost, calls are `unavailable` with a message that tells the
 operator to restart the host process.

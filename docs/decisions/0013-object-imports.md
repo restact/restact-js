@@ -6,6 +6,11 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
 
+Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, section 8's free-path
+answer can be `quota`, and the code table gains a `quota` row (`429`).
+
+Amended by ADR 0022 (2026-11-25), section 4: a failed read is `504`, not `503`, once the request deadline has passed.
+
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
 
 Amended 2026-11-29 for #15 (accepted by Nathan): section 2 and Runtimes, the object imports in process on any store where the
@@ -13,6 +18,10 @@ engine has JSPI. See the amendment before Tests.
 
 Amended 2026-11-30 by ADR 0028: section 1 supplies `setSubject` and `setSubjectAt` under the `full` grant while the `identity`
 option is configured.
+
+Amended by ADR 0031 (2026-11-29), for #132: section 1's `query`, `getBytes` and `getBytesAt` bullet. `getBytes` and
+`getBytesAt` are supplied and answer none. `query` is supplied under `full` where the store has `scan`, and
+`verb-object-query` is advertised there; without `scan` it stays unsupplied and ends the invocation `501`.
 
 ## Context
 
@@ -40,8 +49,9 @@ is trusted.
 - `setSubject` and `setSubjectAt` are supplied under the `full` grant while the `identity` option is configured (ADR 0028
   section 8). Without it they stay unsupplied and the runner's stand-in answers `unsupported-feature`. Both have result
   types, so a verb can catch that error, and only an uncaught one ends the invocation `501`.
-- `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the invocation `501`
-  `unsupported-feature`. ADR 0014 supplies `shape` and `shapeAt`.
+- `getBytes` and `getBytesAt` are supplied and answer none, since no object holds a binary value (ADR 0031 section 1).
+  `query` is supplied where the store has `scan`, with the token `verb-object-query` (ADR 0031); without `scan` it stays
+  unsupplied, and its call ends the invocation `501` `unsupported-feature`, since it has no error return. ADR 0014 supplies `shape` and `shapeAt`.
 - ADR 0014 advertises the object tokens. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they
   belong to `object-data-access`, and discovery lists only the tokens a server supports (l.1878). `object-data-access`,
   `object-self-path`, `object-cas` and `object-remove` are advertised together once `shape` and `shapeAt` are supplied
@@ -62,7 +72,8 @@ is trusted.
 - One implementation serves both. It never awaits a value that is not a promise, so a `sync` store gives a synchronous
   import. A synchronous throw and a rejection both count as a store failure. A `sync` store that returns a promise
   makes the import return one, which the in-process runner fails as `host-error`, answered `500` (ADR 0005); when that
-  promise rejects before the frame is settled, the failed read answers `503` (section 5).
+  promise rejects before the frame is settled, the failed read answers `503`, or `504` past the request deadline
+  (section 5).
 
 ### 3. Authority
 
@@ -107,15 +118,15 @@ is trusted.
 ### 5. Reads
 
 `get` and `getAt` read with `getObject`, as the data-plane `GET` does (ADR 0005). A store failure or an unparseable
-stored policy ends the invocation `503` `unavailable`, out of reach of the verb's `catch`, since neither function has a
-result type: a failed read is never none (ADR 0006). A read of the bound path applies the frame's buffer (section 7) to
-the stored members, and it is still gated by the `read` decision on what is stored: a principal who may not read the
-stored object reads none, even for a property it set. With nothing stored, the buffer is the frame's own creation and
-reads back.
+stored policy ends the invocation `503` `unavailable`, or `504` once the request deadline has passed (ADR 0022 section
+4), out of reach of the verb's `catch`, since neither function has a result type: a failed read is never none (ADR
+0006). A read of the bound path applies the frame's buffer (section 7) to the stored members, and it is still gated by
+the `read` decision on what is stored: a principal who may not read the stored object reads none, even for a property it
+set. With nothing stored, the buffer is the frame's own creation and reads back.
 
-Once a read fails, every later write and composed call is refused `unavailable` at its first store step, and the
-frame answers `503` over any other outcome, a trap, a limit failure and a refused setter included. `shape` and
-`shapeAt` follow the same rule (ADR 0014).
+Once a read fails, every later write and composed call is refused `unavailable` at its first store step, and the frame
+answers `503` (`504` past the request deadline) over any other outcome, a trap, a limit failure and a refused setter
+included. `shape` and `shapeAt` follow the same rule (ADR 0014).
 
 ### 6. Writes: the order of checks
 
@@ -139,6 +150,10 @@ for `remove`:
 13. The members after the write, with the frame's buffer for the bound path, as compact JSON, over `maxObjectBytes`:
     `object-too-large`. Skipped for `remove` and `removeAt`, which only shrink the object, and at the commit when only
     removals are buffered; a bound removal is checked again at the commit with the sets buffered beside it.
+
+    Then the owner's quota (ADR 0033), where `ownerQuota` is set and the write grows a capped dimension past its cap,
+    for the stored owner or, at a free path, the caller: `quota`. A failed usage read is `unavailable`. Skipped for
+    `remove` and `removeAt`, and for a write that grows nothing.
 14. The write: into the frame's buffer for the bound path, else `putObject(path, next, version or null)`. `false` is a
     lost race, back to step 7, and the third is `conflict`. A throw is `unavailable`.
 
@@ -155,11 +170,12 @@ Steps 1 to 6 call no store. Authority comes before every check on stored state (
   `runVerb` before its output goes anywhere. An HTTP verb's frame commits after its status is known and only when it is
   below `400`; a status of `400` or more discards them. A trap, a limit, an error return or a host failure discards them
   (O l.605-609, O l.646-647, l.983-985).
-- The commit is one `putObject` of the object as it then stands with the buffer applied, run through steps 7, 9, 11, 13
-  and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed child's refusal
-  reaches its parent's `compose` call. Two invocations that write one property race, and the later commit wins (O
-  l.603-605). With no object stored at commit and only removals buffered, nothing is written (O l.886-889); after a set
-  and a remove of one name on a free path the frame sees no object, so a further `remove` is `not-found`.
+- The commit is one `putObject` of the object as it then stands with the buffer applied, run through steps 7, 9, 11, 13,
+  its quota check and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed
+  child's refusal reaches its parent's `compose` call. Two invocations that write one property race, and the later
+  commit wins (O l.603-605). With no object stored at commit and only removals buffered, nothing is written (O
+  l.886-889); after a set and a remove of one name on a free path the frame sees no object, so a further `remove` is
+  `not-found`.
 - Outside an HTTP verb's frame, `setAt` and `removeAt` of any other path, and every `setAtIf`, commit at the call and
   are not rolled back when the verb later fails (O l.605-609, O l.618-621). In an HTTP verb's frame a `setAt` or
   `removeAt` of another path is held (amendment, 2026-11-23). A buffered write of a property a `setAtIf` wrote commits after it and
@@ -186,8 +202,9 @@ The "`forbidden` / `not-found`" above holds only where the same call at a free p
 neither read nor write gets exactly what the call gets at a path holding no object (core §non-reader, l.952-967; O
 l.657-661), computed from the call's own arguments on empty state with no stored read: `precondition-failed` for a
 `setAtIf` whose `expected` is not none (a free path's empty state never matches it), `object-too-large` where the new
-object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), else `not-found`. The size counts
-the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling of Nathan,
+object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), `quota` where `ownerQuota` is set
+and the caller's own figure is already at a cap the write would grow (ADR 0033 section 8), else `not-found`. The size
+counts the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling of Nathan,
 2026-11-15, under "Rulings".
 
 An `expected` whose raw text is over the cap is never parsed and never matches, even where its compact form would equal
@@ -222,6 +239,7 @@ the `compose` import records its own (ADR 0010 section 5), since a refused capab
 | `precondition-failed`     | 412    | a `setAtIf` mismatch; any `setAtIf` by a writer who may not read                            |
 | `object-too-large`        | 413    | the members after the write over `maxObjectBytes`; an HTTP frame's held writes over a bound |
 | `conflict`                | 409    | a third lost race                                                                           |
+| `quota`                   | 429    | the write would grow a dimension of the owner's `ownerQuota` past its cap (ADR 0033)        |
 | `unavailable`             | 503    | a store failure or an unparseable stored policy                                             |
 
 ### 10. Where the changes land
@@ -425,7 +443,8 @@ Reads and plumbing:
 - stub: `getAt` of `a/b` and `/a/b` reads the object `GET /v1/a/b` serves; `a%2Fb` reads the one `/v1/a%252Fb`
   serves (l.589); the paths `""`, `a//b`, `a/./b`, `@x`, `a:b` and `a/{id}` are none with no store call, and the names
   `$policy` and `$owner` are none.
-- stub: a `get` the verb wraps in `try` ends `503` when `getObject` throws or the stored policy does not parse.
+- stub: a `get` the verb wraps in `try` ends `503` (`504` past the request deadline) when `getObject` throws or the
+  stored policy does not parse.
 - stub: `object=deny` deploys and shows `grants`; `object=Deny` and `object=` are `400` naming `object`.
 - in process: on `memoryStore()` `get` and `set` work; on a store without `sync`, `path` works, `get` ends `501` and
   `set` returns `unsupported-feature` the verb can catch; the pool on that store runs both; a `sync` store returning a

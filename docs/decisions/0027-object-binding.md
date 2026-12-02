@@ -5,6 +5,8 @@ Status: Accepted by Nathan, 2026-11-29, for #244 (settles #185); implemented in 
 2026-11-24 on #244 and #185, Nathan's rulings of 2026-11-28 on each choice below, and two rulings of 2026-11-29 on
 removal (choices 6 and 11).
 
+Amended by ADR 0033 (2026-11-30), for #166: the ancestor claim's place in the order of refusals; the owner's quota check follows it.
+
 References: #185, #244, #304 (a prefix index for the memory store's guard), #305 (an audit helper for a store switched
 to `strict`), stackumi/restact#205, #206 and #207 (spec questions 1 to 3), stackumi/restactd#1834 (its binding gate).
 
@@ -409,7 +411,7 @@ policies the cascade parses, and `foreignBelow`. A stored `owner` that is neithe
 | Foreign anchor, unreadable | `409` `object-binding`, identical to the absent answer | `strict`                                                                                                   | same place                                                                                                                                  |
 | Store failure              | `503` `unavailable`, `504` past the deadline           | any read this record adds                                                                                  | where the read is                                                                                                                           |
 | Cascade not authorized     | `403` to a reader, `404` `not-found` to a non-reader   | `strict` object `DELETE`: the caller does not own every anchored verb or the object's `write` rule refuses | after the object's `delete` policy, before a precondition                                                                                   |
-| Ancestor claim             | `409` `ancestor-claim`                                 | `strict`, configured provider, a create                                                                    | after every other refusal of that write                                                                                                     |
+| Ancestor claim             | `409` `ancestor-claim`                                 | `strict`, configured provider, a create                                                                    | after every other refusal of that write except the owner's quota, which follows it                                                          |
 | Lost race, three times     | `409` `conflict`                                       | any attempt loop                                                                                           | after the third attempt                                                                                                                     |
 
 The two `403` details for a foreign anchor the caller may read: a define, a replace or a `policy` write says only the

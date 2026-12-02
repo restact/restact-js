@@ -12,6 +12,8 @@ export type HostGrants = Readonly<{
   http: boolean;
   // Whether identity is configured (ADR 0028).
   identity: boolean;
+  // ADR 0031 section 7: the verb tier's `query`, where object is full or read and the store can scan.
+  query: boolean;
 }>;
 
 type Tri = "full" | "trap" | "none";
@@ -29,7 +31,7 @@ export type EffectiveGrants = Readonly<{
 }>;
 
 const MEMBERS = ["compose", "object"] as const;
-const isPlain = (v: unknown) => {
+export const isPlain = (v: unknown) => {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
@@ -66,7 +68,7 @@ export function checkGrants(raw: unknown): Ceiling {
 export function hostGrants(o: {
   ceiling: Ceiling;
   runner: Pick<VerbRunner, "asyncImports" | "preempts">;
-  objects: { writable: boolean; children: boolean; sync: boolean };
+  objects: { writable: boolean; children: boolean; sync: boolean; scan: boolean };
   verbs: { sync: boolean };
   http: boolean;
   identity: boolean;
@@ -87,6 +89,7 @@ export function hostGrants(o: {
     object: reads ? (full ? "full" : "read") : "none",
     http: o.http,
     identity: o.identity,
+    query: reads && o.objects.scan,
   });
 }
 

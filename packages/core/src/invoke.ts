@@ -178,8 +178,13 @@ function composeImport(
   sink: VerbLog | undefined,
   stop: () => void,
 ) {
-  const refuse = (status: number, code: string, message: string) => {
-    record.set(JSON.stringify([code, message]), { status, code, detail: message });
+  const refuse = (status: number, code: string, message: string, errors?: { detail: string }[]) => {
+    record.set(JSON.stringify([code, message]), {
+      status,
+      code,
+      detail: message,
+      ...(errors === undefined ? {} : { errors }),
+    });
     return { code, message };
   };
   // Built on the first call, so a verb that never composes pays nothing for its edges.
@@ -268,8 +273,22 @@ function composeImport(
         }
         return d.output;
       }
-      const b = (await d.json()) as { restact_code: string; detail?: string };
-      throw refuse(d.status, b.restact_code, b.detail ?? b.restact_code);
+      const b = (await d.json()) as {
+        restact_code: string;
+        detail?: string;
+        errors?: unknown;
+      };
+      // Only the host's own quota refusal carries its dimensions up (ADR 0033 section 6); a verb cannot mint one, since
+      // `settle` never gives a verb's code or detail an `errors`.
+      const dims =
+        d.status === 429 && b.restact_code === "quota" && Array.isArray(b.errors)
+          ? b.errors.flatMap((e: unknown) =>
+              typeof (e as { detail?: unknown })?.detail === "string"
+                ? [{ detail: (e as { detail: string }).detail }]
+                : [],
+            )
+          : undefined;
+      throw refuse(d.status, b.restact_code, b.detail ?? b.restact_code, dims);
     },
   };
 }
@@ -311,8 +330,89 @@ async function runVerb(
   o: Parameters<typeof runFrame>[3],
 ): Promise<Done> {
   const st: Progress = { called: false, done: false };
-  const d = await runFrame(ctx, route, p, o, st);
-  return o.at !== undefined || st.done || !(d instanceof Response) ? d : withKind(d, st.called);
+  if (o.at !== undefined) return runFrame(ctx, route, p, o, st);
+  // The root opens the tree's one log budget; composed frames draw on it through the sink composeImport hands them.
+  const raw = o.onLog ?? ctx.log;
+  const budget = raw ? logBudget(raw, ctx.maxTreeLogLines, ctx.maxTreeLogBytes) : undefined;
+  let d: Done;
+  try {
+    d = await runFrame(ctx, route, p, budget ? { ...o, onLog: budget.sink } : o, st);
+  } finally {
+    // Before the caller sees the outcome, so the sink has the marker when invoke or the response resolves.
+    budget?.finish({ route: logSafe(routeKey(route)), depth: 0 });
+  }
+  return st.done || !(d instanceof Response) ? d : withKind(d, st.called);
+}
+
+// One budget per invocation tree (ADR 0007); the first entry that does not fit closes it. Only "log" and "stderr"
+// pass, rebuilt field by field, so a runner can neither forge the marker nor carry extra fields to the sink.
+function logBudget(sink: VerbLog, maxLines: number, maxBytes: number) {
+  let lines = 0;
+  let bytes = 0;
+  let closed = false;
+  let settled = false;
+  let lostLines = 0;
+  let lostBytes = 0;
+  const budgeted: VerbLog = (e, f) => {
+    if (settled || (e.stream !== "log" && e.stream !== "stderr")) return;
+    // UTF-8 length without a copy; a lone surrogate counts as U+FFFD, as it is sent.
+    const n = utf8Length(e.line);
+    if (!closed && lines + 1 <= maxLines && bytes + n <= maxBytes) {
+      lines++;
+      bytes += n;
+      sink(
+        {
+          stream: e.stream,
+          ...(typeof e.level === "string" ? { level: e.level } : {}),
+          line: e.line,
+          truncated: e.truncated,
+        },
+        f,
+      );
+      return;
+    }
+    closed = true;
+    lostLines++;
+    lostBytes += n;
+  };
+  return {
+    sink: budgeted,
+    finish(frame: { route: string; depth: number }) {
+      // A line that arrives after the root settled is dropped and never reported.
+      settled = true;
+      if (lostLines === 0) return;
+      try {
+        sink(
+          {
+            stream: "dropped",
+            line: `tree log budget exhausted: ${lostLines} lines (${lostBytes} bytes) dropped`,
+            truncated: false,
+            dropped: { lines: lostLines, bytes: lostBytes },
+          },
+          frame,
+        );
+      } catch {}
+    },
+  };
+}
+
+function utf8Length(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (
+      c >= 0xd800 &&
+      c < 0xdc00 &&
+      i + 1 < s.length &&
+      (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00
+    ) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
 }
 
 async function runFrame(
@@ -476,7 +576,7 @@ async function runFrame(
   let exec: ReturnType<typeof ctx.executors.begin> | undefined;
   let out: Awaited<ReturnType<typeof ctx.runner.invoke>>;
   let threw = false;
-  // A throwing log sink must not fail the verb.
+  // A throwing log sink must not fail the verb; the budget's wrapper sits in front of it and may throw too.
   const onLog = sink
     ? {
         onLog: (e: VerbLogEntry) => {
@@ -640,7 +740,12 @@ async function runFrame(
       return problem(s.status, s.code, a.headers, { detail: a.detail });
     }
   }
-  return problem(s.status, s.code, {}, { detail: s.detail });
+  return problem(
+    s.status,
+    s.code,
+    {},
+    { detail: s.detail, ...(s.errors === undefined ? {} : { errors: s.errors }) },
+  );
 }
 
 const HARD = new Set([

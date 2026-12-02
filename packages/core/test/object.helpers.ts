@@ -48,6 +48,7 @@ export function objectRig(
     dataProperties?: unknown; // ADR 0018 declarations, passed through to rig
     operator?: (p: Principal) => boolean; // ADR 0027: who may deploy at root scope
     objectBinding?: "implicit" | "strict"; // ADR 0027; these suites assert paths with no object, so they default to implicit
+    ownerQuota?: unknown; // ADR 0033, passed through to rig
     http?: true; // the runner reports HTTP frames and the core opts in, so `http=true` deploys
   } = {},
 ): ORig {
@@ -101,6 +102,12 @@ export function objectRig(
     imports: () => seen,
   });
 }
+
+// A store with its write methods left out, so a host serves the read tier over it.
+export const readOnly = (i: ObjectStore): ObjectStore => {
+  const { putObject: _p, deleteObject: _d, ...rest } = i;
+  return rest;
+};
 
 // The object store as an async backend sees it: no `sync` marker, every answer a promise.
 export const asyncStore = (i: ObjectStore): ObjectStore => {

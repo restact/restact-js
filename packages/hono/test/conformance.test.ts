@@ -73,6 +73,7 @@ const FEATURES = [
   "query-input",
   "source-languages",
   "typed-values",
+  "verb-object-query",
   "verb-reference-deployment",
 ];
 
@@ -346,7 +347,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  test("8: the required features are the nineteen the core advertises under implicit binding (ADR 0025 adds object-data-read)", () => {
+  test("8: the required features are the twenty the core advertises under implicit binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });

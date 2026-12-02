@@ -41,7 +41,8 @@ console.log(
 
 `basePath` is the prefix the core routes on. Behind a proxy that removes the prefix, set `basePath: ""` and
 `publicBasePath: "/restact"`: the core routes the stripped path and writes the public prefix into the URI references
-it emits. See the [core README](packages/core/README.md#base-path).
+it emits. Behind a proxy that rewrites `Host` or ends TLS, also set `publicOrigin` to the public scheme and authority.
+See the [core README](packages/core/README.md#base-path).
 
 A verb binds to an object that exists, so create the object, then deploy and call the verb (`$TOKEN` is the token the
 example signs, and `$BASE` is `http://localhost:8787/restact`):
@@ -109,7 +110,7 @@ What is not there yet:
   others land with #263, #247 and #314. The in-process driver, which runs trusted verbs only, does not compose on any
   runtime or store, and a deploy there that declares `calls` is refused: see
   [ADR 0010](docs/decisions/0010-composition.md) and its amendment of 2026-11-29.
-- The object imports `query`, `getBytes` and `getBytesAt` are not supplied (#132).
+- The object imports `getBytes` and `getBytesAt` answer none. `query` is supplied where the object store has `scan` (`memoryStore()` and `@restact/store-sql` do) and `verb-object-query` is advertised there; see [ADR 0031](docs/decisions/0031-verb-object-query.md).
   `setSubject` and `setSubjectAt` are supplied only with the core's `identity` option
   ([caller identity](packages/core/README.md#caller-identity)) and the full object tier; the read tier binds both to
   `forbidden`. In process, a verb reads objects only from a `sync` ObjectStore. Writes (`set`, `setAt`, `setAtIf`,

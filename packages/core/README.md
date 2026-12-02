@@ -203,11 +203,11 @@ Under `read` a verb has the whole `object` interface and no write works:
 | `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt` | `forbidden`, catchable; uncaught, the frame answers `403` |
 | `shape`, `shapeAt`                                                                                      | an `object-shape` with three empty lists                  |
 | `getBytes`, `getBytesAt`                                                                                | none                                                      |
-| `query`                                                                                                 | a page with no rows and no cursor                         |
+| `query`                                                                                                 | as under `full` with the token, else no rows              |
 
 A write is refused before any other check of the call, and the store sees none of them. A failed read in the same frame
-still ends the invocation `503`. Under `none` the verb is given no object function, and a call gets the runner's
-`unsupported-feature`.
+still ends the invocation `503`, or `504` once the request deadline has passed (ADR 0022 section 4). Under `none` the
+verb is given no object function, and a call gets the runner's `unsupported-feature`.
 
 A component is judged by its record's `imports`:
 
@@ -327,6 +327,17 @@ with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/v1/a
 `basePath`, it is configuration only and is never read from a request header field. An HTTP verb's own `Location` is
 the verb's and does not change.
 
+`publicOrigin` is the scheme and authority written into every absolute URI the core emits, ahead of
+`publicBasePath`; today that is the `uri` of an MCP binary resource. It is the origin alone: `http` or `https`, and
+equal to `new URL(value).origin`, so no path, query, fragment, trailing `/`, userinfo, upper case or default port. It
+also refuses `*` in the host, an empty label and port 0, and accepts a single trailing dot. `createCore` throws a
+`TypeError` naming it otherwise. It is not checked against `hosts` and defaults to the request URL's origin. Set it
+when a proxy rewrites `Host` or ends TLS. Behind a proxy that also strips the prefix, set both: with
+`publicOrigin: "https://api.example.com"` and `publicBasePath: "/restact"`, the `uri` starts
+`https://api.example.com/restact/`. When the path is unchanged, `publicOrigin` alone suffices. Routing, the `hosts`
+check, the cross-site check and the requests the MCP facet builds for itself keep the request URL. It is configuration
+only; `Forwarded`, `X-Forwarded-Host` and `X-Forwarded-Proto` are never read.
+
 ## Dot segments
 
 URL parsing removes `.` and `..` segments, `%2e` forms included, so a parsed `Request` cannot show them. The third
@@ -370,7 +381,7 @@ an `Authorization` field proves nothing. `origins` lists origins whose requests 
 default. Each entry must equal `new URL(entry).origin` (scheme and host lowercase, no path, no trailing slash, no
 default port) and is not `"null"`; `createCore` throws otherwise. Behind a proxy that ends TLS, the request URL
 is `http:` while a browser's `Origin` is `https:`, so a browser that sends no `Sec-Fetch-Site` is refused on a
-same-origin write unless the public origin is listed in `origins`.
+same-origin write unless the public origin is listed in `origins`. Setting `publicOrigin` does not change this check.
 
 The application that mounts the core is trusted. Under a base path its pages share the core's origin, so this check
 does not apply to them: script injected into a host page can call the mount with the user's credential. A host that
@@ -480,6 +491,10 @@ that a write keeps or removes is not measured.
 `maxShapeChildren` (default 1000) caps the child keys one `shape` or `shapeAt` call examines, readable or not;
 `createCore` throws a `TypeError` unless it is a positive integer.
 
+`queryExaminedLimit` (default and minimum 10,000) caps the records one verb [`query`](#query) call examines: every object
+the scan returns, reserved keys and objects the caller may not read among them, and every ancestor record read for
+inheritance. `createCore` throws a `TypeError` for a value below 10,000 or one that is not an integer.
+
 `maxPathBytes` (default 1024) caps an object path or a verb pattern in UTF-8 bytes, measured without its leading
 slash. The answer depends on the entry point, and none of them reaches a store first:
 
@@ -509,6 +524,59 @@ refused before any store call. The data plane, `?verb=`, `calls`, `:code` and a 
 `invalid-input`, a compose target `403` `not-declared`, and a path a verb names is not client-addressable (no read, no
 write). The MCP tools `get_object` and `invoke_verb` answer such a path with an `isError` result carrying `400`
 `invalid-input`.
+
+### Owner quota
+
+`ownerQuota` caps what one owner holds: `objects` and `objectBytes` (the UTF-8 bytes of the objects' data, measured as
+`maxObjectBytes` measures it, policies left out), and `verbs` and `verbBytes` (the bytes of the verbs' stored code). Each
+is a whole number from 0 to `Number.MAX_SAFE_INTEGER`, `0` included, and an absent member is no cap. The object is read
+once, so changing it later changes nothing. A member it does not name, or a value that is not a whole number, makes
+`createCore` throw a `TypeError`.
+
+```ts
+const core = createCore({
+  // ...
+  ownerQuota: {
+    objects: 10_000,
+    objectBytes: 256 * 1024 * 1024,
+    verbs: 200,
+    verbBytes: 8 * 1024 * 1024,
+  },
+});
+```
+
+The owner is the one recorded when the object or verb was created: the creator, whoever writes it later. A write that
+would take its owner past a cap is `429` (`quota`) with no `Retry-After`, because stored data does not expire and waiting
+never lets the same write through. The body is the usual Problem Details, and `errors` holds one entry for each cap the
+write would cross, saying what frees room. It carries no figure and no owner. A write that does not grow what the owner
+holds is never refused, so an owner over a cap, because the cap was lowered, can still replace, shrink and delete. A
+`429` never replaces a `401`, `403`, `404`, `409`, `412` or `413`, and a caller who may not read an existing object gets
+the answer a free path would give, which is `429` when its own figure is full.
+
+What is counted:
+
+- A `PUT` that creates an object adds one object and its bytes. A `PUT` that replaces one adds only the growth, charged
+  to the stored owner even when someone else writes it. A policy-only `PUT` and a `DELETE` never read the owner's usage.
+- A verb's `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are charged the same way, the caller owning what it
+  creates. A verb sees a refused one as the code `quota`; one it does not catch reaches the caller as the `429`. Writes a
+  verb holds until it returns are checked at the commit, one at a time, so a refusal stops the commit as any other does.
+- A deploy that creates a verb adds one verb and the length of its code, and a redeploy adds the difference. The built
+  artifact is not counted: its size follows the component's.
+- The core's own `/@shared` records are not counted.
+
+The caps are soft. The core reads the owner's usage before a write that grows it and writes after, so concurrent writes
+for one owner can each pass the check and the owner can end over a cap by up to the number of those writes in flight.
+Exact caps need a store commit that checks and writes together
+([#264](https://github.com/stackumi/restact-js/issues/264)). Each growing write reads once, so a commit of several
+paths reads for each one, and the read goes through the request deadline like any store call.
+
+Without authentication every caller is anonymous, and all of them share one owner's caps, so one caller can use them up
+for everyone. Per-caller caps need a principal provider. The caps are not advertised in discovery.
+
+Each store needs `usage` for the caps set on it: `createCore` throws a `TypeError` when `objects` or `objectBytes` is set
+and a writable object store has none, and the same for `verbs` or `verbBytes` and the verb store. `memoryStore()` has
+both, and `@restact/store-sql` answers from its owner indexes. [ADR 0033](../../docs/decisions/0033-owner-quota.md) has the
+reasoning.
 
 ### The policy profile
 
@@ -776,11 +844,12 @@ and H19 are rules of restactd's
    `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
    `403` `disallowed-import` unless restact-js implements it (H15): `log` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
-   `shape` and `shape-at` on `object`, `method` and `header` on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on
-   `identity` while `identity` is configured, and `set-status`, `set-header` and
-   `set-content-type` on `response`. A `request` or `response` entry counts only when its interface is imported. `types`
-   has none. `set-subject` and `set-subject-at` on `object` are implemented while `object-set-subject` is advertised.
-   `get-bytes`, `set-bytes`, `query`, and `invoker` and `actor` on `identity`, are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
+   `shape` and `shape-at` on `object` (and `query`, where `verb-object-query` is advertised), `method` and `header` on
+   `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while
+   `identity` is configured, and `set-status`, `set-header` and `set-content-type` on `response`. A `request` or
+   `response` entry counts only when its interface is imported. `types` has none. `set-subject` and `set-subject-at`
+   on `object` are implemented while `object-set-subject` is advertised. `get-bytes` and `set-bytes` on `object`,
+   `query` where the token is not advertised, and `invoker` and `actor` on `identity`, are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
    host does not grant or its record withholds.
 
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
@@ -835,45 +904,45 @@ list a pin by redeploying while read-only replicas run on another one.
   that pin runs the verb.
 - A custom `VerbStore` must keep `artifactHashes` through `put` and `get` and leave it off the headers `list` returns;
   `@restact/core/contract`'s verb store suite checks both. A store that drops it makes every call compile and write.
-- The `ArtifactStore` has no delete, so entries for an old pin stay until the host expires them
-  ([#182](https://github.com/stackumi/restact-js/issues/182),
-  [#173](https://github.com/stackumi/restact-js/issues/173)).
+- The `ArtifactStore` has no delete, so entries for an old pin stay until the store drops them. `memoryStore` drops
+  the least recently used once its total passes `maxArtifactBytes` ([Stores](#stores)); the SQL store's sweep is
+  [#173](https://github.com/stackumi/restact-js/issues/173).
 
 ### The object import
 
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
-`removeAt`. Every call is decided for the caller's principal by the data plane's policy, so
-a verb never exceeds what
-the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame
-buffer that `get` reads back and that commits as one conditional write, decided again, when the verb returns
-successfully; a `setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a
-compare-and-set of one property that reads committed state and never the buffer, always commits at the call. A caller
-who may write but not read never has `expected` compared: its `setAtIf` is `precondition-failed` whatever `expected`
-is. A write refused returns a catchable `forbidden`, `unauthorized`, `not-found`, `invalid-input`,
-`precondition-failed`, `object-too-large`, `conflict` (the third lost race) or `unavailable`; a function's write is
-`forbidden-side-effect`, a write under `object=deny`, or on the read tier, is `forbidden`, and
-an HTTP verb's `setAtIf` is `unsupported-consistency`. `remove` and `removeAt` delete one property: removing an unset
-property succeeds and changes nothing, a path with no object stored is `not-found`, and a `remove` of the verb's own
-object is buffered like `set` and, with no object stored and only removals left, commits nothing. The writes are
-supplied under the full tier of [Grant ceiling](#grant-ceiling): a writable store with `children`, on the pool or, in
-process, a `sync` store beside a `sync` VerbStore. On a store that cannot give it, the verb has the read tier: `path`,
-`get` and `getAt` work and every write is `forbidden`. In process over an async store the verb has no object function. A
-caller who may neither read nor write gets what the same call gets at a path holding no object, so a refusal reveals
-nothing stored. The size cap `maxObjectBytes` applies to the text a verb sends and to the members after the write, and
-a removal is never refused for size. An HTTP verb's writes, to its bound object and to other paths, are held per path
-and commit only when the status is below `400`, the bound path first and then the others in the order written; `get`
-and `getAt` of a path read its held writes. Two objects do not commit as one: if a later commit is refused, the
-earlier ones stay and the caller gets the refusal's status, not the verb's. A frame holds a bounded amount: held
-writes to other paths share a budget of `maxObjectBytes` (names and values, a removal counting by its name, and every
-entry a fixed 32 bytes more) over at most 64 paths, and the bound path's held removals have a budget of their own; a
-call past a limit is a catchable `object-too-large`. The commit stops at the frame's deadline with `504` and starts
-no further write once the request deadline has passed. In an HTTP
-verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no
-store call. Under the full tier, `query`, `getBytes` and `getBytesAt` are not supplied (`501`, the runner's), and `setSubject` and
-`setSubjectAt` are supplied only while [`identity`](#caller-identity) is configured (see [Writing the caller's
-subject](#writing-the-callers-subject)); the read tier forbids the two setters and answers the rest as the ceiling
-section's table says. A component that imports `getBytes`, `getBytesAt` or `query` is refused at upload as `disallowed-import` (H15 on the
-full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)). A component may import
+`removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
+the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
+that `get` reads back and that commits as one conditional write, decided again, when the verb returns successfully; a
+`setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a compare-and-set of one
+property that reads committed state and never the buffer, always commits at the call. A caller who may write but not
+read never has `expected` compared: its `setAtIf` is `precondition-failed` whatever `expected` is. A write refused
+returns a catchable `forbidden`, `unauthorized`, `not-found`, `invalid-input`, `precondition-failed`,
+`object-too-large`, `conflict` (the third lost race) or `unavailable`; a function's write is `forbidden-side-effect`, a
+write under `object=deny`, or on the read tier, is `forbidden`, and an HTTP verb's `setAtIf` is
+`unsupported-consistency`. `remove` and `removeAt` delete one property: removing an unset property succeeds and changes
+nothing, a path with no object stored is `not-found`, and a `remove` of the verb's own object is buffered like `set`
+and, with no object stored and only removals left, commits nothing. The writes are supplied under the full tier of
+[Grant ceiling](#grant-ceiling): a writable store with `children`, on the pool or, in process, a `sync` store beside a
+`sync` VerbStore. On a store that cannot give it, the verb has the read tier: `path`, `get` and `getAt` work and every
+write is `forbidden`. In process over an async store the verb has no object function. A caller who may neither read nor
+write gets what the same call gets at a path holding no object, so a refusal reveals nothing stored. The size cap
+`maxObjectBytes` applies to the text a verb sends and to the members after the write, and a removal is never refused for
+size. An HTTP verb's writes, to its bound object and to other paths, are held per path and commit only when the status
+is below `400`, the bound path first and then the others in the order written; `get` and `getAt` of a path read its held
+writes. Two objects do not commit as one: if a later commit is refused, the earlier ones stay and the caller gets the
+refusal's status, not the verb's. A frame holds a bounded amount: held writes to other paths share a budget of
+`maxObjectBytes` (names and values, a removal counting by its name, and every entry a fixed 32 bytes more) over at most
+64 paths, and the bound path's held removals have a budget of their own; a call past a limit is a catchable
+`object-too-large`. The commit stops at the frame's deadline with `504` and starts no further write once the request
+deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is
+`unsupported-feature`, both with no store call. Under the full tier, `getBytes` and `getBytesAt` answer none (no object
+holds a binary value until `binary-values`, #344), and `setSubject` and `setSubjectAt` are supplied only while
+[`identity`](#caller-identity) is configured (see [Writing the caller's subject](#writing-the-callers-subject)); without
+it they are not supplied (`501`, the runner's), as is `query` where the store has no `scan`. The read tier forbids the
+two setters and answers the rest as the ceiling section's table says. A component that imports `get-bytes` or
+`get-bytes-at` (or `query`, without `verb-object-query`) is refused at upload as `disallowed-import` with `403` (H15 on
+the full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)). A component may import
 `set-subject` and `set-subject-at` while `object-set-subject` is advertised; without it, or under the read tier, the
 import is refused.
 
@@ -885,8 +954,9 @@ core examines at most `maxShapeChildren` keys per call, readable
 or not, and lists the readable ones among them. `verbs` are the names of the verbs invokable on the object that
 discovery lists to the caller. A caller who may not read an object gets the shape of a path with none: no properties,
 the same children and verbs. An invalid path, `object=deny` and `shape()` of a verb with no bound path give the empty
-shape. A store failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, even where
-the verb catches it, and no later write or composed call runs.
+shape. A store failure, or a stored policy that does not parse, ends the invocation `503` `unavailable`, or `504` once
+the request deadline has passed (ADR 0022 section 4), even where the verb catches it, and no later write or composed
+call runs.
 
 Where a [declared property](#declared-data-properties) governs a name, the imports apply its rules. A write that a
 property `acl` refuses, or that `final` refuses (`property-final`, `409`), ends the frame: later object writes and
@@ -899,6 +969,48 @@ The tokens `object-data-read` and `object-self-path` are advertised wherever a v
 [Grant ceiling](#grant-ceiling). Each verb's `capabilities.interfaces` lists `rest-act:plugin/object` where the host
 grants it, unless the verb was deployed with `object=deny`. See [ADR
 0013](../../docs/decisions/0013-object-imports.md) and [ADR 0014](../../docs/decisions/0014-object-shape.md).
+
+### Query
+
+`query(prefix, orderBy, descending, predicate, limit, cursor)` reads one page of the objects under a path prefix, for
+the caller the verb runs as. It is supplied under the `full` and `read` tiers where the core advertises
+`verb-object-query` (the store has `scan`; [ADR 0031](../../docs/decisions/0031-verb-object-query.md)). A withheld
+`object` grant gives a page with no rows and no cursor and reads no store.
+
+- **Prefix.** Empty (every client-addressable object) or ending in `/`, with no leading `/`, no `//`, no segment
+  beginning with `@`, and within `maxPathBytes`. `ws/1/` finds the objects below `ws/1` and not `ws/1` itself, compared
+  code point by code point and case-sensitive. `query` has no error return, so a prefix or a cursor outside the grammar
+  answers a page with no rows and no cursor and reads nothing.
+- **Rows.** An object is a row when its `read` policy admits the caller and `getAt` would give a value for at least one
+  name. The row's properties are the names `shapeAt` lists, each with the value `getAt` gives (inherited values and
+  defaults included, `shared` names with a set value included), sorted by name. The same gate serves `getAt` and
+  `query`, and the row shows the invocation's own view: the bound object's buffered writes and an HTTP verb's held
+  writes apply, and a pending path not yet stored is merged in key order. A key with a segment beginning with `@` is
+  never a row.
+- **Order.** With no `orderBy` the path orders. With a name, the row's readable value of that name does: strings (an
+  absent, unreadable, `$`/`@` or JSON null value counts as `""`) first by code point, then numbers numerically, `false` before
+  `true`, arrays, then objects (the last two compare equal), and the path breaks every tie by code point.
+  `descending` reverses the whole order, ties included. Each row's `orderValue` is the value it was ordered on.
+- **Predicate.** One `[name, literal]` pair. A readable string matches byte for byte; any other readable value matches
+  when its RFC 8785 form equals the literal parsed as JSON. A literal that does not parse matches strings only, and an
+  unreadable, reserved or absent name never matches.
+- **Limit.** `limit` is clamped to 1 to 100 (`0` gives 1). A page also stops before a row that would take it past 4 MiB
+  and always holds one row when one remains.
+- **Cursor.** The cursor names the last row returned (or, in ascending path order, the last readable object examined,
+  matching or not), as `{ orderValue, path }` with `orderValue` a type tag and the value (`s:`, `n:`, `b:`, `a:`, `o:`).
+  A page with no cursor means nothing remains; a page may be short with a cursor. A cursor a verb made up moves the
+  start of the order and shows nothing a walk from the start would not.
+- **The bound.** One call examines at most `queryExaminedLimit` records, ancestor reads included; a row whose reads
+  cross the bound is not returned. Path order streams, descending too where the store has `scanDescending`, and, past
+  the bound after at least one readable object, returns a short page with a cursor. Every other order reads the whole
+  prefix and keeps the page's smallest rows, so it refuses when the prefix holds more than the bound; path order refuses
+  when the bound is reached before any readable object. A store without `scanDescending` also reads a descending path
+  order whole. The refusal ends the invocation `501` (`unsupported-feature`, "the query examines more objects than this
+  server orders in one call"): buffered writes are dropped and the answer holds whatever the verb does after, as for an
+  ACL refusal. A verb pages a large collection in path order or narrows the prefix.
+- **Store failure.** A failed scan or read gives the verb a page with no rows and ends the invocation `503` (`504` past
+  the request deadline). A page from the store that is out of order, repeats a key or holds a key outside the prefix is
+  a failure.
 
 ### Partial commits and retries
 
@@ -913,7 +1025,7 @@ What is written, and when, is in [The object import](#the-object-import). In sho
   verb the other held paths after it. A lost race on the bound object is decided again and is `409` only on the third
   loss.
 - The commit stops at the first refusal: a record another request moved (`409` `conflict`), a policy that changed
-  against the caller, a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
+  against the caller, an owner quota (`429` `quota`), a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
   later ones are not attempted, and the caller gets the refusal's status with the verb's own body dropped.
 
 That makes a read-modify-write unsafe to replay. Say a verb adds one to an `adoptions` counter declared `shared` on the
@@ -1017,9 +1129,8 @@ The parent receives the child's output, or a refusal `{ code, message }` settled
 own `out-of-stock` stays `422`, its `trap` is `500`, and a code only the server attests that it returned itself (such
 as `timeout`) is `422` `invalid-input` before the parent sees it. A refusal the parent returns unchanged answers as the
 child's status; a parent that catches it and returns output answers `200` (whether a child's trap should end the tree is
-stackumi/restact#147). Child log lines reach the sink with
-`{ route, depth }` of the child, and `core.invoke`'s `onLog` receives every frame's lines. A full pool queues the
-child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` at about 8 per
+stackumi/restact#147). Child log lines reach the sink with `{ route, depth }` of the child, and `core.invoke`'s `onLog`
+receives every frame's lines, up to the tree budget (see Verb logs). A full pool queues the child under its deadline, so it ends `504` or, with `maxQueue` waiting, `503`. Size `maxWorkers` at about 8 per
 concurrent tree.
 
 `core.invoke` of a route with an unescaped brace (`a/{id}:v`) is `400`.
@@ -1308,6 +1419,14 @@ every byte outside 0x21-0x7E, and `%`, percent-encoded, so a caller's path canno
 to a log. `depth` is 0 until composition. A sink that throws does not change the answer. Log lines never enter a
 response.
 
+One invocation tree, composed frames included, delivers at most `maxTreeLogLines` lines (default 256) and
+`maxTreeLogBytes` UTF-8 bytes of `entry.line` (default 262144), `log` and `stderr` entries alike. The first entry
+that does not fit closes the budget: it and every later entry of that tree are dropped. If anything was dropped,
+the sink then gets one last entry from the core before `core.invoke` or the response resolves, with
+`stream: "dropped"`, `truncated: false`, the root's `{ route, depth: 0 }` and `dropped: { lines, bytes }`. A verb
+cannot produce that stream. Each option must be a positive integer or `createCore` throws a `TypeError`. The
+runner's cap of 64 lines of 4 KiB per frame still applies. See [ADR 0007](../../docs/decisions/0007-invocation-trees.md).
+
 ## MCP
 
 `mcp: true` serves the [MCP facet](../../docs/decisions/0017-mcp-facet.md) at `<base>/mcp` and adds `mcp-facet` to the
@@ -1375,17 +1494,71 @@ write with atomic conditional checks. A store without atomic conditional writes 
 the store, and the core will not write to it. A store with no write methods and `atomicConditional: false` is
 read-only by intent and gets no warning.
 
+`ObjectStore` has an optional `scan(prefix, after, limit, opts?)` for host-store authors: the stored objects whose key
+begins with `prefix` (a key form ending in `/`) and sorts after `after`, in code-point order, at most `limit` of them,
+with `more` true while further items may remain (the next page can be empty). Each item is a copy, and a malformed
+prefix, `after` or `limit` throws a `TypeError`. A store that sets `scanDescending: true` also honours
+`opts.descending`: the keys before `after` (undefined starts at the top), in descending order. The core passes the
+option only to a store with the flag, and a store that sets it but answers ascending rows fails the call as a malformed
+page does. `memoryStore()` and `@restact/store-sql` implement both. The `objectStoreContract` suite checks any store
+that has `scan` in its plain variant (`guard: true` skips those cases), and `{ scan: true }` makes a store without it
+fail them; `{ scanDescending: true }` does the same for the flag and the descending cases. A host store without it
+keeps working but does not get `verb-object-query` ([ADR 0031](../../docs/decisions/0031-verb-object-query.md)).
+
+`ObjectStore` and `VerbStore` each have an optional `usage(owner, opts?)` for [`ownerQuota`](#owner-quota). The object
+store's answers `{ objects, bytes }` and the verb store's `{ verbs, bytes }`, for the records whose stored `owner` is
+`owner` (`null` is the anonymous owner): the count, and the UTF-8 bytes of the objects' `JSON.stringify(members)` or of
+the verbs' stored code. The core's `/@shared` records are not counted. The figures are plain numbers, `0` for an owner
+with nothing, and the contract suites hold a store to them.
+
 Every method of `ObjectStore`, `VerbStore` and `ArtifactStore` takes a trailing optional `opts` of
 `{ signal?: AbortSignal }`. The core passes the request's signal, and `undefined` for an optional parameter it skips,
 such as a cursor. A store written with fewer parameters still type-checks, a store that ignores the signal stays
 correct, and one that honors it may reject once the signal aborts. `memoryStore()` ignores it. A shared build's
 bookkeeping writes get none ([Upgrading the runner](#upgrading-the-runner)).
 
+`memoryStore({ maxArtifactBytes })` caps the total bytes of its artifact cache, 64 MiB by default; it is the total,
+not a per-artifact limit. When a put takes the total over the cap, the least recently used artifacts are dropped
+(a get or a put makes one most recently used). A dropped artifact costs one recompile on the next call. An artifact
+larger than the cap is not cached and is rebuilt on every call, so keep the cap above the largest artifact. A value
+that is not a positive integer throws a `TypeError` when the store is made.
+
 `memoryStore()` keeps nothing across restarts. [`@restact/store-sql`](../store-sql) is the persistent store, with
 objects, verbs and artifacts in SQLite, Postgres or Cloudflare D1. Durable Object SQL
 ([#161](https://github.com/stackumi/restact-js/issues/161)), MySQL
 ([#159](https://github.com/stackumi/restact-js/issues/159)) and Redis
 ([#160](https://github.com/stackumi/restact-js/issues/160)) are planned for after the first release.
+
+### The request ledger
+
+`RequestLedger` is the store seam that records a request by key so a repeat can be recognised (ADR 0029). It is the
+base of `Idempotency-Key` and of the webhook replay guard. The core does not read it yet: honoring the header over HTTP
+is a later change, so nothing in a core's behaviour depends on a ledger today.
+
+- `claim(c)` is one atomic step per (`kind`, `scope`) and answers `claimed`, `in-flight`, `done` (with the stored result,
+  if any), `mismatch` (both fingerprints present and different) or `full`. An entry past `retainUntil`, and a claim past
+  `leaseUntil`, is absent. A refused claim records and discards nothing.
+- `accept` turns a claim into a done entry with an optional result (`status`, `headers`, `body`); `release` removes a
+  claim. Both take `now`, act only on a live claim held by `holder` and answer `false` otherwise. A result larger than
+  the claim's `reserveBytes` can take the owner and the total past their byte caps, so the caller keeps a result within
+  its reservation.
+- `charge(owner, window, bound)` counts one and answers `true` while the count is below `bound` and the owner has no two
+  windows newer than `window`; a closed window answers `false` and counts nothing. The window is an integer from the
+  caller's own clock, never from a request.
+- `sweep(now, limit)` is optional and deletes expired entries and windows that `charge` refuses. A ledger whose
+  `charge` can run beside a sweep keeps one more window, as store-sql does
+  ([ADR 0029](../../docs/decisions/0029-request-ledger.md) section 7). It never changes what `claim` or `charge` answers, so correctness never depends on it.
+- The caller passes every time (`now`, `leaseUntil`, `retainUntil`), so a ledger reads no clock. The caps
+  (`ownerCount`, `ownerBytes`, `totalCount`, `totalBytes`) count live entries, and a claim reserves `reserveBytes` until
+  `accept` replaces it with the result's size.
+
+`memoryLedger()` is a ledger in process memory with `durable: false`; it drops dead entries as claims and charges arrive, so
+its size follows the live set. It copies result bytes on the way in and out. The
+durable ledger is `sqlStore(...).ledger` in [`@restact/store-sql`](../store-sql#the-request-ledger). A host on more than
+one instance must give every instance one shared ledger. `requestLedgerContract` in `@restact/core/contract` is the suite
+for any implementation.
+
+### The store contract suites
 
 `@restact/core/contract` ships one suite per store interface. A host runs them against its own store with its test
 runner's `describe` and `it`. The object and verb suites expect a writable store with atomic conditional writes, so a
@@ -1396,12 +1569,14 @@ import { describe, it } from "node:test";
 import {
   artifactStoreContract,
   objectStoreContract,
+  requestLedgerContract,
   verbStoreContract,
 } from "@restact/core/contract";
 
 objectStoreContract({ describe, it }, "my objects", () => myObjectStore());
 verbStoreContract({ describe, it }, "my verbs", () => myVerbStore());
 artifactStoreContract({ describe, it }, "my artifacts", () => myArtifactStore());
+requestLedgerContract({ describe, it }, "my ledger", () => myRequestLedger());
 ```
 
 `make` returns a fresh, empty store on each call. This repository runs the suites under `node:test`; vitest has the same

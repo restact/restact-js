@@ -120,6 +120,9 @@ export function rig(
     maxObjectBytes?: number;
     maxShapeChildren?: number;
     maxPathBytes?: number;
+    // The tree-wide log budget; unknown so a test can pass a value the type refuses.
+    maxTreeLogLines?: unknown;
+    maxTreeLogBytes?: unknown;
     // The request deadline (#240).
     requestTimeoutMs?: number;
     // ADR 0018 declarations; unknown because the bobSees and tree fixtures build them untyped.
@@ -142,6 +145,14 @@ export function rig(
     publicBasePath?: unknown;
     // ADR 0028: the caller-identity option; unknown so a test can pass a malformed one.
     identity?: unknown;
+    // The origin references carry, the Host allowlist and the cross-site allowlist (#347).
+    publicOrigin?: unknown;
+    hosts?: string[];
+    origins?: string[];
+    // ADR 0033: the per-owner caps. Passed through a cast so the rig typechecks before CoreOptions names it.
+    ownerQuota?: unknown;
+    // ADR 0031 section 6: the objects one query call may examine; passed through a cast so the rig typechecks before CoreOptions names it.
+    queryExaminedLimit?: number;
     // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
     noAnchors?: boolean;
   } = {},
@@ -168,6 +179,11 @@ export function rig(
     ...((over.publicBasePath === undefined
       ? {}
       : { publicBasePath: over.publicBasePath }) as Partial<CoreOptions>),
+    ...((over.publicOrigin === undefined
+      ? {}
+      : { publicOrigin: over.publicOrigin }) as Partial<CoreOptions>),
+    ...(over.hosts ? { hosts: over.hosts } : {}),
+    ...(over.origins ? { origins: over.origins } : {}),
     runner,
     ...(preempts ? {} : { trustedVerbs: true }),
     ...(over.log ? { log: over.log } : {}),
@@ -182,6 +198,12 @@ export function rig(
     ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
     ...(over.maxShapeChildren === undefined ? {} : { maxShapeChildren: over.maxShapeChildren }),
     ...(over.maxPathBytes === undefined ? {} : { maxPathBytes: over.maxPathBytes }),
+    ...((over.maxTreeLogLines === undefined
+      ? {}
+      : { maxTreeLogLines: over.maxTreeLogLines }) as Partial<CoreOptions>),
+    ...((over.maxTreeLogBytes === undefined
+      ? {}
+      : { maxTreeLogBytes: over.maxTreeLogBytes }) as Partial<CoreOptions>),
     ...((over.requestTimeoutMs === undefined
       ? {}
       : { requestTimeoutMs: over.requestTimeoutMs }) as Partial<CoreOptions>),
@@ -193,6 +215,12 @@ export function rig(
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),
     ...((over.identity === undefined ? {} : { identity: over.identity }) as Partial<CoreOptions>),
+    ...((over.ownerQuota === undefined
+      ? {}
+      : { ownerQuota: over.ownerQuota }) as Partial<CoreOptions>),
+    ...((over.queryExaminedLimit === undefined
+      ? {}
+      : { queryExaminedLimit: over.queryExaminedLimit }) as Partial<CoreOptions>),
   });
   const anchorFirst = anchoring(objects, m.objects);
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {

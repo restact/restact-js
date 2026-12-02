@@ -33,15 +33,82 @@ Only `node:sqlite` is tested; `better-sqlite3` and `bun:sqlite` fit that shape. 
 `readBigInts` works. `node:sqlite` prints an experimental warning on Node 22. For more than one process on one
 file, use WAL and a busy timeout. One file serves one machine.
 
-Artifacts are stored in chunks of 1 MiB and are never evicted. A `put` that stops part-way can leave unreferenced
-chunk rows, which stay until a sweep removes them. The sweep is planned
-([#173](https://github.com/stackumi/restact-js/issues/173)).
+Artifacts are stored in chunks of 1 MiB. A `put` that stops part-way can leave unreferenced chunk rows, and an
+artifact stays until it is put again, so a sweep deletes both ([#173](https://github.com/stackumi/restact-js/issues/173)):
+
+- Orphan chunk rows: rows of a generation no head names, once their `put_at` is older than `orphanAfterMs` (default 1
+  hour). The rows of the generation a head names are never swept, however old, and a `put` in progress is newer than
+  the window.
+- Whole artifacts whose head `put_at`, the time it was written, is older than `expireAfterMs` (default 30 days). A
+  `get` never writes, so reading an artifact does not keep it. A `put` after expiry writes a fresh head. The chunks of
+  a deleted head are orphans after that, and the next chunk pass removes them.
+
+A `put` runs the sweep by itself, after its own write settles and at most once per `intervalMs` (default 1 hour) per
+process and per prefix and namespace. The interval state is keyed by those two alone, so stores over different
+databases that share both share one interval. Each run is one statement that deletes at most 100 rows of one
+namespace. Its kind follows the clock: expired heads in an even slot of `intervalMs`, orphan chunks in an odd one. Runs
+in adjacent slots alternate, but a process whose puts always land on the same parity (one put a day at a fixed time,
+with a 1 hour interval) only ever runs one kind. A host with such a pattern schedules `sweepArtifacts` instead. An
+error in the sweep is swallowed, and a `put` whose signal has aborted skips it.
+
+```ts
+sqlStore(driver, dialect, {
+  artifactSweep: { intervalMs: 600_000, orphanAfterMs: 3_600_000, expireAfterMs: 604_800_000 },
+});
+sqlStore(driver, dialect, { artifactSweep: false }); // off: the host schedules the sweep
+```
+
+Set `orphanAfterMs` longer than the longest `put` you allow. The core's own artifact `put` runs without a deadline,
+and a put that is still writing chunks when they pass `orphanAfterMs` loses them: its head then names missing rows,
+and a `get` of that key misses until the key is put again. The default of 1 hour suits any put that finishes within it.
+
+Each value is a positive safe integer, else `sqlStore` throws a `TypeError`. A host that schedules the sweep switches the
+automatic path off and calls `sweepArtifacts`. The store `sqliteStore`, `d1Store`, `postgresStore` and `sqlStore`
+return carries it bound to its own driver, tables, namespace and clock, so the host passes no driver:
+
+```ts
+// On D1: a Cron Trigger (triggers.crons in wrangler.jsonc), with the store built with artifactSweep: false.
+export default {
+  fetch: handle, // serves the core
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    const store = d1Store(env.DB, { artifactSweep: false });
+    // One bounded call per firing keeps the invocation inside D1's query limit; done: false is picked up by the next.
+    ctx.waitUntil(store.sweepArtifacts());
+  },
+};
+```
+
+```ts
+const store = sqliteStore(db, { artifactSweep: false });
+const { artifacts, chunks, done } = await store.sweepArtifacts({ maxStatements: 16 });
+```
+
+The function `sweepArtifacts(driver, dialect, opts)` is exported too, for a host that owns the driver:
+
+```ts
+const { artifacts, chunks, done } = await sweepArtifacts(driver, dialect, {
+  prefix,
+  namespace,
+  orphanAfterMs,
+  expireAfterMs,
+  maxStatements: 16,
+  signal,
+});
+```
+
+It runs the head statement and the chunk statement alternately, each bounded at 100 rows, until each kind has deleted
+fewer than 100 rows (`done: true`) or `maxStatements` (default 16) statements have run. `done: false` means rows may
+remain: call it again. The counts are rows deleted. It rejects when `signal` has already aborted. The 100-row bound and
+`maxStatements` keep one call inside each backend's limits: a statement binds 2 parameters, far under D1's cap of 100
+bound parameters, and a call sends at most `maxStatements` statements, so a D1 invocation's query limit is never
+reached by the sweep alone. Postgres and SQLite run the same statements. A `get` that races a head's delete reads
+nothing, never partial bytes.
 
 Every method of the three stores takes the trailing `{ signal }` that `@restact/core` passes for its request deadline.
 A call checks the signal before each statement it issues, so one that has not reached the database stops, and an
 artifact `put` stops between its chunk inserts, before the head swap and before the drop of the replaced generation.
 A statement already issued finishes and is not undone. A `put` that replaces a value and is aborted after its head swap
-rejects although the swap landed, and the replaced generation's chunks stay for the sweep above. The first `put` of a
+rejects although the swap landed, and the replaced generation's chunks stay for the sweep. The first `put` of a
 key has nothing to drop, so it resolves.
 The driver's own query gets no signal, so a statement already running at the database is not cancelled.
 
@@ -90,8 +157,8 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
 - The store is asynchronous, so object imports work on the Node pool only.
 - A serialization failure (SQLSTATE `40001`) on a conditional write counts as a lost race. Any other driver error
   propagates, and the core answers it `503`.
-- Back up with `pg_dump`. The tables are `<prefix>meta`, `<prefix>objects`, `<prefix>verbs`, `<prefix>artifacts` and
-  `<prefix>artifact_chunks`.
+- Back up with `pg_dump`. The tables are `<prefix>meta`, `<prefix>objects`, `<prefix>verbs`, `<prefix>artifacts`,
+  `<prefix>artifact_chunks`, `<prefix>ledger` and `<prefix>ledger_charge`.
 - Tested with `pg` 8.23 and postgres.js 4.1 on Postgres 17.
 
 ## Cloudflare D1
@@ -157,7 +224,8 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   8,000,000 bytes and refused 8,500,000 bytes and every larger size tried (`SQLITE_TOOBIG`); two 6,000,000-byte BLOBs in
   one row were refused, so the limit is on the row. That is about four times the documented figure, on one plan and one
   date. Cloudflare may enforce the documented limit, and 2,000,000 bytes stays the bound to plan for.
-- Artifacts cost one query per MiB to write and one per MiB to read. D1 documents a limit of 50 queries per Worker
+- Artifacts cost one query per MiB to write, plus one sweep statement on the put that runs the sweep (at most once per
+  interval), and one per MiB to read. D1 documents a limit of 50 queries per Worker
   invocation on the free plan and 1,000 on the paid plan, so a large artifact uses a large share of that. The first call
   on a store instance adds the `meta` read. After a torn read, `get` repeats the head and chunk queries once, and again
   only while the head's generation keeps changing, for at most 4 head reads in all. On an undamaged store each retry
@@ -198,6 +266,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
   configuration, never from request input.
 - `pageSize`: the most rows one `list` or `children` page holds, default 500, an integer from 1 to 10000.
 - `now`: a clock returning integer milliseconds, for tests. Default `Date.now`.
+- `artifactSweep`: `false`, or `{ intervalMs, orphanAfterMs, expireAfterMs }` (defaults 1 hour, 1 hour, 30 days), each a
+  positive safe integer. See the sweep under Artifacts above.
 
 ## Your own backend
 
@@ -237,8 +307,7 @@ or the driver's `lostRace` for a failed conditional write, decides it. A driver 
 ## Object binding
 
 Under strict [object binding](../core/README.md#object-binding) the core needs four members that both stores provide
-(`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change: the schema stays
-at 1 and no index or column is added.
+(`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change of its own.
 
 - `putBound` writes a verb and gives its anchor object a new version in one atomic step. On Postgres it is one
   statement, a data-modifying `WITH` that locks the anchor row at the decided version, writes the verb row, and bumps
@@ -255,6 +324,12 @@ at 1 and no index or column is added.
   anchored verb.
 - `foreignBelow` is one range scan of the object table's primary key from `<path>/` to `<path>0` with `LIMIT` of the
   bound plus one, so it reads at most 1001 rows and a sibling such as `/ab` beside `/a` is outside it.
+- `scan` is one range query of the object table's primary key, `path >= <prefix>` and `path < <upper>` (and `path > <after>`),
+  ordered by path with `LIMIT` of the page plus one (ADR 0031). Given `{ descending: true }` it is `path < <after>` and
+  `ORDER BY path DESC`, and the store declares `scanDescending`. `<upper>` is the prefix with its last `/` replaced by
+  `0`. It needs a UTF-8 database (see the encoding note below): on a UTF-16 SQLite database the range is wrong. On
+  Postgres `path` is `TEXT COLLATE "C"`, so the range and the order are byte order and the primary key serves them; no
+  further index is needed.
 - A deploy under `strict` costs two primary-key reads (the verb and its anchor) before the write.
 
 ## Running the schema
@@ -264,10 +339,47 @@ concurrently). `sqliteStore` runs it for you. With `sqlStore`, run it in your mi
 `<prefix>meta` before its first statement and throws, or rejects over an async driver, unless the tables are
 installed. Two errors tell an operator what to do:
 
-- `@restact/store-sql: schema 1 is not installed under prefix <prefix>; run the exported schema`: the tables are
-  missing, `meta` cannot be read, or one of its two rows is missing or not a whole number. Run the exported schema.
-- `@restact/store-sql: the tables under prefix <prefix> need schema <n> or newer and this build is schema 1; upgrade
+- `@restact/store-sql: schema 3 is not installed under prefix <prefix>; run the exported schema`: the tables are
+  missing, `meta` cannot be read, one of its two rows is missing or not a whole number, or the tables are older than
+  schema 3 and lack the owner indexes. Run the exported schema. The object and verb stores need schema 3; the artifact
+  store needs 1 and the ledger 2 (their errors name those numbers). A synchronous driver checks schema 3 when the store
+  is constructed, for every store, so one over schema 2 tables throws there.
+- `@restact/store-sql: the tables under prefix <prefix> need schema <n> or newer and this build is schema 3; upgrade
   @restact/store-sql`: a newer build installed the tables. Upgrade the package.
+
+Run the schema before this build rolls out. The schema number is 3: `schema()` ends with an `UPDATE` that raises it
+to 3, after both owner indexes exist, and never lowers a higher number, so a run that stops partway leaves the tables
+refused rather than half-indexed. `compat` stays 1, and this build accepts `compat` up to 3. An older build keeps
+working on schema 3 tables: it ignores the indexes, and the database keeps them right for its writes.
+
+## The request ledger
+
+The store has a fourth member, `ledger`, a `RequestLedger` (see the [core README](../core/README.md#the-request-ledger))
+with `durable: true`. It keeps its entries in two tables that share the store's `prefix` and `namespace`:
+
+- `<prefix>ledger`, keyed by (`ns`, `kind`, `scope`), holds one row per claim or done entry: `owner`, `holder`,
+  `state`, `fingerprint`, `lease_until`, `retain_until`, `bytes`, and for a stored result `status`, `headers` (JSON
+  text) and `body` (a blob column). An index on (`ns`, `owner`, `retain_until`) serves the owner caps.
+- `<prefix>ledger_charge`, keyed by (`ns`, `owner`, `win`), holds the count of `charge`.
+
+The tables came with schema 2, and `schema()` raises the number to 2 once they exist. A host on Postgres or D1 runs
+the exported schema as a migration before it uses `ledger`; until then every ledger call rejects with
+`@restact/store-sql: schema 2 is not installed under prefix <prefix>; run the exported schema`.
+
+`claim` is one insert-or-update statement with the cap checks as subqueries, so it needs no interactive transaction.
+SQLite and D1 serialise writers and hold the caps exactly. Postgres runs at `READ COMMITTED`, so several claims racing for
+the last free place can each pass the count and exceed a cap by the number of racers. `accept` and `release` take `now` and
+match only a live claim held by `holder`. A host on more than one instance gives every instance the same database.
+
+- The total caps count live rows per namespace, and `memoryLedger` has no namespaces.
+- Nothing removes a row once it expires, so the host must call `ledger.sweep(now, limit)` on a schedule. It also deletes
+  `ledger_charge` windows that have three newer windows of the same owner; `charge` refuses a window at two, and the
+  extra one covers a Postgres charge whose snapshot predates the window that closed it. Each `claim`
+  reads every row of its namespace, dead ones too, so a table that is never swept slows every claim as it grows. An
+  index on (`ns`, `retain_until`) would remove the dead-row reads but not the live-row reads that the total caps need
+  (#373).
+- A result stored through `accept` that is larger than the claim's `reserveBytes` can exceed the byte caps.
+- On D1 a row is limited to 2,000,000 bytes (see above), so a stored result near that size fails to write.
 
 ## Route lookup and its index
 
@@ -309,8 +421,39 @@ Limits. The figures are review measurements on this machine; see [ADR 0021](../.
 
 The index is part of `schema()`. A host that ran the schema before it existed, on Postgres or D1, runs the exported
 schema again (the statements are safe to repeat) to create it, and it must: without the index a host can see `shape`
-cost many times the full read of a hostile catalog (171 ms against 5 ms at 1,256 rows on SQLite). The schema number
-stays 1. The index adds one entry to every verb write. See [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
+cost many times the full read of a hostile catalog (171 ms against 5 ms at 1,256 rows on SQLite). The index adds one
+entry to every verb write. See [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md).
+
+## Per-owner usage
+
+The object and verb stores have `usage(owner)`, which the core reads for its `ownerQuota` caps (see the
+[core README](../core/README.md)). The object store answers `{ objects, bytes }` and the verb store `{ verbs, bytes }`,
+for the namespace of the store. The bytes of an object are the UTF-8 length of the JSON text of its members, which is
+what is stored, and the bytes of a verb are its code. Policies and artifacts are not counted. The `null` owner is one
+owner, so per-caller caps need authentication, and the core's `/@shared` records, written with no owner, are left out of
+its figure.
+
+Nothing is kept as a count. Each read is one aggregate, `count(*)` and `sum(octet_length(...))`, over the owner's
+rows, through the indexes `<prefix>objects_owner` and `<prefix>verbs_owner` on (`ns`, `owner`). `octet_length` gives
+a value's size without reading the value, so a large object adds no page reads beyond its row. That needs SQLite 3.43
+or later (`node:sqlite` bundles one, and D1 allows the function) and a UTF-8 database on Postgres and SQLite. The
+answer is whatever the rows hold at that moment, so a lost race, an older build's write and a restore all count. A
+write that grows a capped dimension reads once; deletes, shrinks and writes to an uncapped dimension read nothing.
+
+What it costs, measured on one machine with 10,000 rows of one owner: about 1 to 2 ms on SQLite and 1.4 ms on
+Postgres. Each index adds one entry to a create and one removal to a delete, and nothing to a replace, since the owner
+does not change. D1 bills the rows a query visits, so one read is 10,000 rows read for an owner of 10,000 objects.
+Filling one owner to 10,000 objects with a cap set therefore reads about 50 million rows, and a held commit of a bound
+object and 64 other paths reads up to 650,000. D1's free plan allows 5 million rows read a day, so a host on D1 sets
+the caps with that in mind. A create costs 4 rows written instead of 3.
+
+Schema 3 adds the two indexes and nothing else. `CREATE INDEX IF NOT EXISTS` holds the database's write lock while it
+builds on SQLite and D1, and writers wait; `sqliteStore` builds them at construction, before its process writes, and D1
+bills the build (about 20,000 rows read and 10,000 written for 10,000 rows). On Postgres the plain statement holds off
+writes to the table while it builds. For a large table, first run `CREATE INDEX CONCURRENTLY IF NOT EXISTS` with the
+same name and columns, outside a transaction block, then the schema, whose statement then does nothing. A failed
+concurrent build leaves an invalid index that `IF NOT EXISTS` skips and the planner ignores: check
+`pg_index.indisvalid`, and drop an invalid index and build it again. No trigger is installed.
 
 ## What the store declares
 
@@ -337,17 +480,15 @@ on Postgres 17 with 8 kB pages and a 255-byte namespace, with keys that do not c
 
 ### Planned for after the first release
 
-- A sweep of orphan artifact chunks ([#173](https://github.com/stackumi/restact-js/issues/173)).
 - Durable Object SQL ([#161](https://github.com/stackumi/restact-js/issues/161)).
 - MySQL ([#159](https://github.com/stackumi/restact-js/issues/159)).
 - Redis ([#160](https://github.com/stackumi/restact-js/issues/160)).
 - An ETag key kept in the store ([#165](https://github.com/stackumi/restact-js/issues/165)).
-- Per-owner caps on objects and bytes ([#166](https://github.com/stackumi/restact-js/issues/166)).
 
 ### Waiting on other work
 
 - `query`, which the store interface does not have yet.
-- The artifact prune helper ([#27](https://github.com/stackumi/restact-js/issues/27)).
+- A cache in front of the artifact store, and the artifact key format ([#27](https://github.com/stackumi/restact-js/issues/27)).
 - Publishing to npm, which is blocked on stackumi/restactd#476.
 
 ### Not planned

@@ -4,7 +4,7 @@ import { describe, it, mock } from "node:test";
 import type { CoreOptions } from "../src/index.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { putPolicy, rig } from "./deploy.helpers.ts";
-import { grantRig } from "./grants.helpers.ts";
+import { grantRig, noScan } from "./grants.helpers.ts";
 import { assertProblem, makeCore, outErr, outOk, stubRunner } from "./helpers.ts";
 import { input, MAX_INPUT, put, putFn, putRaw, text, verbProblem, who } from "./invoke.helpers.ts";
 
@@ -272,12 +272,10 @@ describe("what the runner is handed", () => {
       "request",
       "response",
     ]);
-    // ADR 0013 and 0014: the object import carries the reads and shape, and none of the three functions that stay refused
+    // ADR 0013 and 0014 give the reads and shape, ADR 0031 the two byte reads and, over a store with scan, query
     const obj = Object.keys((imports?.object as object) ?? {});
-    for (const f of ["path", "get", "getAt", "shape", "shapeAt"]) assert.ok(obj.includes(f), f);
-    for (const f of ["query", "getBytes", "getBytesAt"]) {
-      assert.ok(!obj.includes(f), f);
-    }
+    for (const f of ["path", "get", "getAt", "shape", "shapeAt", "getBytes", "getBytesAt", "query"])
+      assert.ok(obj.includes(f), f);
     assert.deepEqual(Object.keys((imports?.compose as object) ?? {}), ["invoke"]);
     assert.deepEqual(Object.keys((imports?.request as object) ?? {}), ["method", "header"]);
     assert.deepEqual(Object.keys((imports?.response as object) ?? {}), [
@@ -286,6 +284,23 @@ describe("what the runner is handed", () => {
       "setContentType",
     ]);
     assert.equal(input(r), "x");
+  });
+
+  it("a store without scan is handed no query under the full tier, and every other object function stays", async () => {
+    const r = grantRig({
+      runner: Object.assign(stubRunner(), POOL),
+      httpVerbs: {},
+      objects: noScan,
+    });
+    await put(r, "a:v");
+    await r.call("POST", "/a:v", { as: "alice", body: "x" });
+    const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
+    const obj = Object.keys((imports?.object as object) ?? {});
+    assert.ok(
+      obj.includes("get") && obj.includes("shape"),
+      "the control: the object import is handed",
+    );
+    assert.ok(!obj.includes("query"), "query");
   });
 
   it("its log lines reach the core's log with the route and depth 0", async () => {

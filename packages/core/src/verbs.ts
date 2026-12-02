@@ -31,6 +31,8 @@ import {
 import { parseObject, sha256Hex } from "./json.ts";
 import {
   essence,
+  FAIL,
+  guard,
   isJsonType,
   legalHeader,
   MEDIA_TYPE,
@@ -55,6 +57,7 @@ import {
 } from "./path.ts";
 import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { problem } from "./problem.ts";
+import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { TOKEN } from "./settle.ts";
 import { UNAVAILABLE } from "./texts.ts";
 import type {
@@ -104,6 +107,9 @@ export type VerbsCtx = ObjectsCtx & {
   // Present when `verb-http-handler` is advertised: the request-header ceiling (ADR 0011 section 2).
   http?: HttpConfig;
   log?: VerbLog;
+  // One invocation tree's log budget (ADR 0007).
+  maxTreeLogLines: number;
+  maxTreeLogBytes: number;
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
@@ -403,6 +409,29 @@ const allowedMethods = (ctx: VerbsCtx, methods: readonly string[]) => [
   "OPTIONS",
 ];
 
+// The capped dimensions a deploy for `owner` would take past their caps (ADR 0033): `n` verbs and `bytes` of code more than
+// it holds. One usage read, and only when the write grows a dimension that has a cap. FAIL is a store failure.
+async function verbsOver(
+  ctx: VerbsCtx,
+  owner: string | null,
+  n: number,
+  bytes: number,
+): Promise<Dim[] | typeof FAIL> {
+  const q = ctx.quota;
+  const countCap = n > 0 ? q.verbs : undefined;
+  const byteCap = bytes > 0 ? q.verbBytes : undefined;
+  if (countCap === undefined && byteCap === undefined) return [];
+  const raw = await guard(() =>
+    ctx.dl.gate((o) => (ctx.verbs.usage as NonNullable<typeof ctx.verbs.usage>)(owner, o)),
+  );
+  const u = raw === FAIL ? undefined : usageOf(raw, "verbs");
+  if (!u) return FAIL;
+  const out: Dim[] = [];
+  if (countCap !== undefined && u.n + n > countCap) out.push("verbs");
+  if (byteCap !== undefined && u.bytes + bytes > byteCap) out.push("verbBytes");
+  return out;
+}
+
 // One registration, tied to the version its authority was decided on (ADR 0005). `decide` runs once per attempt, on
 // fresh reads, and answers the binding, the verb's own policy and the call graph in that order.
 function register(
@@ -420,6 +449,18 @@ function register(
     }
     const d = await decide(cur);
     if (d instanceof Response) return d;
+    if (d.write !== "delete") {
+      // Only a create or a code growth is charged, to the record's stored owner; a policy write keeps the code.
+      const w = d.write as Rec;
+      const over = await verbsOver(
+        ctx,
+        w.owner,
+        cur ? 0 : 1,
+        w.code.length - (cur ? cur.code.length : 0),
+      );
+      if (over === FAIL) return unavailable(ctx.dl);
+      if (over.length > 0) return quotaProblem(over);
+    }
     let done: string | boolean | undefined;
     const anchor = d.anchor as { path: string; version: string };
     try {
@@ -541,7 +582,7 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
     new Set(["subject", "subject-kind", "is-anonymous", "roles", "scopes", "groups", "claim"]),
   ],
   [
-    `${PLUGIN}object`,
+    OBJECT,
     new Set([
       "path",
       "get",
@@ -576,6 +617,13 @@ const OUTSIDE_TIER = [
   "set-bytes-at",
   "query",
 ];
+// Where the host answers `query`, it is implemented and inside the tier (ADR 0031 section 7).
+const withQuery = (ctx: Pick<VerbsCtx, "grants">) => {
+  if (!ctx.grants.query) return { implemented: IMPLEMENTED, outside: OUTSIDE_TIER };
+  const implemented = new Map(IMPLEMENTED);
+  implemented.set(OBJECT, new Set([...(IMPLEMENTED.get(OBJECT) as ReadonlySet<string>), "query"]));
+  return { implemented, outside: OUTSIDE_TIER.filter((n) => n !== "query") };
+};
 // Step 1: the interfaces a component may import at all; `types` has no functions.
 const ALLOWED = new Set([`${PLUGIN}types`, ...HTTP_IFACES, ...IMPLEMENTED.keys()]);
 const httpUndeclared = (name: string) =>
@@ -659,13 +707,14 @@ async function validated(
   }
   // The read tier names what it lacks, whatever order the list gave and however many versions import it; a name the WIT
   // does not define is left to H15 below.
+  const { implemented, outside } = withQuery(ctx);
   if (ctx.grants.object === "read") {
     const asked = new Set<string>();
     for (const entry of fns as string[]) {
       const i = entry.lastIndexOf("#");
       if (strip(entry.slice(0, i)) === OBJECT) asked.add(entry.slice(i + 1));
     }
-    const lacking = OUTSIDE_TIER.filter((n) => asked.has(n));
+    const lacking = outside.filter((n) => asked.has(n));
     if (lacking.length > 0) {
       return problem(
         403,
@@ -686,7 +735,7 @@ async function validated(
     // holds for an identity method, which exists only while identity is configured.
     // set-subject and set-subject-at exist only while the server advertises object-set-subject; the read tier was refused above.
     if (
-      !IMPLEMENTED.get(iface)?.has(entry.slice(i + 1)) ||
+      !implemented.get(iface)?.has(entry.slice(i + 1)) ||
       ((HTTP_IFACES.has(iface) || iface === IDENTITY) && !imports.has(iface)) ||
       (iface === OBJECT &&
         SUBJECT_SETTERS.has(entry.slice(i + 1)) &&

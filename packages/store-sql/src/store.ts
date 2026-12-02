@@ -1,16 +1,33 @@
 import type {
   Access,
   ArtifactStore,
+  LedgerAnswer,
+  LedgerReplay,
   MaybePromise,
   ObjectStore,
   Page,
+  RequestLedger,
   Stored,
   VerbHeader,
   VerbRecord,
   VerbStore,
 } from "@restact/core";
 import { type Dialect, HEADER_COLS } from "./dialect.ts";
+
+import {
+  type ArtifactSweepOptions,
+  type BoundSweepOptions,
+  EXPIRE_AFTER_MS,
+  ORPHAN_AFTER_MS,
+  positive,
+  SWEEP_INTERVAL_MS,
+  type SweepArtifactsResult,
+  sweepArtifacts,
+  sweepRun,
+} from "./sweep.ts";
 import { key, namespaceOf, pageSizeOf, prefixOf } from "./text.ts";
+
+const enc = new TextEncoder();
 
 export type Driver = {
   readonly sync?: true; // every call returns a value, never a promise
@@ -28,7 +45,13 @@ export type StoreOptions = {
   namespace?: string;
   pageSize?: number;
   now?: () => number; // integer milliseconds; tests inject it
+  // The sweep a put runs now and then (ADR 0016); false leaves it to a host that calls sweepArtifacts.
+  artifactSweep?: false | ArtifactSweepOptions;
 };
+
+// When the automatic sweep last ran, per table prefix and namespace and per process. The key holds nothing of the
+// database, so stores over different databases that share both share one interval.
+const sweepState = new Map<string, number>();
 const CHUNK = 1_048_576;
 type Row = Record<string, unknown>;
 
@@ -78,7 +101,13 @@ export function sqlStore(
   driver: Driver,
   dialect: Dialect,
   opts: StoreOptions = {},
-): { objects: ObjectStore; verbs: VerbStore; artifacts: ArtifactStore } {
+): {
+  objects: ObjectStore;
+  verbs: VerbStore;
+  artifacts: ArtifactStore;
+  ledger: RequestLedger;
+  sweepArtifacts(opts?: BoundSweepOptions): Promise<SweepArtifactsResult>;
+} {
   const prefix = prefixOf(opts.prefix);
   const ns = namespaceOf(opts.namespace);
   const pageSize = pageSizeOf(opts.pageSize);
@@ -87,6 +116,20 @@ export function sqlStore(
     throw new TypeError("@restact/store-sql: chunksPerRead must be a positive safe integer");
   }
   const now = opts.now ?? Date.now;
+  const sweepOpts =
+    opts.artifactSweep === false
+      ? undefined
+      : {
+          intervalMs: positive("intervalMs", opts.artifactSweep?.intervalMs ?? SWEEP_INTERVAL_MS),
+          orphanAfterMs: positive(
+            "orphanAfterMs",
+            opts.artifactSweep?.orphanAfterMs ?? ORPHAN_AFTER_MS,
+          ),
+          expireAfterMs: positive(
+            "expireAfterMs",
+            opts.artifactSweep?.expireAfterMs ?? EXPIRE_AFTER_MS,
+          ),
+        };
   const [meta, objs, verbs, arts, chunks] = [
     "meta",
     "objects",
@@ -120,9 +163,13 @@ export function sqlStore(
     return then(r, (n) => Number(n) === 1);
   };
 
-  const schemaError = (cause?: unknown) =>
+  // The tables are this build's schema 3 (ADR 0033: the owner indexes). The object and verb stores need all of it, the
+  // artifact store schema 1 and the ledger schema 2, so a table set that predates a later table is refused only by the
+  // store that uses it.
+  const SCHEMA = 3;
+  const schemaError = (min: number, cause?: unknown) =>
     new Error(
-      `@restact/store-sql: schema 1 is not installed under prefix ${prefix}; run the exported schema`,
+      `@restact/store-sql: schema ${min} is not installed under prefix ${prefix}; run the exported schema`,
       cause === undefined ? undefined : { cause },
     );
   // A meta value is a whole number, however the driver types it; anything else fails the check, never reads as 0.
@@ -137,50 +184,57 @@ export function sqlStore(
   };
   // Any failure to read `meta` (a missing table included) is the schema error, so a table set that was never
   // created is never read as an absent object.
-  const check = (): MaybePromise<void> => {
+  const check = (min: number): MaybePromise<void> => {
     const verify = (rows: Row[]) => {
       const m = Object.fromEntries(rows.map((r) => [r.key, whole(r.value)]));
-      if (!(m.compat !== undefined && m.schema !== undefined && m.compat <= 1 && 1 <= m.schema)) {
-        if (Number.isInteger(m.compat) && m.compat > 1 && Number.isInteger(m.schema)) {
+      if (
+        !(m.compat !== undefined && m.schema !== undefined && m.compat <= SCHEMA && min <= m.schema)
+      ) {
+        if (Number.isInteger(m.compat) && m.compat > SCHEMA && Number.isInteger(m.schema)) {
           throw new Error(
             `@restact/store-sql: the tables under prefix ${prefix} need schema ${m.compat} or newer ` +
-              "and this build is schema 1; upgrade @restact/store-sql",
+              `and this build is schema ${SCHEMA}; upgrade @restact/store-sql`,
           );
         }
-        throw schemaError();
+        throw schemaError(min);
       }
     };
     let r: MaybePromise<Row[]>;
     try {
       r = driver.all(fix(`SELECT key, value FROM ${meta} WHERE key IN ('schema', 'compat')`), []);
     } catch (e) {
-      throw schemaError(e);
+      throw schemaError(min, e);
     }
     return typeof (r as { then?: unknown }).then === "function"
       ? (r as Promise<Row[]>).then(verify, (e) => {
-          throw schemaError(e);
+          throw schemaError(min, e);
         })
       : verify(r as Row[]);
   };
-  let ok = false;
+  // The highest schema a check has passed for; a lower need is met by it.
+  let okAt = 0;
   if (driver.sync) {
-    check();
-    ok = true;
+    check(SCHEMA);
+    okAt = SCHEMA;
   }
   // #240: the request's signal is checked before each statement; the Driver itself gets none.
   const stop = (signal: AbortSignal | undefined) => {
     if (signal?.aborted) throw signal.reason;
   };
   // Only a pass is kept, so a host that fixes `meta` under a running store recovers.
-  const ready = <T>(f: () => MaybePromise<T>, signal?: AbortSignal): MaybePromise<T> => {
+  const ready = <T>(
+    f: () => MaybePromise<T>,
+    signal?: AbortSignal,
+    min = SCHEMA,
+  ): MaybePromise<T> => {
     if (signal?.aborted) {
       if (driver.sync) throw signal.reason;
       return Promise.reject(signal.reason);
     }
-    return ok
+    return okAt >= min
       ? f()
-      : then(check(), () => {
-          ok = true;
+      : then(check(min), () => {
+          okAt = Math.max(okAt, min);
           stop(signal);
           return f();
         });
@@ -206,6 +260,14 @@ export function sqlStore(
     return rows.length > pageSize && last
       ? { items: items.map(item), next: cursor(last) }
       : { items: items.map(item) };
+  };
+
+  // A count or sum as the driver types it (a bigint, a string on Postgres); anything else is not a figure.
+  const figure = (v: unknown): number => {
+    const n = whole(v);
+    if (Number.isNaN(n))
+      throw new TypeError("@restact/store-sql: a usage figure is not a whole number");
+    return n;
   };
 
   const objects: ObjectStore = {
@@ -298,6 +360,39 @@ export function sqlStore(
         o?.signal,
       );
     },
+    // One keyset range over the primary key (ADR 0031 section 2), walked either way: after is exclusive in the walk's
+    // direction. prefix ends in "/", so replacing that with "0" is the exact upper bound under byte order; limit + 1
+    // rows say whether more remain.
+    scanDescending: true,
+    scan: (prefix, after, limit, o) => {
+      const down = o?.descending === true;
+      key(prefix, "scan prefix");
+      if (!prefix.startsWith("/") || !prefix.endsWith("/"))
+        throw new TypeError('@restact/store-sql: scan prefix must start and end with "/"');
+      if (after !== undefined) key(after, "scan after");
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        throw new TypeError("@restact/store-sql: limit must be a positive safe integer");
+      }
+      const upper = `${prefix.slice(0, -1)}0`;
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT path, owner, policy, members, version FROM ${objs} WHERE ns = ? AND path >= ? AND path < ? ` +
+                `${after === undefined ? "" : `AND path ${down ? "<" : ">"} ? `}ORDER BY path${down ? " DESC" : ""} LIMIT ?`,
+              [ns, prefix, upper, ...(after === undefined ? [] : [after]), limit + 1],
+            ),
+            (rows) => ({
+              items: rows.slice(0, limit).map((r) => ({
+                path: r.path as string,
+                object: { ...access(r), members: json(r.members) as Stored["members"] },
+              })),
+              more: rows.length > limit,
+            }),
+          ),
+        o?.signal,
+      );
+    },
     // Strictly below the path: the primary-key range from path/ to path0, so _ and % are literal and a sibling such
     // as /ab for /a is outside. The owner is compared here, over at most limit + 1 rows.
     foreignBelow: (path, who, limit, o) => {
@@ -315,6 +410,26 @@ export function sqlStore(
             ),
             (rows) =>
               rows.some((r) => r.owner !== who) ? "found" : rows.length > limit ? "bound" : "none",
+          ),
+        o?.signal,
+      );
+    },
+    // ADR 0033 section 1: an aggregate over the owner's rows through the (ns, owner) index, so nothing is kept that
+    // could drift. octet_length reads a value's size without reading the value. Only the null owner leaves out the
+    // core's shared records (exact prefix, so no LIKE case folding); a principal's object counts wherever it sits.
+    usage: (who, o) => {
+      if (who !== null) key(who, "owner");
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(members)), 0) AS b FROM ${objs} WHERE ns = ? AND ` +
+                (who === null
+                  ? "owner IS NULL AND path <> '/@shared' AND substr(path, 1, 9) <> '/@shared/'"
+                  : "owner = ?"),
+              who === null ? [ns] : [ns, who],
+            ),
+            ([r]) => ({ objects: figure(r?.n), bytes: figure(r?.b) }),
           ),
         o?.signal,
       );
@@ -581,6 +696,22 @@ export function sqlStore(
         o?.signal,
       );
     },
+    // The same aggregate over the verbs the owner holds; the code is what is measured (ADR 0033 section 5).
+    usage: (who, o) => {
+      if (who !== null) key(who, "owner");
+      return ready(
+        () =>
+          then(
+            all(
+              `SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(code)), 0) AS b FROM ${verbs} WHERE ns = ? AND ` +
+                (who === null ? "owner IS NULL" : "owner = ?"),
+              who === null ? [ns] : [ns, who],
+            ),
+            ([r]) => ({ verbs: figure(r?.n), bytes: figure(r?.b) }),
+          ),
+        o?.signal,
+      );
+    },
     put: (rec, ifVersion, o) => {
       key(rec.pattern, "pattern");
       key(rec.name, "name");
@@ -703,13 +834,41 @@ export function sqlStore(
         : undefined;
     });
 
-  // shortcut: a put that stops part-way leaves chunk rows no head points to; they stay until a sweep removes them
-  // (ADR 0016 extension path).
+  // At most one bounded statement per interval, heads in an even clock slot and chunks in an odd one, after the put's
+  // own write; a failure never fails the put.
+  const sweepOnce = (signal?: AbortSignal): MaybePromise<void> => {
+    if (!sweepOpts || signal?.aborted) return undefined;
+    const t = now();
+    const sk = `${prefix}\0${ns}`;
+    const last = sweepState.get(sk);
+    if (last !== undefined && t - last < sweepOpts.intervalMs) return undefined;
+    sweepState.set(sk, t);
+    const heads = Math.floor(t / sweepOpts.intervalMs) % 2 === 0;
+    try {
+      const r = sweepRun(
+        driver,
+        dialect,
+        prefix,
+        ns,
+        heads ? "heads" : "chunks",
+        t - (heads ? sweepOpts.expireAfterMs : sweepOpts.orphanAfterMs),
+      );
+      return typeof (r as { then?: unknown } | null)?.then === "function"
+        ? (r as Promise<number>).then(
+            () => undefined,
+            () => undefined,
+          )
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const artifacts: ArtifactStore = {
     ...syncFlag,
     get: (k, o) => {
       key(k, "artifact key");
-      return ready(() => attempt(k, 1, undefined, o?.signal), o?.signal);
+      return ready(() => attempt(k, 1, undefined, o?.signal), o?.signal, 1);
     },
     put: (k, data, o) => {
       const signal = o?.signal;
@@ -766,9 +925,12 @@ export function sqlStore(
                           "ON CONFLICT DO NOTHING",
                         [...row, ns, k],
                       )
-                    : wrote(
-                        `UPDATE ${arts} SET gen = ?, chunks = ?, bytes_len = ?, put_at = ? ` +
-                          "WHERE ns = ? AND key = ? AND gen = ?",
+                    : // An upsert, so a head a sweep deleted after the read above gets a fresh one, while a head
+                      // another put changed (gen is no longer g0) still wins over this put.
+                      wrote(
+                        `INSERT INTO ${arts} (gen, chunks, bytes_len, put_at, ns, key) VALUES (?, ?, ?, ?, ?, ?) ` +
+                          "ON CONFLICT (ns, key) DO UPDATE SET gen = excluded.gen, chunks = excluded.chunks, " +
+                          `bytes_len = excluded.bytes_len, put_at = excluded.put_at WHERE ${arts}.gen = ?`,
                         [...row, ns, k, g0],
                       ),
                   // The winner removes the generation it replaced; a loser removes its own.
@@ -776,9 +938,8 @@ export function sqlStore(
                     // An abort here leaves the generation the drop would have removed for a sweep. A first put has
                     // nothing to drop and its swap has landed, so it resolves (#240).
                     if (!(won && g0 === undefined)) stop(signal);
-                    return then(
-                      won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true),
-                      () => undefined,
+                    return then(won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true), () =>
+                      sweepOnce(signal),
                     );
                   },
                 );
@@ -786,9 +947,214 @@ export function sqlStore(
             );
           }),
         o?.signal,
+        1,
       );
     },
   };
 
-  return { objects, verbs: verbStore, artifacts };
+  // ADR 0029. The tables exist from schema 2; a database still at 1 fails the ledger, not the other stores.
+  const [led, chg] = [`${prefix}ledger`, `${prefix}ledger_charge`];
+  let ledgerOk = false;
+  const ledgerReady = <T>(f: () => MaybePromise<T>, signal?: AbortSignal): MaybePromise<T> =>
+    ready(
+      () => {
+        if (ledgerOk) return f();
+        const verify = (rows: Row[]) => {
+          if (!(rows.length === 1 && whole((rows[0] as Row).value) >= 2)) {
+            throw new Error(
+              `@restact/store-sql: schema 2 is not installed under prefix ${prefix}; run the exported schema`,
+            );
+          }
+          ledgerOk = true;
+          stop(signal);
+          return f();
+        };
+        return then(driver.all(fix(`SELECT value FROM ${meta} WHERE key = 'schema'`), []), verify);
+      },
+      signal,
+      1,
+    );
+  // A number the caller computes goes into a CAST; anything else would reach the database as NaN or a string.
+  const int = (v: unknown, what: string): number => {
+    if (!Number.isSafeInteger(v))
+      throw new TypeError(`@restact/store-sql: ledger ${what} must be a safe integer`);
+    return v as number;
+  };
+  // A claim is live until retain_until, and a claim (not a done entry) until lease_until.
+  const alive = (t: string) =>
+    `(${t}retain_until > ? AND (${t}state = 'done' OR ${t}lease_until > ?))`;
+  const sizeOf = (r: LedgerReplay | undefined, headers: string | null) =>
+    r === undefined ? 0 : r.body.length + (headers === null ? 0 : enc.encode(headers).length);
+  const ledger: RequestLedger = {
+    durable: true,
+    claim: (c, o) =>
+      ledgerReady(() => {
+        const [now, lease, retain, reserve] = [
+          int(c.now, "now"),
+          int(c.leaseUntil, "leaseUntil"),
+          int(c.retainUntil, "retainUntil"),
+          int(c.reserveBytes, "reserveBytes"),
+        ];
+        const caps = c.caps;
+        const [oc, ob, tc, tb] = [
+          int(caps.ownerCount, "ownerCount"),
+          int(caps.ownerBytes, "ownerBytes"),
+          int(caps.totalCount, "totalCount"),
+          int(caps.totalBytes, "totalBytes"),
+        ];
+        const fp = c.fingerprint ?? null;
+        const mine = `ns = ? AND owner = ? AND ${alive("")}`;
+        const all_ = `ns = ? AND ${alive("")}`;
+        // One statement: the insert is skipped when a cap refuses it, and a conflicting row is replaced only when it
+        // is absent in the sense of the contract. SQLite and D1 serialise writers; on Postgres a race for the last
+        // place can overshoot a cap by the number of racers, which the contract allows.
+        return then(
+          wrote(
+            `INSERT INTO ${led} (ns, kind, scope, owner, holder, state, fingerprint, lease_until, retain_until, ` +
+              "bytes, status, headers, body) " +
+              "SELECT ?, ?, ?, ?, ?, 'claimed', ?, CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), NULL, NULL, NULL " +
+              `WHERE (SELECT COUNT(*) FROM ${led} WHERE ${mine}) < CAST(? AS BIGINT) ` +
+              `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${mine}) + CAST(? AS BIGINT) <= CAST(? AS BIGINT) ` +
+              `AND (SELECT COUNT(*) FROM ${led} WHERE ${all_}) < CAST(? AS BIGINT) ` +
+              `AND (SELECT COALESCE(SUM(bytes), 0) FROM ${led} WHERE ${all_}) + CAST(? AS BIGINT) <= CAST(? AS BIGINT) ` +
+              "ON CONFLICT (ns, kind, scope) DO UPDATE SET owner = excluded.owner, holder = excluded.holder, " +
+              "state = 'claimed', fingerprint = excluded.fingerprint, lease_until = excluded.lease_until, " +
+              "retain_until = excluded.retain_until, bytes = excluded.bytes, status = NULL, headers = NULL, " +
+              `body = NULL WHERE NOT ${alive(`${led}.`)}`,
+            [
+              ...[ns, c.kind, c.scope, c.owner, c.holder, fp],
+              ...[lease, retain, reserve],
+              ...[ns, c.owner, now, now, oc],
+              ...[ns, c.owner, now, now, reserve, ob],
+              ...[ns, now, now, tc],
+              ...[ns, now, now, reserve, tb],
+              ...[now, now],
+            ],
+          ),
+          (won): MaybePromise<LedgerAnswer> => {
+            if (won) return { state: "claimed" };
+            stop(o?.signal);
+            return then(
+              all(
+                `SELECT holder, state, fingerprint, lease_until, retain_until, status, headers, body FROM ${led} ` +
+                  "WHERE ns = ? AND kind = ? AND scope = ?",
+                [ns, c.kind, c.scope],
+              ),
+              (rows): LedgerAnswer => {
+                const r = rows[0];
+                const done = r?.state === "done";
+                if (
+                  r === undefined ||
+                  !(whole(r.retain_until) > now && (done || whole(r.lease_until) > now))
+                ) {
+                  // No live row and no insert: a cap refused it (or the row went away in between, which is safe too).
+                  return { state: "full" };
+                }
+                if (
+                  c.fingerprint !== undefined &&
+                  r.fingerprint != null &&
+                  r.fingerprint !== c.fingerprint
+                ) {
+                  return { state: "mismatch" };
+                }
+                if (!done) return { state: "in-flight" };
+                if (r.status == null) return { state: "done" };
+                return {
+                  state: "done",
+                  result: {
+                    status: Number(r.status),
+                    headers: json(r.headers) as [string, string][],
+                    body: bytes(r.body),
+                  },
+                };
+              },
+            );
+          },
+        );
+      }, o?.signal),
+    accept: (kind, scope, holder, now, retainUntil, result, o) =>
+      ledgerReady(() => {
+        const headers = result === undefined ? null : JSON.stringify(result.headers);
+        // Live only: a holder past its lease must not add an entry the caps no longer count.
+        const t = int(now, "now");
+        return wrote(
+          `UPDATE ${led} SET state = 'done', retain_until = ?, bytes = ?, status = ?, headers = ?, body = ? ` +
+            "WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed' " +
+            "AND retain_until > ? AND lease_until > ?",
+          [
+            int(retainUntil, "retainUntil"),
+            sizeOf(result, headers),
+            result === undefined ? null : int(result.status, "status"),
+            headers,
+            result === undefined ? null : new Uint8Array(result.body),
+            ns,
+            kind,
+            scope,
+            holder,
+            t,
+            t,
+          ],
+        );
+      }, o?.signal),
+    release: (kind, scope, holder, now, o) =>
+      ledgerReady(
+        () =>
+          wrote(
+            `DELETE FROM ${led} WHERE ns = ? AND kind = ? AND scope = ? AND holder = ? AND state = 'claimed' ` +
+              "AND retain_until > ? AND lease_until > ?",
+            [ns, kind, scope, holder, int(now, "now"), now],
+          ),
+        o?.signal,
+      ),
+    charge: (owner, window, bound, o) =>
+      ledgerReady(
+        () =>
+          wrote(
+            `INSERT INTO ${chg} (ns, owner, win, n) SELECT ?, ?, CAST(? AS BIGINT), 1 WHERE CAST(? AS BIGINT) > 0 ` +
+              `AND (SELECT COUNT(*) FROM ${chg} WHERE ns = ? AND owner = ? AND win > CAST(? AS BIGINT)) < 2 ` +
+              `ON CONFLICT (ns, owner, win) DO UPDATE SET n = ${chg}.n + 1 WHERE ${chg}.n < CAST(? AS BIGINT)`,
+            [ns, owner, int(window, "window"), int(bound, "bound"), ns, owner, window, bound],
+          ),
+        o?.signal,
+      ),
+    sweep: (now, limit, o) =>
+      ledgerReady(() => {
+        const [t, n] = [int(now, "now"), int(limit, "limit")];
+        return then(
+          driver.run(
+            fix(
+              `DELETE FROM ${led} WHERE (ns, kind, scope) IN (SELECT ns, kind, scope FROM ${led} ` +
+                `WHERE ns = ? AND NOT ${alive("")} LIMIT ?)`,
+            ),
+            [ns, t, t, n],
+          ),
+          (gone) => {
+            const left = n - Number(gone);
+            if (left <= 0) return Number(gone);
+            stop(o?.signal);
+            // Three newer, one more than charge refuses: a Postgres charge can insert after a sweep (ADR 0029 section 7).
+            return then(
+              driver.run(
+                fix(
+                  `DELETE FROM ${chg} WHERE (ns, owner, win) IN (SELECT ns, owner, win FROM (SELECT ns, owner, win, ` +
+                    `LEAD(win, 3) OVER (PARTITION BY owner ORDER BY win) AS w3 FROM ${chg} WHERE ns = ?) s ` +
+                    "WHERE w3 IS NOT NULL LIMIT ?)",
+                ),
+                [ns, left],
+              ),
+              (more) => Number(gone) + Number(more),
+            );
+          },
+        );
+      }, o?.signal),
+  };
+
+  return {
+    objects,
+    verbs: verbStore,
+    artifacts,
+    ledger,
+    sweepArtifacts: (o = {}) =>
+      sweepArtifacts(driver, dialect, { ...o, prefix, namespace: ns, now }),
+  };
 }

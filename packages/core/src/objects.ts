@@ -684,17 +684,21 @@ async function put(
     return problem(412, "precondition-failed");
   }
   if (body.tooLarge) return problem(413, "object-too-large");
-  if (asFree && acc) {
+  const mount = ctx.secrets?.isMount(path) === true;
+  if (asFree && acc && !mount) {
     // A free path would be a create by the caller, so a caller at a cap gets its 429, not a 404 that tells an existing
     // object from an absent one (ADR 0033 section 8). The read is of the caller's own figure.
     const dims = await objectsOver(ctx, p.sub, 1, () => sizeOf(body.members));
     if (dims === FAIL) return unavailable(ctx.dl);
     return dims.length > 0 ? quotaProblem(dims) : notFound(ctx);
   }
-  const mount = ctx.secrets?.isMount(path) === true;
+  // At a mount path a refused non-reader runs the free path's checks below as the creator, so no refusal tells an
+  // existing object from an absent one; it ends in not-found where a create would succeed.
+  const phantom = asFree && !!acc;
+  const absent = !acc || phantom;
   // A creating policy lets nobody but the owner in: a reference is never born more widely readable than its owner
   // chose (ADR 0030 section 5). An object that exists was born under this rule or predates the mount.
-  if (mount && !acc && body.policy && !ownerOnlyOrNarrower(body.policy)) {
+  if (mount && absent && body.policy && !ownerOnlyOrNarrower(body.policy)) {
     return problem(400, "invalid-input");
   }
   if (live && !needTag) {
@@ -727,17 +731,17 @@ async function put(
   }
   // A value write onto an object with no policy of its own is the owner's (write is the owner's by default), and
   // writes owner-only with it, so a planted object never holds a value under a policy its owner did not choose.
-  const born = mount && (!acc || (body.value !== undefined && !acc.policy));
+  const born = mount && (absent || (body.value !== undefined && !acc.policy));
   const policy = removePolicy
     ? undefined
-    : (body.policy ?? acc?.policy ?? (born ? OWNER_ONLY : undefined));
-  const next = { owner, members, ...(policy ? { policy } : {}) };
+    : (body.policy ?? (phantom ? undefined : acc?.policy) ?? (born ? OWNER_ONLY : undefined));
+  const next = { owner: phantom ? p.sub : owner, members, ...(policy ? { policy } : {}) };
   // Representation and tag come before the write: a failure answers 503 for a write that did not land. Judged
   // against the policy about to be written: an owner who removes their own read access gets no tag (§non-reader).
   const headers: Record<string, string> = { "content-type": "application/json" };
   let shown = body.members;
   const written = parseStored(next.policy);
-  if (!policyOnly && written && admits(written.read, p, next.owner)) {
+  if (!phantom && !policyOnly && written && admits(written.read, p, next.owner)) {
     const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
     if (rep === FAIL) return unavailable(ctx.dl);
     const t = await tagOf(ctx, path, rep.members, next.owner, next.policy);
@@ -750,11 +754,12 @@ async function put(
     if (c === "lost") return unavailable(ctx.dl);
     if (c === "claimed") return claimed();
   }
-  const over = await objectsOver(ctx, next.owner, acc ? 0 : 1, () =>
-    acc ? sizeOf(members) - sizeOf(kept) : sizeOf(members),
+  const over = await objectsOver(ctx, next.owner, absent ? 1 : 0, () =>
+    absent ? sizeOf(members) : sizeOf(members) - sizeOf(kept),
   );
   if (over === FAIL) return unavailable(ctx.dl);
   if (over.length > 0) return quotaProblem(over);
+  if (phantom) return notFound(ctx);
   const secrets = ctx.secrets as Secrets;
   const ref = { path, version: minted as string };
   // The backend first: a failure stores nothing and never falls back to the object store.

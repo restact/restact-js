@@ -3,6 +3,8 @@
 Status: Accepted by Nathan, 2026-11-29, for #339. It encodes Nathan's rulings of 2026-11-29 on #339 (D9 and D10 of the gap plan).
 Amended 2026-11-30, for #339: section 4 step 6 keeps the minted ref when the store write throws or outlives the deadline,
 and deletes it only on a lost compare-and-set (Nathan's ruling).
+Amended 2026-12-01 (Nathan), for #339: section 4 step 2 gives a non-reader at a mount path the free path's answer, and
+step 4 follows the quota check.
 Every choice below waits for a maintainer's review, and sections 5 and 6 wait on spec questions 1 and 2.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),
@@ -122,9 +124,12 @@ The mount rules add steps to `readPut` and `put`; every existing step keeps its 
      advertised. If #132's binary values are ever advertised, a mount path keeps refusing a binary write.
 2. The existing authorization unchanged: the anonymous `401`, the `write` gate, the owner-only `$policy` and
    `$owner` rules, the non-reader answers, preconditions, `final` and the size caps. The `value` member counts
-   toward the body cap as any member does.
+   toward the body cap as any member does. The non-reader answer at an existing mount path is the free path's, as the
+   draft's non-reader rule requires: the section 5 birth refusal, then the size cap, then the owner quota, measured over
+   the members a create would write (`version` included when the body carries `value`), and only then not-found. A
+   caller who may not read an existing object therefore learns nothing from the refusal that an absent path would not tell.
 3. The birth policy of section 5 for a creating write.
-4. When the body carries `value`: the core mints a version and calls `backend.put({ path, version }, value)`. A throw
+4. When the body carries `value`, after the owner quota check: the core mints a version and calls `backend.put({ path, version }, value)`. A throw
    or a rejection is `503` `unavailable` (`504` past the request deadline, as `unavailable` answers), and nothing
    is written to the store.
 5. The metadata write through the existing compare-and-set: the merged members without `value`, with `version` set

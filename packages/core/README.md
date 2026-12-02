@@ -1300,6 +1300,9 @@ At a mount path:
   matcher other than `owner` read, write or delete is `400` `invalid-input`. A narrower one stands. A `value` write onto
   an object that has no policy of its own writes the owner-only policy with it. After birth the owner widens the policy
   with an ordinary `$policy` write; a `read` grant shows the metadata and never the value.
+- A caller who may not read an existing object gets the free path's answer: the birth refusal (`400`), then the size
+  cap (`413`) and the owner quota (`429`) over the members a create would write, `version` included when the body
+  carries `value`, and only then `404`. The quota check comes before the backend `put`.
 - `GET`, MCP `get_object` and a verb's `get` and `shape` serve metadata only, and `version` comes from the stored
   member, never from a declared `default` or `inherit`.
 - `DELETE` keeps today's authorization, deletes the stored version's value from the backend, and then the object. A

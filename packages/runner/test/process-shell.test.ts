@@ -140,6 +140,30 @@ test("6a.L02 limit.sh never evals, sources, uses backquotes, redirects stdout or
   assert.equal(bare.filter((l) => /\bexec\b/.test(l)).length, 1, "no other exec");
 });
 
+test("6a.L02 limit.sh reads the shell's own pid namespace through /proc/$$, never through a child utility", () => {
+  // readlink is a child process: its /proc/self is its own, and a launcher that enters a pid namespace without forking
+  // leaves the shell in the host's namespace while the child lands in another.
+  const code = codeLines(limitScript());
+  const reads = code.filter((l) => /\breadlink\b/.test(l));
+  assert.ok(
+    reads.some((l) => l.includes('"/proc/$$/ns/pid"')),
+    "the namespace link is read from /proc/$$/ns/pid",
+  );
+  for (const l of code.filter((x) => x.includes("/proc/self/ns/"))) {
+    assert.doesNotMatch(l, /\b(readlink|ls|stat|cat|realpath)\b/, "a child utility reads " + l);
+  }
+});
+
+test("6a.L02 the dev-null-write control also tests that /dev/null is writable with -w", () => {
+  // [ -w ] can be refused by a filter on its own call; a control that does not use it cannot show that.
+  const lines = limitScript().split("\n");
+  const start = lines.findIndex((l) => /^\s*#\s*attempt:\s*dev-null-write\s*$/.test(l));
+  assert.ok(start >= 0, "the dev-null-write marker");
+  const next = lines.findIndex((l, i) => i > start && /^\s*#\s*attempt:/.test(l));
+  const body = lines.slice(start + 1, next).join("\n");
+  assert.match(body, /(?:\[|\btest)\s+-w\s+\/dev\/null\b/);
+});
+
 test("6a.L03 the markers of limit.sh equal the reach spec's ids, and the spec keeps the seed", () => {
   const markers = limitScript()
     .split("\n")
@@ -204,6 +228,12 @@ test("6a.L03 the markers of limit.sh equal the reach spec's ids, and the spec ke
   assert.equal(pidns?.kind, "control");
   assert.equal(pidns?.rule, 1);
   assert.equal(SPEC.attempts.length, 23);
+});
+
+test("6a.L04 shellArgs throws on a mode it does not know, so that a new mode cannot skip the reach test", () => {
+  assert.throws(() => shellArgs({ ...INPUT, mode: "floor" as never }), /mode/i);
+  assert.equal(shellArgs(INPUT)[2], "reach");
+  assert.equal(shellArgs({ ...INPUT, mode: "skip" })[2], "skip");
 });
 
 test("6a.L04 shellArgs: the data limit in KiB, - for an absent task limit and helper, the count before the files, -- last", () => {
@@ -421,6 +451,26 @@ test("6a.L06 parseShellReport drops an id or a key it does not know, counts it, 
   assert.equal(noise.complete, true);
 });
 
+test("6a.L06 a head cut inside a line drops that partial line: pid=12 of pid=1234 is no pid", () => {
+  // No end line means the 4 KiB head was cut, and the last line then has no newline of its own.
+  const cut = report([line("refuse no-new-privs"), line("refuse host-signal pid=12")].join("\n"));
+  assert.deepEqual(cut.refused, [{ id: "no-new-privs", values: {} }]);
+  assert.equal(cut.unknown, 0, "the partial line is dropped, not counted");
+  assert.equal(cut.complete, false);
+
+  const cutUsage = report(line("usage bad-vers"));
+  assert.equal(cutUsage.usage, undefined);
+
+  // A line that ended with its newline is whole, cut or not.
+  const whole = report(
+    [line("refuse no-new-privs"), line("refuse host-signal pid=1234")].join("\n") + "\n",
+  );
+  assert.deepEqual(
+    whole.refused.map((x) => x.values.pid),
+    [undefined, "1234"],
+  );
+});
+
 test("6a.L06 a path= value keeps its spaces to the end of the line", () => {
   const r = report([line("refuse path-writable path=/srv/my dir/x  y"), line("end 1")].join("\n"));
   assert.deepEqual(r.refused, [{ id: "path-writable", values: { path: "/srv/my dir/x  y" } }]);
@@ -590,6 +640,42 @@ test("6a.L08 a symbolic link in the listing is kept as a path, so that the shell
   );
 });
 
+test("6a.L08 a symbolic link at dist, src or gen itself is kept, so that the shell refuses the directory", () => {
+  const link = (path: string) => ({ path, kind: "link" as const });
+  const listing = [
+    link("/srv/pkg/dist"),
+    link("/srv/pkg/gen"),
+    link("/srv/pkg/src"),
+    file("/srv/pkg/package.json"),
+  ];
+  for (const code of ["dist", "src"] as const) {
+    assert.deepEqual(selectPackageFiles(listing, { root: "/srv/pkg", code }), [
+      "/srv/pkg/dist",
+      "/srv/pkg/gen",
+      "/srv/pkg/package.json",
+      "/srv/pkg/src",
+    ]);
+  }
+});
+
+test("6a.L08 a symbolic link anywhere under the root is kept, and none outside it", () => {
+  const link = (path: string) => ({ path, kind: "link" as const });
+  const listing = [
+    link("/srv/pkg/vendor/x"),
+    link("/srv/pkg/docs"),
+    link("/srv/pkg/dist/node/link.js"),
+    link("/srv/pkg2/dist/x.js"),
+    link("/srv/other/gen/y.js"),
+    file("/srv/pkg/package.json"),
+  ];
+  assert.deepEqual(selectPackageFiles(listing, { root: "/srv/pkg", code: "dist" }), [
+    "/srv/pkg/dist/node/link.js",
+    "/srv/pkg/docs",
+    "/srv/pkg/package.json",
+    "/srv/pkg/vendor/x",
+  ]);
+});
+
 // Each spec entry whose outcome only another host can flip is a todo that names the slice that builds that host.
 const SLICE: Record<string, string> = {
   "6b": "slice 6b (the bubblewrap preset)",
@@ -601,6 +687,9 @@ for (const a of SPEC.attempts) {
   if (a.flip === "6a") continue;
   test.todo("6a.L24 " + a.id + " (" + a.kind + ") is flipped by " + (SLICE[a.flip] ?? a.flip));
 }
+test.todo(
+  "6a.L24 pidns-read reads the shell's own namespace: a launcher that enters a pid namespace without forking (nsenter -t <container> --pid --no-fork) leaves the shell in the host's namespace and the host lines must still fire: slice 6b (needs privileges)",
+);
 test.todo(
   "6a.L24 owned-mount passes for a path under a read-only mount of its own device: slice 6b (the bubblewrap preset)",
 );

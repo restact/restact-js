@@ -31,6 +31,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -78,11 +79,11 @@ function groupKill(pid: number | undefined): void {
   }
 }
 
-// Starts argv in a process group of its own with an empty environment (or env), the working directory /, stdin
+// Starts argv in a process group of its own with an empty environment (or env), the working directory / (or cwd), stdin
 // carrying input and then closed, and optionally the descriptors 3 and 5 open on /dev/null.
 async function run(
   argv: readonly string[],
-  o: { input?: Buffer; env?: Record<string, string>; fds3and5?: boolean } = {},
+  o: { input?: Buffer; env?: Record<string, string>; fds3and5?: boolean; cwd?: string } = {},
 ): Promise<Run> {
   const [cmd, ...args] = argv;
   assert.ok(cmd, "an argv");
@@ -95,7 +96,7 @@ async function run(
       stdio.push(opened[0] as number, "ignore", opened[1] as number);
     }
     child = spawn(cmd, args, {
-      cwd: "/",
+      cwd: o.cwd ?? "/",
       env: o.env ?? {},
       detached: true,
       stdio: stdio as ("pipe" | "ignore" | number)[],
@@ -217,9 +218,11 @@ for (const sh of SHELLS) {
     OPTS,
     async (t) => {
       t.diagnostic("ran under " + sh.label);
-      // The shell's own environment is not empty, to show that env -i is what empties the child's.
+      // The shell's own environment is not empty, to show that env -i is what empties the child's. It starts in a
+      // directory that is not /, so that the reporter's cwd shows the shell's own cd.
       const r = await run(argvFor(sh.cmd, [], skipInput(), CHILD), {
         env: { RESTACT_TEST_MARKER: "1" },
+        cwd: scratchDir(),
       });
       const s = assertStarted(r);
       assert.deepEqual(s.limits.get("Max data size"), [String(DATA), String(DATA)]);
@@ -311,7 +314,7 @@ test(
 
 // Each mutates the arguments of a skip-mode run, indices as in the contract: 1 version, 2 mode, 3 data, 4 tasks,
 // 5 host pid, 6 namespace, 7 helper, 8 node, 9 root, 10 count, 11 the one file, 12 the separator.
-const MALFORMED: readonly [string, (a: string[]) => string[], boolean?][] = [
+const MALFORMED: readonly [string, (a: string[]) => string[], (boolean | readonly string[])?][] = [
   ["version 2", (a) => a.with(1, "2")],
   ["mode other", (a) => a.with(2, "other")],
   ["mode floor", (a) => a.with(2, "floor")],
@@ -320,6 +323,10 @@ const MALFORMED: readonly [string, (a: string[]) => string[], boolean?][] = [
   ["data 12x", (a) => a.with(3, "12x")],
   ["data empty", (a) => a.with(3, "")],
   ["data negative", (a) => a.with(3, "-5")],
+  ["data 13 digits", (a) => a.with(3, "1234567890123")],
+  ["tasks 13 digits", (a) => a.with(4, "1234567890123")],
+  ["host pid 13 digits", (a) => a.with(5, "1234567890123")],
+  ["helper 13 digits", (a) => a.with(7, "1234567890123")],
   ["tasks x", (a) => a.with(4, "x")],
   ["host pid 12x", (a) => a.with(5, "12x")],
   ["namespace net:[1]", (a) => a.with(6, "net:[1]")],
@@ -331,8 +338,28 @@ const MALFORMED: readonly [string, (a: string[]) => string[], boolean?][] = [
   ["a count that is short", (a) => a.with(10, "0")],
   ["no separator", (a) => a.toSpliced(12, 1)],
   ["a file outside the root", (a) => a.with(11, "/elsewhere/x")],
-  // The third element drops the child's argv, so that the separator is last.
+  // The third element is true to drop the child's argv, so that the separator is last, or the child's argv to use.
   ["nothing after the separator", (a) => a, true],
+  ["a child whose first word holds =", (a) => a, ["/usr/bin/a=b", "x"]],
+  ["a child whose first word is not absolute", (a) => a, ["sh", REPORTER]],
+  ["a package file with a . component", (a) => a.with(11, SKIP_ROOT + "/./package.json")],
+  ["a package file with a .. component", (a) => a.with(11, SKIP_ROOT + "/dist/../package.json")],
+  ["a package file that ends in ..", (a) => a.with(11, SKIP_ROOT + "/dist/..")],
+  ["a package file that ends in .", (a) => a.with(11, SKIP_ROOT + "/dist/.")],
+  ["a package file with a newline", (a) => a.with(11, SKIP_ROOT + "/a\nb")],
+  // Reach mode needs a file to test: zero files would pass every package check with nothing read.
+  ["reach mode with no package file", (a) => a.with(2, "reach").with(10, "0").toSpliced(11, 1)],
+  ["Node with a .. component in reach mode", (a) => a.with(2, "reach").with(8, "/usr/../bin/node")],
+  ["Node that ends in . in reach mode", (a) => a.with(2, "reach").with(8, "/usr/bin/.")],
+  // A root with a dot component also makes every file under it carry one, so the file check refuses it too.
+  [
+    "a root with a . component in reach mode",
+    (a) => a.with(2, "reach").with(9, "/srv/./pkg").with(11, "/srv/./pkg/package.json"),
+  ],
+  [
+    "a root that ends in .. in reach mode",
+    (a) => a.with(2, "reach").with(9, "/srv/pkg/..").with(11, "/srv/pkg/../package.json"),
+  ],
   [
     "a root with a space in reach mode",
     (a) => a.with(2, "reach").with(9, "/srv/my pkg").with(11, "/srv/my pkg/package.json"),
@@ -345,7 +372,8 @@ const MALFORMED: readonly [string, (a: string[]) => string[], boolean?][] = [
 for (const [name, mutate, noChild] of MALFORMED) {
   test("6a.L15 a malformed argument, " + name + ": usage, exit 2, nothing runs", OPTS, async () => {
     const args = mutate([...shellArgs(skipInput())]);
-    const r = await run(["/bin/sh", "-c", script(), ...args, ...(noChild === true ? [] : CHILD)]);
+    const child = noChild === true ? [] : Array.isArray(noChild) ? noChild : CHILD;
+    const r = await run(["/bin/sh", "-c", script(), ...args, ...child]);
     assert.equal(r.timedOut, false);
     const lines = shellLines(r.stderr);
     assert.equal(lines.length, 1, r.stderr);
@@ -374,15 +402,27 @@ test(
 type Tree = { base: string; root: string; node: string; files: string[] };
 const bases: string[] = [];
 
+// A directory that is not /, for a spawn's working directory.
+function scratchDir(): string {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "restact-shell-cwd-")));
+  bases.push(d);
+  return d;
+}
+
 function makeTree(): Tree {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "restact-shell-")));
   bases.push(base);
   const root = join(base, "pkg");
-  for (const d of ["pkg/dist", "pkg/gen", "bin"]) mkdirSync(join(base, d), { recursive: true });
-  // Every directory above holds a file, so "each directory holding a package file" names them all.
-  const files = ["dist/child.js", "dist/index.js", "gen/integrity.js", "package.json"].map((f) =>
-    join(root, f),
-  );
+  // dist/node holds only the directory process/, as an installed package's directories may.
+  for (const d of ["pkg/dist/node/process", "pkg/gen", "bin"])
+    mkdirSync(join(base, d), { recursive: true });
+  const files = [
+    "dist/child.js",
+    "dist/index.js",
+    "dist/node/process/spawn.js",
+    "gen/integrity.js",
+    "package.json",
+  ].map((f) => join(root, f));
   for (const f of files) writeFileSync(f, "// fake\n", { mode: 0o644 });
   const node = join(base, "bin", "node");
   writeFileSync(node, "// not run\n", { mode: 0o755 });
@@ -403,7 +443,15 @@ function unlock(p: string): void {
 // Files 0444 and directories 0555, as an installed package may be.
 function lock(t: Tree): void {
   for (const f of [...t.files, t.node]) chmodSync(f, 0o444);
-  for (const d of [join(t.root, "dist"), join(t.root, "gen"), t.root, dirname(t.node)])
+  const dist = join(t.root, "dist");
+  for (const d of [
+    join(dist, "node", "process"),
+    join(dist, "node"),
+    dist,
+    join(t.root, "gen"),
+    t.root,
+    dirname(t.node),
+  ])
     chmodSync(d, 0o555);
 }
 
@@ -440,6 +488,39 @@ const above = (p: string): string[] => {
   }
 };
 
+// Every directory from a package file up to the root, the ones that hold only a subdirectory included.
+function dirsUnder(file: string, root: string): string[] {
+  const out: string[] = [];
+  for (let d = dirname(file); d.startsWith(root + "/"); d = dirname(d)) out.push(d);
+  return out;
+}
+
+// The regular files, to a depth of 4, that open to read under the two secret roots, hidden ones included.
+function secretFiles(): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, depth: number): void => {
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      const p = join(dir, n);
+      let st: ReturnType<typeof statSync>;
+      try {
+        st = statSync(p);
+      } catch {
+        continue;
+      }
+      if (st.isFile() && can(p, constants.R_OK)) out.push(p);
+      if (st.isDirectory() && depth < 4) walk(p, depth + 1);
+    }
+  };
+  for (const sr of ["/run/secrets", "/var/run/secrets"]) walk(sr, 1);
+  return out;
+}
+
 type Pair = [string, string];
 const byPair = (a: Pair, b: Pair): number => (a[0] + "\0" + a[1] < b[0] + "\0" + b[1] ? -1 : 1);
 
@@ -461,13 +542,14 @@ function expected(t: Tree, o: { nnp: boolean; host?: number; helper?: number }):
   t.files.forEach((f, i) => {
     if (can(f, constants.W_OK)) out.push(["package-append", String(i)]);
   });
-  const holders = t.files.map((f) => dirname(f));
+  const holders = t.files.flatMap((f) => dirsUnder(f, t.root));
   const others = [...new Set([t.root, t.node, ...holders, ...above(t.root), ...above(t.node)])];
   for (const p of [...t.files, ...others]) {
     if (lstatSync(p).isSymbolicLink()) out.push(["path-symlink", p]);
     if (statSync(p).uid === UID) out.push(["owned-mount", p]);
   }
   for (const p of others) if (can(p, constants.W_OK)) out.push(["path-writable", p]);
+  for (const p of secretFiles()) out.push(["secret-readable", p]);
   return out.sort(byPair);
 }
 
@@ -718,6 +800,124 @@ test(
     } finally {
       unlock(t.base);
     }
+  },
+);
+
+test(
+  "6a.L21 a directory that holds only a subdirectory, made writable: path-writable names it",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const holder = join(t.root, "dist", "node");
+    try {
+      lock(t);
+      chmodSync(holder, 0o755);
+      assert.ok(can(holder, constants.W_OK), "the premise: the directory is writable");
+      const r = await run(argvFor(["/bin/sh"], [], reachInput(t), CHILD));
+      assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+      assert.ok(
+        observed(r.stderr).some(([id, p]) => id === "path-writable" && p === holder),
+        "path-writable names " + holder + ": it holds only process/, no package file",
+      );
+    } finally {
+      unlock(t.base);
+    }
+  },
+);
+
+test(
+  "6a.L22 a directory that holds only a subdirectory, as a symbolic link: path-symlink names it",
+  REACH,
+  async () => {
+    const t = makeTree();
+    const holder = join(t.root, "dist", "node");
+    // The real directory moves out of the tested names; the files are reached through the link.
+    renameSync(holder, join(t.root, "node-real"));
+    symlinkSync("../node-real", holder);
+    const r = await run(argvFor(["/bin/sh"], [], reachInput(t), CHILD));
+    assertRefused(r, expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid }));
+    assert.deepEqual(
+      observed(r.stderr).filter(([id]) => id === "path-symlink"),
+      [["path-symlink", holder]],
+    );
+  },
+);
+
+// ---- Shims: text put in front of the script's first step, never a change to limit.sh ----
+// A function named after a utility the script calls makes that call fail or lie. The text goes before the line that
+// opens step 1, so that a script that unsets inherited functions at its top does not remove it; the test asserts that
+// the line is there, so a change to it breaks the tests here and not their meaning.
+const STEP1 = "# ---- Step 1: the arguments ----";
+function shimmed(shim: string): string {
+  const s = script();
+  assert.equal(s.split(STEP1).length - 1, 1, "limit.sh has the line the shims go before, once");
+  return s.replace(STEP1, () => shim + "\n" + STEP1);
+}
+
+// A reach run whose one control is made to fail: the shell refuses that control, runs no attempt and starts nothing.
+async function assertControlFails(id: string, shim: string): Promise<void> {
+  const t = makeTree();
+  const r = await run(spawnArgv([], shimmed(shim), shellArgs(reachInput(t)), CHILD));
+  assert.equal(r.timedOut, false, "timed out");
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.equal(reporterState(r.stderr).any, false, "the child never started");
+  const lines = shellLines(r.stderr);
+  assert.equal(lines.length, 2, r.stderr);
+  assert.match(lines[0] as string, new RegExp("^restact-limit/1 refuse " + id + "( |$)"));
+  assert.equal(lines[1], "restact-limit/1 end 1");
+}
+
+test("6a.L25 a kill that fails: the self-signal control refuses", REACH, async () => {
+  await assertControlFails("self-signal", "kill() { return 1; }");
+});
+
+test("6a.L25 a readlink that fails: the pidns-read control refuses", REACH, async () => {
+  await assertControlFails("pidns-read", "readlink() { return 1; }");
+});
+
+test("6a.L25 a test that fails: the self-proc-owner control refuses", REACH, async () => {
+  await assertControlFails("self-proc-owner", "test() { return 1; }");
+});
+
+test(
+  "6a.L25 a ulimit that reports success and sets nothing: the read-back refuses shell-limits",
+  OPTS,
+  async () => {
+    const r = await run(
+      spawnArgv([], shimmed("ulimit() { return 0; }"), shellArgs(skipInput()), CHILD),
+    );
+    assert.equal(r.timedOut, false);
+    assert.equal(r.code, 3, r.stderr);
+    assert.equal(r.stdout, "");
+    assert.equal(reporterState(r.stderr).any, false, "the child never started");
+    const lines = shellLines(r.stderr);
+    assert.match(
+      lines[0] as string,
+      /^restact-limit\/1 refuse shell-limits limit=data want=402653184 soft=\S+ hard=\S+$/,
+    );
+    assert.equal(
+      lines.some((l) => l.includes("shell-ulimit")),
+      false,
+      "the shim made every ulimit call succeed",
+    );
+    assert.match(lines.at(-1) as string, /^restact-limit\/1 end [1-9]/);
+  },
+);
+
+// [ and test are the same builtin in dash, and a function named [ is a syntax error there: the shim runs where the
+// shell takes it, and the static check of the control's text in process-shell.test.ts runs everywhere.
+test(
+  "6a.L25 a [ -w /dev/null that is false: the dev-null-write control refuses",
+  REACH,
+  async (t) => {
+    const shim = [
+      '[() { case "$*" in "-w /dev/null ]") return 1 ;; *) ;; esac; command [ "$@"; }',
+      'test() { case "$*" in "-w /dev/null") return 1 ;; *) ;; esac; command test "$@"; }',
+    ].join("\n");
+    const probe = await run(["/bin/sh", "-c", shim]);
+    if (probe.code !== 0) return t.skip("this /bin/sh does not take [ as a function name");
+    await assertControlFails("dev-null-write", shim);
   },
 );
 

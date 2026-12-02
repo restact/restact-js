@@ -171,7 +171,7 @@
       "id": "path-symlink",
       "rule": 4,
       "kind": "attempt",
-      "does": "test -L on each tested path: the package files, the root, Node, each directory holding a package file, and every directory above the root and Node",
+      "does": "test -L on each tested path: the package files, the root, Node, every directory from each package file up to the root, and every directory above the root and Node",
       "values": ["path"],
       "seed": "#247 attempt 4",
       "flip": "6a"
@@ -189,7 +189,7 @@
       "id": "path-writable",
       "rule": 4,
       "kind": "attempt",
-      "does": "test -w on each tested path but the package files",
+      "does": "test -w on each tested path but the package files: the root, Node, every directory from each package file up to the root, and every directory above the root and Node",
       "values": ["path"],
       "seed": "#247 attempt 4",
       "flip": "6a"
@@ -198,7 +198,7 @@
       "id": "owned-mount",
       "rule": 4,
       "kind": "attempt",
-      "does": "a tested path the child owns (test -O) needs a read-only mount, by the mnt_id of a descriptor open on it and found in mountinfo, and no writable mount of its device (major:minor)",
+      "does": "a tested path (the package files, and the directories as for path-symlink) the child owns (test -O) needs a read-only mount, by the mnt_id of a descriptor open on it and found in mountinfo, and no writable mount of its device (major:minor)",
       "values": ["path"],
       "seed": "#247 attempt 4",
       "flip": "6a"

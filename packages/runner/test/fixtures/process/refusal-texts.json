@@ -1,0 +1,373 @@
+{
+  "not-linux": {
+    "values": {
+      "platform": "darwin"
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "mem-available": {
+    "values": {
+      "memAvailable": 1073741824,
+      "limit": 536870912,
+      "needed": 1342177280
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "host-pid-namespace": {
+    "values": {
+      "nspid": "4242 1",
+      "hostPid": 4242
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "host-file-unreadable": {
+    "values": {
+      "path": "/proc/self/status",
+      "reason": "EACCES"
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "path-chars": {
+    "values": {
+      "path": "/opt/my app/node"
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "cgroup-pids": {
+    "values": {
+      "cgroup": "/system.slice/restact.service",
+      "pidsMax": 64,
+      "pidsCurrent": 7,
+      "needed": 297
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "cgroup-oom-group": {
+    "values": {
+      "cgroup": "/kubepods/pod-a",
+      "oomGroup": 1,
+      "worstCase": 6012345678,
+      "maxQueuedBytes": 8388608,
+      "memAvailable": 7123456789,
+      "room": 3456789012
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-self-signal": {
+    "values": {
+      "control": "self-signal",
+      "pid": 4711
+    },
+    "raw": "restact-limit: reach-self-signal: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-self-environ": {
+    "values": {
+      "control": "self-environ",
+      "pid": 4711
+    },
+    "raw": "restact-limit: reach-self-environ: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-dev-null-write": {
+    "values": {
+      "control": "dev-null-write",
+      "path": "/dev/null"
+    },
+    "raw": "restact-limit: reach-dev-null-write: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-self-proc-owner": {
+    "values": {
+      "control": "self-proc-owner",
+      "path": "/proc/self"
+    },
+    "raw": "restact-limit: reach-self-proc-owner: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-mountinfo-read": {
+    "values": {
+      "control": "mountinfo-read",
+      "path": "/proc/self/mountinfo"
+    },
+    "raw": "restact-limit: reach-mountinfo-read: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-package-read": {
+    "values": {
+      "control": "package-read",
+      "path": "/srv/app/node_modules/@restact/runner/dist/index.js"
+    },
+    "raw": "restact-limit: reach-package-read: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-nspid-self": {
+    "values": {
+      "control": "nspid-self",
+      "pid": 4711
+    },
+    "raw": "restact-limit: reach-nspid-self: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-root-mount": {
+    "values": {
+      "control": "root-mount",
+      "path": "/"
+    },
+    "raw": "restact-limit: reach-root-mount: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-pidns-read": {
+    "values": {
+      "control": "pidns-read",
+      "path": "/proc/1"
+    },
+    "raw": "restact-limit: reach-pidns-read: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-cap-prm": {
+    "values": {
+      "set": "CapPrm",
+      "value": "0000000000000400"
+    },
+    "raw": "restact-limit: reach-cap-prm: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-no-new-privs": {
+    "values": {
+      "set": "NoNewPrivs",
+      "value": 0
+    },
+    "raw": "restact-limit: reach-no-new-privs: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-core-pattern": {
+    "values": {
+      "path": "/proc/sys/kernel/core_pattern",
+      "uid": 1000
+    },
+    "raw": "restact-limit: reach-core-pattern: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-dev-null-owner": {
+    "values": {
+      "path": "/dev/null",
+      "uid": 0
+    },
+    "raw": "restact-limit: reach-dev-null-owner: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-host-signal": {
+    "values": {
+      "control": "host-signal",
+      "pid": 4711
+    },
+    "raw": "restact-limit: reach-host-signal: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-host-environ": {
+    "values": {
+      "control": "host-environ",
+      "pid": 4711
+    },
+    "raw": "restact-limit: reach-host-environ: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-helper-signal": {
+    "values": {
+      "control": "helper-signal",
+      "pid": 4711
+    },
+    "raw": "restact-limit: reach-helper-signal: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-helper-environ": {
+    "values": {
+      "control": "helper-environ",
+      "pid": 4711
+    },
+    "raw": "restact-limit: reach-helper-environ: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-package-append": {
+    "values": {
+      "path": "/srv/app/node_modules/@restact/runner/dist/index.js"
+    },
+    "raw": "restact-limit: reach-package-append: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-path-symlink": {
+    "values": {
+      "path": "/srv/app/node_modules/@restact/runner"
+    },
+    "raw": "restact-limit: reach-path-symlink: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-package-mount": {
+    "values": {
+      "path": "/srv/app/node_modules/@restact/runner"
+    },
+    "raw": "restact-limit: reach-package-mount: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-path-writable": {
+    "values": {
+      "path": "/srv/app"
+    },
+    "raw": "restact-limit: reach-path-writable: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-owned-mount": {
+    "values": {
+      "path": "/srv"
+    },
+    "raw": "restact-limit: reach-owned-mount: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "reach-secret-readable": {
+    "values": {
+      "path": "/run/secrets/db-password"
+    },
+    "raw": "restact-limit: reach-secret-readable: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "shell-ulimit": {
+    "values": {
+      "limit": "-d",
+      "value": "393216"
+    },
+    "raw": "restact-limit: shell-ulimit: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "shell-limits": {
+    "values": {
+      "limit": "-t",
+      "wanted": 300,
+      "soft": 60,
+      "hard": 60
+    },
+    "raw": "restact-limit: shell-limits: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "shell-cd": {
+    "values": {},
+    "raw": "restact-limit: shell-cd: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "shell-usage": {
+    "values": {
+      "reason": "missing argument"
+    },
+    "raw": "restact-limit: shell-usage: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "canary-start": {
+    "values": {
+      "status": "exit 127",
+      "step": "hello"
+    },
+    "raw": "restact-limit: canary-start: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "task-limit": {
+    "values": {
+      "taskLimit": 32,
+      "status": "signal SIGKILL",
+      "ownUserNamespace": "no"
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "canary-hello": {
+    "values": {
+      "reason": "runner-pin"
+    },
+    "raw": "restact-limit: canary-hello: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "canary-breach": {
+    "values": {
+      "fault": "frame-too-large",
+      "probe": "stdout"
+    },
+    "raw": "restact-limit: canary-breach: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "canary-timeout": {
+    "values": {
+      "step": "hello",
+      "probe": "hello",
+      "waitMs": 10000
+    },
+    "raw": "restact-limit: canary-timeout: attempt failed (see Cause)",
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "proof-control": {
+    "values": {
+      "reached": 402653184,
+      "controlBytes": 671088640,
+      "died": "no"
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "proof-memory-low": {
+    "values": {
+      "reached": 100663296,
+      "bandLow": 201326592,
+      "bandHigh": 402653184
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "proof-memory-unlimited": {
+    "values": {
+      "reached": 1073741824,
+      "stop": 1073741824,
+      "limit": 536870912
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "proof-canary-lost": {
+    "values": {
+      "canary": "grow",
+      "status": "signal SIGKILL"
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "proof-identity": {
+    "values": {
+      "id": "canary-2",
+      "matches": 0,
+      "nspid": "7731 1"
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "proof-end": {
+    "values": {
+      "pid": 7733,
+      "check": "gone",
+      "waitMs": 1000
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "proof-descriptors": {
+    "values": {
+      "descriptor": "3"
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "proof-environment": {
+    "values": {
+      "count": 2,
+      "names": "HOME,PATH"
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  },
+  "proof-limits": {
+    "values": {
+      "limit": "-c",
+      "wanted": 0,
+      "soft": 1048576,
+      "hard": 1048576
+    },
+    "text": "PENDING: the implementer writes this from refusalText at these values; the reviewer reads it. (structural, the design note gives only the required parts)"
+  }
+}

@@ -300,6 +300,12 @@ function mutate(b: Uint8Array, r: Rng): Uint8Array {
 
 // The same bytes through the reader with the decoders, and through a channel. Nothing throws, every result is in its
 // fixed set, every message goes through dispatch, and the reader never holds more than it was given.
+// A counter below zero means the reader's bookkeeping drifted.
+const sane = (c: { buffered: number; allocated: number }, label: string): void =>
+  assert.ok(
+    c.buffered >= 0 && c.allocated >= 0,
+    label + ": buffered " + c.buffered + ", allocated " + c.allocated,
+  );
 function exercise(
   bytes: Uint8Array,
   r: Rng,
@@ -338,9 +344,11 @@ function exercise(
   for (const c of chunks) {
     rd.push(c);
     pushed += c.length;
+    sane(rd, label + " reader after push");
     for (let i = 0; i < 8; i++) {
       const x = out(rd.next());
       take(x);
+      sane(rd, label + " reader after next");
       if (x.k !== "frame") break;
     }
     assert.ok(
@@ -362,7 +370,9 @@ function exercise(
     d.accept({ t: "ready" }, false);
     for (const c of chunks) {
       ch.push(c);
+      sane(ch, label + " host channel after push");
       for (const x of drainHost(ch)) {
+        sane(ch, label + " host channel after next");
         oneOf(["more", "ready", "not-started", "message", "breach"], x.k, label + " channel");
         if (x.k === "not-started") oneOf(NOT_STARTED, x.why, label);
         if (x.k === "breach") oneOf(CODEC_BREACH, x.why, label);
@@ -378,8 +388,10 @@ function exercise(
       : ({ k: "result", id: 1, iface: "object", fn: "get" } as const);
     for (const c of chunks) {
       ch.push(c);
+      sane(ch, label + " child channel after push");
       for (let i = 0; i < 4; i++) {
         const x = out(ch.next(expect));
+        sane(ch, label + " child channel after next");
         oneOf(["more", "job", "result", "fail"], x.k, label + " child channel");
         if (x.k === "fail") oneOf([...CODEC_BREACH, "over-cap", "unexpected"], x.why, label);
         if (x.k !== "job" && x.k !== "result") break;
@@ -523,7 +535,9 @@ test("5.63 splitting a stream at random boundaries gives the frame sequence push
     const chunks = splitRandom(stream, r, 97);
     for (const c of chunks) {
       split.push(c);
+      sane(split, "stream " + i + " after push");
       got.push(...drain(split));
+      sane(split, "stream " + i + " after drain");
     }
     assert.deepEqual(got, want, "stream " + i);
     // A caller that pushes every chunk before it drains (streams here are far under the cap) gets the same frames.
@@ -534,6 +548,38 @@ test("5.63 splitting a stream at random boundaries gives the frame sequence push
       want,
       "stream " + i + ", every chunk pushed before the first next()",
     );
+    // Pushes with 0 to 2 next() calls between them reach the tail's compaction, which whole pushes and full drains
+    // skip. The tail only compacts once it holds more than a few KiB, so this stream is about 9 KiB of small frames.
+    const bigFrames = Array.from({ length: 300 }, () =>
+      frameBytes(r.int(256), r.int(2 ** 32), toHex(genBytes(r).slice(0, r.int(40)))),
+    );
+    const big = cat(...bigFrames);
+    const bigWhole = createFrameReader();
+    bigWhole.push(big);
+    const bigWant: string[] = [];
+    for (let n = 0; n < bigFrames.length; n++) {
+      const x = out(bigWhole.next());
+      assert.equal(x.k, "frame", "stream " + i + ": the whole big push lost frame " + n);
+      const f = x.frame as { type: number; id: number; body: Uint8Array };
+      bigWant.push(f.type + ":" + f.id + ":" + toHex(f.body));
+    }
+    const mixed = createFrameReader();
+    const seen: string[] = [];
+    const take1 = () => {
+      const x = out(mixed.next());
+      sane(mixed, "stream " + i + " mixed after next");
+      if (x.k !== "frame") return false;
+      const f = x.frame as { type: number; id: number; body: Uint8Array };
+      seen.push(f.type + ":" + f.id + ":" + toHex(f.body));
+      return true;
+    };
+    for (const c of splitRandom(big, r, 97)) {
+      mixed.push(c);
+      sane(mixed, "stream " + i + " mixed after push");
+      for (let n = r.int(3); n > 0 && take1(); n--);
+    }
+    while (take1());
+    assert.deepEqual(seen, bigWant, "stream " + i + ", pushes mixed with 0 to 2 next() calls");
     assert.deepEqual(
       out(split.end()),
       { k: "more" },

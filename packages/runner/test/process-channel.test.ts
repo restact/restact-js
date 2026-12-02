@@ -425,3 +425,64 @@ test("5.70 reply never throws: a throwing getter or a revoked proxy is the host 
     assert.equal(toHex(r?.bytes as Uint8Array), toHex(hex(hostResultHex(0))), "id " + id);
   }
 });
+
+// 5.90 and 5.91: the channels report the reader's live counts. A 300-byte frame is pushed 100 bytes first, so the
+// counts must show a partial frame, then fall back to the idle figure once the frame is out.
+const KiB = 1024;
+const liveBounds = (who: string, c: { buffered: number; allocated: number }, held: number) => {
+  assert.equal(c.buffered, held, who + ": buffered");
+  assert.ok(
+    c.allocated >= held,
+    who + ": allocated " + c.allocated + " is below the " + held + " bytes held",
+  );
+  assert.ok(
+    c.allocated <= 9 + 4 * KiB + 200,
+    who + ": allocated " + c.allocated + " is over its bound",
+  );
+};
+
+test("5.90 the host channel's buffered and allocated count a partial frame, then return to idle", () => {
+  const ch = ready();
+  const frame = logFrame("x".repeat(285));
+  assert.equal(frame.length, 300, "the fixture is 300 bytes");
+  ch.push(frame.slice(0, 100));
+  liveBounds("after 100 bytes", ch, 100);
+  assert.deepEqual(res(ch.next()), more);
+  liveBounds("after next with a partial frame", ch, 100);
+  ch.push(frame.slice(100));
+  assert.equal(res(ch.next()).k, "message");
+  assert.deepEqual(res(ch.next()), more);
+  assert.equal(ch.buffered, 0, "buffered after the frame");
+  assert.ok(ch.allocated <= 9, "allocated " + ch.allocated + " after the frame");
+});
+
+test("5.91 the child channel's buffered and allocated count a partial result frame, then return to idle", () => {
+  const ch = createChildChannel();
+  const expect = { k: "result", id: 7, iface: "object", fn: "get" } as const;
+  const frame = frameBytes(0x82, 7, "00" + "01" + "00" + strh("x".repeat(284)));
+  assert.equal(frame.length, 300, "the fixture is 300 bytes");
+  ch.push(frame.slice(0, 100));
+  liveBounds("after 100 bytes", ch, 100);
+  assert.deepEqual(res(ch.next(expect)), more);
+  liveBounds("after next with a partial frame", ch, 100);
+  ch.push(frame.slice(100));
+  assert.equal(res(ch.next(expect)).k, "result");
+  assert.equal(ch.buffered, 0, "buffered after the frame");
+  assert.ok(ch.allocated <= 9, "allocated " + ch.allocated + " after the frame");
+});
+
+test("5.92 a log frame followed by a length of 3 in one push keeps buffered non-negative from ready to the breach", () => {
+  const ch = ready();
+  const sane = (where: string) => {
+    assert.ok(ch.buffered >= 0, where + ": buffered is " + ch.buffered);
+    assert.ok(ch.allocated >= 0, where + ": allocated is " + ch.allocated);
+  };
+  ch.push(cat(logFrame("one"), lengthOnly(3)));
+  sane("after the push");
+  assert.equal(res(ch.next()).k, "message");
+  sane("after the message");
+  assert.equal(res(ch.next()).k, "breach");
+  sane("after the breach");
+  assert.equal(ch.buffered, 0, "buffered after the breach");
+  assert.ok(ch.allocated <= 9, "allocated " + ch.allocated + " after the breach");
+});

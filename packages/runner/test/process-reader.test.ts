@@ -555,11 +555,9 @@ test("5.86 pushes without next() past maxFrameBytes 4,096 make the result over-c
   for (let i = 1; i <= 500; i++) r.push(minimal(i));
   assert.ok(owned(r) <= HDR, "after the cap the reader owns " + owned(r));
   assert.ok(r.buffered <= HDR, "after the cap the reader holds " + r.buffered);
-  // The amendment says the result becomes over-cap and the reader releases what it holds; it does not say whether the
-  // pending frame is still returned, so one leading frame is allowed.
-  let x = res(r.next());
-  if (x.k === "frame") x = res(r.next());
-  assert.equal(x.k, "over-cap", "the sequence ends in over-cap, got " + JSON.stringify(x.k));
+  // The reader releases what it holds, the pending frame included, so over-cap is the first result and it repeats.
+  const x = res(r.next());
+  assert.equal(x.k, "over-cap", "the first result is over-cap, got " + JSON.stringify(x.k));
   assert.ok((x.declared as number) > 4096 - 4, "declared " + x.declared + " is the tail's size");
   assert.deepEqual(res(r.next()), x, "over-cap repeats");
   r.push(minimals(1000, 100));
@@ -595,4 +593,64 @@ test("5.87 a frame completed mid-chunk, a whole frame behind it and a third spli
     body: [1, 2, 3, 4, 5, 6],
   });
   assert.deepEqual(res(r.next()), { k: "more" });
+});
+
+// 5.88 and 5.89: a fault found while next() parses the tail must leave the counters sane, and an empty body is its own
+// object. Each case is one push, a valid frame then a fault, so the fault is found inside next().
+const sane = (r: ReturnType<typeof createFrameReader>, where: string) => {
+  assert.ok(r.buffered >= 0, where + ": buffered is " + r.buffered);
+  assert.ok(owned(r) >= 0, where + ": allocated is " + owned(r));
+};
+
+test("5.88 a valid frame followed by a length of 3 or over the cap gives the frame, then the fault, with buffered and allocated never negative", () => {
+  const cases: [string, number | undefined, Uint8Array, string][] = [
+    ["length 3", undefined, lengthOnly(3), "breach"],
+    ["length over the default cap", undefined, lengthOnly(0xffffffff), "over-cap"],
+    ["length over a 4,096 cap", 4096, lengthOnly(5000), "over-cap"],
+  ];
+  for (const [name, cap, fault, kind] of cases) {
+    const r = createFrameReader(cap === undefined ? {} : { maxFrameBytes: cap });
+    r.push(cat(frameBytes(0x05, 1, "aabb"), fault));
+    sane(r, name + " after push");
+    const first = res(r.next());
+    assert.equal(
+      first.k,
+      "frame",
+      name + ": the valid frame comes first, got " + JSON.stringify(first.k),
+    );
+    sane(r, name + " after the frame");
+    const f = res(r.next());
+    assert.equal(f.k, kind, name + ": the fault follows");
+    sane(r, name + " after the fault");
+    assert.equal(r.buffered, 0, name + ": nothing is held after the fault, buffered " + r.buffered);
+    assert.ok(owned(r) <= HDR, name + ": the reader owns " + owned(r) + " after the fault");
+    for (let i = 0; i < 3; i++) {
+      assert.deepEqual(res(r.next()), f, name + ": the fault repeats " + i);
+      sane(r, name + " repeat " + i);
+    }
+  }
+});
+
+test("5.89 two empty-body frames give two different body objects, and a transferred body does not break a new reader", () => {
+  const empty = frameBytes(0x05, 1, "");
+  const r = createFrameReader();
+  r.push(cat(empty, empty));
+  const a = res(r.next());
+  const b = res(r.next());
+  assert.equal(a.k, "frame");
+  assert.equal(b.k, "frame");
+  const ba = (a.frame as { body: Uint8Array }).body;
+  const bb = (b.frame as { body: Uint8Array }).body;
+  assert.notEqual(ba, bb, "two empty bodies are one object");
+  assert.notEqual(ba.buffer, bb.buffer, "two empty bodies share one buffer");
+
+  // A consumer that transfers its body's buffer detaches it; no other reader may hand that buffer out.
+  (ba.buffer as ArrayBuffer & { transfer(): ArrayBuffer }).transfer(); // transfer is ES2024; the lib target is older
+  const fresh = createFrameReader();
+  fresh.push(empty);
+  const got = res(fresh.next());
+  assert.equal(got.k, "frame");
+  const body = (got.frame as { body: Uint8Array }).body;
+  // A DataView over a detached buffer throws TypeError, which is how the decoders would fail.
+  assert.doesNotThrow(() => new DataView(body.buffer, body.byteOffset, body.byteLength));
 });

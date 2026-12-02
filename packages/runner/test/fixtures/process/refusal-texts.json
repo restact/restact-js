@@ -31,16 +31,18 @@
     "values": {
       "path": "/opt/my app/node"
     },
-    "text": "restact: the process pool did not start (path-chars).\nCause: \"/opt/my app/node\" holds white space or a backslash.\nFix: install Node and the package under paths without white space or a backslash, since the limit shell matches mountinfo as text.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#path-chars"
+    "text": "restact: the process pool did not start (path-chars).\nCause: \"/opt/my app/node\" holds white space or a backslash.\nFix: install Node and the package under paths without white space or a backslash, since the limit shell matches mountinfo as text.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#path-chars"
   },
   "cgroup-pids": {
     "values": {
       "cgroup": "/system.slice/restact.service",
       "pidsMax": 64,
       "pidsCurrent": 7,
-      "needed": 297
+      "needed": 297,
+      "fitMaxProcesses": 1,
+      "fitTaskLimit": 5
     },
-    "text": "restact: the process pool did not start (cgroup-pids).\nCause: the cgroup \"/system.slice/restact.service\" allows 64 pids and holds 7, and maxProcesses times (taskLimit + 1) needs 297.\nFix: raise the pod's or unit's pids limit first (`--pids-limit`, `TasksMax=`), then lower maxProcesses or taskLimit.\nOpt-out: `uncontained: true` with no `launcher`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#cgroup-pids"
+    "text": "restact: the process pool did not start (cgroup-pids).\nCause: the cgroup \"/system.slice/restact.service\" allows 64 pids and holds 7, and maxProcesses times (taskLimit + 1) needs 297.\nFix: raise the pod's or unit's pids limit first (`--pids-limit`, `TasksMax=`), then lower maxProcesses (at most 1 fits) or taskLimit (at most 5 fits).\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#cgroup-pids"
   },
   "cgroup-oom-group": {
     "values": {
@@ -49,225 +51,225 @@
       "worstCase": 6012345678,
       "maxQueuedBytes": 8388608,
       "memAvailable": 7123456789,
-      "room": 3456789012
+      "room": 3456789012,
+      "maxProcesses": 9,
+      "memoryLimitBytes": 536870912,
+      "fitMaxProcesses": 4,
+      "fitMemoryLimitBytes": 402653184
     },
-    "text": "restact: the process pool did not start (cgroup-oom-group).\nCause: the cgroup \"/kubepods/pod-a\" has memory.oom.group 1, so one over-limit process ends every process in it, and the worst case, maxProcesses times (memoryLimitBytes plus 64 MiB) plus maxQueuedBytes 8388608, is 6012345678 bytes (5733.8 MiB), more than MemAvailable of 7123456789 bytes (6793.5 MiB) or the room of 3456789012 bytes (3296.7 MiB) that memory.max leaves.\nFix: use a host cgroup with memory.oom.group 0 first (the kubelet's singleProcessOOMKill), then lower maxProcesses or memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#cgroup-oom-group"
+    "text": "PENDING: M6 prose, operands and fit keys"
   },
   "reach-self-signal": {
     "values": {
       "control": "self-signal",
       "pid": 4711
     },
-    "raw": "restact-limit: reach-self-signal: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-self-signal).\nCause: the control \"self-signal\" failed: signal 0 to the shell's own pid 4711 did not succeed.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-self-signal\nRaw: \"restact-limit: reach-self-signal: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse self-signal",
+    "text": "restact: the process pool did not start (reach-self-signal).\nCause: the control \"self-signal\" failed: signal 0 to the shell's own pid 4711 did not succeed.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-self-signal\nRaw: \"restact-limit/1 refuse self-signal\""
   },
   "reach-self-environ": {
     "values": {
       "control": "self-environ",
       "pid": 4711
     },
-    "raw": "restact-limit: reach-self-environ: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-self-environ).\nCause: the control \"self-environ\" failed: the shell could not read the environ of its own pid 4711.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-self-environ\nRaw: \"restact-limit: reach-self-environ: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse self-environ",
+    "text": "restact: the process pool did not start (reach-self-environ).\nCause: the control \"self-environ\" failed: the shell could not read the environ of its own pid 4711.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-self-environ\nRaw: \"restact-limit/1 refuse self-environ\""
   },
   "reach-dev-null-write": {
     "values": {
       "control": "dev-null-write",
       "path": "/dev/null"
     },
-    "raw": "restact-limit: reach-dev-null-write: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-dev-null-write).\nCause: the control \"dev-null-write\" failed: the shell could not open \"/dev/null\" to write.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-dev-null-write\nRaw: \"restact-limit: reach-dev-null-write: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse dev-null-write",
+    "text": "restact: the process pool did not start (reach-dev-null-write).\nCause: the control \"dev-null-write\" failed: the shell could not open \"/dev/null\" to write.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-dev-null-write\nRaw: \"restact-limit/1 refuse dev-null-write\""
   },
   "reach-self-proc-owner": {
     "values": {
       "control": "self-proc-owner",
       "path": "/proc/self"
     },
-    "raw": "restact-limit: reach-self-proc-owner: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-self-proc-owner).\nCause: the control \"self-proc-owner\" failed: the shell does not own \"/proc/self\", its own /proc entry.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-self-proc-owner\nRaw: \"restact-limit: reach-self-proc-owner: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse self-proc-owner",
+    "text": "restact: the process pool did not start (reach-self-proc-owner).\nCause: the control \"self-proc-owner\" failed: the shell does not own \"/proc/self\", its own /proc entry.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-self-proc-owner\nRaw: \"restact-limit/1 refuse self-proc-owner\""
   },
   "reach-mountinfo-read": {
     "values": {
       "control": "mountinfo-read",
       "path": "/proc/self/mountinfo"
     },
-    "raw": "restact-limit: reach-mountinfo-read: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-mountinfo-read).\nCause: the control \"mountinfo-read\" failed: the shell could not read \"/proc/self/mountinfo\".\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-mountinfo-read\nRaw: \"restact-limit: reach-mountinfo-read: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse mountinfo-read",
+    "text": "restact: the process pool did not start (reach-mountinfo-read).\nCause: the control \"mountinfo-read\" failed: the shell could not read \"/proc/self/mountinfo\".\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-mountinfo-read\nRaw: \"restact-limit/1 refuse mountinfo-read\""
   },
   "reach-package-read": {
     "values": {
       "control": "package-read",
-      "path": "/srv/app/node_modules/@restact/runner/dist/index.js"
+      "file": "/srv/app/node_modules/@restact/runner/dist/index.js"
     },
-    "raw": "restact-limit: reach-package-read: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-package-read).\nCause: the control \"package-read\" failed: the shell could not open the package file \"/srv/app/node_modules/@restact/runner/dist/index.js\" to read.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-package-read\nRaw: \"restact-limit: reach-package-read: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse package-read file=3",
+    "text": "restact: the process pool did not start (reach-package-read).\nCause: the control \"package-read\" failed: the shell could not open the package file \"/srv/app/node_modules/@restact/runner/dist/index.js\" to read.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-package-read\nRaw: \"restact-limit/1 refuse package-read file=3\""
   },
   "reach-nspid-self": {
     "values": {
       "control": "nspid-self",
       "pid": 4711
     },
-    "raw": "restact-limit: reach-nspid-self: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-nspid-self).\nCause: the control \"nspid-self\" failed: the NSpid line of /proc/self/status is not the shell's own pid 4711 alone.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-nspid-self\nRaw: \"restact-limit: reach-nspid-self: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse nspid-self",
+    "text": "restact: the process pool did not start (reach-nspid-self).\nCause: the control \"nspid-self\" failed: the NSpid line of /proc/self/status is not the shell's own pid 4711 alone.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-nspid-self\nRaw: \"restact-limit/1 refuse nspid-self\""
   },
   "reach-root-mount": {
     "values": {
       "control": "root-mount",
       "path": "/"
     },
-    "raw": "restact-limit: reach-root-mount: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-root-mount).\nCause: the control \"root-mount\" failed: the mount id of a descriptor open on \"/\" is not in mountinfo.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-root-mount\nRaw: \"restact-limit: reach-root-mount: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse root-mount",
+    "text": "restact: the process pool did not start (reach-root-mount).\nCause: the control \"root-mount\" failed: the mount id of a descriptor open on \"/\" is not in mountinfo.\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-root-mount\nRaw: \"restact-limit/1 refuse root-mount\""
   },
   "reach-pidns-read": {
     "values": {
       "control": "pidns-read",
       "path": "/proc/1"
     },
-    "raw": "restact-limit: reach-pidns-read: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-pidns-read).\nCause: the control \"pidns-read\" failed: the pid namespace link under \"/proc/1\" did not read as pid:[N].\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-pidns-read\nRaw: \"restact-limit: reach-pidns-read: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse pidns-read",
+    "text": "restact: the process pool did not start (reach-pidns-read).\nCause: the control \"pidns-read\" failed: the pid namespace link under \"/proc/1\" did not read as pid:[N].\nFix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-pidns-read\nRaw: \"restact-limit/1 refuse pidns-read\""
   },
   "reach-cap-prm": {
     "values": {
-      "set": "CapPrm",
-      "value": "0000000000000400"
+      "cap": "0000000000000400"
     },
-    "raw": "restact-limit: reach-cap-prm: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-cap-prm).\nCause: the child holds capabilities: its \"CapPrm\" is \"0000000000000400\", where 0 is required.\nFix: use a launcher that sets NoNewPrivs and drops every capability: the bubblewrap preset or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-cap-prm\nRaw: \"restact-limit: reach-cap-prm: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse cap-prm cap=0000000000000400",
+    "text": "PENDING: key cap replaces set and value"
   },
   "reach-no-new-privs": {
-    "values": {
-      "set": "NoNewPrivs",
-      "value": 0
-    },
-    "raw": "restact-limit: reach-no-new-privs: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-no-new-privs).\nCause: the child can gain privileges: its \"NoNewPrivs\" is 0, where 1 is required.\nFix: use a launcher that sets NoNewPrivs and drops every capability: the bubblewrap preset or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-no-new-privs\nRaw: \"restact-limit: reach-no-new-privs: attempt failed (see Cause)\""
+    "values": {},
+    "raw": "restact-limit/1 refuse no-new-privs",
+    "text": "PENDING: no keys"
   },
   "reach-core-pattern": {
     "values": {
       "path": "/proc/sys/kernel/core_pattern",
-      "uid": 1000
+      "uid": 0
     },
-    "raw": "restact-limit: reach-core-pattern: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-core-pattern).\nCause: the child, running as uid 1000, could open \"/proc/sys/kernel/core_pattern\" to append.\nFix: run the host as a uid of its own (a service with `User=`) or use the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-core-pattern\nRaw: \"restact-limit: reach-core-pattern: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse core-pattern",
+    "text": "restact: the process pool did not start (reach-core-pattern).\nCause: the child, running as uid 0, could open \"/proc/sys/kernel/core_pattern\" to append.\nFix: run the host as a uid of its own (a service with `User=`) or use the uid preset.\nOpt-out: `uncontained: true` with no `launcher` or a preset. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. Here the host's uid is root: an escape can make the kernel run its program as root outside every namespace (`core_pattern`, `modprobe`).\nDocs: docs/process-executor.md#reach-core-pattern\nRaw: \"restact-limit/1 refuse core-pattern\""
   },
   "reach-dev-null-owner": {
     "values": {
       "path": "/dev/null",
       "uid": 0
     },
-    "raw": "restact-limit: reach-dev-null-owner: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-dev-null-owner).\nCause: the child owns \"/dev/null\": it runs as uid 0, the uid that owns the machine's device nodes.\nFix: run the host as a uid of its own (a service with `User=`) or use the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-dev-null-owner\nRaw: \"restact-limit: reach-dev-null-owner: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse dev-null-owner uid=0",
+    "text": "restact: the process pool did not start (reach-dev-null-owner).\nCause: the child owns \"/dev/null\": it runs as uid 0, the uid that owns the machine's device nodes.\nFix: run the host as a uid of its own (a service with `User=`) or use the uid preset.\nOpt-out: `uncontained: true` with no `launcher` or a preset. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. Here the host's uid is root: an escape can make the kernel run its program as root outside every namespace (`core_pattern`, `modprobe`).\nDocs: docs/process-executor.md#reach-dev-null-owner\nRaw: \"restact-limit/1 refuse dev-null-owner uid=0\""
   },
   "reach-host-signal": {
     "values": {
       "control": "host-signal",
       "pid": 4711
     },
-    "raw": "restact-limit: reach-host-signal: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-host-signal).\nCause: the attempt \"host-signal\" worked: signal 0 reached the host's pid 4711.\nFix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-host-signal\nRaw: \"restact-limit: reach-host-signal: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse host-signal pid=4711",
+    "text": "restact: the process pool did not start (reach-host-signal).\nCause: the attempt \"host-signal\" worked: signal 0 reached the host's pid 4711.\nFix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-host-signal\nRaw: \"restact-limit/1 refuse host-signal pid=4711\""
   },
   "reach-host-environ": {
     "values": {
       "control": "host-environ",
       "pid": 4711
     },
-    "raw": "restact-limit: reach-host-environ: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-host-environ).\nCause: the attempt \"host-environ\" worked: the child opened the environ of the host's pid 4711 to read.\nFix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-host-environ\nRaw: \"restact-limit: reach-host-environ: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse host-environ pid=4711",
+    "text": "restact: the process pool did not start (reach-host-environ).\nCause: the attempt \"host-environ\" worked: the child opened the environ of the host's pid 4711 to read.\nFix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-host-environ\nRaw: \"restact-limit/1 refuse host-environ pid=4711\""
   },
   "reach-helper-signal": {
     "values": {
       "control": "helper-signal",
       "pid": 4711
     },
-    "raw": "restact-limit: reach-helper-signal: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-helper-signal).\nCause: the attempt \"helper-signal\" worked: signal 0 reached the helper's pid 4711.\nFix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-helper-signal\nRaw: \"restact-limit: reach-helper-signal: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse helper-signal pid=4711",
+    "text": "restact: the process pool did not start (reach-helper-signal).\nCause: the attempt \"helper-signal\" worked: signal 0 reached the helper's pid 4711.\nFix: let no slot and no other process run as the helper's uid, the last id of the `uidBase` range, and give the slots no capability; or use the bubblewrap preset.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-helper-signal\nRaw: \"restact-limit/1 refuse helper-signal pid=4711\""
   },
   "reach-helper-environ": {
     "values": {
       "control": "helper-environ",
       "pid": 4711
     },
-    "raw": "restact-limit: reach-helper-environ: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-helper-environ).\nCause: the attempt \"helper-environ\" worked: the child opened the environ of the helper's pid 4711 to read.\nFix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-helper-environ\nRaw: \"restact-limit: reach-helper-environ: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse helper-environ pid=4711",
+    "text": "restact: the process pool did not start (reach-helper-environ).\nCause: the attempt \"helper-environ\" worked: the child opened the environ of the helper's pid 4711 to read.\nFix: let no slot and no other process run as the helper's uid, the last id of the `uidBase` range, and give the slots no capability; or use the bubblewrap preset.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-helper-environ\nRaw: \"restact-limit/1 refuse helper-environ pid=4711\""
   },
   "reach-package-append": {
     "values": {
-      "path": "/srv/app/node_modules/@restact/runner/dist/index.js"
+      "file": "/srv/app/node_modules/@restact/runner/dist/index.js"
     },
-    "raw": "restact-limit: reach-package-append: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-package-append).\nCause: the child could open the package file \"/srv/app/node_modules/@restact/runner/dist/index.js\" to append.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-package-append\nRaw: \"restact-limit: reach-package-append: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse package-append file=3",
+    "text": "restact: the process pool did not start (reach-package-append).\nCause: the child could open the package file \"/srv/app/node_modules/@restact/runner/dist/index.js\" to append.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-package-append\nRaw: \"restact-limit/1 refuse package-append file=3\""
   },
   "reach-path-symlink": {
     "values": {
       "path": "/srv/app/node_modules/@restact/runner"
     },
-    "raw": "restact-limit: reach-path-symlink: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-path-symlink).\nCause: \"/srv/app/node_modules/@restact/runner\" is a symbolic link, so the child can reach the package or Node by another name.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-path-symlink\nRaw: \"restact-limit: reach-path-symlink: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse path-symlink path=/srv/app/node_modules/@restact/runner",
+    "text": "restact: the process pool did not start (reach-path-symlink).\nCause: \"/srv/app/node_modules/@restact/runner\" is a symbolic link, so the child can reach the package or Node by another name.\nFix: install Node and the package where no tested path is a symbolic link (a package file, the root, Node or a directory above them): the shell refuses every link, wherever it points.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-path-symlink\nRaw: \"restact-limit/1 refuse path-symlink path=/srv/app/node_modules/@restact/runner\""
   },
   "reach-package-mount": {
     "values": {
       "path": "/srv/app/node_modules/@restact/runner"
     },
-    "raw": "restact-limit: reach-package-mount: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-package-mount).\nCause: a mount point lies inside the package root at \"/srv/app/node_modules/@restact/runner\".\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-package-mount\nRaw: \"restact-limit: reach-package-mount: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse package-mount path=/srv/app/node_modules/@restact/runner",
+    "text": "restact: the process pool did not start (reach-package-mount).\nCause: a mount point lies inside the package root at \"/srv/app/node_modules/@restact/runner\".\nFix: remove the mount inside the package root, or install the package where nothing is mounted inside it: the shell refuses such a mount, read-only too.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-package-mount\nRaw: \"restact-limit/1 refuse package-mount path=/srv/app/node_modules/@restact/runner\""
   },
   "reach-path-writable": {
     "values": {
       "path": "/srv/app"
     },
-    "raw": "restact-limit: reach-path-writable: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-path-writable).\nCause: the child can write \"/srv/app\", which holds or leads to the package or Node.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-path-writable\nRaw: \"restact-limit: reach-path-writable: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse path-writable path=/srv/app",
+    "text": "restact: the process pool did not start (reach-path-writable).\nCause: the child can write \"/srv/app\", which holds or leads to the package or Node.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-path-writable\nRaw: \"restact-limit/1 refuse path-writable path=/srv/app\""
   },
   "reach-owned-mount": {
     "values": {
       "path": "/srv"
     },
-    "raw": "restact-limit: reach-owned-mount: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-owned-mount).\nCause: the child owns \"/srv\", which has no read-only mount of its own, or its device has a writable mount.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-owned-mount\nRaw: \"restact-limit: reach-owned-mount: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse owned-mount path=/srv",
+    "text": "restact: the process pool did not start (reach-owned-mount).\nCause: the child owns \"/srv\", which has no read-only mount of its own, or its device has a writable mount.\nFix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-owned-mount\nRaw: \"restact-limit/1 refuse owned-mount path=/srv\""
   },
   "reach-secret-readable": {
     "values": {
       "path": "/run/secrets/db-password"
     },
-    "raw": "restact-limit: reach-secret-readable: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (reach-secret-readable).\nCause: the child can open \"/run/secrets/db-password\", a file under /run/secrets or /var/run/secrets, to read.\nFix: mount that secret where the child cannot read it, or use the bubblewrap preset, which binds no /run.\nOpt-out: `uncontained: true`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#reach-secret-readable\nRaw: \"restact-limit: reach-secret-readable: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse secret-readable path=/run/secrets/db-password",
+    "text": "restact: the process pool did not start (reach-secret-readable).\nCause: the child can open \"/run/secrets/db-password\", a file under /run/secrets or /var/run/secrets, to read.\nFix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-secret-readable\nRaw: \"restact-limit/1 refuse secret-readable path=/run/secrets/db-password\""
   },
   "shell-ulimit": {
     "values": {
-      "limit": "-d",
+      "limit": "data",
       "value": "393216"
     },
-    "raw": "restact-limit: shell-ulimit: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set ulimit \"-d\" to \"393216\".\nFix: use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); a hard limit below the value is raised where the host starts.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit: shell-ulimit: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse shell-ulimit limit=data value=393216",
+    "text": "PENDING: ulimit fix and limit token"
   },
   "shell-limits": {
     "values": {
-      "limit": "-t",
-      "wanted": 300,
+      "limit": "cpu",
+      "want": 300,
       "soft": 60,
-      "hard": 60
+      "hard": 120
     },
-    "raw": "restact-limit: shell-limits: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (shell-limits).\nCause: /proc/self/limits shows \"-t\" at soft 60 and hard 60, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); a hard limit below the value is raised where the host starts.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit: shell-limits: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120",
+    "text": "PENDING: ulimit fix, want key, differing soft and hard"
   },
   "shell-cd": {
     "values": {},
-    "raw": "restact-limit: shell-cd: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (shell-cd).\nCause: the limit shell could not change directory to /.\nFix: the launcher must provide / as a directory the child can enter.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-cd\nRaw: \"restact-limit: shell-cd: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 refuse shell-cd",
+    "text": "restact: the process pool did not start (shell-cd).\nCause: the limit shell could not change directory to /.\nFix: the launcher must provide / as a directory the child can enter.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-cd\nRaw: \"restact-limit/1 refuse shell-cd\""
   },
   "shell-usage": {
     "values": {
       "reason": "missing argument"
     },
-    "raw": "restact-limit: shell-usage: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (shell-usage).\nCause: the limit shell refused its own arguments (\"missing argument\"), which is an internal fault: report it with this text.\nFix: none known that keeps containment.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-usage\nRaw: \"restact-limit: shell-usage: attempt failed (see Cause)\""
+    "raw": "restact-limit/1 usage missing argument",
+    "text": "restact: the process pool did not start (shell-usage).\nCause: the limit shell refused its own arguments (\"missing argument\"), which is an internal fault: report it with this text.\nFix: none known that keeps containment.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-usage\nRaw: \"restact-limit/1 usage missing argument\""
   },
   "canary-start": {
     "values": {
       "status": "exit 127",
       "step": "hello"
     },
-    "raw": "restact-limit: canary-start: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (canary-start).\nCause: the first child ended before its hello: \"exit 127\" at step \"hello\".\nFix: the launcher must provide /bin/sh, /usr/bin/env, readlink, Node and the package; the child's stderr follows in the Raw line when it wrote any.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-start\nRaw: \"restact-limit: canary-start: attempt failed (see Cause)\""
+    "raw": "sh: 1: readlink: not found",
+    "text": "restact: the process pool did not start (canary-start).\nCause: the first child ended before its hello: \"exit 127\" at step \"hello\".\nFix: the launcher must provide /bin/sh, /usr/bin/env, readlink, Node and the package; the child's stderr follows in the Raw line when it wrote any.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-start\nRaw: \"sh: 1: readlink: not found\""
   },
   "task-limit": {
     "values": {
@@ -275,22 +277,20 @@
       "status": "signal SIGKILL",
       "ownUserNamespace": "no"
     },
-    "text": "restact: the process pool did not start (task-limit).\nCause: Node did not run under a taskLimit of 32: the child ended with \"signal SIGKILL\", and the host has a user namespace of its own: \"no\".\nFix: raise taskLimit, up to 1024; without a user namespace of its own, another container on this kernel may use the same uids and share the count.\nOpt-out: `uncontained: true` with no `launcher`, which costs an engine escape then owns a process of the host's uid, reads the host's `environ`, signals the host and its siblings, writes the package files and outlives its call; it is for internal systems, trusted code and development, and code chosen or deployed without a person's review by an agent that reads untrusted content is not trusted code.\nDocs: docs/process-executor.md#task-limit"
+    "text": "PENDING: plain statement for ownUserNamespace"
   },
   "canary-hello": {
     "values": {
       "reason": "runner-pin"
     },
-    "raw": "restact-limit: canary-hello: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (canary-hello).\nCause: the child's hello was refused: \"runner-pin\".\nFix: reinstall the package, so that host and child are one build; a codec reason means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-hello\nRaw: \"restact-limit: canary-hello: attempt failed (see Cause)\""
+    "text": "restact: the process pool did not start (canary-hello).\nCause: the child's hello was refused: \"runner-pin\".\nFix: reinstall the package, so that host and child are one build; a codec reason means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-hello"
   },
   "canary-breach": {
     "values": {
       "fault": "frame-too-large",
       "probe": "stdout"
     },
-    "raw": "restact-limit: canary-breach: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (canary-breach).\nCause: the child broke the protocol on the probe \"stdout\": \"frame-too-large\".\nFix: reinstall the package, so that host and child are one build; a codec reason means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-breach\nRaw: \"restact-limit: canary-breach: attempt failed (see Cause)\""
+    "text": "restact: the process pool did not start (canary-breach).\nCause: the child broke the protocol on the probe \"stdout\": \"frame-too-large\".\nFix: reinstall the package, so that host and child are one build; a codec reason means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-breach"
   },
   "canary-timeout": {
     "values": {
@@ -298,8 +298,7 @@
       "probe": "hello",
       "waitMs": 10000
     },
-    "raw": "restact-limit: canary-timeout: attempt failed (see Cause)",
-    "text": "restact: the process pool did not start (canary-timeout).\nCause: the child did not answer the probe \"hello\" at step \"hello\" within 10000 ms.\nFix: use a host with CPU to spare at startup.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-timeout\nRaw: \"restact-limit: canary-timeout: attempt failed (see Cause)\""
+    "text": "restact: the process pool did not start (canary-timeout).\nCause: the child did not answer the probe \"hello\" at step \"hello\" within 10000 ms.\nFix: use a host with CPU to spare at startup.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#canary-timeout"
   },
   "proof-control": {
     "values": {
@@ -307,7 +306,7 @@
       "controlBytes": 671088640,
       "died": "no"
     },
-    "text": "restact: the process pool did not start (proof-control).\nCause: the control child, with no data limit, reached 402653184 bytes (384 MiB) where 1.25 times the limit is 671088640 bytes (640 MiB) (died: \"no\").\nFix: leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-control"
+    "text": "PENDING: plain statement for died"
   },
   "proof-memory-low": {
     "values": {
@@ -319,11 +318,11 @@
   },
   "proof-memory-unlimited": {
     "values": {
-      "reached": 1073741824,
+      "reached": 1090519040,
       "stop": 1073741824,
       "limit": 536870912
     },
-    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 1073741824 bytes (1024 MiB) and was stopped at 1073741824 bytes (1024 MiB), above the limit of 536870912 bytes (512 MiB), so no data limit held.\nFix: the launcher must leave the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
+    "text": "restact: the process pool did not start (proof-memory-unlimited).\nCause: a canary reached 1090519040 bytes (1040 MiB) and was stopped at 1073741824 bytes (1024 MiB), above the limit of 536870912 bytes (512 MiB), so no data limit held.\nFix: the launcher must leave the shell's limits in force: the shell runs inside the wrapper, last.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-memory-unlimited"
   },
   "proof-canary-lost": {
     "values": {
@@ -346,13 +345,13 @@
       "check": "gone",
       "waitMs": 1000
     },
-    "text": "restact: the process pool did not start (proof-end).\nCause: the process 7733 was not ended within 1000 ms: the check \"gone\" failed.\nFix: use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an end.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-end"
+    "text": "restact: the process pool did not start (proof-end).\nCause: the process 7733 was not ended within 1000 ms: the check \"gone\" failed.\nFix: use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-end"
   },
   "proof-descriptors": {
     "values": {
       "descriptor": "3"
     },
-    "text": "restact: the process pool did not start (proof-descriptors).\nCause: the child reports descriptor \"3\" open, where the one given too many has to be closed.\nFix: use a launcher that opens no descriptor after the shell.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-descriptors"
+    "text": "PENDING: plain statement for the descriptor"
   },
   "proof-environment": {
     "values": {
@@ -366,8 +365,8 @@
       "limit": "-c",
       "wanted": 0,
       "soft": 1048576,
-      "hard": 1048576
+      "hard": 2097152
     },
-    "text": "restact: the process pool did not start (proof-limits).\nCause: the child's /proc/self/limits shows \"-c\" at soft 1048576 and hard 1048576, where 0 was set.\nFix: use a launcher that leaves the shell's limits in force, and use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); a hard limit below the value is raised where the host starts.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-limits"
+    "text": "PENDING: ulimit fix, differing soft and hard"
   }
 }

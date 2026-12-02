@@ -341,3 +341,117 @@ test("an inherited property sets no option, an opt-out least of all", () => {
     for (const k of keys) delete proto[k];
   }
 });
+
+// Section 4's column order is launcher, trustedLauncher, uncontained, taskLimit, uidBase; memoryLimitBytes follows.
+test("6a.O07b every bad option is named in section 4's order, whatever order the keys were written in", () => {
+  const bad = {
+    launcher: "other",
+    uidBase: 5,
+    trustedLauncher: 1,
+    uncontained: "x",
+    taskLimit: 15,
+    memoryLimitBytes: 1,
+  };
+  const reversed = Object.fromEntries(Object.entries(bad).reverse());
+  const m = messageOf(bad);
+  assert.equal(messageOf(reversed), m);
+  const order = [
+    "launcher",
+    "trustedLauncher",
+    "uncontained",
+    "taskLimit",
+    "uidBase",
+    "memoryLimitBytes",
+  ];
+  const at = order.map((k) => m.search(new RegExp(`(^|[ ;])${k}: `)));
+  for (const [i, k] of order.entries()) assert.ok((at[i] as number) >= 0, `${k} is named: ${m}`);
+  assert.deepEqual(
+    [...at].sort((a, b) => a - b),
+    at,
+    `the names come in section 4's order: ${m}`,
+  );
+});
+
+describe("6a.O22 a hostile launcher.argv is a TypeError naming launcher, and nothing else leaves", () => {
+  const revoked = (target: object) => {
+    const { proxy, revoke } = Proxy.revocable(target, {});
+    revoke();
+    return proxy;
+  };
+  const lengthThrows = new Proxy(["/usr/local/bin/operator-launch"], {
+    get(t, k, r) {
+      if (k === "length") throw new Error("length trap");
+      return Reflect.get(t, k, r);
+    },
+  });
+  const entryGetter = ["/usr/local/bin/operator-launch"];
+  Object.defineProperty(entryGetter, 0, {
+    get() {
+      throw new Error("entry trap");
+    },
+  });
+  const argvGetter = {};
+  Object.defineProperty(argvGetter, "argv", {
+    enumerable: true,
+    get() {
+      throw new Error("argv trap");
+    },
+  });
+  // A hole is not an entry: the array is sparse (index 1 was never set).
+  // biome-ignore lint/suspicious/noSparseArray: the hole is the point
+  const hole = ["/usr/local/bin/operator-launch", , "--flag"];
+  const cases: [string, unknown][] = [
+    ["a Proxy whose length getter throws", { argv: lengthThrows }],
+    ["a revoked Proxy as argv", { argv: revoked([]) }],
+    ["a revoked Proxy as the launcher", revoked({ argv: ["x"] })],
+    ["an array with a hole", { argv: hole }],
+    ["a non-array with length", { argv: { length: 1, 0: "/usr/local/bin/operator-launch" } }],
+    ["an entry that is not a string", { argv: ["/usr/local/bin/operator-launch", 7] }],
+    ["an entry that is null", { argv: [null] }],
+    ["an entry that is an object", { argv: [{}] }],
+    ["an entry whose getter throws", { argv: entryGetter }],
+    ["an argv getter that throws", argvGetter],
+  ];
+  for (const [name, launcher] of cases) {
+    for (const trusted of [true, false]) {
+      test(`${name}, trustedLauncher ${trusted}`, () => {
+        let thrown: unknown;
+        try {
+          check({ launcher, trustedLauncher: trusted });
+        } catch (e) {
+          thrown = e;
+        }
+        assert.ok(thrown !== undefined, "checkProcessOptions did not throw");
+        assert.ok(isType(thrown), `a TypeError, not ${Object.prototype.toString.call(thrown)}`);
+        const m = (thrown as Error).message;
+        assert.ok(m.startsWith("restact:"), m);
+        assert.ok(m.includes("launcher"), m);
+      });
+    }
+  }
+});
+
+describe("6a.O23 the checked options are frozen", () => {
+  const variants: [string, unknown][] = [
+    ["bubblewrap", {}],
+    ["uid", { launcher: "uid", uidBase: 100000 }],
+    ["none", { uncontained: true }],
+    ["operator", { launcher: OPERATOR, trustedLauncher: true }],
+  ];
+  for (const [name, o] of variants) {
+    test(name, () => {
+      const r = check(o);
+      assert.ok(Object.isFrozen(r));
+      assert.ok(Object.isFrozen(r.wrapper));
+      // A write must fail loudly (modules are strict) and leave the value as it was.
+      const before = JSON.stringify(r.wrapper);
+      assert.throws(() => {
+        (r as { uncontained: boolean }).uncontained = !r.uncontained;
+      }, TypeError);
+      assert.throws(() => {
+        (r.wrapper as { k: string }).k = "none";
+      }, TypeError);
+      assert.equal(JSON.stringify(r.wrapper), before);
+    });
+  }
+});

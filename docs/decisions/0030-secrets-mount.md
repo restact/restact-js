@@ -1,6 +1,10 @@
 # 0030. The mediated secrets mount
 
 Status: Accepted by Nathan, 2026-11-29, for #339. It encodes Nathan's rulings of 2026-11-29 on #339 (D9 and D10 of the gap plan).
+Amended 2026-11-30, for #339: section 4 step 6 keeps the minted ref when the store write throws or outlives the deadline,
+and deletes it only on a lost compare-and-set (Nathan's ruling).
+Amended 2026-12-01 (Nathan), for #339: section 4 step 2 gives a non-reader at a mount path the free path's answer, and
+step 4 follows the quota check.
 Every choice below waits for a maintainer's review, and sections 5 and 6 wait on spec questions 1 and 2.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),
@@ -78,9 +82,9 @@ secrets?: { mounts: string[]; backend: SecretsBackend };
 // Illustrative only; the implementation owns the real signatures.
 type SecretRef = { path: string; version: string };
 interface SecretsBackend {
-  put(ref: SecretRef, value: Json, opts?: { signal?: AbortSignal }): Promise<void>;
+  put(ref: SecretRef, value: string, opts?: { signal?: AbortSignal }): Promise<void>;
   // Core-internal consumers only (#76). No route and no import reaches it.
-  resolve(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<Json | undefined>;
+  resolve(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<string | undefined>;
   // Idempotent: an absent ref counts as deleted.
   delete(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<void>;
 }
@@ -89,19 +93,17 @@ interface SecretsBackend {
 - A value is keyed by the reference's concrete object path and a version together. Each mediated write stores a new
   key, so two writers never overwrite each other's value, and a version planted in metadata can name at most another
   version of the same path, never another reference's value.
-- `value` crosses the seam as the parsed JSON value of the member. The core does not refuse a non-string value at the
-  mount; the draft names no such refusal (question 3). A consumer that needs text, such as a webhook key, refuses a
-  non-string value with its own code under ADR 0032.
+- `value` crosses the seam as a string. The mount refuses any other JSON type with `400` `invalid-input`, as
+  restactd does (Nathan, 2026-11-29, question 3). A consumer that needs text, such as a webhook key, needs no
+  type check of its own.
 - `resolve` has no caller in this record. Its first consumer is #76, which reads the reference's metadata through the
   policy engine first and then resolves `{ path, version }`.
 - Every call receives the request's `AbortSignal` (#240) and runs under the request deadline (ADR 0022).
 - `memorySecrets()` lives in a new `packages/core/src/secrets.ts` and is exported from the core index. It keeps a map
-  in the core's own heap, clones a value on `put` and on `resolve` so no caller holds the stored object, and is
-  documented as development only and not persistent.
+  of strings in the core's own heap and is documented as development only and not persistent.
 - A backend contract suite in `packages/core/src/contract` (beside the store contracts) states the seam: `put` then
   `resolve` returns an equal value, two versions of one path are independent, `delete` of an absent ref succeeds,
-  `resolve` of an absent ref is `undefined`, and a value put is not changed by mutating the argument afterwards. A
-  host runs it against its own backend.
+  `resolve` of an absent ref is `undefined`. A host runs it against its own backend.
 
 ### 3. Versions
 
@@ -114,7 +116,7 @@ version carries no order.
 The mount rules add steps to `readPut` and `put`; every existing step keeps its place.
 
 1. Body refusals that depend on nothing stored, beside the existing ones in `readPut` and before any store read:
-   - a `value` member that is `null`: `400` `invalid-input`;
+   - a `value` member that is `null` or not a string: `400` `invalid-input`;
    - a `value` member together with any `null` member, `$policy` included: `400` `invalid-input`;
    - any `version` member, `null` included: `400` `invalid-input`, pending question 1;
    - `"$policy": null` without `value`: `422` `invalid-input`, where `put-null-removes` would otherwise remove it;
@@ -122,9 +124,14 @@ The mount rules add steps to `readPut` and `put`; every existing step keeps its 
      advertised. If #132's binary values are ever advertised, a mount path keeps refusing a binary write.
 2. The existing authorization unchanged: the anonymous `401`, the `write` gate, the owner-only `$policy` and
    `$owner` rules, the non-reader answers, preconditions, `final` and the size caps. The `value` member counts
-   toward the body cap as any member does.
+   toward the body cap as any member does. The non-reader answer at an existing mount path is the free path's, as the
+   draft's non-reader rule requires: the section 5 birth refusal, then the size cap, then the ancestor-creation guard
+   (`409` `ancestor-claim`) where it is on, then the owner quota, measured over the members a create would write
+   (`version` included when the body carries `value`), and only then not-found. A caller who may not read an existing
+   object therefore learns nothing from the refusal that an absent path would not tell.
 3. The birth policy of section 5 for a creating write.
-4. When the body carries `value`: the core mints a version and calls `backend.put({ path, version }, value)`. A throw
+4. When the body carries `value`: the core mints a version and calls `backend.put({ path, version }, value)` after the
+   owner quota check. A throw
    or a rejection is `503` `unavailable` (`504` past the request deadline, as `unavailable` answers), and nothing
    is written to the store.
 5. The metadata write through the existing compare-and-set: the merged members without `value`, with `version` set
@@ -132,7 +139,9 @@ The mount rules add steps to `readPut` and `put`; every existing step keeps its 
    (written before the mount was configured, or by a store this core did not write) is dropped by every write at a
    mount path.
 6. A lost compare-and-set deletes the minted ref best effort and retries through `retrying`; each attempt mints a new
-   version. A store failure is `503` and also deletes the minted ref best effort.
+   version. A store write that throws, or outlives the deadline, is `503` (`504` past the deadline) and keeps the
+   minted ref and the previous one: the outcome is unknown, so the row may name either. This can leave one
+   unreferenced version in the backend, which the host's sweep removes. Amended 2026-11-30 (Nathan).
 7. After the metadata write lands, the previous version's ref, if any, is deleted best effort. Its failure does not
    change the answer: the rotation has committed.
 8. The response body and the entity tag are built from the metadata only. Both branches of today's echo (the
@@ -274,8 +283,9 @@ under `trustedVerbs` (ADR 0019). No dependency is added.
 - A host that configures `secrets` brings its own production backend; `memorySecrets` loses every value on restart.
 - A value is a JavaScript string in the core's heap while a request runs and cannot be zeroized; it lives until
   garbage collection.
-- A crash or a failed best-effort delete between a backend `put` and the end of the request leaves an orphaned
-  backend value that no reference names. No path returns it; the backend keeps it until a host-side sweep.
+- A crash, a failed best-effort delete, a store write that throws, or a store write that outlives the deadline, between
+  a backend `put` and the end of the request, leaves an orphaned backend value that no reference names. No path returns
+  it; the backend keeps it until a host-side sweep.
 - A legacy `value` stored at a mount path before the mount was configured stays in the object store until the next
   write there, though no read path returns it. The core README tells an operator to rewrite or delete such objects.
 - A value-less create at a mount path, and a verb's create there, get the owner-only policy, which narrows today's
@@ -297,9 +307,9 @@ answer. restactd aligns in stackumi/restactd#1850.
    `value` or a verb's create. Proposed: the server imposes it when the write carries none, refuses a broader one
    with `400` `invalid-input`, and applies the rule to every create at a mount path. Filed as stackumi/restact#233.
 3. New. C l.149 does not say which JSON types `value` may hold, while `secret-not-utf8` (C l.286) implies a stored
-   value can be other than text. Proposed: `value` is a JSON string only, and a mount refuses any other type with `400`
-   `invalid-input`, as restactd does. Filed as stackumi/restact#234. Until answered the core forwards any JSON value
-   (section 2).
+   value can be other than text. Decided by Nathan on 2026-11-29: `value` is a JSON string only, and a mount refuses
+   any other type with `400` `invalid-input`, as restactd does (section 2). Filed as stackumi/restact#234 for the
+   draft to say so.
 4. Version identifiers. restactd writes `version` as a decimal counter from "1"; this record mints random identifiers
    (section 3). Raised in stackumi/restact#232.
 
@@ -308,7 +318,7 @@ answer. restactd aligns in stackumi/restactd#1850.
 Each slice starts with test-engineer writing failing tests, then ts-engineer, then code-reviewer. The work depends on
 #162's change to `objectImport.ts` landing first and blocks #76's PR-9.
 
-1. Backend seam. test-engineer: the backend contract suite of section 2, run on `memorySecrets`; the clone checks.
+1. Backend seam. test-engineer: the backend contract suite of section 2, run on `memorySecrets`.
    ts-engineer: the types, `secrets.ts`, the contract module, the index export.
 2. Option and discovery. test-engineer: each `TypeError` of section 1; mount matching (exact depth, `{id}`, an
    ancestor and a descendant are ordinary); `secrets-management` present with the option and absent without it.

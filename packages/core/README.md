@@ -22,7 +22,7 @@ version of the companion extension the document targets), `features` (`query-inp
 tokens by the tier in [Grant ceiling](#grant-ceiling); `composition` where it is granted; `code-management`,
 `verb-reference-deployment` and `source-languages` while the VerbStore is writable; `object-binding` under strict
 [object binding](#object-binding), and `ancestor-creation-guard` with it when a provider is configured; `verb-http-handler` with the
-`httpVerbs` option; `mcp-facet` with the `mcp` option; nothing the core refuses),
+`httpVerbs` option; `mcp-facet` with the `mcp` option; `secrets-management` with the `secrets` option; nothing the core refuses),
 `acceptedSourceLanguages` (`["text/javascript"]`, while the VerbStore is writable), `consistency` (the ObjectStore's
 declared level) and `defaultCapabilities` (`networkAccess: "none"`, `maxDurationSeconds: 2`,
 `maxMemoryBytes: 25165824`, `maxInputBytes: 12582912`; no compute limit). `verbs` lists only the verbs the
@@ -1250,6 +1250,73 @@ found as verb resolution finds a verb. A name with no declaration keeps the obje
   which it waited on, is settled by [ADR 0027](../../docs/decisions/0027-object-binding.md).
 
 The rules are in [ADR 0018](../../docs/decisions/0018-data-properties.md).
+
+## Secrets mount
+
+`secrets` makes the paths that match its `mounts` write-only holders of a secret value. The value goes to a backend the
+host supplies; the object store keeps metadata only.
+
+```ts
+import { createCore, memorySecrets } from "@restact/core";
+
+createCore({
+  // ...
+  secrets: { mounts: ["vault/{id}"], backend: memorySecrets() },
+});
+```
+
+`mounts` are patterns in the object grammar, written without a leading `/`: literal segments and `{id}`. A path is a
+mount path when it has as many segments as a pattern and every literal segment matches; an ancestor or a descendant
+of a mount path is an ordinary path. `createCore` throws a `TypeError` for an empty `mounts`, a pattern the grammar
+refuses (an empty segment, an unterminated or other wildcard), two equal patterns, or a `backend` without `put`,
+`resolve` or `delete`. Without `secrets` nothing here exists and `value` is ordinary data on every path. Discovery
+advertises `secrets-management` exactly while the option is set, and does not advertise the patterns.
+
+A `SecretsBackend` has three methods, each taking the request's `AbortSignal` as `opts.signal`:
+
+- `put(ref, value, opts?)` stores a string under `ref`, which is `{ path, version }`: the concrete object path and a
+  version the core minted for that one write.
+- `resolve(ref, opts?)` returns the string, or `undefined` for an absent ref. No route and no verb import reaches it;
+  it is for features inside the core.
+- `delete(ref, opts?)` removes the value. An absent ref counts as deleted.
+
+`memorySecrets()` keeps string values in the process heap and loses them on restart. Use
+it for development and tests. `secretsBackendContract(test, name, make)` in `@restact/core/contract` runs the seam's
+rules against a host's own backend.
+
+At a mount path:
+
+- A `PUT` carrying `value` sends it to the backend and stores the other members with a `version`, 22 characters of
+  base64url the core mints per write. A client detects a rotation by a changed `version` or entity tag. The response and
+  the tag are built from the metadata. The old version's value is deleted after the new metadata lands, best effort.
+- `value` must be a JSON string. A `value` of another type or `null`, any `version` member (`null` included), a
+  `value` beside a `null` member, and `"$policy": null` beside `value` are `400` `invalid-input`. `"$policy": null`
+  alone is `422` `invalid-input`. A non-JSON body is `415`. These answer before any store or backend call.
+- A backend failure on `put` is `503` (`504` past the request deadline) with nothing stored. A lost compare-and-set
+  deletes the minted value and retries with a new version. A store write that throws keeps the minted value and
+  the previous one, since the write may have landed.
+- A write that creates the object, with or without `value`, is born with `{ "read": ["owner"], "write": ["owner"],
+  "delete": ["owner"] }` in the same store write when it carries no `$policy`. A creating `$policy` that lets any
+  matcher other than `owner` read, write or delete is `400` `invalid-input`. A narrower one stands. A `value` write onto
+  an object that has no policy of its own writes the owner-only policy with it. After birth the owner widens the policy
+  with an ordinary `$policy` write; a `read` grant shows the metadata and never the value.
+- A caller who may not read an existing object gets the free path's answer: the birth refusal (`400`), then the size
+  cap (`413`), the ancestor-creation guard (`409`) where it is on, and the owner quota (`429`) over the members a create
+  would write, `version` included when the body
+  carries `value`, and only then `404`. The quota check comes before the backend `put`.
+- `GET`, MCP `get_object` and a verb's `get` and `shape` serve metadata only, and `version` comes from the stored
+  member, never from a declared `default` or `inherit`.
+- `DELETE` keeps today's authorization, deletes the stored version's value from the backend, and then the object. A
+  backend failure is `503` with the object left in place; a retry completes, since deleting an absent ref succeeds.
+- A verb cannot write `value` or `version` here: `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are
+  `forbidden` on every executor, whether or not the object exists. A verb's create of another member is born owner-only.
+
+A backend's error text reaches no response, log line or problem detail. A `value` stored at a mount path before the
+mount was configured stays in the object store until the next write there, though no read returns it; rewrite or
+delete such objects. A crash between a backend `put` and the end of the request can leave a value no reference names,
+which the host's backend sweeps. So can a store write that throws or runs past the deadline (one unreferenced version
+in the backend): the request answers `503` or `504` while the write may still land. The rules are in
+[ADR 0030](../../docs/decisions/0030-secrets-mount.md).
 
 ## Verbs: resolution and invocation
 

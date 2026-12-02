@@ -74,6 +74,8 @@ type ValuesByCode = {
     cgroup: Scalar;
     pidsMax: Scalar;
     pidsCurrent: Scalar;
+    maxProcesses: Scalar;
+    taskLimit: Scalar;
     needed: Scalar;
     fitMaxProcesses?: Scalar;
     fitTaskLimit?: Scalar;
@@ -90,18 +92,18 @@ type ValuesByCode = {
     fitMaxProcesses?: Scalar;
     fitMemoryLimitBytes?: Scalar;
   };
-  "reach-self-signal": { control: Scalar; pid: Scalar };
-  "reach-self-environ": { control: Scalar; pid: Scalar };
+  "reach-self-signal": { control: Scalar };
+  "reach-self-environ": { control: Scalar };
   "reach-dev-null-write": { control: Scalar; path: Scalar };
   "reach-self-proc-owner": { control: Scalar; path: Scalar };
   "reach-mountinfo-read": { control: Scalar; path: Scalar };
   "reach-package-read": { control: Scalar; file: Scalar };
-  "reach-nspid-self": { control: Scalar; pid: Scalar };
+  "reach-nspid-self": { control: Scalar };
   "reach-root-mount": { control: Scalar; path: Scalar };
   "reach-pidns-read": { control: Scalar; path: Scalar };
   "reach-cap-prm": { cap: Scalar };
   "reach-no-new-privs": Record<string, never>;
-  "reach-core-pattern": { path: Scalar; uid: Scalar };
+  "reach-core-pattern": { path: Scalar };
   "reach-dev-null-owner": { path: Scalar; uid: Scalar };
   "reach-host-signal": { control: Scalar; pid: Scalar };
   "reach-host-environ": { control: Scalar; pid: Scalar };
@@ -209,11 +211,13 @@ const WRITE_FIX =
   "in the uid preset, use files the slot uid neither owns nor can write";
 const ULIMIT_FIX =
   "use a /bin/sh whose ulimit sets -d, -t, -c and -u or -p (dash, bash, busybox ash); if the host's hard limit is below the value, " +
-  "raise the hard limit where the host starts (`LimitCPU=`, `LimitNPROC=`, `--ulimit`)";
+  "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `--ulimit`)";
 const SHELL_LIMITS_FIX =
-  "use a launcher that leaves the shell's limits in force, and " + ULIMIT_FIX;
+  "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, and -u or -p as dash, bash and busybox ash do";
+const PROOF_LIMITS_FIX =
+  "use a launcher that leaves the shell's limits in force: nothing may change the child's limits after the shell has read them back";
 const HELLO_FIX =
-  "reinstall the package, so that host and child are one build; a codec reason means bytes reached the child's stdout before Node, " +
+  "reinstall the package, so that host and child are one build; a codec fault means bytes reached the child's stdout before Node, " +
   "and a launcher must pass descriptors 0 to 2 byte for byte";
 
 // The cause of a failed reach control: the shell's own check came out wrong.
@@ -277,10 +281,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "pidsMax") +
       " pids and holds " +
       val(v, "pidsCurrent") +
-      ", and maxProcesses times (taskLimit + 1) needs " +
+      ", and maxProcesses " +
+      val(v, "maxProcesses") +
+      " times (taskLimit " +
+      val(v, "taskLimit") +
+      " + 1) needs " +
       val(v, "needed"),
     fix: (v) =>
-      "raise the pod's or unit's pids limit first (`--pids-limit`, `TasksMax=`), then lower maxProcesses" +
+      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower maxProcesses" +
       fit(v, "fitMaxProcesses", "at most") +
       " or taskLimit" +
       fit(v, "fitTaskLimit", "at most"),
@@ -300,27 +308,24 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       bytes(v, "maxQueuedBytes") +
       ", is " +
       bytes(v, "worstCase") +
-      ", more than MemAvailable of " +
+      ", more than the smaller of MemAvailable, " +
       bytes(v, "memAvailable") +
-      " or the room of " +
-      bytes(v, "room") +
-      " that memory.max leaves",
+      ", and the room that memory.max leaves, " +
+      bytes(v, "room"),
     fix: (v) =>
-      "use a host cgroup with memory.oom.group 0 first (the kubelet's `singleProcessOOMKill: true`), then lower maxProcesses" +
+      "use a host cgroup with memory.oom.group 0 (the kubelet's `singleProcessOOMKill: true`); failing that, lower maxProcesses" +
       fit(v, "fitMaxProcesses", "at most") +
       " or memoryLimitBytes" +
       fit(v, "fitMemoryLimitBytes", "at most", true),
     optOut: "none",
   },
   "reach-self-signal": {
-    cause: (v) =>
-      control(v, "signal 0 to the shell's own pid " + val(v, "pid") + " did not succeed"),
+    cause: (v) => control(v, "signal 0 to the shell's own pid did not succeed"),
     fix: () => REACH_FIX,
     optOut: "general",
   },
   "reach-self-environ": {
-    cause: (v) =>
-      control(v, "the shell could not read the environ of its own pid " + val(v, "pid")),
+    cause: (v) => control(v, "the shell could not read the environ of its own pid"),
     fix: () => REACH_FIX,
     optOut: "general",
   },
@@ -347,12 +352,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "reach-nspid-self": {
     cause: (v) =>
-      control(
-        v,
-        "the NSpid line of /proc/self/status is not the shell's own pid " +
-          val(v, "pid") +
-          " alone",
-      ),
+      control(v, "the NSpid line of /proc/self/status is not the shell's own pid alone"),
     fix: () => REACH_FIX,
     optOut: "general",
   },
@@ -363,8 +363,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "general",
   },
   "reach-pidns-read": {
-    cause: (v) =>
-      control(v, "the pid namespace link under " + val(v, "path") + " did not read as pid:[N]"),
+    cause: (v) => control(v, "the link " + val(v, "path") + " did not read as pid:[N]"),
     fix: () => REACH_FIX,
     optOut: "general",
   },
@@ -382,12 +381,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "privilege",
   },
   "reach-core-pattern": {
-    cause: (v) =>
-      "the child, running as uid " +
-      val(v, "uid") +
-      ", could open " +
-      val(v, "path") +
-      " to append",
+    cause: (v) => "the child could open " + val(v, "path") + " to append",
     fix: () => UID_FIX,
     optOut: "privilege",
   },
@@ -620,7 +614,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "the child reports descriptor " +
       val(v, "descriptor") +
       " open, where only descriptors 0 to 2 may be open",
-    fix: () => "use a launcher that opens no descriptor after the shell",
+    fix: () =>
+      "use a launcher under which the limit shell can read /proc/self/fdinfo for every descriptor it inherits: a descriptor the shell cannot list stays open in the child",
     optOut: "none",
   },
   "proof-environment": {
@@ -644,7 +639,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ", where " +
       val(v, "wanted") +
       " was set",
-    fix: () => SHELL_LIMITS_FIX,
+    fix: () => PROOF_LIMITS_FIX,
     optOut: "none",
   },
 };
@@ -732,6 +727,12 @@ export function refuse(rs: readonly Refusal[]): ProcessPoolRefusedError {
   const more = sorted.length - shown.length;
   const header =
     "restact: the process pool did not start: " + String(sorted.length) + " preconditions failed.";
-  const tail = more > 0 ? "\n\nand " + String(more) + " more refusals of the same start" : "";
+  const tail =
+    more > 0
+      ? "\n\nand " +
+        String(more) +
+        (more === 1 ? " more refusal" : " more refusals") +
+        " of the same start."
+      : "";
   return new ProcessPoolRefusedError(sorted, header + "\n" + blocks.join("\n\n") + tail);
 }

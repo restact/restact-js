@@ -1,5 +1,5 @@
 // Copies the non-TypeScript files the build needs beside the compiled output, byte for byte: tsc emits no .sh.
-// The limit shell travels as text and is never executed as a file (src/node/process/spawn.ts reads it once per pool).
+// The limit shell travels as text and is never executed as a file (it ships in dist/ beside the code that will run it).
 import { copyFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

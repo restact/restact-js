@@ -85,6 +85,20 @@ function positive(n: number, what: string): string {
   return String(n);
 }
 
+function shellMode(mode: ShellInput["mode"]): "reach" | "skip" {
+  switch (mode) {
+    case "test":
+      return "reach";
+    case "skip":
+      return "skip";
+    default:
+      // A mode added to the type must be mapped here: a silent "skip" would drop the reach test.
+      throw new Error(
+        `restact: internal error: the limit shell has no mapping for the mode ${String(mode)}`,
+      );
+  }
+}
+
 // From the shell's name through "--": the host appends the child's argv.
 export function shellArgs(i: ShellInput): readonly string[] {
   const data =
@@ -94,7 +108,7 @@ export function shellArgs(i: ShellInput): readonly string[] {
   return [
     SHELL_NAME,
     String(SHELL_CONTRACT),
-    i.mode === "test" ? "reach" : "skip",
+    shellMode(i.mode),
     data,
     i.taskLimit === undefined ? "-" : positive(i.taskLimit, "task limit"),
     positive(i.hostPid, "host pid"),
@@ -164,7 +178,13 @@ export function parseShellReport(
   let usage: string | undefined;
   let unknown = 0;
   let complete = false;
-  for (const line of stderrHead.split("\n")) {
+  // A head cut inside a line would parse a partial value (pid=12 for pid=1234): the last segment counts only when
+  // a newline ended it or the shell's end line shows the report was whole.
+  const segments = stderrHead.split("\n");
+  if (!stderrHead.endsWith("\n") && !segments.some((l) => l.startsWith(PREFIX + "end"))) {
+    segments.pop();
+  }
+  for (const line of segments) {
     if (!line.startsWith(PREFIX)) continue;
     const body = line.slice(PREFIX.length);
     const sp = body.indexOf(" ");
@@ -281,19 +301,21 @@ export function parseChildArgs(
 }
 
 // The files the shell tests: package.json at the root and everything under gen/ and under dist/ (or src/), sorted. A
-// symbolic link stays in the list so the shell refuses it; directories and other kinds do not.
+// symbolic link under the root stays in the list so the shell refuses it; directories and other kinds do not.
 export function selectPackageFiles(
   listing: readonly { path: string; kind: "file" | "dir" | "link" | "other" }[],
   o: { root: string; code: "dist" | "src" },
 ): readonly string[] {
   const base = o.root + "/";
   return listing
-    .filter((e) => e.kind === "file" || e.kind === "link")
-    .map((e) => e.path)
-    .filter((p) => {
-      if (!p.startsWith(base)) return false;
-      const rel = p.slice(base.length);
+    .filter((e) => {
+      if (e.kind !== "file" && e.kind !== "link") return false;
+      if (!e.path.startsWith(base)) return false;
+      // Every link under the root stays, a code directory that is itself a link included.
+      if (e.kind === "link") return true;
+      const rel = e.path.slice(base.length);
       return rel === "package.json" || rel.startsWith("gen/") || rel.startsWith(o.code + "/");
     })
+    .map((e) => e.path)
     .sort();
 }

@@ -15,7 +15,9 @@ if (pin === undefined) {
 
 const version = spawnSync("shellcheck", ["--version"], { encoding: "utf8" });
 if (version.error) {
-  console.error(`lint-sh: shellcheck ${pin} is needed and was not found: ${version.error.message}`);
+  console.error(
+    `lint-sh: shellcheck ${pin} is needed and was not found (mise install fetches it): ${version.error.message}`,
+  );
   process.exit(1);
 }
 const have = /^version:\s*(\S+)/m.exec(version.stdout)?.[1];

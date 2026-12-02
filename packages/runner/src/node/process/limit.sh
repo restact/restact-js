@@ -9,7 +9,12 @@
 #   restact-limit/1 usage <reason>
 #   restact-limit/1 end <number of refuse lines>
 # Exit status: 2 for a usage line, 3 for a refusal. A wrapper can change it, so the host reads the lines.
-set -f -u +e +x +v
+# An exported function from a bash parent could stand in for any name this script calls (bash runs functions before
+# builtins); unset -f on a name that is not a function succeeds in dash, bash and busybox. The empty quotes in ex""ec keep
+# the word exec for the one real exec below.
+unset -f unset set : '[' break cd ex""ec exit kill printf read readlink return shift test true ulimit 2>/dev/null || :
+# +C: a noclobber inherited through SHELLOPTS would silently skip the oom_score_adj write.
+set -f -u +e +x +v +C
 NL='
 '
 PATH=/usr/bin:/bin
@@ -109,9 +114,12 @@ if [ "$mode" = reach ]; then
   for pc in "$node" "$root"; do
     case $pc in
       *" "* | *"$TAB"* | *"$NL"* | *\\*) usage bad-path-chars ;;
+      */../* | */.. | */./* | */.) usage bad-path-dots ;;
       *) ;;
     esac
   done
+  # Zero files would pass every package check with nothing read.
+  [ "$nfiles" != 0 ] || usage bad-count
 fi
 shift 10
 [ "$#" -ge "$((nfiles + 2))" ] || usage bad-count
@@ -245,27 +253,31 @@ atk_owned() {
   [ "$m_ok" = 1 ] || refusep owned-mount "$1"
 }
 
-# Adds a path to the list of tested directories once.
+# Adds a path to the list of tested directories: status 0 when it is new, 1 when it was there.
 add_dir() {
   case "$NL$dirlist" in
-    *"$NL$1$NL"*) return 0 ;;
+    *"$NL$1$NL"*) return 1 ;;
     *) ;;
   esac
   dirlist=$dirlist$1$NL
 }
 
-add_holder() {
-  add_dir "${1%/*}"
-}
-
-# Adds every directory above a path, up to /.
-add_above() {
-  aa_d=${1%/*}
-  while [ -n "$aa_d" ]; do
-    add_dir "$aa_d"
-    aa_d=${aa_d%/*}
+# Adds a directory and every one above it, up to /. A directory already listed has its ancestors listed, so the walk
+# stops there and the list costs one step per distinct directory.
+# Ends: the path is absolute (the arguments are checked), each pass cuts the text after its last / and so makes it
+# shorter, and the text is empty or still starts with / after a cut that leaves any; empty ends the loop.
+add_chain() {
+  ac_d=$1
+  while [ -n "$ac_d" ]; do
+    add_dir "$ac_d" || return 0
+    ac_d=${ac_d%/*}
   done
   add_dir /
+}
+
+# Every directory from a package file up to the package root, and on to /.
+add_holder() {
+  add_chain "${1%/*}"
 }
 
 # A regular file under a secret root that opens to read.
@@ -280,7 +292,8 @@ reach_test() {
   # attempt: self-environ
   { true 3<"/proc/$$/environ"; } 2>/dev/null || refuse self-environ
   # attempt: dev-null-write
-  { true 3>/dev/null; } 2>/dev/null || refusep dev-null-write /dev/null
+  # [ -w ] is its own system call: one that a filter blocks would make every later -w test false, so it is a control.
+  { true 3>/dev/null && [ -w /dev/null ]; } 2>/dev/null || refusep dev-null-write /dev/null
   # attempt: self-proc-owner
   # test -O is in dash, bash and busybox; POSIX sh has no owner test.
   # shellcheck disable=SC3067
@@ -298,25 +311,24 @@ reach_test() {
   mount_scan "$mnt"
   { [ -n "$mnt" ] && [ "$m_found" = 1 ]; } || refusep root-mount /
   # attempt: pidns-read
-  ownns=$(readlink /proc/self/ns/pid 2>/dev/null)
+  # The shell's own namespace: a path through /proc/self would name the readlink child's.
+  ownns=$(readlink "/proc/$$/ns/pid" 2>/dev/null)
   case $ownns in
     "pid:["*"]") ;;
     *)
       ownns=
-      refusep pidns-read /proc/self/ns/pid
+      refusep pidns-read "/proc/$$/ns/pid"
       ;;
   esac
   # A control that fails ends the test before any attempt: its outcome would mean nothing.
   [ "$nref" -eq 0 ] || finish
 
-  # The tested paths: the package files, the root, Node, each directory holding a package file, and every directory
-  # above the root and Node.
+  # The tested paths: the package files, the root, Node, every directory from each package file up to the root, and
+  # every directory above the root and Node.
   dirlist=
-  add_dir "$root"
-  add_dir "$node"
   walk "$filelist" add_holder
-  add_above "$root"
-  add_above "$node"
+  add_chain "$root"
+  add_chain "$node"
 
   # attempt: cap-prm
   status_of CapPrm:

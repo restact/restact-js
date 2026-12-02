@@ -97,6 +97,54 @@ export function sqlLedgerSuite(env: Env): void {
       assert.equal(await b.charge("alice", 1, 1), true);
     });
 
+    it("a sweep by one handle does not reopen a window another handle still charges", async () => {
+      const prefix = env.fresh();
+      const a = ledgerOf(await env.open(prefix));
+      const b = ledgerOf(await env.open(prefix));
+      assert.equal(await a.charge("alice", 8, 2), true);
+      assert.equal(await a.charge("alice", 8, 2), true);
+      assert.equal(await b.charge("alice", 9, 2), true, "b's clock is a window ahead");
+      assert.ok(b.sweep, "the store has a sweep");
+      await b.sweep(1_000_000, 100);
+      assert.equal(await a.charge("alice", 8, 2), false, "a still counts its 2 in window 8");
+    });
+
+    it("sweeps at most limit closed windows per call and then the rest", async () => {
+      const l = ledgerOf(await env.open(env.fresh()));
+      assert.ok(l.sweep, "the store has a sweep");
+      for (const w of [1, 2, 3, 4, 5, 6]) assert.equal(await l.charge("alice", w, 5), true);
+      assert.equal(
+        await l.sweep(1_000_000, 1),
+        1,
+        "limit 1 deletes one of the three windows with three newer ones",
+      );
+      assert.equal(await l.sweep(1_000_000, 100), 2, "the other two, and not the newest three");
+      assert.equal(await l.sweep(1_000_000, 100), 0);
+      assert.equal(await l.charge("alice", 5, 5), true, "the window one behind survived");
+      assert.equal(await l.charge("alice", 6, 5), true);
+    });
+
+    it("sweeps one owner's windows without closing another owner's", async () => {
+      const l = ledgerOf(await env.open(env.fresh()));
+      assert.ok(l.sweep, "the store has a sweep");
+      for (const w of [1, 2]) assert.equal(await l.charge("alice", w, 1), true);
+      for (const w of [3, 4, 5]) assert.equal(await l.charge("bob", w, 1), true);
+      await l.sweep(1_000_000, 100);
+      assert.equal(await l.charge("alice", 1, 1), false, "alice's window 1 still holds its 1");
+      assert.equal(await l.charge("alice", 2, 1), false, "alice's window 2 still holds its 1");
+    });
+
+    it("sweeps one namespace's windows without closing another's", async () => {
+      const prefix = env.fresh();
+      const a = ledgerOf(await env.open(prefix, { namespace: "tenant-a" }));
+      const b = ledgerOf(await env.open(prefix, { namespace: "tenant-b" }));
+      assert.ok(b.sweep, "the store has a sweep");
+      for (const w of [1, 2]) assert.equal(await a.charge("alice", w, 1), true);
+      for (const w of [3, 4, 5]) assert.equal(await b.charge("alice", w, 1), true);
+      await b.sweep(1_000_000, 100);
+      assert.equal(await a.charge("alice", 1, 1), false, "tenant-a's window 1 still holds its 1");
+    });
+
     it("keeps the owner out of the entry key: a scope under another owner is the same entry", async () => {
       const l = await make();
       assert.equal((await l.claim({ ...C, owner: "alice", holder: "h1" })).state, "claimed");

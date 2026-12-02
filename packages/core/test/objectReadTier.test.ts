@@ -8,7 +8,7 @@ import { describe, it, mock } from "node:test";
 import type { ObjectStore, VerbStore } from "../src/index.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery, entryFor, member } from "./deploy.helpers.ts";
-import { SEVENTEEN } from "./grants.helpers.ts";
+import { noScan, SEVENTEEN } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
@@ -394,7 +394,7 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
     invalid: o.shapeAt?.("a//b"),
     bytes: o.getBytes?.(),
     bytesAt: [o.getBytesAt?.("other"), o.getBytesAt?.("nope"), o.getBytesAt?.("a//b")],
-    page: o.query?.("a", undefined, false, undefined, 10, undefined),
+    page: o.query?.("a/", undefined, false, undefined, 10, undefined),
   });
   async function seeded(r: ORig) {
     await seed(r.inner, "/a/b", {
@@ -424,9 +424,10 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
     });
   }
 
+  // query is among them only over a store with no scan (ADR 0031 section 7, O l.860-861).
   for (const h of HOSTS) {
-    it(`${h.name}: three empty lists, no bytes and an empty page, with no store call`, async () => {
-      const r = rigFor(h);
+    it(`${h.name}, store without scan: three empty lists, no bytes and an empty page, with no store call`, async () => {
+      const r = rigFor(h, { objects: noScan });
       await seeded(r);
       r.use(probe as never);
       await put(r, "a/b:v");
@@ -444,6 +445,26 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
       assert.deepEqual(out.page.objects, []);
       assert.ok(out.page.cursor === undefined || out.page.cursor === NONE, "no cursor");
       assert.deepEqual(r.spy.calls, []);
+      assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    });
+  }
+
+  for (const h of HOSTS) {
+    it(`${h.name}, store with scan: query reads the objects bob may read; the rest still look at nothing`, async () => {
+      const r = rigFor(h);
+      await seeded(r);
+      r.use(probe as never);
+      await put(r, "a/b:v");
+      r.spy.calls.length = 0;
+      const res = await run(r, "a/b:v", "bob");
+      assert.equal(res.status, 200, JSON.stringify(res.out));
+      const out = res.out as Record<string, unknown> & { page: { objects: unknown[] } };
+      for (const k of ["shape", "other", "missing", "hidden", "invalid"]) {
+        assert.deepEqual(out[k], EMPTY, k);
+      }
+      assert.equal(out.bytes, NONE);
+      assert.ok(out.page.objects.length > 0, "a page with rows, not the empty stand-in");
+      assert.ok(r.spy.calls.includes("scan"), "the page came from the store's scan");
       assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
     });
   }

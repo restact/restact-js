@@ -567,7 +567,7 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
   [`${PLUGIN}host`, new Set(["log"])],
   [`${PLUGIN}compose`, new Set(["invoke"])],
   [
-    `${PLUGIN}object`,
+    OBJECT,
     new Set([
       "path",
       "get",
@@ -599,6 +599,13 @@ const OUTSIDE_TIER = [
   "set-bytes-at",
   "query",
 ];
+// Where the host answers `query`, it is implemented and inside the tier (ADR 0031 section 7).
+const withQuery = (ctx: Pick<VerbsCtx, "grants">) => {
+  if (!ctx.grants.query) return { implemented: IMPLEMENTED, outside: OUTSIDE_TIER };
+  const implemented = new Map(IMPLEMENTED);
+  implemented.set(OBJECT, new Set([...(IMPLEMENTED.get(OBJECT) as ReadonlySet<string>), "query"]));
+  return { implemented, outside: OUTSIDE_TIER.filter((n) => n !== "query") };
+};
 // Step 1: the interfaces a component may import at all; `types` has no functions.
 const ALLOWED = new Set([`${PLUGIN}types`, ...HTTP_IFACES, ...IMPLEMENTED.keys()]);
 const httpUndeclared = (name: string) =>
@@ -681,13 +688,14 @@ async function validated(
   }
   // The read tier names what it lacks, whatever order the list gave and however many versions import it; a name the WIT
   // does not define is left to H15 below.
+  const { implemented, outside } = withQuery(ctx);
   if (ctx.grants.object === "read") {
     const asked = new Set<string>();
     for (const entry of fns as string[]) {
       const i = entry.lastIndexOf("#");
       if (strip(entry.slice(0, i)) === OBJECT) asked.add(entry.slice(i + 1));
     }
-    const lacking = OUTSIDE_TIER.filter((n) => asked.has(n));
+    const lacking = outside.filter((n) => asked.has(n));
     if (lacking.length > 0) {
       return problem(
         403,
@@ -706,7 +714,7 @@ async function validated(
     if (iface.startsWith("wasi:")) continue;
     // A request/response method counts only under the import that H16 tied to `http`; a bare entry is not one.
     if (
-      !IMPLEMENTED.get(iface)?.has(entry.slice(i + 1)) ||
+      !implemented.get(iface)?.has(entry.slice(i + 1)) ||
       (HTTP_IFACES.has(iface) && !imports.has(iface))
     )
       return problem(

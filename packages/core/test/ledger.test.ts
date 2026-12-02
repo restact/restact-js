@@ -104,7 +104,7 @@ describe("memoryLedger lazy sweep", () => {
     assert.equal(await l.sweep?.(later.now, 1e6), 0, "no lapsed claim is left for a sweep");
   });
 
-  it("removes a counter window older than the owner's newest as charges arrive", async () => {
+  it("removes a counter window with two newer ones as charges arrive", async () => {
     const l = await load();
     for (let w = 1; w <= 200; w++) await l.charge("alice", w, 5);
     for (let i = 0; i < 200; i++) await l.charge("alice", 1000, 1e6);

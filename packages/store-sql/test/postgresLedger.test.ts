@@ -92,6 +92,64 @@ if (!URL) {
     });
   });
 
+  // A charge that counted its newer windows before one more committed can still insert after a sweep deletes its row, so
+  // the sweep keeps one window more than `charge` refuses (ADR 0029 section 7).
+  describe("postgresStore ledger, a sweep racing a charge", () => {
+    it("does not reopen a window whose charge read its count before a newer window committed", async () => {
+      const p = `pgs_${process.pid.toString(36)}_${randomBytes(3).toString("hex")}_`;
+      prefixes.push(p);
+      const pgm = await load();
+      for (const s of pgm.postgresSchema({ prefix: p })) await pool.query(s);
+      const on = (q: (sql: string, params?: unknown[]) => Promise<unknown>) =>
+        ledgerOf(pgm.postgresStore((sql, params) => q(sql, params) as never, { prefix: p }));
+      const [holder, charger] = [await pool.connect(), await pool.connect()];
+      let charge: Promise<boolean> | undefined;
+      try {
+        const main = on((sql, params) => pool.query(sql, params));
+        assert.equal(await main.charge("alice", 8, 2), true);
+        assert.equal(await main.charge("alice", 8, 2), true);
+        assert.equal(await main.charge("alice", 9, 2), true);
+        const pid = (await charger.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+        await holder.query("BEGIN");
+        await holder.query(
+          `SELECT n FROM ${p}ledger_charge WHERE owner = 'alice' AND win = 8 FOR UPDATE`,
+        );
+        charge = Promise.resolve(
+          on((sql, params) => charger.query(sql, params)).charge("alice", 8, 2),
+        );
+        charge.catch(() => {});
+        let blocked = false;
+        for (let i = 0; i < 200 && !blocked; i++) {
+          const r = await pool.query(
+            "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'",
+            [pid],
+          );
+          blocked = r.rowCount === 1;
+          if (!blocked) await new Promise((res) => setTimeout(res, 25));
+        }
+        assert.ok(blocked, "the charge is waiting on window 8's row");
+        assert.equal(await main.charge("alice", 10, 2), true, "window 10 commits");
+        const sweeper = on((sql, params) => holder.query(sql, params));
+        assert.ok(sweeper.sweep, "the store has a sweep");
+        await sweeper.sweep(1_000_000, 100);
+        await holder.query("COMMIT");
+        assert.equal(await charge, false, "window 8 still holds its 2");
+        const n = await pool.query(
+          `SELECT n FROM ${p}ledger_charge WHERE owner = 'alice' AND win = 8`,
+        );
+        assert.deepEqual(
+          n.rows.map((r) => Number(r.n)),
+          [2],
+        );
+      } finally {
+        await holder.query("ROLLBACK").catch(() => {});
+        await charge?.catch(() => {});
+        holder.release();
+        charger.release();
+      }
+    });
+  });
+
   sqlLedgerSuite({
     openInstalled: async (p) =>
       (await load()).postgresStore((sql, params) => pool.query(sql, params), { prefix: p }),

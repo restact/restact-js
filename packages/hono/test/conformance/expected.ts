@@ -38,6 +38,7 @@ export const REQUIRED_FEATURES: string[] = [
   "query-input",
   "source-languages",
   "typed-values",
+  "verb-object-query",
   "verb-reference-deployment",
 ];
 

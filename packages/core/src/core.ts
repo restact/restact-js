@@ -22,6 +22,9 @@ import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts
 import { HEAP } from "./verbRecord.ts";
 import { serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
 
+// Default and floor of `queryExaminedLimit` (ADR 0031 section 6).
+const MIN_QUERY_EXAMINED = 10_000;
+
 // RFC 9112 §3.2 Host, with a non-empty host (http and https need one, §3.3). An IP literal must also parse as an
 // IPv6 address; the port is left to the URL parse, as for a name.
 const HOST =
@@ -69,18 +72,37 @@ function checkHosts(hosts: readonly string[]): ReadonlySet<string> | null {
   return out;
 }
 
+function isCanonicalOrigin(o: unknown): o is string {
+  if (typeof o !== "string" || o === "null") return false;
+  let canon: string | undefined;
+  try {
+    canon = new URL(o).origin;
+  } catch {}
+  return canon === o;
+}
+
 // An entry must be exactly what a browser sends in Origin, so matching is a plain string comparison.
 function checkOrigins(origins: readonly string[]): readonly string[] {
   for (const o of origins) {
-    let canon: string | undefined;
-    try {
-      canon = new URL(o).origin;
-    } catch {}
-    if (typeof o !== "string" || o === "null" || canon !== o) {
+    if (!isCanonicalOrigin(o)) {
       throw new TypeError(`createCore: invalid origin entry ${JSON.stringify(o)}`);
     }
   }
   return origins;
+}
+
+// http(s) only because it is written into URIs a client follows; never checked against hosts, which names the
+// upstream, not the proxy (ADR 0004). A wildcard, an empty label or port 0 names no host a client can reach.
+function checkPublicOrigin(v: unknown): string | undefined {
+  if (v === undefined) return undefined;
+  if (isCanonicalOrigin(v) && /^https?:/.test(v)) {
+    const u = new URL(v);
+    const host = u.hostname.replace(/\.$/, "");
+    if (!host.includes("*") && !host.split(".").includes("") && u.port !== "0") return v;
+  }
+  throw new TypeError(
+    `createCore: publicOrigin must be an http or https origin as new URL(value).origin writes it, with no *, empty label or port 0, got ${JSON.stringify(v)}`,
+  );
 }
 
 const SAFE = new Set(["GET", "HEAD", "OPTIONS", "TRACE"]);
@@ -201,6 +223,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   // Written into URI references only; routing keeps `base`. Never taken from a request header field.
   const publicBase =
     opts.publicBasePath === undefined ? base : checkBasePath(opts.publicBasePath, "publicBasePath");
+  const publicOrigin = checkPublicOrigin(opts.publicOrigin);
   const ceiling = checkGrants(opts.grants);
   const hosts = checkHosts(opts.hosts ?? ["localhost", "127.0.0.1", "[::1]"]);
   const allowedOrigins = new Set(checkOrigins(opts.origins ?? []));
@@ -269,6 +292,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   if (!Number.isSafeInteger(maxShapeChildren) || maxShapeChildren < 1) {
     throw new TypeError("createCore: maxShapeChildren must be a positive integer");
   }
+  const queryExaminedLimit =
+    opts.queryExaminedLimit === undefined ? MIN_QUERY_EXAMINED : opts.queryExaminedLimit;
+  if (!Number.isSafeInteger(queryExaminedLimit) || queryExaminedLimit < MIN_QUERY_EXAMINED) {
+    throw new TypeError(
+      `createCore: queryExaminedLimit must be an integer of at least ${MIN_QUERY_EXAMINED}`,
+    );
+  }
   const maxPathBytes = opts.maxPathBytes === undefined ? 1024 : opts.maxPathBytes;
   if (!Number.isSafeInteger(maxPathBytes) || maxPathBytes < 1) {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
@@ -304,6 +334,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     provider,
     maxBytes,
     maxShapeChildren,
+    queryExaminedLimit,
     maxPathBytes,
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable: objectsWritable,
@@ -357,6 +388,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       writable: objectsCtx.writable,
       children: hasWrites(opts.objects, "children"),
       sync: opts.objects.sync === true,
+      // A `scan` that is not a function is absent, as for the store's other optional members.
+      scan: hasWrites(opts.objects, "scan"),
     },
     verbs: { sync: opts.verbs.sync === true },
     http: http !== undefined,
@@ -379,6 +412,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         ]
       : []),
     ...(grants.object === "none" ? [] : ["object-data-read", "object-self-path"]),
+    ...(grants.query ? ["verb-object-query"] : []),
     ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
     ...(verbsWritable ? ["code-management", "verb-reference-deployment", "source-languages"] : []),
     ...(grants.compose === "full" ? ["composition"] : []),
@@ -516,7 +550,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (mcp !== undefined && url.pathname === `${base}/mcp`) {
         // Every method: the check above skips safe ones, and no cross-origin page has business here.
         if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
-        const mctx: McpCtx = { verbs: vctx, maxRequestBytes, origin: url.origin };
+        const mctx: McpCtx = {
+          verbs: vctx,
+          maxRequestBytes,
+          origin: url.origin,
+          publicOrigin: publicOrigin ?? url.origin,
+        };
         return serveMcp(mctx, request, () =>
           authenticate(provider, request, host, objectsCtx.vary, dl),
         );

@@ -7,6 +7,7 @@ import { verb } from "../../runner/test/invoke-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { calls } from "./compose.helpers.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
+import { noScan } from "./grants.helpers.ts";
 import { put, putFn, verbProblem } from "./invoke.helpers.ts";
 import { asyncStore, keepEvidence, run, tracedPool, tracedRunner } from "./object.helpers.ts";
 
@@ -144,16 +145,24 @@ function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
       assert.equal((await run(r, "ok:v")).out, "up");
     });
 
-    // query refuses until its own record (ADR 0013 section 1); shape and shapeAt are supplied (ADR 0014), and
-    // getBytes and getBytesAt answer none (ADR 0031 section 1).
-    it("obj.query({}) still ends 501 unsupported-feature", async () => {
-      const r = rig({ runner: mk().runner() as never });
+    // shape and shapeAt are supplied (ADR 0014), getBytes and getBytesAt answer none (ADR 0031 section 1), and query
+    // is supplied where the store has scan (section 7). Unsupplied, the runner ends the invocation even when the verb
+    // catches the call.
+    it("obj.query({}) over a store without scan ends 501 unsupported-feature", async () => {
+      const r = rig({ runner: mk().runner() as never, objects: noScan });
       await put(r, "a/b:v", { src: verb("try { obj.query({}); } catch (e) {} return 'x'") });
       await verbProblem(
         await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
         501,
         "unsupported-feature",
       );
+    });
+
+    it("obj.query({}) over a store with scan is supplied, so the same verb finishes", async () => {
+      const r = rig({ runner: mk().runner() as never });
+      await put(r, "a/b:v", { src: verb("try { obj.query({}); } catch (e) {} return 'x'") });
+      const res = await run(r, "a/b:v");
+      assert.deepEqual([res.status, res.out], [200, "x"]);
     });
   });
 }

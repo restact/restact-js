@@ -14,6 +14,17 @@ import type {
 } from "@restact/core";
 import { type Dialect, HEADER_COLS } from "./dialect.ts";
 
+import {
+  type ArtifactSweepOptions,
+  type BoundSweepOptions,
+  EXPIRE_AFTER_MS,
+  ORPHAN_AFTER_MS,
+  positive,
+  SWEEP_INTERVAL_MS,
+  type SweepArtifactsResult,
+  sweepArtifacts,
+  sweepRun,
+} from "./sweep.ts";
 import { key, namespaceOf, pageSizeOf, prefixOf } from "./text.ts";
 
 const enc = new TextEncoder();
@@ -34,7 +45,13 @@ export type StoreOptions = {
   namespace?: string;
   pageSize?: number;
   now?: () => number; // integer milliseconds; tests inject it
+  // The sweep a put runs now and then (ADR 0016); false leaves it to a host that calls sweepArtifacts.
+  artifactSweep?: false | ArtifactSweepOptions;
 };
+
+// When the automatic sweep last ran, per table prefix and namespace and per process. The key holds nothing of the
+// database, so stores over different databases that share both share one interval.
+const sweepState = new Map<string, number>();
 const CHUNK = 1_048_576;
 type Row = Record<string, unknown>;
 
@@ -84,7 +101,13 @@ export function sqlStore(
   driver: Driver,
   dialect: Dialect,
   opts: StoreOptions = {},
-): { objects: ObjectStore; verbs: VerbStore; artifacts: ArtifactStore; ledger: RequestLedger } {
+): {
+  objects: ObjectStore;
+  verbs: VerbStore;
+  artifacts: ArtifactStore;
+  ledger: RequestLedger;
+  sweepArtifacts(opts?: BoundSweepOptions): Promise<SweepArtifactsResult>;
+} {
   const prefix = prefixOf(opts.prefix);
   const ns = namespaceOf(opts.namespace);
   const pageSize = pageSizeOf(opts.pageSize);
@@ -93,6 +116,20 @@ export function sqlStore(
     throw new TypeError("@restact/store-sql: chunksPerRead must be a positive safe integer");
   }
   const now = opts.now ?? Date.now;
+  const sweepOpts =
+    opts.artifactSweep === false
+      ? undefined
+      : {
+          intervalMs: positive("intervalMs", opts.artifactSweep?.intervalMs ?? SWEEP_INTERVAL_MS),
+          orphanAfterMs: positive(
+            "orphanAfterMs",
+            opts.artifactSweep?.orphanAfterMs ?? ORPHAN_AFTER_MS,
+          ),
+          expireAfterMs: positive(
+            "expireAfterMs",
+            opts.artifactSweep?.expireAfterMs ?? EXPIRE_AFTER_MS,
+          ),
+        };
   const [meta, objs, verbs, arts, chunks] = [
     "meta",
     "objects",
@@ -323,9 +360,12 @@ export function sqlStore(
         o?.signal,
       );
     },
-    // One keyset range over the primary key (ADR 0031 section 2). prefix ends in "/", so replacing that with "0" is the
-    // exact upper bound under byte order; limit + 1 rows say whether more remain.
+    // One keyset range over the primary key (ADR 0031 section 2), walked either way: after is exclusive in the walk's
+    // direction. prefix ends in "/", so replacing that with "0" is the exact upper bound under byte order; limit + 1
+    // rows say whether more remain.
+    scanDescending: true,
     scan: (prefix, after, limit, o) => {
+      const down = o?.descending === true;
       key(prefix, "scan prefix");
       if (!prefix.startsWith("/") || !prefix.endsWith("/"))
         throw new TypeError('@restact/store-sql: scan prefix must start and end with "/"');
@@ -339,7 +379,7 @@ export function sqlStore(
           then(
             all(
               `SELECT path, owner, policy, members, version FROM ${objs} WHERE ns = ? AND path >= ? AND path < ? ` +
-                `${after === undefined ? "" : "AND path > ? "}ORDER BY path LIMIT ?`,
+                `${after === undefined ? "" : `AND path ${down ? "<" : ">"} ? `}ORDER BY path${down ? " DESC" : ""} LIMIT ?`,
               [ns, prefix, upper, ...(after === undefined ? [] : [after]), limit + 1],
             ),
             (rows) => ({
@@ -794,8 +834,36 @@ export function sqlStore(
         : undefined;
     });
 
-  // shortcut: a put that stops part-way leaves chunk rows no head points to; they stay until a sweep removes them
-  // (ADR 0016 extension path).
+  // At most one bounded statement per interval, heads in an even clock slot and chunks in an odd one, after the put's
+  // own write; a failure never fails the put.
+  const sweepOnce = (signal?: AbortSignal): MaybePromise<void> => {
+    if (!sweepOpts || signal?.aborted) return undefined;
+    const t = now();
+    const sk = `${prefix}\0${ns}`;
+    const last = sweepState.get(sk);
+    if (last !== undefined && t - last < sweepOpts.intervalMs) return undefined;
+    sweepState.set(sk, t);
+    const heads = Math.floor(t / sweepOpts.intervalMs) % 2 === 0;
+    try {
+      const r = sweepRun(
+        driver,
+        dialect,
+        prefix,
+        ns,
+        heads ? "heads" : "chunks",
+        t - (heads ? sweepOpts.expireAfterMs : sweepOpts.orphanAfterMs),
+      );
+      return typeof (r as { then?: unknown } | null)?.then === "function"
+        ? (r as Promise<number>).then(
+            () => undefined,
+            () => undefined,
+          )
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const artifacts: ArtifactStore = {
     ...syncFlag,
     get: (k, o) => {
@@ -857,9 +925,12 @@ export function sqlStore(
                           "ON CONFLICT DO NOTHING",
                         [...row, ns, k],
                       )
-                    : wrote(
-                        `UPDATE ${arts} SET gen = ?, chunks = ?, bytes_len = ?, put_at = ? ` +
-                          "WHERE ns = ? AND key = ? AND gen = ?",
+                    : // An upsert, so a head a sweep deleted after the read above gets a fresh one, while a head
+                      // another put changed (gen is no longer g0) still wins over this put.
+                      wrote(
+                        `INSERT INTO ${arts} (gen, chunks, bytes_len, put_at, ns, key) VALUES (?, ?, ?, ?, ?, ?) ` +
+                          "ON CONFLICT (ns, key) DO UPDATE SET gen = excluded.gen, chunks = excluded.chunks, " +
+                          `bytes_len = excluded.bytes_len, put_at = excluded.put_at WHERE ${arts}.gen = ?`,
                         [...row, ns, k, g0],
                       ),
                   // The winner removes the generation it replaced; a loser removes its own.
@@ -867,9 +938,8 @@ export function sqlStore(
                     // An abort here leaves the generation the drop would have removed for a sweep. A first put has
                     // nothing to drop and its swap has landed, so it resolves (#240).
                     if (!(won && g0 === undefined)) stop(signal);
-                    return then(
-                      won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true),
-                      () => undefined,
+                    return then(won ? (g0 === undefined ? 0 : drop(g0)) : drop(g1, true), () =>
+                      sweepOnce(signal),
                     );
                   },
                 );
@@ -1041,8 +1111,9 @@ export function sqlStore(
         () =>
           wrote(
             `INSERT INTO ${chg} (ns, owner, win, n) SELECT ?, ?, CAST(? AS BIGINT), 1 WHERE CAST(? AS BIGINT) > 0 ` +
+              `AND (SELECT COUNT(*) FROM ${chg} WHERE ns = ? AND owner = ? AND win > CAST(? AS BIGINT)) < 2 ` +
               `ON CONFLICT (ns, owner, win) DO UPDATE SET n = ${chg}.n + 1 WHERE ${chg}.n < CAST(? AS BIGINT)`,
-            [ns, owner, int(window, "window"), int(bound, "bound"), bound],
+            [ns, owner, int(window, "window"), int(bound, "bound"), ns, owner, window, bound],
           ),
         o?.signal,
       ),
@@ -1061,13 +1132,13 @@ export function sqlStore(
             const left = n - Number(gone);
             if (left <= 0) return Number(gone);
             stop(o?.signal);
-            // A window older than the owner's newest is never charged again.
+            // Three newer, one more than charge refuses: a Postgres charge can insert after a sweep (ADR 0029 section 7).
             return then(
               driver.run(
                 fix(
-                  `DELETE FROM ${chg} WHERE (ns, owner, win) IN (SELECT a.ns, a.owner, a.win FROM ${chg} a ` +
-                    "WHERE a.ns = ? AND EXISTS (SELECT 1 FROM " +
-                    `${chg} b WHERE b.ns = a.ns AND b.owner = a.owner AND b.win > a.win) LIMIT ?)`,
+                  `DELETE FROM ${chg} WHERE (ns, owner, win) IN (SELECT ns, owner, win FROM (SELECT ns, owner, win, ` +
+                    `LEAD(win, 3) OVER (PARTITION BY owner ORDER BY win) AS w3 FROM ${chg} WHERE ns = ?) s ` +
+                    "WHERE w3 IS NOT NULL LIMIT ?)",
                 ),
                 [ns, left],
               ),
@@ -1078,5 +1149,12 @@ export function sqlStore(
       }, o?.signal),
   };
 
-  return { objects, verbs: verbStore, artifacts, ledger };
+  return {
+    objects,
+    verbs: verbStore,
+    artifacts,
+    ledger,
+    sweepArtifacts: (o = {}) =>
+      sweepArtifacts(driver, dialect, { ...o, prefix, namespace: ns, now }),
+  };
 }

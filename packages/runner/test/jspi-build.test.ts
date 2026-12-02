@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { compileModules, RunnerIntegrityError, type RunnerSource } from "../src/load.ts";
-import { ensureGen, PKG, TRANSPILE } from "./helpers.ts";
+import { ensureGen, PKG, pristineGen, TRANSPILE } from "./helpers.ts";
 
 const DIR = "js_runner_jspi";
 const sha = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
@@ -55,10 +55,8 @@ async function integrityOf(out: string) {
   >;
 }
 
-test("the transpile emits a JSPI build under gen/js_runner_jspi/, beside the unchanged sync build", (t) => {
-  const out = tmp(t, "gen-");
-  const r = transpile(join(PKG, "vendor"), out);
-  assert.equal(r.status, 0, r.stderr);
+test("the transpile emits a JSPI build under gen/js_runner_jspi/, beside the unchanged sync build", () => {
+  const out = pristineGen().gen;
   assert.ok(existsSync(join(out, DIR, "js_runner_jspi.js")), "no JSPI glue");
   assert.ok(cores(out).length > 0, "jco emitted no JSPI core modules");
   assert.ok(existsSync(join(out, "js_runner.js")), "the sync build must stay");
@@ -67,9 +65,8 @@ test("the transpile emits a JSPI build under gen/js_runner_jspi/, beside the unc
   assert.notEqual(sha(join(out, DIR, "js_runner_jspi.js")), sha(join(out, "js_runner.js")));
 });
 
-test("gen/integrity.js has the JSPI build's own map and glue hash, apart from every other build's", async (t) => {
-  const out = tmp(t, "gen-");
-  assert.equal(transpile(join(PKG, "vendor"), out).status, 0);
+test("gen/integrity.js has the JSPI build's own map and glue hash, apart from every other build's", async () => {
+  const out = pristineGen().gen;
   const m = await integrityOf(out);
   const map = m.jspiRunner as Record<string, string> | undefined;
   const names = cores(out);
@@ -92,9 +89,8 @@ test("gen/integrity.js has the JSPI build's own map and glue hash, apart from ev
   assert.deepEqual(mapped.sort(), emitted);
 });
 
-test("each JSPI core module is byte-identical to the matching pinned sync core", async (t) => {
-  const out = tmp(t, "gen-");
-  assert.equal(transpile(join(PKG, "vendor"), out).status, 0);
+test("each JSPI core module is byte-identical to the matching pinned sync core", async () => {
+  const out = pristineGen().gen;
   const m = await integrityOf(out);
   const jspi = (m.jspiRunner ?? {}) as Record<string, string>;
   const sync = m.default as Record<string, string>;

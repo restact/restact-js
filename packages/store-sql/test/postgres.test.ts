@@ -132,7 +132,7 @@ if (!URL) {
       { describe, it },
       `postgresStore, ${label}`,
       async () => (await make(opts)).objects,
-      { scan: true },
+      { scan: true, scanDescending: true },
     );
     verbStoreContract(
       { describe, it },
@@ -656,7 +656,8 @@ if (!URL) {
       );
       assert.equal(fired, 1);
       assert.equal(
-        calls.filter((c) => c.startsWith(`UPDATE ${prefix}artifacts`)).length,
+        calls.filter((c) => new RegExp(`^(UPDATE|INSERT INTO) ${prefix}artifacts\\b`).test(c))
+          .length,
         0,
         "no swap",
       );
@@ -669,7 +670,7 @@ if (!URL) {
       await artifacts.put("k", old);
       let fired = 0;
       const { q } = spy((sql) => {
-        if (sql.startsWith(`UPDATE ${prefix}artifacts SET`)) {
+        if (new RegExp(`^(UPDATE|INSERT INTO) ${prefix}artifacts\\b`).test(sql)) {
           fired++;
           throw lost();
         }

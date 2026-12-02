@@ -146,13 +146,14 @@ The features list reads this answer:
 | `object-data-read`, `object-self-path`              | object is `full` or `read`                           |
 | `object-data-access`, `object-cas`, `object-remove` | object is `full`                                     |
 | `verb-object-query`                                 | object is `full` or `read`, and the store has `scan` |
+| `object-set-subject`                                | object is `full` and `identity` is configured        |
 
 `path` is therefore offered exactly where `object-self-path` is advertised (O l.830-831), and every implication of
 O l.822-834 holds in every configuration: access implies read, self-path implies read, and cas and remove imply access.
 restact-js advertises neither `object-binary` nor `object-binary-write`. Amended 2026-11-29
 (ADR 0031, #132): `verb-object-query` is advertised where object is `full` or `read` and the store has `scan`, and it
-implies `object-data-read` in every configuration. It advertises `object-set-subject` exactly when it advertises
-`object-data-access` and the `identity` option is configured (ADR 0028 section 2).
+implies `object-data-read` in every configuration. restact-js advertises `object-set-subject` exactly when it
+advertises `object-data-access` and the `identity` option is configured (ADR 0028 section 2).
 
 A kind that is not granted drops its tokens, so `requires` refuses a verb that needs one (l.340-343), `calls` is
 unrecognized where `composition` is not advertised (ADR 0010 section 7), and a token never says more than a binding

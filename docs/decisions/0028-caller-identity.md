@@ -239,8 +239,8 @@ Order of checks for one call (O l.578-585, ADR 0013 section 6):
    authority, the non-reader answers, `final`, the ancestor-creation guard, the size cap, and buffering until the frame
    commits (ADR 0013 section 7, H§http-commit for an HTTP verb).
 5. For the anonymous principal, at the point the write would succeed: `forbidden`, nothing written (O l.580-582).
-   Its value-dependent checks (the size cap) do not run, since there is no value. On a configured provider an anonymous
-   write is refused earlier, as a `set` is.
+   Its value-dependent checks (the size cap and the owner quota) do not run, since there is no value. On a configured
+   provider an anonymous write is refused earlier, as a `set` is.
 
 Consent:
 

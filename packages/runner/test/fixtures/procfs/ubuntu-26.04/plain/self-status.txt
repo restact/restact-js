@@ -1,0 +1,61 @@
+Name:	node
+Umask:	0022
+State:	R (running)
+Tgid:	2767
+Ngid:	0
+Pid:	2767
+PPid:	2766
+TracerPid:	0
+Uid:	1001	1001	1001	1001
+Gid:	1001	1001	1001	1001
+FDSize:	256
+Groups:	4 100 112 999 1001 
+NStgid:	2767
+NSpid:	2767
+NSpgid:	2424
+NSsid:	2424
+Kthread:	0
+VmPeak:	11559260 kB
+VmSize:	11559260 kB
+VmLck:	       0 kB
+VmPin:	       0 kB
+VmHWM:	   64056 kB
+VmRSS:	   64056 kB
+RssAnon:	   18136 kB
+RssFile:	   45920 kB
+RssShmem:	       0 kB
+VmData:	  104584 kB
+VmStk:	     136 kB
+VmExe:	   38692 kB
+VmLib:	    4776 kB
+VmPTE:	     584 kB
+VmSwap:	       0 kB
+HugetlbPages:	       0 kB
+CoreDumping:	0
+THP_enabled:	1
+untag_mask:	0xffffffffffffffff
+Threads:	7
+SigQ:	0/28076
+SigPnd:	0000000000000000
+ShdPnd:	0000000000000000
+SigBlk:	0000000000000000
+SigIgn:	0000000001001000
+SigCgt:	0000000100004602
+CapInh:	0000000000000000
+CapPrm:	0000000000000000
+CapEff:	0000000000000000
+CapBnd:	000001ffffffffff
+CapAmb:	0000000000000000
+NoNewPrivs:	0
+Seccomp:	0
+Seccomp_filters:	0
+Speculation_Store_Bypass:	vulnerable
+SpeculationIndirectBranch:	always enabled
+Cpus_allowed:	3
+Cpus_allowed_list:	0-1
+Mems_allowed:	00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000001
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	9
+nonvoluntary_ctxt_switches:	19
+x86_Thread_features:	
+x86_Thread_features_locked:	

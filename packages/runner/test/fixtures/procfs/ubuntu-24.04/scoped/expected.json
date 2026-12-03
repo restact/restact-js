@@ -1,0 +1,217 @@
+{
+  "description": "Values worked out by hand from the recorded text in this directory (24.04 scoped); no parser produced them. Bigints are {\"$big\":\"decimal\"}.",
+  "files": {
+    "cgroup-0-cgroup.controllers": "unparsed",
+    "cgroup-0-memory.current": "cgroup-count",
+    "cgroup-0-memory.max": "cgroup-limit",
+    "cgroup-0-memory.oom.group": "flag",
+    "cgroup-0-memory.stat": "memory-stat",
+    "cgroup-0-pids.current": "cgroup-count",
+    "cgroup-0-pids.max": "cgroup-limit",
+    "cgroup-1-cgroup.controllers": "unparsed",
+    "cgroup-1-memory.current": "cgroup-count",
+    "cgroup-1-memory.max": "cgroup-limit",
+    "cgroup-1-memory.oom.group": "flag",
+    "cgroup-1-memory.stat": "memory-stat",
+    "cgroup-1-pids.current": "cgroup-count",
+    "cgroup-1-pids.max": "cgroup-limit",
+    "cgroup-2-cgroup.controllers": "unparsed",
+    "cgroup-2-memory.stat": "memory-stat",
+    "manifest": "manifest",
+    "meminfo": "meminfo",
+    "os-release": "unparsed",
+    "pid1-status": "status",
+    "self-cgroup": "cgroup",
+    "self-gid_map": "idmap",
+    "self-limits": "limits",
+    "self-mountinfo": "mountinfo",
+    "self-ns-pid": "ns-pid",
+    "self-stat": "stat",
+    "self-status": "status",
+    "self-uid_map": "idmap",
+    "sys-kernel-apparmor_restrict_unprivileged_userns": "unparsed",
+    "sys-kernel-core_pattern": "unparsed",
+    "sys-kernel-overflowuid": "unparsed",
+    "sys-kernel-pid_max": "unparsed",
+    "sys-kernel-yama-ptrace_scope": "unparsed",
+    "sys-user-max_user_namespaces": "unparsed"
+  },
+  "absent": [
+    "cgroup-2-pids.max",
+    "cgroup-2-pids.current",
+    "cgroup-2-memory.max",
+    "cgroup-2-memory.current",
+    "cgroup-2-memory.oom.group"
+  ],
+  "status": {
+    "self": {
+      "pid": 2200,
+      "ppid": 2198,
+      "threads": 7,
+      "uid": [1001, 1001, 1001, 1001],
+      "gid": [1001, 1001, 1001, 1001],
+      "capPrm": {
+        "$big": "0"
+      },
+      "capEff": {
+        "$big": "0"
+      },
+      "noNewPrivs": 0,
+      "nspid": [2200]
+    },
+    "pid1": {
+      "pid": 1,
+      "ppid": 0,
+      "threads": 1,
+      "uid": [0, 0, 0, 0],
+      "gid": [0, 0, 0, 0],
+      "capPrm": {
+        "$big": "2199023255551"
+      },
+      "capEff": {
+        "$big": "2199023255551"
+      },
+      "noNewPrivs": 0,
+      "nspid": [1]
+    }
+  },
+  "stat": {
+    "pid": 2200,
+    "comm": "node",
+    "state": "R",
+    "ppid": 2198,
+    "pgrp": 1837,
+    "startTime": {
+      "$big": "5534"
+    }
+  },
+  "limits": {
+    "cpu": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "fileSize": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "data": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "core": {
+      "soft": {
+        "$big": "0"
+      },
+      "hard": {
+        "$big": "0"
+      }
+    },
+    "processes": {
+      "soft": {
+        "$big": "25972"
+      },
+      "hard": {
+        "$big": "25972"
+      }
+    }
+  },
+  "cgroup": {
+    "v1": [],
+    "v2": "/system.slice/run-r181bbd4320da4e55aee59b3783056104.scope"
+  },
+  "nsPid": "pid:[4026531836]",
+  "idMaps": {
+    "uid": [
+      {
+        "inside": 0,
+        "outside": 0,
+        "count": 4294967295
+      }
+    ],
+    "gid": [
+      {
+        "inside": 0,
+        "outside": 0,
+        "count": 4294967295
+      }
+    ]
+  },
+  "meminfo": {
+    "memAvailable": 7034195968
+  },
+  "mountinfo": {
+    "count": 26,
+    "first": {
+      "id": 28,
+      "parent": 34,
+      "device": "0:25",
+      "root": "/",
+      "point": "/sys",
+      "options": ["rw", "nosuid", "nodev", "noexec", "relatime"],
+      "fsType": "sysfs",
+      "source": "sysfs"
+    },
+    "root": {
+      "id": 34,
+      "parent": 2,
+      "device": "252:0",
+      "root": "/",
+      "point": "/",
+      "options": ["rw", "relatime"],
+      "fsType": "ext4",
+      "source": "/dev/mapper/cow-root"
+    },
+    "cgroup2": {
+      "id": 38,
+      "parent": 28,
+      "device": "0:32",
+      "root": "/",
+      "point": "/sys/fs/cgroup",
+      "options": ["rw", "nosuid", "nodev", "noexec", "relatime"],
+      "fsType": "cgroup2",
+      "source": "cgroup2"
+    },
+    "last": {
+      "id": 322,
+      "parent": 32,
+      "device": "0:52",
+      "root": "/",
+      "point": "/run/user/1001",
+      "options": ["rw", "nosuid", "nodev", "relatime"],
+      "fsType": "tmpfs",
+      "source": "tmpfs"
+    }
+  },
+  "cgroupLevels": [
+    {
+      "level": 0,
+      "path": "/system.slice/run-r181bbd4320da4e55aee59b3783056104.scope",
+      "pidsMax": 256,
+      "pidsCurrent": 7,
+      "memoryMax": 2147483648,
+      "memoryCurrent": 22605824,
+      "inactiveFile": 94208,
+      "oomGroup": 0
+    },
+    {
+      "level": 1,
+      "path": "/system.slice",
+      "pidsMax": "max",
+      "pidsCurrent": 132,
+      "memoryMax": "max",
+      "memoryCurrent": 1760686080,
+      "inactiveFile": 914173952,
+      "oomGroup": 0
+    },
+    {
+      "level": 2,
+      "path": "/",
+      "pidsMax": null,
+      "pidsCurrent": null,
+      "memoryMax": null,
+      "memoryCurrent": null,
+      "inactiveFile": 934342656,
+      "oomGroup": null
+    }
+  ]
+}

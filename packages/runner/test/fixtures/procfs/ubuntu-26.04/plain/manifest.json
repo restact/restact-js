@@ -1,0 +1,62 @@
+{
+  "image": "ubuntu-26.04",
+  "kernelRelease": "7.0.0-1020-azure",
+  "binShTarget": "dash",
+  "uid": 1001,
+  "date": "2026-12-03T01:14:52.269Z",
+  "maxBytesPerFile": 1048576,
+  "cgroupLevels": [
+    {
+      "level": 0,
+      "path": "/system.slice/hosted-compute-agent.service"
+    },
+    {
+      "level": 1,
+      "path": "/system.slice"
+    },
+    {
+      "level": 2,
+      "path": "/"
+    }
+  ],
+  "files": {
+    "self-status": "ok",
+    "self-stat": "ok",
+    "self-limits": "ok",
+    "self-cgroup": "ok",
+    "self-mountinfo": "ok",
+    "self-uid_map": "ok",
+    "self-gid_map": "ok",
+    "self-ns-pid": "ok",
+    "meminfo": "ok",
+    "pid1-status": "ok",
+    "sys-kernel-overflowuid": "ok",
+    "sys-kernel-pid_max": "ok",
+    "sys-kernel-core_pattern": "ok",
+    "sys-kernel-yama-ptrace_scope": "ok",
+    "sys-kernel-apparmor_restrict_unprivileged_userns": "ok",
+    "sys-user-max_user_namespaces": "ok",
+    "os-release": "ok",
+    "cgroup-0-pids.max": "ok",
+    "cgroup-0-pids.current": "ok",
+    "cgroup-0-memory.max": "ok",
+    "cgroup-0-memory.current": "ok",
+    "cgroup-0-memory.stat": "ok",
+    "cgroup-0-memory.oom.group": "ok",
+    "cgroup-0-cgroup.controllers": "ok",
+    "cgroup-1-pids.max": "ok",
+    "cgroup-1-pids.current": "ok",
+    "cgroup-1-memory.max": "ok",
+    "cgroup-1-memory.current": "ok",
+    "cgroup-1-memory.stat": "ok",
+    "cgroup-1-memory.oom.group": "ok",
+    "cgroup-1-cgroup.controllers": "ok",
+    "cgroup-2-pids.max": "absent",
+    "cgroup-2-pids.current": "absent",
+    "cgroup-2-memory.max": "absent",
+    "cgroup-2-memory.current": "absent",
+    "cgroup-2-memory.stat": "ok",
+    "cgroup-2-memory.oom.group": "absent",
+    "cgroup-2-cgroup.controllers": "ok"
+  }
+}

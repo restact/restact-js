@@ -305,6 +305,9 @@ export const startServer = async (
     // Implicit: restactd's runner creates no anchor objects before its deploying checks (restactd#1837); a strict run
     // is #312. The root-scope gate applies in both modes, so only the operator subject may deploy at root scope.
     objectBinding: "implicit",
+    // ADR 0028: pairwise subjects, so the IDENT/* checks run instead of skipping on a missing feature. The key is fresh
+    // per run; nothing in the run compares identifiers across runs.
+    identity: { pairwiseKey: newSecret() },
     operator: (p) => p.sub === OPERATOR_SUBJECT,
     principal: bearerProvider({
       issuer: ISSUER,

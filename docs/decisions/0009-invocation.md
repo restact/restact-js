@@ -7,6 +7,9 @@ Amended by ADR 0025 (2026-11-25): section 2, between steps 5 and 6: a stored HTT
 
 Amended by ADR 0022 (2026-11-25): section 4's wall clock is capped by the request deadline.
 
+Amended by ADR 0028 (2026-11-30): section 6 advertises `caller-identity`, `identity-subject-kind`, `caller-groups`
+and, with `discloseRealIdentity`, `identity-real` while the `identity` option is configured.
+
 ## Context
 
 The core resolves, authorizes and runs verbs for HTTP callers and for host code through `core.invoke`. ADR 0007
@@ -207,10 +210,13 @@ never tagged.
 - `source-languages`, and `service.acceptedSourceLanguages: ["text/javascript"]`, whenever the VerbStore is writable,
   since only then is a language accepted on upload (l.299-301, l.1791-1792). `application/wasm` is listed first when
   the runner has `wasmVerbs` and the core has an ArtifactStore (ADR 0015); otherwise it is `501`.
-- Not advertised: `composition` (T5, the pool only, ADR 0007), `verb-not-deployed`, `caller-identity` and
-  `caller-groups` (no `identity` import), `object-data-access`, `runs-as-owner`, `verb-private-default` (the born
+- Not advertised: `composition` (T5, the pool only, ADR 0007), `verb-not-deployed`, `object-data-access`,
+  `runs-as-owner`, `verb-private-default` (the born
   policy is the simple profile's default), `operations`, `verb-conditional-requests`, `verb-schemas`. `Idempotency-Key`
   and `Prefer: respond-async` are ignored, as l.704-705 and l.1589-1590 allow a server that does not honor them.
+- `caller-identity`, `identity-subject-kind` and `caller-groups` while the `identity` option is configured, and
+  `identity-real` while that option also sets `discloseRealIdentity: true` (ADR 0028 section 2). Without the option none
+  of the four is advertised.
 - A deploy's `requires` (§deployment "Required features" at stackumi/restact 254f20b) is split on `,`, and an empty
   value declares none. Any entry that is not a feature-token name, an empty one included, is `400` naming `requires`.
   A feature-token name is lower kebab case (`registries/feature-tokens.md`), the form `TOKEN` in `settle.ts` and
@@ -260,7 +266,10 @@ never tagged.
   runs no script, and `attachment` for a script-capable type, so it cannot run script as the server's origin. Its codes
   pass `settle`: a server-attested code it was not handed becomes `invalid-input` with no `WWW-Authenticate` or
   `Retry-After`, a malformed code becomes `invalid-input`, and a message reaches only the problem's `detail`, a JSON
-  string. It gets no imports in T4, so it can reach no store and no identity.
+  string. It gets no imports in T4, so it reaches no store and no identity. A core with the object imports (ADR 0013)
+  lets a
+  verb reach the ObjectStore, and a core with the `identity` option lets it read a view of its caller through the
+  `identity` import (ADR 0028).
 - A deployer chooses `wall_ms` (clamped to 30 s), `mem_mb` (1 to 24 MiB, clamped), `produces` (one media type, a legal
   header value) and source up to 256 KiB. It cannot raise a limit past the ceiling or choose a header the core sets.
 - A caller chooses the route, the method, the input (12 MiB, or what the URL holds), the preconditions and the

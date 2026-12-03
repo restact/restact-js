@@ -16,6 +16,9 @@ Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the fu
 Amended 2026-11-29 for #15 (accepted by Nathan): section 2 and Runtimes, the object imports in process on any store where the
 engine has JSPI. See the amendment before Tests.
 
+Amended 2026-11-30 by ADR 0028: section 1 supplies `setSubject` and `setSubjectAt` under the `full` grant while the `identity`
+option is configured.
+
 Amended by ADR 0031 (2026-11-29), for #132: section 1's `query`, `getBytes` and `getBytesAt` bullet. `getBytes` and
 `getBytesAt` are supplied and answer none. `query` is supplied under `full` where the store has `scan`, and
 `verb-object-query` is advertised there; without `scan` it stays unsupplied and ends the invocation `501`.
@@ -43,6 +46,9 @@ is trusted.
 ### 1. Functions, tokens and the grant
 
 - The core supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
+- `setSubject` and `setSubjectAt` are supplied under the `full` grant while the `identity` option is configured (ADR 0028
+  section 8). Without it they stay unsupplied and the runner's stand-in answers `unsupported-feature`. Both have result
+  types, so a verb can catch that error, and only an uncaught one ends the invocation `501`.
 - `getBytes` and `getBytesAt` are supplied and answer none, since no object holds a binary value (ADR 0031 section 1).
   `query` is supplied where the store has `scan`, with the token `verb-object-query` (ADR 0031); without `scan` it stays
   unsupplied, and its call ends the invocation `501` `unsupported-feature`, since it has no error return. ADR 0014 supplies `shape` and `shapeAt`.

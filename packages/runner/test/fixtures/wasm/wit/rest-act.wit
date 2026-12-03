@@ -39,6 +39,8 @@ interface object {
     set-at: func(path: string, name: string, value: property-value) -> result<_, invocation-error>;
     set-at-if: func(path: string, name: string, value: property-value,
                     expected: option<property-value>) -> result<_, invocation-error>;
+    set-subject: func(name: string) -> result<_, invocation-error>;
+    set-subject-at: func(path: string, name: string) -> result<_, invocation-error>;
     remove: func(name: string) -> result<_, invocation-error>;
     remove-at: func(path: string, name: string) -> result<_, invocation-error>;
     record object-shape { properties: list<string>, children: list<string>, verbs: list<string> }

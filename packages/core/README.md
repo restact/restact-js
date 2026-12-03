@@ -245,6 +245,65 @@ declarations, and a code replacement writes a plain action's declarations (`{ ki
 
 The design and the rows of the parity table are in [ADR 0025](../../docs/decisions/0025-effective-grants.md).
 
+## Caller identity
+
+Without the `identity` option a verb's `identity` calls reach the runner's stand-in and no identity feature is advertised.
+With it, every script verb gets the `rest-act:plugin/identity` import, and a component gets it when it imports the
+interface. The server advertises `caller-identity`, `identity-subject-kind` and `caller-groups`.
+
+```ts
+const core = createCore({
+  // ...
+  identity: {
+    pairwiseKey: Buffer.from(process.env.PAIRWISE_KEY ?? "", "base64"), // at least 32 bytes, shared by every instance
+    claims: ["tenant"], // claim names a verb may read; none by default
+  },
+});
+```
+
+| Member                 | Meaning                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `pairwiseKey`          | A `Uint8Array` of at least 32 bytes. Required unless `discloseRealIdentity` is `true`. Never generated.       |
+| `discloseRealIdentity` | `true` gives verbs the real subject and every claim, and advertises `identity-real`. Default `false`.         |
+| `claims`               | Claim names a verb may read while not disclosing. `sub` and `act` are refused. Not allowed beside disclosure. |
+
+`createCore` throws a `TypeError` naming the member for a bad value, including a `claims` array with an own accessor element. It copies the key, imports the copy once as a
+non-extractable HMAC key and overwrites the copy, so a later change to your buffer changes nothing and no verb or log can
+read the key back.
+
+What a verb sees:
+
+- `subject()` is the pairwise subject of the caller for the verb's owner: HMAC-SHA-256 of the owner and the caller's
+  `sub` under your key, as 43 characters of base64url. It is the same across requests, instances and restarts, and
+  differs between owners, so two owners cannot link a caller. It is none for an anonymous caller. With disclosure it is
+  the real `sub`.
+- `subjectKind()` is `"pairwise"` or `"real"`; `isAnonymous()`, `roles()`, `scopes()` and `groups()` are the caller's.
+- `claim(name)` answers a listed name the caller carries, and none otherwise. Listing a claim such as `email` hands it to
+  every verb author. With disclosure, every claim answers except `act`.
+- In a composed tree each frame reads the identifier for its own verb's owner.
+- `invoker` and `actor` are not supplied. A component that imports either is refused `403` `disallowed-import` naming
+  the method.
+
+### Writing the caller's subject
+
+`object.setSubject(name)` and `object.setSubjectAt(path, name)` store the caller's real `sub` as text under `name`,
+so a verb can record who acted without ever reading the real subject in pairwise mode. They exist for script verbs and
+components under the `full` object grant while `identity` is configured, and the server then advertises `object-set-subject`.
+Without `identity` they answer `unsupported-feature`; under the `read` grant they answer `forbidden`.
+
+A call is checked in this order. A withheld `object` grant is `forbidden`. A `function` verb is
+`forbidden-side-effect`. In pairwise mode a signed-in caller must have consented, or the call is `forbidden` with
+nothing read or written: consent is given when the verb and every verb above it in the composed tree is owned by the
+caller, or when the caller's token carries the `identity:disclose` scope and has the principal's full authority. A
+delegated (`act`) credential never has the scope's effect. With `discloseRealIdentity` no consent is needed, since
+the verb reads the real subject anyway. The write then follows the rules of `set` or `setAt`: names, paths, reserved
+namespaces, `shared` scope, authority, `final`, the size cap, and buffering until the frame commits. An anonymous
+caller has no subject: the call is refused as a `set` is on a core with a provider, and `forbidden` without one, with
+nothing written.
+
+Replacing `pairwiseKey` changes every identifier a verb has read, so treat it as a secret you rotate on purpose. Instances
+that share a store must share it, as they share `etagKey`. The design is in [ADR 0028](../../docs/decisions/0028-caller-identity.md).
+
 ## Problem Details
 
 `problem(status, code, headers?, extra?)` builds the `application/problem+json` `Response` the core uses for its own
@@ -773,8 +832,9 @@ refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm
 and H19 are rules of restactd's
 [wasm-runner host contract](https://github.com/stackumi/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
 
-1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request` and
-   `response` is `403` `disallowed-import`, so `identity`, `event`, `llm` and `webhook` are refused. So is an import of
+1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request`,
+   `response` and, while the [`identity`](#caller-identity) option is configured, `identity` is `403`
+   `disallowed-import`, so `event`, `llm` and `webhook` are refused. So is an import of
    `compose` under a `grants` ceiling that denies it, and of `object` where the host grants none.
 2. An import of `request` or `response` is `403` `disallowed-import` on a core without `verb-http-handler`, with no
    store read. On a core with it, the import is `400` naming the `http` parameter for a `POST` without `http=true` (no
@@ -785,9 +845,11 @@ and H19 are rules of restactd's
    `403` `disallowed-import` unless restact-js implements it (H15): `log` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
    `shape` and `shape-at` on `object` (and `query`, where `verb-object-query` is advertised), `method` and `header` on
-   `request`, and `set-status`, `set-header` and `set-content-type` on `response`. A `request` or `response` entry counts
-   only when its interface is imported. `types` has none. `get-bytes`, `set-bytes` and `set-subject` on `object`, and
-   `query` where the token is not advertised, are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
+   `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while
+   `identity` is configured, and `set-status`, `set-header` and `set-content-type` on `response`. A `request` or
+   `response` entry counts only when its interface is imported. `types` has none. `set-subject` and `set-subject-at`
+   on `object` are implemented while `object-set-subject` is advertised. `get-bytes` and `set-bytes` on `object`,
+   `query` where the token is not advertised, and `invoker` and `actor` on `identity`, are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
    host does not grant or its record withholds.
 
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
@@ -875,12 +937,14 @@ refusal's status, not the verb's. A frame holds a bounded amount: held writes to
 `object-too-large`. The commit stops at the frame's deadline with `504` and starts no further write once the request
 deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is
 `unsupported-feature`, both with no store call. Under the full tier, `getBytes` and `getBytesAt` answer none (no object
-holds a binary value until `binary-values`, #344) and `setSubject` and `setSubjectAt` are not supplied (`501`, the
-runner's), as is `query` where the store has no `scan`; the read tier forbids the two setters and answers the rest as
-the ceiling section's table says. A component that imports `get-bytes`, `get-bytes-at`, `set-subject` or
-`set-subject-at` (or `query`, without `verb-object-query`) is refused at upload as
-`disallowed-import` with `403` (H15 on the full tier; on the read tier the ceiling's own rule, see
-[Grant ceiling](#grant-ceiling)).
+holds a binary value until `binary-values`, #344), and `setSubject` and `setSubjectAt` are supplied only while
+[`identity`](#caller-identity) is configured (see [Writing the caller's subject](#writing-the-callers-subject)); without
+it they are not supplied (`501`, the runner's), as is `query` where the store has no `scan`. The read tier forbids the
+two setters and answers the rest as the ceiling section's table says. A component that imports `get-bytes` or
+`get-bytes-at` (or `query`, without `verb-object-query`) is refused at upload as `disallowed-import` with `403` (H15 on
+the full tier; on the read tier the ceiling's own rule, see [Grant ceiling](#grant-ceiling)). A component may import
+`set-subject` and `set-subject-at` while `object-set-subject` is advertised; without it, or under the read tier, the
+import is refused.
 
 `shape()` and `shapeAt(path)` return `{ properties, children, verbs }` for the caller, from committed state.
 `properties` are exactly the names a `getAt` of the path by the caller returns a value for: the readable own members,

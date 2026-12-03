@@ -12,6 +12,9 @@ Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload a
 
 Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).
 
+Amended 2026-11-30 by ADR 0028: section 3 steps 4.1 and 4.3, ruling I and the Alternatives treat `identity` and
+`set-subject` as implemented while the `identity` option is configured.
+
 ## Context
 
 The draft requires a server to produce and execute the WebAssembly representation of a verb (§languages), and
@@ -171,8 +174,9 @@ type Envelope = {
    stripped, so `@0.1.1` and `@0.1.0+x` match as `@0.1.0` does.
    1. An import whose namespace is neither `rest-act:plugin/` nor `wasi:` is `403` (`disallowed-import`); the runner
       has refused it already, so this is a second check, not the first. A `rest-act:plugin/` interface outside
-      `types`, `host`, `compose`, `object`, `request` and `response` is `403` naming it: restact-js does not implement
-      `identity`, `event`, `llm` or `webhook`. This check stands where H16 puts the `llm` connector check.
+      `types`, `host`, `compose`, `object`, `request`, `response` and, while the `identity` option is configured,
+      `identity` is `403` naming it: restact-js does not implement `event`, `llm` or `webhook`
+      (ADR 0028 section 7). This check stands where H16 puts the `llm` connector check.
    2. H16 and H§http-guest. An import of `rest-act:plugin/request` or `rest-act:plugin/response` is `403`
       (`disallowed-import`), "module imports forbidden interface '<name>'", on a core that does not advertise
       `verb-http-handler`. On a core that does, it is `400` (`invalid-input`) naming `http`, "the component imports
@@ -187,12 +191,15 @@ type Envelope = {
       entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
       method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
       `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` on `object`, `method`
-      and `header` on `request`, and `set-status`, `set-header` and `set-content-type` on `response`; every other
+      and `header` on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on
+      `identity` while the `identity` option is configured, and `set-status`, `set-header` and `set-content-type` on `response`; every other
       interface, `types` included, has none. A `request` or `response` method entry counts only when the component
       also imports that interface: H16 judges the import list, and VALIDATE never produces an envelope in which the
       two disagree. At this pin the verb world's `object` also declares `get-bytes`,
       `get-bytes-at` (`object-binary`), `set-bytes`, `set-bytes-at` (`object-binary-write`), `query`
-      (`verb-object-query`), `set-subject` and `set-subject-at` (`object-set-subject`), and each is refused.
+      (`verb-object-query`), and each is refused, as are `invoker` and `actor` on `identity`. `set-subject` and
+      `set-subject-at` (`object-set-subject`) are implemented while that token is advertised, which needs the `identity`
+      option and the `full` object tier.
       A method a later pair adds is refused until restact-js implements it, since the draft gives every added method
       its own token (§wit-contract). Every entry is checked, so a component that imports the interface twice, under
       two names, is refused for a method either name declares.
@@ -474,8 +481,9 @@ does. It is not part of this record.
   compiler on the invocation path at the planter's choosing. The call fails closed instead.
 - Grant from discovery's `interfaces` rule for scripts: a component's imports are its manifest (§capabilities), and
   a server that granted less than it imports would only fail at the call.
-- Accept `identity`, `event` or `llm` imports and refuse each call: §capabilities requires `403` at upload for an
-  interface the server does not implement, and a deployer learns it then rather than at run time.
+- Accept `event` or `llm` imports, or `identity` on a core without the `identity` option, and refuse each call:
+  §capabilities requires `403` at upload for an interface the server does not implement, and a deployer learns it then
+  rather than at run time.
 - Parse the component in the core for H15: decided against on 2026-11-11, and the envelope carries the function list.
 - H15 as a list of the refused methods in place of the implemented ones: a method a later pair adds would deploy
   and fail at the call, which §capabilities forbids.
@@ -592,7 +600,8 @@ For #190 (Nathan, 2026-11-19 and 2026-11-20):
   `maxComputeUnits` stays off a core that composes (section 5).
 - **I. H15.** The core refuses at deploy the methods it does not implement (section 3 step 4.3): `get-bytes`,
   `get-bytes-at`, `set-bytes`, `set-bytes-at` and `query`, and `path`, `set-at-if`, `remove` and `remove-at` are
-  accepted. `set-subject` and `set-subject-at`, which the pinned verb world also declares, fall under the same rule.
+  accepted. `set-subject` and `set-subject-at`, which the pinned verb world also declares, fall under the same rule while
+  `object-set-subject` is not advertised.
   This closes #154.
 - **J. H16.** `request` and `response` imports are refused at deploy (section 3 step 4.2), the runtime build's
   `request` and `response` imports are bound to stand-ins that refuse, and mode `0x03` stays out of this record

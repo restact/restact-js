@@ -10,6 +10,8 @@ export type HostGrants = Readonly<{
   compose: "full" | "unadvertised" | "denied";
   object: "full" | "read" | "none";
   http: boolean;
+  // Whether identity is configured (ADR 0028).
+  identity: boolean;
   // ADR 0031 section 7: the verb tier's `query`, where object is full or read and the store can scan.
   query: boolean;
 }>;
@@ -19,6 +21,7 @@ type Tri = "full" | "trap" | "none";
 export type EffectiveGrants = Readonly<{
   compose: "full" | "stub" | "none";
   object: "full" | "read" | "none";
+  identity: "full" | "none";
   request: Tri;
   response: Tri;
   // The record's own `grants`: a withheld kind that is bound still refuses every call.
@@ -68,6 +71,7 @@ export function hostGrants(o: {
   objects: { writable: boolean; children: boolean; sync: boolean; scan: boolean };
   verbs: { sync: boolean };
   http: boolean;
+  identity: boolean;
 }): HostGrants {
   const async = o.runner.asyncImports === true;
   const compose =
@@ -84,6 +88,7 @@ export function hostGrants(o: {
     compose,
     object: reads ? (full ? "full" : "read") : "none",
     http: o.http,
+    identity: o.identity,
     query: reads && o.objects.scan,
   });
 }
@@ -170,6 +175,7 @@ export function verifyGated(rec: Pick<VerbHeader, "declarations">): boolean {
 const PLUGIN = "rest-act:plugin/";
 export const COMPOSE = `${PLUGIN}compose`;
 export const OBJECT = `${PLUGIN}object`;
+export const IDENTITY = `${PLUGIN}identity`;
 const HOST = `${PLUGIN}host`;
 const REQUEST = `${PLUGIN}request`;
 const RESPONSE = `${PLUGIN}response`;
@@ -191,6 +197,7 @@ export function effectiveGrants(
   }
   let compose: EffectiveGrants["compose"];
   let object: EffectiveGrants["object"];
+  let identity: EffectiveGrants["identity"];
   let request: Tri;
   let response: Tri;
   let names: string[];
@@ -203,20 +210,24 @@ export function effectiveGrants(
           ? "full"
           : "stub";
     object = imports.has(OBJECT) ? host.object : "none";
+    identity = host.identity && imports.has(IDENTITY) ? "full" : "none";
     const http = decl !== undefined && host.http;
     request = http && imports.has(REQUEST) ? "full" : "none";
     response = http && imports.has(RESPONSE) ? "full" : "none";
     names = [...imports]
       .filter((i) => !(i === COMPOSE && (compose !== "full" || w.compose)))
       .filter((i) => !(i === OBJECT && (object === "none" || w.object)))
+      .filter((i) => !(i === IDENTITY && identity === "none"))
       .sort();
   } else {
     compose = host.compose === "full" ? "full" : "none";
     object = host.object;
+    identity = host.identity ? "full" : "none";
     request = response = !host.http ? "none" : decl ? "full" : "trap";
     names = [
       HOST,
       ...(compose === "full" && !w.compose ? [COMPOSE] : []),
+      ...(identity === "full" ? [IDENTITY] : []),
       ...(object !== "none" && !w.object ? [OBJECT] : []),
       ...(request === "full" ? [REQUEST] : []),
       ...(response === "full" ? [RESPONSE] : []),
@@ -225,6 +236,7 @@ export function effectiveGrants(
   return {
     compose,
     object,
+    identity,
     request,
     response,
     withheld: w,

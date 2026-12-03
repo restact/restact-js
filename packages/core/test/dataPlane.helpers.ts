@@ -143,6 +143,8 @@ export function rig(
     // The routing base and the base that references carry (#37); both default to the rig's BASE.
     basePath?: string;
     publicBasePath?: unknown;
+    // ADR 0028: the caller-identity option; unknown so a test can pass a malformed one.
+    identity?: unknown;
     // The origin references carry, the Host allowlist and the cross-site allowlist (#347).
     publicOrigin?: unknown;
     hosts?: string[];
@@ -215,6 +217,7 @@ export function rig(
     ...((over.objectBinding === undefined
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),
+    ...((over.identity === undefined ? {} : { identity: over.identity }) as Partial<CoreOptions>),
     ...((over.ownerQuota === undefined
       ? {}
       : { ownerQuota: over.ownerQuota }) as Partial<CoreOptions>),

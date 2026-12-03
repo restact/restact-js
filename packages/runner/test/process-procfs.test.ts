@@ -1,7 +1,7 @@
 // Tests for the process executor's /proc and cgroup parsers (ADR 0024 slice 6a, design note task 6a.1). The numbers in the
-// test names are the note's (6a.P01 to 6a.P16); P17 and P18 add the shared hostile-text and prototype checks; I1 to I4
-// and M1 to M3 name the review findings of task 6a.1. Pure, except P16, which reads this test process's own /proc and
-// is skipped off Linux, and the P15 import check, which writes nothing. No process is spawned.
+// test names are the note's (6a.P01 to 6a.P16); P17 and P18 add the shared hostile-text and prototype checks. Pure,
+// except P16, which reads this test process's own /proc and is skipped off Linux, and the P15 import check, which
+// creates and removes one empty directory under the system temp directory. No process is spawned.
 //
 // The text under fixtures/procfs/ was recorded by scripts/capture-procfs.ts on the images slice 8 names. The expected
 // values in each expected.json were worked out by hand from that text. The parsers are pure (no node: import); slice
@@ -544,6 +544,18 @@ test("6a.P15 makeScrub does not rewrite a path whose component only starts with 
   assert.equal(s("/home/alice/x /home/al/y /home/al"), "/home/alice/x /home/user/y /home/user");
 });
 
+test("6a.P15 makeScrub strips trailing slashes from a home and skips one that is then empty", async () => {
+  const s = await scrubOf(["/home/ann/", "///"], "zed");
+  assert.equal(s("/home/ann/src /home/ann /home/annie"), "/home/user/src /home/user /home/annie");
+});
+
+test("6a.P15 makeScrub matches a home only at the start of a path", async () => {
+  const s = await scrubOf(["/root"], "zed");
+  assert.equal(s("/dev/root /sysroot/x"), "/dev/root /sysroot/x");
+  assert.equal(s("/root/x"), "/home/user/x");
+  assert.equal(s("/root\n/root"), "/home/user\n/home/user");
+});
+
 test("6a.P15 makeScrub ignores an empty home and the root directory", async () => {
   const s = await scrubOf(["", "/"], "zed");
   assert.equal(s("/ /etc/x /home/q\n"), "/ /etc/x /home/q\n");
@@ -776,9 +788,9 @@ test("6a.P18 keys named like Object.prototype members in the text change nothing
   assert.equal(({} as Record<string, unknown>).inactiveFile, undefined);
 });
 
-// ---- I2: lines the parsers do not read are skipped whatever their length ---------------------------------------------
+// ---- P09: lines the parsers do not read are skipped whatever their length ---------------------------------------------
 
-test("6a.I2 a 90-layer overlay line (over 6,000 characters) parses with the rest of mountinfo", () => {
+test("6a.P09 a 90-layer overlay line (over 6,000 characters) parses with the rest of mountinfo", () => {
   const layers = Array.from(
     { length: 90 },
     (_, i) => `/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/${i + 1}/fs`,
@@ -800,7 +812,7 @@ test("6a.I2 a 90-layer overlay line (over 6,000 characters) parses with the rest
   assert.equal(mounts.length, (parseMountinfo(rec(same, "self-mountinfo"))?.length ?? 0) + 1);
 });
 
-// ---- I3: an absent field is the failure value --------------------------------------------------------------------------
+// ---- P02, P06, P07, P11, P17: an absent field is the failure value ------------------------------------------------------
 
 const dropLine = (text: string, startsWith: string): string => {
   const kept = text.split("\n").filter((l) => !l.startsWith(startsWith));
@@ -810,7 +822,7 @@ const dropLine = (text: string, startsWith: string): string => {
 };
 
 for (const dir of CAPTURES) {
-  test(`6a.I3 parseStatus fails when any field its callers read is absent (${dir})`, () => {
+  test(`6a.P02 parseStatus fails when any field its callers read is absent (${dir})`, () => {
     for (const f of ["self-status", "pid1-status"]) {
       const text = rec(dir, f);
       assert.notEqual(parseStatus(text), undefined, `${f} parses whole`);
@@ -830,7 +842,7 @@ for (const dir of CAPTURES) {
     }
   });
 
-  test(`6a.I3 parseLimits fails when any of its five rows is absent (${dir})`, () => {
+  test(`6a.P06 parseLimits fails when any of its five rows is absent (${dir})`, () => {
     const text = rec(dir, "self-limits");
     assert.notEqual(parseLimits(text), undefined, "the limits parse whole");
     for (const row of [
@@ -844,11 +856,11 @@ for (const dir of CAPTURES) {
     }
   });
 
-  test(`6a.I3 parseMeminfo fails without MemAvailable (${dir})`, () => {
+  test(`6a.P07 parseMeminfo fails without MemAvailable (${dir})`, () => {
     assert.equal(parseMeminfo(dropLine(rec(dir, "meminfo"), "MemAvailable:")), undefined);
   });
 
-  test(`6a.I3 parseMemoryStat fails without inactive_file (${dir})`, () => {
+  test(`6a.P11 parseMemoryStat fails without inactive_file (${dir})`, () => {
     for (const level of [0, 1, 2]) {
       const text = rec(dir, `cgroup-${level}-memory.stat`);
       assert.notEqual(parseMemoryStat(text), undefined, `level ${level} parses whole`);
@@ -857,22 +869,22 @@ for (const dir of CAPTURES) {
   });
 }
 
-test("6a.I3 text with none of the fields a parser needs is the failure value", () => {
+test("6a.P17 text with none of the fields a parser needs is the failure value", () => {
   assert.equal(parseLimits("hello\n"), undefined);
   assert.equal(parseMemoryStat("x\n"), undefined);
   assert.equal(parseStatus("hello\n"), undefined);
   assert.equal(parseMeminfo("hello\n"), undefined);
 });
 
-// ---- M2: rules the parsers state and no other test pins ----------------------------------------------------------------
+// ---- P17: blank lines ---------------------------------------------------------------------------------------------------
 
-test("6a.M2 blank lines are refused in cgroup, mountinfo and the id maps", () => {
+test("6a.P17 blank lines are refused in cgroup, mountinfo and the id maps", () => {
   assert.equal(parseCgroup("0::/a\n\n"), undefined);
   assert.equal(parseMountinfo(`\n${rec(same, "self-mountinfo")}`), undefined);
   assert.equal(parseIdMap("0 0 1\n\n"), undefined);
 });
 
-test("6a.M2 blank lines are ignored in status, limits, meminfo and memory.stat", () => {
+test("6a.P17 blank lines are ignored in status, limits, meminfo and memory.stat", () => {
   // Inserted after the first line, so the text still ends with one newline and parses as before.
   const blank = (t: string) => t.replace("\n", "\n\n");
   for (const [parse, text] of [

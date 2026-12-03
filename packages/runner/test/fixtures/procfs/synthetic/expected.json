@@ -1390,6 +1390,13 @@
       "expect": "undefined"
     },
     {
+      "id": "stat-newline-after-comm-second-line",
+      "label": "P03",
+      "parser": "parseStat",
+      "text": "7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2\n9\n",
+      "expect": "undefined"
+    },
+    {
       "id": "stat-newline-comm-no-close-paren",
       "label": "P03",
       "parser": "parseStat",
@@ -2685,6 +2692,13 @@
       "label": "P09",
       "parser": "parseMountinfo",
       "lines": ["36 35 98:0 / /m rw - ext3 /dev/root "],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-optional-field-empty",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /m rw  shared:1 - ext3 /dev/root rw"],
       "expect": "undefined"
     },
     {

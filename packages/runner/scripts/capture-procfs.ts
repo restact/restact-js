@@ -25,8 +25,10 @@ export const makeScrub = (
   userName: string,
 ): ((text: string) => string) => {
   const forms = new Set<string>();
-  for (const h of homes) {
-    if (h === "" || h === "/") continue;
+  for (const hRaw of homes) {
+    // A trailing slash would stop /home/ann/ matching /home/ann/src and /home/ann.
+    const h = hRaw.replace(/\/+$/, "");
+    if (h === "") continue;
     forms.add(h);
     forms.add(h.replace(/[ \t\n\\]/g, (c) => MOUNT_ESCAPES[c] ?? c));
   }
@@ -35,7 +37,8 @@ export const makeScrub = (
     forms.size === 0
       ? undefined
       : new RegExp(
-          `(?:${[...forms]
+          // A home matches only at a path start, so /dev/root and /sysroot are left alone for the home /root.
+          `(?<![A-Za-z0-9_.~/-])(?:${[...forms]
             .sort((a, b) => b.length - a.length)
             .map(escapeRe)
             .join("|")})(?![A-Za-z0-9_.-])`,

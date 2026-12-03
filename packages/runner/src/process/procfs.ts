@@ -391,7 +391,7 @@ const unescapeMount = (s: string): string | undefined => {
 const mountLine = (line: string): Mount | undefined => {
   const t = line.split(" ");
   // Only the source may be empty (`mount -t tmpfs "" dir`); that is checked once the separator is found.
-  // The optional fields run up to a lone "-"; paths start with "/" so none of the first six fields is one.
+  // The optional fields run from the seventh field up to a lone "-".
   let sep = -1;
   for (let i = 6; i < t.length; i++) {
     if (t[i] === "-") {

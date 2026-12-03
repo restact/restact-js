@@ -14,7 +14,6 @@ import {
   checkMemoryOption,
   checkRun,
   checkValidate,
-  MAX_MEMORY as DEFAULT_MEMORY_CEILING,
   encodeRun,
   encodeValidate,
   MAX_MEMORY,
@@ -124,7 +123,7 @@ export type WorkerdDriver = {
   close(): Promise<void>;
 };
 
-// ruling 25, ADR 0026 section 11: closed until the hosted contract job has passed (W8 opens it).
+// ADR 0026 section 11: closed until the hosted contract job has passed.
 const GATE_OPEN: boolean = false;
 const GATE_CLOSED = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const CLOCK_ADVANCED =
@@ -248,7 +247,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     );
   if (typeof RpcTarget !== "function")
     throw new TypeError("createWorkerdDriver: RpcTarget must be the class from cloudflare:workers");
-  // W7 counts the day's child time against this; W5 only validates it.
+  // The budget is validated here; the day's child time is not counted against it yet.
   if (budget === undefined) throw new TypeError(NO_BUDGET);
   if (
     budget !== false &&
@@ -291,7 +290,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   ) => {
     // The executor's text reaches a subscriber only as untrustedHead.
     const untrustedHead =
-      typeof extra.message === "string" ? escapeAndCut(extra.message).line : undefined;
+      typeof extra.message === "string" ? escapeAndCut(extra.message).line.slice(1, -1) : undefined;
     emitter.emit({
       kind: "start-failed",
       slot: null,
@@ -481,7 +480,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           }
           r.session = session;
         }
-        if (settled || r.ended) return;
+        if (settled) return;
+        if (r.ended) {
+          // The root ended while this child waited for admission; nothing was sent.
+          await bridge.finish({ kind: "error", code: "unavailable", message: NOTHING_RAN });
+          return;
+        }
         const s = session;
         // The limit is rounded up and never below the time left, so cpuMs cannot end a call before its deadline.
         const cpuMs = Math.min(

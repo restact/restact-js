@@ -1,4 +1,4 @@
-// Slot names, levels and the request checks the front makes before it spends a slot (W5 decisions sections 1 and 6).
+// Slot names, levels and the request checks the front makes before it spends a slot (ADR 0026 sections 8 and 9).
 // Pure: no I/O, no imports.
 
 export const ANON = "anon";

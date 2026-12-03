@@ -9,11 +9,20 @@ import { compileModules, RunnerIntegrityError as FromLoad } from "../src/load.ts
 import { ensureGen } from "./helpers.ts";
 import { closure, loadBundle, loadChildCode, loadScan } from "./workerd-ship-helpers.ts";
 
-const ENTRIES = ["src/workerd/executor.ts", "src/workerd/code.ts"];
+// durable.ts and retire.ts (W5d) join the executor script: the Durable Object wrapper and the L1 retire hook.
+const ENTRIES = [
+  "src/workerd/executor.ts",
+  "src/workerd/code.ts",
+  "src/workerd/durable.ts",
+  "src/workerd/retire.ts",
+];
 const WITHIN = [
   "src/workerd/executor.ts",
   "src/workerd/code.ts",
   "src/workerd/digest.ts",
+  "src/workerd/durable.ts",
+  "src/workerd/retire.ts",
+  "src/workerd/wireVersion.ts",
   "src/integrityError.ts",
   "gen/integrity.js",
 ];

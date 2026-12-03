@@ -1,7 +1,8 @@
 // The L1 retire hook (ADR 0026 section 7; #336). abortIsolate runs inside the child, and a child's own reply says nothing
 // reliable about whether it happened, so the end is observed from this side: after retire() a probe asks the loader for
 // the same id with a getCode callback that sets a mark. The platform runs getCode only when it creates an isolate, so
-// the mark means the old isolate is gone. Anything else, expiry included, rejects with a fixed text: the executor
+// the mark means the old isolate is gone (an assumption about the platform, to be checked by a hosted measurement).
+// Anything else, expiry included, rejects with a fixed text: the executor
 // quarantines the id. This module imports nothing from cloudflare:; the loader and the code factory are injected.
 
 /** Gap between probes, and the bound on the whole hook. The slot stays busy until the hook settles. */
@@ -55,27 +56,39 @@ export function createRetire(o: {
           },
         );
       });
-    const pause = (ms: number) => bounded(new Promise<void>((r) => setTimeout(r, ms)));
+    // Capped at what is left, so no pause timer outlives the bound.
+    const pause = (ms: number) =>
+      new Promise<void>((r) => setTimeout(r, Math.max(0, Math.min(ms, left()))));
 
     const kind = id.slice(0, id.indexOf(":"));
     let marked = false;
+    let setMark: () => void = () => {};
+    // Resolves when getCode runs, so a slow probe run cannot hide a fresh isolate.
+    const mark = new Promise<void>((r) => {
+      setMark = r;
+    });
     try {
       const entry = (stub as Stub).getEntrypoint("Runner", { limits: { cpuMs: CPU_MS } });
       // Its reply and its error are both ignored: only the mark proves anything.
       await bounded(Promise.resolve(entry.retire()).catch(() => undefined));
       for (;;) {
+        if (left() <= 0) throw new Error(NOT_OBSERVED);
         const probe = o.loader
           .get(id, () => {
             marked = true;
+            setMark();
             return (o.code(kind) as () => unknown)();
           })
           .getEntrypoint("Runner", { limits: { cpuMs: CPU_MS } });
         // The old isolate answers or fails; a fresh one runs getCode first. What the child says is dropped.
         await bounded(
-          Promise.resolve(probe.run(new Uint8Array(0), NO_BRIDGE, { kind: "-" })).then(
-            () => undefined,
-            () => undefined,
-          ),
+          Promise.race([
+            Promise.resolve(probe.run(new Uint8Array(0), NO_BRIDGE, { kind: "-" })).then(
+              () => undefined,
+              () => undefined,
+            ),
+            mark,
+          ]),
         );
         if (marked) return;
         await pause(PROBE_EVERY_MS);

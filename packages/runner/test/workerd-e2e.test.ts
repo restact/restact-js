@@ -38,7 +38,7 @@ import { defineExecutor } from "./src/workerd/durable.ts";
 import * as js from "./gen/workerd/js-child.js";
 
 const cc = childCode({ js: { mainModule: js.mainModule, compatibilityDate: js.compatibilityDate, modules: js.modules, cores: js.cores } });
-export const Executor = defineExecutor(DurableObject, RpcTarget, { build: cc.build, code: (kind) => cc.code(kind) });
+export const Executor = defineExecutor(DurableObject, RpcTarget, { build: cc.build, code: (kind) => cc.code(kind), verify: () => cc.verify() });
 export default { fetch: () => new Response("executor") };
 `;
 

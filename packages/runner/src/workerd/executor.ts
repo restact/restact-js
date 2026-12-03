@@ -21,16 +21,19 @@ const MAX_QUARANTINED = 10;
 /** Bytes of frames waiting in one slot's queues. Isolates are shared with other objects, so one slot must not exhaust them. */
 const MAX_HELD_BYTES = 32 * 1024 * 1024;
 
+// Fixed, and it names no bound key: the text may reach a log the binding names must not.
+export const ENV_REFUSAL =
+  "the executor env must bind only LOADER: remove every other binding from the executor service";
+
 /**
  * An executor's env may hold LOADER and nothing else: a further binding would give a child-adjacent isolate authority
  * it must never hold (ADR 0026 section 1). ownKeys also sees non-enumerable and symbol keys.
  */
 export function checkExecutorEnv(env: unknown): void {
-  if (typeof env !== "object" || env === null)
-    throw new Error("executor env must hold LOADER and nothing else");
+  if (typeof env !== "object" || env === null) throw new Error(ENV_REFUSAL);
   const keys = Reflect.ownKeys(env);
   if (keys.length > 1 || (keys.length === 1 && keys[0] !== "LOADER")) {
-    throw new Error("executor env must hold LOADER and nothing else");
+    throw new Error(ENV_REFUSAL);
   }
 }
 
@@ -122,6 +125,8 @@ const unavailable = (why: string): RunResult => ({
 
 type QueuedFrame = {
   frame: Uint8Array;
+  /** The length counted against the slot's cap, fixed when the frame was accepted. */
+  bytes: number;
   bridge: FrontBridge;
   cpuMs: number;
   kind: ChildKind;
@@ -287,11 +292,14 @@ export class ExecutorSession {
     if (typeof token !== "string") return Promise.resolve(unavailable("no frame token"));
     if (this.#tokens.has(token)) return Promise.resolve(unavailable("duplicate frame token"));
     const k = kind as ChildKind;
-    const bytes = typeof frame?.byteLength === "number" ? frame.byteLength : 0;
+    // Anything else would count as 0 bytes and slip past the cap, whatever byteLength it claims.
+    if (!(frame instanceof Uint8Array)) return Promise.resolve(unavailable("frame is not bytes"));
+    const bytes = frame.byteLength;
     if (bytes > MAX_HELD_BYTES) return Promise.resolve(unavailable("frame over the byte cap"));
     return new Promise<RunResult>((resolve) => {
       const item: QueuedFrame = {
         frame,
+        bytes,
         bridge,
         cpuMs,
         kind: k,
@@ -346,7 +354,7 @@ export class ExecutorSession {
   #unhold(q: QueuedFrame): void {
     if (!q.held) return;
     q.held = false;
-    this.#host.bytes.held -= typeof q.frame?.byteLength === "number" ? q.frame.byteLength : 0;
+    this.#host.bytes.held -= q.bytes;
   }
 
   #maybeFree(): void {
@@ -404,8 +412,8 @@ export class ExecutorSession {
     const gate: Gate = { revoked: false };
     this.#gates.set(q.token, gate);
     const { token, kind: childKind, resolve, frame } = q;
-    const fwd = new o.forwarder(q.bridge, gate);
     try {
+      const fwd = new o.forwarder(q.bridge, gate);
       stub = this.#host.loader().get(id, o.code(q.kind));
       entry = stub.getEntrypoint("Runner", { limits: { cpuMs: q.cpuMs } });
       // The token is the executor's own; the child gets a copy without it and the caller's object stays intact. The kind is the

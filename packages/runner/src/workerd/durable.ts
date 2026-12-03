@@ -2,13 +2,22 @@
 // injected, so this module imports nothing from cloudflare: and loads on Node for tests; the shipped main module passes
 // DurableObject and RpcTarget. One object is one slot: the first admit fixes its slot name and level, and the Executor is
 // built then.
-import { checkExecutorEnv, Executor, type ExecutorSession, type RunResult } from "./executor.ts";
+import {
+  checkExecutorEnv,
+  ENV_REFUSAL,
+  Executor,
+  type ExecutorSession,
+  type RunResult,
+} from "./executor.ts";
 import { createRetire } from "./retire.ts";
 import { WIRE_VERSION } from "./wireVersion.ts";
 
 /** Tickets waiting in admit, by the front's ticket. The Executor's own queue cap is the same number. */
 const MAX_TICKETS = 16;
 const MAX_NAME = 200;
+// Fixed: the verify error's text names bundle details that stay out of the front's answer.
+const BUNDLE_REFUSAL =
+  "the executor's child bundle failed its integrity check; redeploy the executor script with the bundle shipped in the same @restact/runner version";
 const WIRE_FIX = "deploy the front and the executor script from one @restact/runner version";
 
 type Unavailable = { status: "unavailable"; message: string; reason?: "wire-mismatch" };
@@ -21,7 +30,12 @@ type Base = new (ctx: unknown, env: unknown) => object;
 export function defineExecutor(
   DurableObjectBase: Base,
   RpcTarget: Rpc,
-  o: { build: string; code(kind: string): unknown },
+  o: {
+    build: string;
+    code(kind: string): unknown;
+    /** The bundle check, called once at the first admit; a rejection makes every admit unavailable. */
+    verify?: () => Promise<void>;
+  },
 ): new (
   ctx: unknown,
   env: unknown,
@@ -60,15 +74,27 @@ export function defineExecutor(
     #slot = "";
     #level: Level = "L2";
     readonly #tickets = new Map<string, AbortController>();
+    #verified: Promise<boolean> | undefined;
 
     constructor(ctx: unknown, env: unknown) {
       checkExecutorEnv(env);
+      // The Durable Object has no use for an env without the loader, so it refuses one now, not at the first admit.
+      if (!Object.hasOwn(env as object, "LOADER")) throw new Error(ENV_REFUSAL);
       super(ctx, env);
       this.#env = env as { LOADER: unknown };
     }
 
-    // Validates the request and builds the Executor on the first good one. A refused admit fixes nothing.
-    #executor(a: unknown): Executor | Unavailable {
+    // The bundle check runs once and its verdict is kept, so a bad bundle stays refused for the life of the object.
+    #bundleOk(): Promise<boolean> {
+      this.#verified ??= (async () => o.verify?.())().then(
+        () => true,
+        () => false,
+      );
+      return this.#verified;
+    }
+
+    // Validates the request without fixing anything.
+    #check(a: unknown): { slot: string; level: Level } | Unavailable {
       if (typeof a !== "object" || a === null) return refuse("bad admit request");
       const { slot, level, wire } = a as Record<string, unknown>;
       if (wire !== WIRE_VERSION) return { ...refuse(`${WIRE_FIX}.`), reason: "wire-mismatch" };
@@ -80,6 +106,11 @@ export function defineExecutor(
       ) {
         return refuse("bad admit request");
       }
+      return { slot, level };
+    }
+
+    // Builds the Executor on the first good request. Called only after every check has passed, so a refused admit fixes nothing.
+    #executor(slot: string, level: Level): Executor | Unavailable {
       if (this.#exec) {
         // The object cannot read its own name, so the first admit's is the only one it can hold to.
         if (slot !== this.#slot || level !== this.#level)
@@ -103,19 +134,27 @@ export function defineExecutor(
     async tryAdmit(
       a: unknown,
     ): Promise<{ status: "admitted"; session: Session } | { status: "busy" } | Unavailable> {
-      const x = this.#executor(a);
+      const c = this.#check(a);
+      if ("status" in c) return c;
+      if (!(await this.#bundleOk())) return refuse(BUNDLE_REFUSAL);
+      const x = this.#executor(c.slot, c.level);
       if (!(x instanceof Executor)) return x;
       const r = await x.tryAdmit();
       return r.status === "admitted" ? { status: "admitted", session: new Session(r.session) } : r;
     }
 
     async admit(a: unknown): Promise<{ status: "admitted"; session: Session } | Unavailable> {
-      const x = this.#executor(a);
-      if (!(x instanceof Executor)) return x;
+      const c = this.#check(a);
+      if ("status" in c) return c;
+      // After the await, so the ticket checks and the map insert below run with no gap between them.
+      if (!(await this.#bundleOk())) return refuse(BUNDLE_REFUSAL);
+      // The ticket is checked before the executor is built: a refused admit must not fix the slot or level.
       const ticket = (a as { ticket?: unknown }).ticket;
       if (typeof ticket !== "string" || ticket === "") return refuse("no admit ticket");
       if (this.#tickets.has(ticket)) return refuse("admit ticket in use");
       if (this.#tickets.size >= MAX_TICKETS) return refuse("too many waiting admits");
+      const x = this.#executor(c.slot, c.level);
+      if (!(x instanceof Executor)) return x;
       // No AbortSignal crosses RPC, so the front ends a waiting admit with cancelAdmit(ticket).
       const ac = new AbortController();
       this.#tickets.set(ticket, ac);

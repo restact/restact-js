@@ -18,6 +18,22 @@ const ABORT_MESSAGE = "abortIsolate() was called.";
  * ids in flight plus quarantined stay under 20. Past it the instance refuses to start anything until it resets. */
 const MAX_QUARANTINED = 10;
 
+/** Bytes of frames waiting in one slot's queues. Isolates are shared with other objects, so one slot must not exhaust them. */
+const MAX_HELD_BYTES = 32 * 1024 * 1024;
+
+/**
+ * An executor's env may hold LOADER and nothing else: a further binding would give a child-adjacent isolate authority
+ * it must never hold (ADR 0026 section 1). ownKeys also sees non-enumerable and symbol keys.
+ */
+export function checkExecutorEnv(env: unknown): void {
+  if (typeof env !== "object" || env === null)
+    throw new Error("executor env must hold LOADER and nothing else");
+  const keys = Reflect.ownKeys(env);
+  if (keys.length > 1 || (keys.length === 1 && keys[0] !== "LOADER")) {
+    throw new Error("executor env must hold LOADER and nothing else");
+  }
+}
+
 export type FrontBridge = {
   call(iface: string, fn: string, args: unknown): unknown;
   log(line: unknown): unknown;
@@ -30,6 +46,40 @@ type Forwarder = {
   poll(seq: unknown): Promise<unknown>;
 };
 
+/** Shared with the executor, which flips it; the forwarder has no method that could. */
+type Gate = { revoked: boolean };
+
+// An RpcTarget exposes prototype methods only, so the forwarder keeps its state in # fields and takes its revocation from
+// a gate the executor holds. Without a base it is a plain class, which the in-process tests use.
+function forwarderClass(
+  Base: new () => object,
+): new (
+  bridge: FrontBridge,
+  gate: Gate,
+) => Forwarder {
+  return class extends Base implements Forwarder {
+    readonly #bridge: FrontBridge;
+    readonly #gate: Gate;
+    constructor(bridge: FrontBridge, gate: Gate) {
+      super();
+      this.#bridge = bridge;
+      this.#gate = gate;
+    }
+    async call(iface: string, fn: string, args: unknown): Promise<unknown> {
+      if (this.#gate.revoked) throw new Error("child has ended");
+      return await this.#bridge.call(iface, fn, args);
+    }
+    // The bridge's own promise, so the child's bounded wait covers both hops.
+    log(line: unknown): unknown {
+      return this.#gate.revoked ? undefined : this.#bridge.log(line);
+    }
+    async poll(seq: unknown): Promise<unknown> {
+      if (this.#gate.revoked) throw new Error("child has ended");
+      return await this.#bridge.poll(seq);
+    }
+  };
+}
+
 type ChildEntrypoint = {
   run(frame: Uint8Array, fwd: Forwarder, opts: unknown): Promise<unknown> | unknown;
 };
@@ -41,6 +91,8 @@ export type Loader = { get(id: string, code: unknown): ChildStub };
 export type ExecutorOptions = {
   build: string;
   slot: string;
+  /** The platform's RpcTarget, so the forwarder a child receives crosses RPC by reference. Default: a plain class. */
+  RpcTarget?: new () => object;
   code(kind: string): unknown;
   /** "L2" reuses isolates within the slot; "L1" retires the isolate after each call (needs `retire`). */
   reuse?: "L2" | "L1";
@@ -75,6 +127,8 @@ type QueuedFrame = {
   kind: ChildKind;
   opts: unknown;
   token: string;
+  /** Set while the frame's bytes count against the slot's cap. */
+  held: boolean;
   resolve(r: RunResult): void;
 };
 
@@ -87,10 +141,13 @@ type Host = {
   loader(): Loader;
   options: Readonly<Required<Pick<ExecutorOptions, "build" | "slot" | "code">>> & {
     reuse: "L2" | "L1";
+    forwarder: new (bridge: FrontBridge, gate: Gate) => Forwarder;
     retire?: ExecutorOptions["retire"];
   };
   /** Ids whose retirement failed. They live as long as the executor and are never leased again. */
   quarantine: Quarantine;
+  /** Bytes of queued frames, across the slot's sessions. */
+  bytes: { held: number };
   /** Trees waiting in admit, which share the cap with queued frames. */
   waiting(): number;
   /** Lets the executor count the session's queued frames toward the same cap. */
@@ -108,15 +165,11 @@ export class Executor {
   readonly #waiters: Waiter[] = [];
   #session: ExecutorSession | undefined;
   #queuedFrames: () => number = () => 0;
+  readonly #bytes = { held: 0 };
 
   // ctx is not read: storage, alarms and waitUntil stay unused so the object can hibernate.
   constructor(_ctx: unknown, env: Record<string, unknown>, opts: ExecutorOptions) {
-    // A binding beyond LOADER would give a child-adjacent isolate authority it must never hold (ADR 0026 section 1).
-    // ownKeys also sees non-enumerable and symbol keys.
-    const keys = Reflect.ownKeys(env);
-    if (keys.length > 1 || (keys.length === 1 && keys[0] !== "LOADER")) {
-      throw new Error("executor env must hold LOADER and nothing else");
-    }
+    checkExecutorEnv(env);
     const reuse = opts.reuse ?? "L2";
     if (reuse !== "L2" && reuse !== "L1") throw new Error("executor reuse must be L2 or L1");
     // Without retire, L1 would quietly behave as L2 and a verb's state would persist across callers.
@@ -131,6 +184,7 @@ export class Executor {
       code: opts.code,
       reuse,
       retire: opts.retire,
+      forwarder: forwarderClass(opts.RpcTarget ?? Object),
     });
   }
 
@@ -178,6 +232,7 @@ export class Executor {
     const host: Host = {
       loader: () => this.#env.LOADER as Loader,
       options: this.#o,
+      bytes: this.#bytes,
       quarantine: this.#quarantine,
       waiting: () => this.#waiters.length,
       bindQueued: (count) => {
@@ -199,8 +254,8 @@ export class ExecutorSession {
   // Ids leased in this session, per kind, including ones whose isolate is still retiring.
   readonly #used: Record<ChildKind, Set<number>> = { js: new Set(), wr: new Set(), cc: new Set() };
   readonly #tokens = new Set<string>();
-  // Running frames' forwarder revokers, by token.
-  readonly #revokers = new Map<string, () => void>();
+  // Running frames' forwarder gates, by token.
+  readonly #gates = new Map<string, Gate>();
   readonly #queue: QueuedFrame[] = [];
 
   /** @internal Only the executor can call this; it holds the key. */
@@ -232,15 +287,31 @@ export class ExecutorSession {
     if (typeof token !== "string") return Promise.resolve(unavailable("no frame token"));
     if (this.#tokens.has(token)) return Promise.resolve(unavailable("duplicate frame token"));
     const k = kind as ChildKind;
+    const bytes = typeof frame?.byteLength === "number" ? frame.byteLength : 0;
+    if (bytes > MAX_HELD_BYTES) return Promise.resolve(unavailable("frame over the byte cap"));
     return new Promise<RunResult>((resolve) => {
-      const item: QueuedFrame = { frame, bridge, cpuMs, kind: k, opts, token, resolve };
+      const item: QueuedFrame = {
+        frame,
+        bridge,
+        cpuMs,
+        kind: k,
+        opts,
+        token,
+        held: false,
+        resolve,
+      };
       if (this.#queue.length === 0 && this.#inFlight < MAX_IN_FLIGHT) {
         this.#tokens.add(token);
         this.#start(item);
       } else if (this.#queue.length + this.#host.waiting() >= MAX_WAITING) {
         resolve(unavailable("executor queue full"));
+      } else if (this.#host.bytes.held + bytes > MAX_HELD_BYTES) {
+        // Queued frames sit in this isolate, which other objects share, so the slot's total is capped.
+        resolve(unavailable("executor byte cap reached"));
       } else {
         this.#tokens.add(token);
+        item.held = true;
+        this.#host.bytes.held += bytes;
         this.#queue.push(item);
       }
     });
@@ -249,11 +320,13 @@ export class ExecutorSession {
   /** A queued frame never starts. A running frame loses its forwarder at once; its id frees only when the child's end is observed. */
   cancel(token: unknown): void {
     if (typeof token !== "string") return;
-    this.#revokers.get(token)?.();
+    const gate = this.#gates.get(token);
+    if (gate) gate.revoked = true;
     const i = this.#queue.findIndex((q) => q.token === token);
     if (i < 0) return;
     const [q] = this.#queue.splice(i, 1);
     if (!q) return;
+    this.#unhold(q);
     this.#tokens.delete(q.token);
     q.resolve(unavailable("frame cancelled"));
   }
@@ -263,10 +336,17 @@ export class ExecutorSession {
     if (this.#released) return;
     this.#released = true;
     for (const q of this.#queue.splice(0)) {
+      this.#unhold(q);
       this.#tokens.delete(q.token);
       q.resolve(unavailable("session released"));
     }
     this.#maybeFree();
+  }
+
+  #unhold(q: QueuedFrame): void {
+    if (!q.held) return;
+    q.held = false;
+    this.#host.bytes.held -= typeof q.frame?.byteLength === "number" ? q.frame.byteLength : 0;
   }
 
   #maybeFree(): void {
@@ -300,6 +380,7 @@ export class ExecutorSession {
     while (this.#inFlight < MAX_IN_FLIGHT) {
       const next = this.#queue.shift();
       if (!next) return;
+      this.#unhold(next);
       this.#start(next);
     }
   }
@@ -319,50 +400,38 @@ export class ExecutorSession {
     let stub: ChildStub;
     let entry: ChildEntrypoint;
     let started: Promise<unknown>;
-    let revoked = false;
-    const bridge = q.bridge;
     // Revoked at the child's end, or at once on the front's cancel, so a stale child cannot reach the bridge.
-    this.#revokers.set(q.token, () => {
-      revoked = true;
-    });
-    const fwd: Forwarder = {
-      call: async (iface, fn, args) => {
-        if (revoked) throw new Error("child has ended");
-        return await bridge.call(iface, fn, args);
-      },
-      // The bridge's own promise, so the child's bounded wait covers both hops.
-      log: (line) => (revoked ? undefined : bridge.log(line)),
-      poll: async (seq) => {
-        if (revoked) throw new Error("child has ended");
-        return await bridge.poll(seq);
-      },
-    };
+    const gate: Gate = { revoked: false };
+    this.#gates.set(q.token, gate);
+    const { token, kind: childKind, resolve, frame } = q;
+    const fwd = new o.forwarder(q.bridge, gate);
     try {
       stub = this.#host.loader().get(id, o.code(q.kind));
       entry = stub.getEntrypoint("Runner", { limits: { cpuMs: q.cpuMs } });
       // The token is the executor's own; the child gets a copy without it and the caller's object stays intact. The kind is the
       // checked one, set last so a caller's own `kind` in opts cannot name a different child.
       const { token: _token, ...childOpts } = q.opts as { token?: unknown };
-      started = Promise.resolve(entry.run(q.frame, fwd, { ...childOpts, kind: q.kind }));
+      started = Promise.resolve(entry.run(frame, fwd, { ...childOpts, kind: childKind }));
     } catch {
       // A synchronous throw means the call never reached a child, so the id is free and the caller may retry.
-      revoked = true;
-      this.#revokers.delete(q.token);
-      this.#tokens.delete(q.token);
-      this.#end(q.kind, k);
-      q.resolve(unavailable("child did not start"));
+      gate.revoked = true;
+      this.#gates.delete(token);
+      this.#tokens.delete(token);
+      this.#end(childKind, k);
+      resolve(unavailable("child did not start"));
       this.#drain();
       this.#maybeFree();
       return;
     }
+    // finish reads no field of q, so the frame's bytes are not kept alive once the child has them.
     const finish = (r: RunResult): void => {
-      revoked = true;
-      this.#revokers.delete(q.token);
-      this.#tokens.delete(q.token);
+      gate.revoked = true;
+      this.#gates.delete(token);
+      this.#tokens.delete(token);
       // The id and counts are updated before run() resolves so the caller's next frame sees them free.
-      if (o.reuse === "L1") this.#retire(q.kind, k, id, stub);
-      else this.#end(q.kind, k);
-      q.resolve(r);
+      if (o.reuse === "L1") this.#retire(childKind, k, id, stub);
+      else this.#end(childKind, k);
+      resolve(r);
       this.#drain();
       this.#maybeFree();
     };

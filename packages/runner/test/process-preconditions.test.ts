@@ -1,6 +1,6 @@
 // Tests for the process executor's static preconditions (ADR 0024 sections 5 to 7): the pure evaluator over readings, the
 // reader that produces them, and the hosts a reader can meet (unreadable, oversized, non-UTF-8, hostile cgroup paths).
-// Ids 6a.S01 to 6a.S22 cover the evaluator and the reader on the recorded hosts; 6a.R01 to 6a.R20 cover half-readable
+// Ids 6a.S01 to 6a.S22 cover the evaluator and the reader on the recorded hosts; 6a.R01 to 6a.R19 cover half-readable
 // cgroups, hostile paths and files, the reasons a file fails, and the real bounded reader. Nothing here spawns a process or
 // fakes process.platform: the platform is a value in the readings. Only 6a.S12 and 6a.R12 read this test process's own /proc
 // and cgroup files (skipped off Linux); the other file reads are of temp files the test creates.

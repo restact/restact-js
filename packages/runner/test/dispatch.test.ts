@@ -3,6 +3,7 @@
 // surface of src/dispatch.ts and the raw message shapes.
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
+import { createDispatch } from "../src/dispatch.ts";
 import { RUNNER_CODES } from "../src/runner.ts";
 import { escapeAndCut } from "../src/stubs.ts";
 import { WASM_CODES } from "../src/wasm.ts";
@@ -940,4 +941,27 @@ test("dispatch: a good outcome passes through with its bytes", async () => {
   assert.equal(o?.ok, true);
   assert.equal(new TextDecoder().decode((w.value as { value: Uint8Array }).value), "kept");
   await r.finish();
+});
+
+// A done frame's error message is whatever the executor wrote, up to the frame cap. The host looks a message up against
+// the pairs it handed over without serializing it: serializing 1 MiB of a three-byte character and control characters
+// costs about 12 MiB of heap. The 4 MiB heap bound fails that lookup by 3x and does not depend on timing. The handed-pair
+// behaviour is covered by the tests above that name a handed pair (a pair the host handed over stays minted, a composed
+// child's handed timeout, the unsupported-feature pair, and a handed pair not carrying over to the next job).
+test("5.75 dispatch: a done error message of 1 MiB is checked under 4 MiB of heap", () => {
+  const message = "€".repeat(349_525) + "\x01".repeat(699_051); // 1 MiB of UTF-16 units
+  assert.equal(message.length, 1_048_576);
+  const d = createDispatch();
+  d.begin("bytes");
+  assert.equal(d.accept({ t: "ready" }, false).k, "ignore");
+  const done = {
+    t: "done",
+    outcome: { ok: false, error: { code: "trap", message, minted: true } },
+    stray: false,
+  };
+  const heap = process.memoryUsage().heapUsed;
+  const v = d.accept(done, true);
+  const grew = process.memoryUsage().heapUsed - heap;
+  assert.equal(v.k, "done", JSON.stringify(v).slice(0, 200));
+  assert.ok(grew < 4 * 1024 * 1024, "heapUsed grew by " + grew + " bytes");
 });

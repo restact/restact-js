@@ -1,0 +1,505 @@
+// The process executor's frames (ADR 0024 section 3): the tags, each frame's fields as one FieldType, and the encoder
+// and decoder of every frame. A child's bytes are hostile, so decodeFromChild builds a value only from the type table,
+// with null-prototype records, and turns every bad input into a result value: it never throws. Frames in both
+// directions share the layout: a u32 length (the bytes after it), a u8 type, a u32 id, then typed fields. Pure ES2022,
+// no node: import, so the host and the child load it alike; dispatch.ts and runner.ts come in as types only.
+import type { Breach, Expect, Reply } from "../dispatch.ts";
+import type { Outcome } from "../runner.ts";
+import { LOG_LEVELS, LOG_STREAMS, WIT_ARG_TYPES, WIT_RESULT_TYPES, WIT_TYPES } from "../wit.ts";
+import type { RawFrame } from "./reader.ts";
+import {
+  type CodecBreach,
+  type Cursor,
+  cursor,
+  type FieldType,
+  fieldSize,
+  readField,
+  WireFault,
+  writeField,
+  writer,
+} from "./wire.ts";
+
+export const PROTOCOL_VERSION = 1;
+// One whole frame, its length field included.
+export const MAX_FRAME_BYTES = 67_108_864;
+// Length, type and id.
+export const HEADER_BYTES = 9;
+// The largest output a done frame carries: the cap less 14 bytes of framing (header, outcome tag, byte count).
+export const MAX_OUTPUT_BYTES = 67_108_850;
+// List items in one frame from a child. A 64 MiB frame of empty records would otherwise decode to millions of objects.
+export const MAX_LIST_ITEMS = 65_536;
+export const OVER_CAP_TEXT =
+  "the executor sent more than the channel carries: 64 MiB a frame, 65,536 list items";
+
+export const FROM_CHILD = { hello: 0x01, error: 0x02, call: 0x03, log: 0x04, done: 0x05 } as const;
+export const FROM_HOST = { job: 0x81, result: 0x82 } as const;
+// Reserved for the proof reports and probes; they decode as bad-frame-type until they are defined.
+export const PROOF_TAGS = { fromChild: [0x20, 0x2f], fromHost: [0xa0, 0xaf] } as const;
+
+export type Hello = { version: number; pid: number; pin: string; integrity: string };
+export type StartError = "integrity" | "setup";
+export type WireJob = {
+  kind: "run" | "validate";
+  source: string;
+  input?: Uint8Array;
+  http: boolean;
+  heapBytes?: number;
+  log: boolean;
+  ms: number;
+  maxTicks?: number;
+  wasm?: {
+    op: "compile" | "run";
+    cap: number;
+    memoryCeiling: number;
+    bytes: Uint8Array;
+    recompile: boolean;
+    call?: { expectedSha256: string; fuel: number; memoryBytes: number };
+  };
+};
+export type LogLine = { stream: "log" | "stderr"; level?: string; line: string };
+// What a worker thread posts, so dispatch.accept takes it unchanged. Null prototypes throughout.
+export type ChildMessage =
+  | { t: "bridge"; id: number; iface: string; fn: string; args: unknown[] }
+  | { t: "log"; e: LogLine }
+  | { t: "done"; outcome: unknown; stray: false };
+export type Encoded = { ok: true; bytes: Uint8Array } | { ok: false; why: "over-cap" | "type" };
+// Tests only: the driver passes none.
+export type Limits = { maxFrameBytes?: number; maxItems?: number };
+export type { RawFrame };
+
+export type FromChildFrame =
+  | { k: "hello"; version: number; pid?: number; pin?: string; integrity?: string } // only the version when it differs
+  | { k: "start-error"; reason: StartError }
+  | { k: "message"; m: ChildMessage }
+  | { k: "breach"; why: CodecBreach }
+  | { k: "over-cap" };
+export type FromHostFrame =
+  | { k: "job"; job: WireJob }
+  | { k: "result"; reply: Reply }
+  | { k: "breach"; why: CodecBreach }
+  | { k: "over-cap" }
+  | { k: "unexpected" };
+
+// The Breach union has every kind a codec result carries.
+const _kinds: CodecBreach extends Breach ? true : never = true;
+void _kinds;
+
+const U8: FieldType = { k: "u8" };
+const U32: FieldType = { k: "u32" };
+const SAFE: FieldType = { k: "safe" };
+const F64: FieldType = { k: "f64" };
+const BOOL: FieldType = { k: "bool" };
+const STR: FieldType = { k: "string" };
+const BYTES: FieldType = { k: "bytes" };
+const strings: FieldType = { k: "list", of: STR };
+const record = (
+  ...fields: readonly (readonly [string, FieldType] | readonly [string, FieldType, true])[]
+): FieldType => ({
+  k: "record",
+  fields: fields.map((f) => ({ name: f[0], type: f[1], optional: f[2] === true })),
+});
+
+const WASM_CALL = record(["expectedSha256", STR], ["fuel", SAFE], ["memoryBytes", U32]);
+const WASM = record(
+  ["op", { k: "enum", cases: ["compile", "run"] }],
+  ["cap", U32],
+  ["memoryCeiling", U32],
+  ["bytes", BYTES],
+  ["recompile", BOOL],
+  ["call", WASM_CALL, true],
+);
+// WorkerJob without the compiled modules, which the child builds from its own checked gen/ (ADR 0024 section 2).
+const JOB = record(
+  ["kind", { k: "enum", cases: ["run", "validate"] }],
+  ["source", STR],
+  ["input", BYTES, true],
+  ["http", BOOL],
+  ["heapBytes", U32, true],
+  ["log", BOOL],
+  ["ms", F64],
+  ["maxTicks", SAFE, true],
+  ["wasm", WASM, true],
+);
+const ENVELOPE = record(
+  ["artifactSha256", STR],
+  ["imports", strings],
+  ["functions", strings],
+  ["artifact", BYTES],
+);
+const START_ERRORS: FieldType = { k: "enum", cases: ["integrity", "setup"] };
+
+type Part = readonly [FieldType, unknown];
+
+// One frame from its parts. The cap is checked on the sizes, before any byte is allocated.
+function build(type: number, id: number, parts: readonly Part[], l: Limits = {}): Encoded {
+  // Sizing reads the caller's value, and a getter or a revoked proxy in it throws, so it is inside the try.
+  try {
+    if (fieldSize(U32, id) === undefined) return { ok: false, why: "type" };
+    let total = HEADER_BYTES;
+    for (const [t, v] of parts) {
+      const n = fieldSize(t, v);
+      if (n === undefined) return { ok: false, why: "type" };
+      total += n;
+    }
+    if (total > (l.maxFrameBytes ?? MAX_FRAME_BYTES)) return { ok: false, why: "over-cap" };
+    const w = writer(total);
+    w.view.setUint32(0, total - 4, true);
+    w.bytes[4] = type;
+    w.view.setUint32(5, id, true);
+    w.pos = HEADER_BYTES;
+    for (const [t, v] of parts) writeField(w, t, v);
+    // A value that changed between sizing and writing (a getter) must not ship a frame of another length.
+    return w.pos === total ? { ok: true, bytes: w.bytes } : { ok: false, why: "type" };
+  } catch {
+    return { ok: false, why: "type" };
+  }
+}
+
+const fixed = (type: number, id: number, parts: readonly Part[]): Uint8Array => {
+  const e = build(type, id, parts);
+  if (!e.ok) throw new Error("a fixed frame did not fit its fields");
+  return e.bytes;
+};
+
+// The child writes these.
+export function encodeHello(h: Hello): Uint8Array {
+  return fixed(FROM_CHILD.hello, 0, [
+    [U32, h.version],
+    [U32, h.pid],
+    [STR, h.pin],
+    [STR, h.integrity],
+  ]);
+}
+
+export function encodeStartError(reason: StartError): Uint8Array {
+  return fixed(FROM_CHILD.error, 0, [[START_ERRORS, reason]]);
+}
+
+const knownCall = (iface: string, fn: string): boolean =>
+  Object.hasOwn(WIT_ARG_TYPES, iface) && Object.hasOwn(WIT_ARG_TYPES[iface] as object, fn);
+
+export function encodeCall(
+  id: number,
+  iface: string,
+  fn: string,
+  args: readonly unknown[],
+  l?: Limits,
+): Encoded {
+  if (typeof iface !== "string" || typeof fn !== "string" || !knownCall(iface, fn))
+    return { ok: false, why: "type" };
+  const types = (WIT_ARG_TYPES[iface] as { [f: string]: readonly string[] })[
+    fn
+  ] as readonly string[];
+  if (!Array.isArray(args) || args.length > types.length) return { ok: false, why: "type" };
+  const parts: Part[] = [
+    [STR, iface],
+    [STR, fn],
+  ];
+  // A trailing optional the caller left off is an absent option.
+  for (let i = 0; i < types.length; i++)
+    parts.push([WIT_TYPES[types[i] as string] as FieldType, args[i]]);
+  return build(FROM_CHILD.call, id, parts, l);
+}
+
+const LOG_LEVEL_FIELD: FieldType = { k: "enum", cases: LOG_LEVELS };
+const LOG_STREAM_FIELD: FieldType = { k: "enum", cases: LOG_STREAMS };
+
+export function encodeLog(e: LogLine, l?: Limits): Encoded {
+  return build(
+    FROM_CHILD.log,
+    0,
+    [
+      [LOG_STREAM_FIELD, e.stream],
+      [{ k: "option", of: LOG_LEVEL_FIELD }, e.level],
+      [STR, e.line],
+    ],
+    l,
+  );
+}
+
+export function encodeDone(o: Outcome<unknown>, expect: Expect, l?: Limits): Encoded {
+  if (typeof o !== "object" || o === null) return { ok: false, why: "type" };
+  if (o.ok) {
+    const v = o.value;
+    if (expect === "none") return build(FROM_CHILD.done, 0, [[U8, 0]], l);
+    if (expect === "bytes")
+      return build(
+        FROM_CHILD.done,
+        0,
+        [
+          [U8, 1],
+          [BYTES, v],
+        ],
+        l,
+      );
+    return build(
+      FROM_CHILD.done,
+      0,
+      [
+        [U8, 2],
+        [ENVELOPE, v],
+      ],
+      l,
+    );
+  }
+  const e = o.error;
+  if (typeof e !== "object" || e === null) return { ok: false, why: "type" };
+  return build(
+    FROM_CHILD.done,
+    0,
+    [
+      [U8, 3],
+      [STR, e.code],
+      [STR, e.message],
+      [BOOL, e.minted],
+    ],
+    l,
+  );
+}
+
+// The host writes these.
+export function encodeJob(j: WireJob, l?: Limits): Encoded {
+  return build(FROM_HOST.job, 0, [[JOB, j]], l);
+}
+
+// The result of an import. A value that does not fit the function's result type, or a frame over the cap, is sent as the
+// host result: the child's import then fails and its call ends host-error. It never throws.
+export function encodeResult(
+  id: number,
+  r: Reply,
+  iface: string,
+  fn: string,
+  l?: Limits,
+): { bytes: Uint8Array; fellBack: null | "type" | "over-cap" } {
+  // An id that is not a u32 is written as 0, so the host frame itself always fits.
+  const wire = fieldSize(U32, id) === undefined ? 0 : id;
+  const host = (why: "type" | "over-cap") => ({
+    bytes: fixed(FROM_HOST.result, wire, [[U8, 3]]),
+    fellBack: why,
+  });
+  if (wire !== id) return host("type");
+  try {
+    return encodeResultParts(id, r, iface, fn, l, host);
+  } catch {
+    // A reply object with a throwing getter or a revoked proxy.
+    return host("type");
+  }
+}
+
+function encodeResultParts(
+  id: number,
+  r: Reply,
+  iface: string,
+  fn: string,
+  l: Limits | undefined,
+  host: (why: "type" | "over-cap") => { bytes: Uint8Array; fellBack: "type" | "over-cap" },
+): { bytes: Uint8Array; fellBack: null | "type" | "over-cap" } {
+  let parts: Part[];
+  switch (r.k) {
+    case "ok": {
+      if (typeof iface !== "string" || typeof fn !== "string") return host("type");
+      if (
+        !Object.hasOwn(WIT_RESULT_TYPES, iface) ||
+        !Object.hasOwn(WIT_RESULT_TYPES[iface] as object, fn)
+      )
+        return host("type");
+      const text = (WIT_RESULT_TYPES[iface] as { [f: string]: string })[fn] as string;
+      // A void function's value is ignored, as jco ignores it.
+      parts =
+        text === "void"
+          ? [[U8, 0]]
+          : [
+              [U8, 0],
+              [WIT_TYPES[text] as FieldType, r.v],
+            ];
+      break;
+    }
+    case "refuse":
+      parts = [
+        [U8, 1],
+        [STR, r.code],
+        [STR, r.message],
+      ];
+      break;
+    case "unsupported":
+      parts = [[U8, 2]];
+      break;
+    default:
+      parts = [[U8, 3]];
+  }
+  const e = build(FROM_HOST.result, id, parts, l);
+  return e.ok ? { bytes: e.bytes, fellBack: null } : host(e.why);
+}
+
+const breach = (why: CodecBreach): { k: "breach"; why: CodecBreach } => ({ k: "breach", why });
+const fault = (e: unknown): { k: "breach"; why: CodecBreach } | { k: "over-cap" } =>
+  e instanceof WireFault
+    ? e.why === "over-cap"
+      ? { k: "over-cap" }
+      : breach(e.why)
+    : breach("bad-frame"); // the decoders throw only WireFault; anything else is still a refusal, never an escape
+
+// The fields must fill the body exactly.
+function finish(c: Cursor): void {
+  if (c.pos !== c.body.length) throw new WireFault("bad-frame");
+}
+
+function decodeLog(c: Cursor): ChildMessage {
+  // A range fault in a log frame is a bad log field; a short body is still a bad frame.
+  const stream = readField(c, U8) as number;
+  if (stream >= LOG_STREAMS.length) throw new WireFault("bad-log-field");
+  const present = readField(c, U8) as number;
+  if (present > 1) throw new WireFault("bad-log-field");
+  let level: string | undefined;
+  if (present === 1) {
+    const i = readField(c, U8) as number;
+    if (i >= LOG_LEVELS.length) throw new WireFault("bad-log-field");
+    level = LOG_LEVELS[i];
+  }
+  const line = readField(c, STR) as string;
+  finish(c);
+  const e = Object.create(null) as LogLine;
+  e.stream = LOG_STREAMS[stream] as LogLine["stream"];
+  if (level !== undefined) e.level = level;
+  e.line = line;
+  const m = Object.create(null) as { t: "log"; e: LogLine };
+  m.t = "log";
+  m.e = e;
+  return m;
+}
+
+function decodeDone(c: Cursor): ChildMessage {
+  const kind = readField(c, U8) as number;
+  if (kind > 3) throw new WireFault("bad-outcome");
+  const outcome = Object.create(null) as { ok: boolean; value?: unknown; error?: unknown };
+  if (kind === 3) {
+    const error = Object.create(null) as { code: string; message: string; minted: boolean };
+    error.code = readField(c, STR) as string;
+    error.message = readField(c, STR) as string;
+    // The minted bit is a bool; any other byte is an outcome the host cannot read.
+    const minted = readField(c, U8) as number;
+    if (minted > 1) throw new WireFault("bad-outcome");
+    error.minted = minted === 1;
+    outcome.ok = false;
+    outcome.error = error;
+  } else {
+    outcome.ok = true;
+    outcome.value =
+      kind === 0 ? undefined : kind === 1 ? readField(c, BYTES) : readField(c, ENVELOPE);
+  }
+  finish(c);
+  const m = Object.create(null) as { t: "done"; outcome: unknown; stray: false };
+  m.t = "done";
+  m.outcome = outcome;
+  m.stray = false;
+  return m;
+}
+
+function decodeCall(f: RawFrame, c: Cursor): ChildMessage {
+  const iface = readField(c, STR) as string;
+  const fn = readField(c, STR) as string;
+  // Only the table's own names are ever looked up, and the table decides before any argument is read.
+  if (!knownCall(iface, fn)) throw new WireFault("malformed");
+  const types = (WIT_ARG_TYPES[iface] as { [f: string]: readonly string[] })[
+    fn
+  ] as readonly string[];
+  const args: unknown[] = [];
+  for (const text of types) args.push(readField(c, WIT_TYPES[text] as FieldType));
+  finish(c);
+  const m = Object.create(null) as ChildMessage & { t: "bridge" };
+  m.t = "bridge";
+  m.id = f.id;
+  m.iface = iface;
+  m.fn = fn;
+  m.args = args;
+  return m;
+}
+
+// One raw frame from a child. Items are counted across the frame and capped, since the child is untrusted.
+export function decodeFromChild(f: RawFrame, l: Limits = {}): FromChildFrame {
+  try {
+    const known = Object.values(FROM_CHILD).includes(f.type as never);
+    if (!known) return breach("bad-frame-type");
+    const c = cursor(f.body, l.maxItems ?? MAX_LIST_ITEMS);
+    // A call carries the request id; no other frame has one.
+    if (f.type !== FROM_CHILD.call && f.id !== 0) return breach("bad-frame");
+    switch (f.type) {
+      case FROM_CHILD.hello: {
+        const version = readField(c, U32) as number;
+        // A layout this host may not know: refuse on the version without reading further.
+        if (version !== PROTOCOL_VERSION) return { k: "hello", version };
+        const pid = readField(c, U32) as number;
+        const pin = readField(c, STR) as string;
+        const integrity = readField(c, STR) as string;
+        finish(c);
+        return { k: "hello", version, pid, pin, integrity };
+      }
+      case FROM_CHILD.error: {
+        const reason = readField(c, START_ERRORS) as StartError;
+        finish(c);
+        return { k: "start-error", reason };
+      }
+      case FROM_CHILD.call:
+        return { k: "message", m: decodeCall(f, c) };
+      case FROM_CHILD.log:
+        return { k: "message", m: decodeLog(c) };
+      default:
+        return { k: "message", m: decodeDone(c) };
+    }
+  } catch (e) {
+    return fault(e);
+  }
+}
+
+function decodeReply(c: Cursor, iface: string, fn: string): Reply {
+  const kind = readField(c, U8) as number;
+  switch (kind) {
+    case 0: {
+      if (
+        !Object.hasOwn(WIT_RESULT_TYPES, iface) ||
+        !Object.hasOwn(WIT_RESULT_TYPES[iface] as object, fn)
+      )
+        throw new WireFault("malformed");
+      const text = (WIT_RESULT_TYPES[iface] as { [f: string]: string })[fn] as string;
+      return { k: "ok", v: readField(c, WIT_TYPES[text] as FieldType) };
+    }
+    case 1: {
+      const code = readField(c, STR) as string;
+      const message = readField(c, STR) as string;
+      return { k: "refuse", code, message };
+    }
+    case 2:
+      return { k: "unsupported" };
+    case 3:
+      return { k: "host" };
+    default:
+      throw new WireFault("bad-frame");
+  }
+}
+
+// One raw frame from the host, where the session expects a job or the result of one call. The host is trusted, so no
+// item limit applies; the checks are the ones that keep a desync from being read as data.
+export function decodeFromHost(
+  f: RawFrame,
+  expect: { k: "job" } | { k: "result"; id: number; iface: string; fn: string },
+  l: Limits = {},
+): FromHostFrame {
+  try {
+    // A tag of the other direction, a reserved one and an unknown one are all out of place.
+    if (f.type !== FROM_HOST.job && f.type !== FROM_HOST.result) return breach("bad-frame-type");
+    const c = cursor(f.body, l.maxItems ?? Number.POSITIVE_INFINITY);
+    if (f.type === FROM_HOST.job) {
+      if (expect.k !== "job") return { k: "unexpected" };
+      if (f.id !== 0) return breach("bad-frame");
+      const job = readField(c, JOB) as WireJob;
+      finish(c);
+      return { k: "job", job };
+    }
+    if (expect.k !== "result" || f.id !== expect.id) return { k: "unexpected" };
+    const reply = decodeReply(c, expect.iface, expect.fn);
+    finish(c);
+    return { k: "result", reply };
+  } catch (e) {
+    return fault(e);
+  }
+}

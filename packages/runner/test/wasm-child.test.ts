@@ -4,6 +4,7 @@
 // in-process driver's wasmVerbs.invoke, so each case says "the same outcome, minted bit included, as in process".
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { escapeAndCut, type LogEntry } from "../src/stubs.ts";
 import { encodeRun } from "../src/wasmFrame.ts";
 import {
   b,
@@ -221,7 +222,11 @@ test(
     });
     assert.deepEqual(got, ref);
     assert.equal(refLogs.length, 1, "the reference logged nothing, so this proves nothing");
-    assert.deepEqual(logs, refLogs);
+    // The child sends the raw line and the host escapes it once, so the escaped child line is the in-process one.
+    assert.deepEqual(
+      logs.map((l) => ({ ...(l as LogEntry), line: escapeAndCut((l as LogEntry).line).line })),
+      refLogs,
+    );
     assert.deepEqual(calls, []);
   },
 );
@@ -393,3 +398,88 @@ test("a cpu-budget run leaves nothing for a late import call either", T, async (
     );
   assert.deepEqual(f.calls, []);
 });
+
+// W5b (W5 decisions sections 2 and 6, #359): the wr child honours the same raw-line and Reply rules as the js child.
+async function probeRun(
+  input: Uint8Array,
+  fwd: ReturnType<typeof wrFwd>["fwd"],
+  opts: object = {},
+) {
+  const { env } = await compiledFixtures();
+  const probe = env.probe as { hash: string; artifact: Uint8Array };
+  const frame = encodeRun({
+    hash: probe.hash,
+    fuel: FUEL,
+    memory: MEM,
+    artifact: probe.artifact,
+    input,
+  });
+  return (await child()).run(frame, fwd, { kind: "wr", ...opts });
+}
+const logged = (f: { logs: unknown[] }) => f.logs as LogEntry[];
+const SAMPLE = `say "hi" \\ ${String.fromCharCode(0x7f, 0x9b)} ${String.fromCodePoint(0x202e)} end`;
+
+test("a wasm log line reaches fwd.log raw, cut just past 4 KiB when long", T, async () => {
+  const f = wrFwd();
+  okValue(await probeRun(cat(b(6), utf8(SAMPLE)), f.fwd));
+  const [line, ...rest] = logged(f);
+  assert.deepEqual(rest, []);
+  assert.ok(line, "the intercept did not fire: no line reached fwd.log");
+  assert.equal(line.line, SAMPLE);
+  assert.equal(line.truncated, false);
+  const long = wrFwd();
+  okValue(await probeRun(cat(b(6), utf8("z".repeat(9000))), long.fwd));
+  assert.equal(logged(long)[0]?.line, "z".repeat(4097));
+  assert.equal(logged(long)[0]?.truncated, true);
+});
+
+test("a wasm call with opts.log false sends no line", T, async () => {
+  const on = wrFwd();
+  okValue(await probeRun(cat(b(6), utf8("hello")), on.fwd));
+  assert.equal(on.logs.length, 1, "control: the verb logs when the front wants lines");
+  const off = wrFwd();
+  okValue(await probeRun(cat(b(6), utf8("hello")), off.fwd, { log: false }));
+  assert.deepEqual(off.logs, []);
+});
+
+// compose carries the reply forms (probe op 5 composes verb "child" with input "xyz").
+const composeInput = () => cat(b(5, 5), utf8("child"), utf8("xyz"));
+
+test(
+  "a refuse reply reaches the wasm verb as its err, and an unsupported reply as unsupported-feature",
+  T,
+  async () => {
+    const refused = wrFwd({}, 20_000, () => ({
+      k: "refuse",
+      code: "forbidden",
+      message: "not you",
+    }));
+    // The probe passes the refusal up, which ends the call with the refusal's code, as the in-process case above does.
+    const r = errorOf(await probeRun(composeInput(), refused.fwd));
+    assert.deepEqual([r.code, r.message], ["forbidden", "not you"]);
+    assert.equal(
+      refused.calls.length,
+      1,
+      "the intercept did not fire: compose never reached fwd.call",
+    );
+    const none = wrFwd({}, 20_000, () => ({ k: "unsupported" }));
+    const u = errorOf(await probeRun(composeInput(), none.fwd));
+    assert.equal(u.code, "unsupported-feature");
+    assert.equal(none.calls.length, 1);
+  },
+);
+
+for (const [name, reply] of [
+  ["a host reply", { k: "host", message: "SECRET-HOST-DETAIL" }],
+  ["the old bare result", utf8("SECRET-HOST-DETAIL")],
+  ["an unknown k", { k: "bogus", v: "SECRET-HOST-DETAIL" }],
+  ["null", null],
+] as const) {
+  test(`wasm compose answered by ${name} is a host-error with no text of it`, T, async () => {
+    const f = wrFwd({}, 20_000, () => reply);
+    const e = errorOf(await probeRun(composeInput(), f.fwd));
+    assert.deepEqual([e.code, e.minted], ["host-error", true]);
+    assert.doesNotMatch(JSON.stringify(e), /SECRET-HOST-DETAIL/);
+    assert.equal(f.calls.length, 1, "the intercept did not fire: compose never reached fwd.call");
+  });
+}

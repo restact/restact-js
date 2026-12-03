@@ -42,7 +42,8 @@ const cc = childCode({ js: { mainModule: bundle.mainModule, compatibilityDate: b
 class Fwd extends RpcTarget {
   #h; #calls = []; #logs = []; #polls = [];
   constructor(h = {}) { super(); this.#h = h; }
-  async call(iface, fn, args) { this.#calls.push({ iface, fn, n: args.length, first: args[0] }); return this.#h.call ? this.#h.call(iface, fn, args) : enc(""); }
+  // The reply the front sends (W5 decisions section 2): an ok with the value, unless the case hands a whole reply.
+  async call(iface, fn, args) { this.#calls.push({ iface, fn, n: args.length, first: args[0] }); return this.#h.reply ? this.#h.reply(iface, fn, args) : { k: "ok", v: this.#h.call ? this.#h.call(iface, fn, args) : enc("") }; }
   log(line) { this.#logs.push(line); }
   async poll(seq) { this.#polls.push(seq); return this.#h.poll ? this.#h.poll(seq) : { stop: false, k: 256 }; }
   seen() { return { calls: this.#calls, logs: this.#logs, polls: this.#polls }; }
@@ -80,6 +81,27 @@ export default {
       const out = await run(env, idOf(3), "function invoke(i) { log('hello-log'); return 'v' }", f);
       const { logs } = f.seen();
       check("a log line reaches fwd.log", text(out) === "v" && logs.length === 1 && JSON.stringify(logs[0]).includes("hello-log"), logs);
+    });
+    await kase("a raw log line arrives unescaped", async () => {
+      const f = new Fwd();
+      const src = "function invoke(i) { log('a' + String.fromCharCode(0x9b, 0x22, 0x5c) + 'z'); return 'v' }";
+      const out = await run(env, idOf(7), src, f);
+      const { logs } = f.seen();
+      const want = "a" + String.fromCharCode(0x9b, 0x22, 0x5c) + "z";
+      check("a raw log line arrives unescaped", text(out) === "v" && logs.length === 1 && logs[0].line === want && logs[0].truncated === false, logs);
+    });
+    await kase("a refuse reply is catchable", async () => {
+      const f = new Fwd({ reply: () => ({ k: "refuse", code: "forbidden", message: "not you" }) });
+      const src = "function invoke(i) { try { compose('x', ''); return 'ran' } catch (e) { return 'caught:' + e.message } }";
+      const out = await run(env, idOf(8), src, f);
+      const one = String.fromCharCode(1);
+      check("a refuse reply is catchable with the exact refusal text", text(out) === "caught:" + one + "restact-host-error" + one + "forbidden" + one + "not you", out);
+    });
+    await kase("a host reply is not catchable", async () => {
+      const f = new Fwd({ reply: () => ({ k: "host" }) });
+      const src = "function invoke(i) { try { compose('x', ''); return 'survived' } catch (e) { return 'caught' } }";
+      const out = await run(env, idOf(9), src, f);
+      check("a host reply ends the call as host-error the guest cannot catch", out.ok === false && out.error.code === "host-error", out);
     });
     // 5e6 iterations is past the first poll (256 ticks) and far below maxTicks 10000 on the in-process runner, measured.
     const loop = "function invoke() { var s = 0; for (var i = 0; i < 5000000; i++) s += i; return String(s) }";
@@ -155,6 +177,9 @@ test("the generated js child runs verbs on local workerd through a workerLoader 
     "ok compose reaches fwd.call as iface compose, with no trailing remainingMs",
     "ok compose's answer is the verb's value",
     "ok a log line reaches fwd.log",
+    "ok a raw log line arrives unescaped",
+    "ok a refuse reply is catchable with the exact refusal text",
+    "ok a host reply ends the call as host-error the guest cannot catch",
     "ok stop gives timeout",
     "ok the loop finished with its value",
     "ok two runs on one id share no guest state",
@@ -186,7 +211,7 @@ const cat = (...xs) => Uint8Array.from(xs.flatMap((x) => [...x]));
 class Fwd extends RpcTarget {
   #h; #calls = []; #logs = [];
   constructor(h = {}) { super(); this.#h = h; }
-  async call(iface, fn, args) { this.#calls.push({ iface, fn, n: args.length, first: args[0] }); return this.#h.call ? this.#h.call(iface, fn, args) : enc(""); }
+  async call(iface, fn, args) { this.#calls.push({ iface, fn, n: args.length, first: args[0] }); return { k: "ok", v: this.#h.call ? this.#h.call(iface, fn, args) : enc("") }; }
   log(line) { this.#logs.push(line); }
   seen() { return { calls: this.#calls, logs: this.#logs }; }
 }

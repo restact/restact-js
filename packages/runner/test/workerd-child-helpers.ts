@@ -10,9 +10,12 @@
 //                  "js_runner_jspi.core.wasm"), not by the gen-relative "js_runner_jspi/..." key
 //     run          resolves to the runner's Outcome<Uint8Array> and does not reject for a verb's outcome
 //     frame        a complete runner frame as encodeFrame builds it, without a heap cap
-//     fwd          { call(iface, fn, args) -> Promise, log(line), poll(seq) -> Promise }; iface is the plain interface
-//                  name the runner's Imports use ("compose", "identity", ...), seq counts polls from 1
-//     opts         { kind: "js", maxTicks?, heapBytes? }
+//     fwd          { call(iface, fn, args) -> Promise<Reply>, log(line), poll(seq) -> Promise }; iface is the plain
+//                  interface name the runner's Imports use ("compose", "identity", ...), seq counts polls from 1.
+//                  A Reply is { k: "ok", v } | { k: "refuse", code, message } | { k: "unsupported" } | { k: "host" }
+//                  (ADR 0026 section 5, W5 decisions section 2); anything else the child treats as a host failure.
+//                  log(line) takes the raw line the runner emitted, cut just past 4 KiB and not escaped.
+//     opts         { kind: "js", maxTicks?, heapBytes?, log? }; log: false means no line is sent
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,6 +30,11 @@ export type Instantiate = (
   get: (name: string) => WebAssembly.Module,
   imports: Record<string, Record<string, unknown>>,
 ) => Promise<Root>;
+export type Reply =
+  | { k: "ok"; v: unknown }
+  | { k: "refuse"; code: string; message: string }
+  | { k: "unsupported" }
+  | { k: "host" };
 export type Fwd = {
   call(iface: string, fn: string, args: unknown): Promise<unknown>;
   log(line: unknown): void;
@@ -129,7 +137,11 @@ export function fakeFwd(
   seen: Seen,
   handlers: {
     poll?: (seq: number) => unknown;
+    // A returned value is the import's result (wrapped as an ok reply); a thrown plain {code, message} is a refuse reply
+    // and any other throw is a rejected RPC, which is how the front's closures behave behind the bridge.
     call?: (iface: string, fn: string, args: unknown) => unknown;
+    // The whole reply, for the cases that pin each Reply form or send something that is not one.
+    reply?: (iface: string, fn: string, args: unknown) => unknown;
   } = {},
 ) {
   const events: string[] = [];
@@ -140,11 +152,16 @@ export function fakeFwd(
     async call(iface, fn, args) {
       events.push(`call:${iface}.${fn}`);
       calls.push({ iface, fn, args });
-      return handlers.call ? handlers.call(iface, fn, args) : enc("x");
+      // Every value crosses structuredClone, as it does over RPC.
+      const a = structuredClone(args);
+      if (handlers.reply) return structuredClone(await handlers.reply(iface, fn, a));
+      return structuredClone(
+        await asReply(() => (handlers.call ? handlers.call(iface, fn, a) : enc("x"))),
+      );
     },
     log(line) {
       events.push("log");
-      logs.push(line);
+      logs.push(structuredClone(line));
     },
     async poll(seq) {
       events.push(`poll:${seq}`);
@@ -157,4 +174,19 @@ export function fakeFwd(
     },
   };
   return { fwd, events, polls, calls, logs };
+}
+
+// The reply the front would send for an import closure's outcome: a value is ok, a plain {code, message} is refuse (the
+// scheduler's isRefusal), anything else thrown rejects the RPC.
+export async function asReply(f: () => unknown): Promise<Reply> {
+  try {
+    return { k: "ok", v: await f() };
+  } catch (e) {
+    if (typeof e === "object" && e !== null && Object.getPrototypeOf(e) === Object.prototype) {
+      const { code, message } = e as { code?: unknown; message?: unknown };
+      if (typeof code === "string" && typeof message === "string")
+        return { k: "refuse", code, message };
+    }
+    throw e;
+  }
 }

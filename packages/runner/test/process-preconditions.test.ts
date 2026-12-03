@@ -1,9 +1,9 @@
 // Tests for the process executor's static preconditions (ADR 0024 sections 5 to 7): the pure evaluator over readings, the
 // reader that produces them, and the hosts a reader can meet (unreadable, oversized, non-UTF-8, hostile cgroup paths).
-// Ids 6a.S01 to 6a.S22 are the original cases; 6a.R01 and up cover the review round. Nothing here spawns a process or fakes
-// process.platform: the platform is a value in the readings. Only 6a.S12 and 6a.R14 read this test process's own /proc and
-// cgroup files (skipped off Linux); the other file reads are of temp files the test creates.
-//
+// Ids 6a.S01 to 6a.S22 cover the evaluator and the reader on the recorded hosts; 6a.R01 to 6a.R20 cover half-readable
+// cgroups, hostile paths and files, the reasons a file fails, and the real bounded reader. Nothing here spawns a process or
+// fakes process.platform: the platform is a value in the readings. Only 6a.S12 and 6a.R12 read this test process's own /proc
+// and cgroup files (skipped off Linux); the other file reads are of temp files the test creates.
 // Seams the tests rely on:
 //  - evaluateStatic(readings, input) is pure over StaticReadings.
 //  - readStatic(io?) takes { platform, hostPid, readText(path) } and defaults to the real host. readText returns a file's
@@ -15,7 +15,7 @@
 // The text under fixtures/procfs/ was recorded by scripts/capture-procfs.ts. The expected figures below were worked out
 // by hand from it; the arithmetic sits next to each.
 import assert from "node:assert/strict";
-import {
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -24,6 +24,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -93,6 +94,7 @@ const malformed = (path: string): Reading<never> => ({ k: "malformed", path });
 /** A level with every file present and no limit; a test overrides what it is about. */
 const lvl = (path: string, o: Partial<CgroupLevel> = {}): CgroupLevel => ({
   path,
+  controllers: ok<true>(true),
   pidsMax: ok("max"),
   pidsCurrent: ok(10),
   memoryMax: ok("max"),
@@ -111,6 +113,17 @@ const rootLvl = (): CgroupLevel =>
     oomGroup: absent,
   });
 
+// A level has to carry its controllers reading: the compiler checks this line (tsc --noEmit), the runtime ignores it.
+// @ts-expect-error controllers is required on a CgroupLevel
+const withoutControllers: CgroupLevel = {
+  path: "/",
+  pidsMax: absent,
+  pidsCurrent: absent,
+  memoryMax: absent,
+  memoryCurrent: absent,
+  memoryStat: absent,
+  oomGroup: absent,
+};
 const HOST_PID = 4242;
 const status = (nspid: readonly number[] = [HOST_PID]): Status => ({
   pid: HOST_PID,
@@ -1114,7 +1127,7 @@ test("6a.S22 the rejection of a recorded scope names the pids limit and the figu
 });
 
 // =====================================================================================================================
-// R01 to R17: the review round. Cases that need a file's path go through readStatic over a fake reader on the recorded
+// R01 to R19: the cgroup, file and reason cases. Cases that need a file's path go through readStatic over a fake reader on the recorded
 // 24.04 plain host, whose leaf cgroup has every file; the pure cases build levels directly.
 // =====================================================================================================================
 
@@ -1131,7 +1144,7 @@ function plainRun(patch: Record<string, Served>, input: StaticInput = DEFAULTS, 
 const fileRefusals = (rs: readonly Refusal[]): Record<string, string>[] =>
   rs.filter((r) => r.code === "host-file-unreadable").map(vals);
 
-// ---- I1: a host that cannot tell is refused -----------------------------------------------------------------------
+// ---- a host that cannot tell is refused ----------------------------------------------------------------------------
 
 const PAIRS: [string, Record<string, Served>, string][] = [
   [
@@ -1165,7 +1178,7 @@ const PAIRS: [string, Record<string, Served>, string][] = [
     "memory.max",
   ],
 ];
-test("6a.R01 a level with one file of a pair and not the other refuses host-file-unreadable naming the absent one (I1 A and B)", () => {
+test("6a.R01 a level with one file of a pair and not the other refuses host-file-unreadable naming the absent one", () => {
   for (const [name, patch, missing] of PAIRS) {
     const { rs } = plainRun(patch);
     // The limit is unknown, so no limit check is made on this level: the one refusal is the missing file.
@@ -1192,7 +1205,7 @@ test("6a.R01 a level that has neither file of a pair, or none of its limit files
   );
 });
 
-test("6a.R01 pids.max 100 with pids.current absent does not pass as 'no limit' even when the others are fine (I1 A)", () => {
+test("6a.R01 pids.max 100 with pids.current absent does not pass as 'no limit' even when the others are fine", () => {
   // Without this the pool starts under a TasksMax that the taskLimit check never saw.
   const { rs } = plainRun({
     [leafFile("pids.max")]: "100\n",
@@ -1201,7 +1214,7 @@ test("6a.R01 pids.max 100 with pids.current absent does not pass as 'no limit' e
   assert.ok(rs.length > 0);
 });
 
-test("6a.R02 a level with memory.max or memory.oom.group and no readable memory.stat refuses, naming it (I1 D)", () => {
+test("6a.R02 a level with memory.max or memory.oom.group and no readable memory.stat refuses, naming it", () => {
   const cases: Record<string, Served>[] = [
     { [leafFile("memory.max")]: "1073741824\n", [leafFile("memory.stat")]: undefined },
     {
@@ -1220,7 +1233,7 @@ test("6a.R02 a level with memory.max or memory.oom.group and no readable memory.
   }
 });
 
-test("6a.R03 a cgroup directory that does not exist refuses, naming its cgroup.controllers (I1 C)", () => {
+test("6a.R03 a cgroup directory that does not exist refuses, naming its cgroup.controllers", () => {
   const { rs, reads } = plainRun({ "/proc/self/cgroup": "0::/ghost\n" });
   assert.ok(
     reads.some((p) => p.startsWith(CG + "/ghost/")),
@@ -1282,7 +1295,7 @@ const meminfoBytes = (tail: number[]): Buffer =>
     Buffer.from("\n"),
   ]);
 
-test("6a.R04 a file with a byte that is not UTF-8 is malformed, wherever it sits in the file (I1)", () => {
+test("6a.R04 a file with a byte that is not UTF-8 is malformed, wherever it sits in the file", () => {
   const bad: [string, number[]][] = [
     ["0xff", [0xff]],
     ["an overlong NUL", [0xc0, 0x80]],
@@ -1302,7 +1315,7 @@ test("6a.R04 a file with a byte that is not UTF-8 is malformed, wherever it sits
   assert.equal(ok2.meminfo.k, "ok");
 });
 
-test("6a.R04 a cgroup name with a non-UTF-8 byte refuses and no file under it is asked for (I1 C)", () => {
+test("6a.R04 a cgroup name with a non-UTF-8 byte refuses and no file under it is asked for", () => {
   const cg = Buffer.concat([Buffer.from("0::/svc"), Buffer.from([0xff]), Buffer.from("\n")]);
   const { io, reads } = boundedIo({ "/proc/self/cgroup": cg });
   const rs = evaluateStatic(readStatic(io), DEFAULTS);
@@ -1313,9 +1326,9 @@ test("6a.R04 a cgroup name with a non-UTF-8 byte refuses and no file under it is
   );
 });
 
-// ---- I2: the OOM refusal names the level that has oom.group 1 -----------------------------------------------------
+// ---- the OOM refusal names the level that has oom.group 1 ---------------------------------------------------------
 
-test("6a.R05 oom.group 1 on /svc and the tight memory.max on /svc/leaf: the refusal names /svc and the leaf's room (I2)", () => {
+test("6a.R05 oom.group 1 on /svc and the tight memory.max on /svc/leaf: the refusal names /svc and the leaf's room", () => {
   const leaf = lvl("/svc/leaf", { memoryMax: ok(2 * GIB), memoryCurrent: ok(100 * MIB) });
   const svc = lvl("/svc", { oomGroup: ok(1) });
   const rs = evaluateStatic(
@@ -1342,14 +1355,14 @@ test("6a.R05 with oom.group 1 on two levels, the one nearest the host's own cgro
   assert.equal(vals(r).room, String(2 * GIB - 100 * MIB));
 });
 
-// ---- I3: mutations that turn a refusal into a pass ----------------------------------------------------------------
+// ---- inputs a pass must not follow ---------------------------------------------------------------------------------
 
 // A mountinfo without the cgroup2 line, and one whose cgroup2 mount is a subtree.
 const mountinfo = fx(PLAIN, "self-mountinfo.txt") ?? "";
 const NO_V2 = mountinfo.replace(" - cgroup2 cgroup2 ", " - tmpfs tmpfs ");
 const SUBTREE = mountinfo.replace(" / /sys/fs/cgroup ", " /sub /sys/fs/cgroup ");
 
-test("6a.R06 (I3 a) a cgroup2 membership with no cgroup2 mount, or a mount of a subtree, refuses and reads no cgroup file", () => {
+test("6a.R06 a cgroup2 membership with no cgroup2 mount, or a mount of a subtree, refuses and reads no cgroup file", () => {
   assert.notEqual(NO_V2, mountinfo, "the fixture has a cgroup2 line to remove");
   assert.notEqual(SUBTREE, mountinfo, "the fixture's cgroup2 mount is at the root");
   for (const text of [NO_V2, SUBTREE]) {
@@ -1364,7 +1377,7 @@ test("6a.R06 (I3 a) a cgroup2 membership with no cgroup2 mount, or a mount of a 
   }
 });
 
-test("6a.R07 (I3 b) NSpid read from a parent's /proc, [77, 4242], refuses: the outermost pid comes first", () => {
+test("6a.R07 NSpid read from a parent's /proc, [77, 4242], refuses: the outermost pid comes first", () => {
   for (const nspid of [
     [77, HOST_PID],
     [77, HOST_PID, 7],
@@ -1375,7 +1388,7 @@ test("6a.R07 (I3 b) NSpid read from a parent's /proc, [77, 4242], refuses: the o
   }
 });
 
-test("6a.R08 (I3 c) MemAvailable still limits the worst case when a memory.max with more room exists", () => {
+test("6a.R08 MemAvailable still limits the worst case when a memory.max with more room exists", () => {
   // memory.max 64 GiB leaves 63.5 GiB, but only 4 GiB is available: 4096 MiB is below the 5,440 MiB worst case.
   const l = oomLevel({ memoryMax: ok(64 * GIB) });
   const r = only(
@@ -1386,7 +1399,7 @@ test("6a.R08 (I3 c) MemAvailable still limits the worst case when a memory.max w
   assert.equal(vals(r).fitMaxProcesses, "6");
 });
 
-test("6a.R09 (I3 e) a limit on the last level, `/`, counts: a host in a container's cgroup namespace sees only that level", () => {
+test("6a.R09 a limit on the last level, `/`, counts: a host in a container's cgroup namespace sees only that level", () => {
   const pidsOnRoot = host([lvl("/", { pidsMax: ok(100), pidsCurrent: ok(50) })]);
   assert.equal(vals(only(evaluateStatic(pidsOnRoot, DEFAULTS), "cgroup-pids")).cgroup, "/");
   const oomOnRoot = host(
@@ -1404,7 +1417,7 @@ test("6a.R09 (I3 e) a limit on the last level, `/`, counts: a host in a containe
   assert.equal(vals(only(rs, "cgroup-pids")).cgroup, "/");
 });
 
-test("6a.R10 (I3 f) a cgroup path with an empty component is malformed and no file is read under it", () => {
+test("6a.R10 a cgroup path with an empty component is malformed and no file is read under it", () => {
   for (const evil of ["/a//b", "/a/", "//", "/a//"]) {
     const { rs, reads } = plainRun({ "/proc/self/cgroup": "0::" + evil + "\n" });
     assert.deepEqual(fileRefusals(rs), [{ path: "/proc/self/cgroup", reason: "malformed" }], evil);
@@ -1416,7 +1429,7 @@ test("6a.R10 (I3 f) a cgroup path with an empty component is malformed and no fi
   }
 });
 
-// (d) readBounded, the real reader: a bound of MAX_FILE_BYTES, checked on temp files and on /dev/zero.
+// readBounded, the real reader: a bound of MAX_FILE_BYTES, checked on temp files and on /dev/zero.
 const tmpFile = (bytes: Buffer): string => {
   const p = join(TMP, "g" + String(tmpCount++));
   writeFileSync(p, bytes);
@@ -1424,7 +1437,7 @@ const tmpFile = (bytes: Buffer): string => {
 };
 const errCode = (e: unknown): unknown => (e as { code?: unknown }).code;
 
-test("6a.R11 (I3 d) readBounded reads a file of exactly 1,048,576 bytes whole, and refuses 1,048,577 as too large", () => {
+test("6a.R11 readBounded reads a file of exactly 1,048,576 bytes whole, and refuses 1,048,577 as too large", () => {
   const rb = readBounded();
   const whole = rb(tmpFile(Buffer.alloc(MAX_FILE_BYTES, 0x61)));
   assert.equal(whole.length, MAX_FILE_BYTES);
@@ -1439,13 +1452,59 @@ test("6a.R11 (I3 d) readBounded reads a file of exactly 1,048,576 bytes whole, a
   assert.equal(rb(tmpFile(Buffer.alloc(0))), "");
 });
 
-test("6a.R11 (I3 d) readBounded stops at /dev/zero without hanging and does not return text", {
+// Counts the bytes fs.readSync returns while fn runs. A named import of node:fs in the source sees the replaced function
+// after syncBuiltinESMExports, so the count covers the reader's own reads; calls > 0 in a test shows the intercept fired.
+function countReadBytes<T>(fn: () => T): { out: T; bytes: number; calls: number } {
+  const real = fs.readSync;
+  let bytes = 0;
+  let calls = 0;
+  fs.readSync = ((...a: Parameters<typeof fs.readSync>) => {
+    const n = (real as (...x: unknown[]) => number)(...a);
+    bytes += n;
+    calls++;
+    return n;
+  }) as typeof fs.readSync;
+  syncBuiltinESMExports();
+  try {
+    return { out: fn(), bytes, calls };
+  } finally {
+    fs.readSync = real;
+    syncBuiltinESMExports();
+  }
+}
+
+test("6a.R11 /dev/zero is refused as malformed without a single read, and the same reader does read a temp file", {
   timeout: 10_000,
 }, () => {
-  const rb = readBounded();
   const t0 = Date.now();
-  assert.throws(() => rb("/dev/zero"));
-  assert.ok(Date.now() - t0 < 5000, "it stopped at the bound");
+  const zero = countReadBytes(() => readStatic(boundedIo({ "/proc/meminfo": "/dev/zero" }).io));
+  assert.deepEqual(zero.out.meminfo, malformed("/proc/meminfo"));
+  assert.equal(zero.calls, 0, "a device is refused before any read");
+  assert.ok(Date.now() - t0 < 5000, "it stopped at once");
+  // Control: the counter sees the reader's reads on an ordinary file.
+  const file = countReadBytes(() =>
+    readStatic(boundedIo({ "/proc/meminfo": Buffer.from(fx(PLAIN, "meminfo.txt") ?? "") }).io),
+  );
+  assert.equal(file.out.meminfo.k, "ok");
+  assert.ok(file.calls > 0, "the read counter fired");
+});
+
+test("6a.R11 a 2 MiB file is too-large and no more than 1 MiB + 1 bytes are read from it", () => {
+  const big = Buffer.alloc(2 * MIB, 0x61);
+  const direct = countReadBytes(() => {
+    try {
+      return readBounded()(tmpFile(big));
+    } catch (e) {
+      return errCode(e);
+    }
+  });
+  assert.equal(direct.out, "EFBIG");
+  assert.ok(direct.calls > 0, "the read counter fired");
+  assert.ok(direct.bytes <= MAX_FILE_BYTES + 1, "read " + String(direct.bytes) + " bytes");
+  const viaReader = readStatic(boundedIo({ "/proc/meminfo": big }).io);
+  assert.deepEqual(fileRefusals(evaluateStatic(viaReader, DEFAULTS)), [
+    { path: "/proc/meminfo", reason: "too-large" },
+  ]);
 });
 
 test("6a.R11 a file that is not UTF-8 is refused by readBounded, not decoded with replacement characters", () => {
@@ -1459,7 +1518,7 @@ test("6a.R11 a file over the bound reaches the refusal as too-large through the 
   assert.deepEqual(fileRefusals(rs), [{ path: "/proc/meminfo", reason: "too-large" }]);
 });
 
-// ---- M3: only a regular file is read ------------------------------------------------------------------------------
+// ---- only a regular file is read ----------------------------------------------------------------------------------
 // A FIFO would be the case that hangs a blocking open, but Node has no mknod and mkfifo is a spawn, so the hang itself is
 // not tested here. A directory, a character device and a socket show the regular-file check without one.
 
@@ -1518,9 +1577,9 @@ test("6a.R12 procfs and cgroupfs files of this process are regular files that re
   }
 });
 
-// ---- M1: each refusal carries its reason --------------------------------------------------------------------------
+// ---- each refusal carries its reason ------------------------------------------------------------------------------
 
-test("6a.R13 each way a file can fail gives its own reason (M1)", () => {
+test("6a.R13 each way a file can fail gives its own reason", () => {
   const memInfoBig = padTo(fx(PLAIN, "meminfo.txt") ?? "", MAX_FILE_BYTES + 1);
   const cases: [string, Record<string, Served>, Record<string, string>][] = [
     ["absent", { "/proc/meminfo": undefined }, { path: "/proc/meminfo", reason: "absent" }],
@@ -1535,6 +1594,18 @@ test("6a.R13 each way a file can fail gives its own reason (M1)", () => {
       { "/proc/meminfo": errnoError("EPERM") },
       { path: "/proc/meminfo", reason: "permission", errno: "EPERM" },
     ],
+    [
+      "absent, ENOENT thrown",
+      { "/proc/meminfo": errnoError("ENOENT") },
+      { path: "/proc/meminfo", reason: "absent" },
+    ],
+    ...["ENXIO", "EIO", "EMFILE"].map(
+      (e): [string, Record<string, Served>, Record<string, string>] => [
+        "io-error, " + e,
+        { "/proc/meminfo": errnoError(e) },
+        { path: "/proc/meminfo", reason: "io-error", errno: e },
+      ],
+    ),
     [
       "malformed",
       { "/proc/meminfo": "MemAvailable: lots kB\n" },
@@ -1567,10 +1638,10 @@ test("6a.R13 a missing /proc/self/mountinfo is absent", () => {
   assert.deepEqual(fileRefusals(a.rs), [{ path: "/proc/self/mountinfo", reason: "absent" }]);
 });
 
-// ---- M2: a memory.stat the host cannot read -----------------------------------------------------------------------
+// ---- a memory.stat the host cannot read ---------------------------------------------------------------------------
 
 test("6a.R14 an unreadable or malformed memory.stat at an oom.group level refuses the file and computes no cgroup-oom-group", () => {
-  // Room with inactive_file counted as 0 would be 3 GiB, below the 5,440 MiB worst case: the old reading refused here.
+  // Room with inactive_file counted as 0 would be 3 GiB, below the 5,440 MiB worst case, so the file's own refusal must come instead of a computed one.
   const path = "/sys/fs/cgroup/svc/memory.stat";
   for (const memoryStat of [unreadable(path, "EACCES"), malformed(path)]) {
     const rs = evaluateStatic(oomHost(oomLevel({ memoryStat })), DEFAULTS);
@@ -1598,7 +1669,7 @@ test("6a.R14 an unreadable memory.stat on a level that does not need it does not
   assert.deepEqual(codes(rs), ["host-file-unreadable", "cgroup-oom-group"]);
 });
 
-// ---- M5: one host-file-unreadable per level -----------------------------------------------------------------------
+// ---- one host-file-unreadable per level ---------------------------------------------------------------------------
 
 test("6a.R15 three levels with every file unreadable give three host-file-unreadable refusals, and the others still show", () => {
   const files = [...LEVEL_FILES, "cgroup.controllers"];
@@ -1625,4 +1696,91 @@ test("6a.R15 three levels with every file unreadable give three host-file-unread
   ]);
   assert.match(err.message, /4 preconditions failed/);
   assert.ok(err.message.includes("#path-chars"), err.message);
+});
+
+// ---- a cgroup path above the namespace root ----------------------------------------------------------------------
+
+test("6a.R16 leading .. components followed by plain names are outside-cgroup-root; .. anywhere else is malformed", () => {
+  const cases: [string, string][] = [
+    ["/../sibling", "outside-cgroup-root"],
+    ["/../../a/b", "outside-cgroup-root"],
+    ["/../..", "outside-cgroup-root"],
+    ["/a/../b", "malformed"],
+    ["/../a/../b", "malformed"],
+    ["/a/..", "malformed"],
+    ["/../a/./b", "malformed"],
+  ];
+  for (const [path, reason] of cases) {
+    const { rs, reads } = plainRun({ "/proc/self/cgroup": "0::" + path + "\n" });
+    assert.deepEqual(fileRefusals(rs), [{ path: "/proc/self/cgroup", reason }], path);
+    // No cgroup file is read under a path that points outside the mount.
+    assert.deepEqual(
+      reads.filter((p) => p.startsWith(CG + "/")),
+      [],
+      path,
+    );
+  }
+});
+
+// ---- a reason per errno --------------------------------------------------------------------------------------------
+
+test("6a.R17 only EACCES and EPERM are permission; the other errnos are io-error with the errno and their own Fix", () => {
+  for (const e of ["EACCES", "EPERM"]) {
+    const { rs } = plainRun({ "/proc/meminfo": errnoError(e) });
+    assert.deepEqual(fileRefusals(rs), [{ path: "/proc/meminfo", reason: "permission", errno: e }]);
+  }
+  for (const e of ["ENXIO", "EIO", "EMFILE", "ELOOP"]) {
+    const { rs } = plainRun({ "/proc/meminfo": errnoError(e) });
+    assert.deepEqual(
+      fileRefusals(rs),
+      [{ path: "/proc/meminfo", reason: "io-error", errno: e }],
+      e,
+    );
+    const t = refusalText(only(rs, "host-file-unreadable"));
+    assert.ok(t.includes(e), t);
+    assert.ok(!t.includes("let the host's uid read that file"), t);
+    assert.ok(t.includes("the read failed with that errno"), t);
+  }
+});
+
+// ---- a level that has memory.oom.group needs the rest of the memory files ----------------------------------------
+
+test("6a.R18 a level with memory.oom.group and no memory.max or no memory.current refuses, naming the first absent file", () => {
+  const cases: [string, Record<string, Served>, string][] = [
+    [
+      "oom.group 1, memory.max absent",
+      { [leafFile("memory.oom.group")]: "1\n", [leafFile("memory.max")]: undefined },
+      "memory.max",
+    ],
+    [
+      "oom.group 0, memory.max absent",
+      { [leafFile("memory.oom.group")]: "0\n", [leafFile("memory.max")]: undefined },
+      "memory.max",
+    ],
+    [
+      "oom.group 1, memory.current absent",
+      { [leafFile("memory.oom.group")]: "1\n", [leafFile("memory.current")]: undefined },
+      "memory.current",
+    ],
+    [
+      "oom.group 1, memory.max and memory.current absent, memory.stat present",
+      {
+        [leafFile("memory.oom.group")]: "1\n",
+        [leafFile("memory.max")]: undefined,
+        [leafFile("memory.current")]: undefined,
+      },
+      "memory.max",
+    ],
+  ];
+  for (const [name, patch, missing] of cases) {
+    const { rs } = plainRun(patch);
+    assert.deepEqual(fileRefusals(rs), [{ path: leafFile(missing), reason: "absent" }], name);
+  }
+});
+
+test("6a.R19 the helpers build levels that carry their controllers reading", () => {
+  // The compile-time half is the @ts-expect-error line above (tsc --noEmit); this is the run-time half.
+  assert.equal(withoutControllers.path, "/");
+  assert.deepEqual(lvl("/x").controllers, ok(true));
+  assert.deepEqual(rootLvl().controllers, ok(true));
 });

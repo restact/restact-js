@@ -456,7 +456,7 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
   for (const [code, want] of Object.entries(EXACT)) {
     test(code, () => assert.equal(fixOf(code), want));
   }
-  // host-file-unreadable takes its reason from a fixed set; each has its own Fix. A permission failure also prints the errno.
+  // host-file-unreadable takes its reason from a fixed set; each has its own Fix. A permission or io-error failure also prints the errno.
   const HOST_FILE: Record<string, string> = {
     permission: "Fix: let the host's uid read that file.",
     absent:
@@ -466,7 +466,9 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     malformed:
       "Fix: the file is not what the kernel writes: mount procfs and cgroup2 where Linux puts them, or report it with this text.",
     "no-cgroup2-mount":
-      "Fix: mount cgroup2 (the unified hierarchy) where the host can see it; cgroup v1 alone is not supported.",
+      "Fix: mount cgroup2 (the unified hierarchy) at its root where the host can see it, or give the host its own cgroup namespace; cgroup v1 alone is not supported.",
+    "io-error":
+      "Fix: the read failed with that errno: check what is mounted at that path and the host's open-file limit.",
     "outside-cgroup-root":
       "Fix: start the host inside its own cgroup namespace's root, or share the namespace of the cgroup it is in: its cgroup path reads above the root (`/..`).",
   };
@@ -477,7 +479,8 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     } as unknown as Refusal).split("\n");
   for (const [reason, fix] of Object.entries(HOST_FILE)) {
     test(`host-file-unreadable, reason ${reason}: the Fix and the Cause are exact`, () => {
-      const errno = reason === "permission" ? "EACCES" : undefined;
+      const errno =
+        reason === "permission" ? "EACCES" : reason === "io-error" ? "ENXIO" : undefined;
       const lines = hostFileText(reason, errno);
       assert.equal(
         lines.find((l) => l.startsWith("Fix: ")),
@@ -494,8 +497,25 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
       assert.ok(hostFileText("permission", errno)[1]?.includes(errno), errno);
     }
   });
+  test("host-file-unreadable: an io-error reason prints its errno, and without an errno it throws", () => {
+    for (const errno of ["ENXIO", "EIO", "EMFILE"]) {
+      assert.ok(hostFileText("io-error", errno)[1]?.includes(errno), errno);
+    }
+    assert.throws(() => hostFileText("io-error"), restactTypeError);
+  });
   test("host-file-unreadable: a reason outside the set throws, an errno is not a reason", () => {
-    for (const reason of ["EACCES", "EPERM", "", "nope", "constructor", "__proto__", "Malformed"]) {
+    for (const reason of [
+      "EACCES",
+      "EPERM",
+      "",
+      "nope",
+      "constructor",
+      "__proto__",
+      "Malformed",
+      "io_error",
+      "IO-ERROR",
+      "ioerror",
+    ]) {
       assert.throws(() => hostFileText(reason), restactTypeError, reason);
     }
     assert.throws(

@@ -4,10 +4,12 @@
 // (6a.C04 to 6a.C17). 6a.C11 and 6a.C17 are B1 and B0 and say so.
 //
 // Bounds, by construction:
-//  - At most 1 process alive at once in every test; a test spawns exactly once and never in a loop. The count is in
-//    each test's title line below. Tests in a file run one after another.
-//  - No canary grows memory: no grow probe is sent anywhere here. Each canary runs under the shell's RLIMIT_DATA of
-//    384 MiB and --max-old-space-size=128.
+//  - At most 2 processes alive at once in every test: the canary or the shell, and one short-lived utility (readlink in
+//    the shell, env or sleep in a launcher). A test spawns exactly once and never in a loop. Tests in a file run one
+//    after another.
+//  - No canary grows memory: no grow probe is sent anywhere here. Each canary idles at about 60 MiB under the shell's
+//    RLIMIT_DATA (384 MiB where V8 is below 12.5, 1,024 MiB otherwise: process-canary-limit.ts) and
+//    --max-old-space-size=128.
 //  - Every spawn has its own process group (spawnChild's detached start), a 30 s test timeout, and a finally that
 //    sends SIGKILL to that group and waits for the exit. The kill goes to a negative pid only after the pid is checked
 //    to be above 1. A looping canary is ended by the group kill within 1 s; RLIMIT_CPU 300 s is only the backstop.
@@ -17,6 +19,8 @@
 //    spawned.
 //  - The parent's inherited descriptors: the CI runner's test process can hold non-close-on-exec descriptors, and the
 //    shell lists every one for the child. Each test reads the set just before its spawn and expects it.
+//  - 6a.C18's canary cannot start under 384 MiB on V8 12.5 and later (issue #424) and dies in V8's start; the handler
+//    notes of 6a.C12 apply.
 //  - 6a.C12's canary aborts on purpose (Node cannot start a thread under a task limit of 1). The shell's ulimit -c 0
 //    holds; on a machine whose core_pattern pipes to systemd-coredump the handler decides, and the desktop may show a
 //    crash notice.
@@ -49,11 +53,12 @@ import { parseLimits, parseStat } from "../src/process/procfs.ts";
 import type { Refusal } from "../src/process/refusals.ts";
 import { parseShellReport, type ShellInput } from "../src/process/shell.ts";
 import type { StartOutcome } from "../src/process/start.ts";
+import { CANARY_DATA, REFUSED_DATA, v8AtLeast } from "./process-canary-limit.ts";
+import { expected, observed, status, type Tree } from "./process-reach-helpers.ts";
 
 const LINUX = process.platform === "linux" ? false : "the process executor runs on Linux only";
 const OPTS = { skip: LINUX, timeout: 30_000 };
 const UID = process.getuid?.() ?? -1;
-const DATA = 402_653_184; // 384 MiB, the limit the shell sets
 const HELLO_MS = 10_000;
 const END_MS = 1_000;
 const LAUNCHERS = "./fixtures/process/launchers/";
@@ -139,6 +144,7 @@ type Begin = {
   taskLimit?: number;
   host?: HostFacts;
   root?: string; // the root and Node the launcher passes, for a fake package tree
+  data?: number; // the shell's data limit; CANARY_DATA by default
 };
 
 // Spawns one child and wires its stdout to a proof channel that is drained after every chunk.
@@ -149,13 +155,13 @@ async function begin(o: Begin = {}): Promise<Canary> {
     launcher: { prefix: o.prefix ?? [], node: host.node, root: o.root ?? host.root },
     host,
     mode: o.mode ?? "skip",
-    dataBytes: DATA,
+    dataBytes: o.data ?? CANARY_DATA,
     ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
     extraDescriptor: o.extra ?? false,
   };
   const shell: ShellInput = {
     mode: spec.mode,
-    dataBytes: DATA,
+    dataBytes: o.data ?? CANARY_DATA,
     ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
     hostPid: host.pid,
     hostPidNamespace: host.pidNamespace,
@@ -302,7 +308,7 @@ test(
       assert.ok(limits, "the report's limits text parses: " + r.limits);
       assert.deepEqual(limits?.cpu, { soft: 300n, hard: 300n });
       assert.deepEqual(limits?.core, { soft: 0n, hard: 0n });
-      assert.deepEqual(limits?.data, { soft: BigInt(DATA), hard: BigInt(DATA) });
+      assert.deepEqual(limits?.data, { soft: BigInt(CANARY_DATA), hard: BigInt(CANARY_DATA) });
     } finally {
       await reap(c);
     }
@@ -540,10 +546,14 @@ test("6a.C11 B1, 1 process: reach mode through spawnChild as the same uid exits 
       [],
       "no control is refused",
     );
-    // A host of the same uid and pid namespace: these are refused whatever the machine.
-    for (const id of ["host-signal", "host-environ", "package-append", "owned-mount"]) {
-      assert.ok(ids.includes(id), id + " is refused for a same-uid host: " + ids.join(","));
-    }
+    // The same refusals, with the same details, as 6a.L16 computes for a host of the test's own uid: the spawn passes
+    // the shell the host's facts unchanged.
+    const asTree: Tree = { base: tree.root, root: tree.root, node: host.node, files: tree.files };
+    assert.deepEqual(
+      observed(o.stderrHead),
+      expected(asTree, { nnp: status("NoNewPrivs") === "0", host: process.pid }),
+    );
+    assert.ok(ids.includes("host-signal"), "the premise: a same-uid host is refused");
     const append = rs.filter((r) => r.code === "reach-package-append");
     assert.deepEqual(
       append.map((r) => (r.values as { file: string }).file).sort(),
@@ -656,6 +666,231 @@ test(
       const head = c.spawned.stderrHead();
       assert.equal(Buffer.byteLength(head), 4_096);
       assert.equal(head, flood.slice(0, 4_096));
+      assert.equal(c.spawned.stderrBytes(), 10_240, "every byte is counted, kept or not");
+    } finally {
+      await reap(c);
+    }
+  },
+);
+
+// ---- 6a.C18 to 6a.C26: the node limit, the spawn's own options and the start window -----------------------------
+
+test("6a.C18 B2, 1 process: on V8 12.5 and later a canary under 384 MiB is refused before its hello, and the start is canary-start", {
+  skip: LINUX || (v8AtLeast(12, 5) ? false : "V8 below 12.5 starts under 384 MiB"),
+  timeout: 30_000,
+}, async () => {
+  // Issue #424: V8 12.5 and later cannot reserve its code range under 384 MiB of data limit and aborts in its start.
+  // The child never speaks, so this is today's result; it changes when the limit's floor does.
+  let c: Canary | undefined;
+  try {
+    c = await begin({ data: REFUSED_DATA });
+    const o = await startOutcome(c);
+    assert.equal(o.k, "exited", "no hello under 384 MiB: " + JSON.stringify(o));
+    assert.equal(
+      c.events.some((e) => e.k === "ready"),
+      false,
+      "never ready",
+    );
+    assert.equal(c.stdout.length, 0, "nothing on the channel");
+    const rs = await classify(o, c);
+    assert.deepEqual(
+      rs.map((r) => r.code),
+      ["canary-start"],
+    );
+  } finally {
+    await reap(c);
+  }
+});
+
+// The names a launcher printed to stderr, one per line.
+const printed = (o: StartOutcome): string[] =>
+  o.k === "exited" ? o.stderrHead.split("\n").filter((l) => l !== "") : [];
+// What a POSIX shell adds to an empty environment on its own.
+const SHELL_OWN = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
+
+test(
+  "6a.C19 B2, 1 process: the process the spawn starts gets none of the host's environment names",
+  OPTS,
+  async () => {
+    const SENTINEL = "RESTACT_SPAWN_SENTINEL";
+    let c: Canary | undefined;
+    const before = process.env[SENTINEL];
+    try {
+      process.env[SENTINEL] = "a-value-the-child-must-not-see";
+      // The premise: the host has names to leak.
+      assert.ok(Object.keys(process.env).includes(SENTINEL));
+      c = await begin({ prefix: ["/bin/sh", launcher("print-env.sh")] });
+      const o = await startOutcome(c);
+      assert.deepEqual(
+        { k: o.k, code: o.k === "exited" ? o.code : undefined },
+        { k: "exited", code: 0 },
+        "the launcher ran to its end: " + JSON.stringify(o),
+      );
+      const names = printed(o);
+      assert.equal(names.includes(SENTINEL), false, "the sentinel does not reach the launcher");
+      // NODE_V8_COVERAGE is 6a.C20's.
+      const leaked = names.filter(
+        (n) => !SHELL_OWN.has(n) && n !== "NODE_V8_COVERAGE" && n in process.env,
+      );
+      assert.deepEqual(leaked, [], "no name the host holds");
+    } finally {
+      if (before === undefined) delete process.env[SENTINEL];
+      else process.env[SENTINEL] = before;
+      await reap(c);
+    }
+  },
+);
+
+test(
+  "6a.C20 B2, 1 process: NODE_V8_COVERAGE in the host's environment does not reach the process the spawn starts",
+  OPTS,
+  async () => {
+    // Node copies this one name into a child's environment itself, even from an empty env, and the coverage run sets it.
+    const before = process.env.NODE_V8_COVERAGE;
+    const dir = mkdtempSync(join(scratch, "cov-"));
+    let c: Canary | undefined;
+    try {
+      process.env.NODE_V8_COVERAGE = dir;
+      assert.equal(process.env.NODE_V8_COVERAGE, dir, "the premise: the host holds the name");
+      c = await begin({ prefix: ["/bin/sh", launcher("print-env.sh")] });
+      const o = await startOutcome(c);
+      assert.equal(o.k, "exited", JSON.stringify(o));
+      assert.equal(
+        printed(o).includes("NODE_V8_COVERAGE"),
+        false,
+        "the launcher saw these names: " + printed(o).join(","),
+      );
+    } finally {
+      if (before === undefined) delete process.env.NODE_V8_COVERAGE;
+      else process.env.NODE_V8_COVERAGE = before;
+      await reap(c);
+    }
+  },
+);
+
+test(
+  "6a.C21 B2, 1 process: the spawn's own working directory is /, whatever the host's is",
+  OPTS,
+  async () => {
+    assert.notEqual(process.cwd(), "/", "the premise: the host's directory is not /");
+    let c: Canary | undefined;
+    try {
+      c = await begin({ prefix: ["/bin/sh", launcher("print-cwd.sh")] });
+      const o = await startOutcome(c);
+      assert.deepEqual(o, { k: "exited", code: 0, signal: null, stderrHead: "/\n" });
+    } finally {
+      await reap(c);
+    }
+  },
+);
+
+test("6a.C22 B2, 1 process: killGroup after the exit sends no signal", OPTS, async () => {
+  let c: Canary | undefined;
+  const real = process.kill;
+  try {
+    c = await begin({ prefix: ["/bin/sh", launcher("exit-early.sh")] });
+    await c.spawned.exited;
+    const calls: unknown[][] = [];
+    process.kill = ((...a: unknown[]) => {
+      calls.push(a);
+      return true;
+    }) as typeof process.kill;
+    // The intercept fired: a call through process.kill is recorded.
+    process.kill(process.pid, 0);
+    assert.equal(calls.length, 1, "the spy sees a call");
+    calls.length = 0;
+    c.spawned.killGroup();
+    assert.deepEqual(calls, [], "a reaped pid can be reused: nothing is signalled");
+  } finally {
+    process.kill = real;
+    await reap(c);
+  }
+});
+
+test(
+  "6a.C23 B2, 1 process: the host holds the same number of descriptors after a spawn has exited, descriptor 3 included",
+  OPTS,
+  async () => {
+    const count = (): number => readdirSync("/proc/self/fd").length;
+    await hostFacts();
+    await loadSpawn();
+    const before = count();
+    let c: Canary | undefined;
+    try {
+      c = await begin({ prefix: ["/bin/sh", launcher("exit-early.sh")], extra: true });
+      await c.spawned.exited;
+      // The pipes close a tick after the exit; a descriptor the host kept stays.
+      const deadline = Date.now() + 2_000;
+      while (count() !== before && Date.now() < deadline) await sleep(10);
+      assert.equal(count(), before, "no descriptor left open by the spawn");
+    } finally {
+      await reap(c);
+    }
+  },
+);
+
+test(
+  "6a.C24 B2, 1 process: exited resolves within the drain bound after the exit while a descendant holds the pipes",
+  OPTS,
+  async () => {
+    let c: Canary | undefined;
+    try {
+      c = await begin({ prefix: ["/bin/sh", launcher("hold-pipes.sh")] });
+      const pid = c.spawned.pid;
+      const t0 = Date.now();
+      // The descendant sleeps 4 s; the pipes close no sooner, so a wait for them would outlast this race.
+      const exit = await Promise.race([c.spawned.exited, sleep(2_500).then(() => undefined)]);
+      assert.ok(exit, "exited resolved before the pipes closed");
+      assert.equal(exit?.code, 0);
+      assert.ok(Date.now() - t0 < 2_500);
+      // The intercept fired: the descendant is still in the group, so the pipes were still held.
+      assert.doesNotThrow(() => process.kill(-pid, 0), "the group still has a member");
+      // atMs is the exit and not the end of the drain, so the 1 s window of a kill is not eaten by it.
+      assert.ok(Date.now() - (exit?.atMs ?? 0) >= 150, "atMs is before the drain wait");
+    } finally {
+      await reap(c);
+    }
+  },
+);
+
+test(
+  "6a.C25 B2, 1 canary: awaitStart on a real canary is ready as the spawned pid within the window",
+  OPTS,
+  async () => {
+    let c: Canary | undefined;
+    try {
+      c = await begin();
+      const { awaitStart } = await loadSpawn();
+      const started = awaitStart(c.spawned, c.host);
+      const o = await Promise.race([started.outcome, sleep(HELLO_MS).then(() => undefined)]);
+      assert.deepEqual(o, { k: "ready", pid: c.spawned.pid });
+      assert.deepEqual(
+        started.events.map((e) => e.k),
+        ["ready"],
+      );
+    } finally {
+      await reap(c);
+    }
+  },
+);
+
+test(
+  "6a.C26 B2, 1 process: awaitStart on a launcher that exits 7 is exited with the status and the stderr line",
+  OPTS,
+  async () => {
+    let c: Canary | undefined;
+    try {
+      c = await begin({ prefix: ["/bin/sh", launcher("exit-early.sh")] });
+      const { awaitStart } = await loadSpawn();
+      const started = awaitStart(c.spawned, c.host);
+      const o = await Promise.race([started.outcome, sleep(HELLO_MS).then(() => undefined)]);
+      assert.deepEqual(o, {
+        k: "exited",
+        code: 7,
+        signal: null,
+        stderrHead: "exit-early: the launcher refused to run the child",
+      });
+      assert.deepEqual(started.events, []);
     } finally {
       await reap(c);
     }

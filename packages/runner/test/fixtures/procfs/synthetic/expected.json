@@ -1,0 +1,3513 @@
+{
+  "description": "Hand-written edge cases for the parsers in src/process/procfs.ts. A case gives its input as \"lines\" (joined with \"\\n\" plus a final \"\\n\"), as \"text\" (verbatim) or as \"hex\" (bytes, for parseCmdline); \"expect\" is the exact result, the string \"undefined\" for the failure value. Bigints are {\"$big\":\"decimal\"}. The sizes (a line over 4 KiB, 340 and 341 map lines) and the NUL, CRLF and no-final-newline variants of every text parser are built in the test.",
+  "files": {},
+  "cases": [
+    {
+      "id": "status-minimal",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": {
+        "pid": 2187,
+        "ppid": 2186,
+        "threads": 7,
+        "uid": [1001, 1001, 1001, 1001],
+        "gid": [1001, 1001, 1001, 1001],
+        "capPrm": {
+          "$big": "0"
+        },
+        "capEff": {
+          "$big": "0"
+        }
+      }
+    },
+    {
+      "id": "status-nspid-several-and-nonewprivs",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187\t53\t1",
+        "NoNewPrivs:\t1"
+      ],
+      "expect": {
+        "pid": 2187,
+        "ppid": 2186,
+        "threads": 7,
+        "uid": [1001, 1001, 1001, 1001],
+        "gid": [1001, 1001, 1001, 1001],
+        "capPrm": {
+          "$big": "0"
+        },
+        "capEff": {
+          "$big": "0"
+        },
+        "noNewPrivs": 1,
+        "nspid": [2187, 53, 1]
+      }
+    },
+    {
+      "id": "status-unknown-lines-ignored",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "VmRSS:\tnot a number",
+        "__proto__:\t1",
+        "constructor:\t2",
+        "Name:\tsecond name line"
+      ],
+      "expect": {
+        "pid": 2187,
+        "ppid": 2186,
+        "threads": 7,
+        "uid": [1001, 1001, 1001, 1001],
+        "gid": [1001, 1001, 1001, 1001],
+        "capPrm": {
+          "$big": "0"
+        },
+        "capEff": {
+          "$big": "0"
+        }
+      }
+    },
+    {
+      "id": "status-caps-full",
+      "label": "P01",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t000001ffffffffff",
+        "CapEff:\t000001ffffffffff"
+      ],
+      "expect": {
+        "pid": 2187,
+        "ppid": 2186,
+        "threads": 7,
+        "uid": [1001, 1001, 1001, 1001],
+        "gid": [1001, 1001, 1001, 1001],
+        "capPrm": {
+          "$big": "2199023255551"
+        },
+        "capEff": {
+          "$big": "2199023255551"
+        }
+      }
+    },
+    {
+      "id": "status-cap-top-bit",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\tffffffffffffffff",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": {
+        "pid": 2187,
+        "ppid": 2186,
+        "threads": 7,
+        "uid": [1001, 1001, 1001, 1001],
+        "gid": [1001, 1001, 1001, 1001],
+        "capPrm": {
+          "$big": "18446744073709551615"
+        },
+        "capEff": {
+          "$big": "0"
+        }
+      }
+    },
+    {
+      "id": "status-missing-Pid",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-missing-PPid",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-missing-Uid",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-missing-Gid",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-missing-Threads",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-missing-CapPrm",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-missing-CapEff",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-duplicate-Pid-Pid_2187",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "Pid:\t2187"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-duplicate-Pid-Pid_4",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "Pid:\t4"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-duplicate-PPid-PPid_1",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "PPid:\t1"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-duplicate-Uid-Uid_0_0_0_0",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "Uid:\t0\t0\t0\t0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-duplicate-Threads-Threads_7",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "Threads:\t7"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-duplicate-CapPrm-CapPrm_0000000000000000",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "CapPrm:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-duplicate-CapEff-CapEff_0000000000000000",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-duplicate-NSpid-NSpid_9",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NSpid:\t9",
+        "NSpid:\t9"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-duplicate-NoNewPrivs-NoNewPrivs_0",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NoNewPrivs:\t0",
+        "NoNewPrivs:\t0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-trailing-junk",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187 x",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-trailing-space",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187 ",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-trailing-tab",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187\t",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-sign-minus",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t-5",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-sign-plus",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t+5",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-leading-zeros",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t02187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-hex",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t0x10",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-leading-space",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t 2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-16-digits",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t1234567890123456",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-zero",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t0",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-pid-empty",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-ppid-junk",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t1x",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-threads-zero",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t0",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-threads-sign",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t-1",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-uid-three-fields",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-uid-five-fields",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-uid-sign",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t-1\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-uid-above-32-bits",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t4294967296",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-uid-space-separated",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001 1001 1001 1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-gid-three-fields",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1\t1\t1",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-capprm-zz",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\tzz",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-capprm-0x-prefix",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0x0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-capprm-15-digits",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-capprm-17-digits",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t00000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-capprm-uppercase",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t000001FFFFFFFFFF",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-capeff-junk",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000 x"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-capeff-sign",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t-000000000000001"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-nonewprivs-2",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NoNewPrivs:\t2"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-nonewprivs-junk",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NoNewPrivs:\t1x"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-nspid-empty",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NSpid:\t"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-nspid-junk-value",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187\tx"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-nspid-sign",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NSpid:\t2187\t-1"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-nspid-zero",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid:\t2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000",
+        "NSpid:\t0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "status-field-without-colon",
+      "label": "P02",
+      "parser": "parseStatus",
+      "lines": [
+        "Name:\tnode",
+        "Pid 2187",
+        "PPid:\t2186",
+        "Uid:\t1001\t1001\t1001\t1001",
+        "Gid:\t1001\t1001\t1001\t1001",
+        "Threads:\t7",
+        "CapPrm:\t0000000000000000",
+        "CapEff:\t0000000000000000"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-comm-with-parens",
+      "label": "P03",
+      "parser": "parseStat",
+      "lines": ["7 (a) (b c) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": {
+        "pid": 7,
+        "comm": "a) (b c",
+        "state": "S",
+        "ppid": 3,
+        "pgrp": 4,
+        "startTime": {
+          "$big": "99"
+        }
+      }
+    },
+    {
+      "id": "stat-comm-with-spaces-only",
+      "label": "P03",
+      "parser": "parseStat",
+      "lines": ["7 (my prog) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": {
+        "pid": 7,
+        "comm": "my prog",
+        "state": "S",
+        "ppid": 3,
+        "pgrp": 4,
+        "startTime": {
+          "$big": "99"
+        }
+      }
+    },
+    {
+      "id": "stat-exactly-22-fields-after-comm",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": {
+        "pid": 7,
+        "comm": "x",
+        "state": "S",
+        "ppid": 3,
+        "pgrp": 4,
+        "startTime": {
+          "$big": "99"
+        }
+      }
+    },
+    {
+      "id": "stat-21-fields-after-comm",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-few-fields",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 4"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-no-close-paren",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-no-open-paren",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-nothing-after-paren",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x)"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-ppid-hex",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 0x3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-ppid-sign",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S -3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-ppid-plus",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S +3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-ppid-junk",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3x 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-ppid-leading-zeros",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 03 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-pgrp-word",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 abc 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-start-sign",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 -5 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-start-leading-zeros",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 099 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-start-hex",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 0x63 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-start-21-digits",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 123456789012345678901 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-start-above-u64",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 18446744073709551616 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-state-two-chars",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) SS 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-state-digit",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) 1 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-ppid-16-digits",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 1234567890123456 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-start-u64-max",
+      "label": "P03",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 18446744073709551615 1 2"],
+      "expect": {
+        "pid": 7,
+        "comm": "x",
+        "state": "S",
+        "ppid": 3,
+        "pgrp": 4,
+        "startTime": {
+          "$big": "18446744073709551615"
+        }
+      }
+    },
+    {
+      "id": "stat-start-16-digits",
+      "label": "P03",
+      "parser": "parseStat",
+      "lines": ["7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1234567890123456 1 2"],
+      "expect": {
+        "pid": 7,
+        "comm": "x",
+        "state": "S",
+        "ppid": 3,
+        "pgrp": 4,
+        "startTime": {
+          "$big": "1234567890123456"
+        }
+      }
+    },
+    {
+      "id": "stat-pid-sign",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["-7 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-pid-leading-zeros",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["07 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-pid-16-digits",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["1234567890123456 (x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-no-space-before-comm",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7(x) S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "stat-no-space-after-comm",
+      "label": "P04",
+      "parser": "parseStat",
+      "lines": ["7 (x)S 3 4 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 1 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-base",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     ",
+        "Max nice priority         0                    0                    "
+      ],
+      "expect": {
+        "cpu": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "fileSize": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "data": {
+          "soft": {
+            "$big": "402653184"
+          },
+          "hard": {
+            "$big": "402653184"
+          }
+        },
+        "core": {
+          "soft": {
+            "$big": "0"
+          },
+          "hard": {
+            "$big": "0"
+          }
+        },
+        "processes": {
+          "soft": {
+            "$big": "32"
+          },
+          "hard": {
+            "$big": "32"
+          }
+        }
+      }
+    },
+    {
+      "id": "limits-other-order",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     ",
+        "Max nice priority         0                    0                    ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Limit                     Soft Limit           Hard Limit           Units     "
+      ],
+      "expect": {
+        "cpu": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "fileSize": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "data": {
+          "soft": {
+            "$big": "402653184"
+          },
+          "hard": {
+            "$big": "402653184"
+          }
+        },
+        "core": {
+          "soft": {
+            "$big": "0"
+          },
+          "hard": {
+            "$big": "0"
+          }
+        },
+        "processes": {
+          "soft": {
+            "$big": "32"
+          },
+          "hard": {
+            "$big": "32"
+          }
+        }
+      }
+    },
+    {
+      "id": "limits-bigint-values",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              5                    unlimited            seconds   ",
+        "Max data size             1234567890123456     18446744073709551615 bytes     ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes "
+      ],
+      "expect": {
+        "cpu": {
+          "soft": {
+            "$big": "5"
+          },
+          "hard": "unlimited"
+        },
+        "fileSize": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "data": {
+          "soft": {
+            "$big": "1234567890123456"
+          },
+          "hard": {
+            "$big": "18446744073709551615"
+          }
+        },
+        "core": {
+          "soft": {
+            "$big": "0"
+          },
+          "hard": {
+            "$big": "0"
+          }
+        },
+        "processes": {
+          "soft": {
+            "$big": "32"
+          },
+          "hard": {
+            "$big": "32"
+          }
+        }
+      }
+    },
+    {
+      "id": "limits-malformed-unknown-row-ignored",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max stack size            8388608              unlimited            bytes     ",
+        "Max nice priority         0                    0                    ",
+        "Max bogus thing           abc                  def                  zz"
+      ],
+      "expect": {
+        "cpu": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "fileSize": {
+          "soft": "unlimited",
+          "hard": "unlimited"
+        },
+        "data": {
+          "soft": {
+            "$big": "402653184"
+          },
+          "hard": {
+            "$big": "402653184"
+          }
+        },
+        "core": {
+          "soft": {
+            "$big": "0"
+          },
+          "hard": {
+            "$big": "0"
+          }
+        },
+        "processes": {
+          "soft": {
+            "$big": "32"
+          },
+          "hard": {
+            "$big": "32"
+          }
+        }
+      }
+    },
+    {
+      "id": "limits-cpu-non-number",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              abc                  unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-cpu-hard-non-number",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            abc                  seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-processes-sign-minus",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             -1                   32                   processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-processes-sign-plus",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             +5                   32                   processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-processes-hex",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             0x20                 32                   processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-processes-leading-zeros",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             032                  32                   processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-data-above-u64",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max data size             18446744073709551616 1                    bytes     "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-data-21-digits",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max data size             1234567890123456789011                    bytes     "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-cpu-uppercase-unlimited",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              Unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-cpu-unit-column-missing",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-data-unit-column-missing",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes ",
+        "Max data size             1                    1                    "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-cpu-wrong-unit",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            bytes     ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-processes-hard-column-missing",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                                        processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-processes-extra-column",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32 32 32 processes"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "limits-duplicate-known-row",
+      "label": "P06",
+      "parser": "parseLimits",
+      "lines": [
+        "Limit                     Soft Limit           Hard Limit           Units     ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max cpu time              unlimited            unlimited            seconds   ",
+        "Max file size             unlimited            unlimited            bytes     ",
+        "Max data size             402653184            402653184            bytes     ",
+        "Max core file size        0                    0                    bytes     ",
+        "Max processes             32                   32                   processes "
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-base",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable:    6869072 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": {
+        "memAvailable": 7033929728
+      }
+    },
+    {
+      "id": "meminfo-zero",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable:           0 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": {
+        "memAvailable": 0
+      }
+    },
+    {
+      "id": "meminfo-largest-exact-product",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: 8796093022207 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": {
+        "memAvailable": 9007199254739968
+      }
+    },
+    {
+      "id": "meminfo-product-beyond-2^53",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: 8796093022208 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-missing",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-lookalike-key-only",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "XMemAvailable:    6869072 kB",
+        "MemAvailableX:    6869072 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-duplicate",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable:    1 kB",
+        "MemAvailable:    1 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-no-unit",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: 5",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-unit-MB",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: 5 MB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-unit-lowercase",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: 5 kb",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-sign-minus",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: -5 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-sign-plus",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: +5 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-hex",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: 0x10 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-leading-zeros",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: 0123 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-16-digits",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: 1234567890123456 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-trailing-junk",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: 5 kB x",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-empty",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: ",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "meminfo-15-digits-overflows-product",
+      "label": "P07",
+      "parser": "parseMeminfo",
+      "lines": [
+        "MemTotal:        7962872 kB",
+        "MemFree:         5750240 kB",
+        "MemAvailable: 999999999999999 kB",
+        "Buffers:           62172 kB",
+        "HugePages_Total:       0"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-v2-path-with-space",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["0::/a b"],
+      "expect": {
+        "v1": [],
+        "v2": "/a b"
+      }
+    },
+    {
+      "id": "cgroup-v2-path-with-colon",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["0::/a:b"],
+      "expect": {
+        "v1": [],
+        "v2": "/a:b"
+      }
+    },
+    {
+      "id": "cgroup-v2-path-deleted-suffix-verbatim",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["0::/a (deleted)"],
+      "expect": {
+        "v1": [],
+        "v2": "/a (deleted)"
+      }
+    },
+    {
+      "id": "cgroup-hybrid",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["12:pids:/x", "4:cpu,cpuacct:/user.slice", "0::/y"],
+      "expect": {
+        "v1": [
+          {
+            "id": 12,
+            "controllers": "pids",
+            "path": "/x"
+          },
+          {
+            "id": 4,
+            "controllers": "cpu,cpuacct",
+            "path": "/user.slice"
+          }
+        ],
+        "v2": "/y"
+      }
+    },
+    {
+      "id": "cgroup-v1-only",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["1:name=systemd:/a", "2:cpu:/"],
+      "expect": {
+        "v1": [
+          {
+            "id": 1,
+            "controllers": "name=systemd",
+            "path": "/a"
+          },
+          {
+            "id": 2,
+            "controllers": "cpu",
+            "path": "/"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cgroup-two-v2-lines",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["0::/a", "0::/b"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-relative-path",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["0::a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-empty-path",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["0::"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-two-fields",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["0:/a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-one-field",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["/a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-non-numeric-id",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["x::/a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-id-sign-minus",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["-1:cpu:/a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-id-sign-plus",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["+1:cpu:/a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-id-leading-zeros",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["01:cpu:/a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-id-hex",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["0x1:cpu:/a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-id-16-digits",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["1234567890123456:cpu:/a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-v2-id-with-controllers",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["0:cpu:/a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-blank-line-between",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": ["0::/a", "", "1:cpu:/b"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-id-empty",
+      "label": "P08",
+      "parser": "parseCgroup",
+      "lines": [":cpu:/a"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-kernel-doc-example",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue"],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/mnt1",
+          "point": "/mnt2",
+          "options": ["rw", "noatime"],
+          "fsType": "ext3",
+          "source": "/dev/root"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-no-optional-fields",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /mnt1 /mnt2 rw - ext3 /dev/root rw"],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/mnt1",
+          "point": "/mnt2",
+          "options": ["rw"],
+          "fsType": "ext3",
+          "source": "/dev/root"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-three-optional-fields",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": [
+        "36 35 98:0 /mnt1 /mnt2 rw,noatime shared:1 master:2 propagate_from:3 - ext3 /dev/root rw"
+      ],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/mnt1",
+          "point": "/mnt2",
+          "options": ["rw", "noatime"],
+          "fsType": "ext3",
+          "source": "/dev/root"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-octal-escapes",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /a\\040b /mnt/x\\134y\\011z\\012w rw - ext3 /dev/my\\040disk rw"],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/a b",
+          "point": "/mnt/x\\y\tz\nw",
+          "options": ["rw"],
+          "fsType": "ext3",
+          "source": "/dev/my disk"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-escaped-backslash-then-digits",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / /a\\134040b rw - ext3 /dev/root rw"],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/",
+          "point": "/a\\040b",
+          "options": ["rw"],
+          "fsType": "ext3",
+          "source": "/dev/root"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-two-lines-in-order",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": [
+        "36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue",
+        "37 36 0:5 / /proc rw - proc proc rw"
+      ],
+      "expect": [
+        {
+          "id": 36,
+          "parent": 35,
+          "device": "98:0",
+          "root": "/mnt1",
+          "point": "/mnt2",
+          "options": ["rw", "noatime"],
+          "fsType": "ext3",
+          "source": "/dev/root"
+        },
+        {
+          "id": 37,
+          "parent": 36,
+          "device": "0:5",
+          "root": "/",
+          "point": "/proc",
+          "options": ["rw"],
+          "fsType": "proc",
+          "source": "proc"
+        }
+      ]
+    },
+    {
+      "id": "mountinfo-no-separator",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-dash-glued-to-fields",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /mnt1 /mnt2 rw,noatime -ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-separator-before-options",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /a /b - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-fstype-missing",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /a /b rw - ext3"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-source-missing",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /a /b rw - ext3 "],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-extra-field-after-super-options",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /a /b rw - ext3 /dev/root rw extra"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-bad-octal-escape-9",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /a\\9b /b rw - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-truncated-octal-escape",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /a /b\\04 rw - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-octal-escape-above-255",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /a /b\\400 rw - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-trailing-lone-backslash",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 /a /b\\ rw - ext3 /dev/root rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-id-sign-minus",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["-36 35 98:0 / /a rw - ext3 x rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-id-sign-plus",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["+36 35 98:0 / /a rw - ext3 x rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-id-leading-zeros",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["036 35 98:0 / /a rw - ext3 x rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-id-hex",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["0x24 35 98:0 / /a rw - ext3 x rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-id-16-digits",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["1234567890123456 35 98:0 / /a rw - ext3 x rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-parent-non-numeric",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 x 98:0 / /a rw - ext3 x rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-device-without-colon",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98 / /a rw - ext3 x rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-device-non-numeric",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:x / /a rw - ext3 x rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-too-few-fields-before-separator",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": ["36 35 98:0 / - ext3 x rw"],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-good-line-then-bad-line",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": [
+        "36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue",
+        "37 36 0:5 / /proc rw ext3"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "mountinfo-blank-line-between",
+      "label": "P09",
+      "parser": "parseMountinfo",
+      "lines": [
+        "36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue",
+        "",
+        "36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue"
+      ],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-identity-padded",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["         0          0 4294967295"],
+      "expect": [
+        {
+          "inside": 0,
+          "outside": 0,
+          "count": 4294967295
+        }
+      ]
+    },
+    {
+      "id": "idmap-two-extents",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["         0       1000          1", "         1     100000      65536"],
+      "expect": [
+        {
+          "inside": 0,
+          "outside": 1000,
+          "count": 1
+        },
+        {
+          "inside": 1,
+          "outside": 100000,
+          "count": 65536
+        }
+      ]
+    },
+    {
+      "id": "idmap-five-extents",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 100 1", "1 200 1", "2 300 1", "3 400 1", "4 500 1"],
+      "expect": [
+        {
+          "inside": 0,
+          "outside": 100,
+          "count": 1
+        },
+        {
+          "inside": 1,
+          "outside": 200,
+          "count": 1
+        },
+        {
+          "inside": 2,
+          "outside": 300,
+          "count": 1
+        },
+        {
+          "inside": 3,
+          "outside": 400,
+          "count": 1
+        },
+        {
+          "inside": 4,
+          "outside": 500,
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "idmap-end-exactly-at-4294967295",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["4294967294 0 1"],
+      "expect": [
+        {
+          "inside": 4294967294,
+          "outside": 0,
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "idmap-overlap-inside",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 0 10", "5 100 10"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-overlap-outside",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 100 10", "20 105 10"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-duplicate-line",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 0 1", "0 0 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-wrap-inside",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["4294967295 0 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-wrap-inside-large-count",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["1 0 4294967295"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-wrap-outside",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 4294967295 2"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-inside-minus-one-id",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["4294967295 0 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-outside-minus-one-id",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 4294967295 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-count-zero",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 0 0"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-count-above-32-bits",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 0 4294967296"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-inside-above-32-bits",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["4294967296 0 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-two-fields",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 0"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-four-fields",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 0 1 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-sign-minus",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 -1 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-sign-plus",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 +1 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-hex",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 0x10 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-leading-zeros",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["00 0 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-16-digits",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 1234567890123456 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-junk-word",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 0 abc"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-tab-junk",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 0 1x"],
+      "expect": "undefined"
+    },
+    {
+      "id": "idmap-blank-line",
+      "label": "P10",
+      "parser": "parseIdMap",
+      "lines": ["0 0 1", "", "5 5 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-ok-\"max\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "max\n",
+      "expect": "max"
+    },
+    {
+      "id": "cgroup-limit-ok-\"512\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "512\n",
+      "expect": 512
+    },
+    {
+      "id": "cgroup-limit-ok-\"0\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "0\n",
+      "expect": 0
+    },
+    {
+      "id": "cgroup-limit-ok-\"999999999999999\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "999999999999999\n",
+      "expect": 999999999999999
+    },
+    {
+      "id": "cgroup-limit-bad-\"-1\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "-1\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"abc\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "abc\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"+5\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "+5\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"0512\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "0512\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"00\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "00\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"0x10\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "0x10\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\" 5\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": " 5\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"5 \\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "5 \n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"5\\r\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "5\r\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"5\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "5",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"1000000000000000\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "1000000000000000\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"1e3\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "1e3\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"1.5\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "1.5\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"-0\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "-0\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"MAX\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "MAX\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"max \\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "max \n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"maxx\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "maxx\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"max\\nmax\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "max\nmax\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"512\\n512\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "512\n512\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"max 5\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "max 5\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"٣\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "٣\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-limit-bad-\"max\\n\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupLimit",
+      "text": "max\n\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-ok-\"512\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "512\n",
+      "expect": 512
+    },
+    {
+      "id": "cgroup-count-ok-\"0\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "0\n",
+      "expect": 0
+    },
+    {
+      "id": "cgroup-count-ok-\"946311168\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "946311168\n",
+      "expect": 946311168
+    },
+    {
+      "id": "cgroup-count-bad-\"max\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "max\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"-1\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "-1\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"abc\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "abc\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"+5\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "+5\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"0512\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "0512\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"0x10\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "0x10\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\" 5\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": " 5\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"5 \\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "5 \n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"5\\r\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "5\r\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"5\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "5",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"1000000000000000\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "1000000000000000\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "cgroup-count-bad-\"5\\n6\\n\"",
+      "label": "P11",
+      "parser": "parseCgroupCount",
+      "text": "5\n6\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-ok-0",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "0\n",
+      "expect": 0
+    },
+    {
+      "id": "flag-ok-1",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "1\n",
+      "expect": 1
+    },
+    {
+      "id": "flag-bad-\"2\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "2\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"-1\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "-1\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"-0\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "-0\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"01\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "01\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"00\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "00\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"+1\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "+1\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"0\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "0",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"1\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "1",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"abc\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "abc\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"1 \\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "1 \n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\" 1\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": " 1\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"0\\n0\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "0\n0\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"0x1\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "0x1\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"1\\r\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "1\r\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "",
+      "expect": "undefined"
+    },
+    {
+      "id": "flag-bad-\"max\\n\"",
+      "label": "P11",
+      "parser": "parseFlag",
+      "text": "max\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-inactive-file",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": [
+        "anon 138940416",
+        "file 708722688",
+        "inactive_file 598769664",
+        "active_file 69238784"
+      ],
+      "expect": {
+        "inactiveFile": 598769664
+      }
+    },
+    {
+      "id": "memstat-without-inactive-file",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["anon 1", "file 2"],
+      "expect": {}
+    },
+    {
+      "id": "memstat-lookalike-keys-ignored",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": [
+        "total_inactive_file 7",
+        "inactive_file_x 8",
+        "xinactive_file 9",
+        "inactive_anon 3"
+      ],
+      "expect": {}
+    },
+    {
+      "id": "memstat-unrelated-junk-row-ignored",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["zswap zz", "inactive_file 7"],
+      "expect": {
+        "inactiveFile": 7
+      }
+    },
+    {
+      "id": "memstat-proto-keys-ignored",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["__proto__ 5", "constructor 6", "inactive_file 9"],
+      "expect": {
+        "inactiveFile": 9
+      }
+    },
+    {
+      "id": "memstat-duplicate",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["inactive_file 1", "inactive_file 1"],
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-non-number",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["inactive_file abc"],
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-sign-minus",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["inactive_file -5"],
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-sign-plus",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["inactive_file +5"],
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-hex",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["inactive_file 0x5"],
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-leading-zeros",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["inactive_file 05"],
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-16-digits",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["inactive_file 1234567890123456"],
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-trailing-junk",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["inactive_file 5 x"],
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-no-value",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["inactive_file"],
+      "expect": "undefined"
+    },
+    {
+      "id": "memstat-empty-value",
+      "label": "P11",
+      "parser": "parseMemoryStat",
+      "lines": ["inactive_file "],
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-ok-pid:[4026531836]",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[4026531836]",
+      "expect": "pid:[4026531836]"
+    },
+    {
+      "id": "pidns-ok-pid:[1]",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[1]",
+      "expect": "pid:[1]"
+    },
+    {
+      "id": "pidns-bad-\"pid:[4026531836]\\n\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[4026531836]\n",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[abc]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[abc]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"net:[4026531836]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "net:[4026531836]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[0x10]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[0x10]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[+5]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[+5]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[-5]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[-5]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[01]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[01]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\" pid:[1]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": " pid:[1]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[1] \"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[1] ",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[1]x\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[1]x",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[1\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[1",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:1]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:1]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid[1]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid[1]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[1]\\u0000\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[1]\u0000",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"pid:[1\\n]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "pid:[1\n]",
+      "expect": "undefined"
+    },
+    {
+      "id": "pidns-bad-\"PID:[1]\"",
+      "label": "P12",
+      "parser": "parsePidNamespace",
+      "text": "PID:[1]",
+      "expect": "undefined"
+    },
+    {
+      "id": "cmdline-argv-with-trailing-nul",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "61006200",
+      "expect": ["a", "b"]
+    },
+    {
+      "id": "cmdline-no-nul",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "616263",
+      "expect": ["abc"]
+    },
+    {
+      "id": "cmdline-empty-buffer",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "",
+      "expect": []
+    },
+    {
+      "id": "cmdline-empty-argument-kept",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "6100006200",
+      "expect": ["a", "", "b"]
+    },
+    {
+      "id": "cmdline-single-empty-argument",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "00",
+      "expect": [""]
+    },
+    {
+      "id": "cmdline-trailing-empty-argument",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "610000",
+      "expect": ["a", ""]
+    },
+    {
+      "id": "cmdline-utf8-emoji",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "f09f988000",
+      "expect": ["😀"]
+    },
+    {
+      "id": "cmdline-bom-is-kept",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "efbbbf6100",
+      "expect": ["﻿a"]
+    },
+    {
+      "id": "cmdline-lone-ff",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "ff00",
+      "expect": "undefined"
+    },
+    {
+      "id": "cmdline-bad-continuation",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "c32800",
+      "expect": "undefined"
+    },
+    {
+      "id": "cmdline-overlong-c0af",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "c0af00",
+      "expect": "undefined"
+    },
+    {
+      "id": "cmdline-surrogate-eda080",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "eda08000",
+      "expect": "undefined"
+    },
+    {
+      "id": "cmdline-truncated-multibyte-at-end",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "e282",
+      "expect": "undefined"
+    },
+    {
+      "id": "cmdline-above-10ffff",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "f490808000",
+      "expect": "undefined"
+    },
+    {
+      "id": "cmdline-invalid-in-second-argument",
+      "label": "P05",
+      "parser": "parseCmdline",
+      "hex": "6100ff00",
+      "expect": "undefined"
+    },
+    {
+      "id": "toParent-first-extent",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [
+        {
+          "inside": 0,
+          "outside": 1000,
+          "count": 1
+        },
+        {
+          "inside": 1,
+          "outside": 100000,
+          "count": 65536
+        }
+      ],
+      "input": 0,
+      "expect": 1000
+    },
+    {
+      "id": "toParent-second-extent-start",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [
+        {
+          "inside": 0,
+          "outside": 1000,
+          "count": 1
+        },
+        {
+          "inside": 1,
+          "outside": 100000,
+          "count": 65536
+        }
+      ],
+      "input": 1,
+      "expect": 100000
+    },
+    {
+      "id": "toParent-second-extent-last",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [
+        {
+          "inside": 0,
+          "outside": 1000,
+          "count": 1
+        },
+        {
+          "inside": 1,
+          "outside": 100000,
+          "count": 65536
+        }
+      ],
+      "input": 65536,
+      "expect": 165535
+    },
+    {
+      "id": "toParent-past-second-extent",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [
+        {
+          "inside": 0,
+          "outside": 1000,
+          "count": 1
+        },
+        {
+          "inside": 1,
+          "outside": 100000,
+          "count": 65536
+        }
+      ],
+      "input": 65537,
+      "expect": "undefined"
+    },
+    {
+      "id": "toParent-identity-low",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [
+        {
+          "inside": 0,
+          "outside": 0,
+          "count": 4294967295
+        }
+      ],
+      "input": 0,
+      "expect": 0
+    },
+    {
+      "id": "toParent-identity-high",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [
+        {
+          "inside": 0,
+          "outside": 0,
+          "count": 4294967295
+        }
+      ],
+      "input": 4294967294,
+      "expect": 4294967294
+    },
+    {
+      "id": "toParent-identity-minus-one-id",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [
+        {
+          "inside": 0,
+          "outside": 0,
+          "count": 4294967295
+        }
+      ],
+      "input": 4294967295,
+      "expect": "undefined"
+    },
+    {
+      "id": "toParent-empty-map",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [],
+      "input": 0,
+      "expect": "undefined"
+    },
+    {
+      "id": "toParent-negative",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [
+        {
+          "inside": 0,
+          "outside": 0,
+          "count": 4294967295
+        }
+      ],
+      "input": -1,
+      "expect": "undefined"
+    },
+    {
+      "id": "toParent-fraction",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [
+        {
+          "inside": 0,
+          "outside": 0,
+          "count": 4294967295
+        }
+      ],
+      "input": 1.5,
+      "expect": "undefined"
+    },
+    {
+      "id": "toParent-above-32-bits",
+      "label": "P10",
+      "parser": "toParent",
+      "map": [
+        {
+          "inside": 0,
+          "outside": 0,
+          "count": 4294967295
+        }
+      ],
+      "input": 4294967296,
+      "expect": "undefined"
+    }
+  ]
+}

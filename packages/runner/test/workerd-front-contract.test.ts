@@ -61,7 +61,12 @@ function boundary(fwd: {
         ? (r as PromiseLike<unknown>).then(cloned)
         : cloned(r);
     },
-    poll: async (s: unknown) => cloned(await fwd.poll(s)),
+    // An RPC round trip is a macrotask turn. A microtask-only hop lets a verb that polls in a loop starve every timer in
+    // this process, which no hosted call can do to another, and the queue checks then never see their own timers fire.
+    poll: async (s: unknown) => {
+      await new Promise<void>((r) => setTimeout(r, 0));
+      return cloned(await fwd.poll(s));
+    },
   };
 }
 

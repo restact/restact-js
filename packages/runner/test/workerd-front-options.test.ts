@@ -177,8 +177,9 @@ test("the driver advertises what the core reads (section 1)", async () => {
   assert.ok(d.wasmVerbs);
   assert.equal(typeof d.wasmVerbs.compile, "function");
   assert.equal(typeof d.wasmVerbs.invoke, "function");
-  assert.equal(typeof d.wasmVerbs.pin, "object");
-  assert.ok(d.wasmVerbs.pin);
+  // The core types the pin as a string (WasmVerbDriver.pin) and the Node pool reports the pinned pair's sha256.
+  assert.match(String(d.wasmVerbs.pin), /^[0-9a-f]{64}$/);
+  assert.equal(typeof d.wasmVerbs.pin, "string");
   assert.ok(
     Number.isSafeInteger(d.wasmVerbs.maxComponentBytes) && d.wasmVerbs.maxComponentBytes > 0,
   );

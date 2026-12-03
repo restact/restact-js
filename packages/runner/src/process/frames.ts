@@ -14,6 +14,7 @@ import {
   type FieldType,
   fieldSize,
   readField,
+  utf8Length,
   WireFault,
   writeField,
   writer,
@@ -33,8 +34,33 @@ export const OVER_CAP_TEXT =
 
 export const FROM_CHILD = { hello: 0x01, error: 0x02, call: 0x03, log: 0x04, done: 0x05 } as const;
 export const FROM_HOST = { job: 0x81, result: 0x82 } as const;
-// Reserved for the proof reports and probes; they decode as bad-frame-type until they are defined.
+// The ranges of the proof probes and reports. Only the proof channel and the child's probe reads take the defined tags;
+// every other decoder keeps refusing them, and the rest of both ranges stays reserved.
 export const PROOF_TAGS = { fromChild: [0x20, 0x2f], fromHost: [0xa0, 0xaf] } as const;
+export const PROOF_FROM_HOST = { grow: 0xa0, ping: 0xa1, loop: 0xa2, report: 0xa3 } as const;
+export const PROOF_FROM_CHILD = { grown: 0x20, pong: 0x21, state: 0x22 } as const;
+// A canary's state report is capped beyond the frame cap: its env names, its fd records and its limits text.
+export const PROOF_TEXT_BYTES = 4096;
+export const PROOF_MAX_ITEMS = 64;
+// The proof channel's whole-session frame cap: the largest honest state report is 21,077 bytes. Each env name is
+// cut to PROOF_NAME_BYTES.
+export const PROOF_MAX_FRAME_BYTES = 32_768;
+export const PROOF_NAME_BYTES = 256;
+
+export type Probe =
+  | { k: "grow"; stopBytes: number }
+  | { k: "ping" }
+  | { k: "loop" }
+  | { k: "report"; fds: readonly number[] };
+export type Report =
+  | { k: "grown"; reachedBytes: number; refused: boolean }
+  | { k: "pong"; heldBytes: number }
+  | {
+      k: "state";
+      env: readonly string[];
+      fds: readonly { fd: number; open: boolean }[];
+      limits: string;
+    };
 
 export type Hello = { version: number; pid: number; pin: string; integrity: string };
 export type StartError = "integrity" | "setup";
@@ -75,6 +101,7 @@ export type FromChildFrame =
   | { k: "over-cap" };
 export type FromHostFrame =
   | { k: "job"; job: WireJob }
+  | { k: "probe"; probe: Probe }
   | { k: "result"; reply: Reply }
   | { k: "breach"; why: CodecBreach }
   | { k: "over-cap" }
@@ -257,7 +284,77 @@ export function encodeDone(o: Outcome<unknown>, expect: Expect, l?: Limits): Enc
   );
 }
 
-// The host writes these.
+const FDS: FieldType = { k: "list", of: U32 };
+const FD_RECORD = record(["fd", U32], ["open", BOOL]);
+const FD_RECORDS: FieldType = { k: "list", of: FD_RECORD };
+
+// The host writes these. The proof probes carry id 0 and are not part of a job session.
+export function encodeProbe(p: Probe, l?: Limits): Encoded {
+  // Reading the caller's object can throw (a getter, a revoked proxy), so it is inside the try.
+  try {
+    switch (p.k) {
+      case "grow":
+        return build(PROOF_FROM_HOST.grow, 0, [[SAFE, p.stopBytes]], l);
+      case "ping":
+        return build(PROOF_FROM_HOST.ping, 0, [], l);
+      case "loop":
+        return build(PROOF_FROM_HOST.loop, 0, [], l);
+      case "report":
+        return build(PROOF_FROM_HOST.report, 0, [[FDS, p.fds]], l);
+      default:
+        return { ok: false, why: "type" };
+    }
+  } catch {
+    return { ok: false, why: "type" };
+  }
+}
+
+// At most max UTF-8 bytes of s, cut on a character boundary. A value that is not a string is left for build to refuse.
+function cutText(s: string, max: number): string {
+  if (typeof s !== "string" || utf8Length(s) <= max) return s;
+  const bytes = new TextEncoder().encode(s);
+  let end = max;
+  while (end > 0 && ((bytes[end] as number) & 0xc0) === 0x80) end--;
+  // ignoreBOM keeps a leading U+FEFF, so the cut text stays a prefix of s.
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, end));
+}
+
+// A canary writes these. A state report is cut to the caps the host enforces, so a launcher that leaks 65 variables is
+// reported as a leak and not as a protocol fault.
+export function encodeReport(r: Report, l?: Limits): Encoded {
+  try {
+    switch (r.k) {
+      case "grown":
+        return build(
+          PROOF_FROM_CHILD.grown,
+          0,
+          [
+            [SAFE, r.reachedBytes],
+            [BOOL, r.refused],
+          ],
+          l,
+        );
+      case "pong":
+        return build(PROOF_FROM_CHILD.pong, 0, [[SAFE, r.heldBytes]], l);
+      case "state":
+        return build(
+          PROOF_FROM_CHILD.state,
+          0,
+          [
+            [strings, r.env.slice(0, PROOF_MAX_ITEMS).map((n) => cutText(n, PROOF_NAME_BYTES))],
+            [FD_RECORDS, r.fds.slice(0, PROOF_MAX_ITEMS)],
+            [STR, cutText(r.limits, PROOF_TEXT_BYTES)],
+          ],
+          l,
+        );
+      default:
+        return { ok: false, why: "type" };
+    }
+  } catch {
+    return { ok: false, why: "type" };
+  }
+}
+
 export function encodeJob(j: WireJob, l?: Limits): Encoded {
   return build(FROM_HOST.job, 0, [[JOB, j]], l);
 }
@@ -328,7 +425,9 @@ function encodeResultParts(
       parts = [[U8, 3]];
   }
   const e = build(FROM_HOST.result, id, parts, l);
-  return e.ok ? { bytes: e.bytes, fellBack: null } : host(e.why);
+  return e.ok
+    ? { bytes: e.bytes, fellBack: null }
+    : host(e.why === "over-cap" ? "over-cap" : "type");
 }
 
 const breach = (why: CodecBreach): { k: "breach"; why: CodecBreach } => ({ k: "breach", why });
@@ -451,6 +550,26 @@ export function decodeFromChild(f: RawFrame, l: Limits = {}): FromChildFrame {
   }
 }
 
+function decodeProbe(type: number, c: Cursor): Probe {
+  const p = Object.create(null) as Record<string, unknown>;
+  switch (type) {
+    case PROOF_FROM_HOST.grow:
+      p.k = "grow";
+      p.stopBytes = readField(c, SAFE);
+      break;
+    case PROOF_FROM_HOST.ping:
+      p.k = "ping";
+      break;
+    case PROOF_FROM_HOST.loop:
+      p.k = "loop";
+      break;
+    default:
+      p.k = "report";
+      p.fds = readField(c, FDS);
+  }
+  return p as Probe;
+}
+
 function decodeReply(c: Cursor, iface: string, fn: string): Reply {
   const kind = readField(c, U8) as number;
   switch (kind) {
@@ -481,15 +600,29 @@ function decodeReply(c: Cursor, iface: string, fn: string): Reply {
 // item limit applies; the checks are the ones that keep a desync from being read as data.
 export function decodeFromHost(
   f: RawFrame,
-  expect: { k: "job" } | { k: "result"; id: number; iface: string; fn: string },
+  expect:
+    | { k: "first" } // a job or a probe
+    | { k: "probe" }
+    | { k: "job" }
+    | { k: "result"; id: number; iface: string; fn: string },
   l: Limits = {},
 ): FromHostFrame {
   try {
+    const isProbe = Object.values(PROOF_FROM_HOST).includes(f.type as never);
     // A tag of the other direction, a reserved one and an unknown one are all out of place.
-    if (f.type !== FROM_HOST.job && f.type !== FROM_HOST.result) return breach("bad-frame-type");
+    if (f.type !== FROM_HOST.job && f.type !== FROM_HOST.result && !isProbe)
+      return breach("bad-frame-type");
     const c = cursor(f.body, l.maxItems ?? Number.POSITIVE_INFINITY);
+    if (isProbe) {
+      // A session that waits for a job or a result has no place for a probe.
+      if (expect.k !== "first" && expect.k !== "probe") return breach("bad-frame-type");
+      if (f.id !== 0) return breach("bad-frame");
+      const probe = decodeProbe(f.type, c);
+      finish(c);
+      return { k: "probe", probe };
+    }
     if (f.type === FROM_HOST.job) {
-      if (expect.k !== "job") return { k: "unexpected" };
+      if (expect.k !== "job" && expect.k !== "first") return { k: "unexpected" };
       if (f.id !== 0) return breach("bad-frame");
       const job = readField(c, JOB) as WireJob;
       finish(c);
@@ -499,6 +632,63 @@ export function decodeFromHost(
     const reply = decodeReply(c, expect.iface, expect.fn);
     finish(c);
     return { k: "result", reply };
+  } catch (e) {
+    return fault(e);
+  }
+}
+
+function readCapped(c: Cursor, t: FieldType, cap: number): unknown {
+  if (c.body.length - c.pos < 4 || c.view.getUint32(c.pos, true) > cap)
+    throw new WireFault("bad-frame");
+  return readField(c, t);
+}
+
+// The env names: the count and each name's byte length are checked against the caps before any name is decoded, so an
+// oversize name is bad-frame even when its bytes are not valid UTF-8.
+function readNames(c: Cursor): string[] {
+  if (c.body.length - c.pos < 4) throw new WireFault("bad-frame");
+  const n = c.view.getUint32(c.pos, true);
+  if (n > PROOF_MAX_ITEMS || n * 4 > c.body.length - c.pos - 4) throw new WireFault("bad-frame");
+  if (n > c.maxItems - c.items) throw new WireFault("over-cap");
+  c.items += n;
+  c.pos += 4;
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) out.push(readCapped(c, STR, PROOF_NAME_BYTES) as string);
+  return out;
+}
+
+// One raw frame from a canary, where the host waits for the report of one kind. A canary is as hostile as any child: the tag
+// decides before the id and before any field, counts are checked against the bytes present by readField, and the state
+// report's own caps apply on top of the frame's. Never throws.
+export function decodeReport(
+  f: RawFrame,
+  expect: Report["k"],
+  l: Limits = {},
+): { k: "report"; r: Report } | { k: "breach"; why: CodecBreach } | { k: "over-cap" } {
+  try {
+    if (!Object.hasOwn(PROOF_FROM_CHILD, expect) || f.type !== PROOF_FROM_CHILD[expect])
+      return breach("bad-frame-type");
+    if (f.id !== 0) return breach("bad-frame");
+    const c = cursor(f.body, l.maxItems ?? MAX_LIST_ITEMS);
+    const r = Object.create(null) as Record<string, unknown>;
+    r.k = expect;
+    if (expect === "grown") {
+      r.reachedBytes = readField(c, SAFE);
+      r.refused = readField(c, BOOL);
+    } else if (expect === "pong") {
+      r.heldBytes = readField(c, SAFE);
+    } else {
+      // The u32 at the cursor is the list count or the text's byte length, so an oversize field is refused before any
+      // of it is decoded.
+      const env = readNames(c);
+      const fds = readCapped(c, FD_RECORDS, PROOF_MAX_ITEMS) as unknown[];
+      const limits = readCapped(c, STR, PROOF_TEXT_BYTES) as string;
+      r.env = env;
+      r.fds = fds;
+      r.limits = limits;
+    }
+    finish(c);
+    return { k: "report", r: r as Report };
   } catch (e) {
     return fault(e);
   }

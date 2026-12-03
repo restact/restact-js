@@ -61,6 +61,15 @@ export type RefusalCode = (typeof CODES)[number];
 export const REFUSAL_CODES: readonly RefusalCode[] = Object.freeze([...CODES]);
 
 type Scalar = string | number | bigint;
+/** Why the host could not use a file. Only `permission` and `io-error` carry an errno. */
+export type HostFileReason =
+  | "permission"
+  | "io-error"
+  | "absent"
+  | "too-large"
+  | "malformed"
+  | "no-cgroup2-mount"
+  | "outside-cgroup-root";
 type YesNo = "yes" | "no";
 // The values each code's text reads, under the keys the limit shell and the reach checks use. A fit* key is the one
 // optional kind: the Fix shows the figure when a precondition computed it.
@@ -68,7 +77,9 @@ type ValuesByCode = {
   "not-linux": { platform: Scalar };
   "mem-available": { memAvailable: Scalar; limit: Scalar; needed: Scalar };
   "host-pid-namespace": { nspid: Scalar; hostPid: Scalar };
-  "host-file-unreadable": { path: Scalar; reason: Scalar };
+  "host-file-unreadable":
+    | { path: Scalar; reason: Exclude<HostFileReason, "permission" | "io-error"> }
+    | { path: Scalar; reason: "permission" | "io-error"; errno: Scalar };
   "path-chars": { path: Scalar };
   "cgroup-pids": {
     cgroup: Scalar;
@@ -229,6 +240,32 @@ function attempt<V extends { control: Scalar }>(v: V, what: string): string {
   return "the attempt " + val(v, "control") + " worked: " + what;
 }
 
+const HOST_FILE_FIX: Readonly<Record<HostFileReason, string>> = {
+  permission: "let the host's uid read that file",
+  "io-error":
+    "the read failed with that errno: check what is mounted at that path and the host's open-file limit",
+  absent:
+    "mount procfs at /proc and cgroup2 where Linux puts it; in a container, do not mask that file",
+  "too-large":
+    "the file is larger than 1 MiB, which no kernel writes for it: check what is mounted there",
+  malformed:
+    "the file is not what the kernel writes: mount procfs and cgroup2 where Linux puts them, or report it with this text",
+  "no-cgroup2-mount":
+    "mount cgroup2 (the unified hierarchy) at its root where the host can see it, or give the host its own cgroup namespace; cgroup v1 alone is not supported",
+  "outside-cgroup-root":
+    "start the host inside its own cgroup namespace's root, or share the namespace of the cgroup it is in: its cgroup path reads above the root (`/..`)",
+};
+// A reason outside the set throws: an errno is not a reason, and a Fix is never guessed.
+function hostFileReason(v: object): HostFileReason {
+  const r = scalar(v, "reason");
+  if (typeof r !== "string" || !Object.hasOwn(HOST_FILE_FIX, r)) {
+    throw new TypeError('restact: the refusal value "reason" is not a host-file reason');
+  }
+  return r as HostFileReason;
+}
+
+const hasErrno = (r: HostFileReason): boolean => r === "permission" || r === "io-error";
+
 const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   "not-linux": {
     cause: (v) =>
@@ -260,11 +297,13 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "none",
   },
   "host-file-unreadable": {
-    cause: (v) => "the host cannot read " + val(v, "path") + ": " + val(v, "reason"),
-    fix: (v) =>
-      scalar(v, "reason") === "malformed"
-        ? "the file is not what the kernel writes: mount procfs and cgroup2 where Linux puts them, or report it with this text"
-        : "let the host's uid read that file",
+    cause: (v) =>
+      "the host cannot read " +
+      val(v, "path") +
+      ": " +
+      val(v, "reason") +
+      (hasErrno(hostFileReason(v)) ? " (" + val(v as { errno: Scalar }, "errno") + ")" : ""),
+    fix: (v) => HOST_FILE_FIX[hostFileReason(v)],
     optOut: "none",
   },
   "path-chars": {

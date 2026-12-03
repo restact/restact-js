@@ -13,7 +13,7 @@ import { wirePlugin } from "./wire.ts";
 
 export type ChildFwd = {
   call(iface: string, fn: string, args: unknown): Promise<unknown>;
-  log(line: unknown): void;
+  log(line: unknown): unknown;
   poll(seq: number): Promise<unknown>;
 };
 type Imports = Record<string, Record<string, unknown>>;
@@ -70,7 +70,7 @@ export function createChild({ instantiate, modules }: ChildDeps) {
       if (typeof opts !== "object" || opts === null)
         return failed("host-error", "bad call options");
       // Read once: a getter must not change between check and use.
-      const { kind, maxTicks, heapBytes } = opts as Record<string, unknown>;
+      const { kind, maxTicks, heapBytes, log } = opts as Record<string, unknown>;
       if (kind !== "js") return failed("host-error", "this child runs js verbs only");
       try {
         checkMaxTicks(maxTicks);
@@ -104,6 +104,9 @@ export function createChild({ instantiate, modules }: ChildDeps) {
           ticks++;
         },
         onLog: (e) => slot.call?.log(e),
+        // The line goes raw and the host escapes it once (#359); log: false means no sink would receive it.
+        raw: true,
+        wanted: () => log !== false,
         env: maxTicks === undefined ? [] : [[TICK_CAP_ENV, String(maxTicks)]],
       });
       const clock = {

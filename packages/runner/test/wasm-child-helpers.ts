@@ -8,7 +8,8 @@
 //     instantiate  gen/wasm_runner_jspi/wasm_runner_jspi.js's instantiate(getCoreModule, imports) -> Promise<{ invoke(frame) }>
 //     modules      compiled cores keyed by the bare name the glue asks for ("wasm_runner_jspi.core.wasm")
 //     frame        a RUN (0x01) or HTTP (0x03) frame as encodeRun builds it; the header carries hash, fuel and memory
-//     fwd          { call(iface, fn, args) -> Promise, log(line) }; no poll: the wasm runner reads no clock (ADR 0026 section 6)
+//     fwd          { call(iface, fn, args) -> Promise<Reply>, log(line) }; no poll: the wasm runner reads no clock (ADR 0026
+//                  section 6). Replies are as in workerd-child-helpers.ts; log lines arrive raw, cut just past 4 KiB.
 //     opts         { kind: "wr" }
 //     outcome      Outcome<Uint8Array>, equal to createRunner().wasmVerbs.invoke's for the same artifact and imports
 //   src/workerd/compile-child.ts  createCompileChild({ instantiate, modules }) -> { run(frame, fwd, opts) }
@@ -26,7 +27,7 @@ import { compileModules } from "../src/load.ts";
 import { encodeRun, encodeValidate } from "../src/wasmFrame.ts";
 import { ensureGen, PKG } from "./helpers.ts";
 import { fixture, recorded, type WasmVerbs, wasmVerbsOf } from "./wasm-contract.ts";
-import type { Fwd, Instantiate, Outcome } from "./workerd-child-helpers.ts";
+import { asReply, type Fwd, type Instantiate, type Outcome } from "./workerd-child-helpers.ts";
 
 export type { Instantiate, Outcome };
 export { fixture, recorded };
@@ -143,7 +144,12 @@ export const emptyModule = () =>
  * The executor's side as the wr child sees it: it answers each import from `imports`, the way the front serves a call with
  * the caller's authority, and records everything the child sent. It has no poll, so a child that polls fails the call.
  */
-export function wrFwd(imports: Imports = {}, remainingMs = 20_000) {
+export function wrFwd(
+  imports: Imports = {},
+  remainingMs = 20_000,
+  // The whole reply, for the cases that pin each Reply form or send something that is not one.
+  replyOf?: (iface: string, fn: string, args: unknown) => unknown,
+) {
   const calls: { iface: string; fn: string; args: unknown[] }[] = [];
   const logs: unknown[] = [];
   const events: string[] = [];
@@ -152,15 +158,20 @@ export function wrFwd(imports: Imports = {}, remainingMs = 20_000) {
       const list = args as unknown[];
       events.push(`call:${iface}.${fn}`);
       calls.push({ iface, fn, args: list });
+      if (replyOf) return structuredClone(await replyOf(iface, fn, structuredClone(list)));
       const f = imports[iface]?.[fn] as ((...a: unknown[]) => unknown) | undefined;
-      // The front's own answer for an import it does not supply: a refusal the guest can catch.
-      if (typeof f !== "function")
-        throw { code: "unsupported-feature", message: `${iface}.${fn} is not supplied` };
-      return f.call(imports[iface], ...(iface === "compose" ? [...list, { remainingMs }] : list));
+      // The front's own answer for an import it does not supply.
+      if (typeof f !== "function") return { k: "unsupported" };
+      const a = structuredClone(list);
+      return structuredClone(
+        await asReply(() =>
+          f.call(imports[iface], ...(iface === "compose" ? [...a, { remainingMs }] : a)),
+        ),
+      );
     },
     log(line) {
       events.push("log");
-      logs.push(line);
+      logs.push(structuredClone(line));
     },
   };
   return { fwd, calls, logs, events };

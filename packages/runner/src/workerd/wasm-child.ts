@@ -42,14 +42,18 @@ export function createWasmChild({ instantiate, modules }: WasmChildDeps) {
       if (typeof opts !== "object" || opts === null)
         return failed("host-error", "bad call options");
       // Read once: a getter must not change between check and use.
-      const { kind } = opts as Record<string, unknown>;
+      const { kind, log } = opts as Record<string, unknown>;
       if (kind !== "wr") return failed("host-error", "this child runs wasm verbs only");
       const bytes = runFrame(frame);
       if (!bytes) return failed("host-error", "the frame could not be used");
 
       // The call is attached by runOnAsync; every import and the log sink reach it through the slot.
       const slot: Slot = {};
-      const stubs = createWasiStubs({ onLog: (e) => slot.call?.log(e) });
+      const stubs = createWasiStubs({
+        onLog: (e) => slot.call?.log(e),
+        raw: true,
+        wanted: () => log !== false,
+      });
       const { plugin, forward } = wirePlugin(slot, fwd);
       // compose goes through the call like any import, so its checks and the caller's authority apply; `lent` never
       // reaches the front (the core meters by the wall clock) and comes straight back as `back`.

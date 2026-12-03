@@ -13,7 +13,7 @@ import {
   wasmRunnerJspiGlue,
   wrChild,
 } from "../../gen/integrity.js";
-import { RunnerIntegrityError } from "../load.ts";
+import { RunnerIntegrityError } from "../integrityError.ts";
 import { bundleDigest, type DigestBundle, sha256Hex } from "./digest.ts";
 
 export type ChildBundle = DigestBundle & {

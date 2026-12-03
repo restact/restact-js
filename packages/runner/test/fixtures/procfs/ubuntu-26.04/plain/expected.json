@@ -1,0 +1,213 @@
+{
+  "description": "Values worked out by hand from the recorded text in this directory (26.04 plain); no parser produced them. Bigints are {\"$big\":\"decimal\"}.",
+  "files": {
+    "cgroup-0-cgroup.controllers": "unparsed",
+    "cgroup-0-memory.current": "cgroup-count",
+    "cgroup-0-memory.max": "cgroup-limit",
+    "cgroup-0-memory.oom.group": "flag",
+    "cgroup-0-memory.stat": "memory-stat",
+    "cgroup-0-pids.current": "cgroup-count",
+    "cgroup-0-pids.max": "cgroup-limit",
+    "cgroup-1-cgroup.controllers": "unparsed",
+    "cgroup-1-memory.current": "cgroup-count",
+    "cgroup-1-memory.max": "cgroup-limit",
+    "cgroup-1-memory.oom.group": "flag",
+    "cgroup-1-memory.stat": "memory-stat",
+    "cgroup-1-pids.current": "cgroup-count",
+    "cgroup-1-pids.max": "cgroup-limit",
+    "cgroup-2-cgroup.controllers": "unparsed",
+    "cgroup-2-memory.stat": "memory-stat",
+    "manifest": "manifest",
+    "meminfo": "meminfo",
+    "os-release": "unparsed",
+    "pid1-status": "status",
+    "self-cgroup": "cgroup",
+    "self-gid_map": "idmap",
+    "self-limits": "limits",
+    "self-mountinfo": "mountinfo",
+    "self-ns-pid": "ns-pid",
+    "self-stat": "stat",
+    "self-status": "status",
+    "self-uid_map": "idmap",
+    "sys-kernel-apparmor_restrict_unprivileged_userns": "unparsed",
+    "sys-kernel-core_pattern": "unparsed",
+    "sys-kernel-overflowuid": "unparsed",
+    "sys-kernel-pid_max": "unparsed",
+    "sys-kernel-yama-ptrace_scope": "unparsed",
+    "sys-user-max_user_namespaces": "unparsed"
+  },
+  "absent": [
+    "cgroup-2-pids.max",
+    "cgroup-2-pids.current",
+    "cgroup-2-memory.max",
+    "cgroup-2-memory.current",
+    "cgroup-2-memory.oom.group"
+  ],
+  "status": {
+    "self": {
+      "pid": 2767,
+      "ppid": 2766,
+      "threads": 7,
+      "uid": [1001, 1001, 1001, 1001],
+      "gid": [1001, 1001, 1001, 1001],
+      "capPrm": {
+        "$big": "0"
+      },
+      "capEff": {
+        "$big": "0"
+      },
+      "noNewPrivs": 0,
+      "nspid": [2767]
+    },
+    "pid1": {
+      "pid": 1,
+      "ppid": 0,
+      "threads": 1,
+      "uid": [0, 0, 0, 0],
+      "gid": [0, 0, 0, 0],
+      "capPrm": {
+        "$big": "2199023255551"
+      },
+      "capEff": {
+        "$big": "2199023255551"
+      },
+      "noNewPrivs": 0,
+      "nspid": [1]
+    }
+  },
+  "stat": {
+    "pid": 2767,
+    "comm": "node",
+    "state": "R",
+    "ppid": 2766,
+    "pgrp": 2424,
+    "startTime": {
+      "$big": "2978"
+    }
+  },
+  "limits": {
+    "cpu": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "fileSize": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "data": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "core": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "processes": {
+      "soft": {
+        "$big": "28076"
+      },
+      "hard": {
+        "$big": "28076"
+      }
+    }
+  },
+  "cgroup": {
+    "v1": [],
+    "v2": "/system.slice/hosted-compute-agent.service"
+  },
+  "nsPid": "pid:[4026531836]",
+  "idMaps": {
+    "uid": [
+      {
+        "inside": 0,
+        "outside": 0,
+        "count": 4294967295
+      }
+    ],
+    "gid": [
+      {
+        "inside": 0,
+        "outside": 0,
+        "count": 4294967295
+      }
+    ]
+  },
+  "meminfo": {
+    "memAvailable": 7212990464
+  },
+  "mountinfo": {
+    "count": 28,
+    "first": {
+      "id": 28,
+      "parent": 1,
+      "device": "8:1",
+      "root": "/",
+      "point": "/",
+      "options": ["rw", "relatime"],
+      "fsType": "ext4",
+      "source": "/dev/root"
+    },
+    "root": {
+      "id": 28,
+      "parent": 1,
+      "device": "8:1",
+      "root": "/",
+      "point": "/",
+      "options": ["rw", "relatime"],
+      "fsType": "ext4",
+      "source": "/dev/root"
+    },
+    "cgroup2": {
+      "id": 36,
+      "parent": 31,
+      "device": "0:30",
+      "root": "/",
+      "point": "/sys/fs/cgroup",
+      "options": ["rw", "nosuid", "nodev", "noexec", "relatime"],
+      "fsType": "cgroup2",
+      "source": "cgroup2"
+    },
+    "last": {
+      "id": 48,
+      "parent": 35,
+      "device": "0:38",
+      "root": "/",
+      "point": "/run/credentials/systemd-resolved.service",
+      "options": ["rw", "nosuid", "nodev", "noexec", "relatime", "nosymfollow"],
+      "fsType": "tmpfs",
+      "source": "none"
+    }
+  },
+  "cgroupLevels": [
+    {
+      "level": 0,
+      "path": "/system.slice/hosted-compute-agent.service",
+      "pidsMax": 8422,
+      "pidsCurrent": 61,
+      "memoryMax": "max",
+      "memoryCurrent": 924975104,
+      "inactiveFile": 596971520,
+      "oomGroup": 0
+    },
+    {
+      "level": 1,
+      "path": "/system.slice",
+      "pidsMax": "max",
+      "pidsCurrent": 139,
+      "memoryMax": "max",
+      "memoryCurrent": 1716490240,
+      "inactiveFile": 927227904,
+      "oomGroup": 0
+    },
+    {
+      "level": 2,
+      "path": "/",
+      "pidsMax": null,
+      "pidsCurrent": null,
+      "memoryMax": null,
+      "memoryCurrent": null,
+      "inactiveFile": 942948352,
+      "oomGroup": null
+    }
+  ]
+}

@@ -20,13 +20,13 @@ const MAX_QUARANTINED = 10;
 
 export type FrontBridge = {
   call(iface: string, fn: string, args: unknown): unknown;
-  log(line: unknown): void;
+  log(line: unknown): unknown;
   poll(seq: unknown): unknown;
 };
 
 type Forwarder = {
   call(iface: string, fn: string, args: unknown): Promise<unknown>;
-  log(line: unknown): void;
+  log(line: unknown): unknown;
   poll(seq: unknown): Promise<unknown>;
 };
 
@@ -199,6 +199,8 @@ export class ExecutorSession {
   // Ids leased in this session, per kind, including ones whose isolate is still retiring.
   readonly #used: Record<ChildKind, Set<number>> = { js: new Set(), wr: new Set(), cc: new Set() };
   readonly #tokens = new Set<string>();
+  // Running frames' forwarder revokers, by token.
+  readonly #revokers = new Map<string, () => void>();
   readonly #queue: QueuedFrame[] = [];
 
   /** @internal Only the executor can call this; it holds the key. */
@@ -244,9 +246,10 @@ export class ExecutorSession {
     });
   }
 
-  /** A queued frame never starts. A running frame is untouched: its id frees only when the child's end is observed. */
+  /** A queued frame never starts. A running frame loses its forwarder at once; its id frees only when the child's end is observed. */
   cancel(token: unknown): void {
     if (typeof token !== "string") return;
+    this.#revokers.get(token)?.();
     const i = this.#queue.findIndex((q) => q.token === token);
     if (i < 0) return;
     const [q] = this.#queue.splice(i, 1);
@@ -318,15 +321,17 @@ export class ExecutorSession {
     let started: Promise<unknown>;
     let revoked = false;
     const bridge = q.bridge;
-    // Revoked at the child's end so a stale child cannot reach the front's bridge.
+    // Revoked at the child's end, or at once on the front's cancel, so a stale child cannot reach the bridge.
+    this.#revokers.set(q.token, () => {
+      revoked = true;
+    });
     const fwd: Forwarder = {
       call: async (iface, fn, args) => {
         if (revoked) throw new Error("child has ended");
         return await bridge.call(iface, fn, args);
       },
-      log: (line) => {
-        if (!revoked) bridge.log(line);
-      },
+      // The bridge's own promise, so the child's bounded wait covers both hops.
+      log: (line) => (revoked ? undefined : bridge.log(line)),
       poll: async (seq) => {
         if (revoked) throw new Error("child has ended");
         return await bridge.poll(seq);
@@ -342,6 +347,7 @@ export class ExecutorSession {
     } catch {
       // A synchronous throw means the call never reached a child, so the id is free and the caller may retry.
       revoked = true;
+      this.#revokers.delete(q.token);
       this.#tokens.delete(q.token);
       this.#end(q.kind, k);
       q.resolve(unavailable("child did not start"));
@@ -351,6 +357,7 @@ export class ExecutorSession {
     }
     const finish = (r: RunResult): void => {
       revoked = true;
+      this.#revokers.delete(q.token);
       this.#tokens.delete(q.token);
       // The id and counts are updated before run() resolves so the caller's next frame sees them free.
       if (o.reuse === "L1") this.#retire(q.kind, k, id, stub);

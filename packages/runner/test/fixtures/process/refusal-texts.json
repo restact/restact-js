@@ -23,9 +23,10 @@
   "host-file-unreadable": {
     "values": {
       "path": "/proc/self/status",
-      "reason": "EACCES"
+      "reason": "permission",
+      "errno": "EACCES"
     },
-    "text": "restact: the process pool did not start (host-file-unreadable).\nCause: the host cannot read \"/proc/self/status\": \"EACCES\".\nFix: let the host's uid read that file.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-file-unreadable"
+    "text": "restact: the process pool did not start (host-file-unreadable).\nCause: the host cannot read \"/proc/self/status\": \"permission\" (\"EACCES\").\nFix: let the host's uid read that file.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-file-unreadable"
   },
   "path-chars": {
     "values": {

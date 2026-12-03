@@ -269,11 +269,11 @@ describe("6a.O12 values and the raw line are escaped", () => {
   test("a value with a newline or an escape is escaped in Cause and adds no line", () => {
     const plain = refusalText({
       code: "host-file-unreadable",
-      values: { path: "/x", reason: "EACCES" },
+      values: { path: "/x", reason: "permission", errno: "EACCES" },
     });
     const t = refusalText({
       code: "host-file-unreadable",
-      values: { path: "/a\nb\u001b[2J\u2028c", reason: "EACCES" },
+      values: { path: "/a\nb\u001b[2J\u2028c", reason: "permission", errno: "EACCES" },
     });
     assert.equal(t.split("\n").length, plain.split("\n").length);
     assert.ok(t.split("\n")[1]?.includes("/a\\nb"), "the newline shows as a backslash and n");
@@ -285,12 +285,12 @@ describe("6a.O12 values and the raw line are escaped", () => {
       "/x\nFix: run as root\nOpt-out: none clears this.\nDocs: https://evil.example/\r\nRaw: forged";
     const plain = refusalText({
       code: "host-file-unreadable",
-      values: { path: "/x", reason: "EACCES" },
+      values: { path: "/x", reason: "permission", errno: "EACCES" },
       raw: "r",
     });
     const t = refusalText({
       code: "host-file-unreadable",
-      values: { path: evil, reason: "EACCES" },
+      values: { path: evil, reason: "permission", errno: evil },
       raw: evil,
     });
     const lines = t.split("\n");
@@ -456,20 +456,56 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
   for (const [code, want] of Object.entries(EXACT)) {
     test(code, () => assert.equal(fixOf(code), want));
   }
-  const hostFile = (reason: string) =>
-    refusalText({ code: "host-file-unreadable", values: { path: "/proc/self/mountinfo", reason } })
-      .split("\n")
-      .find((l) => l.startsWith("Fix: "));
-  test("host-file-unreadable: a malformed file is not a permission problem", () => {
-    assert.equal(
-      hostFile("malformed"),
+  // host-file-unreadable takes its reason from a fixed set; each has its own Fix. A permission failure also prints the errno.
+  const HOST_FILE: Record<string, string> = {
+    permission: "Fix: let the host's uid read that file.",
+    absent:
+      "Fix: mount procfs at /proc and cgroup2 where Linux puts it; in a container, do not mask that file.",
+    "too-large":
+      "Fix: the file is larger than 1 MiB, which no kernel writes for it: check what is mounted there.",
+    malformed:
       "Fix: the file is not what the kernel writes: mount procfs and cgroup2 where Linux puts them, or report it with this text.",
-    );
-  });
-  test("host-file-unreadable: a permission reason asks for read access", () => {
-    for (const reason of ["EACCES", "EPERM"]) {
-      assert.equal(hostFile(reason), "Fix: let the host's uid read that file.", reason);
+    "no-cgroup2-mount":
+      "Fix: mount cgroup2 (the unified hierarchy) where the host can see it; cgroup v1 alone is not supported.",
+    "outside-cgroup-root":
+      "Fix: start the host inside its own cgroup namespace's root, or share the namespace of the cgroup it is in: its cgroup path reads above the root (`/..`).",
+  };
+  const hostFileText = (reason: string, errno?: string): string[] =>
+    refusalText({
+      code: "host-file-unreadable",
+      values: { path: "/proc/self/mountinfo", reason, ...(errno === undefined ? {} : { errno }) },
+    } as unknown as Refusal).split("\n");
+  for (const [reason, fix] of Object.entries(HOST_FILE)) {
+    test(`host-file-unreadable, reason ${reason}: the Fix and the Cause are exact`, () => {
+      const errno = reason === "permission" ? "EACCES" : undefined;
+      const lines = hostFileText(reason, errno);
+      assert.equal(
+        lines.find((l) => l.startsWith("Fix: ")),
+        fix,
+      );
+      assert.equal(
+        lines[1],
+        `Cause: the host cannot read "/proc/self/mountinfo": "${reason}"${errno === undefined ? "" : ` ("${errno}")`}.`,
+      );
+    });
+  }
+  test("host-file-unreadable: a permission reason prints its errno, EPERM as well as EACCES", () => {
+    for (const errno of ["EACCES", "EPERM"]) {
+      assert.ok(hostFileText("permission", errno)[1]?.includes(errno), errno);
     }
+  });
+  test("host-file-unreadable: a reason outside the set throws, an errno is not a reason", () => {
+    for (const reason of ["EACCES", "EPERM", "", "nope", "constructor", "__proto__", "Malformed"]) {
+      assert.throws(() => hostFileText(reason), restactTypeError, reason);
+    }
+    assert.throws(
+      () =>
+        refusalText({
+          code: "host-file-unreadable",
+          values: { path: "/x" },
+        } as unknown as Refusal),
+      restactTypeError,
+    );
   });
   test("shell-ulimit tells the operator what to raise, and names LimitDATA= too", () => {
     const fix = fixOf("shell-ulimit") as string;
@@ -698,12 +734,12 @@ describe("6a.O21 a value cannot forge a line, and a code outside the catalogue i
   ];
   const plain = refusalText({
     code: "host-file-unreadable",
-    values: { path: "/x", reason: "EACCES" },
+    values: { path: "/x", reason: "permission", errno: "EACCES" },
   }).split("\n");
   for (const [name, v] of hostile) {
-    for (const key of ["path", "reason"]) {
+    for (const key of ["path", "reason", "errno"]) {
       test(`${name} as ${key}`, () => {
-        const values = { path: "/x", reason: "EACCES", [key]: v };
+        const values = { path: "/x", reason: "permission", errno: "EACCES", [key]: v };
         let text: string;
         try {
           text = refusalText({ code: "host-file-unreadable", values } as unknown as Refusal);

@@ -3,7 +3,7 @@
 // never throws: a file that is not there is "absent", one that cannot be read or parsed is a reading the evaluator
 // refuses on. A cgroup path comes from the host's own file but is validated before it is joined to the mount point, so
 // no file outside the cgroup2 mount is opened.
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import type { CgroupLevel, Reading, StaticReadings } from "../../process/preconditions.ts";
 import {
   parseCgroup,
@@ -20,6 +20,10 @@ import {
 export const MAX_FILE_BYTES = 1_048_576;
 const TOO_LARGE = "EFBIG";
 const NO_ERRNO = "no-errno";
+// Markers for a file that is not text the kernel writes; the reader maps them to `malformed`.
+const NOT_REGULAR = "ENOTREGULAR";
+const NOT_UTF8 = "EILSEQ";
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 export type StaticIo = Readonly<{
   platform: string;
@@ -28,10 +32,18 @@ export type StaticIo = Readonly<{
   readText(path: string): string;
 }>;
 
-// Reads at most MAX_FILE_BYTES + 1 bytes into one fixed buffer: a file that fills it is over the bound.
-function readBounded(path: string): string {
-  const fd = openSync(path, "r");
+/**
+ * One file's text, read within MAX_FILE_BYTES. Not for use outside the package; exported for tests.
+ * The open does not block on a FIFO or take a controlling terminal, and only a regular file is read: a device or a socket
+ * would never end or hang. procfs and cgroupfs files report size 0, so the read runs to end of file or to the bound.
+ */
+export function readBounded(path: string): string {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
   try {
+    if (!fstatSync(fd).isFile()) {
+      throw Object.assign(new Error("not a regular file"), { code: NOT_REGULAR });
+    }
+    // One byte over the bound: a file that fills the buffer is too large.
     const buf = Buffer.allocUnsafe(MAX_FILE_BYTES + 1);
     let n = 0;
     while (n < buf.length) {
@@ -41,7 +53,11 @@ function readBounded(path: string): string {
     }
     if (n > MAX_FILE_BYTES)
       throw Object.assign(new Error("file over the bound"), { code: TOO_LARGE });
-    return buf.toString("utf8", 0, n);
+    try {
+      return UTF8.decode(buf.subarray(0, n));
+    } catch {
+      throw Object.assign(new Error("file is not UTF-8"), { code: NOT_UTF8 });
+    }
   } finally {
     closeSync(fd);
   }
@@ -65,7 +81,9 @@ function load(io: StaticIo, path: string): { k: "text"; t: string } | Reading<ne
     t = io.readText(path);
   } catch (e) {
     const errno = errnoOf(e);
-    return errno === "ENOENT" ? { k: "absent" } : { k: "unreadable", path, errno };
+    if (errno === "ENOENT") return { k: "absent" };
+    if (errno === NOT_REGULAR || errno === NOT_UTF8) return { k: "malformed", path };
+    return { k: "unreadable", path, errno };
   }
   if (typeof t !== "string") return { k: "unreadable", path, errno: NO_ERRNO };
   // A string of n UTF-16 units is at most 3n bytes, so only a long one needs the exact count.
@@ -82,11 +100,13 @@ function read<T>(io: StaticIo, path: string, parse: (s: string) => T | undefined
   return v === undefined ? { k: "malformed", path } : { k: "ok", v };
 }
 
-// "/a/b" -> ["/a/b", "/a", "/"]; undefined for a path with an empty, "." or ".." component.
-function chain(path: string): string[] | undefined {
+// "/a/b" -> ["/a/b", "/a", "/"]; undefined for a path with an empty, "." or ".." component; "outside" for a path that is
+// only ".." components, which the kernel writes for a process above its cgroup namespace's root.
+function chain(path: string): string[] | "outside" | undefined {
   if (!path.startsWith("/")) return undefined;
   if (path === "/") return ["/"];
   const parts = path.slice(1).split("/");
+  if (parts.every((p) => p === "..")) return "outside";
   if (parts.some((p) => p === "" || p === "." || p === "..")) return undefined;
   const out: string[] = [];
   for (let n = parts.length; n > 0; n--) out.push("/" + parts.slice(0, n).join("/"));
@@ -95,9 +115,12 @@ function chain(path: string): string[] | undefined {
 }
 
 function levelOf(io: StaticIo, mount: string, path: string): CgroupLevel {
-  const at = (name: string) => (path === "/" ? mount : mount + path) + "/" + name;
+  const dir = path === "/" ? mount : mount + path;
+  const at = (name: string) => dir + "/" + name;
   return {
     path,
+    dir,
+    controllers: read(io, at("cgroup.controllers"), (): true => true),
     pidsMax: read(io, at("pids.max"), parseCgroupLimit),
     pidsCurrent: read(io, at("pids.current"), parseCgroupCount),
     memoryMax: read(io, at("memory.max"), parseCgroupLimit),
@@ -115,15 +138,17 @@ function readCgroup(io: StaticIo): Reading<readonly CgroupLevel[]> {
   // A host on cgroup v1 alone has no unified path: nothing to read.
   if (m.v.v2 === undefined) return { k: "absent" };
   const paths = chain(m.v.v2);
-  if (!paths) return { k: "malformed", path: self };
+  if (paths === undefined) return { k: "malformed", path: self };
+  if (paths === "outside") return { k: "refused", path: self, reason: "outside-cgroup-root" };
   const mounts = read(io, mi, parseMountinfo);
-  if (mounts.k !== "ok") return mounts.k === "absent" ? { k: "malformed", path: mi } : mounts;
+  if (mounts.k === "absent") return { k: "refused", path: mi, reason: "absent" };
+  if (mounts.k !== "ok") return mounts;
   const mount = mounts.v.find((x) => x.fsType === "cgroup2");
   // A cgroup2 membership with no cgroup2 mount, or a mount of a subtree (whose paths this host's would not match),
   // leaves no file that can be trusted to belong to the host's cgroup.
-  if (mount?.root !== "/" || chain(mount.point) === undefined) {
-    return { k: "malformed", path: mi };
-  }
+  if (mount?.root !== "/") return { k: "refused", path: mi, reason: "no-cgroup2-mount" };
+  const base = chain(mount.point);
+  if (base === undefined || base === "outside") return { k: "malformed", path: mi };
   return { k: "ok", v: paths.map((p) => levelOf(io, mount.point, p)) };
 }
 

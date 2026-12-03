@@ -233,6 +233,8 @@ function fixtureReadings(dir: Dir): StaticReadings {
     const at = (n: string) => cgFile(p, n);
     return {
       path: p,
+      dir: at("").slice(0, -1),
+      controllers: rd(at("cgroup.controllers"), f("cgroup.controllers"), (): true => true),
       pidsMax: rd(at("pids.max"), f("pids.max"), parseCgroupLimit),
       pidsCurrent: rd(at("pids.current"), f("pids.current"), parseCgroupCount),
       memoryMax: rd(at("memory.max"), f("memory.max"), parseCgroupLimit),
@@ -569,7 +571,7 @@ test("6a.S06 an unreadable pids.max (EACCES) refuses host-file-unreadable with t
   const run = (pidsMax: Reading<number | "max">) =>
     evaluateStatic(patchLevel(healthy(), 0, { pidsMax }), DEFAULTS);
   const u = only(run(unreadable(file, "EACCES")), "host-file-unreadable");
-  assert.deepEqual(vals(u), { path: file, reason: "EACCES" });
+  assert.deepEqual(vals(u), { path: file, reason: "permission", errno: "EACCES" });
   const t = refusalText(u);
   assert.ok(t.includes(file) && t.includes("EACCES"), t);
   const m = only(run(malformed(file)), "host-file-unreadable");
@@ -949,7 +951,13 @@ test("6a.S15 text a parser refuses gives malformed with the path, and a refusal 
   const paths = new Set(
     rs.filter((x) => x.code === "host-file-unreadable").map((x) => vals(x).path),
   );
-  for (const p of Object.keys(bad)) assert.ok(paths.has(p), "no refusal names " + p);
+  // One refusal per level: the level's first bad file by the fixed order (pids.max) stands for its five malformed files.
+  const levelBad = [
+    cgFile(leaf, "memory.oom.group"),
+    cgFile(leaf, "memory.stat"),
+    cgFile(leaf, "memory.max"),
+  ];
+  for (const p of Object.keys(bad)) assert.equal(paths.has(p), !levelBad.includes(p), p);
 });
 
 test("6a.S16 a file of exactly the bound reads; one byte over is refused whole, not parsed from a cut text", () => {

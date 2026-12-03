@@ -13,10 +13,16 @@ export type Reading<T> =
   | { k: "ok"; v: T }
   | { k: "absent" }
   | { k: "unreadable"; path: string; errno: string }
-  | { k: "malformed"; path: string };
+  | { k: "malformed"; path: string }
+  // The host's files say there is nothing trustworthy to read (no mountinfo, no cgroup2 mount, a cgroup path above the root).
+  | { k: "refused"; path: string; reason: "absent" | "no-cgroup2-mount" | "outside-cgroup-root" };
 
 export type CgroupLevel = Readonly<{
   path: string; // relative to the cgroup2 mount, "/" for its root
+  // The level's directory, to name a file that is not there; absent in a level built without a reader.
+  dir?: string;
+  // Only the reader reports it: a level without cgroup.controllers is not a cgroup the host can read.
+  controllers?: Reading<true>;
   pidsMax: Reading<number | "max">;
   pidsCurrent: Reading<number>;
   memoryMax: Reading<number | "max">;
@@ -66,20 +72,56 @@ export function commonLevels(
 const levelsOf = (r: StaticReadings): readonly CgroupLevel[] =>
   r.cgroup.k === "ok" ? r.cgroup.v : [];
 
+// The reader reports a file over its bound as this errno.
+const TOO_LARGE = "EFBIG";
+
 function unusable(rd: Reading<unknown>): Refusal | undefined {
-  if (rd.k === "unreadable") {
-    return { code: "host-file-unreadable", values: { path: rd.path, reason: rd.errno } };
+  switch (rd.k) {
+    case "unreadable":
+      return {
+        code: "host-file-unreadable",
+        values:
+          rd.errno === TOO_LARGE
+            ? { path: rd.path, reason: "too-large" }
+            : { path: rd.path, reason: "permission", errno: rd.errno },
+      };
+    case "malformed":
+      return { code: "host-file-unreadable", values: { path: rd.path, reason: "malformed" } };
+    case "refused":
+      return { code: "host-file-unreadable", values: { path: rd.path, reason: rd.reason } };
+    default:
+      return undefined;
   }
-  if (rd.k === "malformed") {
-    return { code: "host-file-unreadable", values: { path: rd.path, reason: "malformed" } };
-  }
-  return undefined;
 }
 
-// A file a pool needs that is not there is a refusal too, except a level's limit files (the root level has none, and a
-// controller that is off at a level has no file): those are `absent` and refuse nothing.
+// A file a pool needs that is not there is a refusal too. A level's limit files are the exception on their own (the root
+// level has none, and a controller that is off at a level has no file); they refuse only where a file they pair with is there.
 function missing(path: string): Refusal {
   return { code: "host-file-unreadable", values: { path, reason: "absent" } };
+}
+
+const present = (rd: Reading<unknown>): boolean => rd.k !== "absent";
+
+// The first file of a level that the host cannot use, in a fixed order: one refusal per level keeps the message's room for
+// the other codes.
+function levelRefusal(l: CgroupLevel): Refusal | undefined {
+  const at = (name: string): string => (l.dir ?? (l.path === "/" ? "" : l.path)) + "/" + name;
+  const files: [string, Reading<unknown> | undefined, boolean][] = [
+    ["cgroup.controllers", l.controllers, true],
+    ["pids.max", l.pidsMax, present(l.pidsCurrent)],
+    ["pids.current", l.pidsCurrent, present(l.pidsMax)],
+    ["memory.max", l.memoryMax, present(l.memoryCurrent)],
+    ["memory.current", l.memoryCurrent, present(l.memoryMax)],
+    ["memory.stat", l.memoryStat, present(l.memoryMax) || present(l.oomGroup)],
+    ["memory.oom.group", l.oomGroup, false],
+  ];
+  for (const [name, rd, needed] of files) {
+    if (rd === undefined) continue;
+    const bad = unusable(rd);
+    if (bad) return bad;
+    if (rd.k === "absent" && needed) return missing(at(name));
+  }
+  return undefined;
 }
 
 function fileRefusals(r: StaticReadings): Refusal[] {
@@ -92,18 +134,7 @@ function fileRefusals(r: StaticReadings): Refusal[] {
   if (r.meminfo.k === "absent") out.push(missing("/proc/meminfo"));
   else push(unusable(r.meminfo));
   push(unusable(r.cgroup));
-  for (const l of levelsOf(r)) {
-    for (const rd of [
-      l.pidsMax,
-      l.pidsCurrent,
-      l.memoryMax,
-      l.memoryCurrent,
-      l.memoryStat,
-      l.oomGroup,
-    ]) {
-      push(unusable(rd));
-    }
-  }
+  for (const l of levelsOf(r)) push(levelRefusal(l));
   return out;
 }
 
@@ -144,18 +175,37 @@ function pidsRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
 }
 
 // The memory a level leaves: memory.max less the usage the kernel will not reclaim (memory.current less inactive_file,
-// not below 0). An unreadable memory.stat counts as no inactive_file, which leaves the least room.
+// not below 0). A level whose memory.stat could not be read has no room figure: the unreadable file is refused on its own.
 function memRoom(l: CgroupLevel): number | undefined {
-  if (l.memoryMax.k !== "ok" || l.memoryMax.v === "max" || l.memoryCurrent.k !== "ok") {
+  if (
+    l.memoryMax.k !== "ok" ||
+    l.memoryMax.v === "max" ||
+    l.memoryCurrent.k !== "ok" ||
+    l.memoryStat.k !== "ok"
+  ) {
     return undefined;
   }
-  const inactive = l.memoryStat.k === "ok" ? (l.memoryStat.v.inactiveFile ?? 0) : 0;
-  return l.memoryMax.v - Math.max(0, l.memoryCurrent.v - inactive);
+  return l.memoryMax.v - Math.max(0, l.memoryCurrent.v - (l.memoryStat.v.inactiveFile ?? 0));
+}
+
+const failed = (rd: Reading<unknown>): boolean =>
+  rd.k === "unreadable" || rd.k === "malformed" || rd.k === "refused";
+
+// A level whose memory figures cannot be had: the check that needs them is not made, and the file is refused on its own.
+function memoryUnknown(l: CgroupLevel): boolean {
+  const needsStat = present(l.memoryMax) || present(l.oomGroup);
+  return (
+    failed(l.memoryMax) ||
+    failed(l.memoryCurrent) ||
+    failed(l.oomGroup) ||
+    (needsStat && l.memoryStat.k !== "ok")
+  );
 }
 
 function oomRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
   if (r.meminfo.k !== "ok") return undefined;
   const levels = levelsOf(r);
+  if (levels.some(memoryUnknown)) return undefined;
   const group = levels.find((l) => l.oomGroup.k === "ok" && l.oomGroup.v === 1);
   if (!group) return undefined;
   const avail = r.meminfo.v.memAvailable;
@@ -176,7 +226,8 @@ function oomRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
   return {
     code: "cgroup-oom-group",
     values: {
-      cgroup: (tight?.l ?? group).path,
+      // The level that has oom.group 1, the nearest to the host's own cgroup: where one child's OOM kill ends them all.
+      cgroup: group.path,
       oomGroup: 1,
       worstCase: worst,
       maxQueuedBytes: i.maxQueuedBytes,

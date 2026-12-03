@@ -2,10 +2,10 @@
 // Pure: no node: import. The host reads the files; a wrong mount can put any bytes there, so every parser returns
 // undefined for text that is not exactly what the kernel writes for the fields it reads, and never throws.
 // Numbers are decimal only: no sign, no plus, no hex, no space, no leading zero, at most 15 digits for a number and
-// 20 digits within 2^64 - 1 for a bigint. Text is refused whole when it lacks a final newline or holds a NUL, a CR or
-// a line over 4,096 characters. No object is keyed by a name from the text.
+// 20 digits within 2^64 - 1 for a bigint. Text is refused whole when it lacks a final newline or holds a NUL. A line is
+// not capped here: the reader bounds the whole text, every loop below is linear in it, and a field a parser reads keeps
+// its strict grammar (so a CR in a number fails). No object is keyed by a name from the text.
 
-const MAX_LINE = 4096;
 const MAX_SAFE_DIGITS = 15;
 const MAX_U64 = (1n << 64n) - 1n;
 const MAX_ID = 4294967295;
@@ -19,8 +19,8 @@ export type Status = {
   gid: readonly [number, number, number, number];
   capPrm: bigint;
   capEff: bigint;
-  noNewPrivs?: 0 | 1;
-  nspid?: readonly number[];
+  noNewPrivs: 0 | 1;
+  nspid: readonly number[];
 };
 export type Stat = {
   pid: number;
@@ -32,11 +32,11 @@ export type Stat = {
 };
 export type ProcLimit = { soft: bigint | "unlimited"; hard: bigint | "unlimited" };
 export type ProcLimits = {
-  cpu?: ProcLimit;
-  data?: ProcLimit;
-  processes?: ProcLimit;
-  core?: ProcLimit;
-  fileSize?: ProcLimit;
+  cpu: ProcLimit;
+  data: ProcLimit;
+  processes: ProcLimit;
+  core: ProcLimit;
+  fileSize: ProcLimit;
 };
 export type CgroupMembership = {
   v2?: string;
@@ -90,14 +90,15 @@ const big = (s: string): bigint | undefined => {
   return n <= MAX_U64 ? n : undefined;
 };
 
-/** The lines of a whole kernel text, or undefined when the text is not one. */
-const linesOf = (text: string): string[] | undefined => {
+/** A whole kernel text without its final newline, or undefined when the text is not one. */
+const bodyOf = (text: string): string | undefined => {
   if (text.length === 0 || text.charCodeAt(text.length - 1) !== 10) return undefined;
-  if (text.includes("\0") || text.includes("\r")) return undefined;
-  const out = text.slice(0, -1).split("\n");
-  for (const l of out) if (l.length > MAX_LINE) return undefined;
-  return out;
+  if (text.includes("\0")) return undefined;
+  return text.slice(0, -1);
 };
+
+/** The lines of a whole kernel text, or undefined when the text is not one. */
+const linesOf = (text: string): string[] | undefined => bodyOf(text)?.split("\n");
 
 const words = (line: string): string[] => line.split(" ").filter((w) => w.length > 0);
 
@@ -217,20 +218,19 @@ export function parseStatus(text: string): Status | undefined {
     !uid ||
     !gid ||
     capPrm === undefined ||
-    capEff === undefined
+    capEff === undefined ||
+    noNewPrivs === undefined ||
+    !nspid
   )
     return undefined;
-  const out: Status = { pid, ppid, threads, uid, gid, capPrm, capEff };
-  if (noNewPrivs !== undefined) out.noNewPrivs = noNewPrivs;
-  if (nspid) out.nspid = nspid;
-  return out;
+  return { pid, ppid, threads, uid, gid, capPrm, capEff, noNewPrivs, nspid };
 }
 
 // ---- stat ---------------------------------------------------------------------------------------------------------
 
-/** A comm holding a newline is refused with the rest of the line, so the text is read as one line. */
+/** The comm runs from the first "(" to the last ")" of the whole text: a process can put a newline in its own comm. */
 export function parseStat(text: string): Stat | undefined {
-  const line = oneLine(text);
+  const line = bodyOf(text);
   if (line === undefined) return undefined;
   const open = line.indexOf("(");
   const close = line.lastIndexOf(")");
@@ -238,8 +238,11 @@ export function parseStat(text: string): Stat | undefined {
   if (line.charCodeAt(open - 1) !== 32 || line.charCodeAt(close + 1) !== 32) return undefined;
   const pid = decMin(line.slice(0, open - 1), 1);
   if (pid === undefined) return undefined;
-  const f = line.slice(close + 2).split(" ");
-  // 22 fields after the comm reach start time (field 22 of proc(5) is at index 19 here).
+  const rest = line.slice(close + 2);
+  // The fields after the comm are on one line.
+  if (rest.includes("\n")) return undefined;
+  const f = rest.split(" ");
+  // Start time (field 22 of proc(5)) is f[19] and is reached by 20 fields; the parser requires 22, as the tests pin.
   if (f.length < 22 || f.some((x) => x.length === 0)) return undefined;
   const state = f[0] ?? "";
   if (!/^[A-Za-z]$/.test(state)) return undefined;
@@ -279,7 +282,7 @@ const limitValue = (s: string): bigint | "unlimited" | undefined =>
 export function parseLimits(text: string): ProcLimits | undefined {
   const ls = linesOf(text);
   if (!ls) return undefined;
-  const out: ProcLimits = {};
+  const out: Partial<ProcLimits> = {};
   for (const line of ls) {
     let slot: keyof ProcLimits;
     let unit: string;
@@ -302,7 +305,10 @@ export function parseLimits(text: string): ProcLimits | undefined {
     if (soft === undefined || hard === undefined) return undefined;
     out[slot] = { soft, hard };
   }
-  return out;
+  const { cpu, data, processes, core, fileSize } = out;
+  return cpu && data && processes && core && fileSize
+    ? { cpu, data, processes, core, fileSize }
+    : undefined;
 }
 
 // ---- meminfo ------------------------------------------------------------------------------------------------------
@@ -346,8 +352,8 @@ export function parseCgroup(text: string): CgroupMembership | undefined {
       if (controllers !== "" || v2 !== undefined) return undefined;
       v2 = path;
     } else {
-      if (controllers === "") return undefined;
-      v1.push({ id, controllers, path });
+      // A v1 row with no controllers carries nothing the pool reads.
+      if (controllers !== "") v1.push({ id, controllers, path });
     }
   }
   return v2 === undefined ? { v1 } : { v1, v2 };
@@ -384,7 +390,7 @@ const unescapeMount = (s: string): string | undefined => {
 
 const mountLine = (line: string): Mount | undefined => {
   const t = line.split(" ");
-  if (t.some((x) => x.length === 0)) return undefined;
+  // Only the source may be empty (`mount -t tmpfs "" dir`); that is checked once the separator is found.
   // The optional fields run up to a lone "-"; paths start with "/" so none of the first six fields is one.
   let sep = -1;
   for (let i = 6; i < t.length; i++) {
@@ -394,6 +400,7 @@ const mountLine = (line: string): Mount | undefined => {
     }
   }
   if (sep < 0 || t.length !== sep + 4) return undefined;
+  for (let i = 0; i < t.length; i++) if (t[i] === "" && i !== sep + 2) return undefined;
   const id = dec(t[0] ?? "");
   const parent = dec(t[1] ?? "");
   const dev = (t[2] ?? "").split(":");
@@ -406,7 +413,8 @@ const mountLine = (line: string): Mount | undefined => {
   const source = unescapeMount(t[sep + 2] ?? "");
   if (root === undefined || point === undefined || fsType === undefined || source === undefined)
     return undefined;
-  if (!root.startsWith("/") || !point.startsWith("/")) return undefined;
+  // The root of an nsfs bind mount is "net:[4026531833]", not a path.
+  if (!point.startsWith("/")) return undefined;
   const options: string[] = [];
   for (const o of (t[5] ?? "").split(",")) {
     const d = o.length === 0 ? undefined : unescapeMount(o);
@@ -474,10 +482,10 @@ export function parseCgroupCount(text: string): number | undefined {
   return l === undefined ? undefined : dec(l);
 }
 
-export function parseMemoryStat(text: string): { inactiveFile?: number } | undefined {
+export function parseMemoryStat(text: string): { inactiveFile: number } | undefined {
   const ls = linesOf(text);
   if (!ls) return undefined;
-  const out: { inactiveFile?: number } = {};
+  let inactiveFile: number | undefined;
   let found = false;
   for (const line of ls) {
     if (line !== "inactive_file" && !line.startsWith("inactive_file ")) continue;
@@ -485,9 +493,9 @@ export function parseMemoryStat(text: string): { inactiveFile?: number } | undef
     found = true;
     const n = line.length > 14 ? dec(line.slice(14)) : undefined;
     if (n === undefined) return undefined;
-    out.inactiveFile = n;
+    inactiveFile = n;
   }
-  return out;
+  return inactiveFile === undefined ? undefined : { inactiveFile };
 }
 
 export function parseFlag(text: string): 0 | 1 | undefined {

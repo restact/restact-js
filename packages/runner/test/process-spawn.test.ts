@@ -76,6 +76,10 @@ const classify = async (o: StartOutcome, c: Canary): Promise<readonly Refusal[]>
 const val = (r: Refusal | undefined, k: string): string =>
   String((r?.values as Record<string, unknown> | undefined)?.[k]);
 
+// The decoder builds its values with a null prototype so hostile field names cannot reach Object.prototype; strict
+// deep equality compares prototypes, so a test compares the plain copy.
+const plain = (v: unknown): unknown => JSON.parse(JSON.stringify(v));
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const scratch = mkdtempSync(join(realpathSync(tmpdir()), "restact-spawn-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -293,7 +297,7 @@ test(
       assert.equal(r.k, "state");
       if (r.k !== "state") return;
       assert.deepEqual(r.env, [], "env -i leaves the child no variable");
-      assert.deepEqual(r.fds, [{ fd: 3, open: false }]);
+      assert.deepEqual(plain(r.fds), [{ fd: 3, open: false }]);
       const limits = parseLimits(r.limits);
       assert.ok(limits, "the report's limits text parses: " + r.limits);
       assert.deepEqual(limits?.cpu, { soft: 300n, hard: 300n });
@@ -310,7 +314,7 @@ test("6a.C05 B2, 1 canary: a ping gets a pong with 0 bytes held", OPTS, async ()
   try {
     c = await begin();
     await ready(c);
-    assert.deepEqual(await ask(c, { k: "ping" }), { k: "pong", heldBytes: 0 });
+    assert.deepEqual(plain(await ask(c, { k: "ping" })), { k: "pong", heldBytes: 0 });
   } finally {
     await reap(c);
   }

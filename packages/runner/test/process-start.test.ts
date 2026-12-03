@@ -368,11 +368,92 @@ test("6a.C03 a child that never sends a hello is canary-timeout, with the window
   assert.equal(Number(val(rs[0], "waitMs")), 10_000);
 });
 
-// The 10 s start window has no seam in the note's exports: classifyStart takes an outcome and no clock. The test would
-// drive the window's decision with an injected clock, never a real 10 s wait.
-test.todo(
-  "6a.C03 the start window: a child silent for 10 s of an injected clock is a timeout outcome (needs a clock seam in the start code)",
-);
+// The start window is awaitStart's, with an injected clock and timer: no real 10 s wait, and no process. The fake child
+// is a Spawned that never exits and records the group kill.
+function fakeChild() {
+  const stdout: ((c: Uint8Array) => void)[] = [];
+  let kills = 0;
+  const sp = {
+    id: ID,
+    pid: 4243,
+    argv: [],
+    write() {},
+    closeStdin() {},
+    onStdout: (fn: (c: Uint8Array) => void) => void stdout.push(fn),
+    stderrHead: () => "",
+    stderrBytes: () => 0,
+    exited: new Promise<never>(() => {}),
+    killGroup: () => {
+      kills += 1;
+    },
+  };
+  return {
+    sp,
+    kills: () => kills,
+    send: (c: Uint8Array) => {
+      for (const f of stdout) f(c);
+    },
+  };
+}
+function fakeClock() {
+  const timers: { ms: number; fn: () => void; live: boolean }[] = [];
+  return {
+    clock: {
+      now: () => 0,
+      setTimer(ms: number, fn: () => void) {
+        const t = { ms, fn, live: true };
+        timers.push(t);
+        return () => {
+          t.live = false;
+        };
+      },
+    },
+    timers,
+    fire: () => {
+      for (const t of timers.filter((x) => x.live)) t.fn();
+    },
+  };
+}
+
+test("6a.C03 the start window: a child silent for the window of an injected clock is a timeout, and its group is killed", async () => {
+  const { awaitStart } = await import("../src/node/process/spawn.ts");
+  const child = fakeChild();
+  const c = fakeClock();
+  const started = awaitStart(child.sp, { pin: PIN, integrity: DIGEST }, { clock: c.clock });
+  assert.deepEqual(
+    c.timers.map((t) => t.ms),
+    [10_000],
+    "the default window is 10 s",
+  );
+  assert.equal(child.kills(), 0, "nothing is killed before the window ends");
+  c.fire();
+  const o = await started.outcome;
+  assert.deepEqual(o, { k: "timeout", step: "hello", ms: 10_000 });
+  assert.equal(child.kills(), 1);
+  assert.deepEqual(codes(await classify(o, SKIP)), ["canary-timeout"]);
+});
+
+test("6a.C03 the start window: a hello inside it is ready, cancels the timer and kills nothing", async () => {
+  const { awaitStart } = await import("../src/node/process/spawn.ts");
+  const child = fakeChild();
+  const c = fakeClock();
+  const started = awaitStart(child.sp, { pin: PIN, integrity: DIGEST }, { clock: c.clock });
+  child.send(hello());
+  assert.deepEqual(await started.outcome, { k: "ready", pid: 4243 });
+  assert.equal(c.timers.filter((t) => t.live).length, 0, "the window's timer is cancelled");
+  c.fire();
+  assert.equal(child.kills(), 0);
+});
+
+test("6a.C03 the start window: a refused hello is not-started and ends the group", async () => {
+  const { awaitStart } = await import("../src/node/process/spawn.ts");
+  const child = fakeChild();
+  const c = fakeClock();
+  const started = awaitStart(child.sp, { pin: PIN, integrity: DIGEST }, { clock: c.clock });
+  child.send(hello({ pin: "c".repeat(64) }));
+  assert.deepEqual(await started.outcome, { k: "not-started", why: "runner-pin" });
+  assert.equal(child.kills(), 1);
+});
 
 // ---- 6a.C16: the child's import closure --------------------------------------------------------------------------
 

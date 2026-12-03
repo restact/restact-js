@@ -543,9 +543,9 @@ promise 2 in two parts, is planned ([ADR 0026](../../docs/decisions/0026-dynamic
 `src/workerd/durable.ts`, but neither is exported from the package yet, so the workerd row above is still the in-process
 runner. `defineExecutor` takes `{ build, code, verify }`: `verify` runs once at the first admit, and a rejection makes
 every admit answer unavailable with a fixed text, so a front reports a start-failed event. The executor's env may bind
-only `LOADER`. The front reports `preempts: false` until the hosted contract job passes (ADR 0026 section 11), and it refuses to construct without exactly one of `externallyContained: true` or
-`uncontained: true` and a `budget`. Across a composition tree in process the overrun is a native builtin call per frame
-(ADR 0003).
+only `LOADER`. The front reports `preempts: false` until the hosted contract job passes (ADR 0026 section 11), and
+it refuses to construct without exactly one of `externallyContained: true` or `uncontained: true` and a `budget`.
+Across a composition tree in process the overrun is a native builtin call per frame (ADR 0003).
 
 Deno needs two permissions:
 

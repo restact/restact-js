@@ -11,7 +11,9 @@ import {
   createChildChannel,
   createHostChannel,
   createProofChannel,
+  type ProofChannel,
 } from "../src/process/channel.ts";
+import * as frames from "../src/process/frames.ts";
 import {
   decodeFromChild,
   decodeFromHost,
@@ -1145,6 +1147,337 @@ test("6a.F09 mutations: 2,000 mutated probes and reports in random chunks never 
       if (control) assert.deepEqual(results(seen), [{ k: "report", r: res(report) }], label);
     }
   }
+});
+
+// Round 2. The proof channel has its own frame cap, a name cap and a closed state. The constants are read off the module
+// namespace so a missing export fails its own test and leaves the others to run.
+const PROOF_MAX_FRAME_BYTES = (frames as { PROOF_MAX_FRAME_BYTES?: number })
+  .PROOF_MAX_FRAME_BYTES as number;
+const PROOF_NAME_BYTES = (frames as { PROOF_NAME_BYTES?: number }).PROOF_NAME_BYTES as number;
+const HEADER_BYTES = 9; // the reader's fixed header: length, type and id
+const CLOSED = { ok: false, why: "closed" };
+
+// The first bytes of a frame of totalBytes whole, with filler after them: a declared length that is refused on the length
+// never needs the rest.
+const declared = (totalBytes: number, type: number, sent = 0): Uint8Array =>
+  cat(
+    hex(u32h(totalBytes - 4) + type.toString(16).padStart(2, "0") + u32h(0)),
+    new Uint8Array(sent),
+  );
+// A state frame whose env list is the given raw name entries (each already a u32 length and its bytes).
+const stateWith = (entries: readonly string[]): Uint8Array =>
+  frameBytes(0x22, 0, listh(entries) + fdsHex([]) + strh(""));
+const nameEntry = (bytesHex: string): string => u32h(bytesHex.length / 2) + bytesHex;
+
+test("6a.R1 the proof channel's constants: a frame is at most 32,768 bytes and an env name 256", () => {
+  assert.equal(PROOF_MAX_FRAME_BYTES, 32_768);
+  assert.equal(PROOF_NAME_BYTES, 256);
+  // The largest honest state report fits: 9 + 4 + 64 x (4 + 256) + 4 + 64 x 5 + 4 + 4,096.
+  assert.equal(9 + 4 + 64 * (4 + 256) + 4 + 64 * 5 + 4 + 4096, 21_077);
+});
+
+test("6a.R1 a name over 256 bytes is bad-frame from its length, before its bytes are decoded", () => {
+  // 257 bytes, the first an invalid byte: the length decides, never bad-utf8.
+  const bad257 = nameEntry("ff" + "61".repeat(256));
+  const ch = readyFor("state");
+  ch.push(stateWith([bad257]));
+  assert.deepEqual(res(ch.next()), breach("bad-frame"));
+  // The same through the decoder.
+  assert.deepEqual(res(decodeReport(unframe(stateWith([bad257])), "state")), breach("bad-frame"));
+  // A later name is held to the cap too, and a declared length alone is enough.
+  const later = readyFor("state");
+  later.push(stateWith([nameEntry("61"), nameEntry("61".repeat(257))]));
+  assert.deepEqual(res(later.next()), breach("bad-frame"), "the second name is 257 bytes");
+  const declaredOnly = readyFor("state");
+  declaredOnly.push(frameBytes(0x22, 0, u32h(1) + u32h(257)));
+  assert.deepEqual(res(declaredOnly.next()), breach("bad-frame"), "257 declared, none present");
+  // 64 names of 16,000 bytes (a 1,024,277-byte frame) never reaches the decoder.
+  const big = readyFor("state");
+  big.push(declared(1_024_277, 0x22, 100));
+  assert.deepEqual(res(big.next()), breach("bad-frame"));
+  assert.equal(big.allocated, 0);
+});
+
+test("6a.R1 a name of exactly 256 bytes decodes, and its invalid byte is still bad-utf8", () => {
+  const exact = "b".repeat(256);
+  const ch = readyFor("state");
+  ch.push(stateWith([nameEntry(toHex(new TextEncoder().encode(exact)))]));
+  assert.deepEqual(res(ch.next()), {
+    k: "report",
+    r: { k: "state", env: [exact], fds: [], limits: "" },
+  });
+  const bad = readyFor("state");
+  bad.push(stateWith([nameEntry("ff" + "61".repeat(255))]));
+  assert.deepEqual(res(bad.next()), breach("bad-utf8"));
+  // The honest maximum: 64 names of 256 bytes is a 21,077-byte frame and a report.
+  const full = Array.from({ length: 64 }, (_, i) => String(i).padStart(2, "0") + "c".repeat(254));
+  const max = readyFor("state");
+  const e = encodeReport({
+    k: "state",
+    env: full,
+    fds: recs(64).map(([fd, o]) => ({ fd, open: o === 1 })),
+    limits: "d".repeat(4096),
+  });
+  assert.equal(bytesFor(e).length, 21_077);
+  max.push(bytesFor(e));
+  assert.equal(res(max.next()).k, "report");
+});
+
+test("6a.R1 before the hello a frame over 32,768 bytes is not-started over-cap, and one at the cap is read", () => {
+  // A hello of exactly 32,768 bytes with a different pin is read as a hello: runner-pin, not over-cap.
+  const pad = 32_768 - helloFrame().length + PIN.length;
+  const atCap = helloFrame({ pin: "p".repeat(pad) });
+  assert.equal(atCap.length, 32_768);
+  const exact = proof();
+  exact.push(atCap);
+  assert.deepEqual(res(exact.next()), { k: "not-started", why: "runner-pin" });
+
+  const over = helloFrame({ pin: "p".repeat(pad + 1) });
+  assert.equal(over.length, 32_769);
+  const real = proof();
+  real.push(over);
+  assert.deepEqual(res(real.next()), { k: "not-started", why: "over-cap" }, "real bytes");
+  assert.equal(real.allocated, 0);
+  const lengthOnly = proof();
+  lengthOnly.push(declared(32_769, 0x01));
+  assert.deepEqual(res(lengthOnly.next()), { k: "not-started", why: "over-cap" }, "declared only");
+  // A hello whose pin is 900 KB is never held.
+  const huge = proof();
+  huge.push(declared(900_100, 0x01, 100));
+  assert.deepEqual(res(huge.next()), { k: "not-started", why: "over-cap" });
+  assert.equal(huge.allocated, 0);
+});
+
+test("6a.R1 after the hello a frame over 32,768 bytes is breach bad-frame, and one at the cap is read", () => {
+  // A pong while a report is due: read at the cap (bad-frame-type), refused on its length one byte over (bad-frame).
+  const atCap = frameBytes(0x21, 0, "00".repeat(32_768 - HEADER_BYTES));
+  assert.equal(atCap.length, 32_768);
+  const exact = readyFor("state");
+  exact.push(atCap);
+  assert.deepEqual(res(exact.next()), breach("bad-frame-type"), "at the cap");
+  for (const want of ["grown", "pong", "state", "none"] as const) {
+    const real = readyFor(want);
+    real.push(frameBytes(0x21, 0, "00".repeat(32_769 - HEADER_BYTES)));
+    assert.deepEqual(res(real.next()), breach("bad-frame"), "real bytes, " + want);
+    assert.equal(real.allocated, 0);
+    const lengthOnly = readyFor(want);
+    lengthOnly.push(declared(32_769, 0x21));
+    assert.deepEqual(res(lengthOnly.next()), breach("bad-frame"), "declared, " + want);
+    assert.equal(lengthOnly.buffered, 0);
+  }
+  // A pong with 900,008 bytes after its value holds nothing.
+  const pong = readyFor("pong");
+  pong.push(declared(900_017, 0x21, 100));
+  assert.deepEqual(res(pong.next()), breach("bad-frame"));
+  assert.equal(pong.allocated, 0);
+});
+
+test("6a.R1 allocated never exceeds the frame cap plus the reader's header, in chunks of 1,000 bytes", () => {
+  // At most 33 chunks per frame; the stream stops being read at the breach.
+  for (const bytes of [
+    frameBytes(0x21, 0, "00".repeat(32_768 - HEADER_BYTES)),
+    frameBytes(0x21, 0, "00".repeat(40_000 - HEADER_BYTES)),
+  ]) {
+    const ch = readyFor("state");
+    let top = 0;
+    for (let at = 0; at < bytes.length; at += 1000) {
+      ch.push(bytes.subarray(at, at + 1000));
+      top = Math.max(top, ch.allocated);
+      while (res(ch.next()).k === "report");
+    }
+    assert.ok(
+      top <= PROOF_MAX_FRAME_BYTES + HEADER_BYTES,
+      "allocated " + top + " for a " + bytes.length + "-byte frame",
+    );
+    assert.equal(ch.allocated, 0, "the breach releases the reader");
+  }
+});
+
+test("6a.R1 a Limits above the cap is clamped on the proof channel: 1 MiB still refuses a 40,000-byte frame", () => {
+  const frame = (type: number) => frameBytes(type, 0, "00".repeat(40_000 - HEADER_BYTES));
+  const hello = proof({ maxFrameBytes: 1 << 20 });
+  hello.push(frame(0x01));
+  assert.deepEqual(res(hello.next()), { k: "not-started", why: "over-cap" }, "before the hello");
+  const after = readyFor("state", { maxFrameBytes: 1 << 20 });
+  after.push(frame(0x22));
+  assert.deepEqual(res(after.next()), breach("bad-frame"), "after the hello");
+  const huge = readyFor("state", { maxFrameBytes: 0xffffffff });
+  huge.push(declared(1_024_277, 0x22, 100));
+  assert.deepEqual(res(huge.next()), breach("bad-frame"), "the largest limit");
+  // A lower limit still lowers it.
+  const low = proof({ maxFrameBytes: 16 });
+  low.push(helloFrame());
+  assert.deepEqual(res(low.next()), { k: "not-started", why: "over-cap" });
+});
+
+test("6a.R1 encodeReport cuts a 300-byte name to 256 bytes on a character boundary, and the host accepts it", () => {
+  // The two-byte "é" starts at byte 255, so a cut at 256 would split it.
+  const name = "a".repeat(255) + "é" + "b".repeat(43);
+  assert.equal(new TextEncoder().encode(name).length, 300);
+  const e = encodeReport({ k: "state", env: [name, "ok"], fds: [], limits: "" });
+  const d = decodeReport(unframe(bytesFor(e)), "state");
+  assert.deepEqual(res(d), {
+    k: "report",
+    r: { k: "state", env: ["a".repeat(255), "ok"], fds: [], limits: "" },
+  });
+  // Whole characters survive up to the cap: 128 two-byte characters are exactly 256 bytes.
+  const two = "é".repeat(150);
+  const t = decodeReport(
+    unframe(bytesFor(encodeReport({ k: "state", env: [two], fds: [], limits: "" }))),
+    "state",
+  );
+  assert.deepEqual(res(t), {
+    k: "report",
+    r: { k: "state", env: ["é".repeat(128)], fds: [], limits: "" },
+  });
+  // Through the channel: 64 names of 300 bytes is a report, never a fault.
+  const ch = readyFor("state");
+  ch.push(
+    bytesFor(
+      encodeReport({
+        k: "state",
+        env: Array.from({ length: 64 }, () => name),
+        fds: [],
+        limits: "",
+      }),
+    ),
+  );
+  assert.equal(res(ch.next()).k, "report");
+});
+
+test("6a.R2 a probe after the session ended is closed and writes nothing", () => {
+  const ended: [string, () => ProofChannel][] = [
+    [
+      "a start error",
+      () => {
+        const ch = proof();
+        ch.push(frameBytes(0x02, 0, "01"));
+        assert.deepEqual(res(ch.next()), { k: "not-started", why: "child-setup" });
+        return ch;
+      },
+    ],
+    [
+      "a pin mismatch",
+      () => {
+        const ch = proof();
+        ch.push(helloFrame({ pin: "pin-2" }));
+        assert.deepEqual(res(ch.next()), { k: "not-started", why: "runner-pin" });
+        return ch;
+      },
+    ],
+    [
+      "an over-cap hello",
+      () => {
+        const ch = proof();
+        ch.push(declared(32_769, 0x01));
+        assert.deepEqual(res(ch.next()), { k: "not-started", why: "over-cap" });
+        return ch;
+      },
+    ],
+    [
+      "a breach with no answer outstanding",
+      () => {
+        const ch = ready();
+        ch.push(goldenBytes(REPORTS, 3));
+        assert.deepEqual(res(ch.next()), breach("bad-frame-type"));
+        return ch;
+      },
+    ],
+    [
+      "a breach with an answer outstanding",
+      () => {
+        const ch = readyFor("pong");
+        ch.push(logFrame());
+        assert.deepEqual(res(ch.next()), breach("bad-frame-type"));
+        return ch;
+      },
+    ],
+  ];
+  for (const [name, make] of ended)
+    for (const want of ["grown", "pong", "state", "none"] as const) {
+      const ch = make();
+      assert.deepEqual(ch.probe(PROBE_FOR[want]), CLOSED, name + ", a " + want + " probe");
+      // The refusal changed nothing: the result is the same and no later frame is read.
+      assert.equal(ch.allocated, 0, name);
+    }
+});
+
+test("6a.R2 a probe sent before the hello, then a start error or a refused hello, is closed and not outstanding", () => {
+  for (const [name, bytes] of [
+    ["a start error", frameBytes(0x02, 0, "00")],
+    ["a pin mismatch", helloFrame({ pin: "pin-2" })],
+    ["a digest mismatch", helloFrame({ integrity: "cd".repeat(32) })],
+  ] as const) {
+    const ch = proof();
+    assert.equal(ch.probe({ k: "ping" }).ok, true, name + ", the probe before the hello");
+    assert.deepEqual(
+      ch.probe({ k: "ping" }),
+      { ok: false, why: "outstanding" },
+      name + " before it ends",
+    );
+    ch.push(bytes);
+    assert.equal(res(ch.next()).k, "not-started", name);
+    assert.deepEqual(ch.probe({ k: "ping" }), CLOSED, name);
+  }
+});
+
+test("6a.R2 after a loop probe the session takes no further probe, and a pong is a breach", () => {
+  const ch = ready();
+  assert.equal(ch.probe({ k: "loop" }).ok, true);
+  for (const want of ["grown", "pong", "state", "none"] as const)
+    assert.deepEqual(ch.probe(PROBE_FOR[want]), CLOSED, "a " + want + " probe after a loop");
+  assert.deepEqual(res(ch.next()), more, "a loop's answer is silence");
+  ch.push(goldenBytes(REPORTS, 3));
+  assert.deepEqual(res(ch.next()), breach("bad-frame-type"), "a pong after a loop");
+  assert.deepEqual(ch.probe({ k: "ping" }), CLOSED, "and still closed after the breach");
+
+  // A loop sent before the hello closes the session the same way.
+  const early = proof();
+  assert.equal(early.probe({ k: "loop" }).ok, true);
+  assert.deepEqual(early.probe({ k: "ping" }), CLOSED);
+  early.push(helloFrame());
+  assert.deepEqual(res(early.next()), { k: "ready", pid: 1234 });
+  assert.deepEqual(early.probe({ k: "ping" }), CLOSED, "after the hello too");
+});
+
+test("6a.R2 an open session still takes a probe after an answer, and a refused probe does not close it", () => {
+  const ch = readyFor("pong");
+  ch.push(goldenBytes(REPORTS, 3));
+  assert.equal(res(ch.next()).k, "report");
+  assert.deepEqual(ch.probe({ k: "grow", stopBytes: -1 }), { ok: false, why: "type" });
+  assert.equal(ch.probe({ k: "ping" }).ok, true);
+});
+
+test("6a.R3 a limits text over 4,096 bytes that starts with U+FEFF is cut to a prefix of itself", () => {
+  const text = "﻿" + "a".repeat(5000);
+  const d = decodeReport(
+    unframe(bytesFor(encodeReport({ k: "state", env: [], fds: [], limits: text }))),
+    "state",
+  );
+  const limits = (d as { r: { limits: string } }).r.limits;
+  assert.ok(text.startsWith(limits), "the cut text is a prefix of the original");
+  assert.equal(limits.charCodeAt(0), 0xfeff, "the byte order mark is kept");
+  assert.equal(new TextEncoder().encode(limits).length, 4096);
+});
+
+// R4, checked by the compiler: the proof channel's probe may refuse with "outstanding" or "closed", and the encoders'
+// Encoded refuses with neither. A missing or extra key is a type error in this file.
+type Refusal<T> = T extends { ok: false; why: infer W } ? W : never;
+const encoderRefusals: Record<Refusal<Encoded>, true> = { "over-cap": true, type: true };
+const probeRefusals: Record<Refusal<ReturnType<ProofChannel["probe"]>>, true> = {
+  "over-cap": true,
+  type: true,
+  outstanding: true,
+  closed: true,
+};
+test("6a.R4 Encoded refuses with over-cap or type only, and the proof channel's probe adds outstanding and closed", () => {
+  assert.deepEqual(Object.keys(encoderRefusals), ["over-cap", "type"]);
+  assert.equal(Object.keys(probeRefusals).length, 4);
+  const r = ready().probe({ k: "ping" });
+  if (!r.ok) assert.ok(r.why === "outstanding" || r.why === "closed");
+  const looped = ready();
+  looped.probe({ k: "loop" });
+  assert.deepEqual(looped.probe({ k: "ping" }), CLOSED);
 });
 
 // The same scan 5.08 runs over src/process, narrowed to the two modules these frames and channels live in.

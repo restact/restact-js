@@ -92,7 +92,8 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     // An argv array and no shell: no value is ever interpolated into a command line.
     proc = spawn(file, args, {
       cwd: "/",
-      env: {},
+      // An undefined key keeps Node from adding NODE_V8_COVERAGE itself; an empty object would let it copy the variable in.
+      env: { NODE_V8_COVERAGE: undefined },
       detached: true,
       stdio: extra === undefined ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", extra],
       shell: false,
@@ -176,8 +177,9 @@ export type Started = Readonly<{
 }>;
 
 // Waits for the first child's hello. The outcome is the first of: the channel's ready, not-started or breach; the
-// child's exit; or the window. Anything but ready or an exit ends the child's group, so a start that is refused leaves
-// nothing running.
+// child's exit; or the window. A refused start has had its group killed. A child that has already exited is not
+// signalled, and a process that left the group is for the proof's survivor check. A breach after ready is reported in
+// the events (task 6a.7), not here.
 export function awaitStart(
   sp: Spawned,
   host: Pick<HostFacts, "pin" | "integrity">,
@@ -209,7 +211,6 @@ export function awaitStart(
       events.push(r);
       if (r.k === "ready") settle({ k: "ready", pid: r.pid });
       else if (r.k === "not-started") settle({ k: "not-started", why: r.why });
-      else if (r.k === "breach") settle({ k: "breach", why: r.why });
       if (r.k === "not-started" || r.k === "breach") return;
     }
   });

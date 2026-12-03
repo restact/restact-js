@@ -1,4 +1,4 @@
-// W5c review tests (#314): the rejected-run class, the cross-tenant guard, child frames of a tree, the wire-mismatch
+// Review tests (#314): the rejected-run class, the cross-tenant guard, child frames of a tree, the wire-mismatch
 // classification, the wasm memory clamp and the shape of untrustedHead.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -143,7 +143,7 @@ test("the root's end cancels its live children before the session is released (M
 });
 
 test("a wire mismatch and another refusal are told apart in the start-failed event (m5)", async () => {
-  // The executor marks a mismatch with a reason field (W5d); the front reads that, not the text.
+  // The executor marks a mismatch with a reason field; the front reads that, not the text.
   const w = await mk({
     tryAdmit: () => ({ status: "unavailable", reason: "wire-mismatch", message: FIX }),
   });

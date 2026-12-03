@@ -1,7 +1,6 @@
-// W5d, defineExecutor and the L1 retire hook (ADR 0026 sections 1, 2, 7 and 8; W5 decisions section 6, section 10 "W5d"
-// item 1, section 11 Q8 and Q9; issue #336). Fakes stand in for the Durable Object base class, the RpcTarget base class and
-// LOADER. Every value crosses structuredClone as it would over RPC, except what RPC passes by reference: the session an
-// admit grants, the front's bridge and the forwarder a child receives.
+// defineExecutor and the L1 retire hook (ADR 0026 sections 1, 2, 7 and 8; issue #336). Fakes stand in for the Durable
+// Object base class, the RpcTarget base class and LOADER. Every value crosses structuredClone as it would over RPC,
+// except what RPC passes by reference: the session an admit grants, the front's bridge and the forwarder a child receives.
 //
 // Modules under test, loaded by variable specifier so a missing one fails on its own assertion:
 //
@@ -12,8 +11,8 @@
 //     cancelAdmit(ticket)                      ends a waiting admit, which answers unavailable
 //     The first admit fixes slot and level; the Executor is built then. Another slot or level is unavailable.
 //     level "L1" retires each isolate after its call (retire.ts); "L2" never does.
-//     A wire other than WIRE_VERSION is unavailable with reason: "wire-mismatch" (the PROPOSED machine field the front
-//     reads; its message still names the fix). Any other refusal carries no such reason.
+//     A wire other than WIRE_VERSION is unavailable with reason: "wire-mismatch" (the machine field the front reads; its
+//     message still names the fix). Any other refusal carries no such reason.
 //     Session and forwarder are RpcTarget subclasses: methods on the prototype, state in # fields,
 //     [Symbol.dispose] calls release.
 //   src/workerd/retire.ts    export createRetire({ loader, code(kind) }) -> (id, stub) => Promise<void>
@@ -76,7 +75,7 @@ type Cls = new (ctx: unknown, env: unknown) => Exec;
 type DefineExecutor = (
   Base: unknown,
   Rpc: unknown,
-  o: { build: string; code(kind: string): unknown },
+  o: { build: string; code(kind: string): unknown; verify?: () => Promise<void> },
 ) => Cls;
 type CreateRetire = (o: {
   loader: unknown;
@@ -114,6 +113,11 @@ function fakeLoader() {
     dies: "now" as "now" | "never" | number,
     retireRejects: undefined as unknown,
     retireReturnsNothing: false,
+    /** retire() never answers, or answers after n ms of the (fake) clock. */
+    retireNeverAnswers: false,
+    retireDelay: 0,
+    /** A probe's run never answers, though getCode may already have run. */
+    probeNeverAnswers: false,
     failGet: undefined as unknown,
     failEntrypoint: undefined as unknown,
     probeAnswer: { ok: false, error: { code: "host-error", message: "refused kind" } } as unknown,
@@ -150,6 +154,7 @@ function fakeLoader() {
                 };
                 if (c.opts?.kind === "-") {
                   probes.push(c);
+                  if (f.probeNeverAnswers) return new Promise(() => {});
                   return Promise.resolve(structuredClone(f.probeAnswer));
                 }
                 children.push(c);
@@ -160,6 +165,9 @@ function fakeLoader() {
                 if (f.retireReturnsNothing) return undefined;
                 if (f.dies === "now") dead.add(id);
                 else if (f.dies !== "never") globalThis.setTimeout(() => dead.add(id), f.dies);
+                if (f.retireNeverAnswers) return new Promise(() => {});
+                if (f.retireDelay > 0)
+                  return new Promise<void>((r) => globalThis.setTimeout(r, f.retireDelay));
                 return f.retireRejects === undefined
                   ? Promise.resolve()
                   : Promise.reject(f.retireRejects);
@@ -217,7 +225,7 @@ const bridge = () => ({
 });
 const A = { slot: "acme:L2:0", level: "L2", wire: WIRE_VERSION };
 
-async function rig(env?: Record<string, unknown>) {
+async function rig(env?: Record<string, unknown>, verify?: () => Promise<void>) {
   const define = await loadDefine();
   const fake = fakeLoader();
   const bases: { ctx: unknown; env: unknown }[] = [];
@@ -226,7 +234,11 @@ async function rig(env?: Record<string, unknown>) {
       bases.push({ ctx, env: e });
     }
   }
-  const Cls = define(Base, FakeRpc, { build: "b1", code: (k) => CODE[k] });
+  const Cls = define(Base, FakeRpc, {
+    build: "b1",
+    code: (k) => CODE[k],
+    ...(verify ? { verify } : {}),
+  });
   const ctx = {};
   const exec = new Cls(ctx, env ?? { LOADER: fake.loader });
   const stub = asStub(exec);
@@ -508,7 +520,7 @@ test("at most 16 tickets wait; the 17th is refused at once and a cancelled place
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Q8: bytes held per slot
+// Bytes held per slot
 
 const CAP = 32 * MiB;
 const out = (): { ok: true; value: Uint8Array } => ({ ok: true, value: Uint8Array.of(1) });
@@ -861,4 +873,363 @@ test("under L2 the hook is never called", async () => {
   await r;
   await settle();
   assert.equal(fake.retires.length, 0, "an L2 call retired its isolate");
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Review additions: the hook's bounds on a silent child, timers, kinds, and the executor's own checks
+
+// Counts the timers that are set and neither fired nor cleared. It wraps whatever setTimeout the fake clock installed.
+function countTimers() {
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const live = new Set<unknown>();
+  let made = 0;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    made++;
+    const h = set(() => {
+      live.delete(h);
+      fn();
+    }, ms);
+    live.add(h);
+    return h;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((h: any) => {
+    live.delete(h);
+    clear(h);
+  }) as typeof clearTimeout;
+  return {
+    live: () => live.size,
+    made: () => made,
+    restore() {
+      globalThis.setTimeout = set;
+      globalThis.clearTimeout = clear;
+    },
+  };
+}
+// Ticks the fake clock in 5 ms steps until the tracked call settles, and stops there.
+async function untilDone(p: { done: boolean }, limitMs: number) {
+  for (let t = 0; t < limitMs && !p.done; t += 5) {
+    await flush();
+    mock.timers.tick(5);
+  }
+  await flush();
+}
+async function expiryText(setup: (f: Fake) => void) {
+  mock.timers.reset();
+  const { retire, id, stub } = await hook((f) => {
+    f.dies = "never";
+    setup(f);
+  });
+  const p = track(retire(id, stub));
+  await advance(2150);
+  assert.equal(p.done, true, "still pending after the bound");
+  assert.equal(p.ok, false, "resolved with no fresh isolate");
+  return String(p.err?.message);
+}
+
+test("a retire() that never answers still rejects by 2,000 ms with the fixed text", async () => {
+  const baseline = await expiryText(() => {});
+  assert.notEqual(baseline, ABORT);
+  assert.ok(baseline.length > 0);
+  const text = await expiryText((f) => {
+    f.retireNeverAnswers = true;
+  });
+  assert.equal(text, baseline, "the rejection text is not the fixed one");
+});
+
+test("a probe run that never answers still rejects by 2,000 ms with the fixed text", async () => {
+  const baseline = await expiryText(() => {});
+  const text = await expiryText((f) => {
+    f.probeNeverAnswers = true;
+  });
+  assert.equal(text, baseline, "the rejection text is not the fixed one");
+  assert.notEqual(text, ABORT);
+});
+
+test("no timer is left once retire settles, on success", async () => {
+  const { retire, id, stub } = await hook((f) => {
+    f.dies = 100;
+  });
+  const timers = countTimers();
+  try {
+    const p = track(retire(id, stub));
+    await untilDone(p, 1000);
+    assert.equal(p.ok, true, String(p.err));
+    assert.ok(timers.made() > 0, "the hook set no timer through the clock under test");
+    assert.equal(timers.live(), 0, "a timer outlived the settled hook");
+  } finally {
+    timers.restore();
+  }
+});
+
+test("no timer is left once retire settles, on expiry", async () => {
+  // retire() answers after 10 ms so the probe cycle sits off the bound; the last pause then ends after it.
+  const { retire, id, stub } = await hook((f) => {
+    f.dies = "never";
+    f.retireDelay = 10;
+  });
+  const timers = countTimers();
+  try {
+    const p = track(retire(id, stub));
+    await untilDone(p, 2200);
+    assert.equal(p.done, true);
+    assert.equal(p.ok, false);
+    assert.ok(timers.made() > 0, "the hook set no timer through the clock under test");
+    assert.equal(timers.live(), 0, "a pause timer outlived the settled hook");
+  } finally {
+    timers.restore();
+  }
+});
+
+test("a mark set while the probe's run is still pending ends the hook before the bound", async () => {
+  const { fake, retire, id, stub } = await hook((f) => {
+    f.dies = "now";
+    f.probeNeverAnswers = true;
+  });
+  const p = track(retire(id, stub));
+  await advance(300);
+  assert.ok(fake.created.length >= 2, "no fresh isolate was created, so the mark was never set");
+  assert.equal(p.ok, true, "a marked isolate with a slow run was not accepted: " + String(p.err));
+});
+
+test("the probe is made in the retired id's own kind, wr and cc included", async () => {
+  for (const kind of ["wr", "cc"]) {
+    mock.timers.reset();
+    const create = await loadRetire();
+    const fake = fakeLoader();
+    const retire = create({ loader: fake.loader, code: codeOf });
+    const id = kind + ":b1:acme:L1:0:0";
+    const stub = fake.loader.get(id, codeOf(kind));
+    fake.dies = 30;
+    mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const p = track(retire(id, stub));
+    await advance(300);
+    assert.equal(p.ok, true, kind + ": " + String(p.err));
+    const probeGet = fake.gets.find((g, i) => i > 0 && g.code !== fake.gets[0]?.code);
+    assert.ok(probeGet, kind + ": the probe passed no code callback of its own");
+    assert.equal(probeGet.id, id);
+    assert.deepEqual(await (probeGet.code as () => Promise<unknown>)(), {
+      ...(CODE[kind] as object),
+      kind,
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The bundle check at the first admit
+
+const REJECTED = "bundle-mismatch-secret-5e1d";
+function verifier(fail?: unknown) {
+  const gate = deferred<void>();
+  const v = {
+    calls: 0,
+    gate,
+    verify: () => {
+      v.calls++;
+      return fail === undefined ? gate.promise : Promise.reject(fail);
+    },
+  };
+  return v;
+}
+
+test("verify is not called at construction and runs once, at the first admit, awaited before any answer", async () => {
+  const v = verifier();
+  const { stub } = await rig(undefined, v.verify);
+  assert.equal(v.calls, 0, "verify ran at construction");
+  const first = stub.tryAdmit(A);
+  const second = stub.admit({ ...A, ticket: "t1" });
+  await settle();
+  assert.equal(v.calls, 1, "verify must be called once even for concurrent first admits");
+  assert.equal(await isSettled(first), false, "an admit answered before verify settled");
+  v.gate.resolve();
+  assert.equal((await first).status, "admitted");
+  // The second waits for the slot, which the first holds; ending its wait is enough here.
+  await stub.cancelAdmit("t1");
+  assert.equal((await second).status, "unavailable");
+  const again = await stub.tryAdmit({ ...A, slot: "other:L2:1" });
+  assert.equal(again.status, "unavailable");
+  assert.equal(v.calls, 1, "verify was called again by a later admit");
+});
+
+test("a failed verify answers unavailable with a fixed text, on tryAdmit and admit, with no child text", async () => {
+  const texts = new Set<string>();
+  for (const fail of [new Error(REJECTED), new Error("another reason"), "plain string"]) {
+    const v = verifier(fail);
+    const { stub } = await rig(undefined, v.verify);
+    for (const label of ["tryAdmit", "admit"] as const) {
+      const r = await (label === "admit" ? stub.admit({ ...A, ticket: "t" }) : stub.tryAdmit(A));
+      // A granted session would hold the slot and park the next admit; free it so a miss fails on its assertion.
+      if (r.session) asSession(r.session).release();
+      assert.equal(r.status, "unavailable", label + ": " + JSON.stringify(r));
+      assert.equal(r.session, undefined, label + " granted a session");
+      assert.equal(r.reason, undefined, label + ": a bundle refusal is not a wire mismatch");
+      assert.equal(typeof r.message, "string");
+      assert.ok(r.message.length > 0);
+      assert.ok(!r.message.includes(REJECTED), label + ": the verify error text reached the front");
+      assert.notEqual(r.message, ABORT);
+      texts.add(r.message);
+    }
+  }
+  assert.equal(
+    texts.size,
+    1,
+    "the refusal text varies with the verify error: " + [...texts].join(" | "),
+  );
+});
+
+test("a failed verify fixes neither slot nor level, and is not retried by a later admit", async () => {
+  const v = verifier(new Error(REJECTED));
+  const { stub, fake } = await rig(undefined, v.verify);
+  const first = await stub.tryAdmit(A);
+  assert.equal(first.status, "unavailable");
+  // Had the slot been fixed by the failed admit, another slot would get the "fixed to another slot" refusal instead.
+  const later: Record<string, unknown>[] = [
+    A,
+    { ...A, slot: "other:L1:1", level: "L1" },
+    { ...A, slot: "third:L2:2", ticket: "t" },
+  ];
+  for (const a of later) {
+    const r = await (a.ticket ? stub.admit(a) : stub.tryAdmit(a));
+    assert.equal(r.status, "unavailable", JSON.stringify(r));
+    assert.equal(
+      r.message,
+      first.message,
+      "a later admit got another refusal: " + JSON.stringify(r),
+    );
+  }
+  assert.equal(v.calls, 1, "verify was called again after it failed");
+  assert.equal(fake.gets.length, 0, "a refused executor reached the loader");
+});
+
+test("a verify that passes leaves the executor admitting as before", async () => {
+  const v = verifier();
+  v.gate.resolve();
+  const { stub } = await rig(undefined, v.verify);
+  const r = await stub.tryAdmit(A);
+  assert.equal(r.status, "admitted", JSON.stringify(r));
+  assert.equal(v.calls, 1);
+});
+
+// The front's side of the same refusal: a start-failed event, and nothing ran.
+test("a front over an executor whose verify fails reports unavailable with a start-failed event", async () => {
+  const { exec } = await rig(undefined, verifier(new Error(REJECTED)).verify);
+  const stub = asStub(exec);
+  const { mk, SRC, IN, isErr } = await import("./workerd-front-helpers.ts");
+  const { driver, events } = await mk({
+    tryAdmit: (_slot: string, arg: unknown) => stub.tryAdmit(arg),
+    admit: (_slot: string, arg: unknown) => stub.admit(arg),
+  });
+  const out = await driver.invoke(SRC, IN, { deadlineMs: 5000 });
+  assert.ok(isErr(out, "unavailable"), JSON.stringify(out));
+  const e = events.find((x) => x.kind === "start-failed");
+  assert.ok(e, "no start-failed event: " + JSON.stringify(events));
+  assert.ok(!JSON.stringify(out).includes(REJECTED), "the verify error text reached the caller");
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Frames, tickets, env and names
+
+test("a frame that is not a Uint8Array is refused with nothing run, however it is shaped", async () => {
+  const { admit, fake } = await rig();
+  const s = await admit();
+  const frames: [string, unknown][] = [
+    ["undefined", undefined],
+    ["null", null],
+    ["a string", "abcd"],
+    ["an empty object", {}],
+    ["an object with a byteLength", { byteLength: 3 }],
+    ["an array", [1, 2, 3]],
+    ["an ArrayBuffer", new ArrayBuffer(8)],
+    ["a Uint16Array", new Uint16Array(4)],
+    ["a DataView", new DataView(new ArrayBuffer(4))],
+  ];
+  for (const [label, frame] of frames) {
+    const p = s.run(frame as Uint8Array, bridge(), 1000, "js", { token: "f-" + label });
+    // A frame that wrongly runs never ends, so a miss must fail here and not stall the file.
+    const r: any = await Promise.race([p, settle().then(() => "pending")]);
+    assert.notEqual(r, "pending", label + ": the frame was accepted and left running");
+    assert.equal(r.kind, "error", label + ": " + JSON.stringify(r));
+    assert.equal(r.code, "unavailable", label);
+    assert.match(r.message, /nothing ran/, label);
+  }
+  await settle();
+  assert.equal(fake.children.length, 0, "a malformed frame reached a child");
+});
+
+test("a malformed frame is refused at once on a full slot and moves no byte count", async () => {
+  const { admit, fake } = await rig();
+  const s = await admit();
+  const { running } = await saturate(s, fake, "m");
+  for (const [i, frame] of [{}, "abc", null, { byteLength: 1 }].entries()) {
+    const p = s.run(frame as Uint8Array, bridge(), 1000, "js", { token: "bad" + i });
+    await settle();
+    assert.equal(await isSettled(p), true, "a malformed frame waited in the queue");
+    assert.equal((await p).code, "unavailable");
+  }
+  // The whole 32 MiB still fits behind the full slot.
+  const queued = queueBig(s, "m", 4);
+  await settle();
+  for (const q of queued) assert.equal(await isSettled(q), false, "a good frame was refused");
+  endAll(fake);
+  await Promise.all(running);
+  await settle();
+  endAll(fake);
+  await Promise.all(queued);
+});
+
+test("an admit with a bad ticket fixes neither the slot nor the level", async () => {
+  for (const ticket of [undefined, null, 7, {}, ""]) {
+    const { stub } = await rig();
+    const bad = await stub.admit({ ...A, ticket });
+    assert.equal(bad.status, "unavailable", "ticket " + JSON.stringify(ticket));
+    const r = await stub.tryAdmit({ slot: "b:L1:3", level: "L1", wire: WIRE_VERSION });
+    assert.equal(
+      r.status,
+      "admitted",
+      "a refused admit fixed the slot or level, ticket " +
+        JSON.stringify(ticket) +
+        ": " +
+        JSON.stringify(r),
+    );
+  }
+});
+
+test("an env refusal names the fix and nothing of what was bound", async () => {
+  const define = await loadDefine();
+  class Base {
+    constructor(_c: unknown, _e: unknown) {}
+  }
+  const Cls = define(Base, FakeRpc, { build: "b1", code: (k) => CODE[k] });
+  const messages = new Set<string>();
+  for (const env of [
+    { LOADER: fakeLoader().loader, SECRETS_KV_9c2: {} },
+    { OTHER_BINDING_4a1: {} },
+    {},
+  ]) {
+    let message = "";
+    try {
+      new Cls({}, env);
+    } catch (e) {
+      message = String((e as Error).message);
+    }
+    assert.ok(message.length > 0, "the construction did not throw");
+    assert.match(message, /LOADER/);
+    assert.match(
+      message,
+      /remove|only|drop|unbind/i,
+      "the text does not say what to change: " + message,
+    );
+    assert.ok(!/SECRETS_KV_9c2|OTHER_BINDING_4a1/.test(message), "the text names a bound key");
+    messages.add(message);
+  }
+  assert.equal(messages.size, 1, "the text varies with the env");
+});
+
+test("a slot name of 200 characters is accepted and one of 201 is refused", async () => {
+  const ok = await rig();
+  assert.equal((await ok.stub.tryAdmit({ ...A, slot: "s".repeat(200) })).status, "admitted");
+  const over = await rig();
+  const r = await over.stub.tryAdmit({ ...A, slot: "s".repeat(201) });
+  assert.equal(r.status, "unavailable", "a 201 character slot name was accepted");
+  assert.equal((await over.stub.tryAdmit(A)).status, "admitted", "the refusal fixed the slot");
 });

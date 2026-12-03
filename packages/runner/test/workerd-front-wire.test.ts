@@ -1,7 +1,7 @@
-// W5d (#314, review finding m5): the front classifies a wire mismatch from the executor's machine field, never from its
+// The front classifies a wire mismatch from the executor's machine field, never from its
 // text. The text is untrusted: it may name the fix by accident or by design, and a classification built on it can be
-// forged or lost by rewording. PROPOSED field: the executor's refusal is { status: "unavailable", reason: "wire-mismatch",
-// message }. The event stays one of the existing kinds (Q9): start-failed, with classification "wire-mismatch" and the
+// forged or lost by rewording. The executor's refusal is { status: "unavailable", reason: "wire-mismatch",
+// message }. The event stays one of the existing kinds: start-failed, with classification "wire-mismatch" and the
 // front's own fix text. executor-lost and protocol-breach are the only other kinds this path may use.
 import assert from "node:assert/strict";
 import { test } from "node:test";

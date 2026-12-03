@@ -1,4 +1,4 @@
-// W5d end to end (#314; ADR 0026 sections 1 to 6; W5 decisions section 10 "W5d" item 2): a front (createWorkerdDriver) and an
+// End to end (#314; ADR 0026 sections 1 to 6): a front (createWorkerdDriver) and an
 // executor Durable Object (defineExecutor) in two services of one local workerd (1.20261029.1, --experimental), the
 // executor holding a workerLoader binding for the child. L2 only: every tree names a tenant, so the slot is the tenant's
 // L2 slot and nothing is retired, because the real abortIsolate aborts the local process. Safety: every verb is finite
@@ -220,7 +220,8 @@ test("a front and an executor Durable Object run verbs end to end on local worke
     "the next tree waited " + took["plain-again"] + " ms: the stopped child still held the slot",
   );
 
-  // A disposed session frees the slot: trees that waited and the one after all run.
+  // The slot frees as each tree ends: trees that waited and the one after all run. Dispose against release is pinned in
+  // the durable test, not here.
   assert.deepEqual(
     got.sequence?.concurrent,
     [

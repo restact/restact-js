@@ -212,8 +212,10 @@ export type ProofChannel = {
 // is, and releases the reader. After the hello an oversize frame is a breach, since there is no job to blame it on.
 export function createProofChannel(o: { pin: string; integrity: string } & Limits): ProofChannel {
   // A canary is hostile, so the cap covers the whole session, the hello included; a caller may only lower it.
+  // A NaN limit would pass Math.min as NaN and leave the reader uncapped, so only a smaller number replaces the cap.
+  const m = o.maxFrameBytes;
   const limits: Limits = {
-    maxFrameBytes: Math.min(o.maxFrameBytes ?? PROOF_MAX_FRAME_BYTES, PROOF_MAX_FRAME_BYTES),
+    maxFrameBytes: m !== undefined && m < PROOF_MAX_FRAME_BYTES ? m : PROOF_MAX_FRAME_BYTES,
   };
   if (o.maxItems !== undefined) limits.maxItems = o.maxItems;
   const reader = createFrameReader(limits);
